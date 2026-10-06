@@ -1,4 +1,4 @@
-h1:D7CtYU4ejupLSXlzuZKSHr0X8bcoeA7L6i5sF7dnhM0=
+h1:TF5YAsbD1y/fXUuUISWMGlxMofjh1vhXix+1vQC14LQ=
 20260522005939_init.sql h1:KUJYrNB1nXExOKZnn9/cDQw4vjS53DzmQZCuhaZYmNw=
 20260925150000_baseline.sql h1:dYIU2WiY1zE9g0HIcM/dIseGSXdpyPaAFy/iA8UExHA=
 20261005235000_space_revisions.sql h1:OKisXmYrefsVaa9yVH8xOE3A7n7K52yJflbCFxPdvI8=
@@ -24,3 +24,4 @@ h1:D7CtYU4ejupLSXlzuZKSHr0X8bcoeA7L6i5sF7dnhM0=
 20261127194157_space_ref_primary_key.sql h1:lMfW+3pWG/xB6xkI6+i85zsgLeObkl0N+50QuckOMWk=
 20261127194539_drop_space_uri_column.sql h1:Jkd1Tp97TXFknOXPaH11p2Dz1M7bgsBf+JvNFKhYCFI=
 20261129233000_backfill_space_policy.sql h1:jxS8zXtvzNE/P/LiWAzQGeySo0Tqu0KfmPoOmyo4MPw=
+20261130000100_drop_space_record_value.sql h1:dVP1m9C77hPzVuX0gwCfbnM/0UPjiQkKWXTpabzjKDc=
