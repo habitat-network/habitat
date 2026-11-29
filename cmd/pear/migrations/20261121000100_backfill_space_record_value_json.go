@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/pressly/goose/v3"
@@ -24,6 +25,13 @@ const backfillBatchSize = 500
 // the migration is idempotent and rows written since the column was added
 // are left alone.
 func upBackfillSpaceRecordValueJSON(ctx context.Context, tx *sql.Tx) error {
+	return backfillSpaceRecordValueJSON(ctx, tx, []string{"space", "repo", "collection", "rkey"})
+}
+
+// backfillSpaceRecordValueJSON is the backfill keyed by the given columns,
+// which must identify a space_records row. Later schema migrations change
+// which columns those are.
+func backfillSpaceRecordValueJSON(ctx context.Context, tx *sql.Tx, key []string) error {
 	postgres, err := isPostgres(ctx, tx)
 	if err != nil {
 		return err
@@ -41,7 +49,7 @@ func upBackfillSpaceRecordValueJSON(ctx context.Context, tx *sql.Tx) error {
 		set = "$1::jsonb"
 	}
 	for {
-		n, err := backfillBatch(ctx, tx, set, postgres)
+		n, err := backfillBatch(ctx, tx, set, postgres, key)
 		if err != nil {
 			return err
 		}
@@ -52,13 +60,15 @@ func upBackfillSpaceRecordValueJSON(ctx context.Context, tx *sql.Tx) error {
 }
 
 // backfillBatch converts one batch of rows and returns how many it converted.
-func backfillBatch(ctx context.Context, tx *sql.Tx, set string, postgres bool) (int, error) {
+func backfillBatch(
+	ctx context.Context, tx *sql.Tx, set string, postgres bool, key []string,
+) (int, error) {
 	type row struct {
-		space, repo, collection, rkey string
-		value                         []byte
+		key   []any
+		value []byte
 	}
 	rows, err := tx.QueryContext(ctx,
-		"SELECT space, repo, collection, rkey, value FROM space_records "+
+		"SELECT "+strings.Join(key, ", ")+", value FROM space_records "+
 			"WHERE value_json IS NULL AND value IS NOT NULL LIMIT "+fmt.Sprint(backfillBatchSize))
 	if err != nil {
 		return 0, err
@@ -66,8 +76,13 @@ func backfillBatch(ctx context.Context, tx *sql.Tx, set string, postgres bool) (
 	defer func() { _ = rows.Close() }()
 	var batch []row
 	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.space, &r.repo, &r.collection, &r.rkey, &r.value); err != nil {
+		r := row{key: make([]any, len(key))}
+		dest := make([]any, 0, len(key)+1)
+		for i := range r.key {
+			dest = append(dest, &r.key[i])
+		}
+		dest = append(dest, &r.value)
+		if err := rows.Scan(dest...); err != nil {
 			return 0, err
 		}
 		batch = append(batch, r)
@@ -77,34 +92,22 @@ func backfillBatch(ctx context.Context, tx *sql.Tx, set string, postgres bool) (
 	}
 	_ = rows.Close()
 
-	update := "UPDATE space_records SET value_json = " + set + " WHERE space = " + bind(
-		postgres,
-		2,
-	) +
-		" AND repo = " + bind(
-		postgres,
-		3,
-	) + " AND collection = " + bind(
-		postgres,
-		4,
-	) +
-		" AND rkey = " + bind(
-		postgres,
-		5,
-	)
+	conds := make([]string, len(key))
+	for i, col := range key {
+		conds[i] = col + " = " + bind(postgres, i+2)
+	}
+	update := "UPDATE space_records SET value_json = " + set + " WHERE " +
+		strings.Join(conds, " AND ")
 	for _, r := range batch {
 		record, err := atdata.UnmarshalCBOR(r.value)
 		if err != nil {
-			return 0, fmt.Errorf("decode cbor of %s/%s/%s/%s: %w",
-				r.space, r.repo, r.collection, r.rkey, err)
+			return 0, fmt.Errorf("decode cbor of %v: %w", r.key, err)
 		}
 		out, err := json.Marshal(record)
 		if err != nil {
-			return 0, fmt.Errorf("encode json of %s/%s/%s/%s: %w",
-				r.space, r.repo, r.collection, r.rkey, err)
+			return 0, fmt.Errorf("encode json of %v: %w", r.key, err)
 		}
-		if _, err := tx.ExecContext(ctx, update,
-			string(out), r.space, r.repo, r.collection, r.rkey); err != nil {
+		if _, err := tx.ExecContext(ctx, update, append([]any{string(out)}, r.key...)...); err != nil {
 			return 0, err
 		}
 	}
