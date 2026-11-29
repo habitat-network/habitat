@@ -8,6 +8,8 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/require"
+
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/did"
@@ -19,7 +21,6 @@ import (
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/utils"
-	"github.com/stretchr/testify/require"
 )
 
 // newTestPermsStore returns a perms.Store backed by an in-memory fga store,
@@ -49,7 +50,13 @@ func newTestPermsStore(t *testing.T) (perms.Store, spaces.Store) {
 func newTestSpace(t *testing.T, sp spaces.Store, space habitat_syntax.SpaceURI) {
 	t.Helper()
 	owner := space.SpaceOwner()
-	_, err := sp.CreateSpace(t.Context(), owner, space.SpaceType(), space.Skey())
+	_, err := sp.CreateSpace(
+		t.Context(),
+		owner,
+		space.SpaceType(),
+		space.Skey(),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 }
 

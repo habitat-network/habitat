@@ -57,11 +57,12 @@ func (m *Store) CreateSpace(
 	creator syntax.DID,
 	spaceType syntax.NSID,
 	skey habitat_syntax.SpaceKey,
+	policy spaces.Policy,
 ) (habitat_syntax.SpaceURI, error) {
 	var uri habitat_syntax.SpaceURI
 	err := m.db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		uri, err = m.spaces.WithTx(tx).CreateSpace(ctx, m.hostDid, spaceType, skey)
+		uri, err = m.spaces.WithTx(tx).CreateSpace(ctx, m.hostDid, spaceType, skey, policy)
 		if errors.Is(err, spaces.ErrSpaceAlreadyExists) {
 			return ErrSpaceAlreadyExists
 		} else if err != nil {

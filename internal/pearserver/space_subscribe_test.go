@@ -17,6 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -73,12 +74,24 @@ func TestServer_SubscribeStreamsReadableSpaces(t *testing.T) {
 		}),
 	))
 	ctx := t.Context()
-	readable, err := ts.SpaceStore.CreateSpace(ctx, org, groupTp, "readable")
+	readable, err := ts.SpaceStore.CreateSpace(
+		ctx,
+		org,
+		groupTp,
+		"readable",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	_, err = ts.PermStore.SetUserRelation(ctx, alice, readable, habitat_syntax.SpaceRoleReader)
 	require.NoError(t, err)
 	// Not alice's: owned elsewhere, with no role granted.
-	hidden, err := ts.SpaceStore.CreateSpace(ctx, "did:plc:elsewhere", groupTp, "hidden")
+	hidden, err := ts.SpaceStore.CreateSpace(
+		ctx,
+		"did:plc:elsewhere",
+		groupTp,
+		"hidden",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	put := func(space habitat_syntax.SpaceURI, rkey string) {
@@ -210,9 +223,21 @@ func TestServer_SubscribeOrgWideByScope(t *testing.T) {
 				}),
 			))
 			ctx := t.Context()
-			docs, err := ts.SpaceStore.CreateSpace(ctx, org, docTp, "docs")
+			docs, err := ts.SpaceStore.CreateSpace(
+				ctx,
+				org,
+				docTp,
+				"docs",
+				spaces.Policy{Type: spaces.PolicyMemberSpace},
+			)
 			require.NoError(t, err)
-			todos, err := ts.SpaceStore.CreateSpace(ctx, org, otherTp, "todos")
+			todos, err := ts.SpaceStore.CreateSpace(
+				ctx,
+				org,
+				otherTp,
+				"todos",
+				spaces.Policy{Type: spaces.PolicyMemberSpace},
+			)
 			require.NoError(t, err)
 			put := func(space habitat_syntax.SpaceURI, collection syntax.NSID, rkey string) {
 				t.Helper()
@@ -255,11 +280,23 @@ func TestServer_GetSnapshotPagesReadableSpaces(t *testing.T) {
 		}),
 	))
 	ctx := t.Context()
-	readable, err := ts.SpaceStore.CreateSpace(ctx, org, groupTp, "readable")
+	readable, err := ts.SpaceStore.CreateSpace(
+		ctx,
+		org,
+		groupTp,
+		"readable",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	_, err = ts.PermStore.SetUserRelation(ctx, alice, readable, habitat_syntax.SpaceRoleReader)
 	require.NoError(t, err)
-	hidden, err := ts.SpaceStore.CreateSpace(ctx, "did:plc:elsewhere", groupTp, "hidden")
+	hidden, err := ts.SpaceStore.CreateSpace(
+		ctx,
+		"did:plc:elsewhere",
+		groupTp,
+		"hidden",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	put := func(space habitat_syntax.SpaceURI, rkey string) {
 		t.Helper()

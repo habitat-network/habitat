@@ -142,8 +142,11 @@ func (s *Store) createOrgShell(
 		return nil, fmt.Errorf("mint org identity: %w", err)
 	}
 	spacesStoreTx := s.spacesStore.WithTx(tx)
+	// The legacy group spaces are governed by the relationship store, with
+	// group access layered on by perms.
+	legacyPolicy := spaces.Policy{Type: spaces.PolicyRelationSpace}
 	aboutSpace, err := spacesStoreTx.
-		CreateSpace(ctx, orgID.DID, AboutSpaceType, "self")
+		CreateSpace(ctx, orgID.DID, AboutSpaceType, "self", legacyPolicy)
 	if err != nil {
 		return nil, fmt.Errorf("create profile space: %w", err)
 	}
@@ -161,7 +164,7 @@ func (s *Store) createOrgShell(
 		return nil, fmt.Errorf("put profile record: %w", err)
 	}
 	membersSpace, err := spacesStoreTx.CreateSpace(
-		ctx, orgID.DID, MembersSpaceType, "self",
+		ctx, orgID.DID, MembersSpaceType, "self", legacyPolicy,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create members space: %w", err)
@@ -297,12 +300,9 @@ func (s *Store) CreateSpace(
 	var spaceURI habitat_syntax.SpaceURI
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		spacesStoreTx := s.spacesStore.WithTx(tx)
-		spaceURI, err = spacesStoreTx.CreateSpace(ctx, orgDID, spaceType, skey)
+		spaceURI, err = spacesStoreTx.CreateSpace(ctx, orgDID, spaceType, skey, policy)
 		if err != nil {
 			return fmt.Errorf("space store create: %w", err)
-		}
-		if err := spacesStoreTx.SetSpacePolicy(ctx, spaceURI, policy); err != nil {
-			return fmt.Errorf("set space policy: %w", err)
 		}
 		recordBytes, err := spaces.MarshalRecord(opensocial_api.CommunityOpensocialAccess{
 			Roles:     roles,
