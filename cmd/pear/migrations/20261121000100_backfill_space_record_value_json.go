@@ -107,7 +107,10 @@ func backfillBatch(
 		if err != nil {
 			return 0, fmt.Errorf("encode json of %v: %w", r.key, err)
 		}
-		if _, err := tx.ExecContext(ctx, update, append([]any{string(out)}, r.key...)...); err != nil {
+		if _, err := tx.ExecContext(
+			ctx,
+			update,
+			append([]any{string(out)}, r.key...)...); err != nil {
 			return 0, err
 		}
 	}
