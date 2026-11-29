@@ -49,10 +49,7 @@ func migrate(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer func() { _ = app.Close() }()
-	if err := migrations.Run(ctx, migrations.PearMigrationContext{
-		DB:     app.DB,
-		Spaces: app.SpacesStore,
-	}); err != nil {
+	if err := migrations.Run(ctx, app.DB); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 	return nil

@@ -153,7 +153,5 @@ func TestSchemaMigrationsAcceptLegacyBackfillShape(t *testing.T) {
 func TestMigrationsRunAppliesSchema(t *testing.T) {
 	db := pear_testutil.NewPearDB(t)
 	// Already applied by NewPearDB, so re-running is a no-op rather than an error.
-	require.NoError(t, migrations.Run(
-		t.Context(), migrations.PearMigrationContext{DB: db},
-	))
+	require.NoError(t, migrations.Run(t.Context(), db))
 }

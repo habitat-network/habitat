@@ -40,6 +40,7 @@ moon run pear:migration-create -- <name> go
 ```
 
 Atlas ignores Go migrations, so they must not change the schema. A Go migration
-that needs pear's components (for example the spaces store) gets them with
-`GetPearMigrationContext(ctx, tx)` instead of constructing its own. It returns
-the components pear built, already scoped to the migration's transaction.
+that needs GORM or the spaces store gets them with
+`GetPearMigrationContext(ctx, tx)`. Both use the Goose callback transaction.
+The spaces store does not emit live notifications, even if a store operation
+finishes before Goose commits. Do not call external services from the callback.

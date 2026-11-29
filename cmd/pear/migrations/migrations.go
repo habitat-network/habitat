@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 
+	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/db"
@@ -24,51 +25,55 @@ import (
 //go:embed postgres/*.sql sqlite/*.sql
 var schemaMigrations embed.FS
 
-// PearMigrationContext holds the pear components Go migrations can use. pear
-// builds them before running migrations, so migrations don't construct their
-// own. [Run] puts it on the context goose passes to each Go migration, which
-// reads it back with [GetPearMigrationContext].
+// PearMigrationContext holds the transaction-bound database and store Go
+// migrations can use. Obtain it with [GetPearMigrationContext].
 type PearMigrationContext struct {
 	// DB is pear's database.
 	DB *gorm.DB
-	// Spaces is nil where no spaces store has been built, such as in tests
-	// that only need the schema, so migrations that use it must not run there.
+	// Spaces does not emit live notifications. A store operation can finish
+	// before Goose commits the migration.
 	Spaces spaces.Store
 }
 
 type pearMigrationContextKey struct{}
 
-// GetPearMigrationContext returns the [PearMigrationContext] that [Run] put on
-// ctx, scoped to tx, the migration's transaction: DB and every component that
-// supports WithTx run their statements on tx, so they commit or roll back with
-// the migration.
+// GetPearMigrationContext binds the database passed to [Run] to tx, the Goose
+// callback transaction. Both DB and Spaces commit or roll back with it.
 func GetPearMigrationContext(ctx context.Context, tx *sql.Tx) (PearMigrationContext, error) {
-	mc, ok := ctx.Value(pearMigrationContextKey{}).(PearMigrationContext)
+	database, ok := ctx.Value(pearMigrationContextKey{}).(*gorm.DB)
 	if !ok {
 		return PearMigrationContext{}, errors.New(
 			"no pear migration context; migrations must run with Run",
 		)
 	}
-	gormTx, err := db.WrapTx(mc.DB, tx)
+	gormTx, err := db.WrapTx(database, tx)
 	if err != nil {
 		return PearMigrationContext{}, err
 	}
-	scoped := PearMigrationContext{DB: gormTx}
-	if mc.Spaces != nil {
-		scoped.Spaces = mc.Spaces.WithTx(gormTx)
+	store, err := spaces.NewStore(gormTx, spaces.Notifiers{})
+	if err != nil {
+		return PearMigrationContext{}, fmt.Errorf("create migration spaces store: %w", err)
 	}
-	return scoped, nil
+	return PearMigrationContext{DB: gormTx, Spaces: store}, nil
 }
 
-// Run applies all of pear's pending migrations to mc.DB, in version order. Go
-// migrations register themselves with goose.AddMigrationContext and get mc
-// from their context with [GetPearMigrationContext].
-func Run(ctx context.Context, mc PearMigrationContext) error {
-	sqlMigrations, err := dialectMigrations(db.DialectOf(mc.DB))
+// Run applies all of pear's pending migrations to database in version order.
+// Go migrations register with goose.AddMigrationContext and obtain their
+// transaction-bound context with [GetPearMigrationContext].
+func Run(ctx context.Context, database *gorm.DB) error {
+	return run(ctx, database)
+}
+
+func run(ctx context.Context, database *gorm.DB, additional ...*goose.Migration) error {
+	sqlMigrations, err := dialectMigrations(db.DialectOf(database))
 	if err != nil {
 		return fmt.Errorf("load schema migrations: %w", err)
 	}
-	return db.Up(context.WithValue(ctx, pearMigrationContextKey{}, mc), mc.DB, sqlMigrations)
+	return db.Up(
+		context.WithValue(ctx, pearMigrationContextKey{}, database),
+		database,
+		sqlMigrations,
+		additional...)
 }
 
 // dialectMigrations returns the schema migrations for dialect.

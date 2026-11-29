@@ -75,7 +75,7 @@ func newKeyvalPostgres(t *testing.T) *gorm.DB {
 		}
 	})
 
-	require.NoError(t, migrations.Run(t.Context(), migrations.PearMigrationContext{DB: d}))
+	require.NoError(t, migrations.Run(t.Context(), d))
 	return d
 }
 

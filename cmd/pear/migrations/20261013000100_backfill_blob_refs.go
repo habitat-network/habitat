@@ -21,7 +21,7 @@ func init() {
 func upBackfillBlobRefs(ctx context.Context, tx *sql.Tx) error {
 	// goose runs globally registered Go migrations for every provider, including
 	// fgastore's own, which has no pear context and nothing to backfill.
-	if _, ok := ctx.Value(pearMigrationContextKey{}).(PearMigrationContext); !ok {
+	if ctx.Value(pearMigrationContextKey{}) == nil {
 		return nil
 	}
 	mc, err := GetPearMigrationContext(ctx, tx)
