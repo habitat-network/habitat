@@ -114,3 +114,11 @@ func TestCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestType(t *testing.T) {
+	p := memberspace.New(members)
+	require.Equal(t, memberspace.Type, p.Type())
+	cfg, err := p.Parse(json.RawMessage(`{"$type":"com.atproto.memberspace.policy"}`))
+	require.NoError(t, err)
+	require.Equal(t, memberspace.Type, cfg.Type())
+}

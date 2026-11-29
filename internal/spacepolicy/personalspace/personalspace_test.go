@@ -40,3 +40,11 @@ func TestCheckDeniesEveryone(t *testing.T) {
 		}
 	}
 }
+
+func TestType(t *testing.T) {
+	p := personalspace.New()
+	require.Equal(t, personalspace.Type, p.Type())
+	cfg, err := p.Parse(nil)
+	require.NoError(t, err)
+	require.Equal(t, personalspace.Type, cfg.Type())
+}

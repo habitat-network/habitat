@@ -65,3 +65,11 @@ func TestCheckMapsActionsToRoles(t *testing.T) {
 		require.Equal(t, tt.want, got.Allowed, "%v %s", tt.actor, tt.action)
 	}
 }
+
+func TestType(t *testing.T) {
+	p := relationspace.New(fakeRoles{})
+	require.Equal(t, relationspace.Type, p.Type())
+	cfg, err := p.Parse(nil)
+	require.NoError(t, err)
+	require.Equal(t, relationspace.Type, cfg.Type())
+}

@@ -126,3 +126,11 @@ func TestCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestType(t *testing.T) {
+	p := atgrp.New(roles)
+	require.Equal(t, atgrp.Type, p.Type())
+	cfg, err := p.Parse(json.RawMessage(`{"$type":"org.atgrp.policy","grants":[]}`))
+	require.NoError(t, err)
+	require.Equal(t, atgrp.Type, cfg.Type())
+}
