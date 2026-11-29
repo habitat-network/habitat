@@ -185,3 +185,26 @@ func TestSpacePolicy_RoundTrip(t *testing.T) {
 	_, err = s.GetSpacePolicy(t.Context(), other)
 	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
 }
+
+func TestGetRawSpacePolicy(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "raw")
+	require.NoError(t, err)
+
+	raw, err := s.GetRawSpacePolicy(t.Context(), uri)
+	require.NoError(t, err)
+	require.Empty(t, raw, "a space stored without a policy has an empty one")
+
+	require.NoError(t, s.SetSpacePolicy(t.Context(), uri, spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublicRead: true,
+	}))
+	raw, err = s.GetRawSpacePolicy(t.Context(), uri)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"$type":"com.atproto.memberspace.policy","publicRead":true}`, string(raw))
+
+	_, err = s.GetRawSpacePolicy(
+		t.Context(),
+		habitat_syntax.ConstructSpaceURI(orgID, groupType, "nope"),
+	)
+	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
+}
