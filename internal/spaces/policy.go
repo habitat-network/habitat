@@ -170,6 +170,21 @@ func (s *store) GetSpacePolicy(
 	return s.getSpacePolicy(ctx, uri, false)
 }
 
+// GetRawSpacePolicy implements [Store].
+func (s *store) GetRawSpacePolicy(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+) (json.RawMessage, error) {
+	var row space
+	err := s.spacePolicyRow(ctx, uri).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrSpaceNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(row.Policy), nil
+}
+
 func (s *store) getSpacePolicy(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,

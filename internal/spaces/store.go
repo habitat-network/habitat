@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -190,6 +191,9 @@ type Store interface {
 	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
 	// GetSpacePolicy returns the space's policy, or ErrSpaceNotFound.
 	GetSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (Policy, error)
+	// GetRawSpacePolicy returns the space's stored policy object unparsed,
+	// which is empty for a space stored without one, or ErrSpaceNotFound.
+	GetRawSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (json.RawMessage, error)
 	// SetSpacePolicy replaces the space's policy wholesale, or returns
 	// ErrSpaceNotFound.
 	SetSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI, policy Policy) error
