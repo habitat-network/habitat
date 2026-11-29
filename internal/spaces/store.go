@@ -37,8 +37,7 @@ type space struct {
 	// write to any of its repos. Syncers use it to detect missed
 	// notifications and to catch up via listRepos's since.
 	Rev syntax.TID
-	// Policy is the JSON-encoded space policy; empty means the default
-	// memberspace policy (see [ParsePolicy]).
+	// Policy is the JSON-encoded space policy. Every space has one.
 	Policy    []byte
 	CreatedAt time.Time
 }
@@ -170,11 +169,16 @@ type Record struct {
 // Store defines the persistence interface for spaces
 type Store interface {
 	// Space operations
+
+	// CreateSpace creates a space governed by policy, which every space must
+	// have. A policy that doesn't validate returns ErrInvalidPolicy, and a
+	// group policy, which must be published as well, ErrUnsupportedPolicy.
 	CreateSpace(
 		ctx context.Context,
 		authority syntax.DID,
 		spaceType syntax.NSID,
 		skey habitat_syntax.SpaceKey,
+		policy Policy,
 	) (habitat_syntax.SpaceURI, error)
 	// Delete a space and all of its corresponding records
 	DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error
@@ -585,12 +589,17 @@ func (s *store) CreateSpace(
 	authority syntax.DID,
 	spaceType syntax.NSID,
 	skey habitat_syntax.SpaceKey,
+	policy Policy,
 ) (_ habitat_syntax.SpaceURI, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.CreateSpace", trace.WithAttributes(
 		attribute.String("habitat.space.owner", authority.String()),
 		attribute.String("habitat.space.type", spaceType.String()),
 	))
 	defer func() { telemetry.End(span, err) }()
+	rawPolicy, err := encodeSpacePolicy(policy)
+	if err != nil {
+		return "", err
+	}
 	if skey == "" {
 		// TODO: should this / does this need to be a TID?
 		skey = habitat_syntax.NewSkey(s.clock.Next())
@@ -600,9 +609,10 @@ func (s *store) CreateSpace(
 	span.SetAttributes(telemetry.Space(uri))
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&space{
-			Owner: authority,
-			Type:  spaceType,
-			Skey:  skey,
+			Owner:  authority,
+			Type:   spaceType,
+			Skey:   skey,
+			Policy: rawPolicy,
 		}).Error; err != nil {
 			return err
 		}

@@ -256,7 +256,7 @@ func (p *PearServer) importSpaceMeta(
 			return errNotSpaceAuthority
 		}
 		if _, err := p.spacesStore.CreateSpace(
-			ctx, uri.SpaceOwner(), uri.SpaceType(), uri.Skey(),
+			ctx, uri.SpaceOwner(), uri.SpaceType(), uri.Skey(), meta.Policy,
 		); err != nil {
 			return fmt.Errorf("create space: %w", err)
 		}

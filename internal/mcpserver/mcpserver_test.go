@@ -12,6 +12,11 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/ipfs/go-cid"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/fgastore"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
@@ -19,10 +24,6 @@ import (
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
-	"github.com/ipfs/go-cid"
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/stretchr/testify/require"
 )
 
 // fakeTokens is an authn.RawMethod fake standing in for
@@ -115,7 +116,11 @@ func TestMCPServerGetRecordTool(t *testing.T) {
 	collection := syntax.NSID("network.habitat.example")
 
 	spaceURI, err := spacesStore.CreateSpace(
-		ctx, owner, syntax.NSID("network.habitat.space.type"), habitat_syntax.SpaceKey("test"),
+		ctx,
+		owner,
+		syntax.NSID("network.habitat.space.type"),
+		habitat_syntax.SpaceKey("test"),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 
@@ -322,7 +327,11 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 	owner := syntax.DID("did:plc:owner")
 	other := syntax.DID("did:plc:other")
 	spaceURI, err := spacesStore.CreateSpace(
-		ctx, owner, syntax.NSID("network.habitat.space.type"), habitat_syntax.SpaceKey("test"),
+		ctx,
+		owner,
+		syntax.NSID("network.habitat.space.type"),
+		habitat_syntax.SpaceKey("test"),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 

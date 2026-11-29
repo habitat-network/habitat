@@ -17,7 +17,13 @@ import (
 func TestServer_PutAndRemoveMembers(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
 	client := httpx_testutil.NewTestXRPCClient(t)
-	uri, err := ts.SimpleStore.CreateSpace(t.Context(), owner, groupTp, "batch")
+	uri, err := ts.SimpleStore.CreateSpace(
+		t.Context(),
+		owner,
+		groupTp,
+		"batch",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	isMember := func(did string) bool {
@@ -68,7 +74,13 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 
 func TestServer_PutMembersRequiresMemberspacePolicy(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	uri, err := ts.SimpleStore.CreateSpace(t.Context(), owner, groupTp, "personal")
+	uri, err := ts.SimpleStore.CreateSpace(
+		t.Context(),
+		owner,
+		groupTp,
+		"personal",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	require.NoError(t, ts.SpaceStore.SetSpacePolicy(
 		t.Context(), uri, spaces.Policy{Type: spaces.PolicyPersonalSpace},
