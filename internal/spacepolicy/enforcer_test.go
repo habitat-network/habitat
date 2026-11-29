@@ -98,7 +98,7 @@ func newEnforcer(t *testing.T, src fakeSource) *spacepolicy.Enforcer {
 	t.Helper()
 	reg, err := spacepolicy.NewRegistry(allowPolicy{typ: testType})
 	require.NoError(t, err)
-	return spacepolicy.NewEnforcer(src, reg)
+	return spacepolicy.NewEnforcer(src, reg, spacepolicy.SpaceOwnerAuthority{})
 }
 
 func TestNewRegistryRejectsDuplicates(t *testing.T) {

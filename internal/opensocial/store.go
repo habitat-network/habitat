@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
@@ -595,44 +594,6 @@ func decodeRecordValue(value map[string]any, out any) error {
 	return nil
 }
 
-func (s *Store) CheckAppAccess(
-	ctx context.Context,
-	spaceURI habitat_syntax.SpaceURI,
-	clientID string,
-) (ok bool, err error) {
-	ctx, span := tracer.Start(ctx, "opensocial.CheckAppAccess", trace.WithAttributes(
-		telemetry.Space(spaceURI), clientIDKey.String(clientID),
-	))
-	defer func() {
-		span.SetAttributes(allowedKey.Bool(ok))
-		telemetry.End(span, err)
-	}()
-	orgDID := spaceURI.SpaceOwner()
-	// any app can access the members and about spaces
-	if spaceURI.SpaceType() == MembersSpaceType || spaceURI.SpaceType() == AboutSpaceType {
-		return true, nil
-	}
-	rkey, err := habitat_syntax.AppAccessRkey(clientID)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to get app access rkey", "err", err)
-		return false, nil
-	}
-	_, err = s.spacesStore.GetRecord(
-		ctx,
-		habitat_syntax.ConstructSpaceURI(orgDID, MembersSpaceType, "self"),
-		orgDID,
-		habitat_syntax.AppAccessCollection,
-		rkey,
-	)
-	if errors.Is(err, spaces.ErrRecordNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("get app access record: %w", err)
-	}
-	return true, nil
-}
-
 func (s *Store) IsOrg(ctx context.Context, orgDID syntax.DID) (ok bool, err error) {
 	ctx, span := tracer.Start(ctx, "opensocial.IsOrg", trace.WithAttributes(
 		telemetry.Org(orgDID),
@@ -651,8 +612,9 @@ func (s *Store) IsOrg(ctx context.Context, orgDID syntax.DID) (ok bool, err erro
 	return exists, nil
 }
 
-// GrantAppAccess grants clientID access to orgDID's members space (and so,
-// via CheckAppAccess, every space of the org), overwriting any prior grant.
+// GrantAppAccess records that clientID was approved for orgDID, overwriting
+// any prior grant. The record is informational: space access is decided by
+// each space's policy.
 // scopes records what was actually approved as of this grant — e.g. when
 // clientID is approved to act as the org's own DID via an org credential —
 // for display; it isn't itself enforced.

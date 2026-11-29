@@ -21,6 +21,7 @@ import (
 	"github.com/habitat-network/habitat/internal/fgastore"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -79,6 +80,14 @@ func setupStores(t *testing.T) (spaces.Store, perms.Store) {
 	return spacesStore, permStore
 }
 
+// enforcerFor returns the space policy enforcer over spacesStore and permStore.
+func enforcerFor(t *testing.T, spacesStore spaces.Store, permStore perms.Store) SpaceAuthorizer {
+	t.Helper()
+	enforcer, err := policies.NewEnforcer(spacesStore, permStore, "did:web:pear.example.com")
+	require.NoError(t, err)
+	return enforcer
+}
+
 // testOrg is the org every test client connects to the MCP server as scoped to.
 const testOrg = syntax.DID("did:plc:org")
 
@@ -133,7 +142,7 @@ func TestMCPServerGetRecordTool(t *testing.T) {
 	srv := New(
 		fakeTokens{},
 		spacesStore,
-		permStore,
+		enforcerFor(t, spacesStore, permStore),
 		nil,
 		nil,
 		newTestDirectory(),
@@ -348,7 +357,7 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 	require.NoError(t, err)
 
 	srv := New(
-		fakeTokens{}, spacesStore, permStore,
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
 		nil, blobs,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -433,7 +442,7 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 func TestMCPServerRejectsInvalidOrgPath(t *testing.T) {
 	spacesStore, permStore := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, permStore,
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -452,7 +461,7 @@ func TestMCPServerRejectsInvalidOrgPath(t *testing.T) {
 func TestMCPServerAcceptsDPoPScheme(t *testing.T) {
 	spacesStore, permStore := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, permStore,
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -474,7 +483,7 @@ func TestMCPServerAcceptsDPoPScheme(t *testing.T) {
 func TestMCPServerProtectedResourceMetadataIsPerOrg(t *testing.T) {
 	spacesStore, permStore := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, permStore,
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)

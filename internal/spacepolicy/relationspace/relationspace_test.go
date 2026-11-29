@@ -43,7 +43,15 @@ func TestParseDropsConfiguration(t *testing.T) {
 
 func TestCheckMapsActionsToRoles(t *testing.T) {
 	alice := syntax.DID("did:plc:alice")
-	roles := fakeRoles{alice: {habitat_syntax.SpaceRoleReader, habitat_syntax.SpaceRoleWriter}}
+	owner := syntax.DID("did:plc:owner-role")
+	roles := fakeRoles{
+		alice: {
+			habitat_syntax.SpaceRoleReader,
+			habitat_syntax.SpaceRoleWriter,
+			habitat_syntax.SpaceRoleManager,
+		},
+		owner: {habitat_syntax.SpaceRoleOwner},
+	}
 	cfg, err := relationspace.New(roles).Parse(nil)
 	require.NoError(t, err)
 	tests := []struct {
@@ -54,6 +62,7 @@ func TestCheckMapsActionsToRoles(t *testing.T) {
 		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionRead, true},
 		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionWrite, true},
 		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionManage, false},
+		{spacepolicy.UserActor{DID: owner}, spacepolicy.ActionManage, true},
 		{spacepolicy.UserActor{DID: "did:plc:bob"}, spacepolicy.ActionRead, false},
 		{spacepolicy.AnonymousActor{}, spacepolicy.ActionRead, false},
 	}
