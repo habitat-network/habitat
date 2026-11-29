@@ -23,7 +23,6 @@ const (
 	authority = syntax.DID("did:plc:authority")
 	alice     = syntax.DID("did:plc:alice")
 	testType  = syntax.NSID("com.example.test.policy")
-	fallback  = syntax.NSID("com.example.fallback.policy")
 )
 
 var space = habitat_syntax.ConstructSpaceURI(authority, "com.example.space", "self")
@@ -97,9 +96,9 @@ func (c allowConfig) Check(
 
 func newEnforcer(t *testing.T, src fakeSource) *spacepolicy.Enforcer {
 	t.Helper()
-	reg, err := spacepolicy.NewRegistry(allowPolicy{typ: testType}, allowPolicy{typ: fallback})
+	reg, err := spacepolicy.NewRegistry(allowPolicy{typ: testType})
 	require.NoError(t, err)
-	return spacepolicy.NewEnforcer(src, reg, fallback)
+	return spacepolicy.NewEnforcer(src, reg)
 }
 
 func TestNewRegistryRejectsDuplicates(t *testing.T) {
@@ -168,12 +167,12 @@ func TestAuthorize(t *testing.T) {
 			want: spacepolicy.Deny(spacepolicy.DenyNotMember),
 		},
 		{
-			name: "empty stored policy uses the fallback policy",
+			name: "a space without a policy fails closed, even for the authority",
 			src:  fakeSource{raw: map[habitat_syntax.SpaceURI]json.RawMessage{space: nil}},
 			req: spacepolicy.Request{
-				Space: space, Actor: spacepolicy.UserActor{DID: alice}, Action: spacepolicy.ActionRead,
+				Space: space, Actor: spacepolicy.UserActor{DID: authority}, Action: spacepolicy.ActionRead,
 			},
-			want: spacepolicy.Deny(spacepolicy.DenyNotMember),
+			wantErr: spacepolicy.ErrInvalidPolicy,
 		},
 		{
 			name: "unknown stored policy fails closed",
@@ -219,7 +218,9 @@ func TestAuthorize(t *testing.T) {
 }
 
 func TestAuthorizeRequiresActor(t *testing.T) {
-	src := fakeSource{raw: map[habitat_syntax.SpaceURI]json.RawMessage{space: nil}}
+	src := fakeSource{raw: map[habitat_syntax.SpaceURI]json.RawMessage{
+		space: json.RawMessage(`{"$type":"com.example.test.policy"}`),
+	}}
 	_, err := newEnforcer(t, src).Authorize(context.Background(), spacepolicy.Request{
 		Space: space, Action: spacepolicy.ActionRead,
 	})

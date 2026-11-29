@@ -6,16 +6,14 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/bluesky-social/indigo/atproto/syntax"
-
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // PolicySource is where the [Enforcer] reads each space's stored policy.
 // [spaces.Store] implements it.
 type PolicySource interface {
-	// GetRawSpacePolicy returns the stored policy object, which is empty for
-	// a space stored without one, or spaces.ErrSpaceNotFound.
+	// GetRawSpacePolicy returns the stored policy object, or
+	// spaces.ErrSpaceNotFound.
 	GetRawSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (json.RawMessage, error)
 	// IsSpaceDeleted reports whether the space was deleted and not recreated.
 	IsSpaceDeleted(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
@@ -25,18 +23,18 @@ type PolicySource interface {
 type Enforcer struct {
 	source   PolicySource
 	registry *Registry
-	fallback syntax.NSID
 }
 
 // NewEnforcer returns an Enforcer that reads policies from source and parses
-// them with registry. A space stored without a policy is governed by the
-// fallback policy type, configured with no fields.
-func NewEnforcer(source PolicySource, registry *Registry, fallback syntax.NSID) *Enforcer {
-	return &Enforcer{source: source, registry: registry, fallback: fallback}
+// them with registry.
+func NewEnforcer(source PolicySource, registry *Registry) *Enforcer {
+	return &Enforcer{source: source, registry: registry}
 }
 
-// Config returns the space's parsed policy. A stored policy whose $type is no
-// longer registered returns [ErrUnsupportedPolicy], so callers fail closed.
+// Config returns the space's parsed policy. Every space must have one: a
+// space stored without a policy returns [ErrInvalidPolicy], and one whose
+// $type is no longer registered returns [ErrUnsupportedPolicy], so callers
+// fail closed.
 func (e *Enforcer) Config(ctx context.Context, uri habitat_syntax.SpaceURI) (Config, error) {
 	deleted, err := e.source.IsSpaceDeleted(ctx, uri)
 	if err != nil {
@@ -50,10 +48,7 @@ func (e *Enforcer) Config(ctx context.Context, uri habitat_syntax.SpaceURI) (Con
 		return nil, err
 	}
 	if len(raw) == 0 || string(raw) == "null" {
-		raw, err = json.Marshal(map[string]syntax.NSID{"$type": e.fallback})
-		if err != nil {
-			return nil, err
-		}
+		return nil, fmt.Errorf("%w: space %s has no policy", ErrInvalidPolicy, uri)
 	}
 	return e.registry.Parse(raw)
 }
