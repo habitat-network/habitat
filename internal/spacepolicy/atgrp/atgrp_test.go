@@ -51,7 +51,12 @@ func TestParse(t *testing.T) {
 	require.NoError(t, err)
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	require.JSONEq(t, valid, string(raw))
+	// The generated lexicon types tag each grant with its $type.
+	require.JSONEq(t, `{
+		"$type":"org.atgrp.policy","publicRead":true,"unlisted":true,
+		"grants":[{"$type":"org.atgrp.policy#grant","role":"member","read":true,"write":true,
+			"permissions":["space:*?manage=delete"]}]
+	}`, string(raw))
 
 	tooMany := make([]string, 101)
 	for i := range tooMany {

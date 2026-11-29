@@ -10,6 +10,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -47,30 +48,16 @@ func (Policy) Type() syntax.NSID { return Type }
 
 // Parse implements [spacepolicy.Policy].
 func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
-	var fields Fields
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	var lexicon comatproto.ComAtprotoMemberspacePolicyMain
+	if err := json.Unmarshal(raw, &lexicon); err != nil {
 		return nil, fmt.Errorf("%w: %w", spacepolicy.ErrInvalidPolicy, err)
 	}
-	return Config{Fields: fields, members: p.members}, nil
-}
-
-// Fields is a memberspace policy object's configuration.
-type Fields struct {
-	// PublicRead lets anyone read, rather than only members.
-	PublicRead bool `json:"publicRead,omitempty"`
-	// PublicWrite tracks any account's writes, rather than only members'.
-	PublicWrite bool `json:"publicWrite,omitempty"`
-	// AllowedApps are the OAuth client IDs that may read. Any app when empty.
-	AllowedApps []string `json:"allowedApps,omitempty"`
-	// PublishPolicy publishes the policy to readers as a record.
-	PublishPolicy bool `json:"publishPolicy,omitempty"`
-	// PublishMembers publishes the member list to readers as records.
-	PublishMembers bool `json:"publishMembers,omitempty"`
+	return Config{Lexicon: lexicon, members: p.members}, nil
 }
 
 // Config is a parsed memberspace policy object.
 type Config struct {
-	Fields
+	Lexicon comatproto.ComAtprotoMemberspacePolicyMain
 	members Members
 }
 
@@ -78,13 +65,7 @@ type Config struct {
 func (Config) Type() syntax.NSID { return Type }
 
 // MarshalJSON implements [spacepolicy.Config].
-func (c Config) MarshalJSON() ([]byte, error) {
-	type withType struct {
-		Type syntax.NSID `json:"$type"`
-		Fields
-	}
-	return json.Marshal(withType{Type: Type, Fields: c.Fields})
-}
+func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
 
 // Check implements [spacepolicy.Config].
 //
@@ -96,16 +77,21 @@ func (c Config) MarshalJSON() ([]byte, error) {
 func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error) {
 	switch req.Action {
 	case spacepolicy.ActionRead:
-		if len(c.AllowedApps) > 0 &&
-			(req.Client == nil || !slices.Contains(c.AllowedApps, string(*req.Client))) {
+		if len(c.Lexicon.AllowedApps) > 0 &&
+			(req.Client == nil || !slices.Contains(c.Lexicon.AllowedApps, string(*req.Client))) {
 			return spacepolicy.Deny(spacepolicy.DenyAppNotAuthorized), nil
 		}
-		if c.PublicRead {
+		if c.Lexicon.PublicRead {
 			return spacepolicy.Allow(), nil
 		}
 		return c.checkMember(ctx, req, func(m Member) bool { return m.Read }, false)
 	case spacepolicy.ActionWrite:
-		return c.checkMember(ctx, req, func(m Member) bool { return m.Write }, c.PublicWrite)
+		return c.checkMember(
+			ctx,
+			req,
+			func(m Member) bool { return m.Write },
+			c.Lexicon.PublicWrite,
+		)
 	default:
 		return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 	}

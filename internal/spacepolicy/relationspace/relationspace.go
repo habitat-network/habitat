@@ -11,6 +11,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -53,16 +54,15 @@ func (p Policy) Parse(json.RawMessage) (spacepolicy.Config, error) {
 
 // Config is a relationspace policy object. It has no fields.
 type Config struct {
-	roles RoleChecker
+	Lexicon habitat.NetworkHabitatRelationspacePolicyMain
+	roles   RoleChecker
 }
 
 // Type implements [spacepolicy.Config].
 func (Config) Type() syntax.NSID { return Type }
 
 // MarshalJSON implements [spacepolicy.Config].
-func (Config) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]syntax.NSID{"$type": Type})
-}
+func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
 
 // Check implements [spacepolicy.Config]: read needs the reader role, write
 // the writer role and manage the manager role (each implied by the ones

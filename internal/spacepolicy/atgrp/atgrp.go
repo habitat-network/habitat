@@ -11,6 +11,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 )
 
@@ -34,28 +35,6 @@ type Roles interface {
 	MemberRoles(ctx context.Context, group, member syntax.DID) ([]RoleID, error)
 }
 
-// Grant is one role's grants in one space.
-type Grant struct {
-	Role RoleID `json:"role"`
-	// Read lets members with Role read the space.
-	Read bool `json:"read,omitempty"`
-	// Write puts members with Role in the space's writer set.
-	Write bool `json:"write,omitempty"`
-	// Permissions are for acting as the group in this space. They are
-	// enforced on group-account OAuth sessions, not by Check.
-	Permissions []string `json:"permissions,omitempty"`
-}
-
-// Fields is an org.atgrp.policy object's configuration.
-type Fields struct {
-	// PublicRead lets anyone read the space.
-	PublicRead bool `json:"publicRead,omitempty"`
-	// Unlisted leaves the space out of the group's space index.
-	Unlisted bool `json:"unlisted,omitempty"`
-	// Grants has at most one entry per role.
-	Grants []Grant `json:"grants"`
-}
-
 // Policy is the org.atgrp.policy [spacepolicy.Policy].
 type Policy struct {
 	roles Roles
@@ -72,19 +51,19 @@ func (Policy) Type() syntax.NSID { return Type }
 // role, roles are record keys, and each grant has at most 100 permissions of
 // 1 to 2000 characters.
 func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
-	var fields Fields
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	var lexicon atgrp_api.OrgAtgrpPolicyMain
+	if err := json.Unmarshal(raw, &lexicon); err != nil {
 		return nil, fmt.Errorf("%w: %w", spacepolicy.ErrInvalidPolicy, err)
 	}
-	if fields.Grants == nil || len(fields.Grants) > maxGrants {
+	if lexicon.Grants == nil || len(lexicon.Grants) > maxGrants {
 		return nil, fmt.Errorf(
 			"%w: grants must be an array with at most %d entries",
 			spacepolicy.ErrInvalidPolicy, maxGrants,
 		)
 	}
-	seen := make(map[RoleID]bool, len(fields.Grants))
-	for _, grant := range fields.Grants {
-		if _, err := syntax.ParseRecordKey(string(grant.Role)); err != nil {
+	seen := make(map[string]bool, len(lexicon.Grants))
+	for _, grant := range lexicon.Grants {
+		if _, err := syntax.ParseRecordKey(grant.Role); err != nil {
 			return nil, fmt.Errorf("%w: invalid grant role: %w", spacepolicy.ErrInvalidPolicy, err)
 		}
 		if seen[grant.Role] {
@@ -108,13 +87,13 @@ func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
 			}
 		}
 	}
-	return Config{Fields: fields, roles: p.roles}, nil
+	return Config{Lexicon: lexicon, roles: p.roles}, nil
 }
 
 // Config is a parsed org.atgrp.policy object.
 type Config struct {
-	Fields
-	roles Roles
+	Lexicon atgrp_api.OrgAtgrpPolicyMain
+	roles   Roles
 }
 
 // Type implements [spacepolicy.Config].
@@ -122,15 +101,11 @@ func (Config) Type() syntax.NSID { return Type }
 
 // MarshalJSON implements [spacepolicy.Config]. grants is always present.
 func (c Config) MarshalJSON() ([]byte, error) {
-	fields := c.Fields
-	if fields.Grants == nil {
-		fields.Grants = []Grant{}
+	lexicon := c.Lexicon
+	if lexicon.Grants == nil {
+		lexicon.Grants = []atgrp_api.OrgAtgrpPolicyGrant{}
 	}
-	type withType struct {
-		Type syntax.NSID `json:"$type"`
-		Fields
-	}
-	return json.Marshal(withType{Type: Type, Fields: fields})
+	return json.Marshal(lexicon)
 }
 
 // Check implements [spacepolicy.Config]. Read is allowed for anyone under
@@ -139,7 +114,7 @@ func (c Config) MarshalJSON() ([]byte, error) {
 // the space is done as the group account, which is the space's authority, so
 // no member manages it directly.
 func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error) {
-	if req.Action == spacepolicy.ActionRead && c.PublicRead {
+	if req.Action == spacepolicy.ActionRead && c.Lexicon.PublicRead {
 		return spacepolicy.Allow(), nil
 	}
 	did, ok := req.Actor.Account()
@@ -162,8 +137,8 @@ func (c Config) grants(held []RoleID, action spacepolicy.Action) bool {
 	for _, role := range held {
 		holds[role] = true
 	}
-	for _, grant := range c.Grants {
-		if !holds[grant.Role] {
+	for _, grant := range c.Lexicon.Grants {
+		if !holds[RoleID(grant.Role)] {
 			continue
 		}
 		if (action == spacepolicy.ActionRead && grant.Read) ||

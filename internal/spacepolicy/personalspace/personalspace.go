@@ -8,6 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 )
 
@@ -28,7 +29,9 @@ func (Policy) Type() syntax.NSID { return Type }
 func (Policy) Parse(json.RawMessage) (spacepolicy.Config, error) { return Config{}, nil }
 
 // Config is a personalspace policy object. It has no fields.
-type Config struct{}
+type Config struct {
+	Lexicon comatproto.ComAtprotoPersonalspacePolicyMain
+}
 
 // Type implements [spacepolicy.Config].
 func (Config) Type() syntax.NSID { return Type }
@@ -40,6 +43,4 @@ func (Config) Check(context.Context, spacepolicy.Request) (spacepolicy.Decision,
 }
 
 // MarshalJSON implements [spacepolicy.Config].
-func (Config) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]syntax.NSID{"$type": Type})
-}
+func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
