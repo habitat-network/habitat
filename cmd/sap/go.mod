@@ -10,7 +10,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v3 v3.14.0
 	go.opentelemetry.io/otel v1.47.0
-	golang.org/x/sync v0.23.0
+	golang.org/x/sync v0.25.0
 	gorm.io/gorm v1.31.2
 )
 
