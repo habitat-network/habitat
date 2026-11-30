@@ -49,7 +49,10 @@ func (f fakeSource) IsSpaceDeleted(_ context.Context, uri habitat_syntax.SpaceUR
 }
 
 // allowPolicy allows exactly the actions named in its config.
-type allowPolicy struct{ typ syntax.NSID }
+type allowPolicy struct {
+	spacepolicy.NoHooks
+	typ syntax.NSID
+}
 
 type allowConfig struct {
 	typ   syntax.NSID
@@ -78,6 +81,13 @@ func (p allowPolicy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
 }
 
 func (c allowConfig) Type() syntax.NSID { return c.typ }
+
+func (c allowConfig) Readers(
+	context.Context,
+	habitat_syntax.SpaceURI,
+) (spacepolicy.Audience, error) {
+	return spacepolicy.Audience{Users: []syntax.DID{"did:plc:reader"}}, nil
+}
 
 func (c allowConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]any{"$type": c.typ})
@@ -250,7 +260,7 @@ var (
 func TestAllPoliciesRegister(t *testing.T) {
 	reg, err := spacepolicy.NewRegistry(
 		personalspace.New(),
-		memberspace.New(nil),
+		memberspace.New(nil, spacepolicy.NoHooks{}),
 		relationspace.New(nil),
 		atgrp.New(nil),
 	)
@@ -263,4 +273,16 @@ func TestAllPoliciesRegister(t *testing.T) {
 	}
 	_, err = reg.Parse(json.RawMessage(`{"$type":"com.atproto.managedspace.policy"}`))
 	require.ErrorIs(t, err, spacepolicy.ErrUnsupportedPolicy, "managedspace isn't implemented yet")
+}
+
+func TestEnforcerReadersAddsTheAuthority(t *testing.T) {
+	src := fakeSource{raw: map[habitat_syntax.SpaceURI]json.RawMessage{
+		space: json.RawMessage(`{"$type":"com.example.test.policy","allow":[0]}`),
+	}}
+	got, err := newEnforcer(t, src).Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{"did:plc:reader", authority}, got.Users)
+
+	_, err = newEnforcer(t, fakeSource{}).Readers(t.Context(), space)
+	require.Error(t, err)
 }

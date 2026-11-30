@@ -285,7 +285,7 @@ func (p *PearServer) importSpaceMeta(
 		if caller != uri.SpaceAuthority() {
 			return errNotSpaceAuthority
 		}
-		if _, err := p.spacesStore.CreateSpace(
+		if _, err := p.lifecycle.Create(
 			ctx, uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey(), meta.Policy,
 		); err != nil {
 			return fmt.Errorf("create space: %w", err)
@@ -297,16 +297,15 @@ func (p *PearServer) importSpaceMeta(
 		}
 	}
 
-	if err := p.spacesStore.SetSpacePolicy(ctx, uri, meta.Policy); err != nil {
-		return fmt.Errorf("set policy: %w", err)
+	if exists {
+		if err := p.lifecycle.SetPolicy(ctx, uri, meta.Policy); err != nil {
+			return fmt.Errorf("set policy: %w", err)
+		}
 	}
 	if meta.Policy.Type == spaces.PolicyMemberSpace {
 		if err := p.replaceMembers(r, caller, uri, meta.Members); err != nil {
 			return err
 		}
-	}
-	if err := p.memberManager.Republish(ctx, uri); err != nil {
-		return fmt.Errorf("publish space: %w", err)
 	}
 	if err := p.spacesStore.ImportWriters(ctx, uri, meta.Writers); err != nil {
 		return fmt.Errorf("import writers: %w", err)

@@ -74,7 +74,7 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 			Method: jwt.GetSigningMethod("ES256K"),
 			Claims: jwt.MapClaims{
 				"iss": "did:web:pear.com",
-				"sub": "at://did:web:pear.com/space/com.test.space/abc",
+				"sub": "at:space/did:web:pear.com/com.test.space/abc",
 				"iat": jwt.NewNumericDate(time.Now()),
 				"exp": jwt.NewNumericDate(time.Now().Add(time.Minute)),
 			},
@@ -93,7 +93,7 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 		key, kid := newBindingKey(t)
 		token, err := utils.SpaceCredential(
 			hostKey,
-			"at://did:web:pear.com/space/com.test.space/abc",
+			"at:space/did:web:pear.com/com.test.space/abc",
 			utils.WithConfirmationKey(kid),
 		)
 		require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 		require.True(t, method.CanHandle(r))
 		credInfo, ok := method.Validate(httptest.NewRecorder(), r)
 		require.True(t, ok)
-		require.Equal(t, credInfo.Space.String(), "at://did:web:pear.com/space/com.test.space/abc")
+		require.Equal(t, credInfo.Space.String(), "at:space/did:web:pear.com/com.test.space/abc")
 		require.Empty(t, credInfo.Subject)
 		require.Equal(t, authn.ValidatorMethodSpaceCredential, credInfo.Method)
 	})
@@ -118,7 +118,7 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 		otherKey, _ := atcrypto.GeneratePrivateKeyK256()
 		token, _ := utils.SpaceCredential(
 			otherKey,
-			"at://did:web:pear.com/space/com.test.space/abc",
+			"at:space/did:web:pear.com/com.test.space/abc",
 		)
 		r := newAuthenticatedRequest(token)
 		require.True(t, method.CanHandle(r))
@@ -136,7 +136,7 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 			},
 			Claims: jwt.MapClaims{
 				"iss": "did:web:pear.com",
-				"sub": "at://did:web:other.example.com/space/test.space.type/abc",
+				"sub": "at:space/did:web:other.example.com/test.space.type/abc",
 				"exp": jwt.NewNumericDate(time.Now().Add(time.Hour)),
 			},
 			Method: jwt.GetSigningMethod("ES256K"),
@@ -148,7 +148,7 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 		require.Nil(t, credInfo)
 	})
 
-	const space = "at://did:web:pear.com/space/com.test.space/abc"
+	const space = "at:space/did:web:pear.com/com.test.space/abc"
 
 	t.Run("expires in 10 minutes with a random jti", func(t *testing.T) {
 		claimsOf := func(token string) jwt.MapClaims {
@@ -200,7 +200,7 @@ func TestSpaceCredentialAuthMethod_KeyBinding(t *testing.T) {
 		*did.Web("pear.com").AtprotoKey(hostPubKey.Multibase()).Build(),
 	)
 	method := authn.NewSpaceCredentialAuthMethod(dir, newRevocations(t))
-	space := habitat_syntax.SpaceURI("at://did:web:pear.com/space/com.test.space/abc")
+	space := habitat_syntax.SpaceURI("at:space/did:web:pear.com/com.test.space/abc")
 
 	syncerKey, err := atcrypto.GeneratePrivateKeyP256()
 	require.NoError(t, err)
@@ -289,7 +289,7 @@ func TestSpaceCredentialAuthMethod_KeyBinding(t *testing.T) {
 
 		// Revocation is per space: the same jti elsewhere is unaffected.
 		other, err := revocations.IsRevoked(
-			t.Context(), "at://did:web:pear.com/space/com.test.space/other", claims["jti"].(string),
+			t.Context(), "at:space/did:web:pear.com/com.test.space/other", claims["jti"].(string),
 		)
 		require.NoError(t, err)
 		require.False(t, other)

@@ -89,7 +89,7 @@ func backfillSpaceRefTable(ctx context.Context, tx *sql.Tx, table string, postgr
 		if err != nil {
 			return fmt.Errorf("backfill %s.space %q: %w", table, space, err)
 		}
-		ref := uri.Ref()
+		ref := habitat_syntax.ToModel(uri)
 		if _, err := tx.ExecContext(ctx, update,
 			ref.Owner.String(), ref.Type.String(), ref.Skey.String(), space); err != nil {
 			return fmt.Errorf("backfill %s.space %q: %w", table, space, err)

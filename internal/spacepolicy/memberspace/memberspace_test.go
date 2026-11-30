@@ -3,6 +3,7 @@ package memberspace_test
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -33,6 +34,18 @@ func (f fakeMembers) GetMember(
 	return m, ok, nil
 }
 
+func (f fakeMembers) ListMembers(
+	context.Context,
+	habitat_syntax.SpaceURI,
+) ([]memberspace.Entry, error) {
+	var entries []memberspace.Entry
+	for did, m := range f {
+		entries = append(entries, memberspace.Entry{DID: did, Member: m})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].DID < entries[j].DID })
+	return entries, nil
+}
+
 var members = fakeMembers{
 	reader:  {Read: true},
 	writer:  {Read: true, Write: true},
@@ -41,7 +54,7 @@ var members = fakeMembers{
 
 func parse(t *testing.T, raw string) spacepolicy.Config {
 	t.Helper()
-	cfg, err := memberspace.New(members).Parse(json.RawMessage(raw))
+	cfg, err := memberspace.New(members, spacepolicy.NoHooks{}).Parse(json.RawMessage(raw))
 	require.NoError(t, err)
 	return cfg
 }
@@ -54,7 +67,7 @@ func TestParse(t *testing.T) {
 	require.JSONEq(t, `{"$type":"com.atproto.memberspace.policy","publicRead":true,
 		"allowedApps":["https://app.example"]}`, string(raw), "unknown fields are dropped")
 
-	_, err = memberspace.New(members).Parse(json.RawMessage(`[1]`))
+	_, err = memberspace.New(members, spacepolicy.NoHooks{}).Parse(json.RawMessage(`[1]`))
 	require.ErrorIs(t, err, spacepolicy.ErrInvalidPolicy)
 }
 
@@ -123,9 +136,20 @@ func TestCheck(t *testing.T) {
 }
 
 func TestType(t *testing.T) {
-	p := memberspace.New(members)
+	p := memberspace.New(members, spacepolicy.NoHooks{})
 	require.Equal(t, memberspace.Type, p.Type())
 	cfg, err := p.Parse(json.RawMessage(`{"$type":"com.atproto.memberspace.policy"}`))
 	require.NoError(t, err)
 	require.Equal(t, memberspace.Type, cfg.Type())
+}
+
+func TestReadersListsMembersWithRead(t *testing.T) {
+	got, err := parse(t, `{"$type":"com.atproto.memberspace.policy"}`).Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{Users: []syntax.DID{reader, writer}}, got)
+
+	got, err = parse(t, `{"$type":"com.atproto.memberspace.policy","publicRead":true}`).
+		Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{Public: true}, got)
 }

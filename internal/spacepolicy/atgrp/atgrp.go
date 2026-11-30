@@ -13,6 +13,7 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // Type is the policy object's $type.
@@ -37,6 +38,7 @@ type Roles interface {
 
 // Policy is the org.atgrp.policy [spacepolicy.Policy].
 type Policy struct {
+	spacepolicy.NoHooks
 	roles Roles
 }
 
@@ -147,4 +149,13 @@ func (c Config) grants(held []RoleID, action spacepolicy.Action) bool {
 		}
 	}
 	return false
+}
+
+// Readers implements [spacepolicy.Config]: anyone under publicRead. Role
+// holders are not listed yet, so otherwise only the authority reads.
+func (c Config) Readers(
+	context.Context,
+	habitat_syntax.SpaceURI,
+) (spacepolicy.Audience, error) {
+	return spacepolicy.Audience{Public: c.Lexicon.PublicRead}, nil
 }

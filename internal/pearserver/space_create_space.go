@@ -10,7 +10,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -66,10 +66,6 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, spaces.ErrReservedSpace.Error(), nil)
 		return
 	}
-	if policy.Type == spaces.PolicyAtgrp {
-		writePolicyError(ctx, w, spaces.ErrUnsupportedPolicy)
-		return
-	}
 	skey, ok := parseSkeyInput(w, r, input.Skey)
 	if !ok {
 		return
@@ -89,8 +85,20 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	uri, err := p.memberManager.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
-	if errors.Is(err, manager.ErrSpaceAlreadyExists) {
+	var uri habitat_syntax.SpaceURI
+	if policy.Type == spaces.PolicyAtgrp {
+		// Only a group's own account creates its spaces here. A subject that
+		// isn't a group has no members space.
+		uri, err = p.groups.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
+		if errors.Is(err, spaces.ErrSpaceNotFound) {
+			httpx.WriteInvalidRequest(ctx, w, "the caller is not a group", err)
+			return
+		}
+	} else {
+		uri, err = p.lifecycle.Create(ctx, credInfo.Subject, spaceType, skey, policy)
+	}
+	if errors.Is(err, spacepolicy.ErrSpaceAlreadyExists) ||
+		errors.Is(err, spaces.ErrSpaceAlreadyExists) {
 		httpx.WriteError(ctx, w, "SpaceAlreadyExists", "" /* msg */, http.StatusBadRequest)
 		return
 	} else if err != nil {

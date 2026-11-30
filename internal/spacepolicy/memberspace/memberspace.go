@@ -26,6 +26,8 @@ type Member struct {
 
 // Members is a space's member list.
 type Members interface {
+	// ListMembers returns the space's members.
+	ListMembers(ctx context.Context, space habitat_syntax.SpaceURI) ([]Entry, error)
 	// GetMember returns did's entry in the space's member list, or false if
 	// did isn't on it.
 	GetMember(
@@ -37,11 +39,15 @@ type Members interface {
 
 // Policy is the memberspace [spacepolicy.Policy].
 type Policy struct {
+	spacepolicy.Hooks
 	members Members
 }
 
-// New returns the memberspace policy, which reads member lists from members.
-func New(members Members) Policy { return Policy{members: members} }
+// New returns the memberspace policy, which reads member lists from members
+// and keeps its published records with hooks.
+func New(members Members, hooks spacepolicy.Hooks) Policy {
+	return Policy{Hooks: hooks, members: members}
+}
 
 // Type implements [spacepolicy.Policy].
 func (Policy) Type() syntax.NSID { return Type }
@@ -122,4 +128,26 @@ func (c Config) checkMember(
 		return spacepolicy.Allow(), nil
 	}
 	return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
+}
+
+// Readers implements [spacepolicy.Config]: anyone under publicRead, otherwise
+// the members with read.
+func (c Config) Readers(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+) (spacepolicy.Audience, error) {
+	if c.Lexicon.PublicRead {
+		return spacepolicy.Audience{Public: true}, nil
+	}
+	entries, err := c.members.ListMembers(ctx, space)
+	if err != nil {
+		return spacepolicy.Audience{}, fmt.Errorf("list members: %w", err)
+	}
+	var users []syntax.DID
+	for _, e := range entries {
+		if e.Read {
+			users = append(users, e.DID)
+		}
+	}
+	return spacepolicy.Audience{Users: users}, nil
 }

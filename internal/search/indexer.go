@@ -17,6 +17,7 @@ import (
 	opensocial_api "github.com/habitat-network/habitat/api/opensocial"
 	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -32,7 +33,7 @@ type RepoSource interface {
 		limit int,
 	) ([]spaces.Record, *spacecommit.Commit, error)
 	ListRepoHeads(ctx context.Context) ([]spaces.RepoHead, error)
-	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
+	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceString) (bool, error)
 	GetRecord(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
@@ -42,22 +43,42 @@ type RepoSource interface {
 	) (*spaces.Record, error)
 }
 
-// PermSource is the part of [perms.Store] the [Indexer] resolves read access
-// with.
-type PermSource interface {
-	// ListUserSubjects lists the users holding role on space, flattening
-	// spaceRelations.
-	ListUserSubjects(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		role habitat_syntax.SpaceRole,
-	) ([]syntax.DID, error)
+// AccessSource is what the [Indexer] resolves read access with.
+type AccessSource interface {
+	// Readers lists who may read space under its policy. The space's
+	// authority is included.
+	Readers(ctx context.Context, space habitat_syntax.SpaceURI) (spacepolicy.Audience, error)
 	// ListDependentSpaces lists the spaces whose roles are granted, through
 	// spaceRelations, to holders of a role on space.
 	ListDependentSpaces(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
 	) ([]habitat_syntax.SpaceURI, error)
+}
+
+// DependentSpaces is the part of [perms.Store] that finds the spaces whose
+// access follows another space's.
+type DependentSpaces interface {
+	ListDependentSpaces(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+	) ([]habitat_syntax.SpaceURI, error)
+}
+
+// ReaderSource lists a space's readers. [spacepolicy.Enforcer] implements it.
+type ReaderSource interface {
+	Readers(ctx context.Context, space habitat_syntax.SpaceURI) (spacepolicy.Audience, error)
+}
+
+type accessSource struct {
+	DependentSpaces
+	ReaderSource
+}
+
+// NewAccessSource returns an [AccessSource] that lists readers with readers
+// and dependents with dependents.
+func NewAccessSource(dependents DependentSpaces, readers ReaderSource) AccessSource {
+	return accessSource{DependentSpaces: dependents, ReaderSource: readers}
 }
 
 const (
@@ -303,7 +324,7 @@ func (x *Indexer) CaughtUp(ctx context.Context, source RepoSource) (bool, error)
 // perms, until ctx is done. It sweeps on start and then every five minutes.
 // Indexing errors are logged and retried on the next notification or sweep,
 // so Run only returns ctx's error.
-func (x *Indexer) Run(ctx context.Context, source RepoSource, perms PermSource) error {
+func (x *Indexer) Run(ctx context.Context, source RepoSource, perms AccessSource) error {
 	m := getMetrics()
 	reg, err := m.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		o.ObserveInt64(m.queueSize, int64(x.backlog()))
@@ -330,7 +351,7 @@ func (x *Indexer) Run(ctx context.Context, source RepoSource, perms PermSource) 
 }
 
 // drain runs queued jobs until none are left or ctx is done.
-func (x *Indexer) drain(ctx context.Context, source RepoSource, perms PermSource) {
+func (x *Indexer) drain(ctx context.Context, source RepoSource, perms AccessSource) {
 	for ctx.Err() == nil {
 		j, st, ok := x.next()
 		if !ok {
@@ -345,7 +366,7 @@ func (x *Indexer) drain(ctx context.Context, source RepoSource, perms PermSource
 func (x *Indexer) runJob(
 	ctx context.Context,
 	source RepoSource,
-	perms PermSource,
+	perms AccessSource,
 	j job,
 	st *jobState,
 ) {
@@ -496,7 +517,7 @@ func (x *Indexer) staleWork(
 func (x *Indexer) indexRepo(
 	ctx context.Context,
 	source RepoSource,
-	perms PermSource,
+	perms AccessSource,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 ) error {
@@ -558,7 +579,7 @@ func (x *Indexer) indexRepo(
 // space that inherits roles from it.
 func (x *Indexer) queueAccessRefresh(
 	ctx context.Context,
-	perms PermSource,
+	perms AccessSource,
 	space habitat_syntax.SpaceURI,
 ) error {
 	dependents, err := perms.ListDependentSpaces(ctx, space)
@@ -575,7 +596,7 @@ func (x *Indexer) queueAccessRefresh(
 func (x *Indexer) refreshAccess(
 	ctx context.Context,
 	source RepoSource,
-	perms PermSource,
+	perms AccessSource,
 	space habitat_syntax.SpaceURI,
 ) error {
 	access, err := spaceAccess(ctx, source, perms, space)
@@ -586,22 +607,28 @@ func (x *Indexer) refreshAccess(
 }
 
 // spaceAccess resolves who may read space: anyone for an opensocial about
-// space; otherwise the users the perms store resolves as readers, and the
+// space; otherwise the readers the space's policy lists, and the
 // community roles its community.opensocial.access record names.
 func spaceAccess(
 	ctx context.Context,
 	source RepoSource,
-	perms PermSource,
+	perms AccessSource,
 	space habitat_syntax.SpaceURI,
 ) (Access, error) {
 	if space.SpaceType() == opensocial.AboutSpaceType {
 		return Access{Public: true}, nil
 	}
-	users, err := perms.ListUserSubjects(ctx, space, habitat_syntax.SpaceRoleReader)
+	audience, err := perms.Readers(ctx, space)
+	if errors.Is(err, spacepolicy.ErrSpaceDeleted) || errors.Is(err, spaces.ErrSpaceNotFound) {
+		return Access{}, nil
+	}
 	if err != nil {
 		return Access{}, fmt.Errorf("list readers: %w", err)
 	}
-	access := Access{Principals: Principals{Users: users}}
+	if audience.Public {
+		return Access{Public: true}, nil
+	}
+	access := Access{Principals: Principals{Users: audience.Users}}
 	rec, err := source.GetRecord(ctx, space, space.SpaceAuthority(), accessCollection, "self")
 	if errors.Is(err, spaces.ErrRecordNotFound) {
 		return access, nil

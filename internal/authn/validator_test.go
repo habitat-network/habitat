@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -22,6 +23,7 @@ import (
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -65,8 +67,9 @@ func TestValidator(t *testing.T) {
 
 	ps := perms.NewStore(db, sp, fga, os)
 
-	enforcer, err := policies.NewEnforcer(
-		sp, memberspace.NewStore(db), ps, "did:web:host.example",
+	_, enforcer, err := policies.NewHosted(
+		sp, memberspace.NewStore(db), ps, managedspace.Disabled{},
+		atgrp.NewStore(db, sp), "did:web:host.example",
 	)
 	require.NoError(t, err)
 	v := authn.NewValidator(
@@ -81,7 +84,7 @@ func TestValidator(t *testing.T) {
 		key, kid := newBindingKey(t)
 		token, err := utils.SpaceCredential(
 			hostKey,
-			"at://did:web:alice/space/test.space.type/abc",
+			"at:space/did:web:alice/test.space.type/abc",
 			utils.WithConfirmationKey(kid),
 		)
 		require.NoError(t, err)
@@ -91,7 +94,7 @@ func TestValidator(t *testing.T) {
 			cred, ok := v.Request(
 				authn.WithMethods(authn.ValidatorMethodSpaceCredential),
 				authn.WithSpace(
-					"at://did:web:alice/space/test.space.type/abc",
+					"at:space/did:web:alice/test.space.type/abc",
 					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)
@@ -104,7 +107,7 @@ func TestValidator(t *testing.T) {
 			cred, ok := v.Request(
 				authn.WithMethods(authn.ValidatorMethodSpaceCredential),
 				authn.WithSpace(
-					"at://did:web:alice/space/test.space.type/abcd",
+					"at:space/did:web:alice/test.space.type/abcd",
 					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)
@@ -119,7 +122,7 @@ func TestValidator(t *testing.T) {
 			cred, ok := v.Request(
 				authn.WithMethods(authn.ValidatorMethodOAuth),
 				authn.WithSpace(
-					"at://did:web:alice/space/test.space.type/abcd",
+					"at:space/did:web:alice/test.space.type/abcd",
 					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)

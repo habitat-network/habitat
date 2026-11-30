@@ -8,6 +8,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/gorilla/schema"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/emaildomain"
@@ -64,6 +65,8 @@ type PearServer struct {
 	permStore       perms.Store
 	enforcer        *spacepolicy.Enforcer
 	memberManager   *manager.Manager
+	lifecycle       *spacepolicy.Lifecycle
+	groups          *atgrp.Store
 	notifyStore     notify.Store
 	// webhookClient makes the confirmRegistration calls authorizeSpaceSync
 	// triggers. Endpoints are caller-supplied, so by default it only connects
@@ -123,6 +126,8 @@ func New(app *pearapp.App) *PearServer {
 		opensocialStore:       app.OpensocialStore,
 		permStore:             app.PermStore,
 		memberManager:         app.MemberManager,
+		lifecycle:             app.SpaceLifecycle,
+		groups:                app.Groups,
 		notifyStore:           app.NotifyStore,
 		clientMeta:            app.ClientMetadata,
 		mcpGatewayStore:       app.MCPGatewayStore,

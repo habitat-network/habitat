@@ -40,7 +40,9 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		nil, // validator
 		nil, // credential revocations
 		nil, // delegation tokens spent
-		nil, // simple store
+		nil, // member manager
+		nil, // space lifecycle
+		nil, // groups
 		nil, // mcp gateway store
 		nil, // llm store
 		nil, // pds forwarding

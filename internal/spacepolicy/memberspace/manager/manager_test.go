@@ -1,17 +1,23 @@
 package manager_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/fgastore"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
+	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
 
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -29,8 +35,23 @@ var (
 // look behind it.
 type testManager struct {
 	*manager.Manager
-	spaces spaces.Store
-	perms  perms.Store
+	lifecycle *spacepolicy.Lifecycle
+	spaces    spaces.Store
+	perms     perms.Store
+}
+
+func (m *testManager) CreateSpace(
+	ctx context.Context,
+	authority syntax.DID,
+	spaceType syntax.NSID,
+	skey habitat_syntax.SpaceKey,
+	policy spaces.Policy,
+) (habitat_syntax.SpaceURI, error) {
+	return m.lifecycle.Create(ctx, authority, spaceType, skey, policy)
+}
+
+func (m *testManager) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error {
+	return m.lifecycle.Delete(ctx, uri)
 }
 
 func newTestStore(t *testing.T) *testManager {
@@ -52,10 +73,33 @@ func newTestStore(t *testing.T) *testManager {
 		opensocial_testutil.WithSpaceStore(spacesStore),
 	)
 	permsStore := perms.NewStore(db, spacesStore, fga, os)
+	return buildManager(t, db, spacesStore, permsStore)
+}
+
+func buildManager(
+	t *testing.T,
+	db *gorm.DB,
+	spacesStore spaces.Store,
+	permsStore perms.Store,
+) *testManager {
+	t.Helper()
+	members := memberspace.NewStore(db)
+	publisher := memberspace.NewPublisher(spacesStore, members)
+	registry, _, err := policies.NewHosted(
+		spacesStore, members, permsStore, managedspace.Disabled{},
+		atgrp.NewStore(db, spacesStore), "did:web:host.example",
+	)
+	require.NoError(t, err)
 	return &testManager{
-		Manager: manager.NewManager(db, spacesStore, permsStore, memberspace.NewStore(db)),
-		spaces:  spacesStore,
-		perms:   permsStore,
+		Manager: manager.NewManager(db, spacesStore, permsStore, members, publisher),
+		lifecycle: spacepolicy.NewLifecycle(
+			db,
+			spacesStore,
+			registry,
+			perms.SpaceCleanup(permsStore),
+		),
+		spaces: spacesStore,
+		perms:  permsStore,
 	}
 }
 
@@ -70,7 +114,7 @@ func TestCreateSpace(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	require.Equal(t, "at://did:plc:org/space/network.habitat.group/my-group", uri.String())
+	require.Equal(t, "at:space/did:plc:org/network.habitat.group/my-group", uri.String())
 }
 
 func TestCreateSpace_AutoSkey(t *testing.T) {
@@ -84,7 +128,7 @@ func TestCreateSpace_AutoSkey(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	require.Contains(t, uri, "at://did:plc:org/space/network.habitat.group/")
+	require.Contains(t, uri, "at:space/did:plc:org/network.habitat.group/")
 }
 
 func TestCreateSpace_Duplicate(t *testing.T) {
@@ -106,7 +150,7 @@ func TestCreateSpace_Duplicate(t *testing.T) {
 		"dup",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
-	require.ErrorIs(t, err, manager.ErrSpaceAlreadyExists)
+	require.ErrorIs(t, err, spacepolicy.ErrSpaceAlreadyExists)
 }
 
 func TestAddMember_DuplicateIsIdempotent(t *testing.T) {
@@ -326,7 +370,7 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 		opensocial_testutil.WithSpaceStore(spacesStore),
 	)
 	permsStore := perms.NewStore(db, spacesStore, fga, os)
-	s := manager.NewManager(db, spacesStore, permsStore, memberspace.NewStore(db))
+	s := buildManager(t, db, spacesStore, permsStore)
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -429,7 +473,7 @@ func TestPublishMembersMirrorsTheMemberList(t *testing.T) {
 	require.NotContains(t, publishedMembers(t, s, uri), "did:plc:a")
 }
 
-func TestRepublishFollowsThePolicy(t *testing.T) {
+func TestSetPolicyFollowsThePolicy(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	uri, err := s.CreateSpace(ctx, orgID, groupType, "toggle", spaces.Policy{
@@ -439,17 +483,42 @@ func TestRepublishFollowsThePolicy(t *testing.T) {
 	require.NoError(t, s.PutMember(ctx, uri, "did:plc:a", memberspace.Member{Read: true}))
 	require.Empty(t, publishedMembers(t, s, uri), "nothing is published by default")
 
-	require.NoError(t, s.spaces.SetSpacePolicy(ctx, uri, spaces.Policy{
+	require.NoError(t, s.lifecycle.SetPolicy(ctx, uri, spaces.Policy{
 		Type: spaces.PolicyMemberSpace, PublishMembers: true,
 	}))
-	require.NoError(t, s.Republish(ctx, uri))
 	require.Contains(t, publishedMembers(t, s, uri), "did:plc:a")
 
-	require.NoError(t, s.spaces.SetSpacePolicy(ctx, uri, spaces.Policy{
+	require.NoError(t, s.lifecycle.SetPolicy(ctx, uri, spaces.Policy{
 		Type: spaces.PolicyMemberSpace,
 	}))
-	require.NoError(t, s.Republish(ctx, uri))
 	require.Empty(t, publishedMembers(t, s, uri), "turning publishing off removes the records")
+
+	// Leaving memberspace discards its member list and published records.
+	require.NoError(t, s.lifecycle.SetPolicy(ctx, uri, spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublishMembers: true, PublishPolicy: true,
+	}))
+	require.NoError(t, s.lifecycle.SetPolicy(ctx, uri, spaces.Policy{
+		Type: spaces.PolicyPersonalSpace,
+	}))
+	require.Empty(t, publishedMembers(t, s, uri))
+	entries, err := s.ListMembers(ctx, uri)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestManagedspacePublishesItsPolicy(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(ctx, orgID, groupType, "managed", spaces.Policy{
+		Type: spaces.PolicyManagedSpace, ManagingApp: "did:web:app.test#svc", PublishPolicy: true,
+	})
+	require.NoError(t, err)
+	collection := habitat_syntax.SpacePolicyCollection
+	records, err := s.spaces.ListRecords(ctx, uri, orgID, &collection)
+	require.NoError(t, err)
+	require.Len(t, records, 1, "publishPolicy publishes the policy record")
+
+	require.NoError(t, s.DeleteSpace(ctx, uri))
 }
 
 func TestMemberLosingWriteLeavesTheWriterSet(t *testing.T) {

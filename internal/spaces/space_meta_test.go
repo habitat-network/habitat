@@ -13,7 +13,7 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-const metaSpace = habitat_syntax.SpaceURI("at://did:plc:authority/space/network.habitat.group/main")
+const metaSpace = habitat_syntax.SpaceURI("at:space/did:plc:authority/network.habitat.group/main")
 
 func sampleMeta() spaces.SpaceMeta {
 	return spaces.SpaceMeta{
@@ -192,7 +192,7 @@ func TestReadSpaceMetaStar_Rejects(t *testing.T) {
 
 	t.Run("an unsupported policy is reported as such", func(t *testing.T) {
 		archive := metaArchive(t, meta,
-			[2]any{"policy", map[string]any{"$type": spaces.PolicyManagedSpace}})
+			[2]any{"policy", map[string]any{"$type": "com.example.other"}})
 		_, err := spaces.ReadSpaceMetaStar(bytes.NewReader(archive))
 		require.ErrorIs(t, err, spaces.ErrUnsupportedPolicy)
 	})

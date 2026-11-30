@@ -26,6 +26,7 @@ import (
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
 	"github.com/habitat-network/habitat/internal/mcpserver"
 	"github.com/habitat-network/habitat/internal/oauthserver"
+	"github.com/habitat-network/habitat/internal/search"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/habitat-network/habitat/internal/log"
@@ -299,7 +300,11 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	})
 	if app.SearchIndexer != nil {
 		eg.Go(func() error {
-			return app.SearchIndexer.Run(egCtx, app.SpacesStore, app.PermStore)
+			return app.SearchIndexer.Run(
+				egCtx,
+				app.SpacesStore,
+				search.NewAccessSource(app.PermStore, app.Enforcer),
+			)
 		})
 	}
 	eg.Go(func() error {
