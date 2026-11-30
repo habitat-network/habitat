@@ -48,6 +48,10 @@ func (p *PearServer) registerRoutes() {
 	p.router.HandleFunc("/xrpc/community.opensocial.assignRoles", p.AssignRoles)
 	p.router.HandleFunc("/xrpc/community.opensocial.ejectMember", p.EjectMember)
 
+	// Atmosphere Groups
+	p.router.HandleFunc("/xrpc/org.atgrp.requestJoin", p.AtgrpRequestJoin)
+	p.router.HandleFunc("/xrpc/org.atgrp.leaveGroup", p.AtgrpLeaveGroup)
+
 	// Search configuration
 	p.router.HandleFunc("/xrpc/network.habitat.search.listCollections", p.ListSearchCollections)
 	p.router.HandleFunc("/xrpc/network.habitat.search.addCollection", p.AddSearchCollection)
