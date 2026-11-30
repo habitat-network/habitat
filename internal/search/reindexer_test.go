@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
@@ -57,7 +58,8 @@ func setupReindex(t *testing.T) *reindexTest {
 	require.NoError(t, err)
 	permStore := perms.NewStore(gdb, store, fga, social)
 	_, enforcer, err := policies.NewHosted(
-		store, memberspace.NewStore(gdb), permStore, managedspace.Disabled{}, "did:plc:host")
+		store, memberspace.NewStore(gdb), permStore, managedspace.Disabled{},
+		atgrp.NewStore(gdb, store), "did:plc:host")
 	require.NoError(t, err)
 	return &reindexTest{
 		uid:    searchtest.NewUID(t),
