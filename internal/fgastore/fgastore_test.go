@@ -552,7 +552,7 @@ func TestEncodingHelpers_RoundTripEscapedIdentifiers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, did, parsedDID)
 
-	spaceURI := habitat_syntax.SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space")
+	spaceURI := habitat_syntax.SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space")
 	objectKey := SpaceObjectKey(spaceURI)
 	// Object keys hold the legacy URI encoding, so tuples written before the
 	// proposal 0016 URI migration stay reachable.
@@ -572,7 +572,7 @@ func TestEncodingHelpers_RoundTripEscapedIdentifiers(t *testing.T) {
 // format resolves to the same FGA object, so pre-0016 tuples and tuples written
 // after the migration describe the same space.
 func TestSpaceObjectKey_LegacyAndCurrentURIsShareOneKey(t *testing.T) {
-	current := habitat_syntax.SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space")
+	current := habitat_syntax.SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space")
 	legacy := habitat_syntax.SpaceURI("ats://did:plc:abc123/network.habitat.space/my-space")
 
 	require.Equal(t, SpaceObjectKey(current), SpaceObjectKey(legacy))
@@ -647,7 +647,7 @@ func TestOrgMemberUsersetString(t *testing.T) {
 }
 
 func TestSpaceUsersetString(t *testing.T) {
-	uri := habitat_syntax.SpaceURI("at://did:plc:abc/space/network.habitat.space/my-space")
+	uri := habitat_syntax.SpaceURI("at:space/did:plc:abc/network.habitat.space/my-space")
 	result := SpaceUsersetString(uri, RelationSpaceReader)
 	require.Equal(
 		t,

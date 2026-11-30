@@ -33,7 +33,7 @@ type RepoSource interface {
 		limit int,
 	) ([]spaces.Record, *spacecommit.Commit, error)
 	ListRepoHeads(ctx context.Context) ([]spaces.RepoHead, error)
-	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
+	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceString) (bool, error)
 	GetRecord(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,

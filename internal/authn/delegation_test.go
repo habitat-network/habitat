@@ -60,7 +60,7 @@ func TestDelegationTokenVerifier(t *testing.T) {
 	// Owned by a different DID than the acting user below, so that
 	// perms.Store's implicit space-owner grant doesn't mask the
 	// "no permission" cases.
-	space := habitat_syntax.SpaceURI("at://did:web:space-owner.com/space/com.test.space/abc")
+	space := habitat_syntax.SpaceURI("at:space/did:web:space-owner.com/com.test.space/abc")
 	user := syntax.DID("did:web:pear.com")
 
 	t.Run("has permission", func(t *testing.T) {
@@ -152,7 +152,7 @@ func TestDelegationTokenVerifier(t *testing.T) {
 		require.NoError(t, err)
 		_, err = newTestDelegator(t, WithDirectory(dir)).Verify(
 			t.Context(), token,
-			habitat_syntax.SpaceURI("at://did:web:space-owner.com/space/com.test.space/other"),
+			habitat_syntax.SpaceURI("at:space/did:web:space-owner.com/com.test.space/other"),
 		)
 		require.ErrorIs(t, err, authn.ErrInvalidDelegationToken)
 	})

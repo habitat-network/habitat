@@ -32,10 +32,10 @@ var ErrRepoNotRemote = errors.New("repo is not a remote writer of the space")
 // soft-deleted by a delete, so the log keeps the delete.
 type spaceRemoteRecord struct {
 	// SpaceRef holds the parts of Space and is the key.
-	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
-	Repo       syntax.DID              `gorm:"primaryKey"`
-	Collection syntax.NSID             `gorm:"primaryKey"`
-	Rkey       syntax.RecordKey        `gorm:"primaryKey"`
+	SpaceRef   habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
+	Repo       syntax.DID                   `gorm:"primaryKey"`
+	Collection syntax.NSID                  `gorm:"primaryKey"`
+	Rkey       syntax.RecordKey             `gorm:"primaryKey"`
 	// Value is the record's DAG-CBOR encoding.
 	Value []byte
 	Cid   string
@@ -56,8 +56,8 @@ type spaceRemoteRecord struct {
 // which is checked against the repo's commit.
 type spaceRemoteSync struct {
 	// SpaceRef holds the parts of Space and is the key
-	SpaceRef  habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
-	Repo      syntax.DID              `gorm:"primaryKey"`
+	SpaceRef  habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
+	Repo      syntax.DID                   `gorm:"primaryKey"`
 	Rev       syntax.TID
 	State     []byte
 	UpdatedAt time.Time
@@ -140,11 +140,11 @@ func (s *store) GetRemoteRepo(
 // ListRemoteReposBehind implements [Store].
 func (s *store) ListRemoteReposBehind(ctx context.Context) ([]RemoteRepo, error) {
 	var rows []struct {
-		habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
-		Repo                    syntax.DID
-		ReportedRev             syntax.TID
-		SyncedRev               *syntax.TID
-		State                   []byte
+		habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
+		Repo                         syntax.DID
+		ReportedRev                  syntax.TID
+		SyncedRev                    *syntax.TID
+		State                        []byte
 	}
 	err := s.db.WithContext(ctx).Table("space_repos AS r").
 		Select("r.space_owner, r.space_type, r.space_skey, r.repo, r.rev AS reported_rev, s.rev AS synced_rev, s.state").
@@ -201,7 +201,7 @@ func (s *store) ApplyRemoteSync(
 			}
 		}
 		return tx.Save(&spaceRemoteSync{
-			SpaceRef: space.Ref(),
+			SpaceRef: habitat_syntax.ToModel(space),
 			Repo:     repo,
 			Rev:      sync.Rev,
 			State:    sync.State.State(),
@@ -249,7 +249,7 @@ func applyRemoteOp(
 			"value", "cid", "prev_cid", "rev", "seq", "updated_at", "deleted_at",
 		}),
 	}).Create(&spaceRemoteRecord{
-		SpaceRef:   space.Ref(),
+		SpaceRef:   habitat_syntax.ToModel(space),
 		Repo:       repo,
 		Collection: op.Collection,
 		Rkey:       op.Rkey,

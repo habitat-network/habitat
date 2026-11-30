@@ -84,7 +84,7 @@ func TestValidator(t *testing.T) {
 		key, kid := newBindingKey(t)
 		token, err := utils.SpaceCredential(
 			hostKey,
-			"at://did:web:alice/space/test.space.type/abc",
+			"at:space/did:web:alice/test.space.type/abc",
 			utils.WithConfirmationKey(kid),
 		)
 		require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestValidator(t *testing.T) {
 			cred, ok := v.Request(
 				authn.WithMethods(authn.ValidatorMethodSpaceCredential),
 				authn.WithSpace(
-					"at://did:web:alice/space/test.space.type/abc",
+					"at:space/did:web:alice/test.space.type/abc",
 					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)
@@ -107,7 +107,7 @@ func TestValidator(t *testing.T) {
 			cred, ok := v.Request(
 				authn.WithMethods(authn.ValidatorMethodSpaceCredential),
 				authn.WithSpace(
-					"at://did:web:alice/space/test.space.type/abcd",
+					"at:space/did:web:alice/test.space.type/abcd",
 					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)
@@ -122,7 +122,7 @@ func TestValidator(t *testing.T) {
 			cred, ok := v.Request(
 				authn.WithMethods(authn.ValidatorMethodOAuth),
 				authn.WithSpace(
-					"at://did:web:alice/space/test.space.type/abcd",
+					"at:space/did:web:alice/test.space.type/abcd",
 					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)

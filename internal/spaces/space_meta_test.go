@@ -13,7 +13,7 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-const metaSpace = habitat_syntax.SpaceURI("at://did:plc:authority/space/network.habitat.group/main")
+const metaSpace = habitat_syntax.SpaceURI("at:space/did:plc:authority/network.habitat.group/main")
 
 func sampleMeta() spaces.SpaceMeta {
 	return spaces.SpaceMeta{

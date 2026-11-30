@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	spaceA = habitat_syntax.SpaceURI("at://did:plc:org/space/network.habitat.test/a")
-	spaceB = habitat_syntax.SpaceURI("at://did:plc:org/space/network.habitat.test/b")
+	spaceA = habitat_syntax.SpaceURI("at:space/did:plc:org/network.habitat.test/a")
+	spaceB = habitat_syntax.SpaceURI("at:space/did:plc:org/network.habitat.test/b")
 	alice  = syntax.DID("did:plc:alice")
 )
 

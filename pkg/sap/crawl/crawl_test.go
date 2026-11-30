@@ -138,7 +138,7 @@ func (r *recorder) Check(
 func TestCrawlerBackfillsSession(t *testing.T) {
 	t.Parallel()
 
-	space := "at://did:plc:owner/space/network.habitat.space/s1"
+	space := "at:space/did:plc:owner/network.habitat.space/s1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/xrpc/network.habitat.space.listSpaces":
@@ -256,7 +256,7 @@ func TestCrawlerRunCompleteThenRestart(t *testing.T) {
 func TestCrawlerRestartResetsErroredCrawl(t *testing.T) {
 	t.Parallel()
 
-	space := "at://did:plc:owner/space/network.habitat.space/s1"
+	space := "at:space/did:plc:owner/network.habitat.space/s1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/xrpc/network.habitat.space.listSpaces":
@@ -317,7 +317,7 @@ func TestDetachCancel(t *testing.T) {
 func TestCrawlerEnumerateReposError(t *testing.T) {
 	t.Parallel()
 
-	space := "at://did:plc:owner/space/network.habitat.space/s1"
+	space := "at:space/did:plc:owner/network.habitat.space/s1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/xrpc/network.habitat.space.listSpaces":
@@ -349,7 +349,7 @@ func TestCrawlerEnumerateReposError(t *testing.T) {
 func TestCrawlerNotifyRegistration(t *testing.T) {
 	t.Parallel()
 
-	space := "at://did:plc:owner/space/network.habitat.space/s1"
+	space := "at:space/did:plc:owner/network.habitat.space/s1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/xrpc/network.habitat.space.listSpaces":
@@ -394,7 +394,7 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 // listRepos rev/hash against the tracker (so drift requeues) instead of only
 // tracking newly-seen repos.
 func TestCrawlerChecksRepoRevAndHash(t *testing.T) {
-	space := habitat_syntax.SpaceURI("at://did:web:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:web:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:web:alice")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -431,7 +431,7 @@ func TestCrawlerChecksRepoRevAndHash(t *testing.T) {
 // that predates repoRev reports only the deprecated rev, and the crawl still
 // checks it rather than treating the repo as having no revision.
 func TestCrawlerChecksDeprecatedRev(t *testing.T) {
-	space := habitat_syntax.SpaceURI("at://did:web:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:web:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:web:alice")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -470,7 +470,7 @@ func TestCrawlerChecksDeprecatedRev(t *testing.T) {
 func TestCrawlerTrackSpace(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:web:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:web:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:web:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

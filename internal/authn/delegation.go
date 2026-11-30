@@ -84,7 +84,7 @@ func (d *DelegationTokenVerifier) Verify(
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInvalidDelegationToken, err)
 	}
-	if subj != space {
+	if subj.Canonical() != space.Canonical() {
 		return "", fmt.Errorf("%w: token is for another space", ErrInvalidDelegationToken)
 	}
 	issuer, _ /* issuer must exist from verification */ := parsed.Claims.GetIssuer()

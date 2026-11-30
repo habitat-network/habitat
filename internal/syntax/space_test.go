@@ -21,8 +21,8 @@ func TestSpaceKey(t *testing.T) {
 
 func TestConstructSpaceURI(t *testing.T) {
 	uri := ConstructSpaceURI("did:plc:abc123", "network.habitat.space", "my-space")
-	require.Equal(t, SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space"), uri)
-	require.Equal(t, "at://did:plc:abc123/space/network.habitat.space/my-space", uri.String())
+	require.Equal(t, SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space"), uri)
+	require.Equal(t, "at:space/did:plc:abc123/network.habitat.space/my-space", uri.String())
 	require.Equal(t, "did:plc:abc123", uri.SpaceAuthority().String())
 	require.Equal(t, "network.habitat.space", uri.SpaceType().String())
 	require.Equal(t, SpaceKey("my-space"), uri.SpaceKey())
@@ -55,7 +55,7 @@ func TestParseSpaceURI(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(
 			t,
-			SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space_1"),
+			SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space_1"),
 			uri,
 		)
 		require.Equal(t, "did:plc:abc123", uri.SpaceAuthority().String())
@@ -70,7 +70,7 @@ func TestParseSpaceURI(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(
 			t,
-			SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space_1"),
+			SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space_1"),
 			uri,
 		)
 		require.Equal(t, "did:plc:abc123", uri.SpaceAuthority().String())
@@ -108,7 +108,7 @@ func TestSpaceURIAccessorsReturnEmptyForInvalidURI(t *testing.T) {
 }
 
 func TestSpaceURICanonicalAndLegacy(t *testing.T) {
-	current := SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space")
+	current := SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space")
 	legacy := SpaceURI("ats://did:plc:abc123/network.habitat.space/my-space")
 	atSpace := SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space")
 
@@ -129,7 +129,7 @@ func TestSpaceURICanonicalAndLegacy(t *testing.T) {
 
 func TestConstructSpaceRecordURI(t *testing.T) {
 	uri := ConstructSpaceRecordURI(
-		"at://did:plc:abc123/space/network.habitat.space/my-space",
+		SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space"),
 		"did:plc:repo456",
 		"network.habitat.note",
 		"rkey789",
@@ -160,7 +160,7 @@ func TestParseSpaceRecordURI(t *testing.T) {
 		require.Equal(t, "rkey789", uri.Rkey().String())
 		require.Equal(
 			t,
-			SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space"),
+			SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space"),
 			uri.SpaceURI(),
 		)
 	})
@@ -190,7 +190,7 @@ func TestParseSpaceRecordURI(t *testing.T) {
 		require.Equal(
 			t,
 			SpaceRecordURI(
-				"at://did:plc:abc123/space/network.habitat.space/my-space/did:plc:repo456/network.habitat.note/rkey789",
+				"at:space/did:plc:abc123/network.habitat.space/my-space/did:plc:repo456/network.habitat.note/rkey789",
 			),
 			uri,
 		)
@@ -204,7 +204,7 @@ func TestParseSpaceRecordURI(t *testing.T) {
 		require.Equal(
 			t,
 			SpaceRecordURI(
-				"at://did:plc:abc123/space/network.habitat.space/my-space/did:plc:repo456/network.habitat.note/rkey789",
+				"at:space/did:plc:abc123/network.habitat.space/my-space/did:plc:repo456/network.habitat.note/rkey789",
 			),
 			uri,
 		)
@@ -279,7 +279,7 @@ func TestSpaceRecordURI_SpaceURI(t *testing.T) {
 		)
 		require.Equal(
 			t,
-			SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space"),
+			SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space"),
 			uri.SpaceURI(),
 		)
 		require.Equal(t, "did:plc:abc123", uri.SpaceOwner().String())
@@ -293,7 +293,7 @@ func TestSpaceRecordURI_SpaceURI(t *testing.T) {
 		)
 		require.Equal(
 			t,
-			SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space"),
+			SpaceURI("at:space/did:plc:abc123/network.habitat.space/my-space"),
 			uri.SpaceURI(),
 		)
 		require.Equal(t, "did:plc:abc123", uri.SpaceOwner().String())

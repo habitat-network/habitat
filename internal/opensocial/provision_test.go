@@ -134,7 +134,7 @@ func (f failAcceptanceStore) WithTx(tx *gorm.DB) spaces.Store {
 
 func (f failAcceptanceStore) PutRecord(
 	ctx context.Context,
-	space habitat_syntax.SpaceURI,
+	space habitat_syntax.SpaceString,
 	owner syntax.DID,
 	collection syntax.NSID,
 	rkey syntax.RecordKey,
