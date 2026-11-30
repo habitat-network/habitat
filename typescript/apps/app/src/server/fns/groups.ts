@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { DidString, NsidString, SpaceRefString } from "@atproto/syntax";
-import { com, community } from "api";
+import { com, community, network } from "api";
 import { Effect, Schema } from "effect";
 import { isConnectedOrg } from "@/db";
 import { BadRequest } from "@/server/effect/errors";
@@ -14,7 +14,6 @@ import { runEffect } from "@/server/effect/run";
 import { asManager, Database, Habitat } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import {
-  confirm,
   ensureInbox,
   joinAtgrp,
   leaveAtgrp,
@@ -193,11 +192,11 @@ export const ALL_ACTIONS = [
   "mcp.configure",
 ];
 
-// createGroup creates an org.atgrp group with the member as its admin
-// (network.habitat.group.createGroup, which gives the creator a membership
-// with the admin and member roles), then confirms that membership, so the
-// group shows up in their own list the same way it does for an invited
-// member. Managing it takes a group session, which the member connects next.
+// createGroup mints a new group with the member as its admin, then writes
+// the member's own acceptance record, so the group shows up in their own
+// list the same way it does for an invited member. New groups stay on the
+// legacy records until docs, files and apps work in org.atgrp groups; then
+// creating one moves to group OAuth's prompt=create.
 export const createGroup = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -216,17 +215,11 @@ export const createGroup = createServerFn({ method: "POST" })
         const habitat = yield* Habitat;
         const handle = data.handle.trim().toLowerCase();
         if (!handle) return yield* new BadRequest({ message: "Pick a handle" });
-        const name = data.name.trim() || handle;
-        const { group: org } = yield* habitat
-          .call<{ group: string }>(
+        const { org } = yield* habitat
+          .xrpc(
             did,
-            "network.habitat.group.createGroup",
-            "POST",
-            {
-              handle,
-              displayName: name,
-              description: data.description?.trim() || undefined,
-            },
+            network.habitat.opensocial.createOrg.main,
+            { body: { handle } },
             yield* viaInstance,
           )
           .pipe(
@@ -238,7 +231,21 @@ export const createGroup = createServerFn({ method: "POST" })
                 : e,
             ),
           );
-        yield* confirm(did, org);
+        yield* accept(did, org);
+        if (data.name.trim()) {
+          yield* habitat.xrpc(
+            did,
+            community.opensocial.updateProfile.main,
+            {
+              body: {
+                org: org as DidString,
+                name: data.name.trim(),
+                description: data.description?.trim() || undefined,
+              },
+            },
+            viaGroup(org),
+          );
+        }
         yield* refreshMemberships();
         yield* Effect.logInfo("created group", { org, handle });
         return { org };
