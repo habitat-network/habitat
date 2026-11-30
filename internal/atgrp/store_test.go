@@ -41,7 +41,11 @@ func testGroupStoreWithNotifications(
 		spaces_testutil.WithNotifier(notifications),
 	)
 	_, err := repo.CreateSpace(
-		t.Context(), testGroup, MembersSpaceType, "self", spaces.Policy{Type: spaces.PolicyRelationSpace},
+		t.Context(),
+		testGroup,
+		MembersSpaceType,
+		"self",
+		spaces.Policy{Type: spaces.PolicyRelationSpace},
 	)
 	require.NoError(t, err)
 	s := NewStore(db, repo)
@@ -273,7 +277,11 @@ func TestScopeNarrowingUsesCurrentRoleAndPolicy(t *testing.T) {
 	ctx := t.Context()
 	space := habitat_syntax.ConstructSpaceURI(testGroup, "org.example.forum", "hidden")
 	_, err := repo.CreateSpace(
-		ctx, testGroup, space.SpaceType(), space.Skey(), spaces.Policy{Type: spaces.PolicyRelationSpace},
+		ctx,
+		testGroup,
+		space.SpaceType(),
+		space.Skey(),
+		spaces.Policy{Type: spaces.PolicyRelationSpace},
 	)
 	require.NoError(t, err)
 	policy := spaces.Policy{
