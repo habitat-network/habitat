@@ -29,9 +29,9 @@ type RoleID string
 
 // Roles resolves group membership.
 type Roles interface {
-	// MemberRoles returns the roles member holds in group: those of a
-	// membership the member has confirmed, plus the group's default roles.
-	// A non-member holds none.
+	// MemberRoles returns the live roles from the group-authored membership.
+	// Confirmation affects the roster only. Defaults are selected at admission
+	// and do not imply a grant at request time. A non-member holds no roles.
 	MemberRoles(ctx context.Context, group, member syntax.DID) ([]RoleID, error)
 }
 
