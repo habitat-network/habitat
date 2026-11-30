@@ -12,7 +12,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
-	"github.com/multiformats/go-multihash"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -1092,25 +1091,11 @@ func (s *store) PutRecord(
 	} else if !ok {
 		return "", nil, ErrSpaceNotFound
 	}
-	span.SetAttributes(attribute.Int("habitat.record.cbor_bytes", len(value)))
-	// value is already validated and CBOR-encoded by [MarshalRecord]; decode
-	// it back to structured atdata types so the blobs it references can be
-	// extracted for the ref table below.
-	parsed, err := atdata.UnmarshalCBOR(value)
-	if err != nil {
-		return "", nil, fmt.Errorf("failed to decode record: %w", err)
-	}
-	blobs := atdata.ExtractBlobs(parsed)
-
-	newCid, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(value)
-	if err != nil {
-		return "", nil, fmt.Errorf("failed to compute cid: %w", err)
-	}
+	span.SetAttributes(attribute.Int("habitat.record.cbor_bytes", len(value.cbor)))
+	// value carries everything derived from the record bytes, computed once by
+	// [MarshalRecord]: its CID, JSON form, and blob references.
+	newCid := value.cid
 	newCidStr := newCid.String()
-	valueJSON, err := cborToJSON(value)
-	if err != nil {
-		return "", nil, err
-	}
 
 	var recordURI habitat_syntax.SpaceRecordURI
 	var newRev syntax.TID
@@ -1164,7 +1149,7 @@ func (s *store) PutRecord(
 
 		// Clear this record's prior blob references and set them to exactly
 		// what its new value references.
-		if err := setBlobRefs(tx, spaceURI, repo, collection, rkey, blobs); err != nil {
+		if err := setBlobRefs(tx, spaceURI, repo, collection, rkey, value.blobs); err != nil {
 			return err
 		}
 
@@ -1174,7 +1159,7 @@ func (s *store) PutRecord(
 			SpaceRef:   spaceURI.Ref(),
 			Collection: collection,
 			Rkey:       rkey,
-			ValueJSON:  valueJSON,
+			ValueJSON:  value.json,
 			Rev:        tid,
 			PrevCid:    existing.Cid,
 			Cid:        newCidStr,
@@ -1884,18 +1869,7 @@ func (s *store) ApplyWrites(
 				if w.Action == WriteUpdate && !exists {
 					return fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
 				}
-				newCid, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(w.Value)
-				if err != nil {
-					return fmt.Errorf("failed to compute cid: %w", err)
-				}
-				parsed, err := atdata.UnmarshalCBOR(w.Value)
-				if err != nil {
-					return fmt.Errorf("failed to decode record: %w", err)
-				}
-				valueJSON, err := cborToJSON(w.Value)
-				if err != nil {
-					return err
-				}
+				newCid := w.Value.cid
 				results[i] = WriteResult{URI: uri, Cid: &newCid}
 				if exists {
 					if existing.Cid == newCid.String() {
@@ -1911,7 +1885,7 @@ func (s *store) ApplyWrites(
 					SpaceRef:   spaceURI.Ref(),
 					Collection: w.Collection,
 					Rkey:       rkey,
-					ValueJSON:  valueJSON,
+					ValueJSON:  w.Value.json,
 					Rev:        rev,
 					PrevCid:    existing.Cid,
 					Cid:        newCid.String(),
@@ -1919,7 +1893,7 @@ func (s *store) ApplyWrites(
 					return fmt.Errorf("failed to save record: %w", err)
 				}
 				if err := setBlobRefs(tx, spaceURI, repo, w.Collection, rkey,
-					atdata.ExtractBlobs(parsed)); err != nil {
+					w.Value.blobs); err != nil {
 					return err
 				}
 			case WriteDelete:
