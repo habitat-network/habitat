@@ -4,9 +4,10 @@ import { Effect } from "effect";
 import { BadRequest, HabitatError } from "@/server/effect/errors";
 import { requireOrg } from "@/server/effect/member";
 import { runHandler } from "@/server/effect/run";
-import { attempt, Habitat } from "@/server/effect/services";
-import { createFileSpace, putFileRecord } from "@/server/files/files.server";
-import { requireConnected } from "@/server/groups";
+import { Habitat } from "@/server/effect/services";
+import { FILE_SPACE_TYPE, putFileRecord } from "@/server/files/files.server";
+import { createGroupSpace } from "@/server/groupSpaces";
+import { groupKind, requireConnected } from "@/server/groups";
 import { MAX_FILE_BYTES, formatBytes } from "@/lib/files";
 
 // POST /api/upload?org=<group DID>&name=<file name> with the file's bytes as
@@ -46,9 +47,10 @@ export const Route = createFileRoute("/api/upload")({
               request.headers.get("content-type") || "application/octet-stream";
 
             const habitat = yield* Habitat;
-            const session = yield* habitat.session(org);
-            const space = yield* attempt(org, "files.createSpace", () =>
-              createFileSpace(session, org),
+            const space = yield* createGroupSpace(
+              org,
+              yield* groupKind(did, org),
+              FILE_SPACE_TYPE,
             );
             const { blob } = yield* habitat
               .uploadBlob(org, bytes, mimeType)

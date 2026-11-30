@@ -12,7 +12,9 @@ import {
   it,
   vi,
 } from "vitest";
+import { deleteConnectedOrg, getDb, upsertConnectedOrg } from "@/db";
 import { AppEnv, Habitat, makeHabitat } from "@/server/effect/services";
+import { createGroupSpace } from "@/server/groupSpaces";
 import {
   deleteGroupRecord,
   ensureInbox,
@@ -45,9 +47,10 @@ interface Call {
 const server = setupServer();
 let calls: Call[] = [];
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
-beforeEach(() => {
+beforeEach(async () => {
   calls = [];
   managers.clear();
+  await deleteConnectedOrg(getDb(env), ORG);
 });
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
@@ -118,6 +121,68 @@ describe("putGroupRecord", () => {
       cause: { reasons: [{ error: { _tag: "NotManaging", org: ORG } }] },
     });
     expect(calls).toEqual([]);
+  });
+
+  it("writes through the group's own session when the member connected or created it", async () => {
+    await upsertConnectedOrg(getDb(env), {
+      orgDid: ORG,
+      name: "Gardeners",
+      connectedBy: MEMBER,
+    });
+    answer();
+    const exit = await run(
+      putGroupRecord(MEMBER, ORG, META, "org.atgrp.about", "self", {}),
+    );
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(calls.map((c) => [c.path, c.as, c.manager])).toEqual([
+      ["/xrpc/com.atproto.space.putRecord", ORG, null],
+    ]);
+  });
+
+  it("doesn't lend the group's own session to a member who didn't make it", async () => {
+    await upsertConnectedOrg(getDb(env), {
+      orgDid: ORG,
+      name: "Gardeners",
+      connectedBy: "did:web:bob.example",
+    });
+    answer();
+    const exit = await run(
+      putGroupRecord(MEMBER, ORG, META, "org.atgrp.about", "self", {}),
+    );
+    expect(exit).toMatchObject({
+      _tag: "Failure",
+      cause: { reasons: [{ error: { _tag: "NotManaging", org: ORG } }] },
+    });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("createGroupSpace", () => {
+  it("creates an org.atgrp group's space as the group, readable by its members", async () => {
+    answer(() =>
+      HttpResponse.json({ space: `at:space/${ORG}/network.habitat.drop/x` }),
+    );
+    const exit = await run(
+      createGroupSpace(ORG, "atgrp", "network.habitat.drop"),
+    );
+    expect(exit).toMatchObject({
+      _tag: "Success",
+      value: `at:space/${ORG}/network.habitat.drop/x`,
+    });
+    expect(calls).toEqual([
+      {
+        path: "/xrpc/com.atproto.space.createSpace",
+        as: ORG,
+        manager: null,
+        body: {
+          spaceType: "network.habitat.drop",
+          policy: {
+            $type: "org.atgrp.policy",
+            grants: [{ role: "member", read: true }],
+          },
+        },
+      },
+    ]);
   });
 });
 

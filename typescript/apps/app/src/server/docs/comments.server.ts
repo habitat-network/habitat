@@ -126,13 +126,15 @@ function isSpaceAlreadyExists(err: unknown): boolean {
 // with them would otherwise fail both steps and leave them unable to
 // comment at all.
 //
-// Org docs differ only in how the space is created: they reach
-// community.opensocial.createSpace through Atproto-Proxy as the member,
+// Legacy group docs (isOrg) differ only in how the space is created: they
+// reach community.opensocial.createSpace through Atproto-Proxy as the member,
 // exactly as createDocSpace does for the doc space itself, with no roles —
 // access comes from the doc space's relations, not org membership. The
 // relations are still set as the owner, which for an org doc is the org's
 // own session (see functions.ts's managementClient): the member who
 // created the space holds nothing on it.
+// An org.atgrp group's doc creates it as the owner like a personal doc, so
+// its callers pass isOrg false.
 export async function ensureCommentsSpace(
   client: HabitatClient,
   docId: string,

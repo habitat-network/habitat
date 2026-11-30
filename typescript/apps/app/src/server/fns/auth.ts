@@ -11,7 +11,7 @@ import {
 } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
-import { ensureInbox } from "@/server/groupWrites";
+import { confirm, ensureInbox } from "@/server/groupWrites";
 import { readGroupProfile } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
@@ -30,6 +30,7 @@ import { followOrg } from "@/server/stream";
 const authorize = Effect.fn("authorize")(function* (
   loginHint: string,
   state: OAuthAppState,
+  prompt?: "create",
 ) {
   const oauth = yield* OAuth;
   const url = yield* Effect.tryPromise({
@@ -37,6 +38,7 @@ const authorize = Effect.fn("authorize")(function* (
       oauth.authorize(loginHint, {
         scope: OAUTH_SCOPE,
         state: JSON.stringify(state),
+        prompt,
       }),
     catch: (cause) =>
       new BadRequest({
@@ -106,6 +108,25 @@ export const startManageConnect = createServerFn({ method: "POST" })
     ),
   );
 
+// startCreateGroup begins creating an org.atgrp group: pear's create-group
+// page asks for the group's name and handle, signs the member in, creates
+// the group with them as its admin, and redirects back to /oauth/callback
+// with a session for the group.
+export const startCreateGroup = createServerFn({ method: "POST" }).handler(() =>
+  runEffect(
+    "auth.startCreateGroup",
+    Effect.gen(function* () {
+      const did = yield* currentMember;
+      const env = yield* AppEnv;
+      return yield* authorize(
+        env.APP_HABITAT_URL,
+        { kind: "create", memberDid: did },
+        "create",
+      );
+    }),
+  ),
+);
+
 // pendingAppState reads which flow an OAuth callback belongs to before the
 // callback is handled, because a member's group session has to be stored
 // apart from everyone else's (createOAuthClient's manager).
@@ -133,6 +154,8 @@ const pendingAppState = Effect.fn("pendingAppState")(function* (
 //   then records the group as connected.
 // - A manage connect checks the same, and keeps the session as the one that
 //   member manages the group with.
+// - A group create keeps the new group's session as its own, which its
+//   creator also manages it with, and confirms the creator's membership.
 //
 // A connected group's stream starts at once: best-effort, since a hiccup
 // there shouldn't fail the connect (the cron run starts it anyway).
@@ -177,6 +200,20 @@ export const completeOAuth = createServerFn({ method: "POST" })
         }
 
         if (session.data.did !== appState.memberDid) return { to: "/login" };
+        if (appState.kind === "create") {
+          const org = oauthSession.did;
+          yield* connectOrg(org, appState.memberDid);
+          // The creator's confirmation puts the group on their own list.
+          yield* confirm(appState.memberDid, org);
+          yield* refreshMemberships().pipe(
+            Effect.catch((e) => Effect.logWarning("listing groups failed", e)),
+          );
+          yield* Effect.logInfo("created group", {
+            org,
+            by: appState.memberDid,
+          });
+          return { to: `/g/${encodeURIComponent(org)}/files` };
+        }
         if (appState.kind === "manage") {
           if (oauthSession.did !== appState.orgDid) {
             return yield* new Forbidden({
@@ -197,20 +234,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
           });
         }
         const org = oauthSession.did;
-        const profile = yield* readGroupProfile(org, org);
-        const db = yield* Database;
-        yield* Effect.promise(() =>
-          upsertConnectedOrg(db, {
-            orgDid: org,
-            name: profile.name ?? org,
-            connectedBy: appState.memberDid,
-          }),
-        );
-        // Follow the group's stream from now on: it replays every record
-        // the group can read into D1, then follows it live.
-        yield* Effect.tryPromise(() => followOrg(env, org)).pipe(
-          Effect.catch((e) => Effect.logWarning("following group failed", e)),
-        );
+        yield* connectOrg(org, appState.memberDid);
         yield* Effect.logInfo("group connected", {
           org,
           by: appState.memberDid,
@@ -219,6 +243,30 @@ export const completeOAuth = createServerFn({ method: "POST" })
       }),
     ),
   );
+
+// connectOrg records that the app holds org's own session, made through
+// member, and starts following the group's stream: it replays every record
+// the group can read into D1, then follows it live. Following is
+// best-effort, since a hiccup there shouldn't fail the connect (the cron
+// run starts it anyway).
+const connectOrg = Effect.fn("connectOrg")(function* (
+  org: string,
+  member: string,
+) {
+  const env = yield* AppEnv;
+  const db = yield* Database;
+  const profile = yield* readGroupProfile(org, org);
+  yield* Effect.promise(() =>
+    upsertConnectedOrg(db, {
+      orgDid: org,
+      name: profile.name ?? org,
+      connectedBy: member,
+    }),
+  );
+  yield* Effect.tryPromise(() => followOrg(env, org)).pipe(
+    Effect.catch((e) => Effect.logWarning("following group failed", e)),
+  );
+});
 
 export interface Member {
   did: string;

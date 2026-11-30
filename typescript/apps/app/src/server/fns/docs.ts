@@ -30,14 +30,14 @@ import {
   deleteUserGrant,
   docRole,
   listUserGrants,
-  orgMembersSpaceUri,
   type DocRole,
 } from "@/server/docs/docs.server";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { currentMember, requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, attempt, Database, Habitat } from "@/server/effect/services";
-import { requireConnected } from "@/server/groups";
+import { groupMembersSpace } from "@/server/groupSpaces";
+import { groupKind, requireConnected } from "@/server/groups";
 
 // Docs: Chalk's collaborative documents. Each doc is its own space owned by
 // the group, edited live through its DocRoom (a Durable Object holding the
@@ -148,14 +148,15 @@ export const createDoc = createServerFn({ method: "POST" })
         const env = yield* AppEnv;
         const db = yield* Database;
         const client = habitat.client(did);
+        const kind = yield* groupKind(did, org);
 
         const { uri, ownerDid } = yield* attempt(did, "docs.createSpace", () =>
-          createDocSpace(client, did, org),
+          createDocSpace(client, did, org, kind),
         );
         yield* Effect.annotateCurrentSpan({ doc: uri });
 
-        // An org doc space is created with no opensocial roles, so its
-        // creator holds nothing on it yet. The group owns the space, so its
+        // An org doc space is created with no roles, so its creator holds
+        // nothing on it yet. The group owns the space, so its
         // session can grant them manager.
         yield* habitat.call(
           org,
@@ -171,7 +172,10 @@ export const createDoc = createServerFn({ method: "POST" })
         // The comments space exists from the start, so the doc can be
         // shared with commenters right away.
         yield* attempt(did, "docs.ensureCommentsSpace", () =>
-          ensureCommentsSpace(client, uri, { ownerDid, isOrg: true }),
+          ensureCommentsSpace(client, uri, {
+            ownerDid,
+            isOrg: kind === "legacy",
+          }),
         );
         yield* Effect.promise(async () => {
           await upsertDoc(db, {
@@ -310,10 +314,11 @@ export const shareDoc = createServerFn({ method: "POST" })
         if (!space) return yield* new BadRequest({ message: "Invalid doc" });
 
         if (onComments) {
+          const kind = yield* groupKind(did, org);
           yield* attempt(did, "docs.ensureCommentsSpace", () =>
             ensureCommentsSpace(habitat.client(did), data.docId, {
               ownerDid: org,
-              isOrg: true,
+              isOrg: kind === "legacy",
             }),
           );
         }
@@ -418,7 +423,7 @@ const groupRelation = Effect.fn("docs.groupRelation")(function* (
     "GET",
     { space: docId, subjectType: "space" },
   );
-  const members = orgMembersSpaceUri(org);
+  const members = groupMembersSpace(org, yield* groupKind(org, org));
   return relations.find((r) => r.subject === members);
 });
 
@@ -466,7 +471,7 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
           "network.habitat.relationship.setSpaceRelation",
           "POST",
           {
-            subject: orgMembersSpaceUri(org),
+            subject: groupMembersSpace(org, yield* groupKind(did, org)),
             subjectRole: "reader",
             relation: ORG_ROLE_TO_RELATION[data.role],
             space: data.docId,
@@ -586,6 +591,8 @@ export const createComment = createServerFn({ method: "POST" })
         const db = yield* Database;
         const doc = yield* Effect.promise(() => docByUri(db, data.docId));
         const ownerDid = doc?.ownerDid ?? org;
+        const viaOrgProxy =
+          ownerDid === org && (yield* groupKind(did, org)) === "legacy";
         return yield* attempt(did, "docs.writeComment", () =>
           writeComment(habitat.client(did), db, did, data.docId, {
             body: data.body,
@@ -593,7 +600,7 @@ export const createComment = createServerFn({ method: "POST" })
             anchorEnd: data.anchorEnd,
             quotedText: data.quotedText,
             ownerDid,
-            isOrg: ownerDid === org,
+            isOrg: viaOrgProxy,
           }),
         );
       }),

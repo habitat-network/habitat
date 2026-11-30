@@ -12,7 +12,7 @@ import {
 } from "@atproto/lex";
 import type { OAuthClient, OAuthSession } from "@atproto/oauth-client";
 import { Context, Effect, Layer, Predicate } from "effect";
-import { getDb, type Db } from "@/db";
+import { getDb, orgConnectedBy, type Db } from "@/db";
 import { createOAuthClient } from "@/server/oauth";
 import { type HabitatClient, instanceProxy } from "@/server/habitatClient";
 import { HabitatError, NotManaging, SessionExpired } from "./errors";
@@ -118,18 +118,30 @@ export class Habitat extends Context.Service<Habitat, HabitatService>()(
 
 // asManager returns a Habitat that calls as org through the group session
 // member authorized (see createOAuthClient), the way the app writes an
-// org.atgrp group's records on a member's behalf. It fails with NotManaging
-// when the member hasn't authorized one, or it can't be restored.
+// org.atgrp group's records on a member's behalf. The group's own session
+// counts when it was made through member: they connected the group, or
+// created it. It fails with NotManaging when the member has neither, or it
+// can't be restored.
 export const asManager = Effect.fn("asManager")(function* (
   member: string,
   org: string,
 ) {
   const env = yield* AppEnv;
-  const habitat = makeHabitat(env, createOAuthClient(env, member));
-  yield* habitat
+  const managing = makeHabitat(env, createOAuthClient(env, member));
+  const restored = yield* managing.session(org).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+  if (restored) return managing;
+  const connectedBy = yield* Effect.promise(() =>
+    orgConnectedBy(getDb(env), org),
+  );
+  if (connectedBy !== member) return yield* new NotManaging({ org });
+  const connected = makeHabitat(env, createOAuthClient(env));
+  yield* connected
     .session(org)
     .pipe(Effect.mapError(() => new NotManaging({ org })));
-  return habitat;
+  return connected;
 });
 
 // makeHabitat builds the service from the Worker's bindings and an OAuth

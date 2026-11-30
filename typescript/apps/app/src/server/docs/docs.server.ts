@@ -1,6 +1,7 @@
 import { HabitatError } from "@/server/effect/errors";
 import { SpaceRef, type DidString } from "@atproto/syntax";
 import type { HabitatClient } from "@/server/habitatClient";
+import type { GroupKind } from "@/server/groups";
 import { commentsSpaceUri } from "./comments.server";
 
 // Server-only helpers for docs, ported from Chalk: creating doc spaces,
@@ -18,21 +19,32 @@ export const CRDT_COLLECTION = "network.habitat.docs.crdt";
 
 // createDocSpace creates the underlying space for a new doc, branching on
 // whether the member is in org mode (currentOrg set) or personal mode.
-// client is always scoped to the member's own DID in both cases — org mode
-// reaches the org's own createSpace endpoint via Atproto-Proxy rather than
-// resuming a separate org session (see the design doc's "Connecting an
-// org" section for why).
+// client is the member's own. A legacy group's doc space is created through
+// the group's own createSpace endpoint via Atproto-Proxy; an org.atgrp
+// group's is created as the group, with the session an admin connected.
 export async function createDocSpace(
   client: HabitatClient,
   did: string,
   currentOrg: string | undefined,
+  kind: GroupKind = "legacy",
 ): Promise<{ uri: string; ownerDid: string }> {
+  if (currentOrg && kind === "atgrp") {
+    // Access comes from the doc's relations, as in a legacy group: sharing
+    // with everyone names the group's members space (groupMembersSpace).
+    const created = await client
+      .asDid(currentOrg)
+      .call<{ space: string }>("com.atproto.space.createSpace", "POST", {
+        spaceType: DOCS_SPACE_TYPE,
+        policy: RELATION_SPACE_POLICY,
+      });
+    return { uri: created.space, ownerDid: currentOrg };
+  }
   if (currentOrg) {
     // roles is empty: access is granted via explicit spaceRelation/
     // userRelation records (the share dialog) instead of being baked in at
     // creation time — sharing with "the whole org" means a spaceRelation
-    // naming the org's own community.opensocial.members space as its
-    // subject (see orgMembersSpaceUri/OrgShareControl).
+    // naming the org's own members space as its subject (see
+    // groupMembersSpace/OrgShareControl).
     const created = await client.call<{ uri: string }>(
       "community.opensocial.createSpace",
       "POST",
@@ -86,19 +98,6 @@ export async function fetchOrgName(
   } catch {
     return null;
   }
-}
-
-// orgMembersSpaceUri returns the URI of orgDid's own
-// community.opensocial.members space — naming this as a spaceRelation's
-// subject, with subjectRole "reader", grants the relation to every member
-// of the org (pear's CheckUserHasSpaceRole treats holding any opensocial
-// membership as holding "reader" on this space; see internal/perms/store.go).
-export function orgMembersSpaceUri(orgDid: string): string {
-  return new SpaceRef(
-    orgDid as DidString,
-    "community.opensocial.members",
-    "self",
-  ).toString();
 }
 
 // listMyOrgIds lists the DIDs of every opensocial org the member belongs

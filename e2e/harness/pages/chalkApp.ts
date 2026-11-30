@@ -30,30 +30,26 @@ export class ChalkApp {
     await this.landed();
   }
 
-  /** Creates a group with a unique handle and lands on its files. */
-  async createGroup(name: string) {
+  /**
+   * Creates an org.atgrp group with a unique handle, with `creator` as its
+   * admin, and lands on its files. The app asks pear to create it
+   * (prompt=create): pear's create-group page takes the group's name and
+   * handle and the creator's own handle, the creator signs in at their PDS
+   * and approves the app, and the app comes back holding the group's own
+   * session, so the group is linked from the start.
+   */
+  async createGroup(name: string, creator: PdsAccount) {
     const { page } = this;
     await page.goto(`${CHALK_ORIGIN}/groups/new`);
-    await page.getByLabel("Name").fill(name);
-    await page.getByLabel("Handle").fill(`g${Date.now().toString(36)}`);
     await page.getByRole("button", { name: "Create group" }).click();
-    await page.waitForURL(/\/g\/[^/]+\/files/);
-  }
-
-  /**
-   * Links the open group to the app: pear asks for an admin of the group
-   * (`admin`, signing in at their PDS) to approve the app, then sends the
-   * browser back to the group.
-   */
-  async connectGroup(admin: PdsAccount) {
-    const { page } = this;
-    await page.getByRole("button", { name: "Connect group" }).click();
     await page.waitForURL(`${PEAR_ORIGIN}/**`);
-    await page.getByPlaceholder("handle").fill(admin.handle);
-    await page.getByRole("button", { name: "Continue" }).click();
-    await this.pdsSignIn(admin);
+    await page.getByLabel("Group name").fill(name);
+    await page.getByLabel("Group handle").fill(`g${Date.now().toString(36)}`);
+    await page.getByLabel("Your handle").fill(creator.handle);
+    await page.getByRole("button", { name: "Create group" }).click();
+    await this.pdsSignIn(creator);
     await page.getByRole("button", { name: "Authorize" }).click();
-    await page.waitForURL(/chalk\.[^/]+\/g\/[^/]+/);
+    await page.waitForURL(/chalk\.[^/]+\/g\/[^/]+\/files/);
     await this.landed();
   }
 

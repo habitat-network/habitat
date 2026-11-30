@@ -19,10 +19,9 @@ test("a member deploys the example app and loads it", async ({
   const carol = pdsAccounts.carol;
   const name = `Hello ${Date.now().toString(36)}`;
 
-  await test.step("sign in, create a group and link it", async () => {
+  await test.step("sign in and create a group, linked from the start", async () => {
     await chalk.signIn(carol);
-    await chalk.createGroup("E2E Apps");
-    await chalk.connectGroup(carol);
+    await chalk.createGroup("E2E Apps", carol);
     await expect(
       page.getByRole("button", { name: "Connect group" }),
     ).toHaveCount(0);

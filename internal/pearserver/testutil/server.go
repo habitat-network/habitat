@@ -218,7 +218,10 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 
 	os, err := opensocial.NewStore(ts.DB, ts.SpaceStore, blobStore, ts.Hive)
 	require.NoError(t, err)
-	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, os)
+	ps := perms.NewStore(
+		ts.DB, ts.SpaceStore, ts.FGA,
+		perms.WithGroups(os, atgrp.NewStore(ts.DB, ts.SpaceStore)),
+	)
 	memberStore := memberspace.NewStore(ts.DB)
 	ss := manager.NewManager(
 		ts.DB, ts.SpaceStore, ps, memberStore, memberspace.NewPublisher(ts.SpaceStore, memberStore),

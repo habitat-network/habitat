@@ -324,7 +324,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		"https://"+domain,
 	)
 
-	permStore := perms.NewStore(database, spacesStore, fgaStore, opensocialStore)
+	permStore := perms.NewStore(
+		database, spacesStore, fgaStore, perms.WithGroups(opensocialStore, groups),
+	)
 	credentialRevocations := authn.NewCredentialRevocations(
 		kv.Namespace("space_credential_revoked"),
 	)

@@ -10,7 +10,7 @@ import {
   validateBundle,
 } from "@/lib/apps";
 import {
-  createAppSpace,
+  APP_SPACE_TYPE,
   deleteAppRecord,
   encodeBundle,
   putAppRecord,
@@ -18,8 +18,9 @@ import {
 import { BadRequest, NotFound } from "@/server/effect/errors";
 import { requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, attempt, Database, Habitat } from "@/server/effect/services";
-import { getProfiles, requireConnected } from "@/server/groups";
+import { AppEnv, Database, Habitat } from "@/server/effect/services";
+import { createGroupSpace } from "@/server/groupSpaces";
+import { getProfiles, groupKind, requireConnected } from "@/server/groups";
 
 // Apps: code a member uploads, which the app runs in a sandboxed Dynamic
 // Worker at its own URL (src/server/apps/runner.ts). Each app is its own
@@ -101,7 +102,6 @@ export const deployApp = createServerFn({ method: "POST" })
 
         const db = yield* Database;
         const habitat = yield* Habitat;
-        const session = yield* habitat.session(org);
 
         const existing = data.uri
           ? yield* Effect.promise(() => appByUri(db, data.uri as string))
@@ -112,8 +112,10 @@ export const deployApp = createServerFn({ method: "POST" })
         }
         const space = existing
           ? (existing.space as SpaceRefString)
-          : yield* attempt(org, "apps.createSpace", () =>
-              createAppSpace(session, org),
+          : yield* createGroupSpace(
+              org,
+              yield* groupKind(did, org),
+              APP_SPACE_TYPE,
             );
         // Like a file's blob, it must be referenced by a record soon or pear
         // collects it.
