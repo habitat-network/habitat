@@ -5,8 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/habitat-network/habitat/internal/decisions"
 	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/decisions"
 )
 
 var testCandidates = []ToolCandidate{

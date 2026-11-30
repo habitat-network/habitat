@@ -24,7 +24,13 @@ func TestServer_PutRecord(t *testing.T) {
 	// the shared store while still reusing the single TestServer.
 	newSpace := func(t *testing.T, name string) habitat_syntax.SpaceURI {
 		t.Helper()
-		uri, err := store.CreateSpace(t.Context(), org, groupTp, habitat_syntax.SpaceKey(name))
+		uri, err := store.CreateSpace(
+			t.Context(),
+			org,
+			groupTp,
+			habitat_syntax.SpaceKey(name),
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 		return uri
 	}

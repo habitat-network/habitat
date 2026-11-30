@@ -161,7 +161,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mcpServer := mcpserver.New(
 		app.OAuthServer,
 		app.SpacesStore,
-		app.PermStore,
+		app.Enforcer,
 		app.MCPGatewayStore,
 		app.BlobStore,
 		app.HiveDir,
