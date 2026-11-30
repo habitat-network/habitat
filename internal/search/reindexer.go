@@ -83,7 +83,7 @@ func NewReindexer(host, apiKey, uid string, opts ...ReindexerOption) *Reindexer 
 func (r *Reindexer) Reindex(
 	ctx context.Context,
 	source RepoSource,
-	perms PermSource,
+	perms AccessSource,
 ) (err error) {
 	next := r.uid + "_next"
 	ctx, span := tracer.Start(ctx, "search.Reindex", trace.WithAttributes(
@@ -118,7 +118,7 @@ func (r *Reindexer) Reindex(
 func (r *Reindexer) build(
 	ctx context.Context,
 	source RepoSource,
-	perms PermSource,
+	perms AccessSource,
 	idx *Meilisearch,
 ) (err error) {
 	ctx, span := tracer.Start(ctx, "search.Reindex build")

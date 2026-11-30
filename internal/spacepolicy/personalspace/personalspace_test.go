@@ -48,3 +48,12 @@ func TestType(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, personalspace.Type, cfg.Type())
 }
+
+func TestReadersIsEmpty(t *testing.T) {
+	cfg, err := personalspace.New().Parse(nil)
+	require.NoError(t, err)
+	space := habitat_syntax.ConstructSpaceURI("did:plc:owner", "com.example.bookmarks", "self")
+	got, err := cfg.Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{}, got)
+}

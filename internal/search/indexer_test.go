@@ -8,6 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -184,6 +189,7 @@ type indexerTest struct {
 	idx    *fakeIndex
 	store  spaces.Store
 	perms  perms.Store
+	access AccessSource
 	db     *gorm.DB
 	social *opensocial_testutil.TestStore
 }
@@ -202,18 +208,36 @@ func setupIndexer(t *testing.T) *indexerTest {
 		spaces_testutil.WithDB(gdb), spaces_testutil.WithFGA(fga), spaces_testutil.WithNotifier(x))
 	social := opensocial_testutil.NewTestStore(t,
 		opensocial_testutil.WithDB(gdb), opensocial_testutil.WithSpaceStore(store))
+	permStore := perms.NewStore(gdb, store, fga, social)
+	enforcer := testEnforcer(t, store, gdb, permStore)
 	return &indexerTest{
 		x:      x,
 		idx:    idx,
 		store:  store,
-		perms:  perms.NewStore(gdb, store, fga, social),
+		perms:  permStore,
+		access: NewAccessSource(permStore, enforcer),
 		db:     gdb,
 		social: social,
 	}
 }
 
+// testEnforcer returns the enforcer for store's spaces, with relationspace
+// roles from permStore.
+func testEnforcer(
+	t *testing.T,
+	store spaces.Store,
+	gdb *gorm.DB,
+	permStore perms.Store,
+) *spacepolicy.Enforcer {
+	t.Helper()
+	_, enforcer, err := policies.NewHosted(
+		store, memberspace.NewStore(gdb), permStore, managedspace.Disabled{}, "did:plc:host")
+	require.NoError(t, err)
+	return enforcer
+}
+
 func (it *indexerTest) drain(ctx context.Context) {
-	it.x.drain(ctx, it.store, it.perms)
+	it.x.drain(ctx, it.store, it.access)
 }
 
 func put(t *testing.T, store spaces.Store, space habitat_syntax.SpaceURI, rkey, text string) {
@@ -349,7 +373,7 @@ func TestIndexerIndexesAccess(t *testing.T) {
 		testOrg,
 		testType,
 		"doc",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
+		spaces.Policy{Type: spaces.PolicyRelationSpace},
 	)
 	require.NoError(t, err)
 	team, err := it.store.CreateSpace(
@@ -493,7 +517,7 @@ func TestIndexerRunIndexesUntilCancelled(t *testing.T) {
 	put(t, it.store, space, "k1", "before")
 
 	done := make(chan error, 1)
-	go func() { done <- it.x.Run(ctx, it.store, it.perms) }()
+	go func() { done <- it.x.Run(ctx, it.store, it.access) }()
 	it.idx.waitForPut(t)
 	require.Len(t, it.idx.texts(), 1)
 

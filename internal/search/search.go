@@ -1,9 +1,10 @@
 // Package search indexes the text of space records for full-text search.
 //
 // Each indexed document carries its space's [Access]: who its permission
-// records let read it. That is the users the perms store resolves as readers,
-// flattening network.habitat.relationship.userRelation and spaceRelation
-// records, and the community roles in community.opensocial.access. A query runs as a [Reader] and
+// records let read it. That is the readers the space's policy lists (for
+// relationspace, flattening network.habitat.relationship.userRelation and
+// spaceRelation records), and the community roles in
+// community.opensocial.access. A query runs as a [Reader] and
 // only matches documents whose Access includes one of the reader's
 // principals, so the index enforces read permission itself. Callers still
 // hydrate hits from the spaces store, which is the source of truth for the
@@ -66,8 +67,8 @@ type Principals struct {
 
 // Access is who may read a space's documents.
 type Access struct {
-	// Principals granted read: the users the perms store resolves as the
-	// space's readers, and the community roles in its
+	// Principals granted read: the readers the space's policy lists, and the
+	// community roles in its
 	// community.opensocial.access record.
 	Principals
 	// Public is set when anyone may read, as with an opensocial about space.

@@ -192,3 +192,10 @@ func TestClientFailsClosed(t *testing.T) {
 	status, body = http.StatusOK, `not json`
 	require.Error(t, check(fakeKeys{key}, "did:web:app.test#news"))
 }
+
+func TestReadersCannotBeListed(t *testing.T) {
+	cfg := parse(t, &fakeChecker{}, policyJSON)
+	got, err := cfg.Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{}, got)
+}

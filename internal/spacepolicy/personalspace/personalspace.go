@@ -10,6 +10,7 @@ import (
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // Type is the policy object's $type.
@@ -40,6 +41,14 @@ func (Config) Type() syntax.NSID { return Type }
 // enforcer, and nobody else has access.
 func (Config) Check(context.Context, spacepolicy.Request) (spacepolicy.Decision, error) {
 	return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
+}
+
+// Readers implements [spacepolicy.Config]: only the authority reads.
+func (Config) Readers(
+	context.Context,
+	habitat_syntax.SpaceURI,
+) (spacepolicy.Audience, error) {
+	return spacepolicy.Audience{}, nil
 }
 
 // MarshalJSON implements [spacepolicy.Config].

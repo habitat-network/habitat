@@ -52,6 +52,12 @@ func (noRoles) CheckUserHasSpaceRole(
 	return false, nil
 }
 
+func (noRoles) ListUserSubjects(
+	context.Context, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+) ([]syntax.DID, error) {
+	return nil, nil
+}
+
 func enforcerFor(t *testing.T, source fakeSource) *spacepolicy.Enforcer {
 	t.Helper()
 	registry, err := policies.NewRegistry(policies.Deps{
@@ -98,6 +104,12 @@ func (noMembers) GetMember(
 	context.Context, habitat_syntax.SpaceURI, syntax.DID,
 ) (memberspace.Member, bool, error) {
 	return memberspace.Member{}, false, nil
+}
+
+func (noMembers) ListMembers(
+	context.Context, habitat_syntax.SpaceURI,
+) ([]memberspace.Entry, error) {
+	return nil, nil
 }
 
 func TestNewHostedEnforcesStoredPolicies(t *testing.T) {

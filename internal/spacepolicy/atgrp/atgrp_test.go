@@ -10,6 +10,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -133,4 +134,13 @@ func TestType(t *testing.T) {
 	cfg, err := p.Parse(json.RawMessage(`{"$type":"org.atgrp.policy","grants":[]}`))
 	require.NoError(t, err)
 	require.Equal(t, atgrp.Type, cfg.Type())
+}
+
+func TestReadersFollowsPublicRead(t *testing.T) {
+	for _, public := range []bool{true, false} {
+		cfg := atgrp.Config{Lexicon: atgrp_api.OrgAtgrpPolicyMain{PublicRead: public}}
+		got, err := cfg.Readers(t.Context(), space)
+		require.NoError(t, err)
+		require.Equal(t, spacepolicy.Audience{Public: public}, got)
+	}
 }
