@@ -35,7 +35,7 @@ func (p *PearServer) NotifyCredentialRevoked(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	if credInfo.Subject != spaceURI.SpaceOwner() {
+	if credInfo.Subject != spaceURI.SpaceAuthority() {
 		httpx.WriteUnauthorized(ctx, w, "only the space authority can revoke credentials", nil)
 		return
 	}

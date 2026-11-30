@@ -38,7 +38,7 @@ func (p *PearServer) UpdateOpensocialSpace(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	trace.SpanFromContext(ctx).SetAttributes(telemetry.Space(spaceURI))
-	if !p.requireMember(ctx, w, spaceURI.SpaceOwner(), credInfo.Subject) {
+	if !p.requireMember(ctx, w, spaceURI.SpaceAuthority(), credInfo.Subject) {
 		return
 	}
 	if err := p.opensocialStore.UpdateSpace(ctx, spaceURI, input.Roles); err != nil {

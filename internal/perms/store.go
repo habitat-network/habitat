@@ -170,7 +170,7 @@ func (s *store) SetUserRelation(
 			return fmt.Errorf("err marshaling relationship record: %w", err)
 		}
 		uri, _, err = s.spaces.WithTx(tx).
-			PutRecord(ctx, space, space.SpaceOwner(), habitat_syntax.UserRelationCollection, userRelationRkey(did),
+			PutRecord(ctx, space, space.SpaceAuthority(), habitat_syntax.UserRelationCollection, userRelationRkey(did),
 				recordBytes)
 		if err != nil {
 			return fmt.Errorf("err putting relationship record: %w", err)
@@ -239,7 +239,7 @@ func (s *store) SetSpaceRoleRelation(
 			return fmt.Errorf("err marshaling relationship record: %w", err)
 		}
 		uri, _, err = s.spaces.WithTx(tx).
-			PutRecord(ctx, object, object.SpaceOwner(), habitat_syntax.SpaceRelationCollection, spaceRelationRkey(subject, subjectRole),
+			PutRecord(ctx, object, object.SpaceAuthority(), habitat_syntax.SpaceRelationCollection, spaceRelationRkey(subject, subjectRole),
 				recordBytes)
 		if err != nil {
 			return fmt.Errorf("err putting relationship record: %w", err)
@@ -294,7 +294,7 @@ func (s *store) RevokeUser(
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		collection := syntax.NSID(habitat_syntax.UserRelationCollection)
 		if err := s.spaces.WithTx(tx).
-			DeleteRecord(ctx, space, space.SpaceOwner(), collection, userRelationRkey(did).String()); err != nil {
+			DeleteRecord(ctx, space, space.SpaceAuthority(), collection, userRelationRkey(did).String()); err != nil {
 			return fmt.Errorf("err deleting relationship record: %w", err)
 		}
 
@@ -336,7 +336,7 @@ func (s *store) RevokeSpaceRole(
 		collection := syntax.NSID(habitat_syntax.SpaceRelationCollection)
 		rkey := spaceRelationRkey(subjectSpace, subjectRole)
 		if err := s.spaces.WithTx(tx).
-			DeleteRecord(ctx, objectSpace, objectSpace.SpaceOwner(), collection, rkey.String()); err != nil {
+			DeleteRecord(ctx, objectSpace, objectSpace.SpaceAuthority(), collection, rkey.String()); err != nil {
 			return fmt.Errorf("err deleting relationship record: %w", err)
 		}
 
@@ -385,13 +385,13 @@ func (s *store) UnsafeRevokeAllSpaceRoles(
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		for _, collection := range []syntax.NSID{habitat_syntax.UserRelationCollection, habitat_syntax.SpaceRelationCollection} {
 			records, err := s.spaces.WithTx(tx).
-				ListRecords(ctx, space, space.SpaceOwner(), &collection)
+				ListRecords(ctx, space, space.SpaceAuthority(), &collection)
 			if err != nil {
 				return fmt.Errorf("err listing relationship records: %w", err)
 			}
 			for _, record := range records {
 				if err := s.spaces.WithTx(tx).
-					DeleteRecord(ctx, space, space.SpaceOwner(), collection, record.Rkey.String()); err != nil {
+					DeleteRecord(ctx, space, space.SpaceAuthority(), collection, record.Rkey.String()); err != nil {
 					return fmt.Errorf("err deleting relationship record: %w", err)
 				}
 			}
@@ -627,7 +627,7 @@ func (s *store) DeleteRelation(ctx context.Context, uri habitat_syntax.SpaceReco
 	space := uri.SpaceURI()
 	collection := uri.Collection()
 
-	record, err := s.spaces.GetRecord(ctx, space, space.SpaceOwner(), collection, uri.Rkey())
+	record, err := s.spaces.GetRecord(ctx, space, space.SpaceAuthority(), collection, uri.Rkey())
 	if errors.Is(err, spaces.ErrRecordNotFound) {
 		return ErrRelationNotFound
 	} else if err != nil {

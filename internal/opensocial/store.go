@@ -358,7 +358,7 @@ func (s *Store) UpdateSpace(
 		return fmt.Errorf("marshal access record: %w", err)
 	}
 	if _, _, err := s.spacesStore.PutRecord(
-		ctx, spaceURI, spaceURI.SpaceOwner(), "community.opensocial.access", "self",
+		ctx, spaceURI, spaceURI.SpaceAuthority(), "community.opensocial.access", "self",
 		recordBytes,
 	); err != nil {
 		return fmt.Errorf("put access record: %w", err)
@@ -502,7 +502,7 @@ func (s *Store) CheckPermission(
 	accessRecord, err := s.spacesStore.GetRecord(
 		ctx,
 		space,
-		space.SpaceOwner(),
+		space.SpaceAuthority(),
 		"community.opensocial.access",
 		"self",
 	)
@@ -516,7 +516,7 @@ func (s *Store) CheckPermission(
 	if err := decodeRecordValue(accessRecord.Value, &access); err != nil {
 		return false, fmt.Errorf("decode access record: %w", err)
 	}
-	membershipRoles, err := s.GetUserRoles(ctx, space.SpaceOwner(), user)
+	membershipRoles, err := s.GetUserRoles(ctx, space.SpaceAuthority(), user)
 	if err != nil {
 		return false, fmt.Errorf("get user roles: %w", err)
 	}
