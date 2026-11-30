@@ -65,6 +65,21 @@ const getGroupRecord = Effect.fn("getGroupRecord")(function* (
     );
 });
 
+// readMemberRecord reads a record from a member's own repo: from the group's
+// Habitat instance when it hosts that member (it serves only the records it
+// holds itself), else from the member's own PDS, which holds it.
+const readMemberRecord = Effect.fn("readMemberRecord")(function* (
+  did: string,
+  space: string,
+  repo: string,
+  collection: string,
+  rkey: string,
+) {
+  const local = yield* getGroupRecord(did, space, repo, collection, rkey);
+  if (local !== undefined) return local;
+  return yield* readRepoRecord(did, space, repo, collection, rkey);
+});
+
 // readAtgrpAbout reads an org.atgrp group's about record, or none for a
 // group that isn't on org.atgrp (it has no meta space).
 const readAtgrpAbout = (did: string, org: string) =>
@@ -186,7 +201,7 @@ export const listAtgrpMemberships = Effect.fn("listAtgrpMemberships")(
     const confirmations = yield* Effect.forEach(
       records,
       (m) =>
-        readRepoRecord(
+        readMemberRecord(
           did,
           atgrp.membersSpace(org),
           m.rkey,
