@@ -57,7 +57,6 @@ type deletedSpace struct {
 }
 
 type spaceRecord struct {
-	Space habitat_syntax.SpaceURI `gorm:"-"`
 	// SpaceRef holds the parts of Space and is the key. Space is not a column:
 	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
 	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
@@ -85,8 +84,7 @@ type spaceRecord struct {
 // PutRecord keeps it in sync by clearing a record's prior refs and
 // re-inserting the ones extracted from its new value on every write.
 type blobRef struct {
-	Cid   string                  `gorm:"primaryKey"`
-	Space habitat_syntax.SpaceURI `gorm:"-"`
+	Cid string `gorm:"primaryKey"`
 	// SpaceRef holds the parts of Space and is the key. Space is not a column:
 	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
 	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
@@ -109,7 +107,6 @@ type blobRef struct {
 // records; only ListRepos, which just reports the repo set and its last-known
 // digest, reads Hash directly for such a row.
 type spaceRepo struct {
-	Space habitat_syntax.SpaceURI `gorm:"-"`
 	// SpaceRef holds the parts of Space and is the key. Space is not a column:
 	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
 	SpaceRef habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
@@ -761,7 +758,6 @@ func saveRepoHash(
 	spaceRev syntax.TID,
 ) error {
 	return tx.Save(&spaceRepo{
-		Space:    space,
 		SpaceRef: space.Ref(),
 		Repo:     repo,
 		Hash:     h.State(),
@@ -782,7 +778,6 @@ func saveRemoteRepoHash(
 	spaceRev syntax.TID,
 ) error {
 	return tx.Save(&spaceRepo{
-		Space:    space,
 		SpaceRef: space.Ref(),
 		Repo:     repo,
 		Hash:     digest,
@@ -1155,7 +1150,6 @@ func (s *store) PutRecord(
 
 		return tx.Save(&spaceRecord{
 			Repo:       repo,
-			Space:      spaceURI,
 			SpaceRef:   spaceURI.Ref(),
 			Collection: collection,
 			Rkey:       rkey,
@@ -1262,7 +1256,7 @@ func (s *store) GetRecords(
 			// batch; skip it and keep going.
 			slog.WarnContext(
 				ctx, "skipping undecodable record in batch get",
-				"space", row.Space,
+				"space", row.SpaceRef.URI(),
 				"repo", row.Repo,
 				"collection", row.Collection,
 				"rkey", row.Rkey,
@@ -1271,7 +1265,7 @@ func (s *store) GetRecords(
 			continue
 		}
 		records = append(records, Record{
-			Space:      row.Space,
+			Space:      row.SpaceRef.URI(),
 			Owner:      row.Repo,
 			Collection: row.Collection,
 			Rkey:       row.Rkey,
@@ -1746,7 +1740,6 @@ func setBlobRefs(
 	for i, b := range blobs {
 		refs[i] = blobRef{
 			Cid:        b.Ref.CID().String(),
-			Space:      space,
 			Repo:       repo,
 			Collection: collection,
 			Rkey:       rkey,
@@ -1777,10 +1770,10 @@ func BackfillBlobRefs(tx *gorm.DB) error {
 			parsed, err := r.decode()
 			if err != nil {
 				return fmt.Errorf("backfill blob refs: decode record %s/%s/%s/%s: %w",
-					r.Space, r.Repo, r.Collection, r.Rkey, err)
+					r.SpaceRef.URI(), r.Repo, r.Collection, r.Rkey, err)
 			}
 			if err := setBlobRefs(
-				tx, r.Space, r.Repo, r.Collection, r.Rkey, atdata.ExtractBlobs(parsed),
+				tx, r.SpaceRef.URI(), r.Repo, r.Collection, r.Rkey, atdata.ExtractBlobs(parsed),
 			); err != nil {
 				return fmt.Errorf("backfill blob refs: %w", err)
 			}
@@ -1881,7 +1874,6 @@ func (s *store) ApplyWrites(
 				h.Add(spacecommit.RecordElement(w.Collection, rkey, newCid.String()))
 				if err := tx.Save(&spaceRecord{
 					Repo:       repo,
-					Space:      spaceURI,
 					SpaceRef:   spaceURI.Ref(),
 					Collection: w.Collection,
 					Rkey:       rkey,
@@ -1974,46 +1966,4 @@ func Models() []any {
 		&space{}, &spaceRecord{}, &spaceRepo{}, &blobRef{}, &deletedSpace{}, &spaceEventSeq{},
 		&spaceRemoteRecord{}, &spaceRemoteSync{},
 	}
-}
-
-// BeforeSave stores the parts of Space in the space_* columns.
-func (r *spaceRecord) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Ref()
-	return nil
-}
-
-// AfterFind reads Space from the space_* columns.
-func (r *spaceRecord) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRef{}) {
-		r.Space = r.SpaceRef.URI()
-	}
-	return nil
-}
-
-// BeforeSave stores the parts of Space in the space_* columns.
-func (r *blobRef) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Ref()
-	return nil
-}
-
-// AfterFind reads Space from the space_* columns.
-func (r *blobRef) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRef{}) {
-		r.Space = r.SpaceRef.URI()
-	}
-	return nil
-}
-
-// BeforeSave stores the parts of Space in the space_* columns.
-func (r *spaceRepo) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Ref()
-	return nil
-}
-
-// AfterFind reads Space from the space_* columns.
-func (r *spaceRepo) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRef{}) {
-		r.Space = r.SpaceRef.URI()
-	}
-	return nil
 }
