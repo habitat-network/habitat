@@ -112,7 +112,11 @@ func convertSpaceURI(raw string, toLegacy bool) (string, error) {
 	if toLegacy {
 		return uri.Legacy().String(), nil
 	}
-	return uri.Canonical().String(), nil
+	// Spell out the at:// form this migration targets rather than using
+	// Canonical, which tracks the current format and would change what an
+	// already-released migration writes.
+	return fmt.Sprintf("at://%s/space/%s/%s",
+		uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()), nil
 }
 
 // bind returns the placeholder for the n-th (1-indexed) bind argument for the
