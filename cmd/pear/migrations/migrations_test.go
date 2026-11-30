@@ -79,7 +79,13 @@ func TestPearMigrationContext(t *testing.T) {
 				&goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
 					mc, err := GetPearMigrationContext(ctx, tx)
 					require.NoError(t, err)
-					_, err = mc.Spaces.CreateSpace(ctx, owner, collection, "registered")
+					_, err = mc.Spaces.CreateSpace(
+						ctx,
+						owner,
+						collection,
+						"registered",
+						spaces.Policy{Type: spaces.PolicyRelationSpace},
+					)
 					require.NoError(t, err)
 					store, err := notify.NewStore(mc.DB)
 					require.NoError(t, err)
@@ -115,8 +121,12 @@ func TestPearMigrationContext(t *testing.T) {
 					// Both SQL and spaces methods must use the same transaction.
 					require.NoError(
 						t,
-						mc.DB.Exec(`INSERT INTO spaces (owner, type, skey) VALUES (?, ?, 'probe')`,
-							owner, collection).Error,
+						mc.DB.Exec(
+							`INSERT INTO spaces (owner, type, skey, policy) VALUES (?, ?, 'probe', ?)`,
+							owner,
+							collection,
+							[]byte(`{"$type":"network.habitat.relationspace.policy"}`),
+						).Error,
 					)
 					space := habitat_syntax.ConstructSpaceURI(owner, collection, "probe")
 					_, _, err = mc.Spaces.PutRecord(ctx, space, owner, collection, "test", payload)
@@ -167,6 +177,12 @@ func TestPearMigrationContext(t *testing.T) {
 			count("space_deleted_deliveries", "1 = 1", 0)
 			if start == "upgrade" {
 				count("spaces", "skey = 'existing'", 1)
+				store, err := spaces.NewStore(d, spaces.Notifiers{})
+				require.NoError(t, err)
+				existing := habitat_syntax.ConstructSpaceURI(owner, collection, "existing")
+				policy, err := store.GetSpacePolicy(ctx, existing)
+				require.NoError(t, err)
+				require.Equal(t, spaces.PolicyRelationSpace, policy.Type)
 			}
 		})
 	}
