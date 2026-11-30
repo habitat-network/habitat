@@ -6,6 +6,7 @@ import {
   type StateStore,
 } from "@atproto/oauth-client";
 import { HabitatIdentityResolver } from "@habitat-network/habitat";
+import { DirectIdentityResolver } from "./directIdentityResolver";
 
 // How long to wait on a lock holder before assuming it was cancelled.
 const LOCK_WAIT_MS = 15_000;
@@ -78,6 +79,12 @@ export function createOAuthClient(options: {
   stateStore: StateStore;
   sessionStore: SessionStore;
   habitatUrl: string;
+  // Resolve identities the way a plain atproto client does instead of through
+  // the Habitat instance (see DirectIdentityResolver): handles over this XRPC
+  // service (a PDS or AppView, via com.atproto.identity.resolveHandle) and
+  // did:plc documents from this directory. The e2e test bed uses it so
+  // sign-in goes straight to the members' own PDS.
+  directIdentity?: { handleResolver: string; plcDirectoryUrl?: string };
 }): OAuthClient {
   return new OAuthClient({
     responseMode: "query",
@@ -87,7 +94,9 @@ export function createOAuthClient(options: {
     // Resolve handles and DIDs through the Habitat instance, which also
     // knows identities (org did:webs, instance-hosted handles) the public
     // network doesn't — same as the frontend's AuthManager.
-    identityResolver: new HabitatIdentityResolver(options.habitatUrl),
+    identityResolver: options.directIdentity
+      ? new DirectIdentityResolver(options.directIdentity)
+      : new HabitatIdentityResolver(options.habitatUrl),
     fetch: (input, init) => fetch(input, init),
     runtimeImplementation: {
       // The client's built-in local lock is a module-level promise chain. A

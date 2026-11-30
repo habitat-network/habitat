@@ -49,7 +49,20 @@ export function createOAuthClient(env: Env, manager?: string) {
       manager ? managerNamespace(manager) : undefined,
     ),
     habitatUrl: env.APP_HABITAT_URL,
+    directIdentity: env.APP_HANDLE_RESOLVER
+      ? {
+          handleResolver: env.APP_HANDLE_RESOLVER,
+          plcDirectoryUrl: env.APP_PLC_URL || undefined,
+        }
+      : undefined,
   });
+}
+
+// resolveIdentity looks a handle or DID up the way sign-in does (see
+// createOAuthClient), so a handle the member types to invite someone resolves
+// through the same resolver that signs them in.
+export async function resolveIdentity(env: Env, identifier: string) {
+  return createOAuthClient(env).identityResolver.resolve(identifier);
 }
 
 // managerNamespace is where the group sessions a member authorized are kept.

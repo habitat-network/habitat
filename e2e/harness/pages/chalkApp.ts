@@ -53,6 +53,43 @@ export class ChalkApp {
     await this.landed();
   }
 
+  /** The DID of the group whose page the browser is on. */
+  groupDid() {
+    const m = new URL(this.page.url()).pathname.match(/^\/g\/([^/]+)/);
+    if (!m) throw new Error(`not on a group page: ${this.page.url()}`);
+    return decodeURIComponent(m[1]);
+  }
+
+  /** Opens one of a group's pages: files, members, settings, apps. */
+  async openGroup(org: string, section: string) {
+    await this.page.goto(
+      `${CHALK_ORIGIN}/g/${encodeURIComponent(org)}/${section}`,
+    );
+    await this.page.waitForLoadState("networkidle");
+  }
+
+  /** Invites someone to the group whose Members page is open. */
+  async invite(who: string) {
+    const { page } = this;
+    await page.getByRole("button", { name: "Invite" }).click();
+    await page.getByLabel("Handle or DID").fill(who);
+    await page.getByRole("button", { name: "Send invite" }).click();
+    await expect(page.getByText(`Invited ${who}`)).toBeVisible();
+  }
+
+  /**
+   * Has the member approve the app to manage the group (the "Manage group"
+   * banner): pear's group sign-in, then the member's PDS. Members who created
+   * the group already hold such a session and never see the banner.
+   */
+  async manageGroup(account: PdsAccount) {
+    const { page } = this;
+    await page.getByRole("button", { name: "Manage group" }).click();
+    await this.pdsSignIn(account);
+    await page.getByRole("button", { name: "Authorize" }).click();
+    await this.landed();
+  }
+
   /** The doc editor (tiptap). */
   editor() {
     return this.page.locator(".ProseMirror");
