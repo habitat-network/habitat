@@ -136,7 +136,7 @@ func newConnectedServerTestServer(
 	srv := New(
 		fakeTokens{},
 		spacesStore,
-		permStore,
+		enforcerFor(t, spacesStore, permStore),
 		servers,
 		nil,
 		newTestDirectory(),

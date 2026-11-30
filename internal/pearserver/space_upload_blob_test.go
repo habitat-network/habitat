@@ -14,13 +14,20 @@ import (
 
 	"github.com/habitat-network/habitat/api/habitat"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
 func TestServer_UploadBlob(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
 	store := ts.SpaceStore
-	uri, err := store.CreateSpace(t.Context(), org, groupTp, "blobs")
+	uri, err := store.CreateSpace(
+		t.Context(),
+		org,
+		groupTp,
+		"blobs",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	// TestServer_UploadAndGetBlob exercises the raw-body upload/download

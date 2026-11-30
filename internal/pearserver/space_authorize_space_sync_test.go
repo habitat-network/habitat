@@ -12,6 +12,7 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 // confirmingEndpoint serves confirmRegistration, echoing the challenge unless
@@ -32,7 +33,13 @@ func confirmingEndpoint(t *testing.T, echo func(string) string) *httptest.Server
 
 func TestServerAuthorizeSpaceSyncIssuesCredentialAndRegistersWebhook(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	uri, err := ts.SpaceStore.CreateSpace(t.Context(), owner, groupTp, "sync")
+	uri, err := ts.SpaceStore.CreateSpace(
+		t.Context(),
+		owner,
+		groupTp,
+		"sync",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	endpoint := confirmingEndpoint(t, func(c string) string { return c })
 
@@ -64,7 +71,13 @@ func TestServerAuthorizeSpaceSyncIssuesCredentialAndRegistersWebhook(t *testing.
 
 func TestServerAuthorizeSpaceSyncRejectsUnconfirmedRegistration(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	uri, err := ts.SpaceStore.CreateSpace(t.Context(), owner, groupTp, "unconfirmed")
+	uri, err := ts.SpaceStore.CreateSpace(
+		t.Context(),
+		owner,
+		groupTp,
+		"unconfirmed",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	endpoint := confirmingEndpoint(t, func(string) string { return "wrong" })
 
@@ -90,7 +103,13 @@ func TestServerAuthorizeSpaceSyncRejectsUnconfirmedRegistration(t *testing.T) {
 
 func TestServerAuthorizeSpaceSyncWithoutNotifyOnlyIssuesCredential(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	uri, err := ts.SpaceStore.CreateSpace(t.Context(), owner, groupTp, "plain")
+	uri, err := ts.SpaceStore.CreateSpace(
+		t.Context(),
+		owner,
+		groupTp,
+		"plain",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
@@ -109,7 +128,13 @@ func TestServerAuthorizeSpaceSyncWithoutNotifyOnlyIssuesCredential(t *testing.T)
 
 func TestServerAuthorizeSpaceSyncRejectsBadNotify(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	uri, err := ts.SpaceStore.CreateSpace(t.Context(), owner, groupTp, "badnotify")
+	uri, err := ts.SpaceStore.CreateSpace(
+		t.Context(),
+		owner,
+		groupTp,
+		"badnotify",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	for name, n := range map[string]comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify{

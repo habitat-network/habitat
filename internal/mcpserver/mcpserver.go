@@ -16,12 +16,12 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/habitat-network/habitat/internal/authn"
-	"github.com/habitat-network/habitat/internal/perms"
-	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
+
+	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 // ProtectedResourceMetadataPath is the well-known path prefix (RFC 9728) under
@@ -72,12 +72,12 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //
 //   - tokens validates bearer tokens presented to the MCP endpoint (in
 //     production, *oauthserver.OAuthServer).
-//   - spacesStore and permStore back record reads, offered both as a resource
-//     template (resources/read) and the "get_record" tool: permStore checks
+//   - spacesStore and access back record reads, offered both as a resource
+//     template (resources/read) and the "get_record" tool: access checks
 //     the caller holds at least a reader role on the record's space before
 //     spacesStore returns the record.
-//   - blobs and permStore back blob reads, offered both as a resource template
-//     (resources/read) and the "get_blob" tool: permStore checks the caller
+//   - blobs and access back blob reads, offered both as a resource template
+//     (resources/read) and the "get_blob" tool: access checks the caller
 //     holds at least a reader role on the blob's space before blobs returns it.
 //   - connectedServers lists the MCP servers of the org named in the
 //     endpoint's path that the caller can reach (see internal/mcpgateway):
@@ -94,7 +94,7 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 func New(
 	tokens authn.RawMethod,
 	spacesStore spaces.Store,
-	permStore perms.Store,
+	access SpaceAuthorizer,
 	connectedServers mcpgateway.ConnectedServers,
 	blobs spaces.BlobStore,
 	dir identity.Directory,
@@ -131,23 +131,23 @@ func New(
 			Name: "get_record",
 			Description: "Get a single Habitat record by its space record URI, returned as " +
 				"an embedded JSON resource.",
-		}, getRecordHandler(spacesStore, permStore))
+		}, getRecordHandler(spacesStore, access))
 		mcpServer.AddResourceTemplate(&mcp.ResourceTemplate{
 			Name:        "record",
 			Description: "A Habitat record, addressed by its space record URI.",
 			MIMEType:    "application/json",
 			URITemplate: recordResourceTemplate,
-		}, recordResourceHandler(spacesStore, permStore))
+		}, recordResourceHandler(spacesStore, access))
 		mcp.AddTool(mcpServer, &mcp.Tool{
 			Name: "get_blob",
 			Description: "Get a blob in a Habitat space by its CID, returned as an embedded " +
 				"resource: text for text-like blobs, binary otherwise.",
-		}, getBlobHandler(blobs, permStore))
+		}, getBlobHandler(blobs, access))
 		mcpServer.AddResourceTemplate(&mcp.ResourceTemplate{
 			Name:        "blob",
 			Description: "A blob in a Habitat space, addressed by space URI and CID.",
 			URITemplate: blobResourceTemplate,
-		}, blobResourceHandler(blobs, permStore))
+		}, blobResourceHandler(blobs, access))
 		if connectedServers != nil {
 			agent := &contextAgent{
 				org: org, search: o.search,

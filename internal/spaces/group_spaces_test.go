@@ -20,10 +20,11 @@ func TestGroupSpaceIndexLifecycle(t *testing.T) {
 	ctx := t.Context()
 	db := db_testutil.NewDB(t, spaces.Models())
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	members, err := store.CreateSpace(ctx, orgID, habitat_syntax.AtgrpMembersSpaceType, "self")
+	seed := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	members, err := store.CreateSpace(ctx, orgID, habitat_syntax.AtgrpMembersSpaceType, "self", seed)
 	require.NoError(t, err)
 	policy := spaces.Policy{Type: spaces.PolicyAtgrp}
-	legacy, err := store.CreateSpace(ctx, orgID, "com.example.legacy", "self")
+	legacy, err := store.CreateSpace(ctx, orgID, "com.example.legacy", "self", seed)
 	require.NoError(t, err)
 	require.ErrorIs(t, spaces.SyncGroupSpaceIndex(ctx, store, legacy), spaces.ErrUnsupportedPolicy)
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, store, members, policy))
@@ -36,13 +37,13 @@ func TestGroupSpaceIndexLifecycle(t *testing.T) {
 	require.NoError(t, spaces.Transaction(ctx, db, func(tx *gorm.DB) error {
 		s := store.WithTx(tx)
 		var err error
-		listed, err = s.CreateSpace(ctx, orgID, "com.example.listed", "self")
+		listed, err = s.CreateSpace(ctx, orgID, "com.example.listed", "self", seed)
 		require.NoError(t, err)
 		require.NoError(t, spaces.SetGroupSpacePolicy(ctx, s, listed, policy))
 		require.NoError(t, spaces.SyncGroupSpaceIndex(ctx, s, listed))
 		require.NoError(t, spaces.SyncGroupSpaceIndex(ctx, s, listed))
 		require.NoError(t, spaces.SyncGroupSpaceIndex(ctx, s, members))
-		unlisted, err = s.CreateSpace(ctx, orgID, "com.example.unlisted", "self")
+		unlisted, err = s.CreateSpace(ctx, orgID, "com.example.unlisted", "self", seed)
 		require.NoError(t, err)
 		private := policy
 		private.Unlisted = true
@@ -72,7 +73,7 @@ func TestGroupSpaceIndexLifecycle(t *testing.T) {
 		return records
 	}
 	entry := index(listed)[0]
-	meta, err := store.CreateSpace(ctx, orgID, habitat_syntax.AtgrpMetaSpaceType, "self")
+	meta, err := store.CreateSpace(ctx, orgID, habitat_syntax.AtgrpMetaSpaceType, "self", seed)
 	require.NoError(t, err)
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, store, meta, policy))
 	require.NoError(t, spaces.SyncGroupSpaceIndex(ctx, store, meta))
@@ -130,15 +131,16 @@ func TestGroupWriterReconciliation(t *testing.T) {
 	require.True(t, read)
 	require.True(t, write)
 
-	listed, err := store.CreateSpace(ctx, orgID, "com.example.listed", "self")
+	seed := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	listed, err := store.CreateSpace(ctx, orgID, "com.example.listed", "self", seed)
 	require.NoError(t, err)
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, store, listed, original))
-	unlisted, err := store.CreateSpace(ctx, orgID, "com.example.unlisted", "self")
+	unlisted, err := store.CreateSpace(ctx, orgID, "com.example.unlisted", "self", seed)
 	require.NoError(t, err)
 	hidden := original
 	hidden.Unlisted = true
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, store, unlisted, hidden))
-	legacy, err := store.CreateSpace(ctx, orgID, "com.example.legacy", "self")
+	legacy, err := store.CreateSpace(ctx, orgID, "com.example.legacy", "self", seed)
 	require.NoError(t, err)
 	for _, uri := range []habitat_syntax.SpaceURI{listed, unlisted, legacy} {
 		for _, author := range []syntax.DID{alice, bob} {
