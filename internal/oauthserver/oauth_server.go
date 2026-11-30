@@ -139,6 +139,8 @@ type OAuthServer struct {
 	// issuer origin (https URL, no path) the discovery metadata is built from.
 	issuer          string
 	opensocialStore *opensocial.Store
+	// groups serves Atmosphere Groups; nil when a server has none.
+	groups Groups
 
 	// emailResolver, if set, lets login hints be work emails.
 	emailResolver EmailIdentityResolver
@@ -187,6 +189,7 @@ func NewOAuthServer(
 	issuer string,
 	approvedJwtBearerClients ApprovedClientStore,
 	opensocialStore *opensocial.Store,
+	groups Groups,
 	emailResolver EmailIdentityResolver,
 	loginHintDomain CookieDomain,
 ) (*OAuthServer, error) {
@@ -257,6 +260,7 @@ func NewOAuthServer(
 		storage:         storage,
 		issuer:          issuer,
 		opensocialStore: opensocialStore,
+		groups:          groups,
 		emailResolver:   emailResolver,
 		loginHint:       loginHint,
 	}, nil
@@ -318,13 +322,13 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, disambiguationPath, http.StatusSeeOther)
 		return
 	}
-	isOpensocialOrg, err := o.opensocialStore.IsOrg(ctx, did)
+	isGroupAccount, err := o.isGroupAccount(ctx, did)
 	if err != nil {
-		o.metrics.authorizeErr(ctx, err, "check_opensocial_org")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check opensocial org: %w", err))
+		o.metrics.authorizeErr(ctx, err, "check_group_account")
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group account: %w", err))
 		return
 	}
-	if isOpensocialOrg {
+	if isGroupAccount {
 		if err := session.Save(r, w); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
@@ -535,13 +539,13 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	did := hop.Subject
 	proof := loginProof{RequestKey: hop.RequestKey, Subject: did}
 
-	isOpensocialOrg, err := o.opensocialStore.IsOrg(ctx, did)
+	isGroupAccount, err := o.isGroupAccount(ctx, did)
 	if err != nil {
-		o.metrics.callbackErr(ctx, err, "check_opensocial_org")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check opensocial org: %w", err))
+		o.metrics.callbackErr(ctx, err, "check_group_account")
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group account: %w", err))
 		return
 	}
-	if isOpensocialOrg != (hop.GroupAuthorizer != "") {
+	if isGroupAccount != (hop.GroupAuthorizer != "") {
 		httpx.WriteInvalidRequest(
 			ctx,
 			w,
@@ -550,7 +554,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	if isOpensocialOrg {
+	if isGroupAccount {
 		loginID, _, err := o.loginRouter.Pds.Exchange(ctx, r.URL.Query(), hop.ProviderStateKey)
 		if err != nil {
 			o.metrics.callbackErr(ctx, err, "complete_login")
@@ -584,7 +588,9 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
 			return
 		}
-		o.finishAuthorize(ctx, w, hop.RequestKey, requester, o.issuerFor(requester.GetClient()))
+		o.finishAuthorize(
+			ctx, w, hop.RequestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+		)
 		return
 	}
 
@@ -742,10 +748,16 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 		!o.requireGroupAuthorizer(ctx, w, proof.Subject, proof.Authorizer) {
 		return
 	}
+	scopes, ok := o.grantableScopes(
+		ctx, w, proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
+	)
+	if !ok {
+		return
+	}
 	if r.Method == http.MethodGet {
 		c, _ := requester.GetClient().(clientDisplay)
 		httpx.WriteJSON(ctx, w, map[string]any{
-			"scopes":     requester.GetRequestedScopes(),
+			"scopes":     scopes,
 			"clientId":   requester.GetClient().GetID(),
 			"clientName": c.displayName(),
 			"clientUri":  c.displayURI(),
@@ -755,7 +767,9 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	o.finishAuthorize(ctx, w, requestKey, requester, o.issuerFor(requester.GetClient()))
+	o.finishAuthorize(
+		ctx, w, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+	)
 }
 
 // finishAuthorize grants the requester's requested scopes and writes the
@@ -769,8 +783,16 @@ func (o *OAuthServer) finishAuthorize(
 	w http.ResponseWriter,
 	requestKey string,
 	requester fosite.AuthorizeRequester,
+	authorizer syntax.DID,
 	issuer string,
 ) {
+	scopes, ok := o.grantableScopes(
+		ctx, w, syntax.DID(requester.GetSession().GetSubject()), authorizer,
+		requester.GetRequestedScopes(),
+	)
+	if !ok {
+		return
+	}
 	if err := o.storage.DeletePARSession(ctx, requestKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "delete_request")
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to delete request: %w", err))
@@ -784,14 +806,15 @@ func (o *OAuthServer) finishAuthorize(
 		return
 	}
 
-	for _, scope := range requester.GetRequestedScopes() {
+	for _, scope := range scopes {
 		requester.GrantScope(scope)
 	}
 
 	resp, err := o.provider.NewAuthorizeResponse(ctx, requester, &session{
-		Subject:  did.String(),
-		ClientID: requester.GetClient().GetID(),
-		Scopes:   requester.GetRequestedScopes(),
+		Subject:    did.String(),
+		Authorizer: authorizer.String(),
+		ClientID:   requester.GetClient().GetID(),
+		Scopes:     scopes,
 	})
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, fositeErrReason(err))
@@ -971,7 +994,7 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 	}
 	orgDID := syntax.DID(requester.GetSession().GetSubject())
 	if r.Method == http.MethodGet {
-		profile, err := o.opensocialStore.GetProfile(ctx, orgDID)
+		profile, err := o.groupProfile(ctx, orgDID)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get profile: %w", err))
 			return
@@ -1025,6 +1048,24 @@ func (o *OAuthServer) requireGroupAuthorizer(
 	if authorizer == "" {
 		httpx.WriteUnauthorized(ctx, w, "sign in with an admin account", nil)
 		return false
+	}
+	if o.groups != nil {
+		isGroup, err := o.groups.IsGroup(ctx, group)
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group: %w", err))
+			return false
+		}
+		if isGroup {
+			member, err := o.groups.IsMember(ctx, group, authorizer)
+			if err != nil {
+				httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check membership: %w", err))
+				return false
+			}
+			if !member {
+				httpx.WriteUnauthorized(ctx, w, "not a member of this group", nil)
+			}
+			return member
+		}
 	}
 	roles, err := o.opensocialStore.GetUserRoles(ctx, group, authorizer)
 	if err != nil {

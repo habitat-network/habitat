@@ -288,6 +288,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// accounts resolve exactly the way any other client following that doc
 	// would see them.
 	mcpOrigin := "https://" + domain
+	groups := atgrp.NewStore(database, spacesStore)
 
 	oauthServer, err := oauthserver.NewOAuthServer(
 		oauthSecret,
@@ -302,6 +303,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 			cmd.StringSlice(fBuiltinApps)...,
 		),
 		opensocialStore,
+		groups,
 		emailResolver,
 		oauthserver.CookieDomain(cmd.String(fLoginHintCookieDomain)),
 	)
@@ -328,7 +330,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// instead of this server fetching its own DID document over the network.
 	spaceCredential := authn.NewSpaceCredentialAuthMethod(hiveDir, credentialRevocations)
 	memberStore := memberspace.NewStore(database)
-	groups := atgrp.NewStore(database, spacesStore)
 	policyRegistry, enforcer, err := policies.NewHosted(
 		spacesStore, memberStore, permStore,
 		managedspace.NewClient(defaultDir, hive, httpx.NewPublicClient()),
