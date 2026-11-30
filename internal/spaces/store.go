@@ -726,6 +726,22 @@ func (s *store) CheckSpaceExists(
 	return true, nil
 }
 
+// spaceHostedElsewhere reports whether a space this store has no row for is
+// one whose authority is another host, so that repos in it can be kept and
+// read here. A space whose authority is hosted here must exist: it is
+// ErrSpaceNotFound otherwise.
+func (s *store) spaceHostedElsewhere(
+	ctx context.Context,
+	uri habitat_syntax.SpaceString,
+) (bool, error) {
+	if _, err := s.local.LookupDID(ctx, uri.SpaceAuthority()); err == nil {
+		return false, ErrSpaceNotFound
+	} else if !errors.Is(err, identity.ErrDIDNotFound) {
+		return false, fmt.Errorf("look up space authority: %w", err)
+	}
+	return true, nil
+}
+
 // SpaceRev implements [Store].
 func (s *store) SpaceRev(
 	ctx context.Context,
@@ -1403,18 +1419,17 @@ func (s *store) RepoSnapshot(
 	defer func() { telemetry.End(span, err) }()
 	var revision string
 	var hash []byte
+	// A repo kept here in a space hosted elsewhere is read like any other.
+	hosted, err := s.CheckSpaceExists(ctx, uri)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get space: %w", err)
+	} else if !hosted {
+		if _, err := s.spaceHostedElsewhere(ctx, uri); err != nil {
+			return nil, nil, err
+		}
+	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockRepo(tx, uri, repo); err != nil {
-			return err
-		}
-
-		var sp space
-		err := tx.
-			Where("owner = ? AND skey = ?", uri.SpaceAuthority(), uri.SpaceKey()).
-			First(&sp).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrSpaceNotFound
-		} else if err != nil {
 			return err
 		}
 
@@ -1905,10 +1920,8 @@ func (s *store) applyWrites(
 	} else if remote {
 		// A space whose authority is hosted here is ours to hold, so one that
 		// doesn't exist is not found rather than remote.
-		if _, err := s.local.LookupDID(ctx, spaceURI.SpaceAuthority()); err == nil {
-			return nil, ErrSpaceNotFound
-		} else if !errors.Is(err, identity.ErrDIDNotFound) {
-			return nil, fmt.Errorf("look up space authority: %w", err)
+		if _, err := s.spaceHostedElsewhere(ctx, spaceURI); err != nil {
+			return nil, err
 		}
 	}
 
