@@ -197,7 +197,7 @@ func (s *store) getSpacePolicy(
 	} else if err != nil {
 		return Policy{}, err
 	}
-	return ParsePolicy(row.Policy)
+	return ParsePolicy(json.RawMessage(row.Policy))
 }
 
 // SetSpacePolicy replaces a non-group space's policy.
