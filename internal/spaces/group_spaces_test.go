@@ -21,7 +21,9 @@ func TestGroupSpaceIndexLifecycle(t *testing.T) {
 	db := db_testutil.NewDB(t, spaces.Models())
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
 	seed := spaces.Policy{Type: spaces.PolicyMemberSpace}
-	members, err := store.CreateSpace(ctx, orgID, habitat_syntax.AtgrpMembersSpaceType, "self", seed)
+	members, err := store.CreateSpace(
+		ctx, orgID, habitat_syntax.AtgrpMembersSpaceType, "self", seed,
+	)
 	require.NoError(t, err)
 	policy := spaces.Policy{Type: spaces.PolicyAtgrp}
 	legacy, err := store.CreateSpace(ctx, orgID, "com.example.legacy", "self", seed)
