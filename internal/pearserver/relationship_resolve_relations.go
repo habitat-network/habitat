@@ -24,7 +24,7 @@ func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok = p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(space, habitat_syntax.SpaceRoleReader),
+		authn.WithSpaceRole(space, habitat_syntax.SpaceRoleReader),
 	).Validate(w, r); !ok {
 		return
 	}

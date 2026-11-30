@@ -31,7 +31,7 @@ func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 			authn.ValidatorMethodServiceAuth,
 			authn.ValidatorMethodSpaceCredential,
 		),
-		authn.WithSpace(space, habitat_syntax.SpaceRoleReader),
+		authn.WithSpaceRole(space, habitat_syntax.SpaceRoleReader),
 	).Validate(w, r); !ok {
 		return
 	}

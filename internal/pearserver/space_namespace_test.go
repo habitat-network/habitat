@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -26,7 +27,13 @@ type typed struct {
 // response match what the caller asked for.
 func TestServer_SpaceEndpointsEncodeRequestNamespace(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	spaceURI, err := ts.SpaceStore.CreateSpace(t.Context(), org, groupTp, "ns")
+	spaceURI, err := ts.SpaceStore.CreateSpace(
+		t.Context(),
+		org,
+		groupTp,
+		"ns",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	_, _, err = ts.SpaceStore.PutRecord(
 		t.Context(), spaceURI, owner, "network.habitat.note", "k1",
@@ -34,7 +41,11 @@ func TestServer_SpaceEndpointsEncodeRequestNamespace(t *testing.T) {
 	)
 	require.NoError(t, err)
 	simpleURI, err := ts.SimpleStore.CreateSpace(
-		t.Context(), owner, groupTp, habitat_syntax.SpaceKey("simple"),
+		t.Context(),
+		owner,
+		groupTp,
+		habitat_syntax.SpaceKey("simple"),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 
@@ -158,6 +169,7 @@ func TestServer_SpaceEndpointsEncodeRequestNamespace(t *testing.T) {
 	})
 
 	t.Run("memberspace listMembers", func(t *testing.T) {
+		require.NoError(t, ts.SimpleStore.AddMember(t.Context(), simpleURI, "did:plc:member"))
 		params := url.Values{"space": {simpleURI.String()}}
 		var out struct {
 			Members []typed `json:"members"`

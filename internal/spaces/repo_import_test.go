@@ -25,7 +25,13 @@ const (
 func newImportSpace(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
 	t.Helper()
 	store := spaces_testutil.NewTestStore(t)
-	uri, err := store.CreateSpace(t.Context(), importAuthority, importType, "main")
+	uri, err := store.CreateSpace(
+		t.Context(),
+		importAuthority,
+		importType,
+		"main",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	return store, uri
 }

@@ -119,6 +119,7 @@ func seedLegacyPreflight(t *testing.T, db *gorm.DB) (direct, email, adminless, p
 		ident.DID,
 		opensocial.MembersSpaceType,
 		"self",
+		spaces.Policy{Type: spaces.PolicyRelationSpace},
 	)
 	require.NoError(t, err)
 	_, _, err = store.SpaceStore.PutRecord(
@@ -134,7 +135,9 @@ func seedLegacyPreflight(t *testing.T, db *gorm.DB) (direct, email, adminless, p
 		}),
 	)
 	require.NoError(t, err)
-	_, err = store.SpaceStore.CreateSpace(ctx, ident.DID, canonicalRoster, "self")
+	_, err = store.SpaceStore.CreateSpace(
+		ctx, ident.DID, canonicalRoster, "self", spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
 	_, err = store.Hive.MintIdentity(ctx, "person", "private-email-label")
 	require.NoError(t, err)
@@ -197,7 +200,7 @@ func TestGroupPreflightSQLiteSnapshot(t *testing.T) {
 	require.NoError(t, db.Exec("VACUUM INTO ?", snapshot).Error)
 	before, err := os.ReadFile(snapshot)
 	require.NoError(t, err)
-	report := func() []byte {
+	report := func(snapshot string) []byte {
 		t.Helper()
 		var output bytes.Buffer
 		app := &cli.Command{Writer: &output, Commands: commands()}
@@ -212,8 +215,13 @@ func TestGroupPreflightSQLiteSnapshot(t *testing.T) {
 		}))
 		return output.Bytes()
 	}
-	first := report()
-	require.Equal(t, first, report(), "repeated snapshot reads must yield the same inventory")
+	first := report(snapshot)
+	require.Equal(
+		t,
+		first,
+		report(snapshot),
+		"repeated snapshot reads must yield the same inventory",
+	)
 	after, err := os.ReadFile(snapshot)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
@@ -237,6 +245,36 @@ func TestGroupPreflightSQLiteSnapshot(t *testing.T) {
 		"private-invitee", "custom-editor", "private-app.example", "signing_private_key_enc"} {
 		require.NotContains(t, string(first), secret)
 	}
+
+	restoreArchiveRecordColumn(t, db)
+	archive := filepath.Join(t.TempDir(), "cbor-backup.db")
+	require.NoError(t, db.Exec("VACUUM INTO ?", archive).Error)
+	require.Equal(t, first, report(archive), "archived DAG-CBOR yields the same inventory")
+}
+
+// Restore the previous record column on a disposable file, keeping exactly
+// the record blocks committed to by the current fixture's CIDs.
+func restoreArchiveRecordColumn(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var rows []struct {
+		RowID     int64
+		ValueJSON []byte
+	}
+	require.NoError(
+		t,
+		db.Raw("SELECT rowid AS row_id, value_json FROM space_records").Scan(&rows).Error,
+	)
+	require.NotEmpty(t, rows)
+	require.NoError(t, db.Exec("ALTER TABLE space_records ADD COLUMN value BLOB").Error)
+	for _, row := range rows {
+		block := groupRecordJSON.cbor(row.ValueJSON)
+		require.NotEmpty(t, block)
+		require.NoError(
+			t,
+			db.Exec("UPDATE space_records SET value = ? WHERE rowid = ?", block, row.RowID).Error,
+		)
+	}
+	require.NoError(t, db.Exec("ALTER TABLE space_records DROP COLUMN value_json").Error)
 }
 
 func TestGroupPreflightMarkerAndOrphanEvidence(t *testing.T) {
