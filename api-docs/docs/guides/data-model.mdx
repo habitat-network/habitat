@@ -1,0 +1,145 @@
+---
+id: data-model
+slug: /guides/data-model
+sidebar_label: Decide your data model
+sidebar_position: 0
+title: Decide your data model
+description: "Choose what a space represents in your app, define your record types, and decide whose repo each record is written to."
+---
+
+# Decide your data model
+
+Before you write any data, make four decisions: what a space is in your app,
+what your records look like, who writes them, and who can read them. Each one
+is hard to change once real data exists, so it's worth settling them up front.
+
+We'll use a team notes app as the running example.
+
+## 1. Decide what a space is
+
+A **space** is a private container of records with one access list. Everyone
+who can read a space can read every record in it, so a space should be the
+smallest thing your users share with a different group of people.
+
+| If your app shares… | Make a space per… |
+| --- | --- |
+| Individual documents with different people | document |
+| Channels or projects that each have their own members | channel or project |
+| Everything with the whole org | org (one space) |
+
+[Drop](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
+makes each uploaded file its own space, so files can later be shared
+differently. Our notes app makes **one space per notebook**, because each
+notebook can be shared with a different team.
+
+A space is identified by a URI built from three parts:
+
+```
+at://<authority DID>/space/<space type>/<space key>
+at://did:plc:acme123/space/com.example.notes.notebook/3l2k4j5h6g7f
+```
+
+- The **authority** is the DID that owns the space. For org data, that's the
+  org.
+- The **space type** is an [NSID](https://atproto.com/specs/nsid) that names
+  what kind of space it is. Use a namespace under a domain you control, like
+  `com.example.notes.notebook`.
+- The **space key** tells spaces of the same type apart. Habitat generates one
+  if you don't pass it.
+
+## 2. Define your record types
+
+Records are JSON objects described by a
+[Lexicon](https://atproto.com/specs/lexicon) schema, under a collection NSID
+in your namespace. Our notes app has one record type, a note:
+
+```json title="lexicons/com/example/notes/note.json"
+{
+  "lexicon": 1,
+  "id": "com.example.notes.note",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["title", "body", "createdAt"],
+        "properties": {
+          "title": { "type": "string", "maxLength": 300 },
+          "body": { "type": "string", "maxLength": 100000 },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}
+```
+
+Choose the record key to match how many of the record a space holds:
+
+- **`tid`**: many records per space, such as notes in a notebook. Keys sort by
+  creation time.
+- **`literal:self`**: exactly one per space, such as the notebook's settings.
+  Drop uses this for its one file record per space.
+
+Files go in [blobs](https://atproto.com/specs/blob). Upload the file, then
+reference it from a record with a `blob` field. A blob that no record
+references is garbage-collected. See [Data model](../concepts/data-model.mdx).
+
+## 3. Decide who writes each record
+
+Every record lives in someone's **repo** within the space. Pick one of two
+patterns per record type:
+
+| Write as | When | Example |
+| --- | --- | --- |
+| **The member** (member session) | The record is authored by a person and should stay attributed to them. | A note, a comment, a reaction |
+| **The org** (org session) | The record belongs to the group rather than to whoever made it. | Notebook settings, a shared file |
+
+If you write as the org but still want to show who made something, store the
+member's DID in the record. Drop does this with an `uploadedBy` field.
+
+Writing as the org requires an org session, which an admin grants once. See
+[Get your app approved by an org](./get-app-approved.mdx).
+
+## 4. Decide who can read each space
+
+When you create a space for an org with
+[`community.opensocial.createSpace`](/docs/api/community-opensocial-create-space),
+pass the org roles that may read it:
+
+```json
+{
+  "org": "did:plc:acme123",
+  "type": "com.example.notes.notebook",
+  "roles": ["member"]
+}
+```
+
+For finer control, such as one notebook shared with a specific person and the
+eng team, grant roles on the space itself. See
+[Set up permissions](./set-up-permissions.mdx).
+
+## 5. Request matching OAuth scopes
+
+Your app's OAuth scopes name the space types it may use, so your data model
+determines the scopes you ask for:
+
+```
+space:*?authority=*&action=read
+space:com.example.notes.notebook?authority=*&action=create&action=read&action=update&action=delete&manage=create
+```
+
+The first scope lets the app read every space the user can read. The second
+lets it create notebooks and write records in them. Ask only for what you use:
+admins approve the whole list for their org.
+
+## Checklist
+
+- [ ] A space type NSID under your domain, and what one space of it holds
+- [ ] A Lexicon for each record type, with a record key strategy
+- [ ] For each record type, whether the member or the org writes it
+- [ ] Which roles can read each kind of space
+- [ ] OAuth scopes that cover your space types and nothing more
+
+Next: [Show live updates](./live-updates.mdx).

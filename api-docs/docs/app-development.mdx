@@ -1,0 +1,79 @@
+---
+id: app-development
+slug: /app-development
+sidebar_label: Application development
+title: Application development
+description: "How an app built on Habitat fits together: sign-in, org approval, spaces and records, permissions, and live updates."
+---
+
+# Application development overview
+
+A Habitat app is an ordinary web app with its own frontend, backend, and
+database. Habitat stores the shared data your users create together and
+decides who can see it, so your app doesn't need its own account system,
+access-control layer, or realtime backend.
+
+This page covers how the pieces fit together, with links to the guide for each
+step.
+
+## The pieces
+
+```
+        ┌──────────────────────────── Your app ─────────────────────────────┐
+        │                                                                   │
+        │   Frontend ───► Backend ───► Your database (an index of what       │
+        │                   │   ▲        your users can see)                │
+        └───────────────────┼───┼───────────────────────────────────────────┘
+               OAuth, writes│   │ live updates
+                            ▼   │
+        ┌──────────────────────────── Habitat ──────────────────────────────┐
+        │   Identity & OAuth   ·   Spaces & records   ·   Permissions       │
+        │                       ·   Event stream                            │
+        └───────────────────────────────────────────────────────────────────┘
+```
+
+- **Your app is an OAuth client of Habitat.** Members sign in with an account
+  they already have, and you get a session you can call Habitat with.
+- **Data lives in spaces.** A space is a private container of records with its
+  own member list. It's the unit you share: one per document, channel,
+  project, or whatever your app shares.
+- **Records are typed JSON.** You define your own record types, and Habitat
+  stores, validates, and serves them.
+- **Permissions are roles on spaces.** Habitat checks every read and write, so
+  a bug in your app can't leak data the user isn't allowed to see.
+- **Your backend follows a stream.** Rather than querying Habitat on every
+  page load, your backend subscribes to changes in the spaces it can read and
+  keeps its own database up to date. Your UI reads from that database.
+
+## Two kinds of session
+
+Most apps hold two kinds of credential:
+
+| Session | How you get it | Use it to |
+| --- | --- | --- |
+| **Member session** | A member signs in with their own handle. | Act as that person: write records they author, read what they can read. |
+| **Org session** | An org admin approves your app once, for the whole org. | Act as the org: create spaces, write shared org data, and follow every space your app can read. |
+
+An app that only works with one person's own data can get by with member
+sessions. Most collaborative apps need both.
+
+## Building an app, step by step
+
+1. **Sign members in.** Register your app as an OAuth client and add sign-in.
+   See [Quickstart](./quickstart.mdx) and
+   [Identities & authentication](./concepts/identity.mdx).
+2. **Decide your data model.** Choose what a space represents in your app,
+   define your record types, and decide who writes what. See
+   [Decide your data model](./guides/data-model.mdx).
+3. **Get approved by an org.** Have an admin connect your app so it can act
+   for the org. See
+   [Get your app approved by an org](./guides/get-app-approved.mdx).
+4. **Control who can see what.** Grant roles on spaces to members and teams.
+   See [Set up permissions](./guides/set-up-permissions.mdx) and
+   [Permissions](./concepts/permissions.mdx).
+5. **Show live updates.** Follow the event stream and keep your database in
+   sync. See [Show live updates](./guides/live-updates.mdx).
+
+The [HTTP reference](/docs/api) lists every endpoint. For a complete app,
+[Drop](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
+(a shared file bucket for an org) covers each of these steps.

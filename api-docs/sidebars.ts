@@ -43,6 +43,7 @@ const sidebars: SidebarsConfig = {
   docs: [
     { type: "doc", id: "habitat", label: "What is Habitat?" },
     { type: "doc", id: "quickstart" },
+    { type: "doc", id: "app-development" },
     {
       type: "category",
       label: "Use cases",
