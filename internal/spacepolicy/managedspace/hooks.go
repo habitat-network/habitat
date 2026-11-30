@@ -37,7 +37,7 @@ func (p publisher) Discard(
 	space habitat_syntax.SpaceURI,
 ) error {
 	return spacepolicy.DeleteRecord(
-		ctx, p.spaces.WithTx(tx), space, space.SpaceOwner(),
+		ctx, p.spaces.WithTx(tx), space, space.SpaceAuthority(),
 		habitat_syntax.SpacePolicyCollection, "self",
 	)
 }

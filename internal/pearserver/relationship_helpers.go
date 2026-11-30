@@ -72,7 +72,7 @@ func (p *PearServer) listUserRelationViews(
 	records, err := p.spacesStore.ListRecords(
 		ctx,
 		space,
-		space.SpaceOwner(),
+		space.SpaceAuthority(),
 		new(habitat_syntax.UserRelationCollection),
 	)
 	if err != nil {
@@ -110,7 +110,7 @@ func (p *PearServer) listSpaceRelationViews(
 	records, err := p.spacesStore.ListRecords(
 		ctx,
 		space,
-		space.SpaceOwner(),
+		space.SpaceAuthority(),
 		new(habitat_syntax.SpaceRelationCollection),
 	)
 	if err != nil {

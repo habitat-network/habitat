@@ -11,7 +11,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
-	"github.com/multiformats/go-multihash"
 
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/star"
@@ -151,12 +150,12 @@ func importedRecord(path string, value []byte) (ImportedRecord, error) {
 	if err != nil || !bytes.Equal(canonical, value) {
 		return ImportedRecord{}, fmt.Errorf("record %q is not canonical DRISL", path)
 	}
-	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(value)
+	rec, err := marshaledFromCanonical(value, decoded)
 	if err != nil {
-		return ImportedRecord{}, fmt.Errorf("cid of record %q: %w", path, err)
+		return ImportedRecord{}, fmt.Errorf("record %q: %w", path, err)
 	}
 	return ImportedRecord{
-		Collection: collection, Rkey: rkey, Cid: c, Value: MarshaledRecord(value),
+		Collection: collection, Rkey: rkey, Cid: rec.cid, Value: rec,
 	}, nil
 }
 

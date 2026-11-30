@@ -43,10 +43,10 @@ func (h HostedAuthorities) IsAuthority(
 	space habitat_syntax.SpaceURI,
 	did syntax.DID,
 ) (bool, error) {
-	if did == space.SpaceOwner() {
+	if did == space.SpaceAuthority() {
 		return true, nil
 	}
-	if space.SpaceOwner() != h.host {
+	if space.SpaceAuthority() != h.host {
 		return false, nil
 	}
 	ok, err := h.roles.CheckUserHasSpaceRole(ctx, did, space, habitat_syntax.SpaceRoleOwner)

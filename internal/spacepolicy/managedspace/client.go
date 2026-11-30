@@ -70,7 +70,7 @@ func (c *Client) CheckAccess(
 		return Access{}, fmt.Errorf("managing app %q has no such service", managingApp)
 	}
 
-	authority := space.SpaceOwner()
+	authority := space.SpaceAuthority()
 	key, err := c.keys.PrivateKeyForDID(ctx, authority)
 	if err != nil {
 		// An authority on another host can't be signed for here, so the managing

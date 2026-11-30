@@ -147,7 +147,7 @@ func (m *Manager) RemoveMember(
 	uri habitat_syntax.SpaceURI,
 	did syntax.DID,
 ) error {
-	if did == uri.SpaceOwner() {
+	if did == uri.SpaceAuthority() {
 		return ErrCannotRemoveAuthority
 	}
 

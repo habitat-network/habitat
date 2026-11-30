@@ -207,7 +207,7 @@ func (s *store) getSpacePolicy(
 	} else if err != nil {
 		return Policy{}, err
 	}
-	return ParsePolicy(row.Policy)
+	return ParsePolicy(json.RawMessage(row.Policy))
 }
 
 // SetSpacePolicy replaces a non-group space's policy.
@@ -257,7 +257,7 @@ func (s *store) setGroupSpacePolicy(
 		return fmt.Errorf("%w: expected a group policy", ErrUnsupportedPolicy)
 	}
 	if habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) {
-		if uri.Skey() != "self" {
+		if uri.SpaceKey() != "self" {
 			return ErrReservedSpace
 		}
 		policy.Unlisted = false
@@ -278,7 +278,7 @@ func (s *store) setGroupSpacePolicy(
 		group := s.withTx(tx)
 		// Lock the authority's repo before the space row, in the same order
 		// as PutRecord, to keep the record and private policy in step.
-		if err := lockRepo(tx, uri, uri.SpaceOwner()); err != nil {
+		if err := lockRepo(tx, uri, uri.SpaceAuthority()); err != nil {
 			return err
 		}
 		if err := group.saveSpacePolicy(ctx, uri, policy); err != nil {
@@ -287,7 +287,7 @@ func (s *store) setGroupSpacePolicy(
 		_, _, err := group.PutRecord(
 			ctx,
 			uri,
-			uri.SpaceOwner(),
+			uri.SpaceAuthority(),
 			habitat_syntax.SpacePolicyCollection,
 			"self",
 			value,
@@ -336,6 +336,6 @@ func (s *store) saveSpacePolicy(
 
 func (s *store) spacePolicyRow(ctx context.Context, uri habitat_syntax.SpaceURI) *gorm.DB {
 	return s.db.WithContext(ctx).
-		Where("owner = ? AND type = ? AND skey = ?", uri.SpaceOwner(), uri.SpaceType(), uri.Skey()).
+		Where("owner = ? AND type = ? AND skey = ?", uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
 		Model(&space{})
 }

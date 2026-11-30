@@ -357,7 +357,7 @@ func (a *accessCache) allows(ctx context.Context, event spaces.Event) (bool, err
 			// A deleted space has no roles left to check. Its deletion goes
 			// to subscribers that name it, which already know of it, and to
 			// its owner; see the lexicon's spaces parameter.
-			return space.SpaceOwner() == reader.DID ||
+			return space.SpaceAuthority() == reader.DID ||
 				slices.Contains(a.sub.Query.Filter.Spaces, space), nil
 		}
 		if commit, ok := event.(spaces.CommitEvent); ok &&

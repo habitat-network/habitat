@@ -69,7 +69,7 @@ func (p *Publisher) Discard(
 ) error {
 	store := p.spaces.WithTx(tx)
 	if err := spacepolicy.DeleteRecord(
-		ctx, store, space, space.SpaceOwner(), habitat_syntax.SpacePolicyCollection, "self",
+		ctx, store, space, space.SpaceAuthority(), habitat_syntax.SpacePolicyCollection, "self",
 	); err != nil {
 		return fmt.Errorf("unpublish policy: %w", err)
 	}
@@ -91,7 +91,7 @@ func (p *Publisher) syncMemberRecords(
 	want []Entry,
 ) error {
 	collection := habitat_syntax.MemberspaceMemberCollection
-	existing, err := store.ListRecords(ctx, space, space.SpaceOwner(), &collection)
+	existing, err := store.ListRecords(ctx, space, space.SpaceAuthority(), &collection)
 	if err != nil {
 		return fmt.Errorf("list published members: %w", err)
 	}
@@ -107,7 +107,7 @@ func (p *Publisher) syncMemberRecords(
 			continue
 		}
 		if err := spacepolicy.DeleteRecord(
-			ctx, store, space, space.SpaceOwner(), collection, string(record.Rkey),
+			ctx, store, space, space.SpaceAuthority(), collection, string(record.Rkey),
 		); err != nil {
 			return fmt.Errorf("unpublish member %s: %w", record.Rkey, err)
 		}
@@ -134,7 +134,7 @@ func (p *Publisher) PublishMember(
 	}
 	if member == nil {
 		return spacepolicy.DeleteRecord(
-			ctx, store, space, space.SpaceOwner(), habitat_syntax.MemberspaceMemberCollection,
+			ctx, store, space, space.SpaceAuthority(), habitat_syntax.MemberspaceMemberCollection,
 			did.String(),
 		)
 	}
@@ -155,7 +155,7 @@ func putMemberRecord(
 		return fmt.Errorf("marshal member record: %w", err)
 	}
 	_, _, err = store.PutRecord(
-		ctx, space, space.SpaceOwner(), habitat_syntax.MemberspaceMemberCollection,
+		ctx, space, space.SpaceAuthority(), habitat_syntax.MemberspaceMemberCollection,
 		syntax.RecordKey(did.String()), value,
 	)
 	if err != nil {

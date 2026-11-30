@@ -423,7 +423,7 @@ func (s *server) handleNotifySpaceDeleted(w http.ResponseWriter, r *http.Request
 	}
 	// Only the space's authority may delete it; anyone else could otherwise
 	// wipe sap's copy of a space they merely know the URI of.
-	if iss.String() != space.SpaceOwner().String() {
+	if iss.String() != space.SpaceAuthority().String() {
 		http.Error(w, "issuer is not the space authority", http.StatusForbidden)
 		return
 	}

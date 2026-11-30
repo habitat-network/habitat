@@ -138,7 +138,7 @@ func (s *SpaceCredentialAuthMethod) Validate(
 	}
 	issuer, _ /* issuer must exist from verification */ := token.Claims.GetIssuer()
 
-	if issuer != string(space.SpaceOwner()) {
+	if issuer != string(space.SpaceAuthority()) {
 		httpx.WriteInvalidRequest(ctx, w, "token issuer does not match space", err)
 		return nil, false
 	}
@@ -222,5 +222,5 @@ func requestAudience(r *http.Request, space habitat_syntax.SpaceURI) string {
 	if repo := r.URL.Query().Get("repo"); repo != "" {
 		return repo
 	}
-	return string(space.SpaceOwner())
+	return string(space.SpaceAuthority())
 }

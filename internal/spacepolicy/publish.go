@@ -27,14 +27,14 @@ func SyncPolicyRecord(
 ) error {
 	if !publish {
 		return DeleteRecord(
-			ctx, store, space, space.SpaceOwner(), habitat_syntax.SpacePolicyCollection, "self")
+			ctx, store, space, space.SpaceAuthority(), habitat_syntax.SpacePolicyCollection, "self")
 	}
 	value, err := spaces.MarshalRecord(comatproto.ComAtprotoSpacePolicy{Policy: cfg})
 	if err != nil {
 		return fmt.Errorf("marshal policy record: %w", err)
 	}
 	_, _, err = store.PutRecord(
-		ctx, space, space.SpaceOwner(), habitat_syntax.SpacePolicyCollection, "self", value,
+		ctx, space, space.SpaceAuthority(), habitat_syntax.SpacePolicyCollection, "self", value,
 	)
 	if err != nil {
 		return fmt.Errorf("publish policy: %w", err)
