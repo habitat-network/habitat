@@ -83,7 +83,7 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update space: %w", err))
 		return
 	}
-	if err := p.simpleStore.Republish(ctx, spaceURI); err != nil {
+	if err := p.memberManager.Republish(ctx, spaceURI); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("publish space: %w", err))
 		return
 	}

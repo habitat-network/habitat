@@ -40,7 +40,7 @@ func TestServer_SpaceEndpointsEncodeRequestNamespace(t *testing.T) {
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
 	)
 	require.NoError(t, err)
-	simpleURI, err := ts.SimpleStore.CreateSpace(
+	simpleURI, err := ts.MemberManager.CreateSpace(
 		t.Context(),
 		owner,
 		groupTp,
@@ -169,7 +169,7 @@ func TestServer_SpaceEndpointsEncodeRequestNamespace(t *testing.T) {
 	})
 
 	t.Run("memberspace listMembers", func(t *testing.T) {
-		require.NoError(t, ts.SimpleStore.AddMember(t.Context(), simpleURI, "did:plc:member"))
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), simpleURI, "did:plc:member"))
 		params := url.Values{"space": {simpleURI.String()}}
 		var out struct {
 			Members []typed `json:"members"`

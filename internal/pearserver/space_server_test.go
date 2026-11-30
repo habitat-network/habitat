@@ -32,7 +32,7 @@ func TestServer_Space(t *testing.T) {
 	// (org/owner), so a subtest can seed a space directly with a distinct key.
 	createGroupSpace := func(t *testing.T, skey string) habitat_syntax.SpaceURI {
 		t.Helper()
-		uri, err := ts.SimpleStore.CreateSpace(
+		uri, err := ts.MemberManager.CreateSpace(
 			t.Context(),
 			owner,
 			groupTp,
@@ -55,7 +55,7 @@ func TestServer_Space(t *testing.T) {
 			require.Contains(
 				t,
 				output.Space,
-				"at:space/did:plc:org/network.habitat.group/",
+				"at:space/did:plc:owner/network.habitat.group/",
 			)
 		})
 
@@ -65,7 +65,7 @@ func TestServer_Space(t *testing.T) {
 		// spaces.ErrSpaceAlreadyExists into the local ErrSpaceAlreadyExists that
 		// this handler's errors.Is check actually matches against.
 		t.Run("reports a duplicate as SpaceAlreadyExists", func(t *testing.T) {
-			_, err := ts.SimpleStore.CreateSpace(
+			_, err := ts.MemberManager.CreateSpace(
 				t.Context(),
 				owner,
 				groupTp,
@@ -101,7 +101,7 @@ func TestServer_Space(t *testing.T) {
 			)
 			require.Equal(t, http.StatusOK, code)
 
-			isMember, err := ts.SimpleStore.IsMember(t.Context(), org, uri, alice)
+			isMember, err := ts.MemberManager.IsMember(t.Context(), org, uri, alice)
 			require.NoError(t, err)
 			require.True(t, isMember)
 		})
@@ -125,7 +125,7 @@ func TestServer_Space(t *testing.T) {
 
 		t.Run("removes a member", func(t *testing.T) {
 			uri := createGroupSpace(t, "remove-shared")
-			err := ts.SimpleStore.AddMember(t.Context(), uri, alice)
+			err := ts.MemberManager.AddMember(t.Context(), uri, alice)
 			require.NoError(t, err)
 
 			var out struct{}
@@ -139,7 +139,7 @@ func TestServer_Space(t *testing.T) {
 			)
 			require.Equal(t, http.StatusOK, code)
 
-			isMember, err := ts.SimpleStore.IsMember(t.Context(), org, uri, alice)
+			isMember, err := ts.MemberManager.IsMember(t.Context(), org, uri, alice)
 			require.NoError(t, err)
 			require.False(t, isMember)
 		})
@@ -148,14 +148,14 @@ func TestServer_Space(t *testing.T) {
 		// ErrCannotRemoveOrg: the space's own org can never be removed as a
 		// member, even by a request that's otherwise authorized to manage
 		// members.
-		t.Run("cannot remove the space's own org", func(t *testing.T) {
+		t.Run("cannot remove the space's authority", func(t *testing.T) {
 			uri := createGroupSpace(t, "remove-org")
 			var out struct{}
 			code := client.Procedure(
 				ts.Server.RemoveMembers,
 				comatproto.ComAtprotoMemberspaceRemoveMembersInput{
 					Space: uri.String(),
-					Dids:  []string{org.String()},
+					Dids:  []string{owner.String()},
 				},
 				&out,
 			)
@@ -164,7 +164,7 @@ func TestServer_Space(t *testing.T) {
 
 		t.Run("lists members", func(t *testing.T) {
 			uri := createGroupSpace(t, "list-shared")
-			err := ts.SimpleStore.AddMember(t.Context(), uri, alice)
+			err := ts.MemberManager.AddMember(t.Context(), uri, alice)
 			require.NoError(t, err)
 
 			var output comatproto.ComAtprotoMemberspaceListMembersOutput
@@ -253,7 +253,7 @@ func TestServer_Space(t *testing.T) {
 		for _, r := range repos {
 			repoDIDs = append(repoDIDs, r.DID)
 		}
-		require.ElementsMatch(t, []syntax.DID{owner, alice, org}, repoDIDs)
+		require.ElementsMatch(t, []syntax.DID{owner, alice}, repoDIDs)
 
 		// Remove that member from the space.
 		var removeOut struct{}
@@ -267,7 +267,7 @@ func TestServer_Space(t *testing.T) {
 		)
 		require.Equal(t, http.StatusOK, removeCode)
 
-		isMember, err := ts.SimpleStore.IsMember(t.Context(), org, uri, alice)
+		isMember, err := ts.MemberManager.IsMember(t.Context(), org, uri, alice)
 		require.NoError(t, err)
 		require.False(t, isMember)
 
@@ -279,7 +279,7 @@ func TestServer_Space(t *testing.T) {
 		for _, r := range repos {
 			repoDIDs = append(repoDIDs, r.DID)
 		}
-		require.ElementsMatch(t, []syntax.DID{owner, org}, repoDIDs)
+		require.ElementsMatch(t, []syntax.DID{owner}, repoDIDs)
 		kept, err := ts.SpaceStore.ListRecords(t.Context(), uri, alice, &coll)
 		require.NoError(t, err)
 		require.Len(t, kept, 1)
@@ -288,7 +288,7 @@ func TestServer_Space(t *testing.T) {
 	t.Run("delete space", func(t *testing.T) {
 		t.Run("deletes a space", func(t *testing.T) {
 			uri := createGroupSpace(t, "to-delete")
-			err := ts.SimpleStore.AddMember(t.Context(), uri, alice)
+			err := ts.MemberManager.AddMember(t.Context(), uri, alice)
 			require.NoError(t, err)
 
 			var out struct{}

@@ -1,4 +1,4 @@
-package simplespace
+package manager
 
 import (
 	"context"
@@ -21,13 +21,13 @@ import (
 
 // Republish brings the space's published records in line with its policy and
 // member list. Call it after the policy changes.
-func (m *Store) Republish(ctx context.Context, uri habitat_syntax.SpaceURI) error {
+func (m *Manager) Republish(ctx context.Context, uri habitat_syntax.SpaceURI) error {
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return m.republish(ctx, tx, uri)
 	})
 }
 
-func (m *Store) republish(ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI) error {
+func (m *Manager) republish(ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI) error {
 	store := m.spaces.WithTx(tx)
 	policy, err := store.GetSpacePolicy(ctx, uri)
 	if err != nil {
@@ -91,7 +91,7 @@ func (m *Store) republish(ctx context.Context, tx *gorm.DB, uri habitat_syntax.S
 
 // publishMember writes did's member record if the space publishes its members,
 // or removes it when member is nil.
-func (m *Store) publishMember(
+func (m *Manager) publishMember(
 	ctx context.Context,
 	tx *gorm.DB,
 	uri habitat_syntax.SpaceURI,
@@ -115,7 +115,7 @@ func (m *Store) publishMember(
 	return m.putMemberRecord(ctx, store, uri, did, *member)
 }
 
-func (m *Store) putMemberRecord(
+func (m *Manager) putMemberRecord(
 	ctx context.Context,
 	store spaces.Store,
 	uri habitat_syntax.SpaceURI,

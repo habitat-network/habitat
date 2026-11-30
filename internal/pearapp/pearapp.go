@@ -30,8 +30,8 @@ import (
 	"github.com/habitat-network/habitat/internal/remotesync"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
-	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
 )
@@ -76,7 +76,7 @@ type App struct {
 	// DelegationTokensSpent records used delegation token jtis, so each is
 	// accepted by getSpaceCredential only once.
 	DelegationTokensSpent keyval.Store
-	SimpleStore           *simplespace.Store
+	MemberManager         *manager.Manager
 	MCPGatewayStore       mcpgateway.Store
 	LLMStore              *llmgateway.Store
 	PDSForwarding         *forwarding.PDSForwarding
@@ -127,7 +127,7 @@ func New(
 	validator authn.RequestValidator,
 	credentialRevocations *authn.CredentialRevocations,
 	delegationTokensSpent keyval.Store,
-	simpleStore *simplespace.Store,
+	memberManager *manager.Manager,
 	mcpGatewayStore mcpgateway.Store,
 	llmStore *llmgateway.Store,
 	pdsForwarding *forwarding.PDSForwarding,
@@ -167,7 +167,7 @@ func New(
 		Validator:             validator,
 		CredentialRevocations: credentialRevocations,
 		DelegationTokensSpent: delegationTokensSpent,
-		SimpleStore:           simpleStore,
+		MemberManager:         memberManager,
 		MCPGatewayStore:       mcpGatewayStore,
 		LLMStore:              llmStore,
 		PDSForwarding:         pdsForwarding,
