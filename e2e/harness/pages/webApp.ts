@@ -65,7 +65,7 @@ export class WebApp {
     // Errors from pear's or the PDS's own sign-in pages (e.g. their missing
     // favicon) are not what the tests are about.
     await page.waitForURL(`${APP_ORIGIN}/**`);
-    this.errors.reset();
+    await this.errors.reset();
     await expect(page.getByRole("button", { name: "Logout" })).toBeVisible();
   }
 

@@ -6,6 +6,8 @@ import { connectedOrgNames, isConnectedOrg } from "@/db";
 import { HabitatError, OrgNotConnected } from "./effect/errors";
 import { LEGACY_MEMBERS_SPACE_TYPE } from "./members/sink";
 import { AppEnv, Database, Habitat, type CallOptions } from "./effect/services";
+import { readRepoRecord } from "./spaceReads";
+import { createOAuthClient } from "./oauth";
 
 // Reads and writes of a group's records (its profile, roster, roles and
 // permissions), shared by the server functions in ./fns.
@@ -179,10 +181,12 @@ export const listAtgrpMemberships = Effect.fn("listAtgrpMemberships")(
       atgrp.MEMBERSHIP_COLLECTION,
       "atgrp",
     );
+    // Each confirmation is the member's own record, so it's read from their
+    // repo's host (their PDS), not from the group's instance.
     const confirmations = yield* Effect.forEach(
       records,
       (m) =>
-        getGroupRecord(
+        readRepoRecord(
           did,
           atgrp.membersSpace(org),
           m.rkey,
@@ -191,6 +195,12 @@ export const listAtgrpMemberships = Effect.fn("listAtgrpMemberships")(
         ).pipe(
           Effect.map((value) =>
             value === undefined ? [] : [{ rkey: "self", repo: m.rkey, value }],
+          ),
+          Effect.catch((e) =>
+            Effect.logWarning("reading a confirmation failed", {
+              member: m.rkey,
+              error: String(e),
+            }).pipe(Effect.as([])),
           ),
         ),
       { concurrency: 8 },
@@ -287,6 +297,24 @@ export const getProfiles = Effect.fn("getProfiles")(function* (
       for (const p of body.value.profiles) profiles.set(p.did, p);
     }
   }
+  // Members the group didn't return a profile for (an org.atgrp group's
+  // members aren't in the profiles pear serves yet) are shown by the handle
+  // their DID document claims.
+  const env = yield* AppEnv;
+  const resolver = createOAuthClient(env).identityResolver;
+  yield* Effect.forEach(
+    dids.filter((d) => !profiles.has(d)),
+    (d) =>
+      Effect.tryPromise(() => resolver.resolve(d)).pipe(
+        Effect.map((ident) => {
+          if (ident.handle && ident.handle !== "handle.invalid") {
+            profiles.set(d, { did: d as DidString, handle: ident.handle });
+          }
+        }),
+        Effect.catch(() => Effect.void),
+      ),
+    { concurrency: 8, discard: true },
+  );
   return profiles;
 });
 

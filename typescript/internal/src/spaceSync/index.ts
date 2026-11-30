@@ -17,7 +17,10 @@ export {
 } from "./notification";
 export { NotifyToken } from "./NotifyToken";
 export {
+  type CreateSpaceReaderOptions,
   type CreateSpaceSyncerOptions,
+  type SpaceReader,
+  createSpaceReader,
   type PromiseDelegationSource,
   type PromiseRepoBatch,
   type PromiseSpaceSyncer,

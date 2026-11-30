@@ -45,7 +45,9 @@ export class PageErrors {
   }
 
   /** Forgets what has been collected, e.g. from pages the test isn't about. */
-  reset() {
+  async reset() {
+    // A response whose body is still being read would land after the reset.
+    await Promise.all(this.pending);
     this.errors = [];
     this.pending = [];
   }

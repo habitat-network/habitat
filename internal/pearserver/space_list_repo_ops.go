@@ -81,7 +81,8 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 				Prev:       opPrev(rec),
 				Cid:        opCid(rec),
 			}
-			if !params.ExcludeValues {
+			// A delete has no value, which is left out rather than null.
+			if !params.ExcludeValues && rec.Value != nil {
 				ops[i].Value = rec.Value
 			}
 		}
@@ -104,7 +105,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 			Prev:       opPrev(rec),
 			Cid:        opCid(rec),
 		}
-		if !params.ExcludeValues {
+		if !params.ExcludeValues && rec.Value != nil {
 			ops[i].Value = rec.Value
 		}
 	}

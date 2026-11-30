@@ -45,6 +45,7 @@ func (k keyring) PrivateKeyForDID(_ context.Context, did syntax.DID) (atcrypto.P
 type authorityHost struct {
 	server *httptest.Server
 	status int
+	body   string
 
 	mu    sync.Mutex
 	calls []call
@@ -68,6 +69,7 @@ func newAuthorityHost(t *testing.T, status int) *authorityHost {
 		h.calls = append(h.calls, call{r.URL.Path, r.Header.Get("Authorization"), input})
 		h.mu.Unlock()
 		w.WriteHeader(h.status)
+		_, _ = io.WriteString(w, h.body)
 	}))
 	t.Cleanup(h.server.Close)
 	return h
@@ -176,6 +178,19 @@ func TestSenderDropsAnUpdateTheAuthorityRejects(t *testing.T) {
 
 	require.Len(t, s.host.received(), 1)
 	require.Empty(t, s.pending(t, s.now.Add(time.Hour)), "a rejection is final")
+}
+
+func TestSenderRetriesWhenTheSpaceDoesNotExistYet(t *testing.T) {
+	// An inbox is created when its member first signs in, which can be after
+	// a group has written an invite into it.
+	s := newSetup(t, http.StatusBadRequest, true)
+	s.host.body = `{"error":"SpaceNotFound","message":"Space not found"}`
+	s.write(t)
+
+	require.NoError(t, s.sender.SendDue(t.Context()))
+	require.Len(t, s.host.received(), 1)
+
+	require.Len(t, s.pending(t, s.now.Add(time.Minute)), 1, "it is tried again")
 }
 
 func TestSenderDropsAnUpdateItCannotSign(t *testing.T) {

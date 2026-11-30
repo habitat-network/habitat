@@ -213,20 +213,32 @@ func (s *Sender) send(ctx context.Context, update spaces.RepoUpdate) (spaces.Upd
 		return spaces.UpdateRetry, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponse))
-	return outcomeOf(resp.StatusCode)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	var xrpcErr struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(respBody, &xrpcErr)
+	return outcomeOf(resp.StatusCode, xrpcErr.Error)
 }
 
-// outcomeOf classifies the authority's HTTP status: transient ones are tried
-// again, and any other refusal is final, since sending the same update again
-// can't change it.
-func outcomeOf(status int) (spaces.UpdateOutcome, error) {
+// errSpaceNotFound is the XRPC error an authority answers for a space it
+// doesn't have.
+const errSpaceNotFound = "SpaceNotFound"
+
+// outcomeOf classifies the authority's HTTP status and XRPC error name:
+// transient ones are tried again, and any other refusal is final, since
+// sending the same update again can't change it. A space the authority
+// doesn't have yet is transient too: an org.atgrp inbox is created when its
+// member first signs in, which can be after a group writes an invite into it.
+func outcomeOf(status int, xrpcError string) (spaces.UpdateOutcome, error) {
 	switch {
 	case status >= 200 && status < 300:
 		return spaces.UpdateDelivered, nil
 	case status == http.StatusRequestTimeout, status == http.StatusTooManyRequests,
 		status >= 500:
 		return spaces.UpdateRetry, fmt.Errorf("authority answered %d", status)
+	case status == http.StatusBadRequest && xrpcError == errSpaceNotFound:
+		return spaces.UpdateRetry, fmt.Errorf("authority has no such space yet")
 	default:
 		return spaces.UpdatePermanentFailure, fmt.Errorf("authority answered %d", status)
 	}

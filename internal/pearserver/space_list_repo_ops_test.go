@@ -1,7 +1,9 @@
 package pearserver_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -89,6 +91,29 @@ func TestServer_ListRepoOps(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, found)
 		require.Equal(t, wantHash, []byte(out.Commit.Data))
+	})
+
+	t.Run("a delete's op has no value", func(t *testing.T) {
+		// The lexicon makes value optional: a delete omits it rather than
+		// sending null, which clients that validate the response refuse.
+		uri := newSpace(t, "delete")
+		coll := syntax.NSID("network.habitat.note")
+		putRecord(t, uri, coll, "k1", map[string]any{"x": 1})
+		require.NoError(t, store.DeleteRecord(t.Context(), uri, owner, coll, "k1"))
+
+		for _, nsid := range []string{"com.atproto.space.listRepoOps", "network.habitat.space.listRepoOps"} {
+			req := httptest.NewRequest(http.MethodGet, "/xrpc/"+nsid+"?"+url.Values{
+				"space": {uri.String()}, "repo": {owner.String()},
+			}.Encode(), nil)
+			res := httpx_testutil.NewTestXRPCClient(t).Do(ts.Server.ListRepoOps, req)
+			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			var out struct {
+				Ops []map[string]any `json:"ops"`
+			}
+			require.NoError(t, json.Unmarshal(res.Body.Bytes(), &out))
+			require.Len(t, out.Ops, 1, nsid)
+			require.NotContains(t, out.Ops[0], "value", nsid)
+		}
 	})
 
 	t.Run("since cursor excludes prior ops", func(t *testing.T) {
