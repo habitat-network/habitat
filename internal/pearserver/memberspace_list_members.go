@@ -32,7 +32,7 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	if !p.requireMemberspace(ctx, w, spaceURI) {
 		return
 	}
-	entries, err := p.simpleStore.ListMembers(ctx, spaceURI)
+	entries, err := p.memberManager.ListMembers(ctx, spaceURI)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list members: %w", err))
 		return

@@ -36,8 +36,8 @@ import (
 	"github.com/habitat-network/habitat/internal/reranker"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
-	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 
 	"github.com/urfave/cli/v3"
@@ -339,13 +339,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		enforcer,
 	)
 
-	simpleStore := simplespace.NewStore(
-		database,
-		spacesStore,
-		permStore,
-		memberStore,
-		syntax.DID("did:web:"+domain),
-	)
+	memberManager := manager.NewManager(database, spacesStore, permStore, memberStore)
 
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token
@@ -454,7 +448,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		validator,
 		credentialRevocations,
 		kv.Namespace("space_delegation_spent"),
-		simpleStore,
+		memberManager,
 		mcpGatewayStore,
 		llmStore,
 		pdsForwarding,

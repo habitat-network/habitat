@@ -11,8 +11,8 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -159,7 +159,7 @@ func (p *PearServer) exportSpaceMeta(
 	}
 	meta := &spaces.SpaceMeta{Space: uri, Policy: policy}
 	if policy.Type == spaces.PolicyMemberSpace {
-		entries, err := p.simpleStore.ListMembers(ctx, uri)
+		entries, err := p.memberManager.ListMembers(ctx, uri)
 		if err != nil {
 			return nil, fmt.Errorf("list members: %w", err)
 		}
@@ -281,7 +281,7 @@ func (p *PearServer) importSpaceMeta(
 			return err
 		}
 	}
-	if err := p.simpleStore.Republish(ctx, uri); err != nil {
+	if err := p.memberManager.Republish(ctx, uri); err != nil {
 		return fmt.Errorf("publish space: %w", err)
 	}
 	if err := p.spacesStore.ImportWriters(ctx, uri, meta.Writers); err != nil {
@@ -303,11 +303,11 @@ func (p *PearServer) replaceMembers(
 	want := make(map[syntax.DID]struct{}, len(members))
 	for _, did := range members {
 		want[did] = struct{}{}
-		if err := p.simpleStore.AddMember(ctx, uri, did); err != nil {
+		if err := p.memberManager.AddMember(ctx, uri, did); err != nil {
 			return fmt.Errorf("add member %s: %w", did, err)
 		}
 	}
-	current, err := p.simpleStore.ListMembers(ctx, uri)
+	current, err := p.memberManager.ListMembers(ctx, uri)
 	if err != nil {
 		return fmt.Errorf("list members: %w", err)
 	}
@@ -316,8 +316,8 @@ func (p *PearServer) replaceMembers(
 		if _, keep := want[did]; keep || did == caller {
 			continue
 		}
-		err := p.simpleStore.RemoveMember(ctx, uri, did)
-		if errors.Is(err, simplespace.ErrCannotRemoveOrg) {
+		err := p.memberManager.RemoveMember(ctx, uri, did)
+		if errors.Is(err, manager.ErrCannotRemoveAuthority) {
 			continue
 		} else if err != nil {
 			return fmt.Errorf("remove member %s: %w", did, err)
