@@ -13,9 +13,6 @@ import (
 // a group session.
 const authorizerClaim = "authorizer"
 
-// GetAuthorizer returns the account that authorized the session, if any.
-func (s *session) GetAuthorizer() string { return s.Authorizer }
-
 // session is the single fosite.Session implementation used by every grant type
 // Habitat's OAuth server supports: authorization code, refresh token, and
 // RFC 7523 (JWT bearer).
@@ -35,6 +32,9 @@ type session struct {
 	AccessTokenExpiresAt  time.Time
 	RefreshTokenExpiresAt time.Time
 }
+
+// GetAuthorizer returns the account that authorized the session, if any.
+func (s *session) GetAuthorizer() string { return s.Authorizer }
 
 var (
 	_ fosite.Session             = (*session)(nil)
