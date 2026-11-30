@@ -445,3 +445,118 @@ func TestBackfillMembersCopiesRelationshipRoles(t *testing.T) {
 		owner: {Read: true, Write: true},
 	}, got)
 }
+
+// publishedMembers returns the member records published in the space, by DID.
+func publishedMembers(
+	t *testing.T,
+	s *Store,
+	uri habitat_syntax.SpaceURI,
+) map[string]map[string]any {
+	t.Helper()
+	collection := habitat_syntax.MemberspaceMemberCollection
+	records, err := s.spaces.ListRecords(t.Context(), uri, uri.SpaceOwner(), &collection)
+	require.NoError(t, err)
+	got := map[string]map[string]any{}
+	for _, r := range records {
+		got[string(r.Rkey)] = r.Value
+	}
+	return got
+}
+
+func TestPublishMembersMirrorsTheMemberList(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(ctx, owner, groupType, "published", spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublishPolicy: true, PublishMembers: true,
+	})
+	require.NoError(t, err)
+
+	policy := habitat_syntax.SpacePolicyCollection
+	records, err := s.spaces.ListRecords(ctx, uri, uri.SpaceOwner(), &policy)
+	require.NoError(t, err)
+	require.Len(t, records, 1, "the policy is published when the space is created")
+
+	require.NoError(t, s.PutMember(ctx, uri, "did:plc:a", memberspace.Member{Read: true}))
+	require.NoError(
+		t,
+		s.PutMember(ctx, uri, "did:plc:b", memberspace.Member{Read: true, Write: true}),
+	)
+	require.Len(t, publishedMembers(t, s, uri), 2)
+	require.Equal(t, map[string]any{
+		"$type": "com.atproto.memberspace.member", "read": true, "write": false,
+	}, publishedMembers(t, s, uri)["did:plc:a"])
+
+	require.NoError(
+		t,
+		s.PutMember(ctx, uri, "did:plc:a", memberspace.Member{Read: true, Write: true}),
+	)
+	require.Equal(t, map[string]any{
+		"$type": "com.atproto.memberspace.member", "read": true, "write": true,
+	}, publishedMembers(t, s, uri)["did:plc:a"])
+
+	require.NoError(t, s.RemoveMember(ctx, uri, "did:plc:a"))
+	require.NotContains(t, publishedMembers(t, s, uri), "did:plc:a")
+}
+
+func TestRepublishFollowsThePolicy(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(ctx, owner, groupType, "toggle", spaces.Policy{
+		Type: spaces.PolicyMemberSpace,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.PutMember(ctx, uri, "did:plc:a", memberspace.Member{Read: true}))
+	require.Empty(t, publishedMembers(t, s, uri), "nothing is published by default")
+
+	require.NoError(t, s.spaces.SetSpacePolicy(ctx, uri, spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublishMembers: true,
+	}))
+	require.NoError(t, s.Republish(ctx, uri))
+	require.Contains(t, publishedMembers(t, s, uri), "did:plc:a")
+
+	require.NoError(t, s.spaces.SetSpacePolicy(ctx, uri, spaces.Policy{
+		Type: spaces.PolicyMemberSpace,
+	}))
+	require.NoError(t, s.Republish(ctx, uri))
+	require.Empty(t, publishedMembers(t, s, uri), "turning publishing off removes the records")
+}
+
+func TestMemberLosingWriteLeavesTheWriterSet(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(ctx, owner, groupType, "writers", spaces.Policy{
+		Type: spaces.PolicyMemberSpace,
+	})
+	require.NoError(t, err)
+	writer := syntax.DID("did:plc:writer")
+	require.NoError(t, s.PutMember(ctx, uri, writer, memberspace.Member{Read: true, Write: true}))
+	_, _, err = s.spaces.PutRecord(
+		ctx, uri, writer, "network.habitat.note", "a",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "hi"}),
+	)
+	require.NoError(t, err)
+
+	isWriter := func() bool {
+		_, repos, err := s.spaces.ListWritersSince(ctx, uri, "")
+		require.NoError(t, err)
+		for _, r := range repos {
+			if r.DID == writer && !r.Removed {
+				return true
+			}
+		}
+		return false
+	}
+	require.True(t, isWriter())
+	require.NoError(t, s.PutMember(ctx, uri, writer, memberspace.Member{Read: true}))
+	require.False(t, isWriter(), "dropping write removes the writer")
+
+	require.NoError(t, s.PutMember(ctx, uri, writer, memberspace.Member{Read: true, Write: true}))
+	_, _, err = s.spaces.PutRecord(
+		ctx, uri, writer, "network.habitat.note", "b",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "again"}),
+	)
+	require.NoError(t, err)
+	require.True(t, isWriter())
+	require.NoError(t, s.RemoveMember(ctx, uri, writer))
+	require.False(t, isWriter(), "removing the member removes the writer")
+}
