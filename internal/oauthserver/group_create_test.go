@@ -71,11 +71,11 @@ func (f *fakeCreator) AuthorizeGroupScopes(
 }
 
 // runCreateGroup drives an authorization request with prompt=create through
-// the create-group page, which submits form, and returns the final response
-// and the access token the client got, if any.
+// the create-group page, which submits form, and returns the final status
+// and body, and the access token the client got, if any.
 func runCreateGroup(
 	t *testing.T, creator *fakeCreator, form url.Values,
-) (*http.Response, string, *OAuthServer) {
+) (int, string, string, *OAuthServer) {
 	t.Helper()
 	secret, err := encrypt.GenerateKey()
 	require.NoError(t, err)
@@ -173,7 +173,10 @@ func runCreateGroup(
 		config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) + "&prompt=create",
 	)
 	require.NoError(t, err)
-	return res, token, oauthServer
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	return res.StatusCode, string(body), token, oauthServer
 }
 
 func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
@@ -186,10 +189,8 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 
 	t.Run("creates the group and authorizes the client as it", func(t *testing.T) {
 		creator := &fakeCreator{}
-		res, token, oauthServer := runCreateGroup(t, creator, form)
-		body, err := io.ReadAll(res.Body)
-		require.NoError(t, err)
-		require.Equal(t, http.StatusOK, res.StatusCode, "%s", body)
+		status, body, token, oauthServer := runCreateGroup(t, creator, form)
+		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, []atgrp.CreateGroupInput{{
 			Handle:  "gardeners",
 			Creator: testCreator,
@@ -206,8 +207,8 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 
 	t.Run("refuses a taken handle", func(t *testing.T) {
 		creator := &fakeCreator{taken: "gardeners"}
-		res, token, _ := runCreateGroup(t, creator, form)
-		require.Equal(t, http.StatusConflict, res.StatusCode)
+		status, _, token, _ := runCreateGroup(t, creator, form)
+		require.Equal(t, http.StatusConflict, status)
 		require.Empty(t, token)
 		require.Empty(t, creator.created)
 	})
@@ -215,8 +216,8 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 	t.Run("refuses an invalid handle before sign-in", func(t *testing.T) {
 		bad := url.Values{"creator": {"alice.example.com"}, "handle": {"a.b"}, "displayName": {"X"}}
 		creator := &fakeCreator{}
-		res, token, _ := runCreateGroup(t, creator, bad)
-		require.Equal(t, http.StatusBadRequest, res.StatusCode)
+		status, _, token, _ := runCreateGroup(t, creator, bad)
+		require.Equal(t, http.StatusBadRequest, status)
 		require.Empty(t, token)
 		require.Empty(t, creator.created)
 	})
