@@ -11,6 +11,7 @@ import {
 } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
+import { ensureInbox } from "@/server/groupWrites";
 import { readGroupProfile } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
@@ -165,6 +166,11 @@ export const completeOAuth = createServerFn({ method: "POST" })
           yield* session.update({ did: oauthSession.did });
           yield* refreshMemberships().pipe(
             Effect.catch((e) => Effect.logWarning("listing groups failed", e)),
+          );
+          // Groups write their invites into the member's inbox, so it has
+          // to exist before anyone can invite them.
+          yield* ensureInbox(oauthSession.did).pipe(
+            Effect.catch((e) => Effect.logWarning("creating inbox failed", e)),
           );
           yield* Effect.logInfo("member signed in", { did: oauthSession.did });
           return { to: "/" };

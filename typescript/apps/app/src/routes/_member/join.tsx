@@ -37,8 +37,9 @@ function JoinPage() {
   const queryClient = useQueryClient();
   const { data: invites } = useSuspenseQuery(myInvitesQuery);
   const join = useMutation({
-    mutationFn: (org: string) => acceptInvite({ data: { org } }),
-    onSuccess: async (_, org) => {
+    mutationFn: (i: { org: string; invite: string | null }) =>
+      acceptInvite({ data: { org: i.org, invite: i.invite } }),
+    onSuccess: async (_, { org }) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: myGroupsQuery.queryKey }),
         queryClient.invalidateQueries({ queryKey: myInvitesQuery.queryKey }),
@@ -76,13 +77,15 @@ function JoinPage() {
                     <ItemContent>
                       <ItemTitle>{i.orgName ?? i.org}</ItemTitle>
                       <ItemDescription>
-                        Join as {i.roles.join(", ") || "member"}
+                        {i.invite
+                          ? "Join as a member"
+                          : `Join as ${i.roles.join(", ") || "member"}`}
                       </ItemDescription>
                     </ItemContent>
                     <ItemActions>
                       <Button
                         disabled={join.isPending}
-                        onClick={() => join.mutate(i.org)}
+                        onClick={() => join.mutate(i)}
                       >
                         Accept
                       </Button>

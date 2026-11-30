@@ -110,7 +110,13 @@ function MembersPage() {
         title="Members"
         description={`${members.length} in ${groupLabel(group)}`}
       >
-        {can("invite") && <InviteDialog org={org} roles={roles.roles} />}
+        {can("invite") && (
+          <InviteDialog
+            org={org}
+            roles={roles.roles}
+            pickRoles={group.kind === "legacy"}
+          />
+        )}
       </PageHeader>
       <PageBody>
         <Tabs
@@ -402,7 +408,17 @@ function RevokeButton({ org, id }: { org: string; id: string }) {
 
 type InviteFormValues = { invitee: string; roles: string[] };
 
-function InviteDialog({ org, roles }: { org: string; roles: RoleView[] }) {
+// InviteDialog invites someone. An org.atgrp invite carries no roles (they
+// join with the group's default roles), so pickRoles is off for one.
+function InviteDialog({
+  org,
+  roles,
+  pickRoles,
+}: {
+  org: string;
+  roles: RoleView[];
+  pickRoles: boolean;
+}) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const {
@@ -459,7 +475,9 @@ function InviteDialog({ org, roles }: { org: string; roles: RoleView[] }) {
           <DialogHeader>
             <DialogTitle>Invite someone</DialogTitle>
             <DialogDescription>
-              They'll join with the roles you pick once they accept.
+              {pickRoles
+                ? "They'll join with the roles you pick once they accept."
+                : "They'll join as a member once they accept. You can give them other roles after."}
             </DialogDescription>
           </DialogHeader>
           <Field>
@@ -479,43 +497,53 @@ function InviteDialog({ org, roles }: { org: string; roles: RoleView[] }) {
               <FieldError>{errors.invitee.message}</FieldError>
             )}
           </Field>
-          <Field>
-            <FieldLabel>Roles</FieldLabel>
-            <Controller
-              control={control}
-              name="roles"
-              render={({ field }) => (
-                <div className="flex flex-wrap gap-2">
-                  {(roles.length > 0
-                    ? roles
-                    : [{ id: "member", name: "Member", description: null }]
-                  ).map((r) => {
-                    const on = field.value.includes(r.id);
-                    return (
-                      <Button
-                        key={r.id}
-                        type="button"
-                        size="sm"
-                        variant={on ? "default" : "outline"}
-                        onClick={() =>
-                          field.onChange(
-                            on
-                              ? field.value.filter((x) => x !== r.id)
-                              : [...field.value, r.id],
-                          )
-                        }
-                      >
-                        {r.name}
-                      </Button>
-                    );
-                  })}
-                </div>
-              )}
-            />
-            <FieldDescription>
-              With no roles picked, they join as a member.
-            </FieldDescription>
-          </Field>
+          {pickRoles && (
+            <Field>
+              <FieldLabel>Roles</FieldLabel>
+              <Controller
+                control={control}
+                name="roles"
+                render={({ field }) => (
+                  <div className="flex flex-wrap gap-2">
+                    {(roles.length > 0
+                      ? roles
+                      : [
+                          {
+                            id: "member",
+                            name: "Member",
+                            description: null,
+                            permissions: [],
+                            canAssign: [],
+                          },
+                        ]
+                    ).map((r) => {
+                      const on = field.value.includes(r.id);
+                      return (
+                        <Button
+                          key={r.id}
+                          type="button"
+                          size="sm"
+                          variant={on ? "default" : "outline"}
+                          onClick={() =>
+                            field.onChange(
+                              on
+                                ? field.value.filter((x) => x !== r.id)
+                                : [...field.value, r.id],
+                            )
+                          }
+                        >
+                          {r.name}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+              />
+              <FieldDescription>
+                With no roles picked, they join as a member.
+              </FieldDescription>
+            </Field>
+          )}
           <DialogFooter>
             <DialogClose render={<Button type="button" variant="outline" />}>
               Cancel
