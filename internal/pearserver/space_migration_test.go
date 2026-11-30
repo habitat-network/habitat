@@ -176,7 +176,7 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 	require.NoError(t, err)
 	policy := spaces.Policy{Type: spaces.PolicyMemberSpace, PublicRead: true}
 	require.NoError(t, ts.SpaceStore.SetSpacePolicy(t.Context(), uri, policy))
-	require.NoError(t, ts.SimpleStore.AddMember(t.Context(), uri, alice))
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, alice))
 	putNote(t, ts, uri, alice, "x")
 	writers := func() map[syntax.DID]spaces.RepoInfo {
 		repos, err := ts.SpaceStore.ListRepos(t.Context(), uri)
@@ -206,14 +206,14 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 	archive := w.Body.Bytes()
 
 	// Lose the space, as on the old host going away, then restore it.
-	require.NoError(t, ts.SimpleStore.DeleteSpace(t.Context(), uri))
+	require.NoError(t, ts.MemberManager.DeleteSpace(t.Context(), uri))
 	w = postStar(ts.Server.ImportSpaceMeta, archive)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	got, err := ts.SpaceStore.GetSpacePolicy(t.Context(), uri)
 	require.NoError(t, err)
 	require.Equal(t, policy, got)
-	members, err := ts.SimpleStore.ListMembers(t.Context(), uri)
+	members, err := ts.MemberManager.ListMembers(t.Context(), uri)
 	require.NoError(t, err)
 	var dids []syntax.DID
 	for _, entry := range members {
@@ -229,10 +229,10 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 	require.Empty(t, records, "records arrive with the writer's own importRepo")
 
 	t.Run("importing over an existing space replaces its members", func(t *testing.T) {
-		require.NoError(t, ts.SimpleStore.AddMember(t.Context(), uri, "did:plc:late"))
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, "did:plc:late"))
 		w := postStar(ts.Server.ImportSpaceMeta, archive)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		members, err := ts.SimpleStore.ListMembers(t.Context(), uri)
+		members, err := ts.MemberManager.ListMembers(t.Context(), uri)
 		require.NoError(t, err)
 		var dids []syntax.DID
 		for _, entry := range members {
@@ -243,9 +243,9 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 
 	t.Run("only the authority may create the space", func(t *testing.T) {
 		// A space under another account's name, which the caller does not own.
-		foreign, err := ts.SimpleStore.CreateSpace(
+		foreign, err := ts.MemberManager.CreateSpace(
 			t.Context(),
-			owner,
+			"did:plc:elsewhere",
 			groupTp,
 			"foreign",
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -258,7 +258,7 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			return w.Body.Bytes()
 		}()
-		require.NoError(t, ts.SimpleStore.DeleteSpace(t.Context(), foreign))
+		require.NoError(t, ts.MemberManager.DeleteSpace(t.Context(), foreign))
 
 		w := postStar(ts.Server.ImportSpaceMeta, foreignArchive)
 		require.Equal(t, http.StatusForbidden, w.Code)
