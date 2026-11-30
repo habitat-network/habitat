@@ -11,6 +11,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/db"
@@ -330,6 +331,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	policyRegistry, enforcer, err := policies.NewHosted(
 		spacesStore, memberStore, permStore,
 		managedspace.NewClient(defaultDir, hive, httpx.NewPublicClient()),
+		atgrp.NewStore(database, spacesStore),
 		syntax.DID("did:web:"+domain),
 	)
 	if err != nil {

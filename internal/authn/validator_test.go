@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -67,7 +68,8 @@ func TestValidator(t *testing.T) {
 	ps := perms.NewStore(db, sp, fga, os)
 
 	_, enforcer, err := policies.NewHosted(
-		sp, memberspace.NewStore(db), ps, managedspace.Disabled{}, "did:web:host.example",
+		sp, memberspace.NewStore(db), ps, managedspace.Disabled{},
+		atgrp.NewStore(db, sp), "did:web:host.example",
 	)
 	require.NoError(t, err)
 	v := authn.NewValidator(

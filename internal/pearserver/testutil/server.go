@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
@@ -226,6 +227,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		memberStore,
 		ps,
 		managedspace.Disabled{},
+		atgrp.NewStore(ts.DB, ts.SpaceStore),
 		org,
 	)
 	require.NoError(t, err)
