@@ -271,14 +271,80 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
 // group that wrote one has a repo there. It creates the inbox first if the
 // member has none yet, so groups can invite them from then on.
 //
-// The inbox lives on the member's own PDS, and each group's repo in it at the
+// A member hosted by Habitat has the inbox here, so this instance lists it. For
+// one on another PDS the inbox lives there, and each group's repo in it at the
 // group's host, so this reads both directly with a space credential for the
 // inbox: the writers from the PDS, then each group's ops from its host.
 const listInboxInvites = Effect.fn("listInboxInvites")(function* (did: string) {
   yield* ensureInbox(did);
   const space = atgrp.inboxSpace(did);
   const now = Date.now();
-  const invites = yield* withSpaceReader(did, async (reader) => {
+  const invites = yield* listLocalInboxInvites(did, space).pipe(
+    Effect.catch(() => listRemoteInboxInvites(did, space)),
+  );
+  return invites
+    .filter(({ value }) => {
+      const expires = value.expiresAt;
+      return typeof expires !== "string" || Date.parse(expires) > now;
+    })
+    .map(({ org, rkey, value }): Omit<InviteView, "orgName"> => ({
+      id: `${space}/${org}/${atgrp.INVITE_COLLECTION}/${rkey}`,
+      org,
+      roles: [],
+      createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
+      invite: rkey,
+    }));
+});
+
+interface InboxInvite {
+  org: string;
+  rkey: string;
+  value: Record<string, unknown>;
+}
+
+// listLocalInboxInvites lists the invites in an inbox this instance hosts.
+const listLocalInboxInvites = Effect.fn("listLocalInboxInvites")(function* (
+  did: string,
+  space: string,
+) {
+  const habitat = yield* Habitat;
+  const { repos } = yield* habitat.call<{ repos: { did: string }[] }>(
+    did,
+    "network.habitat.space.listRepos",
+    "GET",
+    { space, limit: 1000 },
+  );
+  const perGroup = yield* Effect.forEach(
+    repos,
+    (repo) =>
+      habitat
+        .call<{
+          records: { uri: string; value: Record<string, unknown> }[];
+        }>(did, "network.habitat.space.listRecords", "GET", {
+          space,
+          repo: repo.did,
+          collection: atgrp.INVITE_COLLECTION,
+          limit: 100,
+        })
+        .pipe(
+          Effect.map(({ records }) =>
+            records.map(
+              (r): InboxInvite => ({
+                org: repo.did,
+                rkey: r.uri.split("/").pop() ?? "",
+                value: r.value,
+              }),
+            ),
+          ),
+        ),
+    { concurrency: 8 },
+  );
+  return perGroup.flat();
+});
+
+// listRemoteInboxInvites lists the invites in an inbox on the member's own PDS.
+const listRemoteInboxInvites = (did: string, space: string) =>
+  withSpaceReader(did, async (reader) => {
     const { repos } = await reader.listWriters(space);
     const groups = repos.flatMap((r) =>
       "data" in r && r.repo !== did ? [r.repo] : [],
@@ -295,28 +361,17 @@ const listInboxInvites = Effect.fn("listInboxInvites")(function* (did: string) {
         }
         return [...latest.values()]
           .filter((op) => op.cid !== null && op.value !== undefined)
-          .map((op) => ({
-            org,
-            rkey: op.rkey,
-            value: op.value as Record<string, unknown>,
-          }));
+          .map(
+            (op): InboxInvite => ({
+              org,
+              rkey: op.rkey,
+              value: op.value as Record<string, unknown>,
+            }),
+          );
       }),
     );
     return perGroup.flat();
   });
-  return invites
-    .filter(({ value }) => {
-      const expires = value.expiresAt;
-      return typeof expires !== "string" || Date.parse(expires) > now;
-    })
-    .map(({ org, rkey, value }): Omit<InviteView, "orgName"> => ({
-      id: `${space}/${org}/${atgrp.INVITE_COLLECTION}/${rkey}`,
-      org,
-      roles: [],
-      createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
-      invite: rkey,
-    }));
-});
 
 // listLegacyInvites lists the member's invites to legacy groups. Once those
 // are gone (the data migration), the instance may not answer at all.
