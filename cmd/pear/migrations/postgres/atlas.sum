@@ -1,4 +1,4 @@
-h1:/7bJZIWWclz2RmD79DFv4JPEP2AuddcPxfuMwGpIEzk=
+h1:tHre1EBL2ysnRVN7GoLSU0j5gpP+JAVjY/RJsrdpc68=
 20260522005939_init.sql h1:KUJYrNB1nXExOKZnn9/cDQw4vjS53DzmQZCuhaZYmNw=
 20260925150000_baseline.sql h1:dYIU2WiY1zE9g0HIcM/dIseGSXdpyPaAFy/iA8UExHA=
 20261005235000_space_revisions.sql h1:OKisXmYrefsVaa9yVH8xOE3A7n7K52yJflbCFxPdvI8=
@@ -26,5 +26,6 @@ h1:/7bJZIWWclz2RmD79DFv4JPEP2AuddcPxfuMwGpIEzk=
 20261129233000_backfill_space_policy.sql h1:jxS8zXtvzNE/P/LiWAzQGeySo0Tqu0KfmPoOmyo4MPw=
 20261130000100_drop_space_record_value.sql h1:dVP1m9C77hPzVuX0gwCfbnM/0UPjiQkKWXTpabzjKDc=
 20261130001532_memberspace_members.sql h1:c64Waa7oddbnEciJVEdb58dW+Gq4cgAFTXZ4dBtUUpE=
-20261130010500_foreign_invite_repos.sql h1:OVvXU+Pxr0rz5NzqVOZK4a2l180vqg7nqdum0Omu7P0=
-20261130011000_foreign_invite_deliveries.sql h1:SGB/0Wex5odF7FkaLU3MMLuziRYnz/sjnMWkpTNRyWM=
+20261130001533_space_policy_json.sql h1:HA6BLHetpUe33KEBj/mBCO1OY5X+dOjvrSwrxV9Ju0U=
+20261130010500_foreign_invite_repos.sql h1:Eg+nDM7lBatwkCf+aLNLlr13L2z4b6RZZGu/AfvJm/c=
+20261130011000_foreign_invite_deliveries.sql h1:8EeW60ia4pELyH469gzxAsPr+l1yHVy+tyH7+K/7TiI=

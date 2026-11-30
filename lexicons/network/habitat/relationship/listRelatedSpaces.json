@@ -27,7 +27,7 @@
                         ],
                         "description": "The role to query for."
                     },
-                    "type": {
+                    "spaceType": {
                         "type": "string",
                         "format": "nsid",
                         "description": "Filter to spaces of this type."
