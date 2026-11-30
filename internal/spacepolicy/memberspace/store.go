@@ -14,7 +14,7 @@ import (
 
 // memberRow is one entry of a space's member list.
 type memberRow struct {
-	SpaceRef  habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef  habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Did       syntax.DID              `gorm:"primaryKey"`
 	Read      bool
 	Write     bool
@@ -95,7 +95,7 @@ func (s *Store) PutMember(
 		},
 		DoUpdates: clause.AssignmentColumns([]string{"read", "write"}),
 	}).Create(&memberRow{
-		SpaceRef: space.Ref(), Did: did, Read: member.Read, Write: member.Write,
+		SpaceRef: space.Model(), Did: did, Read: member.Read, Write: member.Write,
 	}).Error
 	if err != nil {
 		return fmt.Errorf("put member: %w", err)
@@ -112,7 +112,7 @@ func (s *Store) AddMemberIfMissing(
 	member Member,
 ) error {
 	err := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&memberRow{
-		SpaceRef: space.Ref(), Did: did, Read: member.Read, Write: member.Write,
+		SpaceRef: space.Model(), Did: did, Read: member.Read, Write: member.Write,
 	}).Error
 	if err != nil {
 		return fmt.Errorf("add member: %w", err)

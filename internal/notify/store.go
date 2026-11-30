@@ -32,7 +32,7 @@ type registration struct {
 	Space habitat_syntax.SpaceURI `gorm:"-"`
 	// SpaceRef holds the parts of Space and is the key. Space is not a column:
 	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
-	SpaceRef habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Repo     syntax.DID              `gorm:"primaryKey"`
 	Audience string                  `gorm:"primaryKey"`
 	Endpoint string
@@ -53,7 +53,7 @@ type webhook struct {
 	Space habitat_syntax.SpaceURI `gorm:"-"`
 	// SpaceRef holds the parts of Space and is the key. Space is not a column:
 	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
-	SpaceRef habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Endpoint string                  `gorm:"primaryKey"`
 	Token    string                  `gorm:"primaryKey"`
 	// ExpiresAt is when the credential the registration was made with expires.
@@ -193,7 +193,7 @@ type spaceDeletedDelivery struct {
 	Space habitat_syntax.SpaceURI `gorm:"-"`
 	// SpaceRef holds the parts of Space and is the key. Space is not a column:
 	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
-	SpaceRef  habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef  habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Audience  string                  `gorm:"primaryKey"`
 	Endpoint  string
 	Namespace Namespace
@@ -482,13 +482,13 @@ func Models() []any {
 
 // BeforeSave stores the parts of Space in the space_* columns.
 func (r *registration) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Ref()
+	r.SpaceRef = r.Space.Model()
 	return nil
 }
 
 // AfterFind reads Space from the space_* columns.
 func (r *registration) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRef{}) {
+	if r.SpaceRef != (habitat_syntax.SpaceRefModel{}) {
 		r.Space = r.SpaceRef.URI()
 	}
 	return nil
@@ -496,13 +496,13 @@ func (r *registration) AfterFind(*gorm.DB) error {
 
 // BeforeSave stores the parts of Space in the space_* columns.
 func (r *webhook) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Ref()
+	r.SpaceRef = r.Space.Model()
 	return nil
 }
 
 // AfterFind reads Space from the space_* columns.
 func (r *webhook) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRef{}) {
+	if r.SpaceRef != (habitat_syntax.SpaceRefModel{}) {
 		r.Space = r.SpaceRef.URI()
 	}
 	return nil
@@ -510,13 +510,13 @@ func (r *webhook) AfterFind(*gorm.DB) error {
 
 // BeforeSave stores the parts of Space in the space_* columns.
 func (r *spaceDeletedDelivery) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Ref()
+	r.SpaceRef = r.Space.Model()
 	return nil
 }
 
 // AfterFind reads Space from the space_* columns.
 func (r *spaceDeletedDelivery) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRef{}) {
+	if r.SpaceRef != (habitat_syntax.SpaceRefModel{}) {
 		r.Space = r.SpaceRef.URI()
 	}
 	return nil

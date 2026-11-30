@@ -58,7 +58,7 @@ type deletedSpace struct {
 
 type spaceRecord struct {
 	// SpaceRef holds the parts of Space and is the key
-	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef   habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Repo       syntax.DID              `gorm:"primaryKey"`
 	Collection syntax.NSID             `gorm:"primaryKey"`
 	Rkey       syntax.RecordKey        `gorm:"primaryKey"`
@@ -85,7 +85,7 @@ type spaceRecord struct {
 type blobRef struct {
 	Cid string `gorm:"primaryKey"`
 	// SpaceRef holds the parts of Space and is the key
-	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef   habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Repo       syntax.DID              `gorm:"primaryKey"`
 	Collection syntax.NSID             `gorm:"primaryKey"`
 	Rkey       syntax.RecordKey        `gorm:"primaryKey"`
@@ -106,7 +106,7 @@ type blobRef struct {
 // digest, reads Hash directly for such a row.
 type spaceRepo struct {
 	// SpaceRef holds the parts of Space and is the key
-	SpaceRef habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Repo     syntax.DID              `gorm:"primaryKey"`
 	Hash     []byte
 	Rev      syntax.TID
@@ -755,7 +755,7 @@ func saveRepoHash(
 	spaceRev syntax.TID,
 ) error {
 	return tx.Save(&spaceRepo{
-		SpaceRef: space.Ref(),
+		SpaceRef: space.Model(),
 		Repo:     repo,
 		Hash:     h.State(),
 		Rev:      rev,
@@ -775,7 +775,7 @@ func saveRemoteRepoHash(
 	spaceRev syntax.TID,
 ) error {
 	return tx.Save(&spaceRepo{
-		SpaceRef: space.Ref(),
+		SpaceRef: space.Model(),
 		Repo:     repo,
 		Hash:     digest,
 		Rev:      rev,
@@ -1147,7 +1147,7 @@ func (s *store) PutRecord(
 
 		return tx.Save(&spaceRecord{
 			Repo:       repo,
-			SpaceRef:   spaceURI.Ref(),
+			SpaceRef:   spaceURI.Model(),
 			Collection: collection,
 			Rkey:       rkey,
 			ValueJSON:  value.json,
@@ -1232,7 +1232,7 @@ func (s *store) GetRecords(
 	conds := make([]string, len(uris))
 	args := make([]any, 0, len(uris)*6)
 	for i, uri := range uris {
-		ref := uri.SpaceURI().Ref()
+		ref := uri.SpaceURI().Model()
 		conds[i] = "(space_owner = ? AND space_type = ? AND space_skey = ? AND repo = ? AND collection = ? AND rkey = ?)"
 		args = append(args, ref.Owner, ref.Type, ref.Skey, uri.Repo(), uri.Collection(), uri.Rkey())
 	}
@@ -1594,7 +1594,7 @@ func (s *store) ListRepoHeads(ctx context.Context) (_ []RepoHead, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.ListRepoHeads")
 	defer func() { telemetry.End(span, err) }()
 	var rows []struct {
-		habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+		habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 		Repo                    syntax.DID
 		Rev                     syntax.TID
 	}
@@ -1737,7 +1737,7 @@ func setBlobRefs(
 	for i, b := range blobs {
 		refs[i] = blobRef{
 			Cid:        b.Ref.CID().String(),
-			SpaceRef:   space.Ref(),
+			SpaceRef:   space.Model(),
 			Repo:       repo,
 			Collection: collection,
 			Rkey:       rkey,
@@ -1872,7 +1872,7 @@ func (s *store) ApplyWrites(
 				h.Add(spacecommit.RecordElement(w.Collection, rkey, newCid.String()))
 				if err := tx.Save(&spaceRecord{
 					Repo:       repo,
-					SpaceRef:   spaceURI.Ref(),
+					SpaceRef:   spaceURI.Model(),
 					Collection: w.Collection,
 					Rkey:       rkey,
 					ValueJSON:  w.Value.json,

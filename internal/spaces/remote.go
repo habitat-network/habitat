@@ -32,7 +32,7 @@ var ErrRepoNotRemote = errors.New("repo is not a remote writer of the space")
 // soft-deleted by a delete, so the log keeps the delete.
 type spaceRemoteRecord struct {
 	// SpaceRef holds the parts of Space and is the key.
-	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef   habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Repo       syntax.DID              `gorm:"primaryKey"`
 	Collection syntax.NSID             `gorm:"primaryKey"`
 	Rkey       syntax.RecordKey        `gorm:"primaryKey"`
@@ -56,7 +56,7 @@ type spaceRemoteRecord struct {
 // which is checked against the repo's commit.
 type spaceRemoteSync struct {
 	// SpaceRef holds the parts of Space and is the key
-	SpaceRef  habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+	SpaceRef  habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 	Repo      syntax.DID              `gorm:"primaryKey"`
 	Rev       syntax.TID
 	State     []byte
@@ -140,7 +140,7 @@ func (s *store) GetRemoteRepo(
 // ListRemoteReposBehind implements [Store].
 func (s *store) ListRemoteReposBehind(ctx context.Context) ([]RemoteRepo, error) {
 	var rows []struct {
-		habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
+		habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 		Repo                    syntax.DID
 		ReportedRev             syntax.TID
 		SyncedRev               *syntax.TID
@@ -201,7 +201,7 @@ func (s *store) ApplyRemoteSync(
 			}
 		}
 		return tx.Save(&spaceRemoteSync{
-			SpaceRef: space.Ref(),
+			SpaceRef: space.Model(),
 			Repo:     repo,
 			Rev:      sync.Rev,
 			State:    sync.State.State(),
@@ -249,7 +249,7 @@ func applyRemoteOp(
 			"value", "cid", "prev_cid", "rev", "seq", "updated_at", "deleted_at",
 		}),
 	}).Create(&spaceRemoteRecord{
-		SpaceRef:   space.Ref(),
+		SpaceRef:   space.Model(),
 		Repo:       repo,
 		Collection: op.Collection,
 		Rkey:       op.Rkey,

@@ -275,29 +275,29 @@ func (s SpaceRecordURI) Rkey() syntax.RecordKey {
 	return uri.RecordKey()
 }
 
-// SpaceRef is a space URI split into its parts, for storing in a table's
+// SpaceRefModel is a space URI split into its parts, for storing in a table's
 // columns instead of the URI string. Embed it in a GORM model with
 // `gorm:"embedded;embeddedPrefix:space_"` for the columns space_owner,
 // space_type and space_skey.
 //
 // The fields are tagged as primary key columns: every table that embeds a
-// SpaceRef is keyed on the space first.
-type SpaceRef struct {
+// SpaceRefModel is keyed on the space first.
+type SpaceRefModel struct {
 	Owner syntax.DID  `gorm:"primaryKey"`
 	Type  syntax.NSID `gorm:"primaryKey"`
 	Skey  SpaceKey    `gorm:"primaryKey"`
 }
 
-// Ref splits the URI into its parts. A URI that matches no accepted format
+// Model splits the URI into its parts. A URI that matches no accepted format
 // gives the zero SpaceRef.
-func (s SpaceURI) Ref() SpaceRef {
-	return SpaceRef{Owner: s.SpaceAuthority(), Type: s.SpaceType(), Skey: s.SpaceKey()}
+func (s SpaceURI) Model() SpaceRefModel {
+	return SpaceRefModel{Owner: s.SpaceAuthority(), Type: s.SpaceType(), Skey: s.SpaceKey()}
 }
 
 // URI joins the parts back into a space URI in the current format. The zero
 // SpaceRef gives the empty URI.
-func (r SpaceRef) URI() SpaceURI {
-	if r == (SpaceRef{}) {
+func (r SpaceRefModel) URI() SpaceURI {
+	if r == (SpaceRefModel{}) {
 		return ""
 	}
 	return ConstructSpaceURI(r.Owner, r.Type, r.Skey)
@@ -305,9 +305,9 @@ func (r SpaceRef) URI() SpaceURI {
 
 // InSpace is a GORM scope that restricts a query to the rows of a space,
 // matching on the space_owner, space_type and space_skey columns that
-// [SpaceRef] embeds, for tables laid out as the models describe.
+// [SpaceRefModel] embeds, for tables laid out as the models describe.
 func InSpace(uri SpaceURI) func(*gorm.DB) *gorm.DB {
-	ref := uri.Ref()
+	ref := uri.Model()
 	return func(db *gorm.DB) *gorm.DB {
 		return db.Where(
 			"space_owner = ? AND space_type = ? AND space_skey = ?",
