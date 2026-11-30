@@ -20,6 +20,10 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric/noop"
+	"golang.org/x/oauth2"
+
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
@@ -32,9 +36,6 @@ import (
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
-	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/metric/noop"
-	"golang.org/x/oauth2"
 )
 
 // testOpensocialStore creates an opensocial.Store backed by throwaway
@@ -1281,7 +1282,8 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 
 	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := login_testutil.NewPassthroughProvider(t)
-	opensocialStore := testOpensocialStore(t)
+	opensocialTest := opensocial_testutil.NewTestStore(t)
+	opensocialStore := opensocialTest.Store
 
 	adminDID := syntax.DID("did:web:example.did.com") // dummyDir resolves any handle to this DID
 	orgDIDStr, err := opensocialStore.NewOrg(t.Context(), "acme", adminDID)
@@ -1434,13 +1436,16 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	require.True(t, ok)
 	require.Equal(t, orgDID, credential.Subject)
 
-	hasAccess, err := opensocialStore.CheckAppAccess(
-		t.Context(),
-		habitat_syntax.ConstructSpaceURI(orgDID, "some.space.type", "self"),
-		config.ClientID,
-	)
+	rkey, err := habitat_syntax.AppAccessRkey(config.ClientID)
 	require.NoError(t, err)
-	require.True(t, hasAccess, "client should be granted app access after token issuance")
+	_, err = opensocialTest.SpaceStore.GetRecord(
+		t.Context(),
+		habitat_syntax.ConstructSpaceURI(orgDID, opensocial.MembersSpaceType, "self"),
+		orgDID,
+		habitat_syntax.AppAccessCollection,
+		rkey,
+	)
+	require.NoError(t, err, "the app's approval is recorded after token issuance")
 }
 
 // TestHandleOpensocialRejectsNonAdmin verifies that HandleOpensocial refuses

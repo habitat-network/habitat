@@ -17,10 +17,11 @@ import (
 )
 
 func TestParsePolicy(t *testing.T) {
-	t.Run("empty is the default memberspace", func(t *testing.T) {
-		p, err := spaces.ParsePolicy(nil)
-		require.NoError(t, err)
-		require.Equal(t, spaces.DefaultPolicy(), p)
+	t.Run("empty is invalid: every space has a policy", func(t *testing.T) {
+		for _, raw := range []json.RawMessage{nil, json.RawMessage("null")} {
+			_, err := spaces.ParsePolicy(raw)
+			require.ErrorIs(t, err, spaces.ErrInvalidPolicy)
+		}
 	})
 	t.Run("memberspace keeps its configuration", func(t *testing.T) {
 		p, err := spaces.ParsePolicy(json.RawMessage(
@@ -99,11 +100,29 @@ func TestSetGroupSpacePolicy(t *testing.T) {
 	ctx := t.Context()
 	db := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	meta, err := s.CreateSpace(ctx, orgID, habitat_syntax.AtgrpMetaSpaceType, "self")
+	meta, err := s.CreateSpace(
+		ctx,
+		orgID,
+		habitat_syntax.AtgrpMetaSpaceType,
+		"self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	members, err := s.CreateSpace(ctx, orgID, habitat_syntax.AtgrpMembersSpaceType, "self")
+	members, err := s.CreateSpace(
+		ctx,
+		orgID,
+		habitat_syntax.AtgrpMembersSpaceType,
+		"self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	modality, err := s.CreateSpace(ctx, orgID, syntax.NSID("com.example.modality"), "self")
+	modality, err := s.CreateSpace(
+		ctx,
+		orgID,
+		syntax.NSID("com.example.modality"),
+		"self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	private := spaces.Policy{
@@ -118,7 +137,7 @@ func TestSetGroupSpacePolicy(t *testing.T) {
 		require.Equal(t, space == modality, policy.Unlisted)
 		require.ErrorIs(
 			t,
-			s.SetSpacePolicy(ctx, space, spaces.DefaultPolicy()),
+			s.SetSpacePolicy(ctx, space, spaces.Policy{Type: spaces.PolicyMemberSpace}),
 			spaces.ErrUnsupportedPolicy,
 		)
 		record, err := s.GetRecord(ctx, space, orgID, habitat_syntax.SpacePolicyCollection, "self")
@@ -161,12 +180,19 @@ func TestSetGroupSpacePolicy(t *testing.T) {
 
 func TestSpacePolicy_RoundTrip(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "pol")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"pol",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	got, err := s.GetSpacePolicy(t.Context(), uri)
 	require.NoError(t, err)
-	require.Equal(t, spaces.DefaultPolicy(), got, "new spaces default to memberspace")
+	require.Equal(t, spaces.Policy{Type: spaces.PolicyMemberSpace}, got,
+		"a new space keeps the policy it was created with")
 
 	want := spaces.Policy{
 		Type:        spaces.PolicyMemberSpace,
@@ -178,10 +204,80 @@ func TestSpacePolicy_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 
-	other, err := s.CreateSpace(t.Context(), orgID, groupType, "missing")
+	other, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"missing",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	require.NoError(t, s.DeleteSpace(t.Context(), other))
 	require.ErrorIs(t, s.SetSpacePolicy(t.Context(), other, want), spaces.ErrSpaceNotFound)
 	_, err = s.GetSpacePolicy(t.Context(), other)
 	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
+}
+
+func TestGetRawSpacePolicy(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"raw",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+
+	raw, err := s.GetRawSpacePolicy(t.Context(), uri)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"$type":"com.atproto.memberspace.policy"}`, string(raw))
+
+	require.NoError(t, s.SetSpacePolicy(t.Context(), uri, spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublicRead: true,
+	}))
+	raw, err = s.GetRawSpacePolicy(t.Context(), uri)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"$type":"com.atproto.memberspace.policy","publicRead":true}`, string(raw))
+
+	_, err = s.GetRawSpacePolicy(
+		t.Context(),
+		habitat_syntax.ConstructSpaceURI(orgID, groupType, "nope"),
+	)
+	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
+}
+
+func TestCreateSpaceRequiresPolicy(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	for name, tt := range map[string]struct {
+		policy  spaces.Policy
+		wantErr error
+	}{
+		"missing":     {spaces.Policy{}, spaces.ErrInvalidPolicy},
+		"unsupported": {spaces.Policy{Type: "com.example.other"}, spaces.ErrUnsupportedPolicy},
+		"group":       {spaces.Policy{Type: spaces.PolicyAtgrp}, spaces.ErrUnsupportedPolicy},
+	} {
+		_, err := s.CreateSpace(
+			t.Context(),
+			orgID,
+			groupType,
+			habitat_syntax.SpaceKey(name),
+			tt.policy,
+		)
+		require.ErrorIs(t, err, tt.wantErr, name)
+		ok, err := s.CheckSpaceExists(
+			t.Context(),
+			habitat_syntax.ConstructSpaceURI(orgID, groupType, habitat_syntax.SpaceKey(name)),
+		)
+		require.NoError(t, err)
+		require.False(t, ok, "%s: no space is created", name)
+	}
+
+	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "member",
+		spaces.Policy{Type: spaces.PolicyMemberSpace, PublicRead: true, Unlisted: true})
+	require.NoError(t, err)
+	got, err := s.GetSpacePolicy(t.Context(), uri)
+	require.NoError(t, err)
+	require.Equal(t, spaces.Policy{Type: spaces.PolicyMemberSpace, PublicRead: true}, got,
+		"the policy is stored in its canonical form")
 }
