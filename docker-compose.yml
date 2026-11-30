@@ -214,6 +214,28 @@ services:
       pear:
         condition: service_started
 
+  # Exposes the Habitat app publicly so real atproto accounts (on bsky.social
+  # or any PDS) can sign in during local dev: atproto OAuth makes the PDS fetch
+  # the app's client metadata (APP_BASE_URL/oauth/client-metadata.json) and
+  # redirect the browser back to it. Uses NGROK_APP_DOMAIN from dev.env when
+  # set, else a random ngrok URL; set APP_PUBLIC_URL=https://<that host> so the
+  # app uses it as its origin (open the app there, not at
+  # app.local.habitat.network). Pass --env-file dev.env to compose (moon does).
+  ngrok-app:
+    image: ngrok/ngrok:3-alpine
+    profiles: [ngrok-app]
+    env_file:
+      - path: ./dev.env
+        required: false
+    # Upstream is the compose app; host.docker.internal:5181 reaches an app run
+    # on the host with `pnpm dev`.
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    command:
+      - http
+      - --url=${NGROK_APP_DOMAIN:-}
+      - ${NGROK_APP_UPSTREAM:-app:5173}
+
   sap:
     image: *airImage
     profiles: [sap]
@@ -369,7 +391,7 @@ services:
     environment:
       DEV_VAR_APP_SESSION_SECRET: app-dev-session-secret-000000000000000000
       DEV_VAR_APP_CREDENTIALS_KEY: mi3L/t0aGwPU2fpSJszDYhSUEyGMA0Ui492AAHenbTw=
-      DEV_VAR_APP_BASE_URL: https://app.local.habitat.network:${HABITAT_DEV_PORT:-443}
+      DEV_VAR_APP_BASE_URL: ${APP_PUBLIC_URL:-https://app.local.habitat.network:${HABITAT_DEV_PORT:-443}}
       DEV_VAR_APP_HABITAT_URL: https://pear.local.habitat.network:${HABITAT_DEV_PORT:-443}
       DEV_VAR_APP_RUN_DOMAIN: apps.local.habitat.network:${HABITAT_DEV_PORT:-443}
       VITE_HABITAT_DOMAIN: pear.local.habitat.network

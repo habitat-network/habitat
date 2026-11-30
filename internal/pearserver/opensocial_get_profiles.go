@@ -53,12 +53,12 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 
 	members := make([]syntax.DID, 0, len(dids))
 	for _, did := range dids {
-		roles, err := p.opensocialStore.GetUserRoles(ctx, org, did)
+		member, err := p.isMember(ctx, org, did)
 		if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("get user roles: %w", err))
+			httpx.WriteServerError(ctx, w, err)
 			return
 		}
-		if len(roles) > 0 {
+		if member {
 			members = append(members, did)
 		}
 	}

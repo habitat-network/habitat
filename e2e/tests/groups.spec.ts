@@ -95,7 +95,7 @@ test("the roster lists dave", async ({ accounts }) => {
   const dave = await accounts.as("dave");
   await dave.app.openGroup(group.did, "members");
   await expect(dave.page.getByText("1 in")).toBeVisible({ timeout: 10_000 });
-  const row = dave.page.getByRole("row", { name: /dave/ });
+  const row = dave.page.getByRole("row", { name: /dave/i });
   await expect(row).toContainText("(you)");
   await expect(row).toContainText(/admin/i);
 });
@@ -107,7 +107,7 @@ test("dave invites erin, and the invite is pending", async ({ accounts }) => {
   await dave.app.openGroup(group.did, "members");
   await dave.app.invite(PDS_ACCOUNTS.erin.handle);
   await dave.page.getByRole("tab", { name: /Invites/ }).click();
-  await expect(dave.page.getByRole("row", { name: /erin/ })).toBeVisible();
+  await expect(dave.page.getByRole("row", { name: /erin/i })).toBeVisible();
   await dave.app.expectClean();
 });
 
@@ -154,6 +154,33 @@ test("files are shared between members", async ({ accounts }) => {
   expect(got.status).toBe(200);
   expect(got.body).toBe(erinFile.body);
   await dave.app.expectClean();
+  await erin.app.expectClean();
+});
+
+test("members open the group's Home, and show as their own profiles", async ({
+  accounts,
+}) => {
+  const dave = await accounts.as("dave");
+  const erin = await accounts.as("erin");
+
+  // Home is served by the group's host, which has to know its members are
+  // members: org.atgrp members count, not just legacy role holders.
+  for (const member of [dave, erin]) {
+    await member.app.openGroup(group.did, "");
+    await expect(member.page.getByText("Couldn't open this group")).toHaveCount(
+      0,
+    );
+    await member.app.expectClean();
+  }
+
+  // The roster names members by their own public atproto profile, read from
+  // their own PDS, since the group keeps no profile of a member.
+  await erin.app.openGroup(group.did, "members");
+  const row = erin.page.getByRole("row", {
+    name: new RegExp(dave.account.displayName),
+  });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText(/admin/i);
   await erin.app.expectClean();
 });
 
@@ -233,15 +260,15 @@ test("roles: dave makes erin an admin, who can then invite", async ({
   );
 
   await dave.app.openGroup(group.did, "members");
-  await dave.page.getByRole("button", { name: /Manage erin/ }).click();
+  await dave.page.getByRole("button", { name: /Manage erin/i }).click();
   await dave.page.getByRole("menuitemcheckbox", { name: /admin/i }).click();
-  await expect(dave.page.getByRole("row", { name: /erin/ })).toContainText(
+  await expect(dave.page.getByRole("row", { name: /erin/i })).toContainText(
     /admin/i,
   );
   await dave.app.expectClean();
 
   await erin.app.openGroup(group.did, "members");
-  await expect(erin.page.getByRole("row", { name: /erin/ })).toContainText(
+  await expect(erin.page.getByRole("row", { name: /erin/i })).toContainText(
     /admin/i,
   );
   await expect(erin.page.getByRole("button", { name: "Invite" })).toBeVisible();
@@ -254,7 +281,7 @@ test("dave revokes an invite to frank", async ({ accounts }) => {
   await dave.app.openGroup(group.did, "members");
   await dave.app.invite(PDS_ACCOUNTS.frank.handle);
   await dave.page.getByRole("tab", { name: /Invites/ }).click();
-  const row = dave.page.getByRole("row", { name: /frank/ });
+  const row = dave.page.getByRole("row", { name: /frank/i });
   await expect(row).toBeVisible();
 
   await row.getByRole("button", { name: "Revoke" }).click();
@@ -323,5 +350,5 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   await frank.app.forgetErrors();
 
   await dave.app.openGroup(group.did, "members");
-  await expect(dave.page.getByRole("row", { name: /frank/ })).toHaveCount(0);
+  await expect(dave.page.getByRole("row", { name: /frank/i })).toHaveCount(0);
 });
