@@ -268,7 +268,11 @@ func TestDefaultRoleCannotDelegateHiddenPolicyAccess(t *testing.T) {
 	admit(t, s, member, "manager")
 	ctx := t.Context()
 	space, err := repo.CreateSpace(
-		ctx, testGroup, "com.example.space", "hidden", spaces.Policy{Type: spaces.PolicyRelationSpace},
+		ctx,
+		testGroup,
+		"com.example.space",
+		"hidden",
+		spaces.Policy{Type: spaces.PolicyRelationSpace},
 	)
 	require.NoError(t, err)
 	policy := spaces.Policy{Type: spaces.PolicyAtgrp, Unlisted: true, Grants: []spaces.AtgrpGrant{
