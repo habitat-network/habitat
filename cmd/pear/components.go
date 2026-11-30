@@ -328,10 +328,11 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// instead of this server fetching its own DID document over the network.
 	spaceCredential := authn.NewSpaceCredentialAuthMethod(hiveDir, credentialRevocations)
 	memberStore := memberspace.NewStore(database)
+	groups := atgrp.NewStore(database, spacesStore)
 	policyRegistry, enforcer, err := policies.NewHosted(
 		spacesStore, memberStore, permStore,
 		managedspace.NewClient(defaultDir, hive, httpx.NewPublicClient()),
-		atgrp.NewStore(database, spacesStore),
+		groups,
 		syntax.DID("did:web:"+domain),
 	)
 	if err != nil {
@@ -462,6 +463,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		kv.Namespace("space_delegation_spent"),
 		memberManager,
 		spaceLifecycle,
+		groups,
 		mcpGatewayStore,
 		llmStore,
 		pdsForwarding,

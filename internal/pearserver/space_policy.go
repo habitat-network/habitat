@@ -72,7 +72,7 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 	if !writePolicyError(ctx, w, err) {
 		return
 	}
-	err = p.lifecycle.SetPolicy(ctx, spaceURI, policy)
+	err = p.setPolicy(ctx, spaceURI, policy)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
 		return
@@ -136,4 +136,27 @@ func (p *PearServer) requireMemberspace(
 		return false
 	}
 	return true
+}
+
+// setPolicy replaces a space's policy. A group space stays under the group
+// policy and is maintained by the group store, which keeps its index entry and
+// writers in step; no other space can move to or from a group policy.
+func (p *PearServer) setPolicy(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	policy spaces.Policy,
+) error {
+	current, err := p.spacesStore.GetSpacePolicy(ctx, uri)
+	if err != nil {
+		return err
+	}
+	if current.Type != spaces.PolicyAtgrp && policy.Type != spaces.PolicyAtgrp {
+		return p.lifecycle.SetPolicy(ctx, uri, policy)
+	}
+	if current.Type != policy.Type {
+		return fmt.Errorf(
+			"%w: a space cannot move to or from a group policy", spaces.ErrUnsupportedPolicy,
+		)
+	}
+	return p.groups.SetSpacePolicy(ctx, uri, policy)
 }

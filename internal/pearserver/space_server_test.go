@@ -370,13 +370,13 @@ func TestServer_SpacePolicy(t *testing.T) {
 	})
 
 	t.Run(
-		"canonical policy and configuration spaces are not externally creatable",
+		"only a group creates group spaces, and configuration spaces are reserved",
 		func(t *testing.T) {
 			atgrp := map[string]any{"$type": "org.atgrp.policy", "grants": []any{}}
 			code, body := call(t, ts.Server.CreateSpace, "com.atproto.space.createSpace",
 				map[string]any{"spaceType": groupTp, "skey": "self", "policy": atgrp})
 			require.Equal(t, http.StatusBadRequest, code, string(body))
-			require.Contains(t, string(body), "UnsupportedPolicy")
+			require.Contains(t, string(body), "not a group")
 			member := map[string]any{"$type": "com.atproto.memberspace.policy"}
 			for _, tp := range []string{"org.atgrp.meta", "org.atgrp.members"} {
 				code, body = call(t, ts.Server.CreateSpace, "com.atproto.space.createSpace",

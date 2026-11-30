@@ -12,6 +12,7 @@ import (
 	"gocloud.dev/blob"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/emaildomain"
@@ -78,7 +79,10 @@ type App struct {
 	DelegationTokensSpent keyval.Store
 	MemberManager         *manager.Manager
 	// SpaceLifecycle creates, re-policies and deletes spaces under any policy.
-	SpaceLifecycle  *spacepolicy.Lifecycle
+	SpaceLifecycle *spacepolicy.Lifecycle
+	// Groups manages Atmosphere Groups spaces, which the generic lifecycle
+	// refuses.
+	Groups          *atgrp.Store
 	MCPGatewayStore mcpgateway.Store
 	LLMStore        *llmgateway.Store
 	PDSForwarding   *forwarding.PDSForwarding
@@ -131,6 +135,7 @@ func New(
 	delegationTokensSpent keyval.Store,
 	memberManager *manager.Manager,
 	spaceLifecycle *spacepolicy.Lifecycle,
+	groups *atgrp.Store,
 	mcpGatewayStore mcpgateway.Store,
 	llmStore *llmgateway.Store,
 	pdsForwarding *forwarding.PDSForwarding,
@@ -172,6 +177,7 @@ func New(
 		DelegationTokensSpent: delegationTokensSpent,
 		MemberManager:         memberManager,
 		SpaceLifecycle:        spaceLifecycle,
+		Groups:                groups,
 		MCPGatewayStore:       mcpGatewayStore,
 		LLMStore:              llmStore,
 		PDSForwarding:         pdsForwarding,
