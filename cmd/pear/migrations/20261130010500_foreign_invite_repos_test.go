@@ -17,7 +17,7 @@ func TestForeignInviteMigrationOnSQLite(t *testing.T) {
 	for _, table := range foreignrepo.Models() {
 		require.True(t, db.Migrator().HasTable(table))
 	}
-	down := strings.Join(downSection(t, "sqlite/20261127230000_foreign_invite_repos.sql"), ";\n")
+	down := strings.Join(downSection(t, "sqlite/20261130010500_foreign_invite_repos.sql"), ";\n")
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return tx.Exec(down).Error }))
 	for _, table := range foreignrepo.Models() {
 		require.False(t, db.Migrator().HasTable(table))
