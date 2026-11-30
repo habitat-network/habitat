@@ -15,13 +15,13 @@ Most SaaS tools keep an org's data in their own database, in their own shape, be
 
 - **Apps share data instead of copying it.** A record's shape is published as a Lexicon schema under an [NSID](https://atproto.com/specs/nsid), so any app that knows `network.habitat.drop.file` can read a file Drop uploaded. There is no export step or per-app integration.
 - **Data stays with the org, not the app.** Records live in the org's and members' repos on the Organizational Data Server. If an app is removed or replaced, its data remains, and a new app can pick it up.
-- **Authorship is built in.** Every record sits in a specific DID's repo, so you always know who wrote it: a member, or the org itself.
-- **One set of rules for every app.** Because all data has the same structure, Habitat can apply [permissions](./permissions.mdx), [sync](./sync.mdx) and [search](./search-and-context.mdx) to it uniformly. Your app doesn't build these itself.
+- **Authorship is built in.** Every record is tied to a particular identity, so you always know who wrote it: a member, or the org itself.
+- **One set of rules for every app.** Because all data has the same structure, Habitat can apply [permissions](./permissions.mdx), [sync](./sync.mdx) and [search](./search-and-context.mdx) uniformly. Your app doesn't build these itself.
 - **Files are verifiable and deduplicated.** Blobs are addressed by the hash of their contents (a [CID](https://atproto.com/specs/data-model#link-and-cid-formats)), so a reference always points at exactly the bytes that were uploaded, and the same file uploaded twice is stored once.
 
 ## Records
 
-A record is a JSON object whose shape is defined by a Lexicon. Its `$type` names the Lexicon (its **collection**), and it is stored under a **record key** in a repo. For example, a note from the notes app in [Decide your data model](../guides/data-model.mdx):
+A record is a JSON object whose shape is defined by a Lexicon. Its `$type` names the Lexicon (its **collection**), and it is stored under a **record key** in a repo. For example, a sample note record from a notes app might look like:
 
 ```json
 {

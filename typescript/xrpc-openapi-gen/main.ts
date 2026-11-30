@@ -21,6 +21,16 @@ const lexiconPaths = (
   await fg(
     [
       "../../lexicons/{network,community/opensocial}/**/*.json",
+      // The permissioned-data proposal's official NSIDs (proposal 0016),
+      // served by pear alongside the network.habitat.space aliases.
+      "../../lexicons/com/atproto/{space,memberspace}/**/*.json",
+      // Referenced by com.atproto.space.createSpace's policy union.
+      "../../lexicons/com/atproto/{personalspace,managedspace}/policy.json",
+      // Webhooks an app implements and pear calls, not endpoints pear serves.
+      "!../../lexicons/com/atproto/space/confirmRegistration.json",
+      "!../../lexicons/com/atproto/space/notifySpaceUpdate.json",
+      // In the proposal but not implemented by pear yet.
+      "!../../lexicons/com/atproto/space/listBlobs.json",
       "!../../lexicons/network/habitat/collections/**/*.json",
       "!../../lexicons/network/habitat/clique.json",
       "!../../lexicons/network/habitat/clique/**/*.json",

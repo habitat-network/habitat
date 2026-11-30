@@ -4,8 +4,7 @@ slug: /coding-agents
 sidebar_label: Coding agents
 sidebar_position: 6
 ---
-
-## Machine-readable documentation
+# Machine-readable documentation
 
 Point an agent at these directly:
 
@@ -26,7 +25,12 @@ project's `CLAUDE.md`, `AGENTS.md`, or equivalent.
 ## Template
 
 ````md
-TODO: REDO
+# Building on Habitat
+
+This app reads and writes data stored in Habitat, an Organizational Data
+Server built on AT Protocol and permissioned spaces. Docs:
+https://api.habitat.network/docs. Read a page as markdown by appending `.md`
+to its URL.
 
 ## Key facts
 
@@ -47,13 +51,47 @@ TODO: REDO
 
 ## Which APIs to use
 
-For permissioned data, use only these namespaces:
+- `network.habitat.space.*` covers records and blobs within spaces. This is
+  the primary surface: `putRecord`, `getRecord`, `listRecords`,
+  `deleteRecord`, `applyWrites`, `getBlob`, `listSpaces`, `searchRecords`,
+  plus `subscribe` and `getSnapshot` for change streams.
+- `network.habitat.repo.uploadBlob` uploads a file before you reference it
+  from a record.
+- `community.opensocial.createSpace` creates a space for an org, readable by
+  the org roles you pass. `com.atproto.space.createSpace` with the
+  `network.habitat.relationspace.policy` policy creates a space whose access
+  comes from relations.
+- `network.habitat.relationship.*` grants, revokes and queries roles:
+  `setUserRelation`, `setSpaceRelation`, `deleteRelation`,
+  `resolveRelations` (who can access a space), and `listRelatedSpaces`
+  (which spaces a DID can access).
+- `network.habitat.opensocial.createOrg` creates an organization.
+- The permissioned-data proposal's official NSIDs are also served as
+  aliases with the same handlers: `com.atproto.space.*` (e.g.
+  `com.atproto.space.putRecord` = `network.habitat.space.putRecord`) and
+  `com.atproto.repo.uploadBlob` = `network.habitat.repo.uploadBlob`. Either
+  works, so code using one is not a bug.
+- `network.habitat.mcp.search` searches Habitat records and the org's
+  connected apps together.
 
-- `com.atproto.space.*` — records, blobs, and repo operations within a
-  space. This is the primary surface.
-- `community.opensocial.*` — community membership, invites, profiles, and
-  spaces.
-- `network.habitat.opensocial.createOrg` — creating an organization.
+## Patterns
+
+- **Live updates.** The backend opens a WebSocket to
+  `network.habitat.space.subscribe` with the org session. Pass a `cursor`
+  and optional `spaces`, `dids` and `collections` filters (e.g.
+  `com.example.app.*`). Upsert or delete idempotently by record `uri`, and
+  store `seq + 1` as the cursor in the same transaction. Delivery is at
+  least once, history is compacted, and gaps in `seq` are normal. On an
+  `ExpiredToken` error frame, refresh the session and reconnect with the
+  saved cursor. To backfill a large history, page through
+  `network.habitat.space.getSnapshot` first, then subscribe from
+  `tipSeq + 1`.
+- **UI reads from the app's own database**, kept current by the stream.
+  Don't query Habitat on every page load.
+- **Reference app.** Drop
+  (https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
+  is a complete example of sign-in, org approval, one space per file, blob
+  upload, and the event stream.
 
 ## Documentation
 
@@ -64,14 +102,17 @@ For permissioned data, use only these namespaces:
 
 ## Conventions
 
-- Never invent lexicon names. Every valid NSID appears in the OpenAPI
-  spec; check there before writing a record, and prefer the namespaces
-  listed above.
-- Use the regular atproto API client (e.g. `@atproto/api`) rather than
-  hand-rolled fetch calls. 
-- To use the Habitat Space Proxy until atproto spaces are part of reference PDS'es, 
-  use the npm package `@habitat-network/habitat` which provides an identity resolver
-  to route space requests through Habitat.
-- **Do not use anything that references cliques**. Cliques are a deprecated
+- Never invent Habitat lexicon names. Every valid Habitat NSID appears in
+  the OpenAPI spec, so check there before calling an endpoint. Define the
+  app's own record and space types under a domain it controls (e.g.
+  `com.example.app.note`).
+- Use a standard atproto OAuth client and XRPC client rather than
+  hand-rolled auth. When users sign in with an existing AT Protocol
+  account, use `HabitatIdentityResolver` from `@habitat-network/habitat` as
+  the OAuth client's identity resolver, so requests route through Habitat.
+- Don't use `network.habitat.space.createSpace`, `addMember`,
+  `removeMember` or `deleteSpace`. They are deprecated aliases of the
+  `com.atproto.space.*` methods.
+- **Don't use anything that references cliques.** Cliques are a deprecated
   permissioning primitive.
 ````

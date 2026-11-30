@@ -4,7 +4,6 @@ import apiSidebar from "./docs/api/sidebar";
 // Lexicon groups kept out of the public HTTP reference.
 const hiddenGroups = new Set([
   "network.habitat.clique",
-  "network.habitat.repo",
   "network.habitat.permissions",
   "network.habitat.internal",
   "network.habitat.listConnectedApps",
