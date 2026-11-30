@@ -55,8 +55,7 @@ type spaceRemoteRecord struct {
 // the rev of the last op fetched, and the LtHash folded from every op so far,
 // which is checked against the repo's commit.
 type spaceRemoteSync struct {
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key
 	SpaceRef  habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
 	Repo      syntax.DID              `gorm:"primaryKey"`
 	Rev       syntax.TID
