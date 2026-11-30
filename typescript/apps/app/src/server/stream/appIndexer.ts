@@ -9,7 +9,7 @@ import { getSpaceBlob } from "../blobs";
 import { docsDomain } from "../docs/sink";
 import { FILE_SPACE_TYPE } from "../files/files.server";
 import { filesDomain } from "../files/sink";
-import { MEMBERS_SPACE_TYPE, membersDomain } from "../members/sink";
+import { MEMBERS_SPACE_TYPES, membersDomain } from "../members/sink";
 import type { Domain } from "./domain";
 
 // appIndexer is the one indexer the app runs over a group's stream: each
@@ -21,9 +21,9 @@ import type { Domain } from "./domain";
 export function appIndexer(env: Env): LexIndexer {
   const db = getDb(env);
   const indexer = new LexIndexer();
-  const dedicated = [FILE_SPACE_TYPE, MEMBERS_SPACE_TYPE, APP_SPACE_TYPE];
+  const dedicated = [FILE_SPACE_TYPE, ...MEMBERS_SPACE_TYPES, APP_SPACE_TYPE];
   register(indexer, (t) => t === FILE_SPACE_TYPE, filesDomain(db));
-  register(indexer, (t) => t === MEMBERS_SPACE_TYPE, membersDomain(db));
+  register(indexer, (t) => MEMBERS_SPACE_TYPES.includes(t), membersDomain(db));
   register(indexer, (t) => t === APP_SPACE_TYPE, appsDomain(db));
   register(
     indexer,

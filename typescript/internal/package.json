@@ -24,6 +24,10 @@
       "types": "./src/authManager.ts",
       "import": "./src/authManager.ts"
     },
+    "./atgrp": {
+      "types": "./src/atgrp/index.ts",
+      "import": "./src/atgrp/index.ts"
+    },
     "./mcp": {
       "types": "./src/mcp/index.ts",
       "import": "./src/mcp/index.ts"

@@ -7,7 +7,7 @@ import { BadRequest } from "@/server/effect/errors";
 import { requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Habitat } from "@/server/effect/services";
-import { MEMBERSHIP_COLLECTION } from "@/server/members/sink";
+import { LEGACY_MEMBERSHIP_COLLECTION as MEMBERSHIP_COLLECTION } from "@/server/members/sink";
 import { awaitIndexed } from "@/server/stream";
 import {
   assignableWith,

@@ -1,4 +1,4 @@
-import { SpaceRef, type DidString } from "@atproto/syntax";
+import { SpaceRef, type DidString, type NsidString } from "@atproto/syntax";
 import { network } from "api";
 import { Context, Effect } from "effect";
 import type { AppSessionData } from "@/server/session";
@@ -10,8 +10,8 @@ import {
   reconcileMemberships,
 } from "@/db";
 import {
-  MEMBERS_SPACE_TYPE,
-  MEMBERSHIP_COLLECTION,
+  MEMBERS_SPACE_TYPES,
+  membershipCollection,
 } from "@/server/members/sink";
 import { AppEnv, Database, Habitat } from "./services";
 
@@ -36,21 +36,24 @@ export const currentMember = Effect.gen(function* () {
   return session.data.did as DidString;
 });
 
-export { MEMBERS_SPACE_TYPE };
-
 // confirmedMemberships asks pear which groups did belongs to, with the
 // roles it holds in each. pear's listSpaces returns every members space the
 // member ever wrote into, which includes groups they've left or been removed
 // from, so each candidate is confirmed by reading the member's own
-// membership record in it.
+// membership record in it. Both org.atgrp and legacy opensocial members
+// spaces count, until every group is migrated.
 const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
   did: string,
 ) {
   const habitat = yield* Habitat;
-  const body = yield* habitat.xrpc(did, network.habitat.space.listSpaces.main, {
-    params: { spaceType: MEMBERS_SPACE_TYPE },
-  });
-  const candidates = body.spaces.map((s) => SpaceRef.parse(s.uri));
+  const listed = yield* Effect.forEach(MEMBERS_SPACE_TYPES, (spaceType) =>
+    habitat.xrpc(did, network.habitat.space.listSpaces.main, {
+      params: { spaceType: spaceType as NsidString },
+    }),
+  );
+  const candidates = listed.flatMap((body) =>
+    body.spaces.map((s) => SpaceRef.parse(s.uri)),
+  );
   const found = yield* Effect.forEach(
     candidates,
     (space) =>
@@ -62,7 +65,7 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
           {
             space: space.toString(),
             repo: space.spaceDid,
-            collection: MEMBERSHIP_COLLECTION,
+            collection: membershipCollection(space.spaceType),
             rkey: did,
           },
         )

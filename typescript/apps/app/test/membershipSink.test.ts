@@ -10,7 +10,7 @@ import {
   reconcileMemberships,
 } from "@/db";
 import { memberships } from "@/db/schema";
-import { MEMBERSHIP_COLLECTION } from "@/server/members/sink";
+import { LEGACY_MEMBERSHIP_COLLECTION as MEMBERSHIP_COLLECTION } from "@/server/members/sink";
 import { delEvent, indexEvents, putEvent, spaceDeletedEvent } from "./events";
 
 const ORG = "did:web:org.example" as DidString;
@@ -48,6 +48,21 @@ describe("roster indexing", () => {
   it("drops a member when their membership record is deleted", async () => {
     await indexEvents(created(ALICE), created(BOB), deleted(BOB));
     expect(await memberDidsOf(db, ORG)).toEqual([ALICE]);
+  });
+
+  it("records an org.atgrp group's members too", async () => {
+    const atgrpSpace = `at:space/${ORG}/org.atgrp.members/self`;
+    const record = jsonToLex({
+      $type: "org.atgrp.membership",
+      roles: ["member"],
+      createdAt: "2026-11-30T12:00:00.000Z",
+    }) as LexMap;
+    await indexEvents(
+      putEvent(atgrpSpace, ORG, "org.atgrp.membership", ALICE, record),
+    );
+    expect(await memberDidsOf(db, ORG)).toEqual([ALICE]);
+    await indexEvents(delEvent(atgrpSpace, ORG, "org.atgrp.membership", ALICE));
+    expect(await memberDidsOf(db, ORG)).toEqual([]);
   });
 
   it("is a no-op when an event is replayed", async () => {
