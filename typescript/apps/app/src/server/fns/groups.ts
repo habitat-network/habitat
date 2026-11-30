@@ -237,7 +237,19 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
     Effect.gen(function* () {
       const did = yield* currentMember;
       const [atgrpInvites, legacy] = yield* Effect.all(
-        [listInboxInvites(did), listLegacyInvites(did)],
+        [
+          // A member whose inbox can't be read still sees their legacy
+          // invites, as one whose legacy invites can't be listed still sees
+          // the rest.
+          listInboxInvites(did).pipe(
+            Effect.catchTag("HabitatError", (e) =>
+              Effect.logWarning("listing inbox invites failed", e).pipe(
+                Effect.as([]),
+              ),
+            ),
+          ),
+          listLegacyInvites(did),
+        ],
         { concurrency: "unbounded" },
       );
       const invites = [...atgrpInvites, ...legacy];

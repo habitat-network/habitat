@@ -464,6 +464,11 @@ func (s *Store) MemberSpaces(
 	}
 	var memberSpaces []habitat_syntax.SpaceURI
 	for _, space := range candidates {
+		// A group holds a repo in its own members space, but isn't its own
+		// member: it's the space's authority.
+		if space.SpaceAuthority() == member {
+			continue
+		}
 		_, err := s.GetMembership(ctx, space.SpaceAuthority(), member)
 		if errors.Is(err, spaces.ErrRecordNotFound) {
 			continue

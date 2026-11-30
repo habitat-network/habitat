@@ -48,7 +48,9 @@ function CreateGroupPage() {
         action="/oauth/create-group"
         onSubmit={() => setSubmitting(true)}
       >
-        <fieldset className="flex flex-col gap-4" disabled={submitting}>
+        {/* Not disabled while submitting: a disabled fieldset's fields
+            are left out of the form data the browser sends. */}
+        <fieldset className="flex flex-col gap-4">
           <Field>
             <FieldLabel htmlFor="displayName">Group name</FieldLabel>
             <Input id="displayName" name="displayName" required autoFocus />
@@ -78,7 +80,7 @@ function CreateGroupPage() {
               required
             />
           </Field>
-          <Button type="submit">
+          <Button type="submit" disabled={submitting}>
             {submitting ? "Continuing..." : "Create group"}
           </Button>
         </fieldset>

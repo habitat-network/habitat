@@ -357,6 +357,10 @@ func TestStoreMemberSpacesListsConfirmedMemberships(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []habitat_syntax.SpaceURI{MembersSpace(testGroup)}, listed)
 
+	listed, err = s.MemberSpaces(ctx, testGroup)
+	require.NoError(t, err)
+	require.Empty(t, listed, "a group isn't a member of itself")
+
 	confirm(member)
 	listed, err = s.MemberSpaces(ctx, member)
 	require.NoError(t, err)
