@@ -29,6 +29,7 @@ import (
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/remotesync"
+	"github.com/habitat-network/habitat/internal/repoupdate"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -103,6 +104,9 @@ type App struct {
 	// RemoteSync fetches external writers' records from their PDSes when
 	// they notifyWrite, so SpaceEvents' streams carry them.
 	RemoteSync *remotesync.Syncer
+	// RepoUpdates tells the authorities of spaces hosted elsewhere when a repo
+	// kept here in them changes.
+	RepoUpdates *repoupdate.Sender
 }
 
 // New returns an App holding the given stores and services.
@@ -147,6 +151,7 @@ func New(
 	fedSearch *fedsearch.Service,
 	spaceEvents *spacestream.Broadcaster,
 	remoteSync *remotesync.Syncer,
+	repoUpdates *repoupdate.Sender,
 ) *App {
 	return &App{
 		DB:                    database,
@@ -189,6 +194,7 @@ func New(
 		FedSearch:             fedSearch,
 		SpaceEvents:           spaceEvents,
 		RemoteSync:            remoteSync,
+		RepoUpdates:           repoUpdates,
 	}
 }
 
