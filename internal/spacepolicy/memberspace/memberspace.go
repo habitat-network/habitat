@@ -77,14 +77,19 @@ func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
 func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error) {
 	switch req.Action {
 	case spacepolicy.ActionRead:
+		// Membership is checked before the app, so an account that isn't a
+		// member learns nothing about which apps the space allows.
+		if !c.Lexicon.PublicRead {
+			member, err := c.checkMember(ctx, req, func(m Member) bool { return m.Read }, false)
+			if err != nil || !member.Allowed {
+				return member, err
+			}
+		}
 		if len(c.Lexicon.AllowedApps) > 0 &&
 			(req.Client == nil || !slices.Contains(c.Lexicon.AllowedApps, string(*req.Client))) {
 			return spacepolicy.Deny(spacepolicy.DenyAppNotAuthorized), nil
 		}
-		if c.Lexicon.PublicRead {
-			return spacepolicy.Allow(), nil
-		}
-		return c.checkMember(ctx, req, func(m Member) bool { return m.Read }, false)
+		return spacepolicy.Allow(), nil
 	case spacepolicy.ActionWrite:
 		return c.checkMember(
 			ctx,

@@ -38,6 +38,7 @@ import (
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	"github.com/habitat-network/habitat/internal/spacestream"
@@ -213,6 +214,8 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, os)
 	ss := simplespace.NewStore(ts.DB, ts.SpaceStore, ps, org)
+	enforcer, err := policies.NewEnforcer(ts.SpaceStore, ps, org)
+	require.NoError(t, err)
 
 	ts.OpenSocialStore = os
 	ts.SimpleStore = ss
@@ -297,6 +300,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		SpacesStore:      ts.SpaceStore,
 		OpensocialStore:  os,
 		PermStore:        ps,
+		Enforcer:         enforcer,
 		SimpleStore:      ss,
 		NotifyStore:      ts.NotifyStore,
 		WebhookClient:    cmp.Or(ts.WebhookClient, http.DefaultClient),

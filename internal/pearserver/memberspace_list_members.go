@@ -7,7 +7,7 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 )
 
 // ListMembers implements com.atproto.memberspace.listMembers.
@@ -24,7 +24,7 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	_, ok = p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(spaceURI, habitat_syntax.SpaceRoleReader),
+		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r)
 	if !ok {
 		return

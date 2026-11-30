@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -19,16 +21,35 @@ type PolicySource interface {
 	IsSpaceDeleted(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
 }
 
-// Enforcer makes every access decision for spaces on this host.
-type Enforcer struct {
-	source   PolicySource
-	registry *Registry
+// Authorities decides who is a space's authority, which 0016 always admits.
+type Authorities interface {
+	IsAuthority(ctx context.Context, space habitat_syntax.SpaceURI, did syntax.DID) (bool, error)
 }
 
-// NewEnforcer returns an Enforcer that reads policies from source and parses
-// them with registry.
-func NewEnforcer(source PolicySource, registry *Registry) *Enforcer {
-	return &Enforcer{source: source, registry: registry}
+// SpaceOwnerAuthority makes a space's owner DID its only authority, as 0016
+// defines it.
+type SpaceOwnerAuthority struct{}
+
+// IsAuthority implements [Authorities].
+func (SpaceOwnerAuthority) IsAuthority(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+	did syntax.DID,
+) (bool, error) {
+	return did == space.SpaceOwner(), nil
+}
+
+// Enforcer makes every access decision for spaces on this host.
+type Enforcer struct {
+	source      PolicySource
+	registry    *Registry
+	authorities Authorities
+}
+
+// NewEnforcer returns an Enforcer that reads policies from source, parses
+// them with registry, and admits the accounts authorities names.
+func NewEnforcer(source PolicySource, registry *Registry, authorities Authorities) *Enforcer {
+	return &Enforcer{source: source, registry: registry, authorities: authorities}
 }
 
 // Config returns the space's parsed policy. Every space must have one: a
@@ -68,8 +89,14 @@ func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error)
 	if err != nil {
 		return Decision{}, err
 	}
-	if did, ok := req.Actor.Account(); ok && did == req.Space.SpaceOwner() {
-		return Allow(), nil
+	if did, ok := req.Actor.Account(); ok {
+		authority, err := e.authorities.IsAuthority(ctx, req.Space, did)
+		if err != nil {
+			return Decision{}, fmt.Errorf("check authority: %w", err)
+		}
+		if authority {
+			return Allow(), nil
+		}
 	}
 	return cfg.Check(ctx, req)
 }
