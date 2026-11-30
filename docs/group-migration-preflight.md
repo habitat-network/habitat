@@ -15,6 +15,8 @@ pear run group-preflight --member-domain example.com --postgres-snapshot
 
 The command opens SQLite in read-only immutable mode and uses a read-only, repeatable-read transaction for PostgreSQL. It does not apply migrations. Do not point it at a live instance.
 
+The snapshot must have the Pear space triple columns. The reader supports archived `space_records.value` (DAG-CBOR) and current JSON-only `value_json`. If both columns exist, it reads the original DAG-CBOR bytes.
+
 ## Reading the report
 
 - `candidate_groups` counts DIDs with legacy evidence (including hosted group-handle candidates) that do not have a known completion marker. Email-domain mappings, pending invitations, legacy spaces or records, and local legacy sharing subjects can reveal otherwise incomplete or orphaned candidates. Absence of a mapping does not prove which route provisioned the group.

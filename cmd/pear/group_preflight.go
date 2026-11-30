@@ -176,6 +176,7 @@ type groupInventory struct {
 	ctx             context.Context
 	tx              *sql.Tx
 	domain          string
+	recordColumn    groupRecordColumn
 	markerAvailable bool
 	counts          preflightCounts
 	groups          map[string]*preflightGroup
@@ -204,6 +205,9 @@ func inspectLegacyGroups(
 	postgres bool,
 ) (preflightReport, error) {
 	i := groupInventory{ctx: ctx, tx: tx, domain: domain, groups: map[string]*preflightGroup{}}
+	if err := i.inspectRecordColumn(); err != nil {
+		return preflightReport{}, err
+	}
 	if err := i.scanMarkers(postgres); err != nil {
 		return preflightReport{}, err
 	}
@@ -390,7 +394,7 @@ func (i *groupInventory) scanDomains() error {
 func (i *groupInventory) scanRecords() error {
 	return i.scan("current relationship and group records", `SELECT COALESCE(space_owner, ''),
 		COALESCE(space_type, ''), COALESCE(space_skey, ''), COALESCE(repo, ''), collection,
-		COALESCE(rkey, ''), value FROM space_records WHERE deleted_at IS NULL
+		COALESCE(rkey, ''), `+string(i.recordColumn)+` FROM space_records WHERE deleted_at IS NULL
 		AND (collection LIKE 'community.opensocial.%' OR collection = 'network.habitat.relationship.spaceRelation'
 		OR (space_type = 'community.opensocial.members' AND collection = 'network.habitat.space.appAccess'))`,
 		func(row *sql.Rows) error {
@@ -399,6 +403,7 @@ func (i *groupInventory) scanRecords() error {
 			if err := row.Scan(&owner, &typ, &skey, &repo, &collection, &rkey, &raw); err != nil {
 				return err
 			}
+			raw = i.recordColumn.cbor(raw)
 			if collection == spaceRelation {
 				i.scanShare(owner, repo, raw)
 				return nil
@@ -420,6 +425,54 @@ func (i *groupInventory) scanLegacyAccessCount() error {
 		return errors.New("could not count spaces with legacy access records")
 	}
 	return nil
+}
+
+type groupRecordColumn string
+
+const (
+	groupRecordCBOR groupRecordColumn = "value"
+	groupRecordJSON groupRecordColumn = "value_json"
+)
+
+// Inspect the snapshot's own schema. A missing-column SELECT would abort a
+// PostgreSQL transaction, so discover the available columns without probing it.
+func (i *groupInventory) inspectRecordColumn() error {
+	rows, err := i.tx.QueryContext(i.ctx, `SELECT * FROM space_records WHERE 1 = 0`)
+	if err != nil {
+		return errors.New("could not inspect space record schema")
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		return errors.New("could not inspect space record schema")
+	}
+	switch {
+	case slices.Contains(columns, string(groupRecordCBOR)):
+		// If both projections exist, the historical bytes are authoritative.
+		i.recordColumn = groupRecordCBOR
+	case slices.Contains(columns, string(groupRecordJSON)):
+		i.recordColumn = groupRecordJSON
+	default:
+		return errors.New("space record schema has no supported value column")
+	}
+	return nil
+}
+
+// cbor rebuilds the canonical record block for a JSON-only snapshot. It
+// preserves archived CBOR verbatim; malformed data still yields blockers.
+func (c groupRecordColumn) cbor(raw []byte) []byte {
+	if c == groupRecordCBOR {
+		return raw
+	}
+	value, err := atdata.UnmarshalJSON(raw)
+	if err != nil {
+		return nil
+	}
+	block, err := atdata.MarshalCBOR(value)
+	if err != nil {
+		return nil
+	}
+	return block
 }
 
 func recordMap(raw []byte) map[string]any {
