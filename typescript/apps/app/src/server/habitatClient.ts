@@ -8,8 +8,13 @@ export class EmailDomainNotFoundError extends Error {}
 // OAuthAppState rides through the OAuth round-trip in the `state` param and
 // tells /oauth/callback which flow just finished: a member signing in, or a
 // signed-in member connecting an org (see startOrgConnect in functions.ts).
+//
+// "manage" is a member authorizing a session for an org.atgrp group, which
+// the app then writes the group's records with on that member's behalf.
 export type OAuthAppState =
-  { kind: "member" } | { kind: "org"; orgDid: string; memberDid: string };
+  | { kind: "member" }
+  | { kind: "org"; orgDid: string; memberDid: string }
+  | { kind: "manage"; orgDid: string; memberDid: string };
 
 // isDidNotFound reports whether err, or anything in its cause chain, carries
 // the XRPC error DidNotFound — what the Habitat identity resolver returns for

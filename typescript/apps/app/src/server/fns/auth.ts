@@ -14,7 +14,8 @@ import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
 import { readGroupProfile } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
-import { OAUTH_SCOPE } from "@/server/oauth";
+import { DrizzleStateStore } from "internal/oauthClient";
+import { OAUTH_SCOPE, createOAuthClient } from "@/server/oauth";
 import { followOrg } from "@/server/stream";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
@@ -84,6 +85,44 @@ export const startGroupConnect = createServerFn({ method: "POST" })
     ),
   );
 
+// startManageConnect begins the OAuth flow by which a member authorizes a
+// session for an org.atgrp group, so the app can write the group's records
+// on their behalf. pear asks them to approve it and limits it to what their
+// roles allow.
+export const startManageConnect = createServerFn({ method: "POST" })
+  .validator(Schema.decodeUnknownSync(Schema.Struct({ org: Schema.String })))
+  .handler(({ data }) =>
+    runEffect(
+      "auth.startManageConnect",
+      Effect.gen(function* () {
+        const { did, org } = yield* requireOrg(data.org);
+        return yield* authorize(org, {
+          kind: "manage",
+          orgDid: org,
+          memberDid: did,
+        });
+      }),
+    ),
+  );
+
+// pendingAppState reads which flow an OAuth callback belongs to before the
+// callback is handled, because a member's group session has to be stored
+// apart from everyone else's (createOAuthClient's manager).
+const pendingAppState = Effect.fn("pendingAppState")(function* (
+  params: Record<string, string>,
+) {
+  const env = yield* AppEnv;
+  const db = yield* Database;
+  const key = params.state;
+  if (!key) return undefined;
+  const pending = yield* Effect.tryPromise(() =>
+    new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY).get(key),
+  ).pipe(Effect.orElseSucceed(() => undefined));
+  return pending?.appState
+    ? (JSON.parse(pending.appState) as OAuthAppState)
+    : undefined;
+});
+
 // completeOAuth finishes whichever flow just redirected back to
 // /oauth/callback and says where to send the browser next.
 //
@@ -91,6 +130,8 @@ export const startGroupConnect = createServerFn({ method: "POST" })
 // - A group connect checks the session that came back really is the
 //   group's, and that the member who started it is still the one signed in,
 //   then records the group as connected.
+// - A manage connect checks the same, and keeps the session as the one that
+//   member manages the group with.
 //
 // A connected group's stream starts at once: best-effort, since a hiccup
 // there shouldn't fail the connect (the cron run starts it anyway).
@@ -104,9 +145,13 @@ export const completeOAuth = createServerFn({ method: "POST" })
     runEffect(
       "auth.completeOAuth",
       Effect.gen(function* () {
-        const oauth = yield* OAuth;
         const env = yield* AppEnv;
         const session = yield* CurrentSession;
+        const pending = yield* pendingAppState(data.params);
+        const oauth =
+          pending?.kind === "manage"
+            ? createOAuthClient(env, pending.memberDid)
+            : yield* OAuth;
         const { session: oauthSession, state } = yield* Effect.tryPromise({
           try: () => oauth.callback(new URLSearchParams(data.params)),
           catch: (cause) =>
@@ -126,6 +171,19 @@ export const completeOAuth = createServerFn({ method: "POST" })
         }
 
         if (session.data.did !== appState.memberDid) return { to: "/login" };
+        if (appState.kind === "manage") {
+          if (oauthSession.did !== appState.orgDid) {
+            return yield* new Forbidden({
+              message:
+                "You signed in as a different identity than the group you're managing",
+            });
+          }
+          yield* Effect.logInfo("group management connected", {
+            org: appState.orgDid,
+            by: appState.memberDid,
+          });
+          return { to: `/g/${encodeURIComponent(appState.orgDid)}` };
+        }
         if (oauthSession.did !== appState.orgDid) {
           return yield* new Forbidden({
             message:
