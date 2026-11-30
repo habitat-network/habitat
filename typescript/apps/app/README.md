@@ -136,13 +136,24 @@ first).
 atproto OAuth makes the member's PDS fetch the app's client metadata, so
 `localhost`-style origins only work for the `*.test` accounts that pear
 itself hosts. To sign in with real accounts, expose the app with ngrok:
-reserve a domain, set `NGROK_APP_DOMAIN`, `APP_PUBLIC_URL` and (for the app
-run by `moon run app:dev`) `NGROK_APP_UPSTREAM=host.docker.internal:5181` in
-`dev.env` (see `dev.env.example`), start the tunnel with
-`docker compose --profile ngrok-app up ngrok-app`, set
-`APP_BASE_URL=<that URL>` in `.dev.vars`, restart the app, and open the app at
-that URL. The session cookie is per origin, so use that URL for the whole
-session.
+
+1. Start the tunnel: `docker compose --env-file dev.env --profile ngrok-app up -d ngrok-app`.
+   With `NGROK_APP_DOMAIN` set in `dev.env` it uses that reserved domain (it
+   must not be `NGROK_DOMAIN`, which is pear's); without it ngrok assigns a
+   random `*.ngrok-free.app` URL, which changes whenever the tunnel restarts.
+   Read it with
+   `docker exec habitat-ngrok-app-1 wget -qO- http://127.0.0.1:4040/api/tunnels`.
+2. Set `APP_PUBLIC_URL=https://<that host>` in `dev.env` and restart the app
+   (`moon run app:dev`, which runs the compose `app` service and passes it on as
+   `APP_BASE_URL`).
+3. Check `https://<that host>/oauth/client-metadata.json` returns a `client_id`
+   on that origin, then open the app at that URL. The session cookie is per
+   origin, so use that URL for the whole session.
+
+The tunnel's upstream defaults to the compose `app` service (`app:5173`). For an
+app run on the host with `pnpm dev` (port 5181), set
+`NGROK_APP_UPSTREAM=host.docker.internal:5181` in `dev.env` and
+`APP_BASE_URL=<that URL>` in `.dev.vars` instead.
 
 After changing `src/db/schema.ts`, run `pnpm db:generate`.
 

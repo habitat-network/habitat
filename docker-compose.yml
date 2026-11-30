@@ -217,16 +217,18 @@ services:
   # Exposes the Habitat app publicly so real atproto accounts (on bsky.social
   # or any PDS) can sign in during local dev: atproto OAuth makes the PDS fetch
   # the app's client metadata (APP_BASE_URL/oauth/client-metadata.json) and
-  # redirect the browser back to it. Only runs when NGROK_APP_DOMAIN is set in
-  # dev.env, with APP_PUBLIC_URL=https://<that domain> so the app uses it as
-  # its origin (open the app there, not at app.local.habitat.network).
+  # redirect the browser back to it. Uses NGROK_APP_DOMAIN from dev.env when
+  # set, else a random ngrok URL; set APP_PUBLIC_URL=https://<that host> so the
+  # app uses it as its origin (open the app there, not at
+  # app.local.habitat.network). Pass --env-file dev.env to compose (moon does).
   ngrok-app:
     image: ngrok/ngrok:3-alpine
     profiles: [ngrok-app]
     env_file:
       - path: ./dev.env
         required: false
-    # host.docker.internal reaches `moon run app:dev` on the host (port 5181).
+    # Upstream is the compose app; host.docker.internal:5181 reaches an app run
+    # on the host with `pnpm dev`.
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     command:
