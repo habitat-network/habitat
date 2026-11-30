@@ -8,6 +8,7 @@ import {
 import { network } from "api";
 import type { DelEvent, PutEvent } from "@habitat-network/jetstream";
 import { Effect } from "effect";
+import { MEMBERS_SPACE_TYPES } from "../members/sink";
 import type { Domain } from "../stream/domain";
 import {
   deleteComment,
@@ -57,7 +58,6 @@ const DOC_COLLECTIONS = [
 ];
 // The space type whose role-holders are "everyone in the org" — a
 // spaceRelation naming one of these as its subject is an org-wide grant.
-const MEMBERS_SPACE_TYPE = "community.opensocial.members";
 
 // SinkDeps is what the sink needs from the syncer driving it: reading a
 // record's blob back out of its space (see sync.ts, which wires this to the
@@ -442,7 +442,7 @@ async function handleSpaceRelation(
   } catch {
     return; // subject isn't a space ref at all
   }
-  if (subject.spaceType !== MEMBERS_SPACE_TYPE) return;
+  if (!MEMBERS_SPACE_TYPES.includes(subject.spaceType)) return;
   await upsertDocOrgAccess(db, {
     uri,
     spaceUri,

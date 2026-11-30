@@ -12,9 +12,14 @@ import {
 } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { Database, Habitat } from "@/server/effect/services";
+import * as atgrp from "internal/atgrp";
 import {
+  atgrpActions,
   getProfiles,
+  groupKind,
   groupNames,
+  listAtgrpMemberships,
+  listAtgrpRoles,
   listMembers,
   membersSpace,
   readGroupProfile,
@@ -59,8 +64,9 @@ export interface GroupView extends GroupProfile {
   // The signed-in member's roles in the group.
   myRoles: string[];
   // The actions the member's roles grant (community.opensocial.permissions
-  // bindings), so pages can hide controls the member can't use. pear checks
-  // every action again on its own.
+  // bindings, or for an org.atgrp group its role permissions), so pages can
+  // hide controls the member can't use. pear checks every action again on
+  // its own.
   myActions: string[];
   memberCount: number;
   me: {
@@ -80,26 +86,55 @@ export const getGroup = createServerFn({ method: "GET" })
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
         const db = yield* Database;
+        const kind = yield* groupKind(did, org);
         const [profile, members, permissions, connected] = yield* Effect.all(
           [
             readGroupProfile(did, org),
-            listMembers(did, org).pipe(
+            listMembers(did, org, kind).pipe(
               Effect.catch((e) =>
                 Effect.logWarning("listing members failed", e).pipe(
                   Effect.as([]),
                 ),
               ),
             ),
-            readPermissions(did, org).pipe(
-              Effect.catch(() =>
-                Effect.succeed({ exists: false, bindings: [], assignable: [] }),
-              ),
-            ),
+            kind === "legacy"
+              ? readPermissions(did, org).pipe(
+                  Effect.catch(() =>
+                    Effect.succeed({
+                      exists: false,
+                      bindings: [],
+                      assignable: [],
+                    }),
+                  ),
+                )
+              : Effect.succeed({ exists: false, bindings: [], assignable: [] }),
             Effect.promise(() => isConnectedOrg(db, org)),
           ],
           { concurrency: "unbounded" },
         );
         const mine = members.find((m) => m.did === did);
+        if (kind === "atgrp") {
+          // What the member may do comes from their membership, confirmed
+          // or not, and the roles it names.
+          const [memberships, roles] = yield* Effect.all(
+            [listAtgrpMemberships(did, org), listAtgrpRoles(did, org)],
+            { concurrency: "unbounded" },
+          );
+          const access = atgrp.access(org, did, memberships, roles);
+          return {
+            did: org,
+            ...profile,
+            connected,
+            myRoles: access.roles,
+            myActions: atgrpActions(org, access),
+            memberCount: members.length,
+            me: {
+              displayName: mine?.displayName ?? null,
+              handle: mine?.handle ?? null,
+              avatarUrl: mine?.avatarUrl ?? null,
+            },
+          } satisfies GroupView;
+        }
         const myRoles = mine?.roles ?? [];
         // A group with no permissions record lets admins do everything (as
         // pear's CheckAction does); otherwise the bindings decide.

@@ -1,26 +1,88 @@
 import { SpaceRef, type DidString, type NsidString } from "@atproto/syntax";
 import { community, network } from "api";
 import { Effect, Option } from "effect";
+import * as atgrp from "internal/atgrp";
 import { connectedOrgNames, isConnectedOrg } from "@/db";
 import { HabitatError, OrgNotConnected } from "./effect/errors";
-import { MEMBERS_SPACE_TYPE } from "./effect/member";
+import { LEGACY_MEMBERS_SPACE_TYPE } from "./members/sink";
 import { AppEnv, Database, Habitat, type CallOptions } from "./effect/services";
 
-// Reads and writes of a group's opensocial records (its profile, roster,
-// roles and permissions), shared by the server functions in ./fns.
-// Management-plane calls are made as the signed-in member, proxied to the
-// group's own Habitat instance, so pear's opensocial permission checks
-// decide what each member may do; the app only shapes the results.
+// Reads and writes of a group's records (its profile, roster, roles and
+// permissions), shared by the server functions in ./fns.
+//
+// A group is on Atmosphere Groups (org.atgrp: meta and members spaces) or,
+// until the data migration converts it, on the legacy community.opensocial
+// records. Reads go to org.atgrp first and fall back to the legacy records
+// for a group that has no meta space. Management-plane calls are made as the
+// signed-in member, proxied to the group's own Habitat instance, so pear's
+// permission checks decide what each member may do; the app only shapes the
+// results.
 
 export const ABOUT_SPACE_TYPE = "community.opensocial.about";
 
+// membersSpace is a legacy group's members space.
 export function membersSpace(org: string): string {
-  return new SpaceRef(org as DidString, MEMBERS_SPACE_TYPE, "self").toString();
+  return new SpaceRef(
+    org as DidString,
+    LEGACY_MEMBERS_SPACE_TYPE,
+    "self",
+  ).toString();
 }
 
 export function aboutSpace(org: string): string {
   return new SpaceRef(org as DidString, ABOUT_SPACE_TYPE, "self").toString();
 }
+
+// GroupKind says which records a group keeps.
+export type GroupKind = "atgrp" | "legacy";
+
+// getGroupRecord reads one record of the group's own, or none if it isn't
+// there (a missing record, or a space that doesn't exist).
+const getGroupRecord = Effect.fn("getGroupRecord")(function* (
+  did: string,
+  space: string,
+  repo: string,
+  collection: string,
+  rkey: string,
+) {
+  const habitat = yield* Habitat;
+  return yield* habitat
+    .call<{ value?: Record<string, unknown> }>(
+      did,
+      "network.habitat.space.getRecord",
+      "GET",
+      { space, repo, collection, rkey },
+    )
+    .pipe(
+      Effect.map((r) => r.value),
+      Effect.catchTag("HabitatError", (e) =>
+        e.status === 404 || e.status === 400
+          ? Effect.succeed(undefined)
+          : Effect.fail(e),
+      ),
+    );
+});
+
+// readAtgrpAbout reads an org.atgrp group's about record, or none for a
+// group that isn't on org.atgrp (it has no meta space).
+const readAtgrpAbout = (did: string, org: string) =>
+  getGroupRecord(
+    did,
+    atgrp.metaSpace(org),
+    org,
+    atgrp.ABOUT_COLLECTION,
+    "self",
+  );
+
+// groupKind tells an org.atgrp group from a legacy one by its about record,
+// which every org.atgrp group has from creation.
+export const groupKind = Effect.fn("groupKind")(function* (
+  did: string,
+  org: string,
+) {
+  const about = yield* readAtgrpAbout(did, org);
+  return (about === undefined ? "legacy" : "atgrp") satisfies GroupKind;
+});
 
 // viaGroup proxies a call to the group's own Habitat instance.
 export function viaGroup(org: string): CallOptions {
@@ -40,13 +102,25 @@ export interface GroupProfile {
   description: string | null;
 }
 
-// readGroupProfile reads a group's community.opensocial.profile record as
-// the member. Any member can read the group's about space. A profile that
-// can't be read comes back empty rather than failing the page around it.
+// readGroupProfile reads a group's name and description as the member: its
+// org.atgrp.about record, else its legacy community.opensocial.profile.
+// Anyone can read a group's meta space, and any member its legacy about
+// space. A profile that can't be read comes back empty rather than failing
+// the page around it.
 export const readGroupProfile = Effect.fn("readGroupProfile")(function* (
   did: string,
   org: string,
 ) {
+  const about = yield* readAtgrpAbout(did, org).pipe(
+    Effect.catch(() => Effect.succeed(undefined)),
+  );
+  if (about !== undefined) {
+    const a = atgrp.readAbout(about);
+    return {
+      name: a.displayName,
+      description: a.description,
+    } satisfies GroupProfile;
+  }
   const habitat = yield* Habitat;
   const record = yield* habitat
     .call<{ value: Record<string, unknown> }>(
@@ -73,17 +147,18 @@ export const readGroupProfile = Effect.fn("readGroupProfile")(function* (
 });
 
 // listGroupRecords lists the records of one collection in the group's own
-// repo in its members space, as the member (members hold reader on it).
+// repo in its members space, as the member (members may read it).
 export const listGroupRecords = Effect.fn("listGroupRecords")(function* (
   did: string,
   org: string,
   collection: string,
+  kind: GroupKind = "legacy",
 ) {
   const habitat = yield* Habitat;
   const body = yield* habitat.call<{
     records: { uri: string; rkey?: string; value: Record<string, unknown> }[];
   }>(did, "network.habitat.space.listRecords", "GET", {
-    space: membersSpace(org),
+    space: kind === "atgrp" ? atgrp.membersSpace(org) : membersSpace(org),
     repo: org,
     collection: collection as NsidString,
     limit: 1000,
@@ -92,6 +167,54 @@ export const listGroupRecords = Effect.fn("listGroupRecords")(function* (
     rkey: r.rkey ?? r.uri.split("/").pop() ?? "",
     value: r.value ?? {},
   }));
+});
+
+// listAtgrpMemberships reads an org.atgrp group's memberships, each paired
+// with whether the member confirmed it (their own confirmation record).
+export const listAtgrpMemberships = Effect.fn("listAtgrpMemberships")(
+  function* (did: string, org: string) {
+    const records = yield* listGroupRecords(
+      did,
+      org,
+      atgrp.MEMBERSHIP_COLLECTION,
+      "atgrp",
+    );
+    const confirmations = yield* Effect.forEach(
+      records,
+      (m) =>
+        getGroupRecord(
+          did,
+          atgrp.membersSpace(org),
+          m.rkey,
+          atgrp.CONFIRMATION_COLLECTION,
+          "self",
+        ).pipe(
+          Effect.map((value) =>
+            value === undefined ? [] : [{ rkey: "self", repo: m.rkey, value }],
+          ),
+        ),
+      { concurrency: 8 },
+    );
+    return atgrp.readMemberships(records, confirmations.flat());
+  },
+);
+
+// listAtgrpRoster is an org.atgrp group's confirmed members, shaped like a
+// legacy group's membership records.
+const listAtgrpRoster = Effect.fn("listAtgrpRoster")(function* (
+  did: string,
+  org: string,
+) {
+  const memberships = yield* listAtgrpMemberships(did, org);
+  return memberships
+    .filter((m) => m.confirmed)
+    .map((m) => ({
+      rkey: m.did,
+      value: { roles: m.roles, updatedAt: m.createdAt } as Record<
+        string,
+        unknown
+      >,
+    }));
 });
 
 export interface MemberView {
@@ -103,17 +226,19 @@ export interface MemberView {
   updatedAt: string | null;
 }
 
-// listMembers reads the group's roster (its membership records) and each
-// member's profile within the group.
+// listMembers reads the group's roster and each member's profile within the
+// group. An org.atgrp group's roster is its memberships that the member has
+// confirmed; a legacy group's is its membership records.
 export const listMembers = Effect.fn("listMembers")(function* (
   did: string,
   org: string,
+  kind?: GroupKind,
 ) {
-  const memberships = yield* listGroupRecords(
-    did,
-    org,
-    "community.opensocial.membership",
-  );
+  const k = kind ?? (yield* groupKind(did, org));
+  const memberships =
+    k === "atgrp"
+      ? yield* listAtgrpRoster(did, org)
+      : yield* listGroupRecords(did, org, "community.opensocial.membership");
   const profiles = yield* getProfiles(
     did,
     org,
@@ -171,10 +296,34 @@ export interface RoleView {
   description: string | null;
 }
 
-export const listRoles = Effect.fn("listRoles")(function* (
+// listAtgrpRoles reads an org.atgrp group's role records.
+export const listAtgrpRoles = Effect.fn("listAtgrpRoles")(function* (
   did: string,
   org: string,
 ) {
+  const records = yield* listGroupRecords(
+    did,
+    org,
+    atgrp.ROLE_COLLECTION,
+    "atgrp",
+  );
+  return records.map(atgrp.readRole);
+});
+
+export const listRoles = Effect.fn("listRoles")(function* (
+  did: string,
+  org: string,
+  kind?: GroupKind,
+) {
+  const k = kind ?? (yield* groupKind(did, org));
+  if (k === "atgrp") {
+    const roles = yield* listAtgrpRoles(did, org);
+    return roles.map((r): RoleView => ({
+      id: r.id,
+      name: r.displayName,
+      description: r.description,
+    }));
+  }
   const records = yield* listGroupRecords(
     did,
     org,
@@ -259,6 +408,33 @@ export const readPermissions = Effect.fn("readPermissions")(function* (
     assignable: record.value?.assignable ?? [],
   } satisfies PermissionsView;
 });
+
+// atgrpActions is what the member's roles let them do in an org.atgrp
+// group, named as the legacy opensocial actions the pages already check.
+// pear checks every write again. mcp.configure is left out: pear still
+// checks it against legacy opensocial roles only.
+export function atgrpActions(org: string, a: atgrp.Access): string[] {
+  const c = atgrp.capabilities(org, a);
+  const members = atgrp.selector(org, atgrp.MEMBERS_SPACE_TYPE);
+  const anySpace = { type: "*", authority: org, key: "*" };
+  const actions: [string, boolean][] = [
+    ["invite", c.invite],
+    ["role.assign", c.assignRoles],
+    [
+      "eject",
+      a.permissions.allowsRecord(
+        members,
+        atgrp.MEMBERSHIP_COLLECTION,
+        "delete",
+      ),
+    ],
+    ["space.create", c.createSpaces],
+    ["space.configure", a.permissions.allowsManage(anySpace, "update")],
+    ["space.delete", a.permissions.allowsManage(anySpace, "delete")],
+    ["community.configure", c.editAbout],
+  ];
+  return actions.filter(([, ok]) => ok).map(([action]) => action);
+}
 
 // groupNames resolves display names for groups: the group's profile, else
 // the name cached when it was connected. The cache is only a snapshot from

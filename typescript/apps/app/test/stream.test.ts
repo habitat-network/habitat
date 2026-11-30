@@ -14,6 +14,7 @@ describe("appIndexer", () => {
       "network.habitat.drop.file",
       "network.habitat.relationship.spaceRelation",
       "network.habitat.relationship.userRelation",
+      "org.atgrp.membership",
     ]);
   });
 });
