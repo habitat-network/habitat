@@ -190,7 +190,7 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 		for _, r := range records {
 			head++
 			if err := tx.Unscoped().Model(&spaceRecord{}).
-				Scopes(habitat_syntax.InSpace(r.Space)).
+				Scopes(habitat_syntax.InSpace(r.SpaceRef.URI())).
 				Where(
 					"repo = ? AND collection = ? AND rkey = ? AND rev = ?",
 					r.Repo, r.Collection, r.Rkey, r.Rev,
@@ -215,7 +215,7 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 			// Matching the rev leaves a row a later fetch has rewritten since,
 			// pending again, for the next batch.
 			if err := tx.Unscoped().Model(&spaceRemoteRecord{}).
-				Scopes(habitat_syntax.InSpace(r.Space)).
+				Scopes(habitat_syntax.InSpace(r.SpaceRef.URI())).
 				Where(
 					"repo = ? AND collection = ? AND rkey = ? AND rev = ?",
 					r.Repo, r.Collection, r.Rkey, r.Rev,
@@ -380,7 +380,7 @@ func spaceKeyCondition(spaces []habitat_syntax.SpaceURI) (string, []any) {
 	args := make([]any, 0, 3*len(spaces))
 	for i, space := range spaces {
 		conds[i] = "(owner = ? AND type = ? AND skey = ?)"
-		args = append(args, space.SpaceOwner(), space.SpaceType(), space.Skey())
+		args = append(args, space.SpaceAuthority(), space.SpaceType(), space.SpaceKey())
 	}
 	return "(" + strings.Join(conds, " OR ") + ")", args
 }
@@ -390,7 +390,7 @@ func spaceKeyCondition(spaces []habitat_syntax.SpaceURI) (string, []any) {
 func commitEvent(row spaceRecord) (CommitEvent, error) {
 	event := CommitEvent{
 		Seq:        row.Seq,
-		Space:      row.Space,
+		Space:      row.SpaceRef.URI(),
 		Repo:       row.Repo,
 		Collection: row.Collection,
 		Rkey:       row.Rkey,

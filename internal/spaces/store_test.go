@@ -1134,9 +1134,9 @@ func TestDeleteRecord_Nonexistent(t *testing.T) {
 func TestSpaceURI(t *testing.T) {
 	uri := habitat_syntax.ConstructSpaceURI(owner, groupType, "my-key")
 	require.Equal(t, "at://did:plc:owner/space/network.habitat.group/my-key", uri.String())
-	require.Equal(t, owner, uri.SpaceOwner())
+	require.Equal(t, owner, uri.SpaceAuthority())
 	require.Equal(t, groupType, uri.SpaceType())
-	require.Equal(t, habitat_syntax.SpaceKey("my-key"), uri.Skey())
+	require.Equal(t, habitat_syntax.SpaceKey("my-key"), uri.SpaceKey())
 
 	parsed, err := habitat_syntax.ParseSpaceURI(
 		"at://did:plc:owner/space/network.habitat.group/my-key",

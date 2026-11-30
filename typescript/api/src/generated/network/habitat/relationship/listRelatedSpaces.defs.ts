@@ -10,7 +10,7 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-export const $params = /*#__PURE__*/ l.params({"did":/*#__PURE__*/ l.string({"format":"did"}),"relation":/*#__PURE__*/ l.enum(["owner","manager","writer","reader"]),"type":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"nsid"}))});
+export const $params = /*#__PURE__*/ l.params({"did":/*#__PURE__*/ l.string({"format":"did"}),"relation":/*#__PURE__*/ l.enum(["owner","manager","writer","reader"]),"spaceType":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"nsid"}))});
 
 export type $Params = l.InferOutput<typeof $params>;
 

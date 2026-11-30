@@ -385,7 +385,7 @@ func publishedMembers(
 ) map[string]map[string]any {
 	t.Helper()
 	collection := habitat_syntax.MemberspaceMemberCollection
-	records, err := s.spaces.ListRecords(t.Context(), uri, uri.SpaceOwner(), &collection)
+	records, err := s.spaces.ListRecords(t.Context(), uri, uri.SpaceAuthority(), &collection)
 	require.NoError(t, err)
 	got := map[string]map[string]any{}
 	for _, r := range records {
@@ -403,7 +403,7 @@ func TestPublishMembersMirrorsTheMemberList(t *testing.T) {
 	require.NoError(t, err)
 
 	policy := habitat_syntax.SpacePolicyCollection
-	records, err := s.spaces.ListRecords(ctx, uri, uri.SpaceOwner(), &policy)
+	records, err := s.spaces.ListRecords(ctx, uri, uri.SpaceAuthority(), &policy)
 	require.NoError(t, err)
 	require.Len(t, records, 1, "the policy is published when the space is created")
 

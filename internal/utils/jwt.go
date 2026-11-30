@@ -77,7 +77,7 @@ func SpaceCredential(
 ) (string, error) {
 	now := time.Now()
 	claims := jwt.MapClaims{
-		"iss": space.SpaceOwner(),
+		"iss": space.SpaceAuthority(),
 		"sub": space.AtSpace(),
 		"iat": jwt.NewNumericDate(now),
 		"exp": jwt.NewNumericDate(now.Add(DefaultSpaceCredentialTTL)),
@@ -109,7 +109,7 @@ func DelegationToken(
 		Claims: jwt.MapClaims{
 			"iss": iss,
 			"sub": space.AtSpace().String(),
-			"aud": space.SpaceOwner().String() + "#atproto_pds",
+			"aud": space.SpaceAuthority().String() + "#atproto_pds",
 			"iat": time.Now().Unix(),
 			"exp": time.Now().Add(time.Minute).Unix(),
 			"jti": RandomNonce(16),

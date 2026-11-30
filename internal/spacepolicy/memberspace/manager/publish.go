@@ -34,7 +34,7 @@ func (m *Manager) republish(ctx context.Context, tx *gorm.DB, uri habitat_syntax
 		return fmt.Errorf("get policy: %w", err)
 	}
 	isMemberspace := policy.Type == spaces.PolicyMemberSpace
-	authority := uri.SpaceOwner()
+	authority := uri.SpaceAuthority()
 
 	if isMemberspace && policy.PublishPolicy {
 		value, err := spaces.MarshalRecord(comatproto.ComAtprotoSpacePolicy{Policy: policy})
@@ -108,7 +108,7 @@ func (m *Manager) publishMember(
 	}
 	if member == nil {
 		return deleteRecord(
-			ctx, store, uri, uri.SpaceOwner(), habitat_syntax.MemberspaceMemberCollection,
+			ctx, store, uri, uri.SpaceAuthority(), habitat_syntax.MemberspaceMemberCollection,
 			did.String(),
 		)
 	}
@@ -129,7 +129,7 @@ func (m *Manager) putMemberRecord(
 		return fmt.Errorf("marshal member record: %w", err)
 	}
 	_, _, err = store.PutRecord(
-		ctx, uri, uri.SpaceOwner(), habitat_syntax.MemberspaceMemberCollection,
+		ctx, uri, uri.SpaceAuthority(), habitat_syntax.MemberspaceMemberCollection,
 		syntax.RecordKey(did.String()), value,
 	)
 	if err != nil {

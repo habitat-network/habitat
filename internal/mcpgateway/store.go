@@ -524,7 +524,7 @@ func (s *store) ListConnectedServers(
 		return nil, fmt.Errorf("list member spaces: %w", err)
 	}
 	if !slices.ContainsFunc(memberSpaces, func(space habitat_syntax.SpaceURI) bool {
-		return space.SpaceOwner() == orgID
+		return space.SpaceAuthority() == orgID
 	}) {
 		return nil, nil
 	}

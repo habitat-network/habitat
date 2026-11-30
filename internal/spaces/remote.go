@@ -31,9 +31,7 @@ var ErrRepoNotRemote = errors.New("repo is not a remote writer of the space")
 // Like spaceRecord, a row holds the record's latest version and is
 // soft-deleted by a delete, so the log keeps the delete.
 type spaceRemoteRecord struct {
-	Space habitat_syntax.SpaceURI `gorm:"-"`
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key.
 	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
 	Repo       syntax.DID              `gorm:"primaryKey"`
 	Collection syntax.NSID             `gorm:"primaryKey"`
@@ -57,9 +55,7 @@ type spaceRemoteRecord struct {
 // the rev of the last op fetched, and the LtHash folded from every op so far,
 // which is checked against the repo's commit.
 type spaceRemoteSync struct {
-	Space habitat_syntax.SpaceURI `gorm:"-"`
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key
 	SpaceRef  habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
 	Repo      syntax.DID              `gorm:"primaryKey"`
 	Rev       syntax.TID
@@ -205,7 +201,6 @@ func (s *store) ApplyRemoteSync(
 			}
 		}
 		return tx.Save(&spaceRemoteSync{
-			Space:    space,
 			SpaceRef: space.Ref(),
 			Repo:     repo,
 			Rev:      sync.Rev,
@@ -254,7 +249,6 @@ func applyRemoteOp(
 			"value", "cid", "prev_cid", "rev", "seq", "updated_at", "deleted_at",
 		}),
 	}).Create(&spaceRemoteRecord{
-		Space:      space,
 		SpaceRef:   space.Ref(),
 		Repo:       repo,
 		Collection: op.Collection,
@@ -314,7 +308,7 @@ func remoteCommitEvent(row spaceRemoteRecord) (CommitEvent, error) {
 		}
 	}
 	return commitEvent(spaceRecord{
-		Space:      row.Space,
+		SpaceRef:   row.SpaceRef,
 		Repo:       row.Repo,
 		Collection: row.Collection,
 		Rkey:       row.Rkey,
@@ -326,32 +320,4 @@ func remoteCommitEvent(row spaceRemoteRecord) (CommitEvent, error) {
 		UpdatedAt:  row.UpdatedAt,
 		DeletedAt:  row.DeletedAt,
 	})
-}
-
-// BeforeSave stores the parts of Space in the space_* columns.
-func (r *spaceRemoteRecord) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Ref()
-	return nil
-}
-
-// AfterFind reads Space from the space_* columns.
-func (r *spaceRemoteRecord) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRef{}) {
-		r.Space = r.SpaceRef.URI()
-	}
-	return nil
-}
-
-// BeforeSave stores the parts of Space in the space_* columns.
-func (r *spaceRemoteSync) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Ref()
-	return nil
-}
-
-// AfterFind reads Space from the space_* columns.
-func (r *spaceRemoteSync) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRef{}) {
-		r.Space = r.SpaceRef.URI()
-	}
-	return nil
 }
