@@ -1,7 +1,13 @@
 {
   "extends": "@docusaurus/tsconfig",
   "compilerOptions": {
-    "outDir": "../.moon/cache/types/api-docs"
+    "outDir": "../.moon/cache/types/api-docs",
+    "baseUrl": null,
+    "paths": {
+      "@site/*": [
+        "./*"
+      ]
+    }
   },
   "include": [
     "src/**/*"

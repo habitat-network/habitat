@@ -1,11 +1,12 @@
 ---
-id: intro
-slug: /opensocial/intro
-sidebar_label: Introduction
+id: groups-and-roles
+slug: /concepts/groups-and-roles
+sidebar_label: Groups & roles
 sidebar_position: 0
+title: Groups & roles
 ---
 
-# Introduction
+# Groups & roles
 
 ## Habitat organizations
 
@@ -32,6 +33,6 @@ Creating a space also writes a `community.opensocial.space` record into the `com
 
 The spaces protocol uses client attestation to let space hosts authorize specific clients. Organizations require client apps to be authenticated by an org admin before they can fetch any space in the organization. An app must initiate an OAuth flow against the organization's identity where an admin will sign in and approve the app along with its requested scopes for the entire organization.
 
-Once this flow is complete, a `community.opensocial.appAccess/<base64-encoded-client-id>` record is written into the space. When a client app requests a space credential, it includes a client attestation and the space host verifies that the client ID has been granted access to those scopes in the organization.
+Once this flow is complete, a `network.habitat.space.appAccess/<base64url-encoded-client-id>` record is written into the organization's `community.opensocial.members/self` space. When a client app requests a space credential, it includes a client attestation and the space host verifies that the client ID has been granted access to those scopes in the organization.
 
 Completing the OAuth flow for the organization's identity also gives the client app an access token that it can use to write the organization's repo within a space. This is useful for managing shared organization data that doesn't fit in an individual member's repo.

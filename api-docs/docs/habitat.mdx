@@ -9,17 +9,21 @@ description: "Habitat is an open-source, self-hostable data ownership layer."
 
 # What is Habitat?
 
-Habitat is building an open-source and self-hostable data ownership layer for organizations. Our mission is to make data ownership part of the internet's infrastructure. Habitat gives communities and organizations a data server with identities, user data repositories, fine-grained permissioning, and syncing mechanisms built-in, and Habitat is made with open protocols and standards. That way, groups can focus on building and using the applications and experiences that serve their needs, without giving up control of their data, now or at any point in the future. In the organizational setting, many resources are sunk into data migrations as a result of switching service providers, and building bespoke knowledge bases to pull data out from SaaS services. By making organizational data ownership the default, Habitat aims to increase the usability of internal data and reduce the time spent on data management.
+Habitat is open-source infrastructure for interoperable groupware: collaborative apps built for groups. It gives identity, permissioning, search and sync primitives to use out-of-the-box.
 
-### What can I do with the Habitat?
+### Core features: 
+- **Accounts and sign-in**: users bring an identity they already have, such as SSO, so no account system to maintain on your side
+- **Groups, roles, and permissions**: model members, admins, and other groups and give permissions directly without building an ACL or policy engine
+- **Live, shared state**: subscribe to changes in your application, including changes across other applications
+- **Unified search and AI context**: configure the data you write to be searchable and show up as context in your users' agents connected to Habitat
+
+
+### Who should use Habitat?
 
 If you are:
+- a developer building a software application primarily used by organizations or communities
+- an internal engineer or AI builder helping your organization make fragmented data more usable
 - someone creating custom or niche applications for a community you are a part of
-- a developer seeking to give your users more value from your product through [data interoperability](https://joinreboot.org/p/rhizome)
-- an AT protocol builder hoping to serve organizations and groups beyond the big-world and global network use cases
+- an AT protocol builder hoping to serve organizations and groups
 
-then Habitat enables you to pursue these goals by providing the backend primitives and frameworks that underpin communitiy and organizational data and allow real applications to be built on top, without needing to build them from scratch.
-
-### For AT Protocol developers:
-
-Habitat is an adaptation of [AT Protocol](https://atproto.com) built specifically for the organizational and community use case. At Habitat, we believe that the primitives afforded by AT Protocol--data ownership, data interoperability, credible exit--are just as important to collectives as they are to individuals. Beyond using the internet to connect with each other socially, we also use the internet to work, collaborate, and organize towards shared goals and ambitions. While AT protocol provides better affordances at an individual level, for groups with governance and entities that exist beyond any particular set of users, additional considerations come into play: data and identities that persist as people come and go, sub-groups and roles that permeate across application boundaries, and complicated permissions with rich inheritance structures. Habitat extends AT Protocol and reconfigures some of its main components to deliver on these goals. See our Architecture docs for more information.
+then Habitat enables you to pursue these goals by providing a framework that underpins group data and allows real applications to be built on top, without needing to start from scratch. [Join us on Discord](https://discord.gg/6bhj73CSrr) to connect with the team and others building on Habitat!

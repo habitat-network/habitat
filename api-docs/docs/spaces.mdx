@@ -1,13 +1,13 @@
 ---
-id: permissions
-slug: /building/permissions
+id: spaces
+slug: /spaces
 sidebar_label: Permissions
 sidebar_position: 3
 ---
 
 # Permissions
 
-User repositories within a Habitat organization only support permissioned data. To do so, we use the proposed Permissioned Spaces implementation developed by the AT Protocol team. The APIs for this are documented here, and in our HTTP reference [here](../api/habitat-api.info.mdx). 
+User repositories within a Habitat organization only support permissioned data. To do so, we use the proposed Permissioned Spaces implementation developed by the AT Protocol team. The APIs for this are documented here, and in our HTTP reference [here](./api/habitat-api.info.mdx). 
 
 ## Spaces
 
@@ -19,7 +19,7 @@ Currently, all data on AT Protocol is fully public. Of course, this excludes man
 
 ### Spaces in Habitat
 
-Records are always put directly into spaces with the `com.atproto.space.putRecord` XRPC endpoint. A space must first be created with the `com.atproto.space.createSpace` XRPC endpoint before a record can be put into it. Spaces have a member list that can be altered with the `com.atproto.memberspace.putMembers` and `com.atproto.memberspace.removeMembers` APIs.
+Records are always [put](./api/network-habitat-space-put-record) directly into spaces with the `com.atproto.space.putRecord` XRPC endpoint. A space must first be created with the `com.atproto.space.createSpace` XRPC endpoint before a record can be put into it. Spaces have a member list that can be altered with the `com.atproto.memberspace.putMembers` and `com.atproto.memberspace.removeMembers` APIs.
 
 Whenever a space is created with `com.atproto.space.createSpace`, the space owner is the organization (the org's DID) that the authenticated user making the request belongs to. The user becomes an admin of the space. The space host is Habitat, more specifically our orgnaizational data server. Because all spaces are owned by the organization, an OAuth credential for the org's DID is valid for applications to read permissioned data (see [Authentication](auth.mdx#oauth)).
 

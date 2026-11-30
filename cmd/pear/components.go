@@ -275,7 +275,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// org configures (PDS, Google, or password) is what an MCP client's login
 	// runs too, landing back at the one /oauth-callback those providers are
 	// registered with. Identity is resolved through pear's own resolveIdentity
-	// endpoint (see api-docs/docs/space-proxy/getting-started.mdx), which
+	// endpoint (see api-docs/docs/quickstart.mdx), which
 	// already rewrites pear-hosted accounts' PDS pointer to pear itself — so
 	// those accounts redirect to pear's own atproto OAuth server, and remote
 	// accounts resolve exactly the way any other client following that doc
