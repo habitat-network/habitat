@@ -8,6 +8,7 @@ export * as brain from "./habitat/brain.js";
 export * as docs from "./habitat/docs.js";
 export * as drop from "./habitat/drop.js";
 export * as emaildomain from "./habitat/emaildomain.js";
+export * as group from "./habitat/group.js";
 export * as internal from "./habitat/internal.js";
 export * as listConnectedApps from "./habitat/listConnectedApps.js";
 export * as llm from "./habitat/llm.js";

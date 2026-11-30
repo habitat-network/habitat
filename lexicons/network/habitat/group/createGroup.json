@@ -1,0 +1,47 @@
+{
+    "lexicon": 1,
+    "id": "network.habitat.group.createGroup",
+    "defs": {
+        "main": {
+            "type": "procedure",
+            "description": "Create an Atmosphere Groups (org.atgrp) group: mints the group's DID and handle, creates its meta and members spaces with their policies, its about and config records, admin and member roles, and a membership giving the caller the admin and member roles. The caller then writes their own org.atgrp.confirmation.",
+            "input": {
+                "encoding": "application/json",
+                "schema": {
+                    "type": "object",
+                    "required": ["handle", "displayName"],
+                    "properties": {
+                        "handle": {
+                            "type": "string",
+                            "description": "Subdomain handle for the group (alphanumeric, 1-50 chars)."
+                        },
+                        "displayName": {
+                            "type": "string",
+                            "maxGraphemes": 64,
+                            "maxLength": 640
+                        },
+                        "description": {
+                            "type": "string",
+                            "maxGraphemes": 2000,
+                            "maxLength": 20000
+                        }
+                    }
+                }
+            },
+            "output": {
+                "encoding": "application/json",
+                "schema": {
+                    "type": "object",
+                    "required": ["group"],
+                    "properties": {
+                        "group": {
+                            "type": "string",
+                            "format": "did",
+                            "description": "DID of the created group."
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
