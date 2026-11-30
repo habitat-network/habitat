@@ -22,6 +22,7 @@ import (
 	"github.com/habitat-network/habitat/internal/fgastore"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -85,10 +86,11 @@ func setupStores(t *testing.T) (spaces.Store, perms.Store) {
 // enforcerFor returns the space policy enforcer over spacesStore and permStore.
 func enforcerFor(t *testing.T, spacesStore spaces.Store, permStore perms.Store) SpaceAuthorizer {
 	t.Helper()
-	enforcer, err := policies.NewEnforcer(
+	_, enforcer, err := policies.NewHosted(
 		spacesStore,
 		memberspace.NewStore(db_testutil.NewDB(t, memberspace.Models())),
 		permStore,
+		managedspace.Disabled{},
 		"did:web:pear.example.com",
 	)
 	require.NoError(t, err)

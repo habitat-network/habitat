@@ -41,6 +41,7 @@ var roleFor = map[spacepolicy.Action]habitat_syntax.SpaceRole{
 
 // Policy is the relationspace [spacepolicy.Policy].
 type Policy struct {
+	spacepolicy.NoHooks
 	roles RoleChecker
 }
 

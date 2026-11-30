@@ -1,5 +1,5 @@
 // Package policies assembles the space policies this host implements into a
-// [spacepolicy.Enforcer].
+// [spacepolicy.Registry], and the [spacepolicy.Enforcer] over it.
 package policies
 
 import (
@@ -8,9 +8,11 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/personalspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
+	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 // RoleChecker resolves relationship roles. [perms.Store] implements it.
@@ -18,24 +20,67 @@ type RoleChecker interface {
 	relationspace.RoleChecker
 }
 
-// NewEnforcer returns the enforcer for the spaces of the host whose DID is
-// host, reading policies from source, memberspace member lists from members and
-// relationships from roles.
-func NewEnforcer(
-	source spacepolicy.PolicySource,
-	members memberspace.Members,
-	roles RoleChecker,
-	host syntax.DID,
-) (*spacepolicy.Enforcer, error) {
+// Deps is what the hosted policies are built over.
+type Deps struct {
+	// Spaces is where policies publish records. [managedspace]'s hooks need it.
+	Spaces spaces.Store
+	// Members is memberspace's member lists, and MemberHooks its lifecycle
+	// hooks ([memberspace.Publisher]).
+	Members     memberspace.Members
+	MemberHooks spacepolicy.Hooks
+	// Roles resolves relationspace's roles.
+	Roles RoleChecker
+	// Managing asks managedspace's managing apps.
+	Managing managedspace.Checker
+}
+
+// NewRegistry returns the registry of the policies this host implements.
+func NewRegistry(d Deps) (*spacepolicy.Registry, error) {
 	registry, err := spacepolicy.NewRegistry(
 		personalspace.New(),
-		memberspace.New(members),
-		relationspace.New(roles),
+		memberspace.New(d.Members, d.MemberHooks),
+		relationspace.New(d.Roles),
+		managedspace.New(d.Managing, d.Spaces),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("space policies: %w", err)
 	}
+	return registry, nil
+}
+
+// NewEnforcer returns the enforcer for the spaces of the host whose DID is
+// host, reading policies from source and parsing them with registry. roles
+// identifies the owners of the host's legacy spaces.
+func NewEnforcer(
+	registry *spacepolicy.Registry,
+	source spacepolicy.PolicySource,
+	roles RoleChecker,
+	host syntax.DID,
+) *spacepolicy.Enforcer {
 	return spacepolicy.NewEnforcer(
 		source, registry, spacepolicy.NewHostedAuthorities(host, roles),
-	), nil
+	)
+}
+
+// NewHosted returns the registry of the policies this host implements over
+// store and members, and the enforcer for the spaces of the host whose DID is
+// host.
+func NewHosted(
+	store spaces.Store,
+	members *memberspace.Store,
+	roles RoleChecker,
+	managing managedspace.Checker,
+	host syntax.DID,
+) (*spacepolicy.Registry, *spacepolicy.Enforcer, error) {
+	registry, err := NewRegistry(Deps{
+		Spaces:      store,
+		Members:     members,
+		MemberHooks: memberspace.NewPublisher(store, members),
+		Roles:       roles,
+		Managing:    managing,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return registry, NewEnforcer(registry, store, roles, host), nil
 }

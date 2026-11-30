@@ -669,3 +669,11 @@ func (s *store) DeleteRelation(ctx context.Context, uri habitat_syntax.SpaceReco
 	}
 	return ErrRelationNotFound
 }
+
+// SpaceCleanup returns the cleanup that revokes every relationship recorded
+// for a space when it is deleted.
+func SpaceCleanup(s Store) func(context.Context, *gorm.DB, habitat_syntax.SpaceURI) error {
+	return func(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error {
+		return s.WithTx(tx).UnsafeRevokeAllSpaceRoles(ctx, space)
+	}
+}

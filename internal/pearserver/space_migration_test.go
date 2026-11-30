@@ -206,7 +206,7 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 	archive := w.Body.Bytes()
 
 	// Lose the space, as on the old host going away, then restore it.
-	require.NoError(t, ts.MemberManager.DeleteSpace(t.Context(), uri))
+	require.NoError(t, ts.SpaceLifecycle.Delete(t.Context(), uri))
 	w = postStar(ts.Server.ImportSpaceMeta, archive)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
@@ -243,7 +243,7 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 
 	t.Run("only the authority may create the space", func(t *testing.T) {
 		// A space under another account's name, which the caller does not own.
-		foreign, err := ts.MemberManager.CreateSpace(
+		foreign, err := ts.SpaceLifecycle.Create(
 			t.Context(),
 			"did:plc:elsewhere",
 			groupTp,
@@ -258,7 +258,7 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			return w.Body.Bytes()
 		}()
-		require.NoError(t, ts.MemberManager.DeleteSpace(t.Context(), foreign))
+		require.NoError(t, ts.SpaceLifecycle.Delete(t.Context(), foreign))
 
 		w := postStar(ts.Server.ImportSpaceMeta, foreignArchive)
 		require.Equal(t, http.StatusForbidden, w.Code)

@@ -37,6 +37,8 @@ import (
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
@@ -58,6 +60,7 @@ type TestServer struct {
 	SpaceStore            spaces.Store
 	OpenSocialStore       *opensocial.Store
 	MemberManager         *manager.Manager
+	SpaceLifecycle        *spacepolicy.Lifecycle
 	NotifyStore           notify.Store
 	// WebhookClient confirms registrations; the default reaches loopback so
 	// tests can use httptest servers as endpoints.
@@ -215,12 +218,22 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, os)
 	memberStore := memberspace.NewStore(ts.DB)
-	ss := manager.NewManager(ts.DB, ts.SpaceStore, ps, memberStore)
-	enforcer, err := policies.NewEnforcer(ts.SpaceStore, memberStore, ps, org)
+	ss := manager.NewManager(
+		ts.DB, ts.SpaceStore, ps, memberStore, memberspace.NewPublisher(ts.SpaceStore, memberStore),
+	)
+	registry, enforcer, err := policies.NewHosted(
+		ts.SpaceStore,
+		memberStore,
+		ps,
+		managedspace.Disabled{},
+		org,
+	)
 	require.NoError(t, err)
+	lifecycle := spacepolicy.NewLifecycle(ts.DB, ts.SpaceStore, registry, perms.SpaceCleanup(ps))
 
 	ts.OpenSocialStore = os
 	ts.MemberManager = ss
+	ts.SpaceLifecycle = lifecycle
 
 	// Over the server's own database, so servers sharing it share state.
 	kv, err := keyval.New(t.Context(), ts.DB)
@@ -304,6 +317,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		PermStore:        ps,
 		Enforcer:         enforcer,
 		MemberManager:    ss,
+		SpaceLifecycle:   lifecycle,
 		NotifyStore:      ts.NotifyStore,
 		WebhookClient:    cmp.Or(ts.WebhookClient, http.DefaultClient),
 		ClientMetadata:   clientmetadata.NewResolver(),
