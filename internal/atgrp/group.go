@@ -1,0 +1,187 @@
+package atgrp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
+
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+// JoinPolicy is org.atgrp.config's joinPolicy.
+type JoinPolicy string
+
+const (
+	JoinPolicyOpen     JoinPolicy = "open"
+	JoinPolicyApproval JoinPolicy = "approval"
+	JoinPolicyInvite   JoinPolicy = "invite"
+)
+
+const (
+	AboutCollection  = "org.atgrp.about"
+	ConfigCollection = "org.atgrp.config"
+)
+
+var ErrInvalidJoinPolicy = errors.New("invalid join policy")
+
+// Provisioner creates groups: the group's identity, its meta and members
+// spaces with their policies, and the records a new group starts with.
+type Provisioner struct {
+	db     *gorm.DB
+	spaces spaces.Store
+	hive   hive.Hive
+}
+
+// NewProvisioner returns a Provisioner that creates group identities with
+// hve and stores group state in store.
+func NewProvisioner(db *gorm.DB, store spaces.Store, hve hive.Hive) *Provisioner {
+	return &Provisioner{db: db, spaces: store, hive: hve}
+}
+
+// CreateGroupInput describes a new group. The caller has already
+// authenticated Creator and decided that they may create a group.
+type CreateGroupInput struct {
+	// Handle is the group's subdomain handle: lowercase, with no dots.
+	Handle  string
+	Creator syntax.DID
+	About   atgrp_api.OrgAtgrpAbout
+	// JoinPolicy defaults to [JoinPolicyInvite].
+	JoinPolicy JoinPolicy
+}
+
+// CreateGroup creates a group in one transaction, as the spec's "Creating a
+// group" describes: a DID and handle, the meta and members spaces each with a
+// policy, about and config records, an admin role that grants every
+// permission, a default member role, and a membership giving the creator the
+// admin and member roles.
+//
+// The meta space is publicly readable. Both spaces are readable by every role,
+// and members may write to the members space (their confirmation lives there).
+func (p *Provisioner) CreateGroup(ctx context.Context, in CreateGroupInput) (syntax.DID, error) {
+	if strings.Contains(in.Handle, ".") || in.Handle != strings.ToLower(in.Handle) {
+		return "", identity.ErrInvalidHandle
+	}
+	if _, err := syntax.ParseHandle(in.Handle + ".example"); err != nil {
+		return "", identity.ErrInvalidHandle
+	}
+	if _, err := syntax.ParseDID(in.Creator.String()); err != nil {
+		return "", fmt.Errorf("invalid creator DID: %w", err)
+	}
+	if in.About.DisplayName == "" {
+		return "", fmt.Errorf("%w: about needs a displayName", ErrInvalidRecord)
+	}
+	joinPolicy := in.JoinPolicy
+	if joinPolicy == "" {
+		joinPolicy = JoinPolicyInvite
+	}
+	switch joinPolicy {
+	case JoinPolicyOpen, JoinPolicyApproval, JoinPolicyInvite:
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidJoinPolicy, joinPolicy)
+	}
+
+	var group syntax.DID
+	err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		id, err := p.hive.WithTx(tx).MintOrgIdentity(ctx, in.Handle)
+		if err != nil {
+			return fmt.Errorf("mint group identity: %w", err)
+		}
+		group = id.DID
+		groupSpaces := p.spaces.WithTx(tx)
+		meta, err := createConfigurationSpace(
+			ctx, groupSpaces, group, habitat_syntax.AtgrpMetaSpaceType,
+			spaces.Policy{
+				Type:       spaces.PolicyAtgrp,
+				PublicRead: true,
+				Grants: []spaces.AtgrpGrant{
+					{Role: AdminRole, Read: true},
+					{Role: MemberRole, Read: true},
+				},
+			},
+		)
+		if err != nil {
+			return err
+		}
+		if _, err := createConfigurationSpace(
+			ctx, groupSpaces, group, habitat_syntax.AtgrpMembersSpaceType,
+			spaces.Policy{
+				Type: spaces.PolicyAtgrp,
+				Grants: []spaces.AtgrpGrant{
+					{Role: AdminRole, Read: true, Write: true},
+					{Role: MemberRole, Read: true, Write: true},
+				},
+			},
+		); err != nil {
+			return err
+		}
+		if err := putMeta(ctx, groupSpaces, meta, in.About, joinPolicy); err != nil {
+			return err
+		}
+		// Bootstrap takes the group lock once the members space exists. The new
+		// DID and both spaces are still private to this transaction.
+		if err := NewStore(tx, groupSpaces).Bootstrap(ctx, group, in.Creator); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("create group: %w", err)
+	}
+	return group, nil
+}
+
+func createConfigurationSpace(
+	ctx context.Context,
+	store spaces.Store,
+	group syntax.DID,
+	spaceType syntax.NSID,
+	policy spaces.Policy,
+) (habitat_syntax.SpaceURI, error) {
+	// Storage needs a baseline policy on insert. This seed never leaves the
+	// caller's transaction: SetGroupSpacePolicy replaces and publishes it there.
+	uri, err := store.CreateSpace(
+		ctx, group, spaceType, "self", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	if err != nil {
+		return "", fmt.Errorf("create %s space: %w", spaceType, err)
+	}
+	if err := spaces.SetGroupSpacePolicy(ctx, store, uri, policy); err != nil {
+		return "", fmt.Errorf("set %s space policy: %w", spaceType, err)
+	}
+	return uri, nil
+}
+
+func putMeta(
+	ctx context.Context,
+	store spaces.Store,
+	meta habitat_syntax.SpaceURI,
+	about atgrp_api.OrgAtgrpAbout,
+	joinPolicy JoinPolicy,
+) error {
+	group := meta.SpaceAuthority()
+	aboutValue, err := spaces.MarshalRecord(about)
+	if err != nil {
+		return fmt.Errorf("marshal about: %w", err)
+	}
+	configValue, err := spaces.MarshalRecord(
+		atgrp_api.OrgAtgrpConfig{JoinPolicy: string(joinPolicy)},
+	)
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	if _, err := store.ApplyWrites(ctx, meta, group, []spaces.Write{
+		{Action: spaces.WriteCreate, Collection: AboutCollection, Rkey: "self", Value: aboutValue},
+		{Action: spaces.WriteCreate, Collection: ConfigCollection, Rkey: "self", Value: configValue},
+	}); err != nil {
+		return fmt.Errorf("write about and config: %w", err)
+	}
+	return nil
+}
