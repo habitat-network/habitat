@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -25,6 +28,10 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, input.Space, "space uri")
+	if !ok {
+		return
+	}
+	remote, ok := p.hostedElsewhere(w, r, spaceURI)
 	if !ok {
 		return
 	}
@@ -47,6 +54,15 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 			"relationship collections must be managed by network.habitat.relationship.* lexicons",
 			nil,
 		)
+		return
+	}
+	if remote {
+		if _, ok := p.applyRemoteWrites(w, r, spaceURI, repo, []spaces.Write{{
+			Action: spaces.WriteDelete, Collection: collection, Rkey: syntax.RecordKey(input.Rkey),
+		}}); !ok {
+			return
+		}
+		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceDeleteRecordOutput{})
 		return
 	}
 	if err := p.spacesStore.DeleteRecord(ctx, spaceURI, repo, collection, input.Rkey); err != nil {
