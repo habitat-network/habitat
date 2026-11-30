@@ -2206,7 +2206,7 @@ func TestPutRecord_StoresSpaceURIParts(t *testing.T) {
 func TestReadsUseValueJSON(t *testing.T) {
 	db := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "json")
+	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "json", spaces.Policy{Type: spaces.PolicyMemberSpace})
 	require.NoError(t, err)
 	coll := syntax.NSID("network.habitat.note")
 
