@@ -2,6 +2,7 @@ package authn
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -10,6 +11,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
 	"github.com/habitat-network/habitat/internal/utils"
@@ -43,6 +46,8 @@ type RequestValidator interface {
 	Request(options ...utils.Opt[EndpointOptions]) Validator
 }
 
+// SpaceRoleValidator checks relationship roles, for relationspace's own
+// methods. [perms.Store] implements it.
 type SpaceRoleValidator interface {
 	CheckUserHasSpaceRole(
 		ctx context.Context,
@@ -52,11 +57,18 @@ type SpaceRoleValidator interface {
 	) (bool, error)
 }
 
+// SpaceAuthorizer decides access to a space under its policy.
+// [spacepolicy.Enforcer] implements it.
+type SpaceAuthorizer interface {
+	Authorize(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error)
+}
+
 type validator struct {
 	oauth           Method
 	serviceAuth     Method
 	spaceCredential *SpaceCredentialAuthMethod
 	srv             SpaceRoleValidator
+	authorizer      SpaceAuthorizer
 }
 
 func NewValidator(
@@ -64,12 +76,14 @@ func NewValidator(
 	serviceAuth Method,
 	spaceCredential *SpaceCredentialAuthMethod,
 	srv SpaceRoleValidator,
+	authorizer SpaceAuthorizer,
 ) *validator {
 	return &validator{
 		oauth:           oauth,
 		serviceAuth:     serviceAuth,
 		spaceCredential: spaceCredential,
 		srv:             srv,
+		authorizer:      authorizer,
 	}
 }
 
@@ -86,13 +100,34 @@ func WithMethods(authMethods ...ValidatorMethod) utils.Opt[EndpointOptions] {
 	}
 }
 
+// WithSpace requires the caller to be allowed action on space by the space's
+// policy. A space credential only reads.
 func WithSpace(
 	space habitat_syntax.SpaceURI,
-	relation habitat_syntax.SpaceRole,
+	action spacepolicy.Action,
 ) utils.Opt[EndpointOptions] {
 	return func(rv *EndpointOptions) {
 		rv.space = space
-		rv.relation = relation
+		rv.action = action
+		rv.role = ""
+	}
+}
+
+// WithSpaceRole requires the caller to hold the relationship role on space.
+// It is for relationspace's own methods, which administer those roles; every
+// other endpoint uses [WithSpace]. A space credential only satisfies
+// SpaceRoleReader.
+func WithSpaceRole(
+	space habitat_syntax.SpaceURI,
+	role habitat_syntax.SpaceRole,
+) utils.Opt[EndpointOptions] {
+	return func(rv *EndpointOptions) {
+		rv.space = space
+		rv.role = role
+		rv.action = spacepolicy.ActionRead
+		if role != habitat_syntax.SpaceRoleReader {
+			rv.action = spacepolicy.ActionWrite
+		}
 	}
 }
 
@@ -100,7 +135,10 @@ type EndpointOptions struct {
 	v           *validator
 	authMethods []ValidatorMethod
 	space       habitat_syntax.SpaceURI
-	relation    habitat_syntax.SpaceRole
+	action      spacepolicy.Action
+	// role, when set, is checked against the relationship store instead of
+	// the space's policy.
+	role habitat_syntax.SpaceRole
 }
 
 func (rv *EndpointOptions) getMethod(method ValidatorMethod) Method {
@@ -132,7 +170,7 @@ func (rv *EndpointOptions) Validate(
 		}
 		if rv.space != "" {
 			if credInfo.Space != "" {
-				if rv.relation != habitat_syntax.SpaceRoleReader {
+				if rv.action != spacepolicy.ActionRead {
 					httpx.WriteUnauthorized(ctx, w, "space token can only read", nil)
 					return nil, false
 				}
@@ -141,14 +179,13 @@ func (rv *EndpointOptions) Validate(
 					return nil, false
 				}
 			} else if credInfo.Subject != "" {
-				authz, err := rv.v.srv.CheckUserHasSpaceRole(
-					ctx,
-					credInfo.Subject,
-					rv.space,
-					rv.relation,
-				)
-				if err != nil {
-					httpx.WriteServerError(ctx, w, fmt.Errorf("check membership: %w", err))
+				authz, err := rv.authorize(ctx, credInfo.Subject)
+				if errors.Is(err, spaces.ErrSpaceNotFound) ||
+					errors.Is(err, spacepolicy.ErrSpaceDeleted) {
+					httpx.WriteSpaceNotFound(ctx, w, err)
+					return nil, false
+				} else if err != nil {
+					httpx.WriteServerError(ctx, w, fmt.Errorf("check space access: %w", err))
 					return nil, false
 				}
 				if !authz {
@@ -162,6 +199,19 @@ func (rv *EndpointOptions) Validate(
 	}
 	httpx.WriteUnauthorized(ctx, w, "no supported auth method", nil)
 	return nil, false
+}
+
+// authorize reports whether subject may access the endpoint's space.
+func (rv *EndpointOptions) authorize(ctx context.Context, subject syntax.DID) (bool, error) {
+	if rv.role != "" {
+		return rv.v.srv.CheckUserHasSpaceRole(ctx, subject, rv.space, rv.role)
+	}
+	decision, err := rv.v.authorizer.Authorize(ctx, spacepolicy.Request{
+		Space:  rv.space,
+		Actor:  spacepolicy.UserActor{DID: subject},
+		Action: rv.action,
+	})
+	return decision.Allowed, err
 }
 
 // annotateSpan records who a request authenticated as on its span, so its

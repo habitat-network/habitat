@@ -64,9 +64,8 @@ type spaceRecord struct {
 	Repo       syntax.DID              `gorm:"primaryKey"`
 	Collection syntax.NSID             `gorm:"primaryKey"`
 	Rkey       syntax.RecordKey        `gorm:"primaryKey"`
-	Value      []byte
-	// ValueJSON is the same record as JSON in the native JSON column, written
-	// alongside Value. Reads use it; the backfill filled it for older rows.
+	// ValueJSON is the record as JSON in the database's native JSON type. The
+	// record's DAG-CBOR block is rebuilt from it when needed (see cbor).
 	ValueJSON datatypes.JSON
 	Rev       syntax.TID `gorm:"uniqueIndex"`
 	Cid       string
@@ -1160,7 +1159,6 @@ func (s *store) PutRecord(
 			SpaceRef:   spaceURI.Ref(),
 			Collection: collection,
 			Rkey:       rkey,
-			Value:      value.cbor,
 			ValueJSON:  value.json,
 			Rev:        tid,
 			PrevCid:    existing.Cid,
@@ -1887,7 +1885,6 @@ func (s *store) ApplyWrites(
 					SpaceRef:   spaceURI.Ref(),
 					Collection: w.Collection,
 					Rkey:       rkey,
-					Value:      w.Value.cbor,
 					ValueJSON:  w.Value.json,
 					Rev:        rev,
 					PrevCid:    existing.Cid,

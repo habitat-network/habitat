@@ -10,7 +10,7 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 )
 
 func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +30,7 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 			authn.ValidatorMethodServiceAuth,
 			authn.ValidatorMethodSpaceCredential,
 		),
-		authn.WithSpace(spaceURI, habitat_syntax.SpaceRoleReader),
+		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r)
 	if !ok {
 		return

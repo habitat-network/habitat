@@ -12,8 +12,8 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // maxRevClockSkew is how far ahead of this host's clock a notifyWrite rev may
@@ -40,7 +40,7 @@ func (p *PearServer) NotifyWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	credInfo, ok := p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(spaceURI, habitat_syntax.SpaceRoleWriter),
+		authn.WithSpace(spaceURI, spacepolicy.ActionWrite),
 	).Validate(w, r)
 	if !ok {
 		return
