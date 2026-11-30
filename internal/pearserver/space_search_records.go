@@ -11,6 +11,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/search"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/utils"
 )
@@ -92,13 +93,13 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Checks the caller can read the space, as listRecords does.
-		validateOpts = append(validateOpts, authn.WithSpace(space, habitat_syntax.SpaceRoleReader))
+		validateOpts = append(validateOpts, authn.WithSpace(space, spacepolicy.ActionRead))
 		q.Spaces = []habitat_syntax.SpaceURI{space}
-		if q.Org != "" && q.Org != space.SpaceOwner() {
+		if q.Org != "" && q.Org != space.SpaceAuthority() {
 			httpx.WriteInvalidRequest(ctx, w, "space is not owned by org", nil)
 			return
 		}
-		q.Org = space.SpaceOwner()
+		q.Org = space.SpaceAuthority()
 	}
 	credInfo, ok := p.validator.Request(validateOpts...).Validate(w, r)
 	if !ok {
@@ -116,7 +117,7 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 	if credInfo.Space != "" {
 		// A space credential reads only its own space, all of it.
 		q.Spaces = []habitat_syntax.SpaceURI{credInfo.Space}
-		q.Org = credInfo.Space.SpaceOwner()
+		q.Org = credInfo.Space.SpaceAuthority()
 		page, err = p.searcher.SearchSpaces(ctx, q)
 	} else {
 		// The index only matches what the caller may read.

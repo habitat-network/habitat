@@ -25,7 +25,13 @@ const (
 func newImportSpace(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
 	t.Helper()
 	store := spaces_testutil.NewTestStore(t)
-	uri, err := store.CreateSpace(t.Context(), importAuthority, importType, "main")
+	uri, err := store.CreateSpace(
+		t.Context(),
+		importAuthority,
+		importType,
+		"main",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	return store, uri
 }
@@ -71,7 +77,7 @@ func TestReadRepoStar(t *testing.T) {
 	require.Equal(t, noteColl, archive.Records[0].Collection)
 	require.Equal(t, syntax.RecordKey("a"), archive.Records[0].Rkey)
 	require.Equal(t, postColl, archive.Records[1].Collection)
-	decoded, err := atdata.UnmarshalCBOR(archive.Records[0].Value)
+	decoded, err := atdata.UnmarshalCBOR(archive.Records[0].Value.CBOR())
 	require.NoError(t, err)
 	require.Equal(t, "first", decoded["text"])
 }

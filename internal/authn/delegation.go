@@ -20,9 +20,6 @@ var (
 	// signed, expired, or for another space. getSpaceCredential answers it
 	// with InvalidDelegationToken.
 	ErrInvalidDelegationToken = errors.New("invalid delegation token")
-	// ErrUserNotAuthorized means a valid delegation token's issuer can't read
-	// the space. getSpaceCredential answers it with UserNotAuthorized.
-	ErrUserNotAuthorized = errors.New("user not authorized")
 )
 
 // DelegationTokenVerifier verifies the delegation tokens getSpaceCredential
@@ -31,7 +28,6 @@ var (
 type DelegationTokenVerifier struct {
 	dir     identity.Directory
 	hostKey atcrypto.PrivateKey
-	srv     SpaceRoleValidator
 	spent   keyval.Store
 }
 
@@ -43,21 +39,20 @@ const delegationTokenLeeway = 10 * time.Second
 // token's jti in spent so it can be presented only once.
 func NewDelegationTokenVerifier(
 	directory identity.Directory,
-	srv SpaceRoleValidator,
 	hostKey atcrypto.PrivateKey,
 	spent keyval.Store,
 ) *DelegationTokenVerifier {
 	return &DelegationTokenVerifier{
 		dir:     directory,
 		hostKey: hostKey,
-		srv:     srv,
 		spent:   spent,
 	}
 }
 
-// Verify checks token is a valid delegation token for space whose issuer can
-// read space, and returns the issuer. It fails with ErrInvalidDelegationToken
-// or ErrUserNotAuthorized, or another error if the role check itself fails.
+// Verify checks token is a valid, unspent delegation token for space and
+// returns its issuer, the user the request acts for. Whether that user may
+// read the space is the space policy's decision. It fails with
+// ErrInvalidDelegationToken.
 func (d *DelegationTokenVerifier) Verify(
 	ctx context.Context,
 	token string,
@@ -72,7 +67,7 @@ func (d *DelegationTokenVerifier) Verify(
 		jwt.WithLeeway(delegationTokenLeeway),
 		// The token is addressed to the space host: the authority's
 		// #atproto_pds service.
-		jwt.WithAudience(space.SpaceOwner().String()+"#atproto_pds"),
+		jwt.WithAudience(space.SpaceAuthority().String()+"#atproto_pds"),
 	)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInvalidDelegationToken, err)
@@ -95,18 +90,6 @@ func (d *DelegationTokenVerifier) Verify(
 	issuer, _ /* issuer must exist from verification */ := parsed.Claims.GetIssuer()
 	if err := d.spend(ctx, issuer, parsed.Claims); err != nil {
 		return "", err
-	}
-	allowed, err := d.srv.CheckUserHasSpaceRole(
-		ctx,
-		syntax.DID(issuer),
-		space,
-		habitat_syntax.SpaceRoleReader,
-	)
-	if err != nil {
-		return "", fmt.Errorf("check space role: %w", err)
-	}
-	if !allowed {
-		return "", ErrUserNotAuthorized
 	}
 	return syntax.DID(issuer), nil
 }

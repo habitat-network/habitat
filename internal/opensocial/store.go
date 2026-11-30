@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
@@ -142,8 +141,11 @@ func (s *Store) createOrgShell(
 		return nil, fmt.Errorf("mint org identity: %w", err)
 	}
 	spacesStoreTx := s.spacesStore.WithTx(tx)
+	// The legacy group spaces are governed by the relationship store, with
+	// group access layered on by perms.
+	legacyPolicy := spaces.Policy{Type: spaces.PolicyRelationSpace}
 	aboutSpace, err := spacesStoreTx.
-		CreateSpace(ctx, orgID.DID, AboutSpaceType, "self")
+		CreateSpace(ctx, orgID.DID, AboutSpaceType, "self", legacyPolicy)
 	if err != nil {
 		return nil, fmt.Errorf("create profile space: %w", err)
 	}
@@ -161,7 +163,7 @@ func (s *Store) createOrgShell(
 		return nil, fmt.Errorf("put profile record: %w", err)
 	}
 	membersSpace, err := spacesStoreTx.CreateSpace(
-		ctx, orgID.DID, MembersSpaceType, "self",
+		ctx, orgID.DID, MembersSpaceType, "self", legacyPolicy,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create members space: %w", err)
@@ -297,12 +299,9 @@ func (s *Store) CreateSpace(
 	var spaceURI habitat_syntax.SpaceURI
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		spacesStoreTx := s.spacesStore.WithTx(tx)
-		spaceURI, err = spacesStoreTx.CreateSpace(ctx, orgDID, spaceType, skey)
+		spaceURI, err = spacesStoreTx.CreateSpace(ctx, orgDID, spaceType, skey, policy)
 		if err != nil {
 			return fmt.Errorf("space store create: %w", err)
-		}
-		if err := spacesStoreTx.SetSpacePolicy(ctx, spaceURI, policy); err != nil {
-			return fmt.Errorf("set space policy: %w", err)
 		}
 		recordBytes, err := spaces.MarshalRecord(opensocial_api.CommunityOpensocialAccess{
 			Roles:     roles,
@@ -359,7 +358,7 @@ func (s *Store) UpdateSpace(
 		return fmt.Errorf("marshal access record: %w", err)
 	}
 	if _, _, err := s.spacesStore.PutRecord(
-		ctx, spaceURI, spaceURI.SpaceOwner(), "community.opensocial.access", "self",
+		ctx, spaceURI, spaceURI.SpaceAuthority(), "community.opensocial.access", "self",
 		recordBytes,
 	); err != nil {
 		return fmt.Errorf("put access record: %w", err)
@@ -503,7 +502,7 @@ func (s *Store) CheckPermission(
 	accessRecord, err := s.spacesStore.GetRecord(
 		ctx,
 		space,
-		space.SpaceOwner(),
+		space.SpaceAuthority(),
 		"community.opensocial.access",
 		"self",
 	)
@@ -517,7 +516,7 @@ func (s *Store) CheckPermission(
 	if err := decodeRecordValue(accessRecord.Value, &access); err != nil {
 		return false, fmt.Errorf("decode access record: %w", err)
 	}
-	membershipRoles, err := s.GetUserRoles(ctx, space.SpaceOwner(), user)
+	membershipRoles, err := s.GetUserRoles(ctx, space.SpaceAuthority(), user)
 	if err != nil {
 		return false, fmt.Errorf("get user roles: %w", err)
 	}
@@ -595,44 +594,6 @@ func decodeRecordValue(value map[string]any, out any) error {
 	return nil
 }
 
-func (s *Store) CheckAppAccess(
-	ctx context.Context,
-	spaceURI habitat_syntax.SpaceURI,
-	clientID string,
-) (ok bool, err error) {
-	ctx, span := tracer.Start(ctx, "opensocial.CheckAppAccess", trace.WithAttributes(
-		telemetry.Space(spaceURI), clientIDKey.String(clientID),
-	))
-	defer func() {
-		span.SetAttributes(allowedKey.Bool(ok))
-		telemetry.End(span, err)
-	}()
-	orgDID := spaceURI.SpaceOwner()
-	// any app can access the members and about spaces
-	if spaceURI.SpaceType() == MembersSpaceType || spaceURI.SpaceType() == AboutSpaceType {
-		return true, nil
-	}
-	rkey, err := habitat_syntax.AppAccessRkey(clientID)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to get app access rkey", "err", err)
-		return false, nil
-	}
-	_, err = s.spacesStore.GetRecord(
-		ctx,
-		habitat_syntax.ConstructSpaceURI(orgDID, MembersSpaceType, "self"),
-		orgDID,
-		habitat_syntax.AppAccessCollection,
-		rkey,
-	)
-	if errors.Is(err, spaces.ErrRecordNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("get app access record: %w", err)
-	}
-	return true, nil
-}
-
 func (s *Store) IsOrg(ctx context.Context, orgDID syntax.DID) (ok bool, err error) {
 	ctx, span := tracer.Start(ctx, "opensocial.IsOrg", trace.WithAttributes(
 		telemetry.Org(orgDID),
@@ -651,8 +612,9 @@ func (s *Store) IsOrg(ctx context.Context, orgDID syntax.DID) (ok bool, err erro
 	return exists, nil
 }
 
-// GrantAppAccess grants clientID access to orgDID's members space (and so,
-// via CheckAppAccess, every space of the org), overwriting any prior grant.
+// GrantAppAccess records that clientID was approved for orgDID, overwriting
+// any prior grant. The record is informational: space access is decided by
+// each space's policy.
 // scopes records what was actually approved as of this grant — e.g. when
 // clientID is approved to act as the org's own DID via an org credential —
 // for display; it isn't itself enforced.

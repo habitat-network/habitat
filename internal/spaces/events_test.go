@@ -62,7 +62,13 @@ func putNote(
 func TestEventsLogFollowsWrites(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 	ctx := t.Context()
-	space, err := s.CreateSpace(ctx, orgID, groupType, "events")
+	space, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"events",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	head, err := s.SequenceEvents(ctx)
@@ -122,7 +128,13 @@ func TestEventsLogFollowsWrites(t *testing.T) {
 func TestEventsApplyWritesInOrder(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 	ctx := t.Context()
-	space, err := s.CreateSpace(ctx, orgID, groupType, "batch")
+	space, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"batch",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	value := spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "x"})
@@ -147,7 +159,13 @@ func TestEventsApplyWritesInOrder(t *testing.T) {
 func TestEventsSpaceDeleted(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 	ctx := t.Context()
-	space, err := s.CreateSpace(ctx, orgID, groupType, "doomed")
+	space, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"doomed",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	putNote(t, s, space, alice, noteCollection, "a", "one")
 	_, err = s.SequenceEvents(ctx)
@@ -163,7 +181,13 @@ func TestEventsSpaceDeleted(t *testing.T) {
 	require.False(t, deleted.Time.IsZero())
 
 	// Recreating the space retires its deletion: the new space isn't deleted.
-	_, err = s.CreateSpace(ctx, orgID, groupType, "doomed")
+	_, err = s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"doomed",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	require.Len(t, listAll(t, s, spaces.EventFilter{}), 1)
 }
@@ -171,7 +195,13 @@ func TestEventsSpaceDeleted(t *testing.T) {
 func TestEventsCursorAndLimit(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 	ctx := t.Context()
-	space, err := s.CreateSpace(ctx, orgID, groupType, "paged")
+	space, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"paged",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	for _, rkey := range []syntax.RecordKey{"1", "2", "3", "4", "5"} {
 		putNote(t, s, space, alice, noteCollection, rkey, "x")
@@ -191,9 +221,21 @@ func TestEventsCursorAndLimit(t *testing.T) {
 func TestEventsFilter(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 	ctx := t.Context()
-	spaceA, err := s.CreateSpace(ctx, orgID, groupType, "a")
+	spaceA, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	spaceB, err := s.CreateSpace(ctx, orgID, groupType, "b")
+	spaceB, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"b",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	putNote(t, s, spaceA, alice, noteCollection, "1", "x")
 	putNote(t, s, spaceA, owner, likeCollection, "2", "x")
@@ -286,9 +328,9 @@ func remoteNote(t *testing.T, rev syntax.TID, rkey syntax.RecordKey, text string
 		return op
 	}
 	record := spaces_testutil.MustMarshalRecord(t, map[string]any{"text": text})
-	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(record)
+	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(record.CBOR())
 	require.NoError(t, err)
-	op.Value = record
+	op.Value = record.CBOR()
 	op.Cid = c.String()
 	return op
 }
@@ -301,7 +343,13 @@ func TestEventsIncludeExternalWritersRecords(t *testing.T) {
 // writer's PDS are carried by s's event log.
 func testExternalWritersRecords(t *testing.T, s spaces.Store) {
 	ctx := t.Context()
-	space, err := s.CreateSpace(ctx, orgID, groupType, "external")
+	space, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"external",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	external := syntax.DID("did:plc:external")
 	clock := syntax.NewTIDClock(0)

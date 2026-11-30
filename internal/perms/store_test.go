@@ -64,7 +64,13 @@ func newSpace(
 	skey string,
 ) habitat_syntax.SpaceURI {
 	t.Helper()
-	uri, err := sp.CreateSpace(t.Context(), org, spaceType, habitat_syntax.SpaceKey(skey))
+	uri, err := sp.CreateSpace(
+		t.Context(),
+		org,
+		spaceType,
+		habitat_syntax.SpaceKey(skey),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	return uri
 }
@@ -175,7 +181,7 @@ func TestStoreCheckUserHasSpaceRoleImplicitAccess(t *testing.T) {
 	t.Run("space owner is an implicit owner without a stored tuple", func(t *testing.T) {
 		ok, err := s.CheckUserHasSpaceRole(
 			ctx,
-			space.SpaceOwner(),
+			space.SpaceAuthority(),
 			space,
 			habitat_syntax.SpaceRoleOwner,
 		)
@@ -186,7 +192,7 @@ func TestStoreCheckUserHasSpaceRoleImplicitAccess(t *testing.T) {
 	t.Run("space owner is an implicit reader too", func(t *testing.T) {
 		ok, err := s.CheckUserHasSpaceRole(
 			ctx,
-			space.SpaceOwner(),
+			space.SpaceAuthority(),
 			space,
 			habitat_syntax.SpaceRoleReader,
 		)
@@ -204,7 +210,13 @@ func TestStoreCheckUserHasSpaceRoleOpensocialAccessGrant(t *testing.T) {
 	ctx := t.Context()
 
 	aboutSpace := newSpace(t, s.spaces, "community.opensocial.about", "self")
-	membersSpace, err := s.spaces.CreateSpace(ctx, org, "community.opensocial.members", "self")
+	membersSpace, err := s.spaces.CreateSpace(
+		ctx,
+		org,
+		"community.opensocial.members",
+		"self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	// alice holds the "member" role, granted via community.opensocial.membership;
@@ -565,7 +577,7 @@ func TestStoreDeleteRelation(t *testing.T) {
 	t.Run("returns ErrRelationNotFound when no record exists at uri", func(t *testing.T) {
 		uri := habitat_syntax.ConstructSpaceRecordURI(
 			doc,
-			doc.SpaceOwner(),
+			doc.SpaceAuthority(),
 			habitat_syntax.UserRelationCollection,
 			syntax.RecordKey("nonexistent"),
 		)

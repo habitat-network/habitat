@@ -304,7 +304,7 @@ func (s *Syncer) reader(
 	if err != nil {
 		return nil, fmt.Errorf("%s kem key: %w", repo, err)
 	}
-	ownerKey, err := s.keys.PrivateKeyForDID(ctx, space.SpaceOwner())
+	ownerKey, err := s.keys.PrivateKeyForDID(ctx, space.SpaceAuthority())
 	if errors.Is(err, identity.ErrDIDNotFound) {
 		// Spaces owned by the pear host itself are signed with the host key.
 		ownerKey = s.hostKey

@@ -66,9 +66,9 @@ func TestSchemaMigrationsProduceAudienceKey(t *testing.T) {
 	space := habitat_syntax.SpaceURI(audienceSpace)
 	now := time.Now().Add(time.Hour)
 	require.NoError(t, db.Table("registrations").Create(map[string]any{
-		"space_owner": space.SpaceOwner(),
+		"space_owner": space.SpaceAuthority(),
 		"space_type":  space.SpaceType(),
-		"space_skey":  space.Skey(),
+		"space_skey":  space.SpaceKey(),
 		"repo":        "",
 		"audience":    syncerRef,
 		"endpoint":    legacyURL,
@@ -90,8 +90,8 @@ func TestSchemaMigrationsKeepDistinctAudiencesAtOneEndpoint(t *testing.T) {
 	other := "did:web:other.example.com#habitat_space_syncer"
 	for _, ref := range []string{syncerRef, other} {
 		require.NoError(t, db.Table("registrations").Create(map[string]any{
-			"space_owner": space.SpaceOwner(), "space_type": space.SpaceType(),
-			"space_skey": space.Skey(), "repo": "", "audience": ref,
+			"space_owner": space.SpaceAuthority(), "space_type": space.SpaceType(),
+			"space_skey": space.SpaceKey(), "repo": "", "audience": ref,
 			"endpoint": legacyURL, "expires_at": now,
 		}).Error)
 	}
@@ -112,15 +112,15 @@ func TestSchemaMigrationsRejectDuplicateAudience(t *testing.T) {
 	space := habitat_syntax.SpaceURI(audienceSpace)
 
 	row := map[string]any{
-		"space_owner": space.SpaceOwner(), "space_type": space.SpaceType(),
-		"space_skey": space.Skey(), "repo": "", "audience": syncerRef,
+		"space_owner": space.SpaceAuthority(), "space_type": space.SpaceType(),
+		"space_skey": space.SpaceKey(), "repo": "", "audience": syncerRef,
 		"endpoint": legacyURL, "expires_at": time.Now().Add(time.Hour),
 	}
 	require.NoError(t, db.Table("registrations").Create(row).Error)
 
 	dup := map[string]any{
-		"space_owner": space.SpaceOwner(), "space_type": space.SpaceType(),
-		"space_skey": space.Skey(), "repo": "", "audience": syncerRef,
+		"space_owner": space.SpaceAuthority(), "space_type": space.SpaceType(),
+		"space_skey": space.SpaceKey(), "repo": "", "audience": syncerRef,
 		"endpoint": "https://other.example", "expires_at": time.Now().Add(time.Hour),
 	}
 	require.Error(t, db.Table("registrations").Create(dup).Error, "audience must be unique")
@@ -134,8 +134,8 @@ func TestSchemaMigrationsAcceptLegacyBackfillShape(t *testing.T) {
 	space := habitat_syntax.SpaceURI(audienceSpace)
 
 	require.NoError(t, db.Table("registrations").Create(map[string]any{
-		"space_owner": space.SpaceOwner(), "space_type": space.SpaceType(),
-		"space_skey": space.Skey(), "repo": "", "audience": legacyURL,
+		"space_owner": space.SpaceAuthority(), "space_type": space.SpaceType(),
+		"space_skey": space.SpaceKey(), "repo": "", "audience": legacyURL,
 		"endpoint": legacyURL, "expires_at": time.Now().Add(time.Hour),
 	}).Error)
 

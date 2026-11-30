@@ -36,6 +36,7 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		nil, // oauth server
 		nil, // service auth
 		nil, // perm store
+		nil, // enforcer
 		nil, // validator
 		nil, // credential revocations
 		nil, // delegation tokens spent
