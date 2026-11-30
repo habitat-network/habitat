@@ -328,13 +328,11 @@ const listLocalInboxInvites = Effect.fn("listLocalInboxInvites")(function* (
         })
         .pipe(
           Effect.map(({ records }) =>
-            records.map(
-              (r): InboxInvite => ({
-                org: repo.did,
-                rkey: r.uri.split("/").pop() ?? "",
-                value: r.value,
-              }),
-            ),
+            records.map((r): InboxInvite => ({
+              org: repo.did,
+              rkey: r.uri.split("/").pop() ?? "",
+              value: r.value,
+            })),
           ),
         ),
     { concurrency: 8 },
@@ -361,13 +359,11 @@ const listRemoteInboxInvites = (did: string, space: string) =>
         }
         return [...latest.values()]
           .filter((op) => op.cid !== null && op.value !== undefined)
-          .map(
-            (op): InboxInvite => ({
-              org,
-              rkey: op.rkey,
-              value: op.value as Record<string, unknown>,
-            }),
-          );
+          .map((op): InboxInvite => ({
+            org,
+            rkey: op.rkey,
+            value: op.value as Record<string, unknown>,
+          }));
       }),
     );
     return perGroup.flat();
