@@ -7,6 +7,102 @@ sidebar_position: 1
 
 # Data Model
 
-Habitat uses the [same data model as AT Protocol](https://atproto.com/specs/data-model). Refer to the linked documentation for the most up to date documentation. 
+At a high level, every piece of data stored in Habitat is tied to an identity, and stored in that identity's [repository](https://atproto.com/specs/repository). Data can be in the form of either **records** or **blobs** that can be linked relationally. Records are JSON records that adhere to the AT Protocol Lexicon schema language. [Blobs](https://atproto.com/specs/blob) can be any file format and must be referenced by at least one record via the `blob` lexicon field type, otherwise they get garbage collected. Blobs are content addressed, and records have unique record keys referencing them.
 
-At a high level, every piece of data stored in Habitat is tied to an identity, and stored in that identity's [repository](https://atproto.com/specs/repository). Data can be in the form of either **records** or **blobs**. Records are JSON records that adhere to the AT Protocol Lexicon schema language. [Blobs](https://atproto.com/specs/blob) can be any file format and must be referenced by at least one record via the `blob` lexicon field type, otherwise they get garbage collected. Blobs are content addressed, and records have unique record keys referencing them.
+## Why store data this way
+
+Most SaaS tools keep an org's data in their own database, in their own shape, behind their own API. Habitat stores it once, in repos the org controls, in shapes any app can read. That has a few practical effects:
+
+- **Apps share data instead of copying it.** A record's shape is published as a Lexicon schema under an [NSID](https://atproto.com/specs/nsid), so any app that knows `network.habitat.drop.file` can read a file Drop uploaded. There is no export step or per-app integration.
+- **Data stays with the org, not the app.** Records live in the org's and members' repos on the Organizational Data Server. If an app is removed or replaced, its data remains, and a new app can pick it up.
+- **Authorship is built in.** Every record sits in a specific DID's repo, so you always know who wrote it: a member, or the org itself.
+- **One set of rules for every app.** Because all data has the same structure, Habitat can apply [permissions](./permissions.mdx), [sync](./sync.mdx) and [search](./search-and-context.mdx) to it uniformly. Your app doesn't build these itself.
+- **Files are verifiable and deduplicated.** Blobs are addressed by the hash of their contents (a [CID](https://atproto.com/specs/data-model#link-and-cid-formats)), so a reference always points at exactly the bytes that were uploaded, and the same file uploaded twice is stored once.
+
+## Records
+
+A record is a JSON object whose shape is defined by a Lexicon. Its `$type` names the Lexicon (its **collection**), and it is stored under a **record key** in a repo. For example, a note from the notes app in [Decide your data model](../guides/data-model.mdx):
+
+```json
+{
+  "$type": "com.example.notes.note",
+  "title": "Q3 planning",
+  "body": "Agenda: roadmap review, hiring, offsite dates.",
+  "createdAt": "2026-11-20T17:04:12.000Z"
+}
+```
+
+Each record has a unique `at://` URI built from where it lives. For a record in a space, that is the space's URI, followed by the repo's DID, the collection and the record key:
+
+```
+at://<space authority>/space/<space type>/<space key>/<repo DID>/<collection>/<record key>
+at://did:plc:acme123/space/com.example.notes.notebook/3l2k4j5h6g7f/did:plc:alice456/com.example.notes.note/3l2k4j5zzz2a
+```
+
+Records can link to other records by storing their URI in a field with `"format": "at-uri"`. For example, a comment can point at the note it's about:
+
+```json
+{
+  "$type": "com.example.notes.comment",
+  "subject": "at://did:plc:acme123/space/com.example.notes.notebook/3l2k4j5h6g7f/did:plc:alice456/com.example.notes.note/3l2k4j5zzz2a",
+  "text": "Can we add budget to the agenda?",
+  "createdAt": "2026-11-20T18:30:00.000Z"
+}
+```
+
+## Blobs
+
+A blob is the raw bytes of a file: a PDF, an image, a CSV, anything. Blobs have no schema of their own. You upload one with [`network.habitat.repo.uploadBlob`](/docs/api/network-habitat-repo-upload-blob), sending the file as the request body, and get back a **blob reference**:
+
+```json
+{
+  "blob": {
+    "$type": "blob",
+    "ref": { "$link": "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku" },
+    "mimeType": "application/pdf",
+    "size": 482113
+  }
+}
+```
+
+`ref.$link` is the blob's CID, derived from its contents. A freshly uploaded blob is temporary: if no record references it within a few minutes, it is deleted.
+
+## A record that links a blob
+
+To keep a blob, write a record with a `blob`-typed field and put the reference in it. Drop's file record, `network.habitat.drop.file`, does exactly this. Its Lexicon declares the field:
+
+```json
+"file": {
+  "type": "blob",
+  "accept": ["*/*"],
+  "description": "The file's contents."
+}
+```
+
+And the stored record carries the reference from the upload alongside the file's metadata:
+
+```json
+{
+  "$type": "network.habitat.drop.file",
+  "name": "q3-board-deck.pdf",
+  "file": {
+    "$type": "blob",
+    "ref": { "$link": "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku" },
+    "mimeType": "application/pdf",
+    "size": 482113
+  },
+  "uploadedBy": "did:plc:alice456",
+  "createdAt": "2026-11-20T17:04:12.000Z"
+}
+```
+
+The blob now belongs to the record's repo and space, and has the same permissions as the record. Anyone who can read the space can fetch it with [`network.habitat.space.getBlob`](/docs/api/network-habitat-space-get-blob), passing the space URI, the repo DID and the CID:
+
+```
+GET /xrpc/network.habitat.space.getBlob
+  ?space=at://did:plc:acme123/space/network.habitat.drop/3lbf2kqhx7c2n
+  &repo=did:plc:acme123
+  &cid=bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
+```
+
+Because the record holds the blob's CID, the link is fixed to those exact bytes. To replace the file, upload a new blob and update the record to point at it; the old blob is garbage collected once nothing references it.

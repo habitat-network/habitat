@@ -4,16 +4,55 @@ slug: /build/internal-tools
 sidebar_label: Internal tools
 sidebar_position: 1
 title: Internal tools
-description: "Why organizations use Habitat: customer-controlled data that lets agents and internal software share a persistent, unified context."
+description: "Why organizations use Habitat: one place to connect and govern AI, a shared context layer for every agent, and data the org owns."
 ---
 
 # Internal tools
 
-Today, organizational data is fragmented across SaaS tools that restrict access, create high switching costs, and limit cross-application workflows. This fragmentation is a core bottleneck to agentic systems that require a deep, unified context. Habitat's customer-controlled data platform lets organizations bring in data from internal and external sources, so agents can access full context and custom software can be built on a shared data layer. Habitat sits as a foundational layer—enabling a new category of AI-native, cross-application workflows and bespoke enterprise software.
+An organization's data is spread across SaaS tools that restrict access, make switching expensive, and limit workflows that span more than one app. Agents feel this most: an agent is only as useful as the context it can reach, and today every person and every agent puts that context together on their own.
 
-Habitat's platform is in alpha and ready to use today. Some ways organizations can get started:
-- develop internal tools that have unified permissions and identities across them
-- build a structured context layer that exists outside of any particular model or provider
-- preserve and back-up data tied to identities, even as people come and go from your organization, to build historical context
+Habitat gives the organization one layer under its agents and internal software. Data from internal and external sources lives in one place, under one permission model, and every agent and app reads from it.
 
-To understand deployment models and running Habitat in production, reach out on [Discord](https://discord.gg/6bhj73CSrr) or directly [book a call](https://calendly.com/arushi-habitat/30min).
+## Why organizations use Habitat
+
+### Configure AI in one place
+
+Instead of each person wiring up their own tools, an admin connects things once for the whole org:
+
+- **Connected apps.** Add MCP servers such as Google Drive, Calendar, Gmail, Slack and GitHub, or any other MCP server. Each member signs in with their own account, so they only reach what they can already see in that app.
+- **Model providers.** Connect OpenAI, Anthropic, Google Gemini, Ollama, or any OpenAI-compatible API. Keys are stored encrypted and never handed out. Members and internal tools call models through one OpenAI-compatible endpoint using their Habitat sign-in.
+- **Search.** Choose which kinds of data show up in org-wide search and in members' agents.
+
+When one person sets something up, everyone benefits. A new hire's agent has the org's context from day one.
+
+### Shared context for every agent
+
+Each org gets an MCP server. Any MCP client (Claude, Cursor, or an agent you build) connects to it and gets one tool, `get_context`. That tool searches the org's Habitat data and the member's connected apps together, ranks the results, and suggests which app tools to call next. Agents stop guessing and stop asking users to paste context in.
+
+The context layer belongs to the org, not to any model provider. If you switch models or agent tools, the context stays where it is.
+
+See [Search & AI context](../concepts/search-and-context.mdx).
+
+### Governed by the permissions you already have
+
+Search, agent context and apps all go through the same [roles and permissions](../concepts/permissions.mdx). An agent acting for a member can only read what that member can read, in Habitat and in each connected app. Nobody has to maintain a separate access list for AI.
+
+### Internal tools that share one data layer
+
+Internal apps built on Habitat share identities, groups and data instead of each keeping its own copy. A team defined once means the same thing in every tool. Records written by one app can be searched and used by the others, and by the org's agents. See [Application development](../app-development.mdx).
+
+### Own your stack
+
+- **Open formats.** Data is stored as typed [AT Protocol](https://atproto.com) records that you can export and read without Habitat.
+- **Deploy where you want.** Use fully managed hosting, managed hosting in your own cloud account, or [self-host](../self-hosting.mdx) the open-source server.
+- **Data stays with the org.** Records are tied to the org's identities and spaces, so knowledge stays when people leave.
+
+## Getting started
+
+Habitat is in alpha and ready to use today. Some ways organizations start:
+
+1. **Give everyone's agents the same context.** Connect the org's MCP endpoint to the AI tools people already use, then add the apps that hold your knowledge.
+2. **Make your own data searchable.** Bring documents and files into Habitat and [configure search](../guides/configure-search.mdx) so agents can find them.
+3. **Build internal tools on a shared layer.** Start with the [quickstart](../quickstart.mdx) and use spaces and roles instead of building auth and permissions for each tool.
+
+To discuss deployment models and running Habitat in production, reach out on [Discord](https://discord.gg/6bhj73CSrr) or [book a call](https://calendly.com/arushi-habitat/30min).

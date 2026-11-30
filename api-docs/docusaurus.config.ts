@@ -76,7 +76,7 @@ const config: Config = {
           "/docs/building/auth": "/docs/concepts/identity",
           "/docs/building/data": "/docs/concepts/data-model",
           "/docs/building/sync": "/docs/concepts/sync",
-          "/docs/building/permissions": "/docs/spaces",
+          "/docs/building/permissions": "/docs/concepts/permissions",
           "/docs/building/agents": "/docs/coding-agents",
           "/docs/guides/developers": "/docs/build/collaborative-apps",
           "/docs/guides/organizations": "/docs/build/internal-tools",

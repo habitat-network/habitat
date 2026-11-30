@@ -11,7 +11,7 @@ description: "How an app built on Habitat fits together: sign-in, org approval, 
 A Habitat app is an ordinary web app with its own frontend, backend, and
 database. Habitat stores the shared data your users create together and
 decides who can see it, so your app doesn't need its own account system,
-access-control layer, or realtime backend.
+access-control layer, or realtime backend, but these interfaces are flexible enough that your application can transform and index data in whichever way is convenient.
 
 This page covers how the pieces fit together, with links to the guide for each
 step.
@@ -34,9 +34,8 @@ step.
 
 - **Your app is an OAuth client of Habitat.** Members sign in with an account
   they already have, and you get a session you can call Habitat with.
-- **Data lives in spaces.** A space is a private container of records with its
-  own member list. It's the unit you share: one per document, channel,
-  project, or whatever your app shares.
+- **Data lives in spaces.** A space is a permission boundary around a group of records with its
+  own member list. 
 - **Records are typed JSON.** You define your own record types, and Habitat
   stores, validates, and serves them.
 - **Permissions are roles on spaces.** Habitat checks every read and write, so
@@ -76,4 +75,4 @@ sessions. Most collaborative apps need both.
 
 The [HTTP reference](/docs/api) lists every endpoint. For a complete app,
 [Drop](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
-(a shared file bucket for an org) covers each of these steps.
+(a shared file bucket for an org) covers each of these steps. Developing against the production instance of Habitat at [pear.habitat.network](https://pear.habitat.network) is the quickest way to get started with application development.

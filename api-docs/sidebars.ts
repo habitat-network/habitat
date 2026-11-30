@@ -59,6 +59,7 @@ const sidebars: SidebarsConfig = {
         "concepts/permissions",
         "concepts/sync",
         "concepts/data-model",
+        "concepts/search-and-context",
       ],
     },
     {
