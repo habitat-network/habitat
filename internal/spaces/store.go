@@ -823,8 +823,10 @@ func lockRepo(tx *gorm.DB, space habitat_syntax.SpaceString, repo syntax.DID) er
 	}
 	if err := tx.Exec(
 		`SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))`,
+		// The legacy form keeps the key stable across server versions that
+		// overlap during a deploy: older ones hash the at:// URI.
 		habitat_syntax.ConstructSpaceURI(
-			space.SpaceAuthority(), space.SpaceType(), space.SpaceKey()),
+			space.SpaceAuthority(), space.SpaceType(), space.SpaceKey()).Legacy(),
 		repo,
 	).Error; err != nil {
 		return fmt.Errorf("failed to acquire lock: %w", err)
