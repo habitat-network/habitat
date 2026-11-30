@@ -86,7 +86,7 @@ func setupStores(t *testing.T) (spaces.Store, perms.Store) {
 // enforcerFor returns the space policy enforcer over spacesStore and permStore.
 func enforcerFor(t *testing.T, spacesStore spaces.Store, permStore perms.Store) SpaceAuthorizer {
 	t.Helper()
-	enforcer, err := policies.NewEnforcer(
+	_, enforcer, err := policies.NewHosted(
 		spacesStore,
 		memberspace.NewStore(db_testutil.NewDB(t, memberspace.Models())),
 		permStore,

@@ -64,6 +64,7 @@ type PearServer struct {
 	permStore       perms.Store
 	enforcer        *spacepolicy.Enforcer
 	memberManager   *manager.Manager
+	lifecycle       *spacepolicy.Lifecycle
 	notifyStore     notify.Store
 	// webhookClient makes the confirmRegistration calls authorizeSpaceSync
 	// triggers. Endpoints are caller-supplied, so by default it only connects
@@ -123,6 +124,7 @@ func New(app *pearapp.App) *PearServer {
 		opensocialStore:       app.OpensocialStore,
 		permStore:             app.PermStore,
 		memberManager:         app.MemberManager,
+		lifecycle:             app.SpaceLifecycle,
 		notifyStore:           app.NotifyStore,
 		clientMeta:            app.ClientMetadata,
 		mcpGatewayStore:       app.MCPGatewayStore,

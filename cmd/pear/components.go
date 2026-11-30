@@ -36,6 +36,7 @@ import (
 	"github.com/habitat-network/habitat/internal/reranker"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
@@ -326,7 +327,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// instead of this server fetching its own DID document over the network.
 	spaceCredential := authn.NewSpaceCredentialAuthMethod(hiveDir, credentialRevocations)
 	memberStore := memberspace.NewStore(database)
-	enforcer, err := policies.NewEnforcer(
+	policyRegistry, enforcer, err := policies.NewHosted(
 		spacesStore, memberStore, permStore,
 		managedspace.NewClient(defaultDir, hive, httpx.NewPublicClient()),
 		syntax.DID("did:web:"+domain),
@@ -342,7 +343,13 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		enforcer,
 	)
 
-	memberManager := manager.NewManager(database, spacesStore, permStore, memberStore)
+	memberManager := manager.NewManager(
+		database, spacesStore, permStore, memberStore,
+		memberspace.NewPublisher(spacesStore, memberStore),
+	)
+	spaceLifecycle := spacepolicy.NewLifecycle(
+		database, spacesStore, policyRegistry, perms.SpaceCleanup(permStore),
+	)
 
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token
@@ -452,6 +459,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		credentialRevocations,
 		kv.Namespace("space_delegation_spent"),
 		memberManager,
+		spaceLifecycle,
 		mcpGatewayStore,
 		llmStore,
 		pdsForwarding,

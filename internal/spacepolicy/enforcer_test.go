@@ -49,7 +49,10 @@ func (f fakeSource) IsSpaceDeleted(_ context.Context, uri habitat_syntax.SpaceUR
 }
 
 // allowPolicy allows exactly the actions named in its config.
-type allowPolicy struct{ typ syntax.NSID }
+type allowPolicy struct {
+	spacepolicy.NoHooks
+	typ syntax.NSID
+}
 
 type allowConfig struct {
 	typ   syntax.NSID
@@ -250,7 +253,7 @@ var (
 func TestAllPoliciesRegister(t *testing.T) {
 	reg, err := spacepolicy.NewRegistry(
 		personalspace.New(),
-		memberspace.New(nil),
+		memberspace.New(nil, spacepolicy.NoHooks{}),
 		relationspace.New(nil),
 		atgrp.New(nil),
 	)

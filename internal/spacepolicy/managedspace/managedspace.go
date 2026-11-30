@@ -11,6 +11,7 @@ import (
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -39,11 +40,15 @@ type Checker interface {
 
 // Policy is the managedspace [spacepolicy.Policy].
 type Policy struct {
+	spacepolicy.Hooks
 	checker Checker
 }
 
-// New returns the managedspace policy, which asks checker for each decision.
-func New(checker Checker) Policy { return Policy{checker: checker} }
+// New returns the managedspace policy, which asks checker for each decision
+// and publishes its policy record into store.
+func New(checker Checker, store spaces.Store) Policy {
+	return Policy{Hooks: publisher{spaces: store}, checker: checker}
+}
 
 // Type implements [spacepolicy.Policy].
 func (Policy) Type() syntax.NSID { return Type }

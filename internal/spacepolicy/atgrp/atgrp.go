@@ -37,6 +37,7 @@ type Roles interface {
 
 // Policy is the org.atgrp.policy [spacepolicy.Policy].
 type Policy struct {
+	spacepolicy.NoHooks
 	roles Roles
 }
 

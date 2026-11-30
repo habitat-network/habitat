@@ -77,10 +77,12 @@ type App struct {
 	// accepted by getSpaceCredential only once.
 	DelegationTokensSpent keyval.Store
 	MemberManager         *manager.Manager
-	MCPGatewayStore       mcpgateway.Store
-	LLMStore              *llmgateway.Store
-	PDSForwarding         *forwarding.PDSForwarding
-	ClientMetadata        *clientmetadata.Resolver
+	// SpaceLifecycle creates, re-policies and deletes spaces under any policy.
+	SpaceLifecycle  *spacepolicy.Lifecycle
+	MCPGatewayStore mcpgateway.Store
+	LLMStore        *llmgateway.Store
+	PDSForwarding   *forwarding.PDSForwarding
+	ClientMetadata  *clientmetadata.Resolver
 	// SearchIndex is nil when search (--meilisearch_url) is off.
 	SearchIndex search.Index
 	// SearchIndexer is nil when search (--meilisearch_url) is off.
@@ -128,6 +130,7 @@ func New(
 	credentialRevocations *authn.CredentialRevocations,
 	delegationTokensSpent keyval.Store,
 	memberManager *manager.Manager,
+	spaceLifecycle *spacepolicy.Lifecycle,
 	mcpGatewayStore mcpgateway.Store,
 	llmStore *llmgateway.Store,
 	pdsForwarding *forwarding.PDSForwarding,
@@ -168,6 +171,7 @@ func New(
 		CredentialRevocations: credentialRevocations,
 		DelegationTokensSpent: delegationTokensSpent,
 		MemberManager:         memberManager,
+		SpaceLifecycle:        spaceLifecycle,
 		MCPGatewayStore:       mcpGatewayStore,
 		LLMStore:              llmStore,
 		PDSForwarding:         pdsForwarding,

@@ -17,7 +17,7 @@ import (
 func TestServer_PutAndRemoveMembers(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
 	client := httpx_testutil.NewTestXRPCClient(t)
-	uri, err := ts.MemberManager.CreateSpace(
+	uri, err := ts.SpaceLifecycle.Create(
 		t.Context(),
 		owner,
 		groupTp,
@@ -80,7 +80,7 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 
 func TestServer_PutMembersRequiresMemberspacePolicy(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	uri, err := ts.MemberManager.CreateSpace(
+	uri, err := ts.SpaceLifecycle.Create(
 		t.Context(),
 		owner,
 		groupTp,

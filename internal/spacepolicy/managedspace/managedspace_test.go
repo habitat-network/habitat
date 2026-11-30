@@ -52,7 +52,7 @@ func (f *fakeChecker) CheckAccess(
 
 func parse(t *testing.T, checker managedspace.Checker, raw string) spacepolicy.Config {
 	t.Helper()
-	cfg, err := managedspace.New(checker).Parse(json.RawMessage(raw))
+	cfg, err := managedspace.New(checker, nil).Parse(json.RawMessage(raw))
 	require.NoError(t, err)
 	return cfg
 }
@@ -65,7 +65,7 @@ func TestParseRequiresManagingApp(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, policyJSON, string(raw))
 
-	_, err = managedspace.New(&fakeChecker{}).Parse(
+	_, err = managedspace.New(&fakeChecker{}, nil).Parse(
 		json.RawMessage(`{"$type":"com.atproto.managedspace.policy"}`))
 	require.ErrorIs(t, err, spacepolicy.ErrInvalidPolicy)
 }
