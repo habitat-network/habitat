@@ -222,12 +222,13 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	ss := manager.NewManager(
 		ts.DB, ts.SpaceStore, ps, memberStore, memberspace.NewPublisher(ts.SpaceStore, memberStore),
 	)
+	groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
 	registry, enforcer, err := policies.NewHosted(
 		ts.SpaceStore,
 		memberStore,
 		ps,
 		managedspace.Disabled{},
-		atgrp.NewStore(ts.DB, ts.SpaceStore),
+		groups,
 		org,
 	)
 	require.NoError(t, err)
@@ -320,6 +321,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		Enforcer:         enforcer,
 		MemberManager:    ss,
 		SpaceLifecycle:   lifecycle,
+		Groups:           groups,
 		NotifyStore:      ts.NotifyStore,
 		WebhookClient:    cmp.Or(ts.WebhookClient, http.DefaultClient),
 		ClientMetadata:   clientmetadata.NewResolver(),

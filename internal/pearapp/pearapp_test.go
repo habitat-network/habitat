@@ -42,6 +42,7 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		nil, // delegation tokens spent
 		nil, // member manager
 		nil, // space lifecycle
+		nil, // groups
 		nil, // mcp gateway store
 		nil, // llm store
 		nil, // pds forwarding
