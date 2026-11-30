@@ -10,7 +10,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/simplespace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -35,12 +35,11 @@ func parseSkeyInput(
 }
 
 // CreateSpace implements com.atproto.space.createSpace: it creates a space
-// owned by the host, makes the caller its owner, and stores the requested
-// policy.
+// with the caller as its authority and stores the requested policy.
 func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return
@@ -76,7 +75,6 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var uri habitat_syntax.SpaceURI
 	if spaceType == atgrp.InboxSpaceType {
 		if skey != "self" || !atgrp.IsInboxPolicy(policy) {
 			httpx.WriteInvalidRequest(
@@ -90,14 +88,9 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 		if !p.requireLocalInboxAccount(w, r, credInfo.Subject) {
 			return
 		}
-		// Unlike a Habitat-managed space, an inbox belongs to the personal
-		// account itself. A group must not create an inbox for its invitee.
-		uri, err = p.spacesStore.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
-	} else {
-		uri, err = p.simpleStore.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
 	}
-	if errors.Is(err, simplespace.ErrSpaceAlreadyExists) ||
-		errors.Is(err, spaces.ErrSpaceAlreadyExists) {
+	uri, err := p.memberManager.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
+	if errors.Is(err, manager.ErrSpaceAlreadyExists) {
 		httpx.WriteError(ctx, w, "SpaceAlreadyExists", "" /* msg */, http.StatusBadRequest)
 		return
 	} else if err != nil {

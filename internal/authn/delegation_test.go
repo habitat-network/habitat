@@ -116,7 +116,7 @@ func TestDelegationTokenVerifier(t *testing.T) {
 			AtprotoKey(userPubKey.Multibase()).
 			VerificationMethod("atproto_other", "Multikey", userPubKey.Multibase()).
 			Build())
-		token := sign(t, space.SpaceOwner().String()+"#atproto_pds", "#atproto_other")
+		token := sign(t, space.SpaceAuthority().String()+"#atproto_pds", "#atproto_other")
 		_, err := newTestDelegator(t, WithDirectory(dir)).Verify(t.Context(), token, space)
 		require.ErrorIs(t, err, authn.ErrInvalidDelegationToken)
 	})

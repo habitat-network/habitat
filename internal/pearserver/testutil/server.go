@@ -36,9 +36,9 @@ import (
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
-	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -57,7 +57,7 @@ type TestServer struct {
 	CredentialRevocations *authn.CredentialRevocations
 	SpaceStore            spaces.Store
 	OpenSocialStore       *opensocial.Store
-	SimpleStore           *simplespace.Store
+	MemberManager         *manager.Manager
 	NotifyStore           notify.Store
 	// WebhookClient confirms registrations; the default reaches loopback so
 	// tests can use httptest servers as endpoints.
@@ -215,12 +215,12 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, os)
 	memberStore := memberspace.NewStore(ts.DB)
-	ss := simplespace.NewStore(ts.DB, ts.SpaceStore, ps, memberStore, org)
+	ss := manager.NewManager(ts.DB, ts.SpaceStore, ps, memberStore)
 	enforcer, err := policies.NewEnforcer(ts.SpaceStore, memberStore, ps, org)
 	require.NoError(t, err)
 
 	ts.OpenSocialStore = os
-	ts.SimpleStore = ss
+	ts.MemberManager = ss
 
 	// Over the server's own database, so servers sharing it share state.
 	kv, err := keyval.New(t.Context(), ts.DB)
@@ -303,7 +303,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		OpensocialStore:  os,
 		PermStore:        ps,
 		Enforcer:         enforcer,
-		SimpleStore:      ss,
+		MemberManager:    ss,
 		NotifyStore:      ts.NotifyStore,
 		WebhookClient:    cmp.Or(ts.WebhookClient, http.DefaultClient),
 		ClientMetadata:   clientmetadata.NewResolver(),

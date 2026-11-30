@@ -83,7 +83,7 @@ func TestServer_SubscribeStreamsReadableSpaces(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	err = ts.SimpleStore.PutMember(ctx, readable, alice, memberspace.Member{Read: true})
+	err = ts.MemberManager.PutMember(ctx, readable, alice, memberspace.Member{Read: true})
 	require.NoError(t, err)
 	// Not alice's: owned elsewhere, with no role granted.
 	hidden, err := ts.SpaceStore.CreateSpace(
@@ -289,7 +289,7 @@ func TestServer_GetSnapshotPagesReadableSpaces(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	err = ts.SimpleStore.PutMember(ctx, readable, alice, memberspace.Member{Read: true})
+	err = ts.MemberManager.PutMember(ctx, readable, alice, memberspace.Member{Read: true})
 	require.NoError(t, err)
 	hidden, err := ts.SpaceStore.CreateSpace(
 		ctx,

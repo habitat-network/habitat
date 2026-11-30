@@ -64,7 +64,7 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r); !ok {
 		return
@@ -93,6 +93,10 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update space: %w", err))
 		return
 	}
+	if err := p.memberManager.Republish(ctx, spaceURI); err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("publish space: %w", err))
+		return
+	}
 }
 
 // GetSpace implements com.atproto.space.getSpace.
@@ -108,7 +112,7 @@ func (p *PearServer) GetSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r); !ok {
 		return

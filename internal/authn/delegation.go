@@ -67,7 +67,7 @@ func (d *DelegationTokenVerifier) Verify(
 		jwt.WithLeeway(delegationTokenLeeway),
 		// The token is addressed to the space host: the authority's
 		// #atproto_pds service.
-		jwt.WithAudience(space.SpaceOwner().String()+"#atproto_pds"),
+		jwt.WithAudience(space.SpaceAuthority().String()+"#atproto_pds"),
 	)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInvalidDelegationToken, err)

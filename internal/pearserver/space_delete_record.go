@@ -17,7 +17,7 @@ import (
 func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return
@@ -44,6 +44,9 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if spaceURI.SpaceType() == atgrp.InboxSpaceType {
+		if !p.checkInboxWriter(w, r, spaceURI, repo) {
+			return
+		}
 		if !validateInboxRecordKey(w, r, collection, syntax.RecordKey(input.Rkey)) {
 			return
 		}

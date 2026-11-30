@@ -23,7 +23,7 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r)
 	if !ok {
@@ -32,7 +32,7 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	if !p.requireMemberspace(ctx, w, spaceURI) {
 		return
 	}
-	entries, err := p.simpleStore.ListMembers(ctx, spaceURI)
+	entries, err := p.memberManager.ListMembers(ctx, spaceURI)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list members: %w", err))
 		return

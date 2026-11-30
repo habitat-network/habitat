@@ -102,7 +102,7 @@ func (p *PearServer) issueCredential(
 			httpx.WriteServerError(ctx, w, err)
 			return "", false
 		}
-		if inbox && user != spaceURI.SpaceOwner() {
+		if inbox && user != spaceURI.SpaceAuthority() {
 			httpx.WriteError(ctx, w, req.userNotAuthorized, "", http.StatusBadRequest)
 			return "", false
 		}
@@ -151,7 +151,7 @@ func (p *PearServer) issueCredential(
 		}
 		return "", false
 	}
-	privKey, err := p.hive.PrivateKeyForDID(ctx, spaceURI.SpaceOwner())
+	privKey, err := p.hive.PrivateKeyForDID(ctx, spaceURI.SpaceAuthority())
 	if errors.Is(err, identity.ErrDIDNotFound) {
 		// Spaces owned by the pear host itself are signed with the host key,
 		// which the host's DID document publishes as #atproto.
@@ -183,7 +183,7 @@ func (p *PearServer) attestedClient(
 		return nil, true
 	}
 	clientID, err := clientmetadata.VerifyAttestation(
-		ctx, p.clientMeta, attestation, spaceURI.SpaceOwner(),
+		ctx, p.clientMeta, attestation, spaceURI.SpaceAuthority(),
 	)
 	if errors.Is(err, clientmetadata.ErrInvalidAttestation) {
 		httpx.WriteInvalidClientAttestation(ctx, w, err.Error(), err)

@@ -1,4 +1,4 @@
-package simplespace
+package manager
 
 import (
 	"context"
@@ -14,87 +14,68 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-type Store struct {
-	db     *gorm.DB
-	spaces spaces.Store
-	perms  perms.Store
-	// members is the native member list memberspaces are authorized by. The
-	// relationship roles are written alongside it so what still reads them
-	// (search audiences, relationship endpoints) keeps seeing the same members.
+// Manager runs a memberspace's lifecycle: creating and deleting spaces,
+// changing their members, and publishing the records its policy asks for. It
+// keeps the native member list and the relationship roles (which search
+// audiences and the relationship endpoints still read) in step.
+type Manager struct {
+	db      *gorm.DB
+	spaces  spaces.Store
+	perms   perms.Store
 	members *memberspace.Store
-
-	clock   *syntax.TIDClock
-	hostDid syntax.DID
 }
 
 var (
-	ErrCannotRemoveOrg    = errors.New("cannot remove the org from the space")
+	// ErrCannotRemoveAuthority is returned for removing the space's authority
+	// from its members.
+	ErrCannotRemoveAuthority = errors.New("cannot remove the authority from the space")
+	// ErrSpaceAlreadyExists is returned for creating a space that exists.
 	ErrSpaceAlreadyExists = errors.New("space already exists")
 )
 
-func NewStore(
+// NewManager returns a manager over the given stores.
+func NewManager(
 	db *gorm.DB,
 	spaces spaces.Store,
 	perms perms.Store,
 	members *memberspace.Store,
-	hostDid syntax.DID,
-) *Store {
-	return &Store{
-		hostDid: hostDid,
-		members: members,
-		db:      db,
-		spaces:  spaces,
-		clock:   syntax.NewTIDClock(0),
-		perms:   perms,
-	}
+) *Manager {
+	return &Manager{db: db, spaces: spaces, perms: perms, members: members}
 }
 
-// WithTx implements [Store], returning a manager whose DB operations run on tx.
-func (m *Store) WithTx(tx *gorm.DB) *Store {
-	return &Store{
-		db:      tx,
-		spaces:  m.spaces,
-		perms:   m.perms,
-		members: m.members.WithTx(tx),
-		clock:   m.clock,
-		hostDid: m.hostDid,
-	}
+// WithTx returns a manager whose DB operations run on tx.
+func (m *Manager) WithTx(tx *gorm.DB) *Manager {
+	return &Manager{db: tx, spaces: m.spaces, perms: m.perms, members: m.members.WithTx(tx)}
 }
 
-// CreateSpace implements [Store].
-func (m *Store) CreateSpace(
+// CreateSpace creates a space owned by authority with the given policy, and
+// publishes the records the policy asks for, in one transaction.
+func (m *Manager) CreateSpace(
 	ctx context.Context,
-	creator syntax.DID,
+	authority syntax.DID,
 	spaceType syntax.NSID,
 	skey habitat_syntax.SpaceKey,
 	policy spaces.Policy,
 ) (habitat_syntax.SpaceURI, error) {
 	var uri habitat_syntax.SpaceURI
-	err := m.db.Transaction(func(tx *gorm.DB) error {
+	err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		uri, err = m.spaces.WithTx(tx).CreateSpace(ctx, m.hostDid, spaceType, skey, policy)
+		uri, err = m.spaces.WithTx(tx).CreateSpace(ctx, authority, spaceType, skey, policy)
 		if errors.Is(err, spaces.ErrSpaceAlreadyExists) {
 			return ErrSpaceAlreadyExists
 		} else if err != nil {
-			return fmt.Errorf("err creating space: %w", err)
+			return err
 		}
-
-		_, err = m.perms.WithTx(tx).
-			SetUserRelation(ctx, creator, uri, habitat_syntax.SpaceRoleOwner)
-		if err != nil {
-			return fmt.Errorf("err writing permissions: %w", err)
-		}
-		return nil
+		return m.republish(ctx, tx, uri)
 	})
 	if err != nil {
-		return "", fmt.Errorf("err creating space: %w", err)
+		return "", fmt.Errorf("create space: %w", err)
 	}
-
 	return uri, nil
 }
 
-// DeleteSpace implements [Store].
-func (m *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error {
+// DeleteSpace deletes the space, its relationship roles and its member list.
+func (m *Manager) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error {
 	// everything after this point is idempotent — use a transaction
 	err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		err := m.spaces.WithTx(tx).DeleteSpace(ctx, uri)
@@ -119,7 +100,7 @@ func (m *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) er
 }
 
 // ListMembers lists the space's members with their access.
-func (m *Store) ListMembers(
+func (m *Manager) ListMembers(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 ) ([]memberspace.Entry, error) {
@@ -131,13 +112,17 @@ func (m *Store) ListMembers(
 }
 
 // AddMember adds did to the space with read and write access.
-func (m *Store) AddMember(ctx context.Context, uri habitat_syntax.SpaceURI, did syntax.DID) error {
+func (m *Manager) AddMember(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	did syntax.DID,
+) error {
 	return m.PutMember(ctx, uri, did, memberspace.Member{Read: true, Write: true})
 }
 
 // PutMember adds did to the space with the given access, or changes its access
 // if it is a member already.
-func (m *Store) PutMember(
+func (m *Manager) PutMember(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	did syntax.DID,
@@ -153,8 +138,15 @@ func (m *Store) PutMember(
 	// TODO: there could be a race here between TOCTOU -- the space could get deleted by another process here.
 	// We need a way to detect this after the fact and clean it up.
 
+	previous, wasMember, err := m.members.GetMember(ctx, uri, did)
+	if err != nil {
+		return fmt.Errorf("err reading member: %w", err)
+	}
 	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := m.members.WithTx(tx).PutMember(ctx, uri, did, member); err != nil {
+			return err
+		}
+		if err := m.publishMember(ctx, tx, uri, did, &member); err != nil {
 			return err
 		}
 		roles := m.perms.WithTx(tx)
@@ -178,18 +170,33 @@ func (m *Store) PutMember(
 	if err != nil {
 		return fmt.Errorf("err adding member: %w", err)
 	}
+	if wasMember && previous.Write && !member.Write {
+		return m.revokeWriter(ctx, uri, did)
+	}
 	return nil
 }
 
-// RemoveMember implements [Store].
-// Semantics of RemoveMember is that the user is no longer part of the space, not in any role.
-func (m *Store) RemoveMember(
+// revokeWriter takes did out of the space's writer set, as a member that lost
+// write access must be (0016 says a host SHOULD).
+func (m *Manager) revokeWriter(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	did syntax.DID,
 ) error {
-	if did == uri.SpaceOwner() {
-		return ErrCannotRemoveOrg
+	if err := m.spaces.RemoveWriter(ctx, uri, did); err != nil {
+		return fmt.Errorf("err removing writer: %w", err)
+	}
+	return nil
+}
+
+// RemoveMember takes did out of the space, in every role.
+func (m *Manager) RemoveMember(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	did syntax.DID,
+) error {
+	if did == uri.SpaceAuthority() {
+		return ErrCannotRemoveAuthority
 	}
 
 	ok, err := m.spaces.CheckSpaceExists(ctx, uri)
@@ -203,15 +210,18 @@ func (m *Store) RemoveMember(
 		if err := m.members.WithTx(tx).DeleteMember(ctx, uri, did); err != nil {
 			return err
 		}
+		if err := m.publishMember(ctx, tx, uri, did, nil); err != nil {
+			return err
+		}
 		return m.perms.WithTx(tx).RevokeUser(ctx, did, uri)
 	})
 	if err != nil {
 		return fmt.Errorf("err removing member: %w", err)
 	}
-	return nil
+	return m.revokeWriter(ctx, uri, did)
 }
 
-func (m *Store) IsMember(
+func (m *Manager) IsMember(
 	ctx context.Context,
 	org syntax.DID,
 	uri habitat_syntax.SpaceURI,
@@ -228,7 +238,7 @@ func (m *Store) IsMember(
 // relationship roles members were recorded under before the list existed.
 // Entries already in the list are left alone, so it is safe to run on every
 // start, and it does nothing once every memberspace has its list.
-func (m *Store) BackfillMembers(ctx context.Context) error {
+func (m *Manager) BackfillMembers(ctx context.Context) error {
 	var rows []struct {
 		Owner  syntax.DID
 		Type   syntax.NSID

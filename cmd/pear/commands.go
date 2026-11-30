@@ -58,7 +58,7 @@ func migrate(ctx context.Context, cmd *cli.Command) error {
 	// Memberspaces recorded their members as relationship roles before the
 	// native member list existed; copy them over. This is repeatable, so it
 	// runs with every migration until nothing reads the roles for membership.
-	if err := app.SimpleStore.BackfillMembers(ctx); err != nil {
+	if err := app.MemberManager.BackfillMembers(ctx); err != nil {
 		return fmt.Errorf("backfill memberspace members: %w", err)
 	}
 	return nil

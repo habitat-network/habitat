@@ -116,7 +116,7 @@ func (d *Deliverer) NotifyWrite(
 		return
 	}
 
-	d.fanout(ctx, space.SpaceOwner(), methodNotifyWrite, regs, body)
+	d.fanout(ctx, space.SpaceAuthority(), methodNotifyWrite, regs, body)
 }
 
 // NotifySpaceDeleted reliably delivers a notifySpaceDeleted to every syncer
@@ -266,7 +266,7 @@ func (d *Deliverer) attemptSpaceDeleted(
 	}
 	err = d.send(
 		ctx,
-		p.Space.SpaceOwner(),
+		p.Space.SpaceAuthority(),
 		p.Namespace.method(methodNotifySpaceDeleted),
 		p.Registration,
 		body,

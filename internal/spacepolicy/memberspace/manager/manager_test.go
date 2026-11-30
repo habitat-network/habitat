@@ -1,4 +1,4 @@
-package simplespace
+package manager_test
 
 import (
 	"testing"
@@ -11,6 +11,7 @@ import (
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -24,7 +25,15 @@ var (
 	groupType = syntax.NSID("network.habitat.group")
 )
 
-func newTestStore(t *testing.T) *Store {
+// testManager is a manager with the stores it was built over, for tests that
+// look behind it.
+type testManager struct {
+	*manager.Manager
+	spaces spaces.Store
+	perms  perms.Store
+}
+
+func newTestStore(t *testing.T) *testManager {
 	t.Helper()
 
 	db := pear_testutil.NewPearDB(t)
@@ -43,7 +52,11 @@ func newTestStore(t *testing.T) *Store {
 		opensocial_testutil.WithSpaceStore(spacesStore),
 	)
 	permsStore := perms.NewStore(db, spacesStore, fga, os)
-	return NewStore(db, spacesStore, permsStore, memberspace.NewStore(db), orgID)
+	return &testManager{
+		Manager: manager.NewManager(db, spacesStore, permsStore, memberspace.NewStore(db)),
+		spaces:  spacesStore,
+		perms:   permsStore,
+	}
 }
 
 func TestCreateSpace(t *testing.T) {
@@ -51,7 +64,7 @@ func TestCreateSpace(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"my-group",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -65,7 +78,7 @@ func TestCreateSpace_AutoSkey(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -79,7 +92,7 @@ func TestCreateSpace_Duplicate(t *testing.T) {
 
 	_, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"dup",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -88,92 +101,12 @@ func TestCreateSpace_Duplicate(t *testing.T) {
 
 	_, err = s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"dup",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
-	require.ErrorIs(t, err, ErrSpaceAlreadyExists)
-}
-
-func TestCreateSpace_OwnerIsMember(t *testing.T) {
-	s := newTestStore(t)
-
-	uri, err := s.CreateSpace(
-		t.Context(),
-		owner,
-		groupType,
-		"test",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-
-	isMember, err := s.IsMember(t.Context(), orgID, uri, owner)
-	require.NoError(t, err)
-	require.True(t, isMember)
-}
-
-func TestIsMember_Owner(t *testing.T) {
-	s := newTestStore(t)
-
-	uri, err := s.CreateSpace(
-		t.Context(),
-		owner,
-		groupType,
-		"test",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-
-	isMember, err := s.IsMember(t.Context(), orgID, uri, owner)
-	require.NoError(t, err)
-	require.True(t, isMember)
-}
-
-func TestIsMember_NonOwner(t *testing.T) {
-	s := newTestStore(t)
-
-	uri, err := s.CreateSpace(
-		t.Context(),
-		owner,
-		groupType,
-		"test",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-
-	isMember, err := s.IsMember(t.Context(), orgID, uri, alice)
-	require.NoError(t, err)
-	require.False(t, isMember)
-}
-
-func TestIsMember_NonExistentSpace(t *testing.T) {
-	s := newTestStore(t)
-
-	uri := habitat_syntax.ConstructSpaceURI(owner, groupType, "nonexistent")
-	isMember, err := s.IsMember(t.Context(), orgID, uri, alice)
-	require.NoError(t, err)
-	require.False(t, isMember)
-}
-
-func TestIsMember_FGAMember(t *testing.T) {
-	s := newTestStore(t)
-
-	uri, err := s.CreateSpace(
-		t.Context(),
-		owner,
-		groupType,
-		"test",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-
-	err = s.AddMember(t.Context(), uri, alice)
-	require.NoError(t, err)
-
-	isMember, err := s.IsMember(t.Context(), orgID, uri, alice)
-	require.NoError(t, err)
-	require.True(t, isMember)
+	require.ErrorIs(t, err, manager.ErrSpaceAlreadyExists)
 }
 
 func TestAddMember_DuplicateIsIdempotent(t *testing.T) {
@@ -181,7 +114,7 @@ func TestAddMember_DuplicateIsIdempotent(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"test",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -200,7 +133,7 @@ func TestAddMember_OwnerIsAlwaysMember(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"test",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -224,7 +157,7 @@ func TestRemoveMember(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"test",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -247,7 +180,7 @@ func TestRemoveMember_NotAMember(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"test",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -263,7 +196,7 @@ func TestRemoveMember_CanNotRemoveOrg(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"test",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -271,7 +204,7 @@ func TestRemoveMember_CanNotRemoveOrg(t *testing.T) {
 	require.NoError(t, err)
 
 	err = s.RemoveMember(t.Context(), uri, orgID)
-	require.ErrorIs(t, err, ErrCannotRemoveOrg)
+	require.ErrorIs(t, err, manager.ErrCannotRemoveAuthority)
 }
 
 func TestRemoveMember_CanRemoveOwner(t *testing.T) {
@@ -279,7 +212,7 @@ func TestRemoveMember_CanRemoveOwner(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"test",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -303,7 +236,7 @@ func TestDeleteSpace(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"to-delete",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -361,7 +294,7 @@ func TestDeleteSpace_RemovesFGATuples(t *testing.T) {
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"to-delete",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -393,11 +326,11 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 		opensocial_testutil.WithSpaceStore(spacesStore),
 	)
 	permsStore := perms.NewStore(db, spacesStore, fga, os)
-	s := NewStore(db, spacesStore, permsStore, memberspace.NewStore(db), orgID)
+	s := manager.NewManager(db, spacesStore, permsStore, memberspace.NewStore(db))
 
 	uri, err := s.CreateSpace(
 		t.Context(),
-		owner,
+		orgID,
 		groupType,
 		"doomed",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
@@ -406,7 +339,7 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 
 	require.NoError(t, s.DeleteSpace(t.Context(), uri))
 
-	ok, err := s.spaces.CheckSpaceExists(t.Context(), uri)
+	ok, err := spacesStore.CheckSpaceExists(t.Context(), uri)
 	require.NoError(t, err)
 	require.False(t, ok)
 }
@@ -415,7 +348,7 @@ func TestBackfillMembersCopiesRelationshipRoles(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	uri, err := s.CreateSpace(
-		ctx, owner, groupType, "backfill", spaces.Policy{Type: spaces.PolicyMemberSpace},
+		ctx, orgID, groupType, "backfill", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 	// Members as recorded before the native list existed: roles only.
@@ -441,7 +374,120 @@ func TestBackfillMembersCopiesRelationshipRoles(t *testing.T) {
 		"did:plc:reader": {Read: true},
 		"did:plc:writer": {Read: true, Write: true},
 		"did:plc:kept":   {Read: true},
-		// The creator of a host-owned space holds the owner role.
-		owner: {Read: true, Write: true},
 	}, got)
+}
+
+// publishedMembers returns the member records published in the space, by DID.
+func publishedMembers(
+	t *testing.T,
+	s *testManager,
+	uri habitat_syntax.SpaceURI,
+) map[string]map[string]any {
+	t.Helper()
+	collection := habitat_syntax.MemberspaceMemberCollection
+	records, err := s.spaces.ListRecords(t.Context(), uri, uri.SpaceAuthority(), &collection)
+	require.NoError(t, err)
+	got := map[string]map[string]any{}
+	for _, r := range records {
+		got[string(r.Rkey)] = r.Value
+	}
+	return got
+}
+
+func TestPublishMembersMirrorsTheMemberList(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(ctx, orgID, groupType, "published", spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublishPolicy: true, PublishMembers: true,
+	})
+	require.NoError(t, err)
+
+	policy := habitat_syntax.SpacePolicyCollection
+	records, err := s.spaces.ListRecords(ctx, uri, uri.SpaceAuthority(), &policy)
+	require.NoError(t, err)
+	require.Len(t, records, 1, "the policy is published when the space is created")
+
+	require.NoError(t, s.PutMember(ctx, uri, "did:plc:a", memberspace.Member{Read: true}))
+	require.NoError(
+		t,
+		s.PutMember(ctx, uri, "did:plc:b", memberspace.Member{Read: true, Write: true}),
+	)
+	require.Len(t, publishedMembers(t, s, uri), 2)
+	require.Equal(t, map[string]any{
+		"$type": "com.atproto.memberspace.member", "read": true, "write": false,
+	}, publishedMembers(t, s, uri)["did:plc:a"])
+
+	require.NoError(
+		t,
+		s.PutMember(ctx, uri, "did:plc:a", memberspace.Member{Read: true, Write: true}),
+	)
+	require.Equal(t, map[string]any{
+		"$type": "com.atproto.memberspace.member", "read": true, "write": true,
+	}, publishedMembers(t, s, uri)["did:plc:a"])
+
+	require.NoError(t, s.RemoveMember(ctx, uri, "did:plc:a"))
+	require.NotContains(t, publishedMembers(t, s, uri), "did:plc:a")
+}
+
+func TestRepublishFollowsThePolicy(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(ctx, orgID, groupType, "toggle", spaces.Policy{
+		Type: spaces.PolicyMemberSpace,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.PutMember(ctx, uri, "did:plc:a", memberspace.Member{Read: true}))
+	require.Empty(t, publishedMembers(t, s, uri), "nothing is published by default")
+
+	require.NoError(t, s.spaces.SetSpacePolicy(ctx, uri, spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublishMembers: true,
+	}))
+	require.NoError(t, s.Republish(ctx, uri))
+	require.Contains(t, publishedMembers(t, s, uri), "did:plc:a")
+
+	require.NoError(t, s.spaces.SetSpacePolicy(ctx, uri, spaces.Policy{
+		Type: spaces.PolicyMemberSpace,
+	}))
+	require.NoError(t, s.Republish(ctx, uri))
+	require.Empty(t, publishedMembers(t, s, uri), "turning publishing off removes the records")
+}
+
+func TestMemberLosingWriteLeavesTheWriterSet(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(ctx, orgID, groupType, "writers", spaces.Policy{
+		Type: spaces.PolicyMemberSpace,
+	})
+	require.NoError(t, err)
+	writer := syntax.DID("did:plc:writer")
+	require.NoError(t, s.PutMember(ctx, uri, writer, memberspace.Member{Read: true, Write: true}))
+	_, _, err = s.spaces.PutRecord(
+		ctx, uri, writer, "network.habitat.note", "a",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "hi"}),
+	)
+	require.NoError(t, err)
+
+	isWriter := func() bool {
+		_, repos, err := s.spaces.ListWritersSince(ctx, uri, "")
+		require.NoError(t, err)
+		for _, r := range repos {
+			if r.DID == writer && !r.Removed {
+				return true
+			}
+		}
+		return false
+	}
+	require.True(t, isWriter())
+	require.NoError(t, s.PutMember(ctx, uri, writer, memberspace.Member{Read: true}))
+	require.False(t, isWriter(), "dropping write removes the writer")
+
+	require.NoError(t, s.PutMember(ctx, uri, writer, memberspace.Member{Read: true, Write: true}))
+	_, _, err = s.spaces.PutRecord(
+		ctx, uri, writer, "network.habitat.note", "b",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "again"}),
+	)
+	require.NoError(t, err)
+	require.True(t, isWriter())
+	require.NoError(t, s.RemoveMember(ctx, uri, writer))
+	require.False(t, isWriter(), "removing the member removes the writer")
 }

@@ -26,13 +26,13 @@ func (p *PearServer) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r)
 	if !ok {
 		return
 	}
-	err := p.simpleStore.DeleteSpace(ctx, spaceURI)
+	err := p.memberManager.DeleteSpace(ctx, spaceURI)
 	if errors.Is(err, spaces.ErrReservedSpace) {
 		httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 		return

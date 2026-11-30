@@ -12,9 +12,9 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -54,7 +54,7 @@ func (p *PearServer) PutMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	for i, did := range dids {
 		member := memberspace.Member{Read: input.Members[i].Read, Write: input.Members[i].Write}
-		err := p.simpleStore.PutMember(ctx, spaceURI, did, member)
+		err := p.memberManager.PutMember(ctx, spaceURI, did, member)
 		if errors.Is(err, spaces.ErrSpaceNotFound) {
 			httpx.WriteSpaceNotFound(ctx, w, err)
 			return
@@ -89,13 +89,13 @@ func (p *PearServer) RemoveMembers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, did := range dids {
-		err := p.simpleStore.RemoveMember(ctx, spaceURI, did)
+		err := p.memberManager.RemoveMember(ctx, spaceURI, did)
 		if errors.Is(err, spaces.ErrNotAMember) {
 			continue
 		} else if errors.Is(err, spaces.ErrSpaceNotFound) {
 			httpx.WriteSpaceNotFound(ctx, w, err)
 			return
-		} else if errors.Is(err, simplespace.ErrCannotRemoveOrg) {
+		} else if errors.Is(err, manager.ErrCannotRemoveAuthority) {
 			httpx.WriteInvalidRequest(ctx, w, "cannot remove org", err)
 			return
 		} else if err != nil {
@@ -122,7 +122,7 @@ func (p *PearServer) authorizeMemberChange(
 		return "", false
 	}
 	if _, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r); !ok {
 		return "", false

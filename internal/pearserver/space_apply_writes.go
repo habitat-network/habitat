@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
+
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/comatproto"
@@ -51,9 +52,9 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 	if !p.validateRecordWriter(w, r, spaceURI, repo) {
 		return
 	}
-	inbox := spaceURI.SpaceType() == atgrp.InboxSpaceType
 
 	writes := make([]spaces.Write, len(input.Writes))
+	inbox := spaceURI.SpaceType() == atgrp.InboxSpaceType
 	now := time.Now()
 	for i, raw := range input.Writes {
 		write, err := parseApplyWritesOp(raw)
@@ -66,8 +67,11 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if write.Action != spaces.WriteDelete {
-				value, err := atdata.UnmarshalCBOR(write.Value)
-				if err != nil || atgrp.ValidateInviteRecord(value, now) != nil {
+				value, err := atdata.UnmarshalCBOR(write.Value.CBOR())
+				if err == nil {
+					err = atgrp.ValidateInviteRecord(value, now)
+				}
+				if err != nil {
 					httpx.WriteInvalidRequest(ctx, w, "invalid invite record", err)
 					return
 				}

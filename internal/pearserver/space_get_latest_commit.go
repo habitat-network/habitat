@@ -25,11 +25,7 @@ func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cred, ok := p.validator.Request(
-		authn.WithMethods(
-			authn.ValidatorMethodOAuth,
-			authn.ValidatorMethodServiceAuth,
-			authn.ValidatorMethodSpaceCredential,
-		),
+		specAuth(r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
 		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r)
 	if !ok {

@@ -23,11 +23,7 @@ func (p *PearServer) validateRecordWriter(
 		return p.validateInboxWriter(w, r, space, repo)
 	}
 	cred, ok := p.validator.Request(
-		authn.WithMethods(
-			authn.ValidatorMethodOAuth,
-			authn.ValidatorMethodServiceAuth,
-			authn.ValidatorMethodSpaceCredential,
-		),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(space, spacepolicy.ActionWrite),
 	).Validate(w, r)
 	if !ok {
@@ -47,7 +43,7 @@ func (p *PearServer) validateInboxWriter(
 ) bool {
 	ctx := r.Context()
 	cred, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return false
@@ -56,10 +52,18 @@ func (p *PearServer) validateInboxWriter(
 		httpx.WriteInvalidRequest(ctx, w, "can't write to other repo", nil)
 		return false
 	}
+	return p.checkInboxWriter(w, r, space, repo)
+}
+
+// checkInboxWriter checks custody and policy after authenticating the repo author.
+func (p *PearServer) checkInboxWriter(
+	w http.ResponseWriter, r *http.Request, space habitat_syntax.SpaceURI, repo syntax.DID,
+) bool {
+	ctx := r.Context()
 	if !p.requireLocalInboxAccount(w, r, repo) {
 		return false
 	}
-	if space != atgrp.InboxSpace(space.SpaceOwner()) {
+	if space != atgrp.InboxSpace(space.SpaceAuthority()) {
 		httpx.WriteSpaceNotFound(ctx, w, spaces.ErrSpaceNotFound)
 		return false
 	}
@@ -121,29 +125,24 @@ func (p *PearServer) validateRecordReader(
 	repo syntax.DID,
 	collection syntax.NSID,
 ) (*authn.CredentialInfo, bool) {
-	if space.SpaceType() == atgrp.InboxSpaceType && space.Skey() == "self" &&
+	if space.SpaceType() == atgrp.InboxSpaceType && space.SpaceKey() == "self" &&
 		collection == atgrp.InviteCollection {
-		cred, ok := p.validator.Request(authn.WithMethods(
+		cred, ok := p.validator.Request(specAuth(r,
 			authn.ValidatorMethodOAuth,
-			authn.ValidatorMethodServiceAuth,
 			authn.ValidatorMethodSpaceCredential,
 		)).Validate(w, r)
 		if !ok {
 			return nil, false
 		}
 		if cred.Space == space ||
-			(cred.Space == "" && (cred.Subject == space.SpaceOwner() || cred.Subject == repo)) {
+			(cred.Space == "" && (cred.Subject == space.SpaceAuthority() || cred.Subject == repo)) {
 			return cred, true
 		}
 		httpx.WriteSpaceNotFound(r.Context(), w, spaces.ErrSpaceNotFound)
 		return nil, false
 	}
 	return p.validator.Request(
-		authn.WithMethods(
-			authn.ValidatorMethodOAuth,
-			authn.ValidatorMethodServiceAuth,
-			authn.ValidatorMethodSpaceCredential,
-		),
+		specAuth(r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
 		authn.WithSpace(space, spacepolicy.ActionRead),
 	).Validate(w, r)
 }

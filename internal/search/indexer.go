@@ -602,7 +602,7 @@ func spaceAccess(
 		return Access{}, fmt.Errorf("list readers: %w", err)
 	}
 	access := Access{Principals: Principals{Users: users}}
-	rec, err := source.GetRecord(ctx, space, space.SpaceOwner(), accessCollection, "self")
+	rec, err := source.GetRecord(ctx, space, space.SpaceAuthority(), accessCollection, "self")
 	if errors.Is(err, spaces.ErrRecordNotFound) {
 		return access, nil
 	}
@@ -620,7 +620,7 @@ func spaceAccess(
 	}
 	for _, role := range record.Roles {
 		access.CommunityRoles = append(access.CommunityRoles,
-			CommunityRole{Community: space.SpaceOwner(), Role: role})
+			CommunityRole{Community: space.SpaceAuthority(), Role: role})
 	}
 	return access, nil
 }
