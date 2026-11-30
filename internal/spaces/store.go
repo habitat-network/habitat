@@ -57,8 +57,7 @@ type deletedSpace struct {
 }
 
 type spaceRecord struct {
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key
 	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
 	Repo       syntax.DID              `gorm:"primaryKey"`
 	Collection syntax.NSID             `gorm:"primaryKey"`
@@ -85,8 +84,7 @@ type spaceRecord struct {
 // re-inserting the ones extracted from its new value on every write.
 type blobRef struct {
 	Cid string `gorm:"primaryKey"`
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key
 	SpaceRef   habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
 	Repo       syntax.DID              `gorm:"primaryKey"`
 	Collection syntax.NSID             `gorm:"primaryKey"`
@@ -107,8 +105,7 @@ type blobRef struct {
 // records; only ListRepos, which just reports the repo set and its last-known
 // digest, reads Hash directly for such a row.
 type spaceRepo struct {
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key
 	SpaceRef habitat_syntax.SpaceRef `gorm:"embedded;embeddedPrefix:space_"`
 	Repo     syntax.DID              `gorm:"primaryKey"`
 	Hash     []byte
