@@ -98,9 +98,21 @@ func matchURIs(page search.Page) []habitat_syntax.SpaceRecordURI {
 func TestSearcherSearchesWhatTheCallerCanRead(t *testing.T) {
 	idx, store, communities, searcher := setupSearcher(t)
 	ctx := t.Context()
-	a, err := store.CreateSpace(ctx, searchOrg, searchType, "a")
+	a, err := store.CreateSpace(
+		ctx,
+		searchOrg,
+		searchType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	b, err := store.CreateSpace(ctx, searchOrg, searchType, "b")
+	b, err := store.CreateSpace(
+		ctx,
+		searchOrg,
+		searchType,
+		"b",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	byUser := putIndexed(t, idx, store, a, "k1", "apple pie", readers("did:plc:alice"))
 	byRole := putIndexed(t, idx, store, b, "k1", "apple tart", search.Access{
@@ -145,7 +157,13 @@ func TestSearcherSearchesWhatTheCallerCanRead(t *testing.T) {
 func TestSearcherDropsRecordsDeletedSinceIndexing(t *testing.T) {
 	idx, store, _, searcher := setupSearcher(t)
 	ctx := t.Context()
-	space, err := store.CreateSpace(ctx, searchOrg, searchType, "a")
+	space, err := store.CreateSpace(
+		ctx,
+		searchOrg,
+		searchType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	kept := putIndexed(t, idx, store, space, "k1", "apple pie", readers("did:plc:alice"))
 	putIndexed(t, idx, store, space, "k2", "apple tart", readers("did:plc:alice"))

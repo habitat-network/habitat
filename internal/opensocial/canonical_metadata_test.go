@@ -18,9 +18,13 @@ func TestProjectCanonicalMetadata(t *testing.T) {
 	ctx := t.Context()
 	store := spaces_testutil.NewTestStore(t)
 	group := syntax.DID("did:web:example.com")
-	legacy, err := store.CreateSpace(ctx, group, AboutSpaceType, "self")
+	legacy, err := store.CreateSpace(
+		ctx, group, AboutSpaceType, "self", spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
-	meta, err := store.CreateSpace(ctx, group, "org.atgrp.meta", "self")
+	meta, err := store.CreateSpace(
+		ctx, group, "org.atgrp.meta", "self", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	cid, size, err := spaces_testutil.NewTestBlobStore(t).
@@ -99,7 +103,9 @@ func TestLegacyCanonicalAboutMissingProfile(t *testing.T) {
 	ctx := t.Context()
 	store := spaces_testutil.NewTestStore(t)
 	group := syntax.DID("did:web:example.com")
-	_, err := store.CreateSpace(ctx, group, AboutSpaceType, "self")
+	_, err := store.CreateSpace(
+		ctx, group, AboutSpaceType, "self", spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
 	_, err = (&Store{spacesStore: store}).legacyCanonicalAbout(ctx, group)
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound)

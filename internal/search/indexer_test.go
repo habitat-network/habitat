@@ -230,7 +230,13 @@ func recordURI(space habitat_syntax.SpaceURI, rkey string) habitat_syntax.SpaceR
 func TestIndexerFollowsWritesAndDeletes(t *testing.T) {
 	it := setupIndexer(t)
 	ctx := t.Context()
-	space, err := it.store.CreateSpace(ctx, testOrg, testType, "a")
+	space, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	put(t, it.store, space, "k1", "first draft")
@@ -259,7 +265,13 @@ func TestIndexerFollowsWritesAndDeletes(t *testing.T) {
 func TestIndexerSkipsRecordsWithoutText(t *testing.T) {
 	it := setupIndexer(t)
 	ctx := t.Context()
-	space, err := it.store.CreateSpace(ctx, testOrg, testType, "a")
+	space, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	put(t, it.store, space, "k1", "has text")
@@ -282,7 +294,13 @@ func TestIndexerSkipsRecordsWithoutText(t *testing.T) {
 func TestIndexerPagesThroughRepo(t *testing.T) {
 	it := setupIndexer(t)
 	ctx := t.Context()
-	space, err := it.store.CreateSpace(ctx, testOrg, testType, "a")
+	space, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	writes := make([]spaces.Write, opsPageSize+5)
@@ -302,7 +320,13 @@ func TestIndexerPagesThroughRepo(t *testing.T) {
 func TestIndexerSkipsReservedCollections(t *testing.T) {
 	it := setupIndexer(t)
 	ctx := t.Context()
-	space, err := it.store.CreateSpace(ctx, testOrg, testType, "a")
+	space, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	_, _, err = it.store.PutRecord(ctx, space, testRepo, habitat_syntax.AppAccessCollection, "app",
@@ -320,9 +344,21 @@ func TestIndexerSkipsReservedCollections(t *testing.T) {
 func TestIndexerIndexesAccess(t *testing.T) {
 	it := setupIndexer(t)
 	ctx := t.Context()
-	space, err := it.store.CreateSpace(ctx, testOrg, testType, "doc")
+	space, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"doc",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	team, err := it.store.CreateSpace(ctx, testOrg, testType, "team")
+	team, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"team",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	put(t, it.store, space, "k1", "plans")
 	it.drain(ctx)
@@ -383,7 +419,13 @@ func TestIndexerIndexesAccess(t *testing.T) {
 	})
 
 	t.Run("an about space is public", func(t *testing.T) {
-		about, err := it.store.CreateSpace(ctx, testOrg, opensocial.AboutSpaceType, "self")
+		about, err := it.store.CreateSpace(
+			ctx,
+			testOrg,
+			opensocial.AboutSpaceType,
+			"self",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 		put(t, it.store, about, "k1", "hello")
 		it.drain(ctx)
@@ -394,9 +436,21 @@ func TestIndexerIndexesAccess(t *testing.T) {
 func TestIndexerSweepCatchesUp(t *testing.T) {
 	it := setupIndexer(t)
 	ctx := t.Context()
-	space, err := it.store.CreateSpace(ctx, testOrg, testType, "a")
+	space, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	gone, err := it.store.CreateSpace(ctx, testOrg, testType, "gone")
+	gone, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"gone",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	put(t, it.store, space, "k1", "kept")
 	put(t, it.store, gone, "k1", "deleted with its space")
@@ -427,7 +481,13 @@ func TestIndexerSweepCatchesUp(t *testing.T) {
 func TestIndexerRunIndexesUntilCancelled(t *testing.T) {
 	it := setupIndexer(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	space, err := it.store.CreateSpace(ctx, testOrg, testType, "a")
+	space, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	// Written before Run starts, so only the startup sweep finds it.
 	put(t, it.store, space, "k1", "before")
@@ -450,7 +510,13 @@ func TestIndexerIndexesBlobContent(t *testing.T) {
 	blobs := spaces_testutil.NewTestBlobStore(t)
 	it.x.blobs = blobs
 	ctx := t.Context()
-	space, err := it.store.CreateSpace(ctx, testOrg, testType, "a")
+	space, err := it.store.CreateSpace(
+		ctx,
+		testOrg,
+		testType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	upload := func(mimeType, body string) map[string]any {

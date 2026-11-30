@@ -42,7 +42,13 @@ func setupReindex(t *testing.T) *reindexTest {
 		spaces_testutil.WithDB(gdb), spaces_testutil.WithFGA(fga))
 	social := opensocial_testutil.NewTestStore(t,
 		opensocial_testutil.WithDB(gdb), opensocial_testutil.WithSpaceStore(store))
-	space, err := store.CreateSpace(t.Context(), searchOrg, searchType, "a")
+	space, err := store.CreateSpace(
+		t.Context(),
+		searchOrg,
+		searchType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	return &reindexTest{
 		uid:   searchtest.NewUID(t),

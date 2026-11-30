@@ -8,6 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	atgrp_policy "github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -20,6 +21,24 @@ type Access struct {
 	Permissions PermissionSet
 	group       syntax.DID
 	assignable  map[string]bool
+}
+
+var _ atgrp_policy.Roles = (*Store)(nil)
+
+// MemberRoles implements the Atmosphere Groups policy's live role source.
+// Confirmation is for the roster, and defaults are selected only on admission.
+func (s *Store) MemberRoles(
+	ctx context.Context, group, member syntax.DID,
+) ([]atgrp_policy.RoleID, error) {
+	access, err := s.LoadAccess(ctx, group, member)
+	if err != nil {
+		return nil, err
+	}
+	var held []atgrp_policy.RoleID
+	for _, id := range access.Roles {
+		held = append(held, atgrp_policy.RoleID(id))
+	}
+	return held, nil
 }
 
 // LoadAccess reads current access from the group-authored membership and role

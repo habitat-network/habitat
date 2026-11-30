@@ -24,9 +24,10 @@ func TestTransactionNotifications(t *testing.T) {
 		spaces_testutil.WithDB(db),
 		spaces_testutil.WithNotifier(notifications),
 	)
-	uri, err := s.CreateSpace(ctx, orgID, groupType, "notifications")
+	initialPolicy := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	uri, err := s.CreateSpace(ctx, orgID, groupType, "notifications", initialPolicy)
 	require.NoError(t, err)
-	toDelete, err := s.CreateSpace(ctx, orgID, groupType, "to-delete")
+	toDelete, err := s.CreateSpace(ctx, orgID, groupType, "to-delete", initialPolicy)
 	require.NoError(t, err)
 
 	const collection = syntax.NSID("com.example.notification")
@@ -120,7 +121,8 @@ func TestTransactionRejectsUnmanagedParent(t *testing.T) {
 	ctx := t.Context()
 	db := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	uri, err := s.CreateSpace(ctx, orgID, groupType, "unmanaged")
+	initialPolicy := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	uri, err := s.CreateSpace(ctx, orgID, groupType, "unmanaged", initialPolicy)
 	require.NoError(t, err)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		err := spaces.Transaction(ctx, tx, func(*gorm.DB) error {
@@ -135,7 +137,7 @@ func TestTransactionRejectsUnmanagedParent(t *testing.T) {
 	}))
 	policy, err := s.GetSpacePolicy(ctx, uri)
 	require.NoError(t, err)
-	require.Equal(t, spaces.DefaultPolicy(), policy)
+	require.Equal(t, initialPolicy, policy)
 
 	require.NoError(
 		t,

@@ -2,6 +2,7 @@ package opensocial_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -11,11 +12,14 @@ import (
 	"gorm.io/gorm"
 
 	group_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/hive"
 	notify_testutil "github.com/habitat-network/habitat/internal/notify/testutil"
 	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/opensocial/testutil"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	atgrp_policy "github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -58,7 +62,15 @@ func TestNewCanonicalGroup(t *testing.T) {
 		record, err := s.SpaceStore.GetRecord(ctx, uri, group, "com.atproto.space.policy", "self")
 		require.NoError(t, err)
 		require.Equal(t, "com.atproto.space.policy", record.Value["$type"])
-		require.Equal(t, spaces.PolicyAtgrp, record.Value["policy"].(map[string]any)["$type"])
+		raw, err := json.Marshal(record.Value["policy"])
+		require.NoError(t, err)
+		published, err := spaces.ParsePolicy(raw)
+		require.NoError(t, err)
+		require.Equal(t, policy, published)
+		_, err = s.SpaceStore.GetRecord(
+			ctx, uri, group, "com.atproto.memberspace.member", syntax.RecordKey(creator),
+		)
+		require.ErrorIs(t, err, spaces.ErrRecordNotFound, "the private seed must not publish")
 	}
 	about, err := s.SpaceStore.GetRecord(ctx, meta, group, "org.atgrp.about", "self")
 	require.NoError(t, err)
@@ -83,6 +95,27 @@ func TestNewCanonicalGroup(t *testing.T) {
 	require.Contains(t, membership.Value["roles"], "admin")
 	_, err = s.SpaceStore.GetRecord(ctx, members, creator, "org.atgrp.confirmation", "self")
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "the creator's PDS owns this record")
+	registry, err := spacepolicy.NewRegistry(atgrp_policy.New(atgrp.NewStore(s.DB, s.SpaceStore)))
+	require.NoError(t, err)
+	enforcer := spacepolicy.NewEnforcer(s.SpaceStore, registry, spacepolicy.SpaceOwnerAuthority{})
+	for _, tc := range []struct {
+		uri    habitat_syntax.SpaceURI
+		did    syntax.DID
+		action spacepolicy.Action
+		allow  bool
+	}{
+		{meta, creator, spacepolicy.ActionRead, true},
+		{meta, creator, spacepolicy.ActionWrite, false},
+		{members, creator, spacepolicy.ActionWrite, true},
+		{members, group, spacepolicy.ActionManage, true},
+		{members, syntax.DID("did:plc:outsider"), spacepolicy.ActionRead, false},
+	} {
+		decision, err := enforcer.Authorize(ctx, spacepolicy.Request{
+			Space: tc.uri, Actor: spacepolicy.UserActor{DID: tc.did}, Action: tc.action,
+		})
+		require.NoError(t, err)
+		require.Equal(t, tc.allow, decision.Allowed, "%s %s %s", tc.did, tc.action, tc.uri)
+	}
 	_, err = s.NewCanonicalGroup(
 		ctx,
 		"workshop",
@@ -103,7 +136,8 @@ func TestIsCanonicalGroupRejectsLegacyAndPartialGroups(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, canonical)
 
-	meta, err := s.SpaceStore.CreateSpace(ctx, did, habitat_syntax.AtgrpMetaSpaceType, "self")
+	seed := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	meta, err := s.SpaceStore.CreateSpace(ctx, did, habitat_syntax.AtgrpMetaSpaceType, "self", seed)
 	require.NoError(t, err)
 	require.NoError(
 		t,
@@ -114,7 +148,9 @@ func TestIsCanonicalGroupRejectsLegacyAndPartialGroups(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyAtgrp},
 		),
 	)
-	members, err := s.SpaceStore.CreateSpace(ctx, did, habitat_syntax.AtgrpMembersSpaceType, "self")
+	members, err := s.SpaceStore.CreateSpace(
+		ctx, did, habitat_syntax.AtgrpMembersSpaceType, "self", seed,
+	)
 	require.NoError(t, err)
 	canonical, err = s.IsCanonicalGroup(ctx, did)
 	require.NoError(t, err)
@@ -134,7 +170,7 @@ func TestIsCanonicalGroupRejectsLegacyAndPartialGroups(t *testing.T) {
 
 	foreign := syntax.DID("did:web:elsewhere.example")
 	for _, spaceType := range []syntax.NSID{habitat_syntax.AtgrpMetaSpaceType, habitat_syntax.AtgrpMembersSpaceType} {
-		uri, err := s.SpaceStore.CreateSpace(ctx, foreign, spaceType, "self")
+		uri, err := s.SpaceStore.CreateSpace(ctx, foreign, spaceType, "self", seed)
 		require.NoError(t, err)
 		require.NoError(
 			t,
@@ -156,6 +192,24 @@ func TestIsCanonicalGroupRejectsLegacyAndPartialGroups(t *testing.T) {
 }
 
 var errBootstrapWrite = errors.New("configured bootstrap write failure")
+
+type bootstrapNotifier struct {
+	notify_testutil.TestNotifier
+	onWrite func(habitat_syntax.SpaceURI)
+}
+
+func (n *bootstrapNotifier) NotifyWrite(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	rev syntax.TID,
+	hash []byte,
+	spaceRev syntax.TID,
+	prevSpaceRev syntax.TID,
+) {
+	n.TestNotifier.NotifyWrite(ctx, space, repo, rev, hash, spaceRev, prevSpaceRev)
+	n.onWrite(space)
+}
 
 type failingGroupBootstrap struct {
 	spaces.Store
@@ -184,13 +238,25 @@ func (s failingGroupBootstrap) ApplyWrites(
 func TestNewCanonicalGroupRollsBack(t *testing.T) {
 	ctx := t.Context()
 	db := db_testutil.NewDB(t, opensocial.Models(), spaces.Models(), hive.Models())
-	notifications := &notify_testutil.TestNotifier{}
+	notifications := &bootstrapNotifier{}
 	spaceStore := spaces_testutil.NewTestStore(
 		t,
 		spaces_testutil.WithDB(db),
 		spaces_testutil.WithNotifier(notifications),
 	)
 	s := testutil.NewTestStore(t, testutil.WithDB(db), testutil.WithSpaceStore(spaceStore))
+	notifications.onWrite = func(space habitat_syntax.SpaceURI) {
+		group := space.SpaceOwner()
+		canonical, err := s.IsCanonicalGroup(ctx, group)
+		require.NoError(t, err)
+		require.True(t, canonical, "notifications must wait for the bootstrap commit")
+		for _, typ := range []syntax.NSID{habitat_syntax.AtgrpMetaSpaceType, habitat_syntax.AtgrpMembersSpaceType} {
+			uri := habitat_syntax.ConstructSpaceURI(group, typ, "self")
+			policy, err := s.SpaceStore.GetSpacePolicy(ctx, uri)
+			require.NoError(t, err)
+			require.Equal(t, spaces.PolicyAtgrp, policy.Type, "the private seed is private")
+		}
+	}
 	var failedGroup syntax.DID
 	failing, err := opensocial.NewStore(
 		s.DB,
@@ -210,11 +276,17 @@ func TestNewCanonicalGroupRollsBack(t *testing.T) {
 	_, err = s.Hive.LookupDID(ctx, failedGroup)
 	require.ErrorIs(t, err, identity.ErrDIDNotFound)
 	for _, spaceType := range []syntax.NSID{habitat_syntax.AtgrpMetaSpaceType, habitat_syntax.AtgrpMembersSpaceType} {
-		_, err := s.SpaceStore.GetSpacePolicy(
-			ctx,
-			habitat_syntax.ConstructSpaceURI(failedGroup, spaceType, "self"),
-		)
+		uri := habitat_syntax.ConstructSpaceURI(failedGroup, spaceType, "self")
+		_, err := s.SpaceStore.GetSpacePolicy(ctx, uri)
 		require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
+		_, err = s.SpaceStore.GetRecord(
+			ctx,
+			uri,
+			failedGroup,
+			habitat_syntax.SpacePolicyCollection,
+			"self",
+		)
+		require.ErrorIs(t, err, spaces.ErrRecordNotFound)
 	}
 	canonical, err := s.IsCanonicalGroup(ctx, failedGroup)
 	require.NoError(t, err)

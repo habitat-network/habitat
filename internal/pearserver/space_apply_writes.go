@@ -13,6 +13,7 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -48,7 +49,7 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 			authn.ValidatorMethodServiceAuth,
 			authn.ValidatorMethodSpaceCredential,
 		),
-		authn.WithSpace(spaceURI, habitat_syntax.SpaceRoleWriter),
+		authn.WithSpace(spaceURI, spacepolicy.ActionWrite),
 	).Validate(w, r)
 	if !ok {
 		return

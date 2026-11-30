@@ -29,7 +29,7 @@ func (p *PearServer) DeleteRelation(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(uri.SpaceURI(), habitat_syntax.SpaceRoleManager),
+		authn.WithSpaceRole(uri.SpaceURI(), habitat_syntax.SpaceRoleManager),
 	).Validate(w, r); !ok {
 		return
 	}
