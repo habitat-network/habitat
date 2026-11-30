@@ -104,7 +104,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		for _, nsid := range []string{"com.atproto.space.listRepoOps", "network.habitat.space.listRepoOps"} {
 			req := httptest.NewRequest(http.MethodGet, "/xrpc/"+nsid+"?"+url.Values{
 				"space": {uri.String()}, "repo": {owner.String()},
-			}.Encode(), nil)
+			}.Encode(), http.NoBody)
 			res := httpx_testutil.NewTestXRPCClient(t).Do(ts.Server.ListRepoOps, req)
 			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 			var out struct {
