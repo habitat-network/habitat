@@ -23,18 +23,18 @@ func TestConstructSpaceURI(t *testing.T) {
 	uri := ConstructSpaceURI("did:plc:abc123", "network.habitat.space", "my-space")
 	require.Equal(t, SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space"), uri)
 	require.Equal(t, "at://did:plc:abc123/space/network.habitat.space/my-space", uri.String())
-	require.Equal(t, "did:plc:abc123", uri.SpaceOwner().String())
+	require.Equal(t, "did:plc:abc123", uri.SpaceAuthority().String())
 	require.Equal(t, "network.habitat.space", uri.SpaceType().String())
-	require.Equal(t, SpaceKey("my-space"), uri.Skey())
+	require.Equal(t, SpaceKey("my-space"), uri.SpaceKey())
 }
 
 func TestParseSpaceURI(t *testing.T) {
 	t.Run("valid", func(t *testing.T) {
 		uri, err := ParseSpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space_1")
 		require.NoError(t, err)
-		require.Equal(t, "did:plc:abc123", uri.SpaceOwner().String())
+		require.Equal(t, "did:plc:abc123", uri.SpaceAuthority().String())
 		require.Equal(t, "network.habitat.space", uri.SpaceType().String())
-		require.Equal(t, SpaceKey("my-space_1"), uri.Skey())
+		require.Equal(t, SpaceKey("my-space_1"), uri.SpaceKey())
 	})
 
 	t.Run("too long", func(t *testing.T) {
@@ -58,9 +58,9 @@ func TestParseSpaceURI(t *testing.T) {
 			SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space_1"),
 			uri,
 		)
-		require.Equal(t, "did:plc:abc123", uri.SpaceOwner().String())
+		require.Equal(t, "did:plc:abc123", uri.SpaceAuthority().String())
 		require.Equal(t, "network.habitat.space", uri.SpaceType().String())
-		require.Equal(t, SpaceKey("my-space_1"), uri.Skey())
+		require.Equal(t, SpaceKey("my-space_1"), uri.SpaceKey())
 	})
 
 	// A URI in the at:space/ form the spaces alpha PDS now uses parses, and is
@@ -73,7 +73,7 @@ func TestParseSpaceURI(t *testing.T) {
 			SpaceURI("at://did:plc:abc123/space/network.habitat.space/my-space_1"),
 			uri,
 		)
-		require.Equal(t, "did:plc:abc123", uri.SpaceOwner().String())
+		require.Equal(t, "did:plc:abc123", uri.SpaceAuthority().String())
 	})
 
 	t.Run("missing space segment", func(t *testing.T) {
@@ -94,14 +94,14 @@ func TestParseSpaceURI(t *testing.T) {
 
 func TestSpaceURIAccessorsReturnEmptyForInvalidURI(t *testing.T) {
 	uri := SpaceURI("not-a-space-uri")
-	require.Empty(t, uri.SpaceOwner())
+	require.Empty(t, uri.SpaceAuthority())
 	require.Empty(t, uri.SpaceType())
-	require.Empty(t, uri.Skey())
+	require.Empty(t, uri.SpaceKey())
 
 	uri = SpaceURI("at://not-a-did/space/network.habitat.space/my-space")
-	require.Empty(t, uri.SpaceOwner())
+	require.Empty(t, uri.SpaceAuthority())
 	require.Equal(t, "network.habitat.space", uri.SpaceType().String())
-	require.Equal(t, SpaceKey("my-space"), uri.Skey())
+	require.Equal(t, SpaceKey("my-space"), uri.SpaceKey())
 
 	uri = SpaceURI("at://did:plc:abc123/space/not_a_nsid/my-space")
 	require.Empty(t, uri.SpaceType())

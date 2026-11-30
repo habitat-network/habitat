@@ -380,7 +380,7 @@ func spaceKeyCondition(spaces []habitat_syntax.SpaceURI) (string, []any) {
 	args := make([]any, 0, 3*len(spaces))
 	for i, space := range spaces {
 		conds[i] = "(owner = ? AND type = ? AND skey = ?)"
-		args = append(args, space.SpaceOwner(), space.SpaceType(), space.Skey())
+		args = append(args, space.SpaceAuthority(), space.SpaceType(), space.SpaceKey())
 	}
 	return "(" + strings.Join(conds, " OR ") + ")", args
 }

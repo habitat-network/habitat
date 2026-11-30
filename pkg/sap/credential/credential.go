@@ -197,7 +197,7 @@ func (m *Manager) mint(
 		return spaceCred{}, fmt.Errorf("get delegation token: %w", err)
 	}
 	attestation, err := m.attester.NewClientAssertion(
-		space.SpaceOwner().String() + "#atproto_pds",
+		space.SpaceAuthority().String() + "#atproto_pds",
 	)
 	if err != nil {
 		return spaceCred{}, fmt.Errorf("sign client attestation: %w", err)
@@ -303,7 +303,7 @@ func (m *Manager) invalidate(space habitat_syntax.SpaceURI, token string) {
 // records live in its owner's repo, so that owner's own habitat instance is
 // the only host that can mint (and later verify) a credential for it.
 func (m *Manager) hostForSpace(ctx context.Context, space habitat_syntax.SpaceURI) (string, error) {
-	owner := space.SpaceOwner()
+	owner := space.SpaceAuthority()
 	ident, err := m.dir.LookupDID(ctx, owner)
 	if err != nil {
 		return "", fmt.Errorf("lookup space owner %s: %w", owner, err)
@@ -343,7 +343,7 @@ func (m *Manager) ClientForSpace(
 	}
 	// The refresh transport sits above the signing one so a retried request,
 	// carrying a new credential, is signed again.
-	signed := signingTransport{base: m.httpc.Transport, key: key, authority: space.SpaceOwner()}
+	signed := signingTransport{base: m.httpc.Transport, key: key, authority: space.SpaceAuthority()}
 	httpc := *m.httpc
 	httpc.Transport = &refreshTransport{m: m, space: space, next: signed}
 	return &atclient.APIClient{

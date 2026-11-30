@@ -668,9 +668,9 @@ func (s *store) ListSpaces(
 func (s *store) CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error) {
 	var sp space
 	err := s.db.WithContext(ctx).
-		Where("owner = ?", uri.SpaceOwner()).
+		Where("owner = ?", uri.SpaceAuthority()).
 		Where("type = ?", uri.SpaceType()).
-		Where("skey = ?", uri.Skey()).
+		Where("skey = ?", uri.SpaceKey()).
 		First(&sp).Error
 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -689,7 +689,7 @@ func (s *store) SpaceRev(
 ) (syntax.TID, error) {
 	var sp space
 	err := s.db.WithContext(ctx).
-		Where("owner = ? AND type = ? AND skey = ?", uri.SpaceOwner(), uri.SpaceType(), uri.Skey()).
+		Where("owner = ? AND type = ? AND skey = ?", uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
 		First(&sp).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", ErrSpaceNotFound
@@ -704,7 +704,7 @@ func (s *store) IsSpaceDeleted(ctx context.Context, uri habitat_syntax.SpaceURI)
 	var count int64
 	err := s.db.WithContext(ctx).
 		Model(&deletedSpace{}).
-		Where("owner = ? AND type = ? AND skey = ?", uri.SpaceOwner(), uri.SpaceType(), uri.Skey()).
+		Where("owner = ? AND type = ? AND skey = ?", uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
 		Count(&count).Error
 	if err != nil {
 		return false, fmt.Errorf("check space deleted: %w", err)
@@ -803,14 +803,14 @@ func (s *store) advanceSpaceRev(
 	var sp space
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("owner = ? AND type = ? AND skey = ?",
-			uri.SpaceOwner(), uri.SpaceType(), uri.Skey()).
+			uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
 		First(&sp).Error; err != nil {
 		return "", "", fmt.Errorf("lock space: %w", err)
 	}
 	cur := s.clock.Next()
 	if err := tx.Model(&space{}).
 		Where("owner = ? AND type = ? AND skey = ?",
-			uri.SpaceOwner(), uri.SpaceType(), uri.Skey()).
+			uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
 		Update("rev", cur).Error; err != nil {
 		return "", "", fmt.Errorf("advance space rev: %w", err)
 	}
@@ -920,7 +920,7 @@ func (s *store) listRepos(
 	var sp space
 	err := s.db.WithContext(ctx).
 		Where("owner = ? AND type = ? AND skey = ?",
-			uri.SpaceOwner(), uri.SpaceType(), uri.Skey()).
+			uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
 		First(&sp).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", nil, ErrSpaceNotFound
@@ -1064,7 +1064,7 @@ func (s *store) ImportWriters(
 		// Revisions are TIDs, which sort in time order: only ever move up.
 		return tx.Model(&space{}).
 			Where("owner = ? AND type = ? AND skey = ? AND rev < ?",
-				uri.SpaceOwner(), uri.SpaceType(), uri.Skey(), newest).
+				uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey(), newest).
 			Update("rev", newest).Error
 	})
 }
@@ -1362,7 +1362,7 @@ func (s *store) RepoSnapshot(
 
 		var sp space
 		err := tx.
-			Where("owner = ? AND skey = ?", uri.SpaceOwner(), uri.Skey()).
+			Where("owner = ? AND skey = ?", uri.SpaceAuthority(), uri.SpaceKey()).
 			First(&sp).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrSpaceNotFound
@@ -1461,9 +1461,9 @@ func (s *store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 		deleteSpace := tx.
 			Where(
 				"owner = ? AND type = ? AND skey = ?",
-				uri.SpaceOwner(),
+				uri.SpaceAuthority(),
 				uri.SpaceType(),
-				uri.Skey(),
+				uri.SpaceKey(),
 			).
 			Delete(&space{})
 		if deleteSpace.Error != nil {
@@ -1481,9 +1481,9 @@ func (s *store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 			// A redeleted space is a new deletion, so it is sequenced again.
 			DoUpdates: clause.AssignmentColumns([]string{"deleted_at", "seq"}),
 		}).Create(&deletedSpace{
-			Owner:     uri.SpaceOwner(),
+			Owner:     uri.SpaceAuthority(),
 			Type:      uri.SpaceType(),
-			Skey:      uri.Skey(),
+			Skey:      uri.SpaceKey(),
 			DeletedAt: time.Now(),
 		}).Error
 	})

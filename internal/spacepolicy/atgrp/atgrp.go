@@ -121,7 +121,7 @@ func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy
 	if !ok || req.Action == spacepolicy.ActionManage {
 		return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 	}
-	held, err := c.roles.MemberRoles(ctx, req.Space.SpaceOwner(), did)
+	held, err := c.roles.MemberRoles(ctx, req.Space.SpaceAuthority(), did)
 	if err != nil {
 		return spacepolicy.Decision{}, fmt.Errorf("get member roles: %w", err)
 	}

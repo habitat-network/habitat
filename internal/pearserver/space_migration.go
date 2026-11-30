@@ -258,11 +258,11 @@ func (p *PearServer) importSpaceMeta(
 		}
 	} else {
 		// Anyone could otherwise claim a space under another account's name.
-		if caller != uri.SpaceOwner() {
+		if caller != uri.SpaceAuthority() {
 			return errNotSpaceAuthority
 		}
 		if _, err := p.spacesStore.CreateSpace(
-			ctx, uri.SpaceOwner(), uri.SpaceType(), uri.Skey(), meta.Policy,
+			ctx, uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey(), meta.Policy,
 		); err != nil {
 			return fmt.Errorf("create space: %w", err)
 		}

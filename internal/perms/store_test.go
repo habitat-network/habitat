@@ -181,7 +181,7 @@ func TestStoreCheckUserHasSpaceRoleImplicitAccess(t *testing.T) {
 	t.Run("space owner is an implicit owner without a stored tuple", func(t *testing.T) {
 		ok, err := s.CheckUserHasSpaceRole(
 			ctx,
-			space.SpaceOwner(),
+			space.SpaceAuthority(),
 			space,
 			habitat_syntax.SpaceRoleOwner,
 		)
@@ -192,7 +192,7 @@ func TestStoreCheckUserHasSpaceRoleImplicitAccess(t *testing.T) {
 	t.Run("space owner is an implicit reader too", func(t *testing.T) {
 		ok, err := s.CheckUserHasSpaceRole(
 			ctx,
-			space.SpaceOwner(),
+			space.SpaceAuthority(),
 			space,
 			habitat_syntax.SpaceRoleReader,
 		)
@@ -577,7 +577,7 @@ func TestStoreDeleteRelation(t *testing.T) {
 	t.Run("returns ErrRelationNotFound when no record exists at uri", func(t *testing.T) {
 		uri := habitat_syntax.ConstructSpaceRecordURI(
 			doc,
-			doc.SpaceOwner(),
+			doc.SpaceAuthority(),
 			habitat_syntax.UserRelationCollection,
 			syntax.RecordKey("nonexistent"),
 		)

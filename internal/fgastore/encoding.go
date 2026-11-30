@@ -46,7 +46,7 @@ func OrgMemberUsersetString(did syntax.DID) string {
 
 func OwnerContextualTuple(space habitat_syntax.SpaceURI) Tuple {
 	return Tuple{
-		User:     MemberUserString(space.SpaceOwner()),
+		User:     MemberUserString(space.SpaceAuthority()),
 		Relation: RelationSpaceOwner,
 		Object:   SpaceObjectKey(space),
 	}
