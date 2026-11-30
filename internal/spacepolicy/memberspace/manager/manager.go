@@ -14,23 +14,23 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// Manager runs a memberspace's lifecycle: creating and deleting spaces,
-// changing their members, and publishing the records its policy asks for. It
-// keeps the native member list and the relationship roles (which search
-// audiences and the relationship endpoints still read) in step.
+// Manager implements memberspace's own methods: changing a space's members and
+// publishing the member records its policy asks for. It keeps the native member
+// list and the relationship roles (which search audiences and the relationship
+// endpoints still read) in step. Creating, re-policying and deleting spaces is
+// the same for every policy, and goes through [spacepolicy.Lifecycle].
 type Manager struct {
 	db      *gorm.DB
 	spaces  spaces.Store
 	perms   perms.Store
 	members *memberspace.Store
+	publish *memberspace.Publisher
 }
 
 var (
 	// ErrCannotRemoveAuthority is returned for removing the space's authority
 	// from its members.
 	ErrCannotRemoveAuthority = errors.New("cannot remove the authority from the space")
-	// ErrSpaceAlreadyExists is returned for creating a space that exists.
-	ErrSpaceAlreadyExists = errors.New("space already exists")
 )
 
 // NewManager returns a manager over the given stores.
@@ -39,64 +39,16 @@ func NewManager(
 	spaces spaces.Store,
 	perms perms.Store,
 	members *memberspace.Store,
+	publish *memberspace.Publisher,
 ) *Manager {
-	return &Manager{db: db, spaces: spaces, perms: perms, members: members}
+	return &Manager{db: db, spaces: spaces, perms: perms, members: members, publish: publish}
 }
 
 // WithTx returns a manager whose DB operations run on tx.
 func (m *Manager) WithTx(tx *gorm.DB) *Manager {
-	return &Manager{db: tx, spaces: m.spaces, perms: m.perms, members: m.members.WithTx(tx)}
-}
-
-// CreateSpace creates a space owned by authority with the given policy, and
-// publishes the records the policy asks for, in one transaction.
-func (m *Manager) CreateSpace(
-	ctx context.Context,
-	authority syntax.DID,
-	spaceType syntax.NSID,
-	skey habitat_syntax.SpaceKey,
-	policy spaces.Policy,
-) (habitat_syntax.SpaceURI, error) {
-	var uri habitat_syntax.SpaceURI
-	err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var err error
-		uri, err = m.spaces.WithTx(tx).CreateSpace(ctx, authority, spaceType, skey, policy)
-		if errors.Is(err, spaces.ErrSpaceAlreadyExists) {
-			return ErrSpaceAlreadyExists
-		} else if err != nil {
-			return err
-		}
-		return m.republish(ctx, tx, uri)
-	})
-	if err != nil {
-		return "", fmt.Errorf("create space: %w", err)
+	return &Manager{
+		db: tx, spaces: m.spaces, perms: m.perms, members: m.members.WithTx(tx), publish: m.publish,
 	}
-	return uri, nil
-}
-
-// DeleteSpace deletes the space, its relationship roles and its member list.
-func (m *Manager) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error {
-	// everything after this point is idempotent — use a transaction
-	err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		err := m.spaces.WithTx(tx).DeleteSpace(ctx, uri)
-		if err != nil {
-			return fmt.Errorf("err deleting space: %w", err)
-		}
-
-		// delete all stored relations/permissions for this space
-		if err := m.perms.WithTx(tx).UnsafeRevokeAllSpaceRoles(ctx, uri); err != nil {
-			return fmt.Errorf("err deleting space permissions: %w", err)
-		}
-		if err := m.members.WithTx(tx).DeleteSpace(ctx, uri); err != nil {
-			return fmt.Errorf("err deleting space members: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("err deleting space: %w", err)
-	}
-
-	return nil
 }
 
 // ListMembers lists the space's members with their access.
@@ -146,7 +98,7 @@ func (m *Manager) PutMember(
 		if err := m.members.WithTx(tx).PutMember(ctx, uri, did, member); err != nil {
 			return err
 		}
-		if err := m.publishMember(ctx, tx, uri, did, &member); err != nil {
+		if err := m.publish.PublishMember(ctx, tx, uri, did, &member); err != nil {
 			return err
 		}
 		roles := m.perms.WithTx(tx)
@@ -210,7 +162,7 @@ func (m *Manager) RemoveMember(
 		if err := m.members.WithTx(tx).DeleteMember(ctx, uri, did); err != nil {
 			return err
 		}
-		if err := m.publishMember(ctx, tx, uri, did, nil); err != nil {
+		if err := m.publish.PublishMember(ctx, tx, uri, did, nil); err != nil {
 			return err
 		}
 		return m.perms.WithTx(tx).RevokeUser(ctx, did, uri)
@@ -221,9 +173,10 @@ func (m *Manager) RemoveMember(
 	return m.revokeWriter(ctx, uri, did)
 }
 
+// IsMember reports whether did holds at least the reader role in the space.
 func (m *Manager) IsMember(
 	ctx context.Context,
-	org syntax.DID,
+	_ syntax.DID,
 	uri habitat_syntax.SpaceURI,
 	did syntax.DID,
 ) (bool, error) {

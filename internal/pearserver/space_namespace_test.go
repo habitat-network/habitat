@@ -40,7 +40,7 @@ func TestServer_SpaceEndpointsEncodeRequestNamespace(t *testing.T) {
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
 	)
 	require.NoError(t, err)
-	simpleURI, err := ts.MemberManager.CreateSpace(
+	simpleURI, err := ts.SpaceLifecycle.Create(
 		t.Context(),
 		owner,
 		groupTp,

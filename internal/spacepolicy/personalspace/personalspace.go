@@ -16,7 +16,7 @@ import (
 const Type syntax.NSID = "com.atproto.personalspace.policy"
 
 // Policy is the personalspace [spacepolicy.Policy].
-type Policy struct{}
+type Policy struct{ spacepolicy.NoHooks }
 
 // New returns the personalspace policy.
 func New() Policy { return Policy{} }

@@ -42,14 +42,25 @@ func TestParsePolicy(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, spaces.Policy{Type: spaces.PolicyRelationSpace}, p)
 	})
-	t.Run("managedspace and unknown policies are unsupported", func(t *testing.T) {
-		for _, raw := range []string{
-			`{"$type":"com.atproto.managedspace.policy","managingApp":"did:web:x"}`,
-			`{"$type":"com.example.other"}`,
-		} {
-			_, err := spaces.ParsePolicy(json.RawMessage(raw))
-			require.ErrorIs(t, err, spaces.ErrUnsupportedPolicy)
+	t.Run("managedspace keeps its managing app and publishPolicy", func(t *testing.T) {
+		p, err := spaces.ParsePolicy(json.RawMessage(
+			`{"$type":"com.atproto.managedspace.policy","managingApp":"did:web:x#svc",` +
+				`"publishPolicy":true,"publicRead":true}`))
+		require.NoError(t, err)
+		require.Equal(t, spaces.Policy{
+			Type: spaces.PolicyManagedSpace, ManagingApp: "did:web:x#svc", PublishPolicy: true,
+		}, p)
+	})
+	t.Run("managedspace needs a did#serviceId managing app", func(t *testing.T) {
+		for _, app := range []string{"", "did:web:x", "not-a-did#svc"} {
+			_, err := spaces.ParsePolicy(json.RawMessage(
+				`{"$type":"com.atproto.managedspace.policy","managingApp":"` + app + `"}`))
+			require.ErrorIs(t, err, spaces.ErrInvalidPolicy, app)
 		}
+	})
+	t.Run("unknown policies are unsupported", func(t *testing.T) {
+		_, err := spaces.ParsePolicy(json.RawMessage(`{"$type":"com.example.other"}`))
+		require.ErrorIs(t, err, spaces.ErrUnsupportedPolicy)
 	})
 	t.Run("missing type or bad json is invalid", func(t *testing.T) {
 		for _, raw := range []string{`{}`, `[1]`} {
