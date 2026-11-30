@@ -210,7 +210,8 @@ func TestRollbackAndRestart(t *testing.T) {
 func TestScopeAndStorageIsolation(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
-	home, err := f.ordinary.CreateSpace(ctx, f.first, InboxType, "self")
+	policy := spaces.Policy{Type: spaces.PolicyMemberSpace, PublicWrite: true}
+	home, err := f.ordinary.CreateSpace(ctx, f.first, InboxType, "self", policy)
 	require.NoError(t, err)
 	encoded, err := spaces.MarshalRecord(invite("local"))
 	require.NoError(t, err)

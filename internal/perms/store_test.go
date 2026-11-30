@@ -64,7 +64,13 @@ func newSpace(
 	skey string,
 ) habitat_syntax.SpaceURI {
 	t.Helper()
-	uri, err := sp.CreateSpace(t.Context(), org, spaceType, habitat_syntax.SpaceKey(skey))
+	uri, err := sp.CreateSpace(
+		t.Context(),
+		org,
+		spaceType,
+		habitat_syntax.SpaceKey(skey),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	return uri
 }
@@ -204,7 +210,13 @@ func TestStoreCheckUserHasSpaceRoleOpensocialAccessGrant(t *testing.T) {
 	ctx := t.Context()
 
 	aboutSpace := newSpace(t, s.spaces, "community.opensocial.about", "self")
-	membersSpace, err := s.spaces.CreateSpace(ctx, org, "community.opensocial.members", "self")
+	membersSpace, err := s.spaces.CreateSpace(
+		ctx,
+		org,
+		"community.opensocial.members",
+		"self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	// alice holds the "member" role, granted via community.opensocial.membership;

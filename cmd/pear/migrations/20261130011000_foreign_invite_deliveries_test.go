@@ -17,7 +17,7 @@ func TestForeignInviteDeliveriesMigrationOnSQLite(t *testing.T) {
 	require.True(t, db.Migrator().HasIndex(table, "idx_foreign_invite_deliveries_ready_at"))
 	require.True(t, db.Migrator().HasIndex(table, "idx_foreign_invite_deliveries_expires_at"))
 	down := strings.Join(
-		downSection(t, "sqlite/20261127231500_foreign_invite_deliveries.sql"),
+		downSection(t, "sqlite/20261130011000_foreign_invite_deliveries.sql"),
 		";\n",
 	)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return tx.Exec(down).Error }))

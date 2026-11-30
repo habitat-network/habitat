@@ -10,6 +10,9 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric/noop"
+
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/did"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -18,11 +21,11 @@ import (
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/utils"
-	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/metric/noop"
 )
 
 func TestValidator(t *testing.T) {
@@ -62,11 +65,16 @@ func TestValidator(t *testing.T) {
 
 	ps := perms.NewStore(db, sp, fga, os)
 
+	enforcer, err := policies.NewEnforcer(
+		sp, memberspace.NewStore(db), ps, "did:web:host.example",
+	)
+	require.NoError(t, err)
 	v := authn.NewValidator(
 		oauth,
 		nil,
 		authn.NewSpaceCredentialAuthMethod(dir, newRevocations(t)),
 		ps,
+		enforcer,
 	)
 
 	t.Run("space credential", func(t *testing.T) {
@@ -84,7 +92,7 @@ func TestValidator(t *testing.T) {
 				authn.WithMethods(authn.ValidatorMethodSpaceCredential),
 				authn.WithSpace(
 					"at://did:web:alice/space/test.space.type/abc",
-					habitat_syntax.SpaceRoleReader,
+					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)
 			require.True(t, ok)
@@ -97,7 +105,7 @@ func TestValidator(t *testing.T) {
 				authn.WithMethods(authn.ValidatorMethodSpaceCredential),
 				authn.WithSpace(
 					"at://did:web:alice/space/test.space.type/abcd",
-					habitat_syntax.SpaceRoleReader,
+					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)
 			require.False(t, ok)
@@ -112,7 +120,7 @@ func TestValidator(t *testing.T) {
 				authn.WithMethods(authn.ValidatorMethodOAuth),
 				authn.WithSpace(
 					"at://did:web:alice/space/test.space.type/abcd",
-					habitat_syntax.SpaceRoleReader,
+					spacepolicy.ActionRead,
 				),
 			).Validate(w, r)
 			require.False(t, ok)

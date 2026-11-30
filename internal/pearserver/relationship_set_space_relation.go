@@ -31,7 +31,7 @@ func (p *PearServer) SetSpaceRelation(w http.ResponseWriter, r *http.Request) {
 	}
 	credInfo, ok := p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(space, habitat_syntax.SpaceRoleManager),
+		authn.WithSpaceRole(space, habitat_syntax.SpaceRoleManager),
 	).Validate(w, r)
 	if !ok {
 		return

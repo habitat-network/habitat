@@ -11,6 +11,7 @@ import (
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
@@ -21,7 +22,13 @@ func TestServer_GetLatestCommit(t *testing.T) {
 	// TestServer_GetLatestCommit returns the commit over the repo's head: its
 	// repo, space and the repo's LtHash digest.
 	t.Run("returns the commit at head", func(t *testing.T) {
-		uri, err := store.CreateSpace(t.Context(), org, groupTp, "test")
+		uri, err := store.CreateSpace(
+			t.Context(),
+			org,
+			groupTp,
+			"test",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 		_, _, err = store.PutRecord(
 			t.Context(),
@@ -53,7 +60,13 @@ func TestServer_GetLatestCommit(t *testing.T) {
 	// TestServer_GetLatestCommit_EmptyRepo returns repo-not-found when the repo
 	// holds no records in the space.
 	t.Run("returns not found for an empty repo", func(t *testing.T) {
-		uri, err := store.CreateSpace(t.Context(), org, groupTp, "empty")
+		uri, err := store.CreateSpace(
+			t.Context(),
+			org,
+			groupTp,
+			"empty",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 
 		var out struct{}
