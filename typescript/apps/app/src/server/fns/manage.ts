@@ -3,15 +3,30 @@ import type { DidString } from "@atproto/syntax";
 import { HabitatIdentityResolver } from "@habitat-network/habitat";
 import { community } from "api";
 import { Effect, Schema } from "effect";
-import { BadRequest } from "@/server/effect/errors";
+import * as atgrp from "internal/atgrp";
+import {
+  forgetSentInvite,
+  recordSentInvite,
+  sentInvite,
+  sentInvitesOf,
+} from "@/db";
+import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, Habitat } from "@/server/effect/services";
+import { AppEnv, Database, Habitat } from "@/server/effect/services";
+import {
+  createGroupRecord,
+  deleteGroupRecord,
+  putGroupRecord,
+} from "@/server/groupWrites";
 import { LEGACY_MEMBERSHIP_COLLECTION as MEMBERSHIP_COLLECTION } from "@/server/members/sink";
 import { awaitIndexed } from "@/server/stream";
 import {
   assignableWith,
   getProfiles,
+  groupKind,
+  listAtgrpMemberships,
+  listAtgrpRoles,
   listMembers,
   listRoles,
   membersSpace,
@@ -19,15 +34,18 @@ import {
   viaGroup,
   type ActionBinding,
   type AssignableBinding,
+  type GroupKind,
   type MemberView,
   type PermissionsView,
   type RoleView,
 } from "@/server/groups";
 
 // Managing a group: its roster and invites, its roles and what they're
-// allowed to do. Every write is an opensocial call made as the signed-in
-// member, so pear decides whether they hold the action it needs (invite,
-// eject, role.assign, community.configure).
+// allowed to do. An org.atgrp group's records are written as the group
+// through the member's own group session (groupWrites.ts), which pear
+// narrows to their roles. A legacy group's writes are opensocial calls made
+// as the signed-in member, so pear decides whether they hold the action it
+// needs (invite, eject, role.assign, community.configure).
 
 export type {
   ActionBinding,
@@ -69,6 +87,9 @@ export const listGroupInvites = createServerFn({ method: "GET" })
       "members.listInvites",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          return yield* listAtgrpInvites(did, org);
+        }
         const habitat = yield* Habitat;
         const result = yield* habitat
           .xrpc(
@@ -104,8 +125,45 @@ export const listGroupInvites = createServerFn({ method: "GET" })
     ),
   );
 
+// listAtgrpInvites lists the invites this app sent for an org.atgrp group
+// that haven't been redeemed: the group can't read invitees' inboxes, so the
+// app keeps its own record (sent_invites). An invitee who has since joined
+// is dropped. id is the invitee's DID, which revokeInvite takes.
+const listAtgrpInvites = Effect.fn("listAtgrpInvites")(function* (
+  did: string,
+  org: string,
+) {
+  const db = yield* Database;
+  const [rows, memberships] = yield* Effect.all(
+    [
+      Effect.promise(() => sentInvitesOf(db, org)),
+      listAtgrpMemberships(did, org),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const members = new Set(memberships.map((m) => m.did));
+  const pending = rows.filter((r) => !members.has(r.inviteeDid));
+  const profiles = yield* getProfiles(
+    did,
+    org,
+    pending.map((r) => r.inviteeDid),
+  );
+  return pending.map((r): PendingInviteView => {
+    const p = profiles.get(r.inviteeDid);
+    return {
+      id: r.inviteeDid,
+      invitee: r.inviteeDid,
+      inviteeHandle: p?.handle ?? null,
+      inviteeName: p?.displayName ?? null,
+      roles: [],
+      createdAt: new Date(r.createdAt).toISOString(),
+    };
+  });
+});
+
 // inviteMember invites someone, by handle or DID, to join with the given
-// roles once they accept.
+// roles once they accept. An org.atgrp invite carries no roles: the group
+// admits with its default roles, and managers assign others after.
 export const inviteMember = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -129,6 +187,9 @@ export const inviteMember = createServerFn({ method: "POST" })
             new HabitatIdentityResolver(env.APP_HABITAT_URL).resolve(who),
           catch: () => new BadRequest({ message: `Couldn't find ${who}` }),
         });
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          return yield* inviteToAtgrp(did, org, identity.did);
+        }
         const { invite } = yield* habitat.xrpc(
           did,
           community.opensocial.createInvite.main,
@@ -147,6 +208,52 @@ export const inviteMember = createServerFn({ method: "POST" })
     ),
   );
 
+// inviteToAtgrp writes an org.atgrp.invite into the invitee's inbox as the
+// group, and records it so managers can see and revoke it. Inviting someone
+// with a pending invite leaves that one as it is.
+const inviteToAtgrp = Effect.fn("inviteToAtgrp")(function* (
+  did: string,
+  org: string,
+  invitee: string,
+) {
+  const db = yield* Database;
+  const memberships = yield* listAtgrpMemberships(did, org);
+  if (memberships.some((m) => m.did === invitee)) {
+    return yield* new BadRequest({ message: "They're already in the group" });
+  }
+  const existing = yield* Effect.promise(() => sentInvite(db, org, invitee));
+  if (existing) return { id: invitee };
+  const rkey = yield* createGroupRecord(
+    did,
+    org,
+    atgrp.inboxSpace(invitee),
+    atgrp.INVITE_COLLECTION,
+    { createdAt: new Date().toISOString() },
+  ).pipe(
+    Effect.mapError((e) =>
+      e._tag === "HabitatError" && e.error === "SpaceNotFound"
+        ? new BadRequest({
+            message:
+              "They can't get group invites yet. Ask them to sign in to Habitat once, then invite them again.",
+          })
+        : e,
+    ),
+  );
+  yield* Effect.promise(() =>
+    recordSentInvite(db, {
+      orgDid: org,
+      inviteeDid: invitee,
+      rkey,
+      invitedBy: did,
+      createdAt: Date.now(),
+    }),
+  );
+  yield* Effect.logInfo("invited member", { org, invitee });
+  return { id: invitee };
+});
+
+// revokeInvite revokes a pending invite: for an org.atgrp group id is the
+// invitee's DID, and the invite record is deleted from their inbox.
 export const revokeInvite = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -158,6 +265,21 @@ export const revokeInvite = createServerFn({ method: "POST" })
       "members.revokeInvite",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          const db = yield* Database;
+          const row = yield* Effect.promise(() => sentInvite(db, org, data.id));
+          if (row) {
+            yield* deleteGroupRecord(
+              did,
+              org,
+              atgrp.inboxSpace(row.inviteeDid),
+              atgrp.INVITE_COLLECTION,
+              row.rkey,
+            );
+          }
+          yield* Effect.promise(() => forgetSentInvite(db, org, data.id));
+          return;
+        }
         const habitat = yield* Habitat;
         yield* habitat.xrpc(
           did,
@@ -186,6 +308,10 @@ export const assignRoles = createServerFn({ method: "POST" })
       "members.assignRoles",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          yield* assignAtgrpRoles(did, org, data.member, data.roles);
+          return;
+        }
         const habitat = yield* Habitat;
         yield* habitat.xrpc(
           did,
@@ -208,6 +334,37 @@ export const assignRoles = createServerFn({ method: "POST" })
     ),
   );
 
+// assignAtgrpRoles rewrites the member's membership record as the group,
+// keeping when they joined. pear checks the change against the roles the
+// manager's own roles may assign.
+const assignAtgrpRoles = Effect.fn("assignAtgrpRoles")(function* (
+  did: string,
+  org: string,
+  member: string,
+  roles: readonly string[],
+) {
+  const memberships = yield* listAtgrpMemberships(did, org);
+  const current = memberships.find((m) => m.did === member);
+  if (!current) {
+    return yield* new BadRequest({ message: "They aren't in the group" });
+  }
+  if (roles.length === 0) {
+    return yield* new BadRequest({ message: "Give them at least one role" });
+  }
+  yield* putGroupRecord(
+    did,
+    org,
+    atgrp.membersSpace(org),
+    atgrp.MEMBERSHIP_COLLECTION,
+    member,
+    {
+      roles: [...roles],
+      createdAt: current.createdAt ?? new Date().toISOString(),
+    },
+  );
+  yield* Effect.logInfo("assigned roles", { org, member, roles });
+});
+
 export const removeMember = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -219,6 +376,14 @@ export const removeMember = createServerFn({ method: "POST" })
       "members.remove",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          // A group session may change a membership's roles but not delete
+          // it: memberships end through the member's own leaveGroup.
+          return yield* new Forbidden({
+            message:
+              "Removing members isn't available for this group yet. Ask them to leave instead.",
+          });
+        }
         const habitat = yield* Habitat;
         // A member who is already gone (an earlier attempt got through but
         // its answer was lost, or someone else removed them) is the outcome
@@ -252,7 +417,10 @@ export const removeMember = createServerFn({ method: "POST" })
 // --- Roles & access ---------------------------------------------------------
 
 export interface RolesPayload {
+  kind: GroupKind;
   roles: (RoleView & { memberCount: number })[];
+  // A legacy group's permissions record. An org.atgrp group's permissions
+  // are on its roles.
   permissions: PermissionsView;
 }
 
@@ -263,15 +431,23 @@ export const getRolesAndPermissions = createServerFn({ method: "GET" })
       "roles.get",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        const kind = yield* groupKind(did, org);
         const [roles, permissions, members] = yield* Effect.all(
           [
-            listRoles(did, org),
-            readPermissions(did, org),
-            listMembers(did, org),
+            listRoles(did, org, kind),
+            kind === "legacy"
+              ? readPermissions(did, org)
+              : Effect.succeed<PermissionsView>({
+                  exists: false,
+                  bindings: [],
+                  assignable: [],
+                }),
+            listMembers(did, org, kind),
           ],
           { concurrency: "unbounded" },
         );
         return {
+          kind,
           roles: roles.map((r) => ({
             ...r,
             memberCount: members.filter((m) => m.roles.includes(r.id)).length,
@@ -282,7 +458,10 @@ export const getRolesAndPermissions = createServerFn({ method: "GET" })
     ),
   );
 
-// putRole creates or renames a role. pear requires community.configure.
+// putRole creates or renames a role. For an org.atgrp group it also sets the
+// role's permissions and the roles it may assign, when given, and pear only
+// lets a manager grant what their own roles hold. For a legacy group pear
+// requires community.configure.
 export const putRole = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -291,6 +470,8 @@ export const putRole = createServerFn({ method: "POST" })
         role: Schema.String,
         name: Schema.String,
         description: Schema.optional(Schema.String),
+        permissions: Schema.optional(Schema.Array(Schema.String)),
+        canAssign: Schema.optional(Schema.Array(Schema.String)),
       }),
     ),
   )
@@ -299,6 +480,10 @@ export const putRole = createServerFn({ method: "POST" })
       "roles.put",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          yield* putAtgrpRole(did, org, data);
+          return;
+        }
         const role = data.role.trim();
         if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(role)) {
           return yield* new BadRequest({
@@ -327,6 +512,43 @@ export const putRole = createServerFn({ method: "POST" })
     ),
   );
 
+// putAtgrpRole writes an org.atgrp.role record as the group, keeping what
+// the input leaves out (whether it's a default role, its permissions and
+// canAssign).
+const putAtgrpRole = Effect.fn("putAtgrpRole")(function* (
+  did: string,
+  org: string,
+  input: {
+    role: string;
+    name: string;
+    description?: string;
+    permissions?: readonly string[];
+    canAssign?: readonly string[];
+  },
+) {
+  const role = input.role.trim();
+  if (!atgrp.isValidRoleId(role)) {
+    return yield* new BadRequest({
+      message: "Role ids are at least 3 lowercase letters or dashes",
+    });
+  }
+  const existing = (yield* listAtgrpRoles(did, org)).find((r) => r.id === role);
+  yield* putGroupRecord(
+    did,
+    org,
+    atgrp.membersSpace(org),
+    atgrp.ROLE_COLLECTION,
+    role,
+    {
+      displayName: input.name.trim() || role,
+      description: input.description?.trim() || undefined,
+      default: existing?.default || undefined,
+      permissions: [...(input.permissions ?? existing?.permissions ?? [])],
+      canAssign: [...(input.canAssign ?? existing?.canAssign ?? [])],
+    },
+  );
+});
+
 // makeAssignable lets every role that holds role.assign assign a role just
 // created. pear only lets a member grant the roles their roles are listed as
 // able to assign, and a new role is in nobody's list, so without this it
@@ -352,7 +574,7 @@ const makeAssignable = Effect.fn("makeAssignable")(function* (
     community.opensocial.updatePermissions.main,
     {
       body: {
-        org,
+        org: org as DidString,
         bindings: permissions.bindings.map((b) => ({
           action: b.action,
           roles: [...b.roles],
@@ -375,6 +597,16 @@ export const deleteRole = createServerFn({ method: "POST" })
       "roles.delete",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          yield* deleteGroupRecord(
+            did,
+            org,
+            atgrp.membersSpace(org),
+            atgrp.ROLE_COLLECTION,
+            data.role,
+          );
+          return;
+        }
         const habitat = yield* Habitat;
         yield* habitat.xrpc(
           did,

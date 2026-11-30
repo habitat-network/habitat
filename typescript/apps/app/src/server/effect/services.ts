@@ -15,7 +15,7 @@ import { Context, Effect, Layer, Predicate } from "effect";
 import { getDb, type Db } from "@/db";
 import { createOAuthClient } from "@/server/oauth";
 import { type HabitatClient, instanceProxy } from "@/server/habitatClient";
-import { HabitatError, SessionExpired } from "./errors";
+import { HabitatError, NotManaging, SessionExpired } from "./errors";
 
 // The services every server-side Effect in the app can ask for. They're all
 // built once per isolate from the Worker's bindings (see ./run.ts's runtime);
@@ -115,6 +115,22 @@ export class Habitat extends Context.Service<Habitat, HabitatService>()(
     }),
   );
 }
+
+// asManager returns a Habitat that calls as org through the group session
+// member authorized (see createOAuthClient), the way the app writes an
+// org.atgrp group's records on a member's behalf. It fails with NotManaging
+// when the member hasn't authorized one, or it can't be restored.
+export const asManager = Effect.fn("asManager")(function* (
+  member: string,
+  org: string,
+) {
+  const env = yield* AppEnv;
+  const habitat = makeHabitat(env, createOAuthClient(env, member));
+  yield* habitat
+    .session(org)
+    .pipe(Effect.mapError(() => new NotManaging({ org })));
+  return habitat;
+});
 
 // makeHabitat builds the service from the Worker's bindings and an OAuth
 // client; Habitat.layer provides the app's, and createHabitatClient (for

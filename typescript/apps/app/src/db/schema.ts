@@ -240,3 +240,23 @@ export const memberships = sqliteTable(
     index("memberships_member").on(t.memberDid),
   ],
 );
+
+// --- Invites an org.atgrp group sent (src/server/fns/manage.ts) -------------
+
+// sentInvites records the invites the app wrote into members' inbox spaces
+// for an org.atgrp group. Only the invitee can read their inbox, so the group
+// can't list what it sent; this is how its managers see and revoke pending
+// invites. A row outlives an invite the invitee redeemed (pear deletes the
+// record), so readers drop rows for people who are already members.
+export const sentInvites = sqliteTable(
+  "sent_invites",
+  {
+    orgDid: text("org_did").notNull(),
+    inviteeDid: text("invitee_did").notNull(),
+    // The org.atgrp.invite record's key, in the invitee's inbox.
+    rkey: text("rkey").notNull(),
+    invitedBy: text("invited_by").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.orgDid, t.inviteeDid] })],
+);

@@ -1,9 +1,13 @@
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet } from "@tanstack/react-router";
 import { Button, toast } from "internal/components/ui";
-import { Unplug } from "lucide-react";
+import { KeyRound, Unplug } from "lucide-react";
 import { groupLabel, groupQuery } from "@/lib/queries/groups";
-import { startGroupConnect } from "@/server/fns/auth";
+import { startGroupConnect, startManageConnect } from "@/server/fns/auth";
+
+// The actions that change an org.atgrp group's own records, which the app
+// makes through a group session the member approves.
+const MANAGE_ACTIONS = ["invite", "role.assign", "community.configure"];
 
 // Layout for one group's pages. Loads the group (and whether the member
 // belongs to it: getGroup fails NotAMember otherwise) and, until an admin
@@ -34,8 +38,47 @@ function GroupLayout() {
           isAdmin={group.myActions.includes("community.configure")}
         />
       )}
+      {group.kind === "atgrp" &&
+        !group.managing &&
+        group.myActions.some((a) => MANAGE_ACTIONS.includes(a)) && (
+          <ManageBanner org={org} name={groupLabel(group)} />
+        )}
       <Outlet />
     </>
+  );
+}
+
+// ManageBanner asks a member who may manage an org.atgrp group to approve a
+// group session for it: the app writes the group's profile, roles,
+// memberships and invites with it, and pear limits it to their roles.
+function ManageBanner({ org, name }: { org: string; name: string }) {
+  const connect = useMutation({
+    mutationFn: () => startManageConnect({ data: { org } }),
+    onSuccess: ({ redirectUrl }) => {
+      window.location.href = redirectUrl;
+    },
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't start managing the group",
+        description: e.message,
+      }),
+  });
+  return (
+    <div className="flex items-center gap-3 border-b bg-muted/50 px-4 py-2 text-sm">
+      <KeyRound className="size-4 shrink-0 text-muted-foreground" />
+      <p className="flex-1">
+        To change {name}'s profile, roles or members here, approve this app to
+        manage it for you.
+      </p>
+      <Button
+        size="sm"
+        onClick={() => connect.mutate()}
+        disabled={connect.isPending}
+      >
+        Manage group
+      </Button>
+    </div>
   );
 }
 
