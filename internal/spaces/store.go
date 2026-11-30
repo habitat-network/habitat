@@ -37,7 +37,7 @@ type space struct {
 	// notifications and to catch up via listRepos's since.
 	Rev syntax.TID
 	// Policy is the JSON-encoded space policy. Every space has one.
-	Policy    []byte
+	Policy    datatypes.JSON
 	CreatedAt time.Time
 }
 
