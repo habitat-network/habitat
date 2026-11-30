@@ -71,7 +71,7 @@ services:
       retries: 20
 
   meilisearch:
-    image: getmeili/meilisearch:v1.54.2
+    image: getmeili/meilisearch:v1.58.0
     environment:
       MEILI_ENV: development
       MEILI_DB_PATH: /data.ms
