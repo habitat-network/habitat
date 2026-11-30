@@ -157,6 +157,33 @@ test("files are shared between members", async ({ accounts }) => {
   await erin.app.expectClean();
 });
 
+test("members open the group's Home, and show as their own profiles", async ({
+  accounts,
+}) => {
+  const dave = await accounts.as("dave");
+  const erin = await accounts.as("erin");
+
+  // Home is served by the group's host, which has to know its members are
+  // members: org.atgrp members count, not just legacy role holders.
+  for (const member of [dave, erin]) {
+    await member.app.openGroup(group.did, "");
+    await expect(member.page.getByText("Couldn't open this group")).toHaveCount(
+      0,
+    );
+    await member.app.expectClean();
+  }
+
+  // The roster names members by their own public atproto profile, read from
+  // their own PDS, since the group keeps no profile of a member.
+  await erin.app.openGroup(group.did, "members");
+  const row = erin.page.getByRole("row", {
+    name: new RegExp(dave.account.displayName),
+  });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText(/admin/i);
+  await erin.app.expectClean();
+});
+
 test("a doc dave writes is read by erin", async ({ accounts }) => {
   const dave = await accounts.as("dave");
   const erin = await accounts.as("erin");
