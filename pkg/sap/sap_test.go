@@ -63,7 +63,11 @@ func TestSap(t *testing.T) {
 
 	createSpace := func(skey string) habitat_syntax.SpaceURI {
 		uri, err := pear.store.CreateSpace(
-			t.Context(), author, groupType, habitat_syntax.SpaceKey(skey),
+			t.Context(),
+			author,
+			groupType,
+			habitat_syntax.SpaceKey(skey),
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
 		return uri
@@ -291,7 +295,11 @@ func TestSapTrackSpace(t *testing.T) {
 	groupType := syntax.NSID("network.habitat.group")
 	collection := syntax.NSID("network.habitat.test")
 	space, err := pear.store.CreateSpace(
-		t.Context(), author, groupType, habitat_syntax.SpaceKey("tracked-space"),
+		t.Context(),
+		author,
+		groupType,
+		habitat_syntax.SpaceKey("tracked-space"),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 	recURI, _, err := pear.store.PutRecord(
@@ -388,7 +396,11 @@ func TestSapSpaceCredential(t *testing.T) {
 	author := pear.author.DID
 
 	space, err := pear.store.CreateSpace(
-		t.Context(), author, "network.habitat.group", habitat_syntax.SpaceKey("cred-space"),
+		t.Context(),
+		author,
+		"network.habitat.group",
+		habitat_syntax.SpaceKey("cred-space"),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 	_, _, err = pear.store.PutRecord(
@@ -466,7 +478,11 @@ func TestSapRecrawl(t *testing.T) {
 	groupType := syntax.NSID("network.habitat.group")
 	collection := syntax.NSID("network.habitat.test")
 	space, err := pear.store.CreateSpace(
-		t.Context(), author, groupType, habitat_syntax.SpaceKey("recrawl-space"),
+		t.Context(),
+		author,
+		groupType,
+		habitat_syntax.SpaceKey("recrawl-space"),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 	recURI, _, err := pear.store.PutRecord(

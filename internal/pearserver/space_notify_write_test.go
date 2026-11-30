@@ -12,6 +12,7 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -22,7 +23,13 @@ func TestServer_NotifyWrite(t *testing.T) {
 
 	newSpace := func(t *testing.T, name string) habitat_syntax.SpaceURI {
 		t.Helper()
-		uri, err := store.CreateSpace(t.Context(), org, groupTp, habitat_syntax.SpaceKey(name))
+		uri, err := store.CreateSpace(
+			t.Context(),
+			org,
+			groupTp,
+			habitat_syntax.SpaceKey(name),
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 		return uri
 	}

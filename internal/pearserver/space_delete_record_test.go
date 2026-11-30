@@ -17,7 +17,13 @@ import (
 func TestServer_DeleteRecord(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
 	store := ts.SpaceStore
-	uri, err := store.CreateSpace(t.Context(), org, groupTp, "test")
+	uri, err := store.CreateSpace(
+		t.Context(),
+		org,
+		groupTp,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	// populate seeds a record owned by owner for the subtests to delete.

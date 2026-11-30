@@ -34,7 +34,13 @@ func bootstrapMembersSpace(
 	org syntax.DID,
 ) {
 	t.Helper()
-	_, err := spacesStore.CreateSpace(t.Context(), org, "community.opensocial.members", "self")
+	_, err := spacesStore.CreateSpace(
+		t.Context(),
+		org,
+		"community.opensocial.members",
+		"self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 }
 

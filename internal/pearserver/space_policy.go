@@ -10,6 +10,7 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -63,7 +64,7 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(spaceURI, habitat_syntax.SpaceRoleOwner),
+		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r); !ok {
 		return
 	}
@@ -74,6 +75,9 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 	err = p.spacesStore.SetSpacePolicy(ctx, spaceURI, policy)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
+		return
+	} else if errors.Is(err, spaces.ErrUnsupportedPolicy) {
+		writePolicyError(ctx, w, err)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update space: %w", err))
@@ -95,7 +99,7 @@ func (p *PearServer) GetSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(spaceURI, habitat_syntax.SpaceRoleReader),
+		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r); !ok {
 		return
 	}
