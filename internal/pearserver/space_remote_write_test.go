@@ -51,13 +51,54 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		require.Equal(t, owner, due[0].Repo)
 
 		var del habitat.NetworkHabitatSpaceDeleteRecordOutput
-		code = client.Procedure(ts.Server.DeleteRecord, habitat.NetworkHabitatSpaceDeleteRecordInput{
-			Space: inbox.String(), Repo: owner.String(),
-			Collection: "org.atgrp.invite", Rkey: uri.Rkey().String(),
-		}, &del)
+		code = client.Procedure(
+			ts.Server.DeleteRecord,
+			habitat.NetworkHabitatSpaceDeleteRecordInput{
+				Space: inbox.String(), Repo: owner.String(),
+				Collection: "org.atgrp.invite", Rkey: uri.Rkey().String(),
+			},
+			&del,
+		)
 		require.Equal(t, http.StatusOK, code)
 		_, err = ts.SpaceStore.GetRecord(t.Context(), inbox, owner, uri.Collection(), uri.Rkey())
 		require.ErrorIs(t, err, spaces.ErrRecordNotFound)
+	})
+
+	t.Run("putRecord replaces a record and createRecord refuses to", func(t *testing.T) {
+		put := func(rec map[string]any, create bool) int {
+			var out habitat.NetworkHabitatSpacePutRecordOutput
+			handler := ts.Server.PutRecord
+			if create {
+				handler = ts.Server.CreateRecord
+			}
+			return client.Procedure(handler, habitat.NetworkHabitatSpacePutRecordInput{
+				Space: inbox.String(), Repo: owner.String(),
+				Collection: "org.atgrp.invite", Rkey: "3kzzzzzzzzzzz", Record: rec,
+			}, &out)
+		}
+		require.Equal(t, http.StatusOK, put(invite, false))
+		replaced := map[string]any{
+			"$type": "org.atgrp.invite", "createdAt": invite["createdAt"], "message": "hi",
+		}
+		require.Equal(t, http.StatusOK, put(replaced, false))
+		got, err := ts.SpaceStore.GetRecord(
+			t.Context(), inbox, owner, "org.atgrp.invite", "3kzzzzzzzzzzz")
+		require.NoError(t, err)
+		require.Equal(t, "hi", got.Value["message"])
+		require.Equal(t, http.StatusBadRequest, put(invite, true))
+	})
+
+	t.Run("deleting a record that isn't there is not found", func(t *testing.T) {
+		var del habitat.NetworkHabitatSpaceDeleteRecordOutput
+		code := client.Procedure(
+			ts.Server.DeleteRecord,
+			habitat.NetworkHabitatSpaceDeleteRecordInput{
+				Space: inbox.String(), Repo: owner.String(),
+				Collection: "org.atgrp.invite", Rkey: "3kyyyyyyyyyyy",
+			},
+			&del,
+		)
+		require.Equal(t, http.StatusNotFound, code)
 	})
 
 	t.Run("applyWrites writes an invite too", func(t *testing.T) {
