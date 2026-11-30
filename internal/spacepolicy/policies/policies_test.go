@@ -8,11 +8,13 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
+	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -96,4 +98,29 @@ func (noMembers) GetMember(
 	context.Context, habitat_syntax.SpaceURI, syntax.DID,
 ) (memberspace.Member, bool, error) {
 	return memberspace.Member{}, false, nil
+}
+
+func TestNewHostedEnforcesStoredPolicies(t *testing.T) {
+	db := pear_testutil.NewPearDB(t)
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	registry, enforcer, err := policies.NewHosted(
+		store, memberspace.NewStore(db), noRoles{}, managedspace.Disabled{}, host,
+	)
+	require.NoError(t, err)
+	for _, typ := range []string{
+		spaces.PolicyPersonalSpace, spaces.PolicyMemberSpace,
+		spaces.PolicyRelationSpace, spaces.PolicyManagedSpace,
+	} {
+		_, ok := registry.Lookup(syntax.NSID(typ))
+		require.True(t, ok, typ)
+	}
+
+	uri, err := store.CreateSpace(t.Context(), owner, "com.example.space", "",
+		spaces.Policy{Type: spaces.PolicyMemberSpace, PublicRead: true})
+	require.NoError(t, err)
+	decision, err := enforcer.Authorize(t.Context(), spacepolicy.Request{
+		Space: uri, Actor: spacepolicy.UserActor{DID: alice}, Action: spacepolicy.ActionRead,
+	})
+	require.NoError(t, err)
+	require.True(t, decision.Allowed)
 }

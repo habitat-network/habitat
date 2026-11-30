@@ -166,3 +166,28 @@ func (failing) Apply(
 ) error {
 	return errors.New("boom")
 }
+
+func TestSyncPolicyRecordPublishesAndUnpublishes(t *testing.T) {
+	db := pear_testutil.NewPearDB(t)
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	ctx := t.Context()
+	uri, err := store.CreateSpace(
+		ctx, authority, "com.example.space", "s", policy(spaces.PolicyPersonalSpace))
+	require.NoError(t, err)
+	cfg, err := allowPolicy{typ: syntax.NSID(spaces.PolicyPersonalSpace)}.
+		Parse([]byte(`{"$type":"` + spaces.PolicyPersonalSpace + `"}`))
+	require.NoError(t, err)
+	collection := habitat_syntax.SpacePolicyCollection
+	count := func() int {
+		records, err := store.ListRecords(ctx, uri, authority, &collection)
+		require.NoError(t, err)
+		return len(records)
+	}
+
+	require.NoError(t, spacepolicy.SyncPolicyRecord(ctx, store, uri, cfg, true))
+	require.Equal(t, 1, count())
+	require.NoError(t, spacepolicy.SyncPolicyRecord(ctx, store, uri, cfg, false))
+	require.Zero(t, count())
+	require.NoError(t, spacepolicy.SyncPolicyRecord(ctx, store, uri, cfg, false),
+		"removing a record that isn't there is not an error")
+}
