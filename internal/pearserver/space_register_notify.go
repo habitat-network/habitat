@@ -14,7 +14,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/notify"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 )
 
 // registrationTTL is how long a registerNotify subscription stays valid before
@@ -55,7 +55,7 @@ func (p *PearServer) RegisterNotify(w http.ResponseWriter, r *http.Request) {
 	// The space credential must authorize the space being registered against.
 	if _, ok = p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodSpaceCredential),
-		authn.WithSpace(spaceURI, habitat_syntax.SpaceRoleReader),
+		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r); !ok {
 		return
 	}

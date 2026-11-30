@@ -13,6 +13,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacescope"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -99,21 +100,23 @@ func (l *fakeLog) deleteSpace(space habitat_syntax.SpaceURI) {
 	})
 }
 
-// fakeRoles grants alice the reader role on the spaces in readable.
+// fakeRoles lets alice read the spaces in readable.
 type fakeRoles struct {
 	mu       sync.Mutex
 	readable map[habitat_syntax.SpaceURI]bool
 }
 
-func (r *fakeRoles) CheckUserHasSpaceRole(
+func (r *fakeRoles) Authorize(
 	_ context.Context,
-	did syntax.DID,
-	space habitat_syntax.SpaceURI,
-	_ habitat_syntax.SpaceRole,
-) (bool, error) {
+	req spacepolicy.Request,
+) (spacepolicy.Decision, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return did == alice && r.readable[space], nil
+	did, _ := req.Actor.Account()
+	if did == alice && r.readable[req.Space] {
+		return spacepolicy.Allow(), nil
+	}
+	return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 }
 
 func (r *fakeRoles) set(space habitat_syntax.SpaceURI, ok bool) {
