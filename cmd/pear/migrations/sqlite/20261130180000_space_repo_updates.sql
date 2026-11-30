@@ -1,10 +1,10 @@
 -- +goose Up
 -- create "space_repo_updates" table
 CREATE TABLE `space_repo_updates` (
-  `space_owner` text NOT NULL,
-  `space_type` text NOT NULL,
-  `space_skey` text NOT NULL,
-  `repo` text NOT NULL,
+  `space_owner` text NULL,
+  `space_type` text NULL,
+  `space_skey` text NULL,
+  `repo` text NULL,
   `rev` text NOT NULL,
   `data` blob NOT NULL,
   `ready_at` integer NOT NULL,
