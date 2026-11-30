@@ -68,6 +68,47 @@ export class ChalkApp {
     await this.page.waitForLoadState("networkidle");
   }
 
+  /**
+   * Opens every page of the group (and the app's own pages, which are not
+   * about one group) and expects each to load with its title and without
+   * errors, as the signed-in member. A member may not be able to change
+   * things on a page, but they can see it.
+   */
+  async visitEveryPage(org: string) {
+    const { page } = this;
+    const pages: [section: string, title: string][] = [
+      ["", "Home"],
+      ["files", "Files"],
+      ["search", "Search"],
+      ["apps", "Apps"],
+      ["members", "Members"],
+      ["roles", "Roles & access"],
+      ["mcp", "MCP servers"],
+      ["settings", "Group settings"],
+    ];
+    for (const [section, title] of pages) {
+      await this.openGroup(org, section);
+      await expect(
+        page.getByRole("heading", { level: 1, name: title }),
+        `the ${title} page`,
+      ).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText("Couldn't open this group")).toHaveCount(0);
+      await this.expectClean();
+    }
+    for (const [path, title] of [
+      ["/connections", "Connections"],
+      ["/join", "Join a group"],
+    ]) {
+      await page.goto(`${CHALK_ORIGIN}${path}`);
+      await page.waitForLoadState("networkidle");
+      await expect(
+        page.getByRole("heading", { level: 1, name: title }),
+        `the ${title} page`,
+      ).toBeVisible({ timeout: 15_000 });
+      await this.expectClean();
+    }
+  }
+
   /** Invites someone to the group whose Members page is open. */
   async invite(who: string) {
     const { page } = this;

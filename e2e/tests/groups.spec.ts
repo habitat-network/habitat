@@ -184,6 +184,16 @@ test("members open the group's Home, and show as their own profiles", async ({
   await erin.app.expectClean();
 });
 
+test("every member can open every page of the group", async ({ accounts }) => {
+  // dave is an admin and erin a plain member: both see Home, Files, Search,
+  // Apps, Members, and each of the settings pages (Roles & access, MCP
+  // servers, Group settings), and the app's own Connections and Join pages.
+  for (const name of ["dave", "erin"] as const) {
+    const member = await accounts.as(name);
+    await member.app.visitEveryPage(group.did);
+  }
+});
+
 test("a doc dave writes is read by erin", async ({ accounts }) => {
   const dave = await accounts.as("dave");
   const erin = await accounts.as("erin");
@@ -273,6 +283,8 @@ test("roles: dave makes erin an admin, who can then invite", async ({
   );
   await expect(erin.page.getByRole("button", { name: "Invite" })).toBeVisible();
   await erin.app.expectClean();
+  // As an admin, erin sees every page too.
+  await erin.app.visitEveryPage(group.did);
 });
 
 test("dave revokes an invite to frank", async ({ accounts }) => {
@@ -335,6 +347,7 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
     timeout: 15_000,
   });
   await frank.app.expectClean();
+  await frank.app.visitEveryPage(group.did);
 
   await frank.app.openGroup(group.did, "settings");
   await frank.page.getByRole("button", { name: "Leave group" }).click();
