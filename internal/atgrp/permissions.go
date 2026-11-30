@@ -146,8 +146,11 @@ func (s PermissionSet) AllowsManage(space habitat_syntax.SpaceURI, action string
 
 func spacePermission(space habitat_syntax.SpaceURI, operation string) permission {
 	return permission{
-		resource: "space", primary: space.SpaceType().String(),
-		secondary: space.SpaceAuthority().String(), key: space.SpaceKey().String(), operation: operation,
+		resource:  "space",
+		primary:   space.SpaceType().String(),
+		secondary: space.SpaceAuthority().String(),
+		key:       space.SpaceKey().String(),
+		operation: operation,
 	}
 }
 
