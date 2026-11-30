@@ -386,6 +386,11 @@ type Store interface {
 		repo syntax.DID,
 		writes []Write,
 	) ([]WriteResult, error)
+	// HostedElsewhere reports whether space is one this store holds no row for
+	// and whose authority is another host, so its repos are written with
+	// ApplyRemoteWrites. A space whose authority is hosted here and that
+	// doesn't exist is ErrSpaceNotFound.
+	HostedElsewhere(ctx context.Context, space habitat_syntax.SpaceURI) (bool, error)
 	// ClaimRepoUpdates leases up to limit due notifyRepoUpdate calls: one per
 	// repo written through ApplyRemoteWrites, carrying its newest state. A
 	// lease lasts half a minute; the attempt is counted when it is claimed, and
@@ -740,6 +745,21 @@ func (s *store) spaceHostedElsewhere(
 		return false, fmt.Errorf("look up space authority: %w", err)
 	}
 	return true, nil
+}
+
+// HostedElsewhere implements [Store].
+func (s *store) HostedElsewhere(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+) (bool, error) {
+	exists, err := s.CheckSpaceExists(ctx, uri)
+	if err != nil {
+		return false, fmt.Errorf("check space exists: %w", err)
+	}
+	if exists {
+		return false, nil
+	}
+	return s.spaceHostedElsewhere(ctx, uri)
 }
 
 // SpaceRev implements [Store].

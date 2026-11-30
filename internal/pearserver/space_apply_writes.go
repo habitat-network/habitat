@@ -16,6 +16,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // applyWritesOp is the union of the create/update/delete write ops. The
@@ -43,10 +44,15 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	credInfo, ok := p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionWrite),
-	).Validate(w, r)
+	remote, ok := p.hostedElsewhere(w, r, spaceURI)
+	if !ok {
+		return
+	}
+	opts := []utils.Opt[authn.EndpointOptions]{specAuth(r, authn.ValidatorMethodOAuth)}
+	if !remote {
+		opts = append(opts, authn.WithSpace(spaceURI, spacepolicy.ActionWrite))
+	}
+	credInfo, ok := p.validator.Request(opts...).Validate(w, r)
 	if !ok {
 		return
 	}
@@ -69,7 +75,15 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 		writes[i] = write
 	}
 
-	results, err := p.spacesStore.ApplyWrites(ctx, spaceURI, repo, writes)
+	var results []spaces.WriteResult
+	var err error
+	if remote {
+		if results, ok = p.applyRemoteWrites(w, r, spaceURI, repo, writes); !ok {
+			return
+		}
+	} else {
+		results, err = p.spacesStore.ApplyWrites(ctx, spaceURI, repo, writes)
+	}
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):
 		httpx.WriteSpaceNotFound(ctx, w, err)

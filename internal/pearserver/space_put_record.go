@@ -14,6 +14,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // PutRecord implements com.atproto.space.putRecord (and
@@ -47,10 +48,15 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if !ok {
 		return
 	}
-	credInfo, ok := p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionWrite),
-	).Validate(w, r)
+	remote, ok := p.hostedElsewhere(w, r, spaceURI)
+	if !ok {
+		return
+	}
+	opts := []utils.Opt[authn.EndpointOptions]{specAuth(r, authn.ValidatorMethodOAuth)}
+	if !remote {
+		opts = append(opts, authn.WithSpace(spaceURI, spacepolicy.ActionWrite))
+	}
+	credInfo, ok := p.validator.Request(opts...).Validate(w, r)
 	if !ok {
 		return
 	}
@@ -102,6 +108,10 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("marshal record: %w", err))
+		return
+	}
+	if remote {
+		p.putRemoteRecord(w, r, spaceURI, repo, collection, rkey, create, recordBytes)
 		return
 	}
 	recordURI, cid, err := p.spacesStore.PutRecord(
