@@ -190,7 +190,7 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 		for _, r := range records {
 			head++
 			if err := tx.Unscoped().Model(&spaceRecord{}).
-				Scopes(habitat_syntax.InSpace(r.Space)).
+				Scopes(habitat_syntax.InSpace(r.SpaceRef.URI())).
 				Where(
 					"repo = ? AND collection = ? AND rkey = ? AND rev = ?",
 					r.Repo, r.Collection, r.Rkey, r.Rev,
