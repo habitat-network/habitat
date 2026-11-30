@@ -4,9 +4,9 @@ package habitat
 
 // NetworkHabitatRelationshipListRelatedSpacesParams represents the input parameters for network.habitat.relationship.listRelatedSpaces
 type NetworkHabitatRelationshipListRelatedSpacesParams struct {
-	Did      string `json:"did"`
-	Relation string `json:"relation"`
-	Type     string `json:"type,omitempty"`
+	Did       string `json:"did"`
+	Relation  string `json:"relation"`
+	SpaceType string `json:"spaceType,omitempty"`
 }
 
 // NetworkHabitatRelationshipListRelatedSpacesOutput represents the output for network.habitat.relationship.listRelatedSpaces
