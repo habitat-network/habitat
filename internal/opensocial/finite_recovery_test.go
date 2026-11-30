@@ -84,7 +84,9 @@ func newFiniteFixture(t *testing.T, scopes ...string) *finiteFixture {
 			{Role: atgrp.MemberRole, Read: true, Write: true},
 		}},
 	}
-	_, err = store.SpaceStore.CreateSpace(ctx, group, atgrp.MembersSpaceType, "self")
+	_, err = store.SpaceStore.CreateSpace(
+		ctx, group, atgrp.MembersSpaceType, "self", spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, store.SpaceStore, f.target, f.policy))
 	f.pins.CanonicalAdminRole = f.writeCandidateRole(t, atgrp.AdminRole, f.role)
