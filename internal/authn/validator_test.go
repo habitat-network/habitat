@@ -62,6 +62,7 @@ func TestValidator(t *testing.T) {
 		os.Store,
 		nil,
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)

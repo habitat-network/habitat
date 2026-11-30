@@ -306,6 +306,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		),
 		opensocialStore,
 		groups,
+		atgrp.NewProvisioner(database, spacesStore, hive),
 		emailResolver,
 		oauthserver.CookieDomain(cmd.String(fLoginHintCookieDomain)),
 	)

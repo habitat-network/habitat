@@ -129,6 +129,7 @@ func TestOAuthServerRemembersLogin(t *testing.T) {
 		testOpensocialStore(t),
 		nil,
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)
