@@ -11,10 +11,13 @@ export class EmailDomainNotFoundError extends Error {}
 //
 // "manage" is a member authorizing a session for an org.atgrp group, which
 // the app then writes the group's records with on that member's behalf.
+// "create" is a member creating an org.atgrp group (prompt=create), whose
+// session the app keeps as the group's own.
 export type OAuthAppState =
   | { kind: "member" }
   | { kind: "org"; orgDid: string; memberDid: string }
-  | { kind: "manage"; orgDid: string; memberDid: string };
+  | { kind: "manage"; orgDid: string; memberDid: string }
+  | { kind: "create"; memberDid: string };
 
 // isDidNotFound reports whether err, or anything in its cause chain, carries
 // the XRPC error DidNotFound — what the Habitat identity resolver returns for

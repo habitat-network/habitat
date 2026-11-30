@@ -1,6 +1,6 @@
 import { type Agent, type LexValue, xrpc } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
-import { community, network } from "api";
+import { network } from "api";
 import { deleteRecordIndexed, putRecordIndexed } from "../stream";
 import { FILE_COLLECTION } from "./sink";
 
@@ -9,11 +9,6 @@ import { FILE_COLLECTION } from "./sink";
 
 // FILE_SPACE_TYPE is the type of the space each uploaded file lives in.
 export const FILE_SPACE_TYPE = "network.habitat.drop";
-
-// The opensocial role every org member holds (internal/opensocial's
-// MemberRoleRkey). Naming it on a file space's access record is what makes
-// the file readable by the whole org.
-const MEMBER_ROLE = "member";
 
 // listOrgFileSpaces lists every Drop file space an org owns, so connecting
 // an org can start syncing files uploaded before this deployment had its
@@ -26,20 +21,6 @@ export async function listOrgFileSpaces(
     params: { did: orgDid, spaceType: FILE_SPACE_TYPE },
   });
   return body.spaces.map((s) => s.uri as SpaceRefString);
-}
-
-// createFileSpace creates a new space for one file under the org, readable
-// by every org member. Must be called with the org's own session:
-// community.opensocial.createSpace accepts OAuth only for the community DID
-// itself.
-export async function createFileSpace(
-  orgAgent: Agent,
-  orgDid: DidString,
-): Promise<SpaceRefString> {
-  const { body } = await xrpc(orgAgent, community.opensocial.createSpace.main, {
-    body: { org: orgDid, type: FILE_SPACE_TYPE, roles: [MEMBER_ROLE] },
-  });
-  return body.uri as SpaceRefString;
 }
 
 // putFileRecord writes the network.habitat.drop.file record that names the

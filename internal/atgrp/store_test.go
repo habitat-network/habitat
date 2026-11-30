@@ -333,3 +333,32 @@ func TestScopeNarrowingUsesCurrentRoleAndPolicy(t *testing.T) {
 	require.True(t, gotRead)
 	require.False(t, gotWrite)
 }
+
+func TestStoreMemberSpacesListsConfirmedMemberships(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	confirm := func(did syntax.DID) {
+		t.Helper()
+		_, _, err := repo.PutRecord(
+			ctx, MembersSpace(testGroup), did, ConfirmationCollection, "self",
+			spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+				CreatedAt: "2026-11-30T00:00:00Z",
+			}),
+		)
+		require.NoError(t, err)
+	}
+
+	listed, err := s.MemberSpaces(ctx, creator)
+	require.NoError(t, err)
+	require.Empty(t, listed, "a membership counts once its member confirms it")
+
+	confirm(creator)
+	listed, err = s.MemberSpaces(ctx, creator)
+	require.NoError(t, err)
+	require.Equal(t, []habitat_syntax.SpaceURI{MembersSpace(testGroup)}, listed)
+
+	confirm(member)
+	listed, err = s.MemberSpaces(ctx, member)
+	require.NoError(t, err)
+	require.Empty(t, listed, "a confirmation without a membership is not membership")
+}

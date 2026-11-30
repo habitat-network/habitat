@@ -450,3 +450,27 @@ func (s *Store) hasRecoveryMember(
 	}
 	return false, nil
 }
+
+// MemberSpaces returns the members space of every group member belongs to:
+// those whose members space member has written their confirmation into and
+// whose group still holds their membership.
+func (s *Store) MemberSpaces(
+	ctx context.Context, member syntax.DID,
+) ([]habitat_syntax.SpaceURI, error) {
+	membersType := MembersSpaceType
+	candidates, err := s.spaces.ListSpaces(ctx, member, nil, &membersType)
+	if err != nil {
+		return nil, fmt.Errorf("list members spaces: %w", err)
+	}
+	var memberSpaces []habitat_syntax.SpaceURI
+	for _, space := range candidates {
+		_, err := s.GetMembership(ctx, space.SpaceAuthority(), member)
+		if errors.Is(err, spaces.ErrRecordNotFound) {
+			continue
+		} else if err != nil {
+			return nil, fmt.Errorf("get membership in %s: %w", space.SpaceAuthority(), err)
+		}
+		memberSpaces = append(memberSpaces, space)
+	}
+	return memberSpaces, nil
+}

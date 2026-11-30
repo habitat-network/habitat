@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { DidString, NsidString, SpaceRefString } from "@atproto/syntax";
-import { com, community, network } from "api";
+import { com, community } from "api";
 import { Effect, Schema } from "effect";
 import { isConnectedOrg } from "@/db";
 import { BadRequest } from "@/server/effect/errors";
@@ -191,67 +191,6 @@ export const ALL_ACTIONS = [
   "community.configure",
   "mcp.configure",
 ];
-
-// createGroup mints a new group with the member as its admin, then writes
-// the member's own acceptance record, so the group shows up in their own
-// list the same way it does for an invited member. New groups stay on the
-// legacy records until docs, files and apps work in org.atgrp groups; then
-// creating one moves to group OAuth's prompt=create.
-export const createGroup = createServerFn({ method: "POST" })
-  .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({
-        handle: Schema.String,
-        name: Schema.String,
-        description: Schema.optional(Schema.String),
-      }),
-    ),
-  )
-  .handler(({ data }) =>
-    runEffect(
-      "groups.create",
-      Effect.gen(function* () {
-        const did = yield* currentMember;
-        const habitat = yield* Habitat;
-        const handle = data.handle.trim().toLowerCase();
-        if (!handle) return yield* new BadRequest({ message: "Pick a handle" });
-        const { org } = yield* habitat
-          .xrpc(
-            did,
-            network.habitat.opensocial.createOrg.main,
-            { body: { handle } },
-            yield* viaInstance,
-          )
-          .pipe(
-            Effect.mapError((e) =>
-              e._tag === "HabitatError" && e.error === "HandleTaken"
-                ? new BadRequest({
-                    message: `The handle "${handle}" is already taken. Pick another one.`,
-                  })
-                : e,
-            ),
-          );
-        yield* accept(did, org);
-        if (data.name.trim()) {
-          yield* habitat.xrpc(
-            did,
-            community.opensocial.updateProfile.main,
-            {
-              body: {
-                org: org as DidString,
-                name: data.name.trim(),
-                description: data.description?.trim() || undefined,
-              },
-            },
-            viaGroup(org),
-          );
-        }
-        yield* refreshMemberships();
-        yield* Effect.logInfo("created group", { org, handle });
-        return { org };
-      }),
-    ),
-  );
 
 // accept redeems the member's invite to a legacy group (requestJoin) and
 // writes their own acceptance record into the group's members space:

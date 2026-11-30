@@ -6,8 +6,8 @@ test.skip(
 );
 
 // A member on the alpha PDS (carol) signs in to the Habitat app (typescript/apps/app,
-// chalk's successor), creates a group, links it to the app (pear's admin
-// approval), uploads a file, then creates a doc and edits it. The upload must
+// chalk's successor), creates an org.atgrp group (which links it to the app
+// through pear's prompt=create), uploads a file, then creates a doc and edits it. The upload must
 // be listed as soon as it returns, and the edit must survive a reload and
 // show up as the doc's title in the group's files: both arrive through the
 // group's subscribe stream.
@@ -26,16 +26,8 @@ test("a member links a group, creates a doc and edits it", async ({
     await chalk.expectClean();
   });
 
-  await test.step("create a group", async () => {
-    await chalk.createGroup("E2E Docs");
-    await expect(
-      page.getByRole("button", { name: "Connect group" }),
-    ).toBeVisible();
-    await chalk.expectClean();
-  });
-
-  await test.step("link the group to the app", async () => {
-    await chalk.connectGroup(carol);
+  await test.step("create a group, linked to the app from the start", async () => {
+    await chalk.createGroup("E2E Docs", carol);
     await expect(
       page.getByRole("button", { name: "Connect group" }),
     ).toHaveCount(0);

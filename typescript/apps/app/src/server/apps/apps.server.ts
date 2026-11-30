@@ -1,7 +1,5 @@
-import type { Agent, LexValue } from "@atproto/lex";
-import { xrpc } from "@atproto/lex";
+import type { LexValue } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
-import { community } from "api";
 import type { AppBundle } from "@/lib/apps";
 import { deleteRecordIndexed, putRecordIndexed } from "../stream";
 import { APP_COLLECTION } from "./sink";
@@ -9,25 +7,9 @@ import { APP_COLLECTION } from "./sink";
 // Calls the app makes against the Habitat instance to deploy Apps, each
 // with the group's own session: an app belongs to the group, like a file.
 
-// APP_SPACE_TYPE is the type of the space each deployed app lives in.
+// APP_SPACE_TYPE is the type of the space each deployed app lives in (see
+// createGroupSpace).
 export const APP_SPACE_TYPE = "network.habitat.apps";
-
-// The opensocial role every org member holds: naming it on an app space's
-// access record makes the app's metadata and code readable by the whole
-// group (see files.server.ts).
-const MEMBER_ROLE = "member";
-
-// createAppSpace creates a new space for one app under the org, readable
-// by every org member. Must be called with the org's own session.
-export async function createAppSpace(
-  orgAgent: Agent,
-  orgDid: DidString,
-): Promise<SpaceRefString> {
-  const { body } = await xrpc(orgAgent, community.opensocial.createSpace.main, {
-    body: { org: orgDid, type: APP_SPACE_TYPE, roles: [MEMBER_ROLE] },
-  });
-  return body.uri as SpaceRefString;
-}
 
 // encodeBundle is the bytes a bundle is stored as. Keys are sorted so the
 // same upload always makes the same blob (and so the same CID).

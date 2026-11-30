@@ -82,6 +82,20 @@ export async function connectedOrgNames(
   return new Map(rows.map((r) => [r.orgDid, r.name]));
 }
 
+// orgConnectedBy is the member whose authorization the org's own session
+// was made through, or undefined if the org isn't connected.
+export async function orgConnectedBy(
+  db: Db,
+  orgDid: string,
+): Promise<string | undefined> {
+  const [row] = await db
+    .select({ connectedBy: connectedOrgs.connectedBy })
+    .from(connectedOrgs)
+    .where(eq(connectedOrgs.orgDid, orgDid))
+    .limit(1);
+  return row?.connectedBy;
+}
+
 export async function isConnectedOrg(db: Db, orgDid: string) {
   const [row] = await db
     .select({ orgDid: connectedOrgs.orgDid })
