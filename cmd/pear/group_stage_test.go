@@ -79,6 +79,7 @@ func TestGroupStageSQLiteSnapshot(t *testing.T) {
 		foreign,
 		"network.habitat.docs",
 		"shared",
+		spaces.Policy{Type: spaces.PolicyRelationSpace},
 	)
 	require.NoError(t, err)
 	_, _, err = store.SpaceStore.PutRecord(ctx, foreignSpace, foreign, spaceRelation, "incoming",
@@ -117,6 +118,7 @@ func TestGroupStageSQLiteSnapshot(t *testing.T) {
 	require.Contains(t, plan.Blockers, "effective_access_requires_fenced_verification")
 	require.Contains(t, plan.Blockers, "pending_invite_requires_authorized_reissue")
 	require.NotContains(t, plan.Blockers, "canonical_target_conflict")
+	require.NotContains(t, plan.Blockers, "source_record_payload_or_cid_mismatch")
 	require.True(t, slices.ContainsFunc(plan.Spaces, func(s stageSpace) bool {
 		return s.stageSpaceRef == (stageSpaceRef{direct, "network.habitat.docs", "doc"}) &&
 			s.Revision != "" && s.Use == "preserve_address_in_place"
@@ -212,6 +214,18 @@ func TestGroupStageSQLiteSnapshot(t *testing.T) {
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		require.NoFileExists(t, snapshot+suffix)
 	}
+
+	restoreArchiveRecordColumn(t, db)
+	archivedPath := filepath.Join(filepath.Dir(path), "archived.json")
+	_, err = runStage(t, direct, archivedPath, "--sqlite-snapshot", stageSnapshot(t, db))
+	require.NoError(t, err)
+	archived, _ := readStage(t, archivedPath)
+	require.Equal(
+		t,
+		first,
+		archived,
+		"record pins and plans match for equivalent archive and JSON rows",
+	)
 }
 
 func findStageRecord(t *testing.T, plan groupStagePlan, collection string) stageRecord {
@@ -267,7 +281,7 @@ func TestGroupStageRefusesStaleAndConflictingPlans(t *testing.T) {
 	}
 
 	// The exact permissions row is pinned even if its revision and CID are stale.
-	customPermissions := spaces_testutil.MustMarshalRecord(t, map[string]any{
+	customPermissions, err := json.Marshal(map[string]any{
 		"$type": opensocial.PermissionsCollection,
 		"bindings": []any{
 			map[string]any{"action": "community.configure", "roles": []string{"custom-editor"}},
@@ -276,10 +290,11 @@ func TestGroupStageRefusesStaleAndConflictingPlans(t *testing.T) {
 			map[string]any{"role": "admin", "roles": []string{"member", "custom-editor"}},
 		},
 	})
+	require.NoError(t, err)
 	require.NoError(
 		t,
-		db.Exec(`UPDATE space_records SET value = ? WHERE space_owner = ? AND collection = ?`,
-			customPermissions, direct, opensocial.PermissionsCollection).Error,
+		db.Exec(`UPDATE space_records SET value_json = ? WHERE space_owner = ? AND collection = ?`,
+			string(customPermissions), direct, opensocial.PermissionsCollection).Error,
 	)
 	_, err = runStage(t, direct, invitePath, "--sqlite-snapshot", stageSnapshot(t, db))
 	require.ErrorContains(t, err, "conflicts with this snapshot")
@@ -301,6 +316,7 @@ func TestGroupStageRefusesStaleAndConflictingPlans(t *testing.T) {
 	require.NoError(t, err)
 	_, occupied := readStage(t, conflict)
 	require.Contains(t, occupied.Blockers, "canonical_target_conflict")
+	require.Contains(t, occupied.Blockers, "source_record_payload_or_cid_mismatch")
 	require.Equal(
 		t,
 		"occupied_canonical_namespace",

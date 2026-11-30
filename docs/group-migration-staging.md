@@ -19,6 +19,8 @@ The mode `0600` file is planning evidence, not executable migration input. It pr
 
 The plan pins space and repo revisions, policies, relevant authoritative records and tombstones, Hive identity material, domain mappings, and pending invitations. It carries exact membership and invite role lists where readable. Exact permissions, app grants, invite recipients, and record payloads that are not embedded can be recovered from their pinned source locators or from the retained snapshot. Keep that snapshot. The plan may contain private addresses, record keys, member identifiers, and role names, so keep it out of source control, application logs and shared reports. It does not include raw key material, credentials, or the database URL.
 
+Archived DAG-CBOR payloads are pinned verbatim; JSON-only payloads are re-encoded as DAG-CBOR for the pin. An unreadable active record or a block that does not match its stored CID is a blocker and cannot supply a candidate target.
+
 Re-run the same command against the same path to verify the artifact. An identical plan leaves the existing file intact. A changed source or conflicting file is not overwritten. Choose a fresh attempt path when deliberately preparing a plan against a newer snapshot; retain or discard the earlier plan according to your recovery process. An occupied canonical namespace is a blocker, not permission to update or delete existing data. A group with a completion marker is refused.
 
 Discard an attempt by removing only its own plan file from the private directory. There are no staging rows or changes to roll back in Pear. Do not remove any other attempt, existing canonical data, or the source snapshot.

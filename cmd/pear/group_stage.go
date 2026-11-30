@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/ipfs/go-cid"
+	"github.com/multiformats/go-multihash"
 	"github.com/urfave/cli/v3"
 
 	"github.com/habitat-network/habitat/internal/opensocial"
@@ -162,6 +164,9 @@ func buildGroupStagePlan(
 	}
 	if r.g == nil {
 		return nil, errors.New("group-did must be a valid DID")
+	}
+	if err := i.inspectRecordColumn(); err != nil {
+		return nil, err
 	}
 	if postgres {
 		r.param = "$1"
@@ -358,7 +363,8 @@ func decodeStageInviteRoles(raw string) ([]string, bool) {
 func (r *groupStageReader) records() error {
 	return r.scan("group records and relationship sources", `SELECT COALESCE(space_owner, ''),
 		COALESCE(space_type, ''), COALESCE(space_skey, ''), COALESCE(repo, ''), collection,
-		COALESCE(rkey, ''), COALESCE(rev, ''), COALESCE(cid, ''), COALESCE(prev_cid, ''), created_at, deleted_at, value
+		COALESCE(rkey, ''), COALESCE(rev, ''), COALESCE(cid, ''), COALESCE(prev_cid, ''), created_at, deleted_at, `+
+		string(r.recordColumn)+`
 		FROM space_records WHERE collection = 'network.habitat.relationship.spaceRelation'
 		OR (space_owner = `+r.param+` AND (space_type IN ('community.opensocial.about', 'community.opensocial.members')
 		OR space_type LIKE 'org.atgrp.%' OR collection LIKE 'org.atgrp.%'
@@ -381,7 +387,8 @@ func (r *groupStageReader) record(row *sql.Rows) error {
 	if created.Valid {
 		rec.Created = created.Time.UTC().Format(time.RFC3339Nano)
 	}
-	value := recordMap(raw)
+	block := r.recordColumn.cbor(raw)
+	value := recordMap(block)
 	if rec.Collection == spaceRelation {
 		subject, _ := value["subject"].(string)
 		uri, err := habitatsyntax.ParseSpaceURI(subject)
@@ -400,13 +407,26 @@ func (r *groupStageReader) record(row *sql.Rows) error {
 			r.evidence = true
 		}
 	} else if !rec.Deleted {
-		r.classify(&rec, value, raw)
+		r.classify(&rec, value, block)
 	}
 	if s.Owner == r.plan.DID &&
 		(strings.HasPrefix(s.Type, "org.atgrp.") || strings.HasPrefix(rec.Collection, "org.atgrp.")) {
 		r.g.block("canonical_target_conflict")
 		rec.Intent = "occupied_canonical_namespace"
 		rec.Target = nil
+	}
+	var pinnedValue any = block
+	if r.recordColumn == groupRecordJSON && block == nil {
+		// Keep corrupt source bytes distinct in the pin, without classifying
+		// them as CBOR or including them in the external plan.
+		pinnedValue = map[string][]byte{"unreadable_json": raw}
+	}
+	if !rec.Deleted {
+		got, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(block)
+		if value == nil || err != nil || got.String() != rec.CID {
+			r.g.block("source_record_payload_or_cid_mismatch")
+			rec.Target = nil
+		}
 	}
 	pin, err := stagePin(
 		rec.stageLocator,
@@ -416,7 +436,7 @@ func (r *groupStageReader) record(row *sql.Rows) error {
 		rec.Created,
 		deleted.Time.UTC(),
 		deleted.Valid,
-		raw,
+		pinnedValue,
 	)
 	if err != nil {
 		return err
