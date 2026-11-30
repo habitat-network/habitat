@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
@@ -99,4 +100,21 @@ func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error)
 		}
 	}
 	return cfg.Check(ctx, req)
+}
+
+// Readers returns who may read space: its policy's audience plus the
+// authority, which 0016 always admits.
+func (e *Enforcer) Readers(ctx context.Context, space habitat_syntax.SpaceURI) (Audience, error) {
+	cfg, err := e.Config(ctx, space)
+	if err != nil {
+		return Audience{}, err
+	}
+	audience, err := cfg.Readers(ctx, space)
+	if err != nil {
+		return Audience{}, fmt.Errorf("list readers: %w", err)
+	}
+	if !slices.Contains(audience.Users, space.SpaceAuthority()) {
+		audience.Users = append(audience.Users, space.SpaceAuthority())
+	}
+	return audience, nil
 }

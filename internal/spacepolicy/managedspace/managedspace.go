@@ -103,3 +103,12 @@ func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy
 	}
 	return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 }
+
+// Readers implements [spacepolicy.Config]. The managing app decides access
+// per request and can't be enumerated, so only the authority is known to read.
+func (Config) Readers(
+	context.Context,
+	habitat_syntax.SpaceURI,
+) (spacepolicy.Audience, error) {
+	return spacepolicy.Audience{}, nil
+}

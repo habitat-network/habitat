@@ -3,6 +3,7 @@ package memberspace_test
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -31,6 +32,18 @@ func (f fakeMembers) GetMember(
 ) (memberspace.Member, bool, error) {
 	m, ok := f[did]
 	return m, ok, nil
+}
+
+func (f fakeMembers) ListMembers(
+	context.Context,
+	habitat_syntax.SpaceURI,
+) ([]memberspace.Entry, error) {
+	var entries []memberspace.Entry
+	for did, m := range f {
+		entries = append(entries, memberspace.Entry{DID: did, Member: m})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].DID < entries[j].DID })
+	return entries, nil
 }
 
 var members = fakeMembers{
@@ -128,4 +141,15 @@ func TestType(t *testing.T) {
 	cfg, err := p.Parse(json.RawMessage(`{"$type":"com.atproto.memberspace.policy"}`))
 	require.NoError(t, err)
 	require.Equal(t, memberspace.Type, cfg.Type())
+}
+
+func TestReadersListsMembersWithRead(t *testing.T) {
+	got, err := parse(t, `{"$type":"com.atproto.memberspace.policy"}`).Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{Users: []syntax.DID{reader, writer}}, got)
+
+	got, err = parse(t, `{"$type":"com.atproto.memberspace.policy","publicRead":true}`).
+		Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{Public: true}, got)
 }

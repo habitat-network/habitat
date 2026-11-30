@@ -3,6 +3,7 @@ package relationspace_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -39,6 +40,21 @@ func TestParseDropsConfiguration(t *testing.T) {
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"$type":"network.habitat.relationspace.policy"}`, string(raw))
+}
+
+func (f fakeRoles) ListUserSubjects(
+	_ context.Context,
+	_ habitat_syntax.SpaceURI,
+	role habitat_syntax.SpaceRole,
+) ([]syntax.DID, error) {
+	var dids []syntax.DID
+	for did, roles := range f {
+		if slices.Contains(roles, role) {
+			dids = append(dids, did)
+		}
+	}
+	slices.Sort(dids)
+	return dids, nil
 }
 
 func TestCheckMapsActionsToRoles(t *testing.T) {
@@ -81,4 +97,17 @@ func TestType(t *testing.T) {
 	cfg, err := p.Parse(nil)
 	require.NoError(t, err)
 	require.Equal(t, relationspace.Type, cfg.Type())
+}
+
+func TestReadersListsReaderRoleHolders(t *testing.T) {
+	alice, bob := syntax.DID("did:plc:alice"), syntax.DID("did:plc:bob")
+	roles := fakeRoles{
+		alice: {habitat_syntax.SpaceRoleReader},
+		bob:   {habitat_syntax.SpaceRoleWriter},
+	}
+	cfg, err := relationspace.New(roles).Parse(nil)
+	require.NoError(t, err)
+	got, err := cfg.Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{Users: []syntax.DID{alice}}, got)
 }

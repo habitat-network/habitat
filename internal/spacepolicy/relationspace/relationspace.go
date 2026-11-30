@@ -21,6 +21,13 @@ const Type syntax.NSID = "network.habitat.relationspace.policy"
 
 // RoleChecker resolves relationship roles. [perms.Store] implements it.
 type RoleChecker interface {
+	// ListUserSubjects lists the users holding role on space, flattening
+	// spaceRelations.
+	ListUserSubjects(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		role habitat_syntax.SpaceRole,
+	) ([]syntax.DID, error)
 	CheckUserHasSpaceRole(
 		ctx context.Context,
 		did syntax.DID,
@@ -85,4 +92,16 @@ func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy
 		return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 	}
 	return spacepolicy.Allow(), nil
+}
+
+// Readers implements [spacepolicy.Config]: the users holding the reader role.
+func (c Config) Readers(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+) (spacepolicy.Audience, error) {
+	users, err := c.roles.ListUserSubjects(ctx, space, habitat_syntax.SpaceRoleReader)
+	if err != nil {
+		return spacepolicy.Audience{}, fmt.Errorf("list readers: %w", err)
+	}
+	return spacepolicy.Audience{Users: users}, nil
 }

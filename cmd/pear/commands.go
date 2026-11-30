@@ -13,7 +13,6 @@ import (
 
 	"github.com/habitat-network/habitat/cmd/pear/migrations"
 	"github.com/habitat-network/habitat/internal/log"
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -70,7 +69,7 @@ func migrate(ctx context.Context, cmd *cli.Command) error {
 type taskEnv struct {
 	DB     *gorm.DB
 	Spaces spaces.Store
-	Perms  perms.Store
+	Access search.AccessSource
 	Blobs  spaces.BlobStore
 	// Search is nil where search isn't configured (no --meilisearch_url), so
 	// tasks that use it must check.
@@ -108,7 +107,7 @@ func taskAction(
 		return fn(ctx, cmd, taskEnv{
 			DB:     app.DB,
 			Spaces: app.SpacesStore,
-			Perms:  app.PermStore,
+			Access: search.NewAccessSource(app.PermStore, app.Enforcer),
 			Blobs:  app.BlobStore,
 			Search: app.SearchIndex,
 		})
