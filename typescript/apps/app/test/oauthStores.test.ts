@@ -47,6 +47,37 @@ describe("OAuth stores", () => {
     expect(await store.get("did:web:org.example")).toBeUndefined();
   });
 
+  it("keeps a namespace's sessions apart from the default ones", async () => {
+    const plain = new DrizzleSessionStore(db, key);
+    const alices = new DrizzleSessionStore(db, key, "manage:did:plc:alice");
+    const session = (token: string) =>
+      ({
+        dpopKey: undefined,
+        authMethod: { method: "none" },
+        tokenSet: {
+          iss: "https://pear.example",
+          sub: "did:web:org.example",
+          aud: "https://pear.example",
+          scope: "atproto",
+          access_token: token,
+          token_type: "DPoP",
+        },
+      }) as unknown as Session;
+    const dpopKey = await JoseKey.generate(["ES256"]);
+    await plain.set("did:web:org.example", { ...session("plain"), dpopKey });
+    await alices.set("did:web:org.example", { ...session("alice"), dpopKey });
+
+    expect(
+      (await plain.get("did:web:org.example"))?.tokenSet.access_token,
+    ).toBe("plain");
+    expect(
+      (await alices.get("did:web:org.example"))?.tokenSet.access_token,
+    ).toBe("alice");
+    await alices.del("did:web:org.example");
+    expect(await alices.get("did:web:org.example")).toBeUndefined();
+    expect(await plain.get("did:web:org.example")).toBeDefined();
+  });
+
   it("round-trips pending state and hides expired entries", async () => {
     const store = new DrizzleStateStore(db, key);
     const state = {

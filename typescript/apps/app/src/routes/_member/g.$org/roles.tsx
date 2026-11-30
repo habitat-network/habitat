@@ -4,6 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { PERMISSION_SET_SCOPES } from "internal/atgrp";
 import { z } from "zod";
 import {
   Badge,
@@ -44,10 +45,11 @@ import {
   type RolesPayload,
 } from "@/server/fns/manage";
 
-// Roles & access: the group's roles, what each may do (its permission
-// bindings) and which roles it may hand out. pear stores all of it in one
+// Roles & access: the group's roles, what each may do and which roles it
+// may hand out. A legacy group keeps all of it in one
 // community.opensocial.permissions record, so a save replaces the whole
-// thing.
+// thing. An org.atgrp group keeps it on each role record (its permissions
+// and canAssign), so a save rewrites the roles that changed.
 
 export const Route = createFileRoute("/_member/g/$org/roles")({
   validateSearch: z.object({ role: z.string().optional() }),
@@ -60,8 +62,51 @@ export const Route = createFileRoute("/_member/g/$org/roles")({
 });
 
 interface Draft {
+  // Action (or, for an org.atgrp group, permission) to the roles that hold
+  // it.
   actions: Map<string, Set<string>>;
+  // Role to the roles it may assign.
   assignable: Map<string, Set<string>>;
+}
+
+// atgrpDraft reads org.atgrp roles' permissions and canAssign ("*" means
+// every role) into editable sets.
+function atgrpDraft(roles: RolesPayload["roles"]): Draft {
+  const actions = new Map<string, Set<string>>();
+  const assignable = new Map<string, Set<string>>();
+  for (const r of roles) {
+    for (const p of r.permissions) {
+      actions.set(p, (actions.get(p) ?? new Set()).add(r.id));
+    }
+    assignable.set(
+      r.id,
+      new Set(r.canAssign.includes("*") ? roles.map((x) => x.id) : r.canAssign),
+    );
+  }
+  return { actions, assignable };
+}
+
+// atgrpRoleUpdates is each org.atgrp role the draft changes, with its new
+// permissions (the standard sets as drafted, any others kept as they were)
+// and canAssign ("*" kept when it still covers every role).
+function atgrpRoleUpdates(roles: RolesPayload["roles"], d: Draft) {
+  const standard = new Set<string>(PERMISSION_SET_SCOPES.map((p) => p.scope));
+  const same = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((x) => b.includes(x));
+  return roles.flatMap((r) => {
+    const permissions = [
+      ...r.permissions.filter((p) => !standard.has(p)),
+      ...[...standard].filter((p) => d.actions.get(p)?.has(r.id)),
+    ];
+    const assigned = [...(d.assignable.get(r.id) ?? [])];
+    const canAssign =
+      r.canAssign.includes("*") && assigned.length === roles.length
+        ? r.canAssign
+        : assigned;
+    return same(permissions, r.permissions) && same(canAssign, r.canAssign)
+      ? []
+      : [{ role: r, permissions, canAssign }];
+  });
 }
 
 // toDraft turns the permissions record into editable sets. A group without
@@ -96,14 +141,41 @@ function RolesPage() {
   const [edit, setEdit] = useState<{ from: RolesPayload; draft: Draft } | null>(
     null,
   );
+  const atgrp = data.kind === "atgrp";
   const draft =
-    edit?.from === data ? edit.draft : toDraft(data.roles, data.permissions);
+    edit?.from === data
+      ? edit.draft
+      : atgrp
+        ? atgrpDraft(data.roles)
+        : toDraft(data.roles, data.permissions);
+  const permissionRows = atgrp
+    ? PERMISSION_SET_SCOPES.map((p) => ({
+        id: p.scope as string,
+        label: p.title as string,
+        description: p.detail as string,
+      }))
+    : ACTIONS;
   const setDraft = (f: (d: Draft) => Draft) =>
     setEdit({ from: data, draft: f(draft) });
 
   const save = useMutation({
-    mutationFn: (d: Draft) =>
-      updatePermissions({
+    mutationFn: async (d: Draft) => {
+      if (atgrp) {
+        for (const u of atgrpRoleUpdates(data.roles, d)) {
+          await putRole({
+            data: {
+              org,
+              role: u.role.id,
+              name: u.role.name,
+              description: u.role.description ?? undefined,
+              permissions: u.permissions,
+              canAssign: u.canAssign,
+            },
+          });
+        }
+        return;
+      }
+      await updatePermissions({
         data: {
           org,
           bindings: [...d.actions].map(([action, rs]) => ({
@@ -114,7 +186,8 @@ function RolesPage() {
             .filter(([, rs]) => rs.size > 0)
             .map(([role, rs]) => ({ role, roles: [...rs] })),
         },
-      }),
+      });
+    },
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["roles", org] }),
@@ -219,7 +292,7 @@ function RolesPage() {
                 )}
               </div>
 
-              {!data.permissions.exists && (
+              {!atgrp && !data.permissions.exists && (
                 <p className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground">
                   This group hasn't set up permissions yet, so admins can do
                   everything and nobody else can do anything. Saving writes the
@@ -235,7 +308,7 @@ function RolesPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col divide-y">
-                  {ACTIONS.map((a) => (
+                  {permissionRows.map((a) => (
                     <Toggle
                       key={a.id}
                       label={a.label}
@@ -277,21 +350,23 @@ function RolesPage() {
                 </CardContent>
               </Card>
 
-              <Card>
-                <CardHeader>
-                  <CardTitle>Space access</CardTitle>
-                  <CardDescription>
-                    Every member can read the group's members and about spaces.
-                    Docs are shared from the doc itself; uploads are readable by
-                    every member.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="flex flex-wrap gap-2">
-                  <Badge variant="secondary">Members space · read</Badge>
-                  <Badge variant="secondary">About space · read</Badge>
-                  <Badge variant="secondary">Uploads · read</Badge>
-                </CardContent>
-              </Card>
+              {!atgrp && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Space access</CardTitle>
+                    <CardDescription>
+                      Every member can read the group's members and about
+                      spaces. Docs are shared from the doc itself; uploads are
+                      readable by every member.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex flex-wrap gap-2">
+                    <Badge variant="secondary">Members space · read</Badge>
+                    <Badge variant="secondary">About space · read</Badge>
+                    <Badge variant="secondary">Uploads · read</Badge>
+                  </CardContent>
+                </Card>
+              )}
 
               {canConfigure && (
                 <div className="flex justify-end gap-2">

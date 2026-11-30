@@ -33,12 +33,26 @@ export function clientMetadata(baseUrl: string) {
   });
 }
 
-export function createOAuthClient(env: Env) {
+// createOAuthClient is the app's OAuth client. With a manager, its sessions
+// are the group sessions that member authorized: an org.atgrp group signs
+// in through one of its members, and pear limits each such session to what
+// that member's roles allow, so the app keeps one per member beside the
+// group's own (the one an admin connected for background work).
+export function createOAuthClient(env: Env, manager?: string) {
   const db = getDb(env);
   return buildOAuthClient({
     clientMetadata: clientMetadata(env.APP_BASE_URL),
     stateStore: new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY),
-    sessionStore: new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY),
+    sessionStore: new DrizzleSessionStore(
+      db,
+      env.APP_CREDENTIALS_KEY,
+      manager ? managerNamespace(manager) : undefined,
+    ),
     habitatUrl: env.APP_HABITAT_URL,
   });
+}
+
+// managerNamespace is where the group sessions a member authorized are kept.
+export function managerNamespace(member: string): string {
+  return `manage:${member}`;
 }

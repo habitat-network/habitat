@@ -82,17 +82,25 @@ export class DrizzleStateStore implements StateStore {
   }
 }
 
+// DrizzleSessionStore keeps one session per DID. A namespace keeps a
+// separate set beside the default one, for sessions the same DID holds more
+// than once: a group's session authorized by each of its members, say.
 export class DrizzleSessionStore implements SessionStore {
   constructor(
     private db: Db,
     private secret: string,
+    private namespace?: string,
   ) {}
+
+  private key(did: string): string {
+    return this.namespace ? `${this.namespace}|${did}` : did;
+  }
 
   async get(did: string): Promise<Session | undefined> {
     const [row] = await this.db
       .select()
       .from(oauthSessions)
-      .where(eq(oauthSessions.did, did))
+      .where(eq(oauthSessions.did, this.key(did)))
       .limit(1);
     if (!row) return undefined;
     return fromStored(await unseal<WithJwk<Session>>(this.secret, row.value));
@@ -100,7 +108,7 @@ export class DrizzleSessionStore implements SessionStore {
 
   async set(did: string, value: Session): Promise<void> {
     const row = {
-      did,
+      did: this.key(did),
       value: await seal(this.secret, toStored(value)),
       updatedAt: Date.now(),
     };
@@ -114,6 +122,8 @@ export class DrizzleSessionStore implements SessionStore {
   }
 
   async del(did: string): Promise<void> {
-    await this.db.delete(oauthSessions).where(eq(oauthSessions.did, did));
+    await this.db
+      .delete(oauthSessions)
+      .where(eq(oauthSessions.did, this.key(did)));
   }
 }

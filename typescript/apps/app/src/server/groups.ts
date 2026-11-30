@@ -294,6 +294,10 @@ export interface RoleView {
   id: string;
   name: string;
   description: string | null;
+  // An org.atgrp role's group-wide permissions and the roles it may assign
+  // (legacy groups keep these in their permissions record instead).
+  permissions: string[];
+  canAssign: string[];
 }
 
 // listAtgrpRoles reads an org.atgrp group's role records.
@@ -322,6 +326,8 @@ export const listRoles = Effect.fn("listRoles")(function* (
       id: r.id,
       name: r.displayName,
       description: r.description,
+      permissions: r.permissions,
+      canAssign: r.canAssign,
     }));
   }
   const records = yield* listGroupRecords(
@@ -334,6 +340,8 @@ export const listRoles = Effect.fn("listRoles")(function* (
     name: typeof r.value.name === "string" ? r.value.name : r.rkey,
     description:
       typeof r.value.description === "string" ? r.value.description : null,
+    permissions: [],
+    canAssign: [],
   }));
 });
 
@@ -415,19 +423,12 @@ export const readPermissions = Effect.fn("readPermissions")(function* (
 // checks it against legacy opensocial roles only.
 export function atgrpActions(org: string, a: atgrp.Access): string[] {
   const c = atgrp.capabilities(org, a);
-  const members = atgrp.selector(org, atgrp.MEMBERS_SPACE_TYPE);
   const anySpace = { type: "*", authority: org, key: "*" };
+  // No eject: a group session may change a membership's roles but not
+  // delete it, so members leave on their own (leaveGroup).
   const actions: [string, boolean][] = [
     ["invite", c.invite],
     ["role.assign", c.assignRoles],
-    [
-      "eject",
-      a.permissions.allowsRecord(
-        members,
-        atgrp.MEMBERSHIP_COLLECTION,
-        "delete",
-      ),
-    ],
     ["space.create", c.createSpaces],
     ["space.configure", a.permissions.allowsManage(anySpace, "update")],
     ["space.delete", a.permissions.allowsManage(anySpace, "delete")],

@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { DidString, NsidString, SpaceRefString } from "@atproto/syntax";
-import { com, community, network } from "api";
+import { com, community } from "api";
 import { Effect, Schema } from "effect";
 import { isConnectedOrg } from "@/db";
 import { BadRequest } from "@/server/effect/errors";
@@ -11,13 +11,21 @@ import {
   requireOrg,
 } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
-import { Database, Habitat } from "@/server/effect/services";
+import { asManager, Database, Habitat } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
+import {
+  confirm,
+  ensureInbox,
+  joinAtgrp,
+  leaveAtgrp,
+  putGroupRecord,
+} from "@/server/groupWrites";
 import {
   atgrpActions,
   getProfiles,
   groupKind,
   groupNames,
+  isNotFound,
   listAtgrpMemberships,
   listAtgrpRoles,
   listMembers,
@@ -26,6 +34,7 @@ import {
   readPermissions,
   viaGroup,
   viaInstance,
+  type GroupKind,
   type GroupProfile,
 } from "@/server/groups";
 
@@ -60,7 +69,11 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
 
 export interface GroupView extends GroupProfile {
   did: string;
+  kind: GroupKind;
   connected: boolean;
+  // For an org.atgrp group, whether the member has connected a group
+  // session to manage it with (see asManager). Management controls need one.
+  managing: boolean;
   // The signed-in member's roles in the group.
   myRoles: string[];
   // The actions the member's roles grant (community.opensocial.permissions
@@ -121,10 +134,16 @@ export const getGroup = createServerFn({ method: "GET" })
             { concurrency: "unbounded" },
           );
           const access = atgrp.access(org, did, memberships, roles);
+          const managing = yield* asManager(did, org).pipe(
+            Effect.as(true),
+            Effect.catchTag("NotManaging", () => Effect.succeed(false)),
+          );
           return {
             did: org,
+            kind,
             ...profile,
             connected,
+            managing,
             myRoles: access.roles,
             myActions: atgrpActions(org, access),
             memberCount: members.length,
@@ -144,8 +163,10 @@ export const getGroup = createServerFn({ method: "GET" })
           .map((b) => b.action);
         return {
           did: org,
+          kind,
           ...profile,
           connected,
+          managing: false,
           myRoles,
           myActions: isAdmin
             ? [...new Set([...myActions, ...ALL_ACTIONS])]
@@ -172,9 +193,11 @@ export const ALL_ACTIONS = [
   "mcp.configure",
 ];
 
-// createGroup mints a new group with the member as its admin, then writes
-// the member's own acceptance record, so the group shows up in their own
-// list the same way it does for an invited member.
+// createGroup creates an org.atgrp group with the member as its admin
+// (network.habitat.group.createGroup, which gives the creator a membership
+// with the admin and member roles), then confirms that membership, so the
+// group shows up in their own list the same way it does for an invited
+// member. Managing it takes a group session, which the member connects next.
 export const createGroup = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -193,39 +216,29 @@ export const createGroup = createServerFn({ method: "POST" })
         const habitat = yield* Habitat;
         const handle = data.handle.trim().toLowerCase();
         if (!handle) return yield* new BadRequest({ message: "Pick a handle" });
-        const { org } = yield* habitat
-          .xrpc(
+        const name = data.name.trim() || handle;
+        const { group: org } = yield* habitat
+          .call<{ group: string }>(
             did,
-            network.habitat.opensocial.createOrg.main,
-            { body: { handle } },
+            "network.habitat.group.createGroup",
+            "POST",
+            {
+              handle,
+              displayName: name,
+              description: data.description?.trim() || undefined,
+            },
             yield* viaInstance,
           )
           .pipe(
-            Effect.catchTag("HabitatError", (e) =>
-              e.error === "HandleTaken"
-                ? Effect.fail(
-                    new BadRequest({
-                      message: `The handle "${handle}" is already taken. Pick another one.`,
-                    }),
-                  )
-                : Effect.fail(e),
+            Effect.mapError((e) =>
+              e._tag === "HabitatError" && e.error === "HandleTaken"
+                ? new BadRequest({
+                    message: `The handle "${handle}" is already taken. Pick another one.`,
+                  })
+                : e,
             ),
           );
-        yield* accept(did, org);
-        if (data.name.trim()) {
-          yield* habitat.xrpc(
-            did,
-            community.opensocial.updateProfile.main,
-            {
-              body: {
-                org: org as DidString,
-                name: data.name.trim(),
-                description: data.description?.trim() || undefined,
-              },
-            },
-            viaGroup(org),
-          );
-        }
+        yield* confirm(did, org);
         yield* refreshMemberships();
         yield* Effect.logInfo("created group", { org, handle });
         return { org };
@@ -233,9 +246,9 @@ export const createGroup = createServerFn({ method: "POST" })
     ),
   );
 
-// accept redeems the member's invite to org (requestJoin) and writes their
-// own acceptance record into the group's members space: joining is the
-// member's own act, so it's authored under their credentials.
+// accept redeems the member's invite to a legacy group (requestJoin) and
+// writes their own acceptance record into the group's members space:
+// joining is the member's own act, so it's authored under their credentials.
 const accept = Effect.fn("groups.accept")(function* (did: string, org: string) {
   const habitat = yield* Habitat;
   const { roles } = yield* habitat.xrpc(
@@ -265,45 +278,144 @@ export interface InviteView {
   orgName: string | null;
   roles: string[];
   createdAt: string;
+  // For an org.atgrp group, the invite record's key in the member's inbox,
+  // which joining redeems. Its roles are the group's default ones.
+  invite: string | null;
 }
 
-// listMyInvites lists the member's pending invites, across every group on
-// this instance.
+// listMyInvites lists the member's pending invites: those org.atgrp groups
+// wrote into their inbox, and legacy groups' invites on this instance.
 export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
   runEffect(
     "groups.listMyInvites",
     Effect.gen(function* () {
       const did = yield* currentMember;
-      const habitat = yield* Habitat;
-      const { invites } = yield* habitat.xrpc(
-        did,
-        community.opensocial.listInvites.main,
-        { params: {} },
-        yield* viaInstance,
+      const [atgrpInvites, legacy] = yield* Effect.all(
+        [listInboxInvites(did), listLegacyInvites(did)],
+        { concurrency: "unbounded" },
       );
+      const invites = [...atgrpInvites, ...legacy];
       const names = yield* Effect.forEach(
         invites,
         (i) => readGroupProfile(did, i.org).pipe(Effect.map((p) => p.name)),
         { concurrency: 8 },
       );
       return invites.map((i, n): InviteView => ({
-        id: i.id,
-        org: i.org,
+        ...i,
         orgName: names[n] ?? null,
-        roles: i.roles,
-        createdAt: i.createdAt,
       }));
     }),
   ),
 );
 
+// listInboxInvites reads the invites in the member's org.atgrp inbox: each
+// group that wrote one has a repo there. It creates the inbox first if the
+// member has none yet, so groups can invite them from then on.
+const listInboxInvites = Effect.fn("listInboxInvites")(function* (did: string) {
+  const habitat = yield* Habitat;
+  yield* ensureInbox(did);
+  const space = atgrp.inboxSpace(did);
+  const { repos } = yield* habitat.call<{ repos: { did: string }[] }>(
+    did,
+    "network.habitat.space.listRepos",
+    "GET",
+    { space, limit: 1000 },
+  );
+  const now = Date.now();
+  const perGroup = yield* Effect.forEach(
+    repos,
+    (repo) =>
+      habitat
+        .call<{
+          records: { uri: string; value: Record<string, unknown> }[];
+        }>(did, "network.habitat.space.listRecords", "GET", {
+          space,
+          repo: repo.did,
+          collection: atgrp.INVITE_COLLECTION,
+          limit: 100,
+        })
+        .pipe(
+          Effect.map(({ records }) =>
+            records
+              .filter((r) => {
+                const expires = r.value.expiresAt;
+                return typeof expires !== "string" || Date.parse(expires) > now;
+              })
+              .map((r): Omit<InviteView, "orgName"> => ({
+                id: r.uri,
+                org: repo.did,
+                roles: [],
+                createdAt:
+                  typeof r.value.createdAt === "string"
+                    ? r.value.createdAt
+                    : "",
+                invite: r.uri.split("/").pop() ?? null,
+              })),
+          ),
+        ),
+    { concurrency: 8 },
+  );
+  return perGroup.flat();
+});
+
+// listLegacyInvites lists the member's invites to legacy groups. Once those
+// are gone (the data migration), the instance may not answer at all.
+const listLegacyInvites = Effect.fn("listLegacyInvites")(function* (
+  did: string,
+) {
+  const habitat = yield* Habitat;
+  const result = yield* habitat
+    .xrpc(
+      did,
+      community.opensocial.listInvites.main,
+      { params: {} },
+      yield* viaInstance,
+    )
+    .pipe(
+      Effect.catchTag("HabitatError", (e) =>
+        Effect.logWarning("listing legacy invites failed", e).pipe(
+          Effect.as({ invites: [] }),
+        ),
+      ),
+    );
+  return result.invites.map((i): Omit<InviteView, "orgName"> => ({
+    id: i.id,
+    org: i.org,
+    roles: i.roles,
+    createdAt: i.createdAt,
+    invite: null,
+  }));
+});
+
 export const acceptInvite = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
+  .validator(
+    Schema.decodeUnknownSync(
+      Schema.Struct({
+        org: Schema.String,
+        invite: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  )
   .handler(({ data }) =>
     runEffect(
       "groups.acceptInvite",
       Effect.gen(function* () {
         const did = yield* currentMember;
+        if (data.invite) {
+          yield* joinAtgrp(did, data.org, data.invite).pipe(
+            Effect.mapError((e) =>
+              e._tag === "HabitatError" && e.error === "InvalidInvite"
+                ? new BadRequest({
+                    message:
+                      "This invite was revoked or has expired. Ask the group for a new one.",
+                  })
+                : e,
+            ),
+          );
+          yield* refreshMemberships();
+          yield* Effect.logInfo("joined group", { org: data.org });
+          return { roles: [] as string[] };
+        }
         const roles = yield* accept(did, data.org);
         yield* refreshMemberships();
         yield* Effect.logInfo("joined group", { org: data.org, roles });
@@ -312,8 +424,9 @@ export const acceptInvite = createServerFn({ method: "POST" })
     ),
   );
 
-// updateGroupProfile replaces the group's name and description. pear
-// requires the community.configure action.
+// updateGroupProfile replaces the group's name and description. For an
+// org.atgrp group it rewrites the about record as the group (keeping its
+// other fields); for a legacy one pear requires community.configure.
 export const updateGroupProfile = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -330,6 +443,40 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          const current = yield* habitat
+            .call<{ value?: Record<string, unknown> }>(
+              did,
+              "network.habitat.space.getRecord",
+              "GET",
+              {
+                space: atgrp.metaSpace(org),
+                repo: org,
+                collection: atgrp.ABOUT_COLLECTION,
+                rkey: "self",
+              },
+            )
+            .pipe(
+              Effect.map((r) => r.value ?? {}),
+              Effect.catchTag("HabitatError", (e) =>
+                isNotFound(e) ? Effect.succeed({}) : Effect.fail(e),
+              ),
+            );
+          const { $type: _, ...rest } = current as Record<string, unknown>;
+          yield* putGroupRecord(
+            did,
+            org,
+            atgrp.metaSpace(org),
+            atgrp.ABOUT_COLLECTION,
+            "self",
+            {
+              ...rest,
+              displayName: data.name.trim(),
+              description: data.description.trim() || undefined,
+            },
+          );
+          return;
+        }
         yield* habitat.xrpc(
           did,
           community.opensocial.updateProfile.main,
@@ -411,6 +558,22 @@ export const leaveGroup = createServerFn({ method: "POST" })
       "groups.leave",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          yield* leaveAtgrp(did, org).pipe(
+            Effect.mapError((e) =>
+              e._tag === "HabitatError" &&
+              e.status === 400 &&
+              e.detail?.includes("last administrator")
+                ? new BadRequest({
+                    message:
+                      "You're the group's last admin. Make someone else an admin before you leave.",
+                  })
+                : e,
+            ),
+          );
+          yield* refreshMemberships();
+          return;
+        }
         const habitat = yield* Habitat;
         yield* habitat.xrpc(
           did,
