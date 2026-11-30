@@ -386,6 +386,21 @@ type Store interface {
 		repo syntax.DID,
 		writes []Write,
 	) ([]WriteResult, error)
+	// ClaimRepoUpdates leases up to limit due notifyRepoUpdate calls: one per
+	// repo written through ApplyRemoteWrites, carrying its newest state. A
+	// lease lasts half a minute; the attempt is counted when it is claimed, and
+	// an update that has been attempted eight times, or is a day old, is
+	// dropped.
+	ClaimRepoUpdates(ctx context.Context, now time.Time, limit int) ([]RepoUpdate, error)
+	// CompleteRepoUpdate settles a claimed update. It reports false, and does
+	// nothing, if the lease is no longer the current one: the repo advanced, or
+	// the lease expired. A retry backs off exponentially.
+	CompleteRepoUpdate(
+		ctx context.Context,
+		update RepoUpdate,
+		now time.Time,
+		outcome UpdateOutcome,
+	) (bool, error)
 
 	// Oplog operations
 	//
@@ -1996,7 +2011,15 @@ func (s *store) applyWrites(
 		}
 		headHash = h.Sum()
 		// The batch is one revision of the space, however many records it wrote.
-		if !remote {
+		if remote {
+			// The authority learns of the write from this repo's host, so the
+			// announcement commits with the write.
+			if err := enqueueRepoUpdate(
+				tx, spaceURI, repo, headRev, headHash, time.Now(),
+			); err != nil {
+				return err
+			}
+		} else {
 			prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, spaceURI)
 			if err != nil {
 				return err
@@ -2046,6 +2069,6 @@ func (s *store) applyWrites(
 func Models() []any {
 	return []any{
 		&space{}, &spaceRecord{}, &spaceRepo{}, &blobRef{}, &deletedSpace{}, &spaceEventSeq{},
-		&spaceRemoteRecord{}, &spaceRemoteSync{},
+		&spaceRemoteRecord{}, &spaceRemoteSync{}, &repoUpdate{},
 	}
 }
