@@ -78,7 +78,9 @@ func TestPolicyGrantContainment(t *testing.T) {
 			Role: "UPPER", Read: true,
 		}), ErrInvalidRecord},
 		{"cannot name the same role twice", before, policy(manager, manager), ErrInvalidRecord},
-		{"cannot convert to a baseline policy", before, spaces.DefaultPolicy(), ErrWriteForbidden},
+		{"cannot convert to a baseline policy", before, spaces.Policy{
+			Type: spaces.PolicyMemberSpace,
+		}, ErrWriteForbidden},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

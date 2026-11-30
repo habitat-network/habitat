@@ -200,7 +200,13 @@ func TestRoleCannotBeDeletedWhileReferenced(t *testing.T) {
 
 	ctx := t.Context()
 	unlisted := habitat_syntax.ConstructSpaceURI(testGroup, "com.example.space", "private")
-	_, err := repo.CreateSpace(ctx, testGroup, unlisted.SpaceType(), unlisted.Skey())
+	_, err := repo.CreateSpace(
+		ctx,
+		testGroup,
+		unlisted.SpaceType(),
+		unlisted.Skey(),
+		spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
 	policy := spaces.Policy{Type: spaces.PolicyAtgrp, Unlisted: true, Grants: []spaces.AtgrpGrant{
 		{Role: "helper", Write: true},
@@ -261,7 +267,9 @@ func TestDefaultRoleCannotDelegateHiddenPolicyAccess(t *testing.T) {
 	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{})
 	admit(t, s, member, "manager")
 	ctx := t.Context()
-	space, err := repo.CreateSpace(ctx, testGroup, "com.example.space", "hidden")
+	space, err := repo.CreateSpace(
+		ctx, testGroup, "com.example.space", "hidden", spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
 	policy := spaces.Policy{Type: spaces.PolicyAtgrp, Unlisted: true, Grants: []spaces.AtgrpGrant{
 		{Role: "helper", Read: true},
@@ -327,7 +335,13 @@ func TestConfirmationRequiresPersonalScopeAndCurrentMembership(t *testing.T) {
 func TestGroupConfigStaysInviteOnlyInMeta(t *testing.T) {
 	s, repo := canonicalMembers(t)
 	ctx := t.Context()
-	meta, err := repo.CreateSpace(ctx, testGroup, habitat_syntax.AtgrpMetaSpaceType, "self")
+	meta, err := repo.CreateSpace(
+		ctx,
+		testGroup,
+		habitat_syntax.AtgrpMetaSpaceType,
+		"self",
+		spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
 	require.NoError(
 		t,
