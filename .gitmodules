@@ -14,3 +14,6 @@
 	path = external/atproto
 	url = https://github.com/bluesky-social/atproto
 	branch = permissioned-data
+[submodule "external/group-host"]
+	path = external/group-host
+	url = https://github.com/bluesky-social/group-host
