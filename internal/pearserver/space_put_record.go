@@ -48,7 +48,7 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 		return
 	}
 	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionWrite),
 	).Validate(w, r)
 	if !ok {

@@ -26,7 +26,7 @@ func (p *PearServer) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r)
 	if !ok {

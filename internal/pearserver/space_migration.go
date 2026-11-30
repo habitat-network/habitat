@@ -35,7 +35,7 @@ const (
 func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return
@@ -75,7 +75,7 @@ func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 func (p *PearServer) ImportRepo(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return
@@ -124,7 +124,7 @@ func (p *PearServer) ExportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r); !ok {
 		return
@@ -197,7 +197,7 @@ func (p *PearServer) exportSpaceMeta(
 func (p *PearServer) ImportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return

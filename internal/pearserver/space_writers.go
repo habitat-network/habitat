@@ -32,7 +32,7 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodSpaceCredential),
+		specAuth(r, authn.ValidatorMethodSpaceCredential),
 		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r); !ok {
 		return
@@ -91,7 +91,7 @@ func (p *PearServer) RemoveWriter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
+		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r); !ok {
 		return
