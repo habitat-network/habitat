@@ -88,7 +88,7 @@ func (c *Client) CheckAccess(
 		query.Set("clientId", string(*client))
 	}
 	target := strings.TrimSuffix(endpoint, "/") + "/xrpc/" + method.String() + "?" + query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
 	if err != nil {
 		return Access{}, fmt.Errorf("build request: %w", err)
 	}

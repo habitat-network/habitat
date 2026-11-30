@@ -217,7 +217,13 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, os)
 	memberStore := memberspace.NewStore(ts.DB)
 	ss := manager.NewManager(ts.DB, ts.SpaceStore, ps, memberStore)
-	enforcer, err := policies.NewEnforcer(ts.SpaceStore, memberStore, ps, managedspace.Disabled{}, org)
+	enforcer, err := policies.NewEnforcer(
+		ts.SpaceStore,
+		memberStore,
+		ps,
+		managedspace.Disabled{},
+		org,
+	)
 	require.NoError(t, err)
 
 	ts.OpenSocialStore = os
