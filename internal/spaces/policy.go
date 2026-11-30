@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
@@ -33,7 +34,7 @@ const PolicyAtgrp = "org.atgrp.policy"
 
 var (
 	// ErrUnsupportedPolicy is returned for a policy this host doesn't
-	// implement (including managedspace, which needs a managing app).
+	// implement .
 	ErrUnsupportedPolicy = errors.New("unsupported space policy")
 	// ErrInvalidPolicy is returned for a malformed policy object.
 	ErrInvalidPolicy = errors.New("invalid space policy")
@@ -45,14 +46,16 @@ var (
 // Policy is a space's policy: the full configuration of how access to the
 // space is decided. Type selects which configuration fields apply.
 type Policy struct {
-	Type           string       `json:"$type"`
-	PublicRead     bool         `json:"publicRead,omitempty"`
-	PublicWrite    bool         `json:"publicWrite,omitempty"`
-	AllowedApps    []string     `json:"allowedApps,omitempty"`
-	PublishPolicy  bool         `json:"publishPolicy,omitempty"`
-	PublishMembers bool         `json:"publishMembers,omitempty"`
-	Unlisted       bool         `json:"unlisted,omitempty"`
-	Grants         []AtgrpGrant `json:"-"`
+	Type           string   `json:"$type"`
+	PublicRead     bool     `json:"publicRead,omitempty"`
+	PublicWrite    bool     `json:"publicWrite,omitempty"`
+	AllowedApps    []string `json:"allowedApps,omitempty"`
+	PublishPolicy  bool     `json:"publishPolicy,omitempty"`
+	PublishMembers bool     `json:"publishMembers,omitempty"`
+	// ManagingApp is the managedspace policy's did#serviceId reference.
+	ManagingApp string       `json:"managingApp,omitempty"`
+	Unlisted    bool         `json:"unlisted,omitempty"`
+	Grants      []AtgrpGrant `json:"-"`
 }
 
 // AtgrpGrant describes one role's personal access and group-account
@@ -150,7 +153,14 @@ func ParsePolicy(raw json.RawMessage) (Policy, error) {
 			Grants:     group.Grants,
 		}, nil
 	case PolicyManagedSpace:
-		return Policy{}, fmt.Errorf("%w: %s", ErrUnsupportedPolicy, p.Type)
+		did, service, ok := strings.Cut(p.ManagingApp, "#")
+		if _, err := syntax.ParseDID(did); !ok || err != nil || service == "" {
+			return Policy{}, fmt.Errorf(
+				"%w: managingApp must be a did#serviceId reference", ErrInvalidPolicy)
+		}
+		return Policy{
+			Type: PolicyManagedSpace, ManagingApp: p.ManagingApp, PublishPolicy: p.PublishPolicy,
+		}, nil
 	case "":
 		return Policy{}, fmt.Errorf("%w: missing $type", ErrInvalidPolicy)
 	default:

@@ -364,7 +364,7 @@ func TestServer_SpacePolicy(t *testing.T) {
 			map[string]any{"spaceType": "network.habitat.group"})
 		require.Equal(t, http.StatusBadRequest, code)
 		code, _ = create(t, map[string]any{
-			"$type": "com.atproto.managedspace.policy", "managingApp": "did:web:x",
+			"$type": "com.example.other",
 		})
 		require.Equal(t, http.StatusBadRequest, code)
 	})
@@ -471,7 +471,7 @@ func TestServer_SpacePolicy(t *testing.T) {
 		code, _ = call(t, ts.Server.UpdateSpace, nsid, map[string]any{
 			"space": missing,
 			"policy": map[string]any{
-				"$type": "com.atproto.managedspace.policy", "managingApp": "did:web:x",
+				"$type": "com.example.other",
 			},
 		})
 		require.Equal(t, http.StatusBadRequest, code, "unsupported policy")

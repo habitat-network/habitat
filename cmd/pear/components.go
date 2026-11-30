@@ -36,6 +36,7 @@ import (
 	"github.com/habitat-network/habitat/internal/reranker"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
@@ -326,7 +327,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	spaceCredential := authn.NewSpaceCredentialAuthMethod(hiveDir, credentialRevocations)
 	memberStore := memberspace.NewStore(database)
 	enforcer, err := policies.NewEnforcer(
-		spacesStore, memberStore, permStore, syntax.DID("did:web:"+domain),
+		spacesStore, memberStore, permStore,
+		managedspace.NewClient(defaultDir, hive, httpx.NewPublicClient()),
+		syntax.DID("did:web:"+domain),
 	)
 	if err != nil {
 		return nil, err

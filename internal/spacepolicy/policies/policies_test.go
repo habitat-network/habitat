@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -52,7 +53,7 @@ func (noRoles) CheckUserHasSpaceRole(
 func TestNewEnforcerRegistersTheHostedPolicies(t *testing.T) {
 	enforcer, err := policies.NewEnforcer(fakeSource{
 		space: `{"$type":"com.atproto.memberspace.policy","publicRead":true}`,
-	}, noMembers{}, noRoles{}, host)
+	}, noMembers{}, noRoles{}, managedspace.Disabled{}, host)
 	require.NoError(t, err)
 
 	read, err := enforcer.Authorize(t.Context(), spacepolicy.Request{
@@ -71,7 +72,7 @@ func TestNewEnforcerRegistersTheHostedPolicies(t *testing.T) {
 func TestNewEnforcerRefusesAtgrpUntilItIsRegistered(t *testing.T) {
 	enforcer, err := policies.NewEnforcer(fakeSource{
 		space: `{"$type":"org.atgrp.policy"}`,
-	}, noMembers{}, noRoles{}, host)
+	}, noMembers{}, noRoles{}, managedspace.Disabled{}, host)
 	require.NoError(t, err)
 
 	_, err = enforcer.Authorize(t.Context(), spacepolicy.Request{
