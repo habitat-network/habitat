@@ -306,6 +306,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	// Only the fields PearServer reads; the rest of pear's App isn't needed here.
 	ts.Server = pearserver.New(&pearapp.App{
 		Domain:                "pear.example.com",
+		DB:                    ts.DB,
 		Validator:             ts.Validator,
 		CredentialRevocations: ts.CredentialRevocations,
 		DelegationTokensSpent: kv.Namespace("space_delegation_spent"),

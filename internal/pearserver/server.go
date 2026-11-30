@@ -67,6 +67,7 @@ type PearServer struct {
 	memberManager   *manager.Manager
 	lifecycle       *spacepolicy.Lifecycle
 	groups          *atgrp.Store
+	provisioner     *atgrp.Provisioner
 	notifyStore     notify.Store
 	// webhookClient makes the confirmRegistration calls authorizeSpaceSync
 	// triggers. Endpoints are caller-supplied, so by default it only connects
@@ -128,6 +129,7 @@ func New(app *pearapp.App) *PearServer {
 		memberManager:         app.MemberManager,
 		lifecycle:             app.SpaceLifecycle,
 		groups:                app.Groups,
+		provisioner:           atgrp.NewProvisioner(app.DB, app.SpacesStore, app.Hive),
 		notifyStore:           app.NotifyStore,
 		clientMeta:            app.ClientMetadata,
 		mcpGatewayStore:       app.MCPGatewayStore,
