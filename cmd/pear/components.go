@@ -48,6 +48,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/remotesync"
+	"github.com/habitat-network/habitat/internal/repoupdate"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
@@ -436,6 +437,15 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		return nil, fmt.Errorf("setup remote sync: %w", err)
 	}
 
+	// A repo kept here in a space hosted elsewhere tells that space's authority
+	// when it changes; the authority is reached like any other public host
+	// unless a test bed's hosts are on a private network.
+	repoUpdateClient := httpx.NewPublicClient()
+	if cmd.Bool(fInsecureWebhooks) {
+		repoUpdateClient = httpx.NewClient()
+	}
+	repoUpdates := repoupdate.New(spacesStore, defaultDir, hive, repoUpdateClient)
+
 	app := pearapp.New(
 		database,
 		domain,
@@ -477,6 +487,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		fedSearch,
 		spaceEvents,
 		remoteSync,
+		repoUpdates,
 	)
 	if cmd.Bool(fInsecureWebhooks) {
 		// Webhook endpoints are reached like any other address, so a test bed's
