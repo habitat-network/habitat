@@ -94,8 +94,8 @@ func (s SpaceURI) ref() (ref syntax.SpaceRef, ok bool) {
 	return syntax.SpaceRef(atSpace), true
 }
 
-// SpaceOwner returns the space authority's DID, or "" if the URI is invalid.
-func (s SpaceURI) SpaceOwner() syntax.DID {
+// SpaceAuthority returns the space authority's DID, or "" if the URI is invalid.
+func (s SpaceURI) SpaceAuthority() syntax.DID {
 	ref, _ := s.ref()
 	return ref.SpaceAuthority()
 }
@@ -105,7 +105,7 @@ func (s SpaceURI) SpaceType() syntax.NSID {
 	return ref.SpaceType()
 }
 
-func (s SpaceURI) Skey() SpaceKey {
+func (s SpaceURI) SpaceKey() SpaceKey {
 	ref, _ := s.ref()
 	return ref.SpaceKey()
 }
@@ -291,7 +291,7 @@ type SpaceRef struct {
 // Ref splits the URI into its parts. A URI that matches no accepted format
 // gives the zero SpaceRef.
 func (s SpaceURI) Ref() SpaceRef {
-	return SpaceRef{Owner: s.SpaceOwner(), Type: s.SpaceType(), Skey: s.Skey()}
+	return SpaceRef{Owner: s.SpaceAuthority(), Type: s.SpaceType(), Skey: s.SpaceKey()}
 }
 
 // URI joins the parts back into a space URI in the current format. The zero

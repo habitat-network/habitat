@@ -88,9 +88,9 @@ func Parse(scope string, self syntax.DID) (grant Grant, ok bool, err error) {
 
 // Covers reports whether the grant selects space.
 func (g Grant) Covers(space habitat_syntax.SpaceURI) bool {
-	return matches(g.Authority, space.SpaceOwner().String()) &&
+	return matches(g.Authority, space.SpaceAuthority().String()) &&
 		matches(g.SpaceType, space.SpaceType().String()) &&
-		matches(g.Skey, string(space.Skey()))
+		matches(g.Skey, string(space.SpaceKey()))
 }
 
 func matches(selector, value string) bool {

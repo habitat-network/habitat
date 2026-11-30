@@ -536,9 +536,9 @@ func toMeiliDocs(parent string, d Document) []meiliDoc {
 	base := meiliDoc{
 		ParentID:    parent,
 		URI:         d.URI.String(),
-		SpaceOwner:  d.Space.SpaceOwner().String(),
+		SpaceOwner:  d.Space.SpaceAuthority().String(),
 		SpaceType:   d.Space.SpaceType().String(),
-		SpaceKey:    d.Space.Skey().String(),
+		SpaceKey:    d.Space.SpaceKey().String(),
 		Repo:        d.Repo.String(),
 		Collection:  d.Collection.String(),
 		Rev:         d.Rev.String(),
@@ -901,9 +901,9 @@ func scopeFilter(scope Scope) string {
 
 // spaceFilter matches the documents in space, by the parts of its URI.
 func spaceFilter(space habitat_syntax.SpaceURI) string {
-	return "(" + eq("space_owner", space.SpaceOwner().String()) +
+	return "(" + eq("space_owner", space.SpaceAuthority().String()) +
 		" AND " + eq("space_type", space.SpaceType().String()) +
-		" AND " + eq("space_key", space.Skey().String()) + ")"
+		" AND " + eq("space_key", space.SpaceKey().String()) + ")"
 }
 
 func toMeiliAccess(a Access) meiliAccess {

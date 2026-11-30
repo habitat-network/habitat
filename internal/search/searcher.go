@@ -134,7 +134,7 @@ func (s *Searcher) SearchSpaces(ctx context.Context, q Query) (_ Page, err error
 	defer func() { done(err) }()
 	q.Reader = nil
 	if q.Org == "" && len(q.Spaces) == 1 {
-		q.Org = q.Spaces[0].SpaceOwner()
+		q.Org = q.Spaces[0].SpaceAuthority()
 	}
 	return s.scoped(ctx, q, false)
 }
@@ -237,7 +237,7 @@ func (s *Searcher) reader(ctx context.Context, caller syntax.DID) (Reader, error
 		return Reader{}, fmt.Errorf("list communities: %w", err)
 	}
 	for _, members := range memberSpaces {
-		community := members.SpaceOwner()
+		community := members.SpaceAuthority()
 		roles, err := s.communities.GetUserRoles(ctx, community, caller)
 		if err != nil {
 			return Reader{}, fmt.Errorf("get community roles: %w", err)

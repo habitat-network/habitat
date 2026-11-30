@@ -24,9 +24,9 @@ import (
 	"github.com/habitat-network/habitat/internal/remotesync"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
-	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
 )
@@ -63,7 +63,7 @@ type PearServer struct {
 	opensocialStore *opensocial.Store
 	permStore       perms.Store
 	enforcer        *spacepolicy.Enforcer
-	simpleStore     *simplespace.Store
+	memberManager   *manager.Manager
 	notifyStore     notify.Store
 	// webhookClient makes the confirmRegistration calls authorizeSpaceSync
 	// triggers. Endpoints are caller-supplied, so by default it only connects
@@ -122,7 +122,7 @@ func New(app *pearapp.App) *PearServer {
 		spacesStore:           app.SpacesStore,
 		opensocialStore:       app.OpensocialStore,
 		permStore:             app.PermStore,
-		simpleStore:           app.SimpleStore,
+		memberManager:         app.MemberManager,
 		notifyStore:           app.NotifyStore,
 		clientMeta:            app.ClientMetadata,
 		mcpGatewayStore:       app.MCPGatewayStore,

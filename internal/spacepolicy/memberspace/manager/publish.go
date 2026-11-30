@@ -1,4 +1,4 @@
-package simplespace
+package manager
 
 import (
 	"context"
@@ -21,20 +21,20 @@ import (
 
 // Republish brings the space's published records in line with its policy and
 // member list. Call it after the policy changes.
-func (m *Store) Republish(ctx context.Context, uri habitat_syntax.SpaceURI) error {
+func (m *Manager) Republish(ctx context.Context, uri habitat_syntax.SpaceURI) error {
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return m.republish(ctx, tx, uri)
 	})
 }
 
-func (m *Store) republish(ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI) error {
+func (m *Manager) republish(ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI) error {
 	store := m.spaces.WithTx(tx)
 	policy, err := store.GetSpacePolicy(ctx, uri)
 	if err != nil {
 		return fmt.Errorf("get policy: %w", err)
 	}
 	isMemberspace := policy.Type == spaces.PolicyMemberSpace
-	authority := uri.SpaceOwner()
+	authority := uri.SpaceAuthority()
 
 	if isMemberspace && policy.PublishPolicy {
 		value, err := spaces.MarshalRecord(comatproto.ComAtprotoSpacePolicy{Policy: policy})
@@ -91,7 +91,7 @@ func (m *Store) republish(ctx context.Context, tx *gorm.DB, uri habitat_syntax.S
 
 // publishMember writes did's member record if the space publishes its members,
 // or removes it when member is nil.
-func (m *Store) publishMember(
+func (m *Manager) publishMember(
 	ctx context.Context,
 	tx *gorm.DB,
 	uri habitat_syntax.SpaceURI,
@@ -108,14 +108,14 @@ func (m *Store) publishMember(
 	}
 	if member == nil {
 		return deleteRecord(
-			ctx, store, uri, uri.SpaceOwner(), habitat_syntax.MemberspaceMemberCollection,
+			ctx, store, uri, uri.SpaceAuthority(), habitat_syntax.MemberspaceMemberCollection,
 			did.String(),
 		)
 	}
 	return m.putMemberRecord(ctx, store, uri, did, *member)
 }
 
-func (m *Store) putMemberRecord(
+func (m *Manager) putMemberRecord(
 	ctx context.Context,
 	store spaces.Store,
 	uri habitat_syntax.SpaceURI,
@@ -129,7 +129,7 @@ func (m *Store) putMemberRecord(
 		return fmt.Errorf("marshal member record: %w", err)
 	}
 	_, _, err = store.PutRecord(
-		ctx, uri, uri.SpaceOwner(), habitat_syntax.MemberspaceMemberCollection,
+		ctx, uri, uri.SpaceAuthority(), habitat_syntax.MemberspaceMemberCollection,
 		syntax.RecordKey(did.String()), value,
 	)
 	if err != nil {

@@ -36,7 +36,7 @@ func (SpaceOwnerAuthority) IsAuthority(
 	space habitat_syntax.SpaceURI,
 	did syntax.DID,
 ) (bool, error) {
-	return did == space.SpaceOwner(), nil
+	return did == space.SpaceAuthority(), nil
 }
 
 // Enforcer makes every access decision for spaces on this host.
