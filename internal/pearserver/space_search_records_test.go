@@ -17,6 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/search/searchtest"
 	"github.com/habitat-network/habitat/internal/searchconfig"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -28,7 +29,13 @@ func TestServer_SearchRecords(t *testing.T) {
 	coll := syntax.NSID("network.habitat.note")
 
 	// Search only surfaces collections the org configured, plus the defaults.
-	_, err := ts.SpaceStore.CreateSpace(ctx, org, opensocial.MembersSpaceType, "self")
+	_, err := ts.SpaceStore.CreateSpace(
+		ctx,
+		org,
+		opensocial.MembersSpaceType,
+		"self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	require.NoError(t, ts.SearchConfig.Add(ctx, org, coll))
 
@@ -65,9 +72,21 @@ func TestServer_SearchRecords(t *testing.T) {
 	) string {
 		return putIndexedIn(coll, space, rkey, text, readers...)
 	}
-	readable, err := ts.SpaceStore.CreateSpace(ctx, org, groupTp, "search-readable")
+	readable, err := ts.SpaceStore.CreateSpace(
+		ctx,
+		org,
+		groupTp,
+		"search-readable",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	other, err := ts.SpaceStore.CreateSpace(ctx, org, groupTp, "search-other")
+	other, err := ts.SpaceStore.CreateSpace(
+		ctx,
+		org,
+		groupTp,
+		"search-other",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	readableURI := putIndexed(readable, "k1", "apple pie", owner)
 	readableNote := putIndexed(readable, "k2", "apple crumble", owner)

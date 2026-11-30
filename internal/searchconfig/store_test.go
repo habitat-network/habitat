@@ -9,18 +9,25 @@ import (
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/searchconfig"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
 func TestStore(t *testing.T) {
-	spaces := spaces_testutil.NewTestStore(
+	spacesStore := spaces_testutil.NewTestStore(
 		t, spaces_testutil.WithDB(pear_testutil.NewPearDB(t)),
 	)
-	s := searchconfig.NewStore(spaces)
+	s := searchconfig.NewStore(spacesStore)
 	orgA := syntax.DID("did:web:a.example.com")
 	orgB := syntax.DID("did:web:b.example.com")
 	for _, org := range []syntax.DID{orgA, orgB} {
-		_, err := spaces.CreateSpace(t.Context(), org, opensocial.MembersSpaceType, "self")
+		_, err := spacesStore.CreateSpace(
+			t.Context(),
+			org,
+			opensocial.MembersSpaceType,
+			"self",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 	}
 

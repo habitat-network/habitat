@@ -39,7 +39,7 @@ func TestEventsPostgresTailMissesNothing(t *testing.T) {
 			ctx,
 			orgID,
 			groupType,
-			habitat_syntax.SpaceKey(fmt.Sprint(i)),
+			habitat_syntax.SpaceKey(fmt.Sprint(i)), spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
 	}
@@ -128,7 +128,13 @@ func TestEventsPostgresSpaceDeleted(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
 	ctx := t.Context()
 
-	space, err := s.CreateSpace(ctx, orgID, groupType, "doomed")
+	space, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"doomed",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	putNote(t, s, space, alice, noteCollection, "a", "one")
 	require.NoError(t, s.DeleteSpace(ctx, space))
