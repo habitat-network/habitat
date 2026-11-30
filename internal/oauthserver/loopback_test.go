@@ -44,6 +44,7 @@ func TestNormalizeLoopbackRedirect(t *testing.T) {
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)

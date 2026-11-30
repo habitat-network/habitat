@@ -54,6 +54,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 			NewJWTBearerStore(),
 			testOpensocialStore(t),
 			nil,
+			nil,
 			"",
 		)
 		require.Error(t, err)
@@ -77,6 +78,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 		"https://habitat.example",
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
+		nil,
 		nil,
 		"",
 	)
@@ -179,6 +181,7 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 		"https://habitat.example",
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
+		nil,
 		nil,
 		"",
 	)
@@ -291,6 +294,7 @@ func TestOAuthServerE2E(t *testing.T) {
 		"https://habitat.example",
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
+		nil,
 		nil,
 		"",
 	)
@@ -465,6 +469,7 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err, "failed to setup oauth server")
@@ -603,6 +608,7 @@ func TestHandleCallbackRejectsOrgScopeForNonAdmin(t *testing.T) {
 		"https://habitat.example",
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
+		nil,
 		nil,
 		"",
 	)
@@ -793,6 +799,7 @@ func TestValidate(t *testing.T) {
 			NewJWTBearerStore(),
 			testOpensocialStore(t),
 			nil,
+			nil,
 			"",
 		)
 		require.NoError(t, srvErr)
@@ -887,6 +894,7 @@ func TestValidateWithScopeChecking(t *testing.T) {
 			"https://habitat.example",
 			NewJWTBearerStore(),
 			testOpensocialStore(t),
+			nil,
 			nil,
 			"",
 		)
@@ -993,6 +1001,7 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 		"https://habitat.example",
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
+		nil,
 		nil,
 		"",
 	)
@@ -1167,6 +1176,7 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)
@@ -1302,6 +1312,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 		"https://habitat.example",
 		NewJWTBearerStore(),
 		opensocialStore,
+		nil,
 		nil,
 		"",
 	)
@@ -1481,6 +1492,7 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 		NewJWTBearerStore(),
 		opensocialStore,
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)
@@ -1584,6 +1596,7 @@ func TestListConnectedAppsSkipsUnresolvableClients(t *testing.T) {
 		NewJWTBearerStore(),
 		testOpensocialStore(t),
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)
@@ -1686,6 +1699,7 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 		"https://habitat.example",
 		NewJWTBearerStore(),
 		opensocialStore,
+		nil,
 		nil,
 		"",
 	)

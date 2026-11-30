@@ -114,6 +114,7 @@ func setupJWTBearerTestServer(
 		oauthserver.NewJWTBearerStore(approvedClientIDs...),
 		opensocial_testutil.NewTestStore(t).Store,
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)

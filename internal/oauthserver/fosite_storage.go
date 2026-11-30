@@ -42,7 +42,9 @@ type requestRecord struct {
 	ClientID string `json:"client_id"`
 	// Subject is the resolved DID this flow authenticates. Empty until the login
 	// hint is resolved (at PAR time) or the handle is resolved (at authorize time).
-	Subject             string `json:"subject"`
+	Subject string `json:"subject"`
+	// Authorizer is the personal account that authorized a group session.
+	Authorizer          string `json:"authorizer,omitempty"`
 	Scopes              string `json:"scopes"` // space-separated
 	CodeChallenge       string `json:"code_challenge"`
 	CodeChallengeMethod string `json:"code_challenge_method"`
@@ -71,9 +73,10 @@ func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.Authori
 		Request: fosite.Request{
 			Client: client,
 			Session: &session{
-				Subject:  r.Subject,
-				ClientID: r.ClientID,
-				Scopes:   scopes,
+				Subject:    r.Subject,
+				Authorizer: r.Authorizer,
+				ClientID:   r.ClientID,
+				Scopes:     scopes,
 			},
 			RequestedScope: scopes,
 			GrantedScope:   scopes,
@@ -88,11 +91,20 @@ func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.Authori
 }
 
 // requestRecordFrom populates a requestRecord from a fosite.Requester.
+//
+// An issued authorization code stores the scopes that were granted, which a
+// group session narrows below those requested. A pushed request has granted
+// none yet, so it stores those requested.
 func requestRecordFrom(requester fosite.Requester) requestRecord {
 	form := requester.GetRequestForm()
+	scopes := requester.GetGrantedScopes()
+	if len(scopes) == 0 {
+		scopes = requester.GetRequestedScopes()
+	}
 	return requestRecord{
 		ClientID:            requester.GetClient().GetID(),
-		Scopes:              strings.Join(requester.GetRequestedScopes(), " "),
+		Authorizer:          authorizerOf(requester.GetSession()),
+		Scopes:              strings.Join(scopes, " "),
 		CodeChallenge:       form.Get("code_challenge"),
 		CodeChallengeMethod: form.Get("code_challenge_method"),
 		RedirectURI:         form.Get("redirect_uri"),
@@ -102,6 +114,19 @@ func requestRecordFrom(requester fosite.Requester) requestRecord {
 		Prompt:              form.Get("prompt"),
 		Subject:             requester.GetSession().GetSubject(),
 	}
+}
+
+// authorizerSession is a session that records who authorized it.
+type authorizerSession interface {
+	GetAuthorizer() string
+}
+
+// authorizerOf returns the account that authorized sess, or "" if none did.
+func authorizerOf(sess fosite.Session) string {
+	if a, ok := sess.(authorizerSession); ok {
+		return a.GetAuthorizer()
+	}
+	return ""
 }
 
 // pkceForm reconstructs the code_challenge/code_challenge_method form values
@@ -121,10 +146,12 @@ func (r *requestRecord) pkceForm() url.Values {
 // rebuild the session the token endpoint reads back. The entry expires with the
 // token, so ExpiresAt is only echoed back to fosite.
 type refreshRecord struct {
-	ClientID  string    `json:"client_id"`
-	Subject   string    `json:"subject"`
-	Scopes    string    `json:"scopes"` // space-separated
-	ExpiresAt time.Time `json:"expires_at"`
+	ClientID string `json:"client_id"`
+	Subject  string `json:"subject"`
+	// Authorizer is the personal account that authorized a group session.
+	Authorizer string    `json:"authorizer,omitempty"`
+	Scopes     string    `json:"scopes"` // space-separated
+	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 // refreshKey namespaces refresh token signatures among the other entries in the
@@ -518,10 +545,11 @@ func (s *store) CreateRefreshTokenSession(
 
 	sess := request.GetSession().(*session)
 	oauthSession := refreshRecord{
-		ClientID:  request.GetClient().GetID(),
-		Subject:   sess.Subject,
-		Scopes:    strings.Join(sess.Scopes, " "),
-		ExpiresAt: sess.GetExpiresAt(fosite.RefreshToken),
+		ClientID:   request.GetClient().GetID(),
+		Subject:    sess.Subject,
+		Authorizer: sess.Authorizer,
+		Scopes:     strings.Join(sess.Scopes, " "),
+		ExpiresAt:  sess.GetExpiresAt(fosite.RefreshToken),
 	}
 
 	err := s.kv.Put(
@@ -580,6 +608,7 @@ func (s *store) GetRefreshTokenSession(
 		Client: client,
 		Session: &session{
 			Subject:               oauthSession.Subject,
+			Authorizer:            oauthSession.Authorizer,
 			ClientID:              oauthSession.ClientID,
 			Scopes:                scopes,
 			RefreshTokenExpiresAt: oauthSession.ExpiresAt,

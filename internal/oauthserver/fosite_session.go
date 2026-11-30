@@ -9,6 +9,10 @@ import (
 	"github.com/ory/fosite/token/jwt"
 )
 
+// authorizerClaim is the access token claim naming the account that authorized
+// a group session.
+const authorizerClaim = "authorizer"
+
 // session is the single fosite.Session implementation used by every grant type
 // Habitat's OAuth server supports: authorization code, refresh token, and
 // RFC 7523 (JWT bearer).
@@ -18,13 +22,19 @@ import (
 // which is why SetSubject (used by the JWT bearer handler) is all that's needed
 // to get the subject into the issued token.
 type session struct {
-	Subject               string
+	Subject string
+	// Authorizer is the personal account that authorized a group session, whose
+	// roles bound it. Empty for every other session.
+	Authorizer            string
 	ClientID              string
 	Scopes                []string
 	AuthCodeExpiresAt     time.Time
 	AccessTokenExpiresAt  time.Time
 	RefreshTokenExpiresAt time.Time
 }
+
+// GetAuthorizer returns the account that authorized the session, if any.
+func (s *session) GetAuthorizer() string { return s.Authorizer }
 
 var (
 	_ fosite.Session             = (*session)(nil)
@@ -44,11 +54,15 @@ func newSession() *session {
 // audience, and expiry. We only need to surface the subject here so that a
 // subject set via SetSubject lands in the token's "sub" claim.
 func (s *session) GetJWTClaims() jwt.JWTClaimsContainer {
-	return &jwt.JWTClaims{
+	claims := &jwt.JWTClaims{
 		Subject:   s.Subject,
 		ExpiresAt: s.AccessTokenExpiresAt,
 		Audience:  []string{s.ClientID},
 	}
+	if s.Authorizer != "" {
+		claims.Extra = map[string]any{authorizerClaim: s.Authorizer}
+	}
+	return claims
 }
 
 // GetJWTHeader implements oauth2.JWTSessionContainer.
