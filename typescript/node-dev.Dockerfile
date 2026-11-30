@@ -2,6 +2,13 @@
 # /workspace; deps install into Compose's node_modules volume on each start.
 FROM node:26-bookworm-slim
 
+# workerd, unlike Node, reads the operating system CA store for outbound
+# fetches. The slim base image omits it, making public OAuth discovery fail
+# with `UnknownIssuer` while Node's own fetch still succeeds.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
 # Node 26 no longer ships corepack, so install the pnpm version pinned in
 # .prototools directly.
 RUN npm install -g pnpm@11.28.12
