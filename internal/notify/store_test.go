@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	space = habitat_syntax.SpaceURI("at://did:plc:org/space/network.habitat.group/s1")
+	space = habitat_syntax.SpaceURI("at:space/did:plc:org/network.habitat.group/s1")
 	repo  = syntax.DID("did:plc:alice")
 	bob   = syntax.DID("did:plc:bob")
 )

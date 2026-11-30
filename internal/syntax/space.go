@@ -62,7 +62,7 @@ func toAtSpace(raw string) (atSpace string, ok bool) {
 }
 
 func ConstructSpaceURI(spaceDID syntax.DID, spaceType syntax.NSID, skey SpaceKey) SpaceURI {
-	return SpaceURI(fmt.Sprintf("at:space/%s/space/%s/%s", spaceDID, spaceType, skey))
+	return SpaceURI(fmt.Sprintf("at:space/%s/%s/%s", spaceDID, spaceType, skey))
 }
 
 // spaceURIFromRef is the current-format URI for an indigo space ref.

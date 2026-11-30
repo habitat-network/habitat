@@ -241,7 +241,7 @@ func (s *store) Register(
 			[]string{"endpoint", "namespace", "expires_at", "updated_at"},
 		),
 	}).Create(&registration{
-		Space:     space,
+		SpaceRef:  habitat_syntax.ToModel(space),
 		Repo:      repo,
 		Audience:  audience,
 		Endpoint:  strings.TrimRight(endpoint, "/"),
@@ -319,7 +319,7 @@ func (s *store) QueueSpaceDeleted(
 		reg.Space = space
 		reg.Repo = ""
 		rows[i] = spaceDeletedDelivery{
-			Space:     space,
+			SpaceRef:  habitat_syntax.ToModel(space),
 			Audience:  audience,
 			Endpoint:  reg.Endpoint,
 			Namespace: reg.Namespace,
@@ -413,7 +413,7 @@ func (s *store) RegisterWebhook(
 			"updated_at":      time.Now(),
 		}),
 	}).Create(&webhook{
-		Space:     space,
+		SpaceRef:  habitat_syntax.ToModel(space),
 		Endpoint:  strings.TrimRight(endpoint, "/"),
 		Token:     token,
 		ExpiresAt: expiresAt,
@@ -472,18 +472,4 @@ func (s *store) pendingDeletion(ctx context.Context, p PendingDeletion) *gorm.DB
 // created by db.Migrate.
 func Models() []any {
 	return []any{&registration{}, &spaceDeletedDelivery{}, &webhook{}}
-}
-
-// BeforeSave stores the parts of Space in the space_* columns.
-func (r *spaceDeletedDelivery) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Model()
-	return nil
-}
-
-// AfterFind reads Space from the space_* columns.
-func (r *spaceDeletedDelivery) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRefModel{}) {
-		r.Space = r.SpaceRef.URI()
-	}
-	return nil
 }

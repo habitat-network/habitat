@@ -81,7 +81,7 @@ func newTestEngine(t *testing.T, hostURL string) (*Engine, *memEmitter, *gorm.DB
 func TestEngineSyncRepoVerifiesAndSettles(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	clock := syntax.NewTIDClock(0)
 	rev1, rev2 := clock.Next().String(), clock.Next().String()
@@ -133,7 +133,7 @@ func TestEngineSyncRepoVerifiesAndSettles(t *testing.T) {
 func TestEngineNotifyWriteRequeues(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 
 	require.NoError(t, e.NotifyWrite(t.Context(), space, "did:plc:new", "aaa", nil, "", ""))
@@ -155,7 +155,7 @@ func TestEngineNotifyWriteRequeues(t *testing.T) {
 func TestEngineSyncRepoSinceAheadMarksDesynced(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +218,7 @@ func TestEngineWithTx(t *testing.T) {
 func TestEngineDropSpace(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:bob"))
@@ -238,7 +238,7 @@ func TestEngineDropSpace(t *testing.T) {
 func TestEngineNotifyWriteSyncingMarksDirty(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
@@ -257,7 +257,7 @@ func TestEngineNotifyWriteSyncingMarksDirty(t *testing.T) {
 func TestEngineNotifyWriteAlreadyBehindHash(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
@@ -278,7 +278,7 @@ func TestEngineNotifyWriteAlreadyBehindHash(t *testing.T) {
 func TestEngineScheduleRetry(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
@@ -306,7 +306,7 @@ func TestEngineScheduleRetry(t *testing.T) {
 func TestEngineSettleDirtyRepo(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
@@ -335,7 +335,7 @@ func TestEngineRecoverRepoClientError(t *testing.T) {
 	e, err := New(db, failClient, &memEmitter{}, NewVerifier(nil), 1, m)
 	require.NoError(t, err)
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
 		Update("state", stateDesynced).Error)
@@ -367,7 +367,7 @@ func TestEngineRecoverRepoNonOK(t *testing.T) {
 	e, err := New(db, fakeClients{base: base}, &memEmitter{}, NewVerifier(nil), 1, m)
 	require.NoError(t, err)
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
 		Update("state", stateDesynced).Error)
@@ -399,7 +399,7 @@ func TestEngineRecoverRepoInvalidStar(t *testing.T) {
 	e, err := New(db, fakeClients{base: base}, &memEmitter{}, NewVerifier(nil), 1, m)
 	require.NoError(t, err)
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
 		Update("state", stateDesynced).Error)
@@ -426,7 +426,7 @@ func (failClients) ClientForSpace(
 func TestEngineDispatchClaimsPendingAndErrorRepos(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 
 	require.NoError(
@@ -454,7 +454,7 @@ func TestEngineDispatchClaimsPendingAndErrorRepos(t *testing.T) {
 func TestEngineDispatchClaimsDesyncedRepos(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 
 	require.NoError(
@@ -480,7 +480,7 @@ func TestEngineDispatchClaimsDesyncedRepos(t *testing.T) {
 func TestEngineSettleCleanRepo(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
@@ -505,7 +505,7 @@ func TestEngineSettleCleanRepo(t *testing.T) {
 func TestEngineScheduleRetryBackoff(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 
@@ -567,7 +567,7 @@ func TestEngineRunJobDispatchesToRecover(t *testing.T) {
 	e, err := New(db, failClient, &memEmitter{}, NewVerifier(nil), 1, m)
 	require.NoError(t, err)
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 
 	j := job{Space: space, DID: "did:plc:alice", Recover: true}
@@ -582,7 +582,7 @@ func TestEngineRunJobDispatchesToRecover(t *testing.T) {
 func TestEngineRunJobDispatchesToSync(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListRepoOpsOutput{})
 	}))
@@ -606,7 +606,7 @@ func TestEngineRunJobDispatchesToSync(t *testing.T) {
 func TestEngineRunProcessesPendingRepo(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListRepoOpsOutput{})
@@ -632,7 +632,7 @@ func TestEngineRecoverRepoVerifyError(t *testing.T) {
 
 	starBytes := buildMinimalStar(t, testSpace, testRepo)
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -670,7 +670,7 @@ func TestEngineRecoverRepoSuccess(t *testing.T) {
 
 	starBytes := buildMinimalStar(t, testSpace, testRepo)
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -704,7 +704,7 @@ func TestEngineRecoverRepoSuccess(t *testing.T) {
 func TestEngineNotifyWriteBehindHashSameRev(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
@@ -722,7 +722,7 @@ func TestEngineNotifyWriteBehindHashSameRev(t *testing.T) {
 func TestEngineNotifyWriteAlreadyCurrent(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 	require.NoError(t, db.Model(&repo{}).Where("did = ?", "did:plc:alice").
@@ -743,7 +743,7 @@ func TestEngineNotifyWriteAlreadyCurrent(t *testing.T) {
 func TestEngineNotifyWriteConcurrentUnknownRepo(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 
 	const concurrency = 8
@@ -773,7 +773,7 @@ func TestEngineNotifyWriteConcurrentUnknownRepo(t *testing.T) {
 func TestEngineScheduleRetryDesyncRecoversPromptly(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	require.NoError(t, e.Track(t.Context(), space, "did:plc:alice"))
 
@@ -800,7 +800,7 @@ func TestEngineScheduleRetryDesyncRecoversPromptly(t *testing.T) {
 func TestEngineRecoverByDiffRefetchesOnlyChangedRecords(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	coll := syntax.NSID("network.habitat.test")
 	rev := syntax.NewTIDClock(0).Next().String()
@@ -901,7 +901,7 @@ func TestEngineRecoverByDiffRefetchesOnlyChangedRecords(t *testing.T) {
 func TestEngineRecoverByDiffEmitsDeleteTombstone(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	coll := syntax.NSID("network.habitat.test")
 	rev := syntax.NewTIDClock(0).Next().String()
@@ -949,7 +949,7 @@ func TestEngineRecoverByDiffEmitsDeleteTombstone(t *testing.T) {
 	require.Equal(
 		t,
 		[]byte("null"),
-		emitter.values["at://did:plc:owner/space/network.habitat.space/s1/did:plc:alice/network.habitat.test/k2"],
+		emitter.values["at:space/did:plc:owner/network.habitat.space/s1/did:plc:alice/network.habitat.test/k2"],
 	)
 
 	index, err := recordIndex(t.Context(), db, space, repoDID)
@@ -965,7 +965,7 @@ func TestEngineRecoverByDiffEmitsDeleteTombstone(t *testing.T) {
 func TestEngineRecoverFromStarEmitsDeleteTombstone(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	archive := buildMinimalStar(t, testSpace, testRepo) // holds exactly network.habitat.test/rec1
 
@@ -995,7 +995,7 @@ func TestEngineRecoverFromStarEmitsDeleteTombstone(t *testing.T) {
 	require.Equal(
 		t,
 		[]byte("null"),
-		emitter.values["at://did:plc:owner/space/network.habitat.space/s1/did:plc:alice/network.habitat.test/rec2"],
+		emitter.values["at:space/did:plc:owner/network.habitat.space/s1/did:plc:alice/network.habitat.test/rec2"],
 	)
 
 	index, err := recordIndex(t.Context(), db, space, repoDID)
@@ -1011,7 +1011,7 @@ func TestEngineRecoverFromStarEmitsDeleteTombstone(t *testing.T) {
 func TestEngineRecoverRepoUsesHabitatNsid(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 
 	var requestedPath string
@@ -1039,7 +1039,7 @@ func TestEngineRecoverRepoUsesHabitatNsid(t *testing.T) {
 func TestEngineSyncRepoEmitsDeleteTombstone(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	clock := syntax.NewTIDClock(0)
 	rev1, rev2 := clock.Next().String(), clock.Next().String()
@@ -1078,7 +1078,7 @@ func TestEngineSyncRepoEmitsDeleteTombstone(t *testing.T) {
 	require.Equal(
 		t,
 		[]byte("null"),
-		emitter.values["at://did:plc:owner/space/network.habitat.space/s1/did:plc:alice/network.habitat.test/k1"],
+		emitter.values["at:space/did:plc:owner/network.habitat.space/s1/did:plc:alice/network.habitat.test/k1"],
 	)
 }
 
@@ -1088,7 +1088,7 @@ func TestEngineSyncRepoEmitsDeleteTombstone(t *testing.T) {
 func TestEngineCheckRequeuesDriftedRepo(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	clock := syntax.NewTIDClock(0)
 	rev1, rev2 := clock.Next().String(), clock.Next().String()
@@ -1127,7 +1127,7 @@ func TestEngineCheckRequeuesDriftedRepo(t *testing.T) {
 func TestEngineCheckLeavesCurrentReposActive(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	rev := syntax.NewTIDClock(0).Next().String()
 
@@ -1158,7 +1158,7 @@ func TestEngineCheckLeavesCurrentReposActive(t *testing.T) {
 func TestEngineObserveSpaceRev(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 	state := func() spaceSync {
 		t.Helper()
@@ -1203,7 +1203,7 @@ func TestEngineObserveSpaceRev(t *testing.T) {
 func TestEngineObserveSpaceRevUnknownSpaceNeedsListing(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	e, _, db := newTestEngine(t, "http://unused.example")
 
 	require.NoError(t, e.NotifyWrite(
@@ -1214,7 +1214,7 @@ func TestEngineObserveSpaceRevUnknownSpaceNeedsListing(t *testing.T) {
 	require.Empty(t, s.Rev)
 
 	// A host that sends no space revisions never creates catch-up state.
-	other := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s2")
+	other := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s2")
 	require.NoError(t, e.NotifyWrite(t.Context(), other, "did:plc:a", "aaa", nil, "", ""))
 	var n int64
 	require.NoError(t, db.Model(&spaceSync{}).Where("space = ?", other).Count(&n).Error)
@@ -1227,7 +1227,7 @@ func TestEngineObserveSpaceRevUnknownSpaceNeedsListing(t *testing.T) {
 func TestEngineCatchUpListsSince(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/xrpc/network.habitat.space.listRepos", r.URL.Path)
 		require.Equal(t, "3l000000000b2", r.URL.Query().Get("cursor"))
@@ -1262,7 +1262,7 @@ func TestEngineCatchUpListsSince(t *testing.T) {
 func TestEngineCatchUpStaysStaleBehindSeen(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{
 			Cursor: "3l000000000c2",
@@ -1288,7 +1288,7 @@ func TestEngineCatchUpStaysStaleBehindSeen(t *testing.T) {
 func TestEngineCatchUpFallsBackToFullListing(t *testing.T) {
 	t.Parallel()
 
-	space := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.space/s1")
+	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("cursor") != "" {
 			w.WriteHeader(http.StatusBadRequest)

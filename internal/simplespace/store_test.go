@@ -57,7 +57,7 @@ func TestCreateSpace(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	require.Equal(t, "at://did:plc:org/space/network.habitat.group/my-group", uri.String())
+	require.Equal(t, "at:space/did:plc:org/network.habitat.group/my-group", uri.String())
 }
 
 func TestCreateSpace_AutoSkey(t *testing.T) {
@@ -71,7 +71,7 @@ func TestCreateSpace_AutoSkey(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	require.Contains(t, uri, "at://did:plc:org/space/network.habitat.group/")
+	require.Contains(t, uri, "at:space/did:plc:org/network.habitat.group/")
 }
 
 func TestCreateSpace_Duplicate(t *testing.T) {

@@ -184,7 +184,7 @@ type Store interface {
 		filterOwner *syntax.DID,
 		filterType *syntax.NSID,
 	) ([]habitat_syntax.SpaceURI, error)
-	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
+	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceString) (bool, error)
 	// GetSpacePolicy returns the space's policy, or ErrSpaceNotFound.
 	GetSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (Policy, error)
 	// GetRawSpacePolicy returns the space's stored policy object unparsed,
@@ -297,7 +297,7 @@ type Store interface {
 	// PutRecord.
 	PutRecord(
 		ctx context.Context,
-		space habitat_syntax.SpaceURI,
+		space habitat_syntax.SpaceString,
 		owner syntax.DID,
 		collection syntax.NSID,
 		rkey syntax.RecordKey,
@@ -758,7 +758,7 @@ func saveRepoHash(
 	spaceRev syntax.TID,
 ) error {
 	return tx.Save(&spaceRepo{
-		SpaceRef: space.Model(),
+		SpaceRef: habitat_syntax.ToModel(space),
 		Repo:     repo,
 		Hash:     h.State(),
 		Rev:      rev,
@@ -817,12 +817,15 @@ func (s *store) advanceSpaceRev(
 // concurrent writer: it blocks until an in-flight write finishes and holds the
 // lock until the read commits. It is a no-op outside Postgres, where SQLite
 // serializes whole transactions already.
-func lockRepo(tx *gorm.DB, space fmt.Stringer, repo syntax.DID) error {
+func lockRepo(tx *gorm.DB, space habitat_syntax.SpaceString, repo syntax.DID) error {
 	if tx.Name() != "postgres" {
 		return nil
 	}
 	if err := tx.Exec(
-		`SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))`, space, repo,
+		`SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))`,
+		habitat_syntax.ConstructSpaceURI(
+			space.SpaceAuthority(), space.SpaceType(), space.SpaceKey()),
+		repo,
 	).Error; err != nil {
 		return fmt.Errorf("failed to acquire lock: %w", err)
 	}
@@ -1068,14 +1071,16 @@ func (s *store) ImportWriters(
 
 func (s *store) PutRecord(
 	ctx context.Context,
-	spaceRef syntax.SpaceRef,
+	spaceRef habitat_syntax.SpaceString,
 	repo syntax.DID,
 	collection syntax.NSID,
 	rkey syntax.RecordKey,
 	value MarshaledRecord,
 ) (_ habitat_syntax.SpaceRecordURI, _ *cid.Cid, err error) {
+	spaceURI := habitat_syntax.ConstructSpaceURI(
+		spaceRef.SpaceAuthority(), spaceRef.SpaceType(), spaceRef.SpaceKey())
 	ctx, span := tracer.Start(ctx, "spaces.PutRecord", trace.WithAttributes(
-		telemetry.SpaceRef(spaceRef),
+		telemetry.Space(spaceURI),
 		telemetry.Repo(repo),
 		telemetry.Collection(collection),
 	))
@@ -1150,7 +1155,7 @@ func (s *store) PutRecord(
 
 		return tx.Save(&spaceRecord{
 			Repo:       repo,
-			SpaceRef:   spaceRef.Ref(),
+			SpaceRef:   habitat_syntax.ToModel(spaceRef),
 			Collection: collection,
 			Rkey:       rkey,
 			ValueJSON:  value.json,
@@ -1169,7 +1174,7 @@ func (s *store) PutRecord(
 	)...)
 	if !skipped {
 		// Best-effort: notify registered syncers that this repo advanced.
-		s.notifier.NotifyWrite(ctx, spaceRef, repo, newRev, repoHash, spaceRev, prevSpaceRev)
+		s.notifier.NotifyWrite(ctx, spaceURI, repo, newRev, repoHash, spaceRev, prevSpaceRev)
 	}
 	return recordURI, &newCid, nil
 }
@@ -1721,7 +1726,7 @@ func (s *store) DeleteRecord(
 // clears them, as when the record is deleted.
 func setBlobRefs(
 	tx *gorm.DB,
-	space habitat_syntax.SpaceURI,
+	space habitat_syntax.SpaceString,
 	repo syntax.DID,
 	collection syntax.NSID,
 	rkey syntax.RecordKey,
