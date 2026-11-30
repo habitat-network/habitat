@@ -2,7 +2,7 @@ module github.com/habitat-network/habitat/integration
 
 go 1.27.0
 
-replace github.com/docker/docker/api => github.com/moby/moby/api v1.56.1
+replace github.com/docker/docker/api => github.com/moby/moby/api v1.57.0
 
 exclude google.golang.org/genproto v0.0.0-20190626174449-989357319d63
 
