@@ -13,7 +13,6 @@ uv = "0.11.32"
 golangci-lint = "https://raw.githubusercontent.com/b4nst/proto-plugins/refs/heads/main/toml/golangci-lint.toml"
 caddy = "https://raw.githubusercontent.com/moonrepo/community-plugins/master/tools/caddy.toml"
 atlas = "https://raw.githubusercontent.com/crashdump/proto-tools/refs/heads/main/toml-plugins/atlas/plugin.toml"
-meilisearch = "file://./.proto/plugins/meilisearch.toml"
 terraform = "file://./.proto/plugins/terraform.toml"
 
 [settings]
