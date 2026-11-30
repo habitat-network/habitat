@@ -179,7 +179,7 @@ func TestServer_Space(t *testing.T) {
 			for _, m := range output.Members {
 				dids = append(dids, m.Did)
 			}
-			require.ElementsMatch(t, []string{owner.String(), alice.String(), org.String()}, dids)
+			require.ElementsMatch(t, []string{alice.String()}, dids)
 		})
 	})
 
@@ -187,9 +187,8 @@ func TestServer_Space(t *testing.T) {
 		// SpaceLifecycle exercises the full member lifecycle end-to-end:
 		// creating a space, writing a record into it, listing it back, adding a
 		// second member who also writes, and removing that member again. It pins
-		// that RemoveMember only revokes the permission grant — it does not touch
-		// the space's stored repos, so ListRepos still shows both writers after
-		// the removal.
+		// that RemoveMember revokes the grant and the writer, but keeps the
+		// records they wrote.
 		coll := syntax.NSID("network.habitat.note")
 
 		var createOutput comatproto.ComAtprotoSpaceCreateSpaceOutput
@@ -272,15 +271,18 @@ func TestServer_Space(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, isMember)
 
-		// ListRepos still shows that member: removing a member revokes their
-		// permission grant, but the repo they already wrote to is untouched.
+		// Removing a member also takes them out of the writer set, so ListRepos
+		// drops them; the records they wrote stay.
 		repos, err = ts.SpaceStore.ListRepos(t.Context(), uri)
 		require.NoError(t, err)
 		repoDIDs = nil
 		for _, r := range repos {
 			repoDIDs = append(repoDIDs, r.DID)
 		}
-		require.ElementsMatch(t, []syntax.DID{owner, alice, org}, repoDIDs)
+		require.ElementsMatch(t, []syntax.DID{owner, org}, repoDIDs)
+		kept, err := ts.SpaceStore.ListRecords(t.Context(), uri, alice, &coll)
+		require.NoError(t, err)
+		require.Len(t, kept, 1)
 	})
 
 	t.Run("delete space", func(t *testing.T) {

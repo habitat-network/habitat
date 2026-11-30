@@ -45,14 +45,20 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 	require.True(t, isMember("did:plc:alice"))
 	require.True(t, isMember("did:plc:bob"))
 
-	// Per-member read/write is not supported, so a partial grant is refused
-	// before anything is applied.
+	// A member can be read-only, but write needs read.
+	code = client.Procedure(ts.Server.PutMembers, comatproto.ComAtprotoMemberspacePutMembersInput{
+		Space: uri.String(),
+		Members: []comatproto.ComAtprotoMemberspaceDefsMember{
+			{Did: "did:plc:dave", Read: true, Write: false},
+		},
+	}, &none)
+	require.Equal(t, http.StatusOK, code)
+	require.True(t, isMember("did:plc:dave"))
 	var apiErr atclient.ErrorBody
 	code = client.Procedure(ts.Server.PutMembers, comatproto.ComAtprotoMemberspacePutMembersInput{
 		Space: uri.String(),
 		Members: []comatproto.ComAtprotoMemberspaceDefsMember{
-			{Did: "did:plc:carol", Read: true, Write: true},
-			{Did: "did:plc:dave", Read: true, Write: false},
+			{Did: "did:plc:carol", Read: false, Write: true},
 		},
 	}, &apiErr)
 	require.Equal(t, http.StatusBadRequest, code)

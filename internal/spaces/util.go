@@ -11,35 +11,67 @@ import (
 )
 
 // MarshaledRecord is a record value that has been validated against the
-// atproto data model and CBOR-encoded by [MarshalRecord]. PutRecord only
-// accepts this type so callers can't pass unvalidated bytes by mistake.
-type MarshaledRecord []byte
+// atproto data model and encoded by [MarshalRecord]. It carries every
+// representation the store writes, so a write never has to re-encode the
+// value: the DAG-CBOR block bytes, the JSON form of the same record, its CID,
+// and the blobs it references.
+type MarshaledRecord struct {
+	cbor  []byte
+	json  datatypes.JSON
+	cid   cid.Cid
+	blobs []atdata.Blob
+}
 
-// MarshalRecord validates value against the atproto data model and encodes
-// it as the CBOR bytes PutRecord expects. Callers must run their input
-// through this (or otherwise produce equivalent, validated CBOR) before
-// calling PutRecord.
+// CBOR returns the record's DAG-CBOR block bytes, the form its CID commits to.
+func (r MarshaledRecord) CBOR() []byte { return r.cbor }
+
+// MarshalRecord validates value against the atproto data model and encodes it
+// as the CBOR bytes PutRecord expects, along with the record's JSON form, CID,
+// and blob references. Callers must run their input through this (or otherwise
+// produce an equivalent [MarshaledRecord]) before calling PutRecord.
 func MarshalRecord(value any) (MarshaledRecord, error) {
 	jsonBytes, err := json.Marshal(value)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal value: %w", err)
+		return MarshaledRecord{}, fmt.Errorf("failed to marshal value: %w", err)
 	}
 	// validates against atproto data model
 	recordMap, err := atdata.UnmarshalJSON(jsonBytes)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidRecord, err)
+		return MarshaledRecord{}, fmt.Errorf("%w: %w", ErrInvalidRecord, err)
 	}
-	bytes, err := atdata.MarshalCBOR(recordMap)
+	cborBytes, err := atdata.MarshalCBOR(recordMap)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal record: %w", err)
+		return MarshaledRecord{}, fmt.Errorf("failed to marshal record: %w", err)
 	}
-	if len(bytes) > atdata.MAX_CBOR_RECORD_SIZE {
-		return nil, ErrRecordTooLarge
+	if len(cborBytes) > atdata.MAX_CBOR_RECORD_SIZE {
+		return MarshaledRecord{}, ErrRecordTooLarge
 	}
-	return MarshaledRecord(bytes), nil
+	return marshaledFromCanonical(cborBytes, recordMap)
 }
 
-// cborToJSON re-encodes a CBOR record value as JSON text for the JSON column.
+// marshaledFromCanonical fills in the representations derived from a record's
+// bytes when those bytes are already canonical DRISL, such as a record read
+// from a repo archive. recordMap must be cborBytes decoded.
+func marshaledFromCanonical(cborBytes []byte, recordMap map[string]any) (MarshaledRecord, error) {
+	valueJSON, err := json.Marshal(recordMap)
+	if err != nil {
+		return MarshaledRecord{}, fmt.Errorf("encode record json: %w", err)
+	}
+	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(cborBytes)
+	if err != nil {
+		return MarshaledRecord{}, fmt.Errorf("failed to compute cid: %w", err)
+	}
+	return MarshaledRecord{
+		cbor:  cborBytes,
+		json:  datatypes.JSON(valueJSON),
+		cid:   c,
+		blobs: atdata.ExtractBlobs(recordMap),
+	}, nil
+}
+
+// cborToJSON re-encodes a CBOR record value as JSON text, for the paths that
+// hold a record only as CBOR (remote records) but read it through the JSON
+// column.
 func cborToJSON(value []byte) (datatypes.JSON, error) {
 	record, err := atdata.UnmarshalCBOR(value)
 	if err != nil {
@@ -57,11 +89,11 @@ func (r spaceRecord) decode() (map[string]any, error) {
 	return atdata.UnmarshalJSON(r.ValueJSON)
 }
 
-// cbor returns the record's DAG-CBOR block bytes. When they are rebuilt from
-// the JSON column the result must hash to the record's stored CID, since the
-// CID commits to those exact bytes.
+// cbor returns the record's DAG-CBOR block bytes, rebuilt from the JSON
+// column. The result must hash to the record's stored CID, since the CID
+// commits to those exact bytes.
 func (r spaceRecord) cbor() ([]byte, error) {
-	record, err := atdata.UnmarshalJSON(r.ValueJSON)
+	record, err := r.decode()
 	if err != nil {
 		return nil, fmt.Errorf("decode record json: %w", err)
 	}

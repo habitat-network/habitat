@@ -77,7 +77,7 @@ func TestReadRepoStar(t *testing.T) {
 	require.Equal(t, noteColl, archive.Records[0].Collection)
 	require.Equal(t, syntax.RecordKey("a"), archive.Records[0].Rkey)
 	require.Equal(t, postColl, archive.Records[1].Collection)
-	decoded, err := atdata.UnmarshalCBOR(archive.Records[0].Value)
+	decoded, err := atdata.UnmarshalCBOR(archive.Records[0].Value.CBOR())
 	require.NoError(t, err)
 	require.Equal(t, "first", decoded["text"])
 }

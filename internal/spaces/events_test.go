@@ -328,9 +328,9 @@ func remoteNote(t *testing.T, rev syntax.TID, rkey syntax.RecordKey, text string
 		return op
 	}
 	record := spaces_testutil.MustMarshalRecord(t, map[string]any{"text": text})
-	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(record)
+	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(record.CBOR())
 	require.NoError(t, err)
-	op.Value = record
+	op.Value = record.CBOR()
 	op.Cid = c.String()
 	return op
 }

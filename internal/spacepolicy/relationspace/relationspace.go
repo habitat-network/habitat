@@ -31,9 +31,12 @@ type RoleChecker interface {
 
 // roleFor maps each action onto the relationship role that grants it.
 var roleFor = map[spacepolicy.Action]habitat_syntax.SpaceRole{
-	spacepolicy.ActionRead:   habitat_syntax.SpaceRoleReader,
-	spacepolicy.ActionWrite:  habitat_syntax.SpaceRoleWriter,
-	spacepolicy.ActionManage: habitat_syntax.SpaceRoleManager,
+	spacepolicy.ActionRead:  habitat_syntax.SpaceRoleReader,
+	spacepolicy.ActionWrite: habitat_syntax.SpaceRoleWriter,
+	// Managing the space itself (updateSpace, deleteSpace, removeWriter) has
+	// always been the owner's. Managers administer relationships, through
+	// relationspace's own methods, which check that role directly.
+	spacepolicy.ActionManage: habitat_syntax.SpaceRoleOwner,
 }
 
 // Policy is the relationspace [spacepolicy.Policy].
@@ -65,8 +68,8 @@ func (Config) Type() syntax.NSID { return Type }
 func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
 
 // Check implements [spacepolicy.Config]: read needs the reader role, write
-// the writer role and manage the manager role (each implied by the ones
-// above it). An anonymous actor has no roles.
+// the writer role and manage the owner role (each implied by the ones above
+// it). An anonymous actor has no roles.
 func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error) {
 	did, ok := req.Actor.Account()
 	role, known := roleFor[req.Action]

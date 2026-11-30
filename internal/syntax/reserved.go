@@ -14,6 +14,8 @@ const (
 	AtgrpMembersSpaceType syntax.NSID = "org.atgrp.members"
 	AtgrpSpaceCollection  syntax.NSID = "org.atgrp.space"
 	SpacePolicyCollection syntax.NSID = "com.atproto.space.policy"
+	// MemberspaceMemberCollection holds a memberspace's published member list.
+	MemberspaceMemberCollection syntax.NSID = "com.atproto.memberspace.member"
 )
 
 // IsAtgrpConfigurationSpaceType reports whether only group provisioning
@@ -24,10 +26,11 @@ func IsAtgrpConfigurationSpaceType(spaceType syntax.NSID) bool {
 
 var (
 	ReservedCollections = xmaps.Set[syntax.NSID]{
-		UserRelationCollection:  struct{}{},
-		SpaceRelationCollection: struct{}{},
-		AppAccessCollection:     struct{}{},
-		AtgrpSpaceCollection:    struct{}{},
-		SpacePolicyCollection:   struct{}{},
+		UserRelationCollection:      struct{}{},
+		SpaceRelationCollection:     struct{}{},
+		AppAccessCollection:         struct{}{},
+		AtgrpSpaceCollection:        struct{}{},
+		SpacePolicyCollection:       struct{}{},
+		MemberspaceMemberCollection: struct{}{},
 	}
 )
