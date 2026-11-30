@@ -206,6 +206,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 			spaces_testutil.WithDB(ts.DB),
 			spaces_testutil.WithFGA(ts.FGA),
 			spaces_testutil.WithNotifier(ts.SpaceEvents),
+			spaces_testutil.WithLocalIdentities(ts.Hive),
 		)
 	}
 	if ts.NotifyStore == nil {

@@ -108,7 +108,11 @@ func TestServer_GetRepo(t *testing.T) {
 	// TestServer_GetRepo_SpaceNotFound distinguishes an unknown space (400,
 	// SpaceNotFound) from a known space with no repo (404, RepoNotFound, above).
 	t.Run("returns SpaceNotFound for an unknown space", func(t *testing.T) {
-		uri := habitat_syntax.ConstructSpaceURI(owner, groupTp, "nonexistent")
+		// The authority is hosted here, so the space must exist; a space
+		// whose authority is elsewhere is served as a remote repo instead.
+		local, err := ts.Hive.MintIdentity(t.Context(), "localauthority", "example.com")
+		require.NoError(t, err)
+		uri := habitat_syntax.ConstructSpaceURI(local.DID, groupTp, "nonexistent")
 
 		var apiErr atclient.ErrorBody
 		code := httpx_testutil.NewTestXRPCClient(t).Query(

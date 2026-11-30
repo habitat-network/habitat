@@ -1738,7 +1738,8 @@ func TestListRepoOps_RevTooFar(t *testing.T) {
 // behind getRepo — reports ErrSpaceNotFound for a space that was never
 // created, distinct from an empty repo within an existing space.
 func TestRepoSnapshot_SpaceNotFound(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
+	s := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithLocalIdentities(spaces_testutil.LocalDIDs{owner}))
 
 	uri := habitat_syntax.ConstructSpaceURI(owner, groupType, "nonexistent")
 	_, _, err := s.RepoSnapshot(t.Context(), uri, owner)
