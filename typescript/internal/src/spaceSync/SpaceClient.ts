@@ -10,7 +10,12 @@ import {
   parseCidSafe,
   xrpc,
 } from "@atproto/lex";
-import type { DidString, SpaceRef } from "@atproto/syntax";
+import type {
+  DidString,
+  NsidString,
+  RecordKeyString,
+  SpaceRef,
+} from "@atproto/syntax";
 import { createSpaceSigHeaders } from "@atproto/space";
 import { com } from "api";
 import {
@@ -26,6 +31,7 @@ import {
   ACCEPT_SIGNATURE_HEADER,
   COMMIT_MAC_PROFILE,
   INVALID_SPACE_MAC,
+  RECORD_MAC_PROFILE,
   type MacProfile,
   encapsulate,
   formatMacRequest,
@@ -132,6 +138,24 @@ export class SpaceClient extends Context.Service<
       space: SpaceRef,
       repo: DidString,
     ) => Effect.Effect<boolean, SpaceCallError>;
+    /**
+     * Reads one record from a repo at its own host, or none if the repo holds
+     * no such record. The host answers with a record MAC, which is returned
+     * beside the record for the caller to verify if it needs to.
+     */
+    readonly getRecord: (
+      space: SpaceRef,
+      repo: DidString,
+      collection: string,
+      rkey: string,
+    ) => Effect.Effect<
+      | {
+          readonly body: com.atproto.space.getRecord.$OutputBody;
+          readonly mac: ResponseMac | undefined;
+        }
+      | undefined,
+      SpaceCallError
+    >;
     /** Fetches a blob and checks its bytes against `cid`. */
     readonly getBlob: (
       space: SpaceRef,
@@ -520,6 +544,50 @@ export class SpaceClient extends Context.Service<
         );
       };
 
+      const getRecord = Effect.fnUntraced(function* (
+        ref: SpaceRef,
+        repo: DidString,
+        collection: string,
+        rkey: string,
+      ) {
+        const method = space.getRecord.main;
+        const res = yield* call(
+          {
+            space: ref,
+            method,
+            audience: repo,
+            hostOf: "repo",
+            macProfile: RECORD_MAC_PROFILE,
+          },
+          (agent, signal, headers) =>
+            xrpc(agent, method, {
+              params: {
+                space: ref.toString(),
+                repo,
+                collection: collection as NsidString,
+                rkey: rkey as RecordKeyString,
+              },
+              headers,
+              signal,
+            }),
+        ).pipe(
+          Effect.map(Option.some),
+          Effect.catchTag("XrpcError", (e) =>
+            e.error === "RecordNotFound"
+              ? Effect.succeed(Option.none())
+              : Effect.fail(e),
+          ),
+        );
+        if (Option.isNone(res)) return undefined;
+        const { result, encapsulation } = res.value;
+        return {
+          body: result.body,
+          mac: encapsulation
+            ? { ...encapsulation, headers: result.headers }
+            : undefined,
+        };
+      });
+
       const getBlob = Effect.fnUntraced(function* (
         ref: SpaceRef,
         repo: DidString,
@@ -563,6 +631,7 @@ export class SpaceClient extends Context.Service<
         listWriters,
         listRepoOps,
         getRepo,
+        getRecord,
         getBlob,
         refreshKem,
       });

@@ -20,48 +20,14 @@ test.skip(
 // The tests build on one another (serial) and share the group through `group`.
 //
 // Every account is a member on an outside PDS (the alpha PDS), which is what
-// this suite is for, and two gaps in how pear serves such members keep the
-// steps that need them from working yet. Those tests call knownGap(): they
-// are expected to fail, so the suite passes, but one that starts passing
-// fails the run, which says the gap is closed and its knownGap() goes.
-//
-// A test marked this way still runs in full, so what it asserts is what should
-// hold once the gap is closed.
+// this suite is for.
 test.describe.configure({ mode: "serial", timeout: 120_000 });
-// A step that can't work (a button that isn't there) fails after this rather
-// than at the test's timeout, which a test marked by knownGap() would not
-// count as the failure it expects.
 test.use({ actionTimeout: 15_000 });
 
 test.afterEach(async ({ accounts }) => {
   if (test.info().status !== test.info().expectedStatus)
     await accounts.attachScreenshots();
 });
-
-const GAPS = {
-  // A member's confirmation (org.atgrp.confirmation) is a record in the
-  // member's own repo, which pear only holds as a synced copy
-  // (space_remote_records, internal/spaces/remote.go) that getRecord doesn't
-  // serve. The app asks getRecord for each membership's confirmation, finds
-  // none, and the group's roster, which lists confirmed members, stays empty:
-  // nobody appears on the Members page, so nothing there (roles, removing)
-  // can be reached either.
-  confirmations:
-    "pear's getRecord doesn't serve the confirmations synced from members' PDSes",
-  // The invite pear wrote into a member's inbox sits in a space whose
-  // authority is the member's PDS, so pear has no row (and no policy) for it.
-  // The app lists the inbox with network.habitat.space.listRepos through the
-  // member's PDS, and pear refuses that with a bare InvalidRequest (its read
-  // check looks the space up, internal/spaces/policy.go GetSpacePolicy). The
-  // PDS doesn't hold the invite itself either (RepoNotFound). So an invited
-  // member on an outside PDS never sees the invite and cannot join.
-  inbox:
-    "a member on an outside PDS can't list their org.atgrp inbox: pear refuses reads of spaces it has no row for",
-} as const;
-
-function knownGap(gap: keyof typeof GAPS) {
-  test.fail(true, GAPS[gap]);
-}
 
 const suffix = Date.now().toString(36);
 const group = { did: "", name: `E2E Group ${suffix}` };
@@ -80,6 +46,18 @@ async function download(page: Page, href: string) {
     const res = await fetch(url);
     return { status: res.status, body: await res.text() };
   }, href);
+}
+
+// expectInvite waits for an invite to group to show on the member's join
+// page. The group's host tells the member's PDS of the invite in the
+// background (pear's repoupdate sender, every 10s), so the page is reloaded
+// until it is there.
+async function expectInvite(page: Page, name: string) {
+  await page.goto(`${CHALK_ORIGIN}/join`);
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByText(name)).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 45_000, intervals: [3_000] });
 }
 
 async function upload(page: Page, f: { name: string; body: string }) {
@@ -114,7 +92,6 @@ test("dave creates a group and is its admin", async ({ accounts }) => {
 });
 
 test("the roster lists dave", async ({ accounts }) => {
-  knownGap("confirmations");
   const dave = await accounts.as("dave");
   await dave.app.openGroup(group.did, "members");
   await expect(dave.page.getByText("1 in")).toBeVisible({ timeout: 10_000 });
@@ -124,6 +101,8 @@ test("the roster lists dave", async ({ accounts }) => {
 });
 
 test("dave invites erin, and the invite is pending", async ({ accounts }) => {
+  // erin has signed in once, which gives her the inbox groups invite into.
+  await accounts.as("erin");
   const dave = await accounts.as("dave");
   await dave.app.openGroup(group.did, "members");
   await dave.app.invite(PDS_ACCOUNTS.erin.handle);
@@ -133,14 +112,10 @@ test("dave invites erin, and the invite is pending", async ({ accounts }) => {
 });
 
 test("erin sees the invite and accepts it", async ({ accounts }) => {
-  knownGap("inbox");
   const dave = await accounts.as("dave");
   // erin has no group yet.
   const erin = await accounts.as("erin");
-  await erin.page.goto(`${CHALK_ORIGIN}/join`);
-  await expect(erin.page.getByText(group.name)).toBeVisible({
-    timeout: 15_000,
-  });
+  await expectInvite(erin.page, group.name);
   await erin.page.getByRole("button", { name: "Accept" }).click();
   await erin.page.waitForURL(/\/g\/[^/]+\/files/);
   expect(erin.app.groupDid()).toBe(group.did);
@@ -155,7 +130,6 @@ test("erin sees the invite and accepts it", async ({ accounts }) => {
 });
 
 test("files are shared between members", async ({ accounts }) => {
-  knownGap("inbox");
   const dave = await accounts.as("dave");
   const erin = await accounts.as("erin");
 
@@ -184,7 +158,6 @@ test("files are shared between members", async ({ accounts }) => {
 });
 
 test("a doc dave writes is read by erin", async ({ accounts }) => {
-  knownGap("inbox");
   const dave = await accounts.as("dave");
   const erin = await accounts.as("erin");
 
@@ -195,6 +168,19 @@ test("a doc dave writes is read by erin", async ({ accounts }) => {
   await dave.page.keyboard.type(doc.title);
   await dave.page.keyboard.press("Enter");
   await dave.page.keyboard.type(doc.body);
+
+  // A doc starts out private to its creator: dave shares it with the group.
+  await dave.page.getByRole("button", { name: "Share" }).click();
+  await dave.page
+    .getByRole("combobox", { name: `Access for everyone at ${group.name}` })
+    .click();
+  await dave.page.getByRole("option", { name: "Can view" }).click();
+  await expect(
+    dave.page.getByRole("combobox", {
+      name: `Access for everyone at ${group.name}`,
+    }),
+  ).toContainText("Can view");
+  await dave.page.keyboard.press("Escape");
 
   // The doc's room publishes the edit to the group's space once edits go idle.
   await erin.app.openGroup(group.did, "files");
@@ -214,7 +200,6 @@ test("a doc dave writes is read by erin", async ({ accounts }) => {
 });
 
 test("an app dave deploys is listed for erin", async ({ accounts }) => {
-  knownGap("inbox");
   const dave = await accounts.as("dave");
   const erin = await accounts.as("erin");
   const name = `Hello ${suffix}`;
@@ -238,7 +223,6 @@ test("an app dave deploys is listed for erin", async ({ accounts }) => {
 test("roles: dave makes erin an admin, who can then invite", async ({
   accounts,
 }) => {
-  knownGap("inbox");
   const dave = await accounts.as("dave");
   const erin = await accounts.as("erin");
 
@@ -297,12 +281,12 @@ test("frank, outside the group, can't open it or read its files", async ({
   const read = await download(frank.page, href);
   expect(read.status).toBeGreaterThanOrEqual(400);
   expect(read.body).not.toContain(file.body);
+  await frank.app.forgetErrors();
 });
 
 test("erin, an admin, invites frank, who joins and leaves", async ({
   accounts,
 }) => {
-  knownGap("inbox");
   const erin = await accounts.as("erin");
   const frank = await accounts.as("frank");
   const dave = await accounts.as("dave");
@@ -314,13 +298,13 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   await erin.app.openGroup(group.did, "members");
   await erin.app.invite(PDS_ACCOUNTS.frank.handle);
 
-  await frank.page.goto(`${CHALK_ORIGIN}/join`);
-  await expect(frank.page.getByText(group.name)).toBeVisible({
-    timeout: 15_000,
-  });
+  await expectInvite(frank.page, group.name);
   await frank.page.getByRole("button", { name: "Accept" }).click();
   await frank.page.waitForURL(/\/g\/[^/]+\/files/);
-  await expect(frank.page.getByRole("link", { name: file.name })).toBeVisible({
+  // dave uploaded this file twice (here and in the outsider test).
+  await expect(
+    frank.page.getByRole("link", { name: file.name }).first(),
+  ).toBeVisible({
     timeout: 15_000,
   });
   await frank.app.expectClean();
@@ -336,6 +320,7 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   // no longer lists him.
   await frank.app.openGroup(group.did, "files");
   await expect(frank.page.getByText("Couldn't open this group")).toBeVisible();
+  await frank.app.forgetErrors();
 
   await dave.app.openGroup(group.did, "members");
   await expect(dave.page.getByRole("row", { name: /frank/ })).toHaveCount(0);

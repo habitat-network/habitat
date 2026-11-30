@@ -92,12 +92,25 @@ func readInviteTime(value map[string]any, key string) (time.Time, bool) {
 func consumeInvite(
 	ctx context.Context, store spaces.Store, uri habitat_syntax.SpaceRecordURI, now time.Time,
 ) error {
-	policy, err := store.GetSpacePolicy(ctx, uri.SpaceURI())
-	if errors.Is(err, spaces.ErrSpaceNotFound) || (err == nil && !IsInboxPolicy(policy)) {
+	// A member on another host keeps their inbox there, and this host holds
+	// only the group's repo in it: its policy is the member's host's to
+	// enforce, and the invite is the group's own record either way.
+	remote, err := store.HostedElsewhere(ctx, uri.SpaceURI())
+	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		return ErrInvalidInvite
-	}
-	if err != nil {
+	} else if err != nil {
 		return err
+	}
+	apply := store.ApplyRemoteWrites
+	if !remote {
+		apply = store.ApplyWrites
+		policy, err := store.GetSpacePolicy(ctx, uri.SpaceURI())
+		if errors.Is(err, spaces.ErrSpaceNotFound) || (err == nil && !IsInboxPolicy(policy)) {
+			return ErrInvalidInvite
+		}
+		if err != nil {
+			return err
+		}
 	}
 	record, err := store.GetRecord(ctx, uri.SpaceURI(), uri.Repo(), uri.Collection(), uri.Rkey())
 	if errors.Is(err, spaces.ErrRecordNotFound) || errors.Is(err, spaces.ErrSpaceNotFound) {
@@ -109,7 +122,7 @@ func consumeInvite(
 	if err := ValidateInviteRecord(record.Value, now); err != nil {
 		return err
 	}
-	_, err = store.ApplyWrites(ctx, uri.SpaceURI(), uri.Repo(), []spaces.Write{{
+	_, err = apply(ctx, uri.SpaceURI(), uri.Repo(), []spaces.Write{{
 		Action:     spaces.WriteDelete,
 		Collection: uri.Collection(),
 		Rkey:       uri.Rkey(),

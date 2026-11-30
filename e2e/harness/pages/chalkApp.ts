@@ -85,6 +85,10 @@ export class ChalkApp {
   async manageGroup(account: PdsAccount) {
     const { page } = this;
     await page.getByRole("button", { name: "Manage group" }).click();
+    // pear's group sign-in asks which admin is signing in.
+    await page.waitForURL(`${PEAR_ORIGIN}/**`);
+    await page.getByLabel("Handle").fill(account.handle);
+    await page.getByRole("button", { name: "Continue" }).click();
     await this.pdsSignIn(account);
     await page.getByRole("button", { name: "Authorize" }).click();
     await this.landed();
@@ -122,7 +126,16 @@ export class ChalkApp {
     // are not what the tests are about.
     await this.page.waitForURL(`${CHALK_ORIGIN}/**`);
     await this.page.waitForLoadState("networkidle");
-    this.errors.reset();
+    await this.errors.reset();
+  }
+
+  /**
+   * Forgets the errors seen so far, after a step that was expected to fail
+   * (being refused a group one isn't in).
+   */
+  async forgetErrors() {
+    await this.page.waitForLoadState("networkidle");
+    await this.errors.reset();
   }
 
   /** Waits for the page to settle, then asserts nothing has gone wrong. */

@@ -13,6 +13,7 @@ import {
 import { runEffect } from "@/server/effect/run";
 import { asManager, Database, Habitat } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
+import { withSpaceReader } from "@/server/spaceReads";
 import {
   ensureInbox,
   joinAtgrp,
@@ -242,7 +243,7 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
           // invites, as one whose legacy invites can't be listed still sees
           // the rest.
           listInboxInvites(did).pipe(
-            Effect.catchTag("HabitatError", (e) =>
+            Effect.catch((e) =>
               Effect.logWarning("listing inbox invites failed", e).pipe(
                 Effect.as([]),
               ),
@@ -269,51 +270,52 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
 // listInboxInvites reads the invites in the member's org.atgrp inbox: each
 // group that wrote one has a repo there. It creates the inbox first if the
 // member has none yet, so groups can invite them from then on.
+//
+// The inbox lives on the member's own PDS, and each group's repo in it at the
+// group's host, so this reads both directly with a space credential for the
+// inbox: the writers from the PDS, then each group's ops from its host.
 const listInboxInvites = Effect.fn("listInboxInvites")(function* (did: string) {
-  const habitat = yield* Habitat;
   yield* ensureInbox(did);
   const space = atgrp.inboxSpace(did);
-  const { repos } = yield* habitat.call<{ repos: { did: string }[] }>(
-    did,
-    "network.habitat.space.listRepos",
-    "GET",
-    { space, limit: 1000 },
-  );
   const now = Date.now();
-  const perGroup = yield* Effect.forEach(
-    repos,
-    (repo) =>
-      habitat
-        .call<{
-          records: { uri: string; value: Record<string, unknown> }[];
-        }>(did, "network.habitat.space.listRecords", "GET", {
-          space,
-          repo: repo.did,
-          collection: atgrp.INVITE_COLLECTION,
-          limit: 100,
-        })
-        .pipe(
-          Effect.map(({ records }) =>
-            records
-              .filter((r) => {
-                const expires = r.value.expiresAt;
-                return typeof expires !== "string" || Date.parse(expires) > now;
-              })
-              .map((r): Omit<InviteView, "orgName"> => ({
-                id: r.uri,
-                org: repo.did,
-                roles: [],
-                createdAt:
-                  typeof r.value.createdAt === "string"
-                    ? r.value.createdAt
-                    : "",
-                invite: r.uri.split("/").pop() ?? null,
-              })),
-          ),
-        ),
-    { concurrency: 8 },
-  );
-  return perGroup.flat();
+  const invites = yield* withSpaceReader(did, async (reader) => {
+    const { repos } = await reader.listWriters(space);
+    const groups = repos.flatMap((r) =>
+      "data" in r && r.repo !== did ? [r.repo] : [],
+    );
+    const perGroup = await Promise.all(
+      groups.map(async (org) => {
+        const { ops } = await reader.listRepoOps(space, org);
+        // The latest op for each invite decides whether it still stands.
+        const latest = new Map<string, (typeof ops)[number]>();
+        for (const op of ops) {
+          if (op.collection !== atgrp.INVITE_COLLECTION) continue;
+          const prev = latest.get(op.rkey);
+          if (!prev || prev.rev < op.rev) latest.set(op.rkey, op);
+        }
+        return [...latest.values()]
+          .filter((op) => op.cid !== null && op.value !== undefined)
+          .map((op) => ({
+            org,
+            rkey: op.rkey,
+            value: op.value as Record<string, unknown>,
+          }));
+      }),
+    );
+    return perGroup.flat();
+  });
+  return invites
+    .filter(({ value }) => {
+      const expires = value.expiresAt;
+      return typeof expires !== "string" || Date.parse(expires) > now;
+    })
+    .map(({ org, rkey, value }): Omit<InviteView, "orgName"> => ({
+      id: `${space}/${org}/${atgrp.INVITE_COLLECTION}/${rkey}`,
+      org,
+      roles: [],
+      createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
+      invite: rkey,
+    }));
 });
 
 // listLegacyInvites lists the member's invites to legacy groups. Once those

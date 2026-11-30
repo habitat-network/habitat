@@ -210,3 +210,61 @@ export const createSpaceSyncer = (options: CreateSpaceSyncerOptions) => {
 };
 
 export type PromiseSpaceSyncer = ReturnType<typeof createSpaceSyncer>;
+
+export interface CreateSpaceReaderOptions extends Partial<SpaceSyncOptions> {
+  readonly delegation: PromiseDelegationSource;
+}
+
+/**
+ * One-off reads of space repos at their own hosts, with a space credential
+ * from the space's authority, for callers that read a record or two rather
+ * than keep a space in sync (SpaceSyncer). The delegation source decides whose
+ * access the credentials stand for, e.g. the signed-in member's.
+ */
+export const createSpaceReader = (options: CreateSpaceReaderOptions) => {
+  const { delegation, ...config } = options;
+  const layer = SpaceClient.layer.pipe(
+    Layer.provideMerge(Credentials.layer),
+    Layer.provideMerge(NotifyToken.layer),
+    Layer.provideMerge(Identity.layer),
+    Layer.provideMerge(delegationLayer(delegation)),
+    Layer.provideMerge(spaceSyncConfigLayer(config)),
+  );
+  const runtime = ManagedRuntime.make(layer);
+  const withClient = <A, E>(
+    space: string,
+    f: (
+      client: SpaceClient["Service"],
+      ref: SpaceRef,
+    ) => Effect.Effect<A, E, Layer.Success<typeof layer>>,
+  ) =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const ref = yield* parseSpaceRef(space);
+        return yield* f(yield* SpaceClient, ref);
+      }),
+    );
+  return {
+    /** The record, or undefined if the repo holds none by that key. */
+    getRecord: (
+      space: string,
+      repo: DidString,
+      collection: string,
+      rkey: string,
+    ) =>
+      withClient(space, (c, ref) =>
+        c.getRecord(ref, repo, collection, rkey),
+      ).then((r) => r?.body),
+    /** The space's writers, from the authority's space host. */
+    listWriters: (space: string) =>
+      withClient(space, (c, ref) => c.listWriters(ref)),
+    /** A repo's retained ops in the space, values inlined. */
+    listRepoOps: (space: string, repo: DidString) =>
+      withClient(space, (c, ref) => c.listRepoOps(ref, repo, undefined)).then(
+        (r) => r.body,
+      ),
+    dispose: () => runtime.dispose(),
+  };
+};
+
+export type SpaceReader = ReturnType<typeof createSpaceReader>;

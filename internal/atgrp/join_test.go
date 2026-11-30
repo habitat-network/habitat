@@ -176,3 +176,32 @@ func writerDIDs(
 	}
 	return writers
 }
+
+func TestJoinRedeemsAnInviteInAnInboxHostedElsewhere(t *testing.T) {
+	// A member on another PDS keeps their inbox there: this host holds only
+	// the group's repo in it, which the invite was written to.
+	store, repo, group := newGroup(t, JoinPolicyInvite)
+	ctx := t.Context()
+	remote := syntax.DID("did:plc:remotemember")
+	inbox := InboxSpace(remote)
+	value, err := spaces.MarshalRecord(atgrp_api.OrgAtgrpInvite{
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	require.NoError(t, err)
+	results, err := repo.ApplyRemoteWrites(ctx, inbox, group, []spaces.Write{{
+		Action:     spaces.WriteCreate,
+		Collection: InviteCollection,
+		Rkey:       "3jzfcijpj2z2a",
+		Value:      value,
+	}})
+	require.NoError(t, err)
+	invite := results[0].URI.AtSpace().String()
+
+	_, err = store.Join(ctx, group, remote, invite)
+	require.NoError(t, err)
+	_, err = store.GetMembership(ctx, group, remote)
+	require.NoError(t, err)
+
+	_, err = repo.GetRecord(ctx, inbox, group, InviteCollection, "3jzfcijpj2z2a")
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "the invite is consumed")
+}
