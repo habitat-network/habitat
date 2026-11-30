@@ -115,6 +115,7 @@ func setupJWTBearerTestServer(
 		opensocial_testutil.NewTestStore(t).Store,
 		nil,
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)

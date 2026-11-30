@@ -60,6 +60,7 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		testOpensocialStore(t),
 		nil,
 		nil,
+		nil,
 		"",
 	)
 	require.NoError(t, err)

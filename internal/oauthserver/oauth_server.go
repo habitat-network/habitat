@@ -43,6 +43,7 @@ const (
 	disambiguationPath = "/ui/login/disambiguate"
 	consentPath        = "/ui/login/consent"
 	opensocialPath     = "/ui/login/opensocial"
+	createGroupPath    = "/ui/login/create-group"
 
 	// requestKeyCookie holds the opaque key of the in-flight authorization
 	// request row. It is what lets the callback find the request without
@@ -66,6 +67,9 @@ type loginHop struct {
 	ProviderStateKey string     `json:"p"`
 	Subject          syntax.DID `json:"s"`
 	GroupAuthorizer  syntax.DID `json:"a,omitempty"`
+	// Create is the group a prompt=create login creates once GroupAuthorizer,
+	// its creator, has signed in.
+	Create *pendingGroup `json:"c,omitempty"`
 }
 
 // saveLoginHop binds the provider's state to the outer request, its subject,
@@ -141,6 +145,8 @@ type OAuthServer struct {
 	opensocialStore *opensocial.Store
 	// groups serves Atmosphere Groups; nil when a server has none.
 	groups Groups
+	// groupCreator creates groups for prompt=create; nil turns it off.
+	groupCreator GroupCreator
 
 	// emailResolver, if set, lets login hints be work emails.
 	emailResolver EmailIdentityResolver
@@ -190,6 +196,7 @@ func NewOAuthServer(
 	approvedJwtBearerClients ApprovedClientStore,
 	opensocialStore *opensocial.Store,
 	groups Groups,
+	groupCreator GroupCreator,
 	emailResolver EmailIdentityResolver,
 	loginHintDomain CookieDomain,
 ) (*OAuthServer, error) {
@@ -261,6 +268,7 @@ func NewOAuthServer(
 		issuer:          issuer,
 		opensocialStore: opensocialStore,
 		groups:          groups,
+		groupCreator:    groupCreator,
 		emailResolver:   emailResolver,
 		loginHint:       loginHint,
 	}, nil
@@ -298,6 +306,15 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	requester, requestKey := o.retrieveAuthorizeRequest(w, r, session)
 	if requester == nil {
+		return
+	}
+	if asksToCreate(requester) && o.groupCreator != nil {
+		if err := session.Save(r, w); err != nil {
+			o.metrics.authorizeErr(ctx, err, "save_cookie")
+			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
+			return
+		}
+		http.Redirect(w, r, createGroupPath, http.StatusSeeOther)
 		return
 	}
 	did := syntax.DID(requester.GetSession().GetSubject())
@@ -536,6 +553,20 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "login no longer matches the authorization request", nil)
 		return
 	}
+	if hop.Create != nil {
+		// The creator signed in: create their group, and authorize this
+		// request as the group through them.
+		requester, ok = o.completeGroupCreate(ctx, w, r, hop)
+		if !ok {
+			return
+		}
+		o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, loginProof{
+			RequestKey: hop.RequestKey,
+			Subject:    syntax.DID(requester.GetSession().GetSubject()),
+			Authorizer: hop.GroupAuthorizer,
+		})
+		return
+	}
 	did := hop.Subject
 	proof := loginProof{RequestKey: hop.RequestKey, Subject: did}
 
@@ -579,7 +610,20 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		// not the person (their own nested PDS login sets it for them).
 		o.loginHint.set(ctx, w, o.directory, did)
 	}
+	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
+}
 
+// continueToConsent sends the user on to approve the request proof signed in
+// for, or finishes it at once when it asks for no scopes.
+func (o *OAuthServer) continueToConsent(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	cookie *sessions.Session,
+	requestKey string,
+	requester fosite.AuthorizeRequester,
+	proof loginProof,
+) {
 	// Nothing for the user to approve: finish the flow immediately instead of
 	// bouncing through the consent page.
 	if len(requester.GetRequestedScopes()) == 0 {
@@ -589,7 +633,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		o.finishAuthorize(
-			ctx, w, hop.RequestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+			ctx, w, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
 		)
 		return
 	}
@@ -601,7 +645,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	cookie.Values[requestKeyCookie] = hop.RequestKey
+	cookie.Values[requestKeyCookie] = requestKey
 	cookie.Values[loginProofCookie] = string(raw)
 	if err := cookie.Save(r, w); err != nil {
 		o.metrics.callbackErr(ctx, err, "save_cookie")
