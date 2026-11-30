@@ -14,8 +14,8 @@ import (
 )
 
 // AtgrpRequestJoin implements org.atgrp.requestJoin: it admits the caller to a
-// group that is open or that invited them. Groups that queue requests for
-// approval admit by invitation only until join requests are stored.
+// group that invited them. Habitat groups admit by invitation only, so a
+// request without an invite is refused as JoinClosed.
 func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(

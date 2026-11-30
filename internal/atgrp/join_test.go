@@ -55,39 +55,60 @@ func putInvite(
 	return uri.AtSpace().String()
 }
 
-func TestJoinAdmitsAnOpenGroupOnce(t *testing.T) {
-	store, _, group := newGroup(t, JoinPolicyOpen)
-	ctx := t.Context()
-
-	ref, err := store.Join(ctx, group, joiner, "")
+// inviteAndJoin has group invite member and member redeem it.
+func inviteAndJoin(
+	t *testing.T,
+	store *Store,
+	repo spaces.Store,
+	group, member syntax.DID,
+	key syntax.RecordKey,
+) {
+	t.Helper()
+	invite := putInvite(t, repo, group, member, key, "")
+	_, err := store.Join(t.Context(), group, member, invite)
 	require.NoError(t, err)
-	membership, err := store.GetMembership(ctx, group, joiner)
-	require.NoError(t, err)
-	require.Equal(t, ref, membership.Ref)
-	require.Equal(t, []string{MemberRole}, membership.Roles, "admitted with the default roles")
-
-	again, err := store.Join(ctx, group, joiner, "")
-	require.NoError(t, err)
-	require.Equal(t, ref, again, "joining twice returns the existing membership")
 }
 
-func TestJoinNeedsAnInviteInAClosedGroup(t *testing.T) {
+func TestJoinAdmitsOnInviteWhateverTheJoinPolicy(t *testing.T) {
+	for _, policy := range []JoinPolicy{JoinPolicyInvite, JoinPolicyApproval, JoinPolicyOpen} {
+		t.Run(string(policy), func(t *testing.T) {
+			store, repo, group := newGroup(t, policy)
+			ctx := t.Context()
+
+			_, err := store.Join(ctx, group, joiner, "")
+			require.ErrorIs(t, err, ErrJoinClosed, "joining needs an invite")
+
+			invite := putInvite(t, repo, group, joiner, "3jzfcijpj2z2a", "")
+			ref, err := store.Join(ctx, group, joiner, invite)
+			require.NoError(t, err)
+			membership, err := store.GetMembership(ctx, group, joiner)
+			require.NoError(t, err)
+			require.Equal(t, ref, membership.Ref)
+			require.Equal(
+				t,
+				[]string{MemberRole},
+				membership.Roles,
+				"admitted with the default roles",
+			)
+
+			again, err := store.Join(ctx, group, joiner, invite)
+			require.NoError(t, err)
+			require.Equal(t, ref, again, "joining again returns the existing membership")
+		})
+	}
+}
+
+func TestJoinInviteRules(t *testing.T) {
 	store, repo, group := newGroup(t, JoinPolicyInvite)
 	ctx := t.Context()
 
-	_, err := store.Join(ctx, group, joiner, "")
-	require.ErrorIs(t, err, ErrJoinClosed)
-
-	t.Run("redeeming consumes the invite", func(t *testing.T) {
+	t.Run("an invite redeems once", func(t *testing.T) {
 		invite := putInvite(t, repo, group, joiner, "3jzfcijpj2z2a", "")
 		_, err := store.Join(ctx, group, joiner, invite)
 		require.NoError(t, err)
-		_, err = store.GetMembership(ctx, group, joiner)
-		require.NoError(t, err)
-
 		require.NoError(t, store.Leave(ctx, group, joiner))
 		_, err = store.Join(ctx, group, joiner, invite)
-		require.ErrorIs(t, err, ErrInvalidInvite, "an invite redeems once")
+		require.ErrorIs(t, err, ErrInvalidInvite)
 	})
 
 	t.Run("an invite is bound to its recipient and group", func(t *testing.T) {
@@ -108,21 +129,10 @@ func TestJoinNeedsAnInviteInAClosedGroup(t *testing.T) {
 	})
 }
 
-func TestJoinApprovalGroupIsClosedWithoutAnInvite(t *testing.T) {
-	store, repo, group := newGroup(t, JoinPolicyApproval)
-	_, err := store.Join(t.Context(), group, joiner, "")
-	require.ErrorIs(t, err, ErrJoinClosed)
-
-	invite := putInvite(t, repo, group, joiner, "3jzfcijpj2z2a", "")
-	_, err = store.Join(t.Context(), group, joiner, invite)
-	require.NoError(t, err, "an invite admits under any policy")
-}
-
 func TestLeaveRemovesMembershipAndWriters(t *testing.T) {
-	store, repo, group := newGroup(t, JoinPolicyOpen)
+	store, repo, group := newGroup(t, JoinPolicyInvite)
 	ctx := t.Context()
-	_, err := store.Join(ctx, group, joiner, "")
-	require.NoError(t, err)
+	inviteAndJoin(t, store, repo, group, joiner, "3jzfcijpj2z2a")
 
 	space, err := store.CreateSpace(ctx, group, "com.example.docs", "notes", spaces.Policy{
 		Type:   spaces.PolicyAtgrp,
@@ -145,7 +155,7 @@ func TestLeaveRemovesMembershipAndWriters(t *testing.T) {
 }
 
 func TestLeaveKeepsTheLastAdministrator(t *testing.T) {
-	store, _, group := newGroup(t, JoinPolicyOpen)
+	store, _, group := newGroup(t, JoinPolicyInvite)
 	require.ErrorIs(t, store.Leave(t.Context(), group, creator), ErrLastAdmin)
 	_, err := store.GetMembership(t.Context(), group, creator)
 	require.NoError(t, err)
