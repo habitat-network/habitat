@@ -13,6 +13,7 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -23,9 +24,8 @@ const maxMembersPerCall = 100
 // PutMembers implements com.atproto.memberspace.putMembers: it adds members to
 // a space with a memberspace policy.
 //
-// Membership here is a single flag that grants read and write together (see
-// ListMembers), so a member whose read or write is false cannot be
-// represented and the whole request is refused before anything is applied.
+// A member's read and write are stored separately. Write without read isn't
+// meaningful (a writer can read what it writes), so it is refused.
 func (p *PearServer) PutMembers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var input comatproto.ComAtprotoMemberspacePutMembersInput
@@ -43,21 +43,18 @@ func (p *PearServer) PutMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	dids := make([]syntax.DID, len(input.Members))
 	for i, m := range input.Members {
-		if !m.Read || !m.Write {
-			httpx.WriteInvalidRequest(
-				ctx, w, "members must have both read and write access", nil,
-			)
+		if m.Write && !m.Read {
+			httpx.WriteInvalidRequest(ctx, w, "write access requires read access", nil)
 			return
 		}
 		if dids[i], ok = httpx.ParseDIDInput(ctx, w, m.Did, "did"); !ok {
 			return
 		}
 	}
-	for _, did := range dids {
-		err := p.simpleStore.AddMember(ctx, spaceURI, did)
-		if errors.Is(err, spaces.ErrUserAlreadyMember) {
-			continue
-		} else if errors.Is(err, spaces.ErrSpaceNotFound) {
+	for i, did := range dids {
+		member := memberspace.Member{Read: input.Members[i].Read, Write: input.Members[i].Write}
+		err := p.simpleStore.PutMember(ctx, spaceURI, did, member)
+		if errors.Is(err, spaces.ErrSpaceNotFound) {
 			httpx.WriteSpaceNotFound(ctx, w, err)
 			return
 		} else if err != nil {

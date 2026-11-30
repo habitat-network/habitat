@@ -37,6 +37,7 @@ import (
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/simplespace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 
 	"github.com/urfave/cli/v3"
@@ -323,7 +324,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// identity under this server's own domain: hiveDir resolves it locally
 	// instead of this server fetching its own DID document over the network.
 	spaceCredential := authn.NewSpaceCredentialAuthMethod(hiveDir, credentialRevocations)
-	enforcer, err := policies.NewEnforcer(spacesStore, permStore, syntax.DID("did:web:"+domain))
+	memberStore := memberspace.NewStore(database)
+	enforcer, err := policies.NewEnforcer(
+		spacesStore, memberStore, permStore, syntax.DID("did:web:"+domain),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -339,6 +343,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		database,
 		spacesStore,
 		permStore,
+		memberStore,
 		syntax.DID("did:web:"+domain),
 	)
 

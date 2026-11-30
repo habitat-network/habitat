@@ -10,6 +10,7 @@ import (
 	"github.com/habitat-network/habitat/internal/fgastore"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -42,7 +43,7 @@ func newTestStore(t *testing.T) *Store {
 		opensocial_testutil.WithSpaceStore(spacesStore),
 	)
 	permsStore := perms.NewStore(db, spacesStore, fga, os)
-	return NewStore(db, spacesStore, permsStore, orgID)
+	return NewStore(db, spacesStore, permsStore, memberspace.NewStore(db), orgID)
 }
 
 func TestCreateSpace(t *testing.T) {
@@ -392,7 +393,7 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 		opensocial_testutil.WithSpaceStore(spacesStore),
 	)
 	permsStore := perms.NewStore(db, spacesStore, fga, os)
-	s := NewStore(db, spacesStore, permsStore, orgID)
+	s := NewStore(db, spacesStore, permsStore, memberspace.NewStore(db), orgID)
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -408,4 +409,39 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 	ok, err := s.spaces.CheckSpaceExists(t.Context(), uri)
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestBackfillMembersCopiesRelationshipRoles(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(
+		ctx, owner, groupType, "backfill", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	// Members as recorded before the native list existed: roles only.
+	_, err = s.perms.SetUserRelation(ctx, "did:plc:reader", uri, habitat_syntax.SpaceRoleReader)
+	require.NoError(t, err)
+	_, err = s.perms.SetUserRelation(ctx, "did:plc:writer", uri, habitat_syntax.SpaceRoleWriter)
+	require.NoError(t, err)
+	// One that already has an entry keeps it.
+	require.NoError(t, s.PutMember(ctx, uri, "did:plc:kept", memberspace.Member{Read: true}))
+	_, err = s.perms.SetUserRelation(ctx, "did:plc:kept", uri, habitat_syntax.SpaceRoleWriter)
+	require.NoError(t, err)
+
+	require.NoError(t, s.BackfillMembers(ctx))
+	require.NoError(t, s.BackfillMembers(ctx), "backfill is repeatable")
+
+	got := map[syntax.DID]memberspace.Member{}
+	entries, err := s.ListMembers(ctx, uri)
+	require.NoError(t, err)
+	for _, e := range entries {
+		got[e.DID] = e.Member
+	}
+	require.Equal(t, map[syntax.DID]memberspace.Member{
+		"did:plc:reader": {Read: true},
+		"did:plc:writer": {Read: true, Write: true},
+		"did:plc:kept":   {Read: true},
+		// The creator of a host-owned space holds the owner role.
+		owner: {Read: true, Write: true},
+	}, got)
 }

@@ -32,16 +32,15 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	if !p.requireMemberspace(ctx, w, spaceURI) {
 		return
 	}
-	dids, err := p.simpleStore.ListMembers(ctx, spaceURI)
+	entries, err := p.simpleStore.ListMembers(ctx, spaceURI)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list members: %w", err))
 		return
 	}
-	// Membership in a memberspace grants both read and write.
-	members := make([]comatproto.ComAtprotoMemberspaceDefsMember, len(dids))
-	for i, did := range dids {
+	members := make([]comatproto.ComAtprotoMemberspaceDefsMember, len(entries))
+	for i, entry := range entries {
 		members[i] = comatproto.ComAtprotoMemberspaceDefsMember{
-			Did: did.String(), Read: true, Write: true,
+			Did: entry.DID.String(), Read: entry.Read, Write: entry.Write,
 		}
 	}
 	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoMemberspaceListMembersOutput{Members: members})

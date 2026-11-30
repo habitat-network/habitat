@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -51,7 +52,7 @@ func (noRoles) CheckUserHasSpaceRole(
 func TestNewEnforcerRegistersTheHostedPolicies(t *testing.T) {
 	enforcer, err := policies.NewEnforcer(fakeSource{
 		space: `{"$type":"com.atproto.memberspace.policy","publicRead":true}`,
-	}, noRoles{}, host)
+	}, noMembers{}, noRoles{}, host)
 	require.NoError(t, err)
 
 	read, err := enforcer.Authorize(t.Context(), spacepolicy.Request{
@@ -70,11 +71,20 @@ func TestNewEnforcerRegistersTheHostedPolicies(t *testing.T) {
 func TestNewEnforcerRefusesAtgrpUntilItIsRegistered(t *testing.T) {
 	enforcer, err := policies.NewEnforcer(fakeSource{
 		space: `{"$type":"org.atgrp.policy"}`,
-	}, noRoles{}, host)
+	}, noMembers{}, noRoles{}, host)
 	require.NoError(t, err)
 
 	_, err = enforcer.Authorize(t.Context(), spacepolicy.Request{
 		Space: space, Actor: spacepolicy.UserActor{DID: alice}, Action: spacepolicy.ActionRead,
 	})
 	require.ErrorIs(t, err, spacepolicy.ErrUnsupportedPolicy)
+}
+
+// noMembers has no members.
+type noMembers struct{}
+
+func (noMembers) GetMember(
+	context.Context, habitat_syntax.SpaceURI, syntax.DID,
+) (memberspace.Member, bool, error) {
+	return memberspace.Member{}, false, nil
 }

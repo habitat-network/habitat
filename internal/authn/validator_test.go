@@ -22,6 +22,7 @@ import (
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	"github.com/habitat-network/habitat/internal/utils"
@@ -64,7 +65,9 @@ func TestValidator(t *testing.T) {
 
 	ps := perms.NewStore(db, sp, fga, os)
 
-	enforcer, err := policies.NewEnforcer(sp, ps, "did:web:host.example")
+	enforcer, err := policies.NewEnforcer(
+		sp, memberspace.NewStore(db), ps, "did:web:host.example",
+	)
 	require.NoError(t, err)
 	v := authn.NewValidator(
 		oauth,
