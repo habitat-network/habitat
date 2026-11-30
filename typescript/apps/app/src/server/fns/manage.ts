@@ -1,6 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { DidString } from "@atproto/syntax";
-import { HabitatIdentityResolver } from "@habitat-network/habitat";
 import { community } from "api";
 import { Effect, Schema } from "effect";
 import * as atgrp from "internal/atgrp";
@@ -13,6 +12,7 @@ import {
 import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
+import { resolveIdentity } from "@/server/oauth";
 import { AppEnv, Database, Habitat } from "@/server/effect/services";
 import {
   createGroupRecord,
@@ -183,8 +183,7 @@ export const inviteMember = createServerFn({ method: "POST" })
         const env = yield* AppEnv;
         const who = data.invitee.trim().replace(/^@/, "");
         const identity = yield* Effect.tryPromise({
-          try: () =>
-            new HabitatIdentityResolver(env.APP_HABITAT_URL).resolve(who),
+          try: () => resolveIdentity(env, who),
           catch: () => new BadRequest({ message: `Couldn't find ${who}` }),
         });
         if ((yield* groupKind(did, org)) === "atgrp") {

@@ -75,6 +75,11 @@ services:
       # Apps deployed in the app run at https://<app>.apps.habitat-e2e.dev
       # (caddy routes them back here).
       APP_RUN_DOMAIN: apps.habitat-e2e.dev
+      # Not the Habitat identity resolver: the app resolves handles at the
+      # alpha PDS and did:plc in the local PLC directory, like any atproto
+      # client, so sign-in goes straight to the members' PDS.
+      APP_HANDLE_RESOLVER: https://pds.habitat-e2e.dev
+      APP_PLC_URL: https://plc.habitat-e2e.dev
       # The worker (workerd) and node trust the test bed's self-signed certificate,
       # which serves pear, the PDS and the PLC directory.
       SSL_CERT_FILE: /certs/cert.pem
@@ -110,6 +115,9 @@ services:
           - alice.pds.habitat-e2e.dev
           - bob.pds.habitat-e2e.dev
           - carol.pds.habitat-e2e.dev
+          - dave.pds.habitat-e2e.dev
+          - erin.pds.habitat-e2e.dev
+          - frank.pds.habitat-e2e.dev
     depends_on:
       pear: { condition: service_started }
       frontend: { condition: service_started }

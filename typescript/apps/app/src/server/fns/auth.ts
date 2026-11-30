@@ -1,5 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
 import { upsertConnectedOrg } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
@@ -16,7 +15,11 @@ import { readGroupProfile } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
 import { DrizzleStateStore } from "internal/oauthClient";
-import { OAUTH_SCOPE, createOAuthClient } from "@/server/oauth";
+import {
+  OAUTH_SCOPE,
+  createOAuthClient,
+  resolveIdentity,
+} from "@/server/oauth";
 import { followOrg } from "@/server/stream";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
@@ -306,14 +309,11 @@ export const signOut = createServerFn({ method: "POST" }).handler(() =>
   ),
 );
 
-// resolveHandle looks up a DID's handle through the Habitat instance, for
-// display. Null if it can't be resolved.
+// resolveHandle looks up a DID's handle for display, with the resolver sign-in
+// uses (createOAuthClient). Null if it can't be resolved.
 async function resolveHandle(env: Env, did: string): Promise<string | null> {
-  const { HabitatIdentityResolver } = await import("@habitat-network/habitat");
   try {
-    const info = await new HabitatIdentityResolver(env.APP_HABITAT_URL).resolve(
-      did as DidString,
-    );
+    const info = await resolveIdentity(env, did);
     return info.handle === "handle.invalid" ? null : info.handle;
   } catch {
     return null;

@@ -29,6 +29,21 @@ export const PDS_ACCOUNTS = {
     handle: `carol.${PDS_HANDLE_DOMAIN}`,
     password: "carol-e2e-password",
   },
+  // The group tests (tests/groups.spec.ts) switch between these: dave creates
+  // a group and invites erin and frank. They are their own accounts so that
+  // the group membership the tests build up stays out of the other specs.
+  dave: {
+    handle: `dave.${PDS_HANDLE_DOMAIN}`,
+    password: "dave-e2e-password",
+  },
+  erin: {
+    handle: `erin.${PDS_HANDLE_DOMAIN}`,
+    password: "erin-e2e-password",
+  },
+  frank: {
+    handle: `frank.${PDS_HANDLE_DOMAIN}`,
+    password: "frank-e2e-password",
+  },
 } as const;
 
 export type PdsAccountName = keyof typeof PDS_ACCOUNTS;

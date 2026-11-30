@@ -10,6 +10,8 @@ APP_CREDENTIALS_KEY=$APP_CREDENTIALS_KEY
 APP_BASE_URL=$APP_BASE_URL
 APP_HABITAT_URL=$APP_HABITAT_URL
 APP_RUN_DOMAIN=$APP_RUN_DOMAIN
+APP_HANDLE_RESOLVER=${APP_HANDLE_RESOLVER:-}
+APP_PLC_URL=${APP_PLC_URL:-}
 VARS
 # `vite preview` reads the bindings next to the built worker, not the project root.
 cp .dev.vars dist/server/.dev.vars
