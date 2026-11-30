@@ -33,7 +33,11 @@ func TestServer_Space(t *testing.T) {
 	createGroupSpace := func(t *testing.T, skey string) habitat_syntax.SpaceURI {
 		t.Helper()
 		uri, err := ts.SimpleStore.CreateSpace(
-			t.Context(), owner, groupTp, habitat_syntax.SpaceKey(skey),
+			t.Context(),
+			owner,
+			groupTp,
+			habitat_syntax.SpaceKey(skey),
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
 		return uri
@@ -61,7 +65,13 @@ func TestServer_Space(t *testing.T) {
 		// spaces.ErrSpaceAlreadyExists into the local ErrSpaceAlreadyExists that
 		// this handler's errors.Is check actually matches against.
 		t.Run("reports a duplicate as SpaceAlreadyExists", func(t *testing.T) {
-			_, err := ts.SimpleStore.CreateSpace(t.Context(), owner, groupTp, "dup")
+			_, err := ts.SimpleStore.CreateSpace(
+				t.Context(),
+				owner,
+				groupTp,
+				"dup",
+				spaces.Policy{Type: spaces.PolicyMemberSpace},
+			)
 			require.NoError(t, err)
 
 			var apiErr atclient.ErrorBody
@@ -169,7 +179,7 @@ func TestServer_Space(t *testing.T) {
 			for _, m := range output.Members {
 				dids = append(dids, m.Did)
 			}
-			require.ElementsMatch(t, []string{owner.String(), alice.String(), org.String()}, dids)
+			require.ElementsMatch(t, []string{alice.String()}, dids)
 		})
 	})
 

@@ -11,6 +11,8 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	notify_testutil "github.com/habitat-network/habitat/internal/notify/testutil"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	atgrp_policy "github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -38,13 +40,55 @@ func testGroupStoreWithNotifications(
 		spaces_testutil.WithDB(db),
 		spaces_testutil.WithNotifier(notifications),
 	)
-	_, err := repo.CreateSpace(t.Context(), testGroup, MembersSpaceType, "self")
+	_, err := repo.CreateSpace(
+		t.Context(), testGroup, MembersSpaceType, "self", spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
 	s := NewStore(db, repo)
 	require.NoError(t, s.WithGroupTx(t.Context(), testGroup, func(tx *gorm.DB) error {
 		return s.WithTx(tx).Bootstrap(t.Context(), testGroup, creator)
 	}))
 	return s, repo
+}
+
+func TestEnforcerUsesMembershipRoles(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	uri := MembersSpace(testGroup)
+	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, repo, uri, spaces.Policy{
+		Type: spaces.PolicyAtgrp,
+		Grants: []spaces.AtgrpGrant{
+			{Role: MemberRole, Read: true, Write: true},
+		},
+	}))
+	registry, err := spacepolicy.NewRegistry(atgrp_policy.New(s))
+	require.NoError(t, err)
+	enforcer := spacepolicy.NewEnforcer(repo, registry, spacepolicy.SpaceOwnerAuthority{})
+	check := func(did syntax.DID, want bool) {
+		t.Helper()
+		for _, action := range []spacepolicy.Action{spacepolicy.ActionRead, spacepolicy.ActionWrite} {
+			decision, err := enforcer.Authorize(ctx, spacepolicy.Request{
+				Space: uri, Actor: spacepolicy.UserActor{DID: did}, Action: action,
+			})
+			require.NoError(t, err)
+			require.Equal(t, want, decision.Allowed, "%s: %s", did, action)
+		}
+	}
+
+	// The default role confers nothing unless actually assigned.
+	check(member, false)
+	admit(t, s, member)
+	check(member, false)
+	require.NoError(t, s.DeleteMembership(ctx, testGroup, member))
+	admit(t, s, member, MemberRole)
+
+	inRoster, err := s.IsConfirmedMember(ctx, testGroup, member)
+	require.NoError(t, err)
+	require.False(t, inRoster)
+	check(member, true)
+	require.NoError(t, s.DeleteMembership(ctx, testGroup, member))
+	check(member, false)
+	check(testGroup, true)
 }
 
 func putTestRole(t *testing.T, repo spaces.Store, key string, role atgrp_api.OrgAtgrpRole) {
@@ -228,7 +272,9 @@ func TestScopeNarrowingUsesCurrentRoleAndPolicy(t *testing.T) {
 	s, repo := testGroupStore(t)
 	ctx := t.Context()
 	space := habitat_syntax.ConstructSpaceURI(testGroup, "org.example.forum", "hidden")
-	_, err := repo.CreateSpace(ctx, testGroup, space.SpaceType(), space.Skey())
+	_, err := repo.CreateSpace(
+		ctx, testGroup, space.SpaceType(), space.Skey(), spaces.Policy{Type: spaces.PolicyRelationSpace},
+	)
 	require.NoError(t, err)
 	policy := spaces.Policy{
 		Type:       spaces.PolicyAtgrp,

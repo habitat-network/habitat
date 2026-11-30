@@ -17,9 +17,10 @@ func TestAllowsLegacySpaceCredential(t *testing.T) {
 	s := testutil.NewTestStore(t)
 	person := syntax.DID("did:plc:person")
 	spaceType := syntax.NSID("network.habitat.group")
-	staged, err := s.SpaceStore.CreateSpace(ctx, person, spaceType, "staged")
+	seed := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	staged, err := s.SpaceStore.CreateSpace(ctx, person, spaceType, "staged", seed)
 	require.NoError(t, err)
-	legacy, err := s.SpaceStore.CreateSpace(ctx, person, spaceType, "legacy")
+	legacy, err := s.SpaceStore.CreateSpace(ctx, person, spaceType, "legacy", seed)
 	require.NoError(t, err)
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, s.SpaceStore, staged, spaces.Policy{
 		Type: spaces.PolicyAtgrp,
@@ -29,7 +30,7 @@ func TestAllowsLegacySpaceCredential(t *testing.T) {
 		DisplayName: "Workshop",
 	})
 	require.NoError(t, err)
-	canonicalWithoutPolicy, err := s.SpaceStore.CreateSpace(ctx, group, spaceType, "legacy")
+	canonicalWithoutPolicy, err := s.SpaceStore.CreateSpace(ctx, group, spaceType, "legacy", seed)
 	require.NoError(t, err)
 
 	for _, tc := range []struct {

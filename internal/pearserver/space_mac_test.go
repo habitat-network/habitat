@@ -18,6 +18,7 @@ import (
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -68,7 +69,13 @@ func TestServer_SpaceMACs(t *testing.T) {
 		})),
 	)
 
-	uri, err := store.CreateSpace(t.Context(), org, groupTp, "macs")
+	uri, err := store.CreateSpace(
+		t.Context(),
+		org,
+		groupTp,
+		"macs",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	_, recordCID, err := store.PutRecord(
 		t.Context(), uri, owner, groupTp, "k1",

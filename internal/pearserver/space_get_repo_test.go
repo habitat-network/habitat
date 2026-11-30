@@ -27,7 +27,13 @@ func TestServer_GetRepo(t *testing.T) {
 	store := ts.SpaceStore
 
 	t.Run("returns a STAR repo", func(t *testing.T) {
-		uri, err := store.CreateSpace(t.Context(), org, groupTp, "test")
+		uri, err := store.CreateSpace(
+			t.Context(),
+			org,
+			groupTp,
+			"test",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 
 		coll := syntax.NSID("network.habitat.note")
@@ -81,7 +87,13 @@ func TestServer_GetRepo(t *testing.T) {
 	})
 
 	t.Run("returns RepoNotFound for a missing repo", func(t *testing.T) {
-		uri, err := store.CreateSpace(t.Context(), org, groupTp, "missing")
+		uri, err := store.CreateSpace(
+			t.Context(),
+			org,
+			groupTp,
+			"missing",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 
 		var apiErr atclient.ErrorBody

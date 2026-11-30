@@ -43,6 +43,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacescope"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -59,14 +60,10 @@ type Source interface {
 	) ([]spaces.Event, error)
 }
 
-// RoleChecker resolves whether a user holds a role on a space.
-type RoleChecker interface {
-	CheckUserHasSpaceRole(
-		ctx context.Context,
-		did syntax.DID,
-		space habitat_syntax.SpaceURI,
-		role habitat_syntax.SpaceRole,
-	) (bool, error)
+// Authorizer decides whether a user may read a space, under the space's
+// policy. [spacepolicy.Enforcer] implements it.
+type Authorizer interface {
+	Authorize(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error)
 }
 
 // Conn is the subscriber's end of a stream.
@@ -131,7 +128,7 @@ const (
 // Server runs subscribe streams over the event log.
 type Server struct {
 	source       Source
-	roles        RoleChecker
+	roles        Authorizer
 	broadcaster  *Broadcaster
 	pageSize     int
 	pollInterval time.Duration
@@ -164,7 +161,7 @@ func WithSpaceCredentialModelGate(
 // and woken by broadcaster, which must be notified of the store's writes.
 func NewServer(
 	source Source,
-	roles RoleChecker,
+	roles Authorizer,
 	broadcaster *Broadcaster,
 	opts ...Option,
 ) *Server {
@@ -372,12 +369,12 @@ func (s *Server) scan(
 // once. A fresh one per page means a revoked reader stops receiving events
 // within a page.
 type accessCache struct {
-	roles  RoleChecker
+	roles  Authorizer
 	sub    Subscription
 	spaces map[habitat_syntax.SpaceURI]bool
 }
 
-func newAccessCache(roles RoleChecker, sub Subscription) *accessCache {
+func newAccessCache(roles Authorizer, sub Subscription) *accessCache {
 	return &accessCache{roles: roles, sub: sub, spaces: map[habitat_syntax.SpaceURI]bool{}}
 }
 
@@ -407,13 +404,20 @@ func (a *accessCache) allows(ctx context.Context, event spaces.Event) (bool, err
 		if cached {
 			return ok, nil
 		}
-		ok, err := a.roles.CheckUserHasSpaceRole(ctx, reader.DID, space,
-			habitat_syntax.SpaceRoleReader)
+		decision, err := a.roles.Authorize(ctx, spacepolicy.Request{
+			Space:  space,
+			Actor:  spacepolicy.UserActor{DID: reader.DID},
+			Action: spacepolicy.ActionRead,
+		})
+		// A space deleted since the event was written has no readers left.
+		if errors.Is(err, spaces.ErrSpaceNotFound) || errors.Is(err, spacepolicy.ErrSpaceDeleted) {
+			decision, err = spacepolicy.Deny(spacepolicy.DenyNotMember), nil
+		}
 		if err != nil {
 			return false, err
 		}
-		a.spaces[space] = ok
-		return ok, nil
+		a.spaces[space] = decision.Allowed
+		return decision.Allowed, nil
 	default:
 		return false, fmt.Errorf("unknown reader %T", reader)
 	}

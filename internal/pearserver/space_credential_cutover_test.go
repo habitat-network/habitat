@@ -67,7 +67,9 @@ func cutoverSpace(
 	ctx := t.Context()
 	id, err := ts.Hive.MintIdentity(ctx, handle, "example.com")
 	require.NoError(t, err)
-	uri, err := ts.SpaceStore.CreateSpace(ctx, id.DID, nsid, "self")
+	uri, err := ts.SpaceStore.CreateSpace(
+		ctx, id.DID, nsid, "self", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	key, err := ts.Hive.PrivateKeyForDID(ctx, id.DID)
 	require.NoError(t, err)

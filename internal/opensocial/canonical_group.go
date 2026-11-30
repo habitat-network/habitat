@@ -97,7 +97,12 @@ func createCanonicalConfigurationSpace(
 	spaceType syntax.NSID,
 	memberWrite bool,
 ) (habitat_syntax.SpaceURI, error) {
-	uri, err := store.CreateSpace(ctx, group, spaceType, "self")
+	// The storage API requires a baseline policy on insert. This private
+	// seed is never committed: the caller binds store to the bootstrap
+	// transaction, and SetGroupSpacePolicy replaces and publishes it there.
+	uri, err := store.CreateSpace(
+		ctx, group, spaceType, "self", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	if err != nil {
 		return "", fmt.Errorf("create %s space: %w", spaceType, err)
 	}

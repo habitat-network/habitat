@@ -15,6 +15,7 @@ import (
 	http_test "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/keyval"
 	pear_test "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -26,15 +27,18 @@ func TestLegacyCredentialIssuanceStopsBeforeSideEffects(t *testing.T) {
 	staged, _ := cutoverSpace(t, ts, "staged", groupTp)
 	legacy, _ := cutoverSpace(t, ts, "legacy", groupTp)
 	clientID, attester := client_test.AttestationTestClient(t, "key-1")
-	grantAppAccess(t, ts.SpaceStore, legacy.SpaceOwner(), clientID)
 	var callbacks atomic.Int32
 	endpoint := confirmingEndpoint(t, func(c string) string {
 		callbacks.Add(1)
 		return c
 	})
 	for _, uri := range []habitat_syntax.SpaceURI{marked, staged, legacy} {
-		_, err := ts.PermStore.SetUserRelation(ctx, owner, uri, habitat_syntax.SpaceRoleReader)
-		require.NoError(t, err)
+		require.NoError(t, ts.SpaceStore.SetSpacePolicy(ctx, uri, spaces.Policy{
+			Type: spaces.PolicyMemberSpace, AllowedApps: []string{clientID},
+		}))
+		require.NoError(t, memberspace.NewStore(ts.DB).PutMember(
+			ctx, uri, owner, memberspace.Member{Read: true},
+		))
 	}
 	markCutover(t, ts, marked)
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, ts.SpaceStore, staged,

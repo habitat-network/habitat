@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -70,7 +71,13 @@ func TestIndexerTracesWritesToTheirIndexing(t *testing.T) {
 	rec := recordSpans()
 	it := setupIndexer(t)
 	testTracer := otel.Tracer("test")
-	space, err := it.store.CreateSpace(t.Context(), testOrg, testType, "traced")
+	space, err := it.store.CreateSpace(
+		t.Context(),
+		testOrg,
+		testType,
+		"traced",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	// A job queued by one write runs in a trace of its own, linked to the

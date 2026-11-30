@@ -26,6 +26,7 @@ import (
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
 )
@@ -61,6 +62,7 @@ type PearServer struct {
 	spacesStore     spaces.Store
 	opensocialStore *opensocial.Store
 	permStore       perms.Store
+	enforcer        *spacepolicy.Enforcer
 	simpleStore     *simplespace.Store
 	notifyStore     notify.Store
 	// webhookClient makes the confirmRegistration calls authorizeSpaceSync
@@ -108,8 +110,9 @@ func New(app *pearapp.App) *PearServer {
 		validator: app.Validator,
 		decoder:   schema.NewDecoder(),
 		delegations: authn.NewDelegationTokenVerifier(
-			app.HiveDir, app.PermStore, app.HostKey, app.DelegationTokensSpent,
+			app.HiveDir, app.HostKey, app.DelegationTokensSpent,
 		),
+		enforcer:              app.Enforcer,
 		credentialRevocations: app.CredentialRevocations,
 		dir:                   app.DefaultDir,
 		hive:                  app.Hive,
@@ -141,7 +144,7 @@ func New(app *pearapp.App) *PearServer {
 	} else {
 		ps.webhookClient = httpx.NewPublicClient()
 	}
-	ps.spaceStream = spacestream.NewServer(app.SpacesStore, app.PermStore, spaceEvents,
+	ps.spaceStream = spacestream.NewServer(app.SpacesStore, app.Enforcer, spaceEvents,
 		spacestream.WithSpaceCredentialModelGate(app.OpensocialStore.AllowsLegacySpaceCredential),
 	)
 	ps.registerRoutes()
