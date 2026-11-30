@@ -249,7 +249,13 @@ type testEnv struct {
 func setupSyncer(t *testing.T) (*testEnv, func()) {
 	t.Helper()
 	store := spaces_testutil.NewTestStore(t)
-	space, err := store.CreateSpace(t.Context(), org, "network.habitat.group", "external")
+	space, err := store.CreateSpace(
+		t.Context(),
+		org,
+		"network.habitat.group",
+		"external",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	orgKey, err := atcrypto.GeneratePrivateKeyK256()

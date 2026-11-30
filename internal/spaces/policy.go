@@ -85,15 +85,11 @@ func (p Policy) MarshalJSON() ([]byte, error) {
 	return json.Marshal(alias(p))
 }
 
-// DefaultPolicy is the policy of a space with none stored: a memberspace with
-// no public access.
-func DefaultPolicy() Policy { return Policy{Type: PolicyMemberSpace} }
-
-// ParsePolicy decodes and validates a policy object. An empty/nil raw value
-// yields [DefaultPolicy].
+// ParsePolicy decodes and validates a policy object. Every space has a
+// policy, so an empty one is [ErrInvalidPolicy].
 func ParsePolicy(raw json.RawMessage) (Policy, error) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return DefaultPolicy(), nil
+		return Policy{}, fmt.Errorf("%w: missing policy", ErrInvalidPolicy)
 	}
 	var p Policy
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -168,6 +164,21 @@ func (s *store) GetSpacePolicy(
 	uri habitat_syntax.SpaceURI,
 ) (Policy, error) {
 	return s.getSpacePolicy(ctx, uri, false)
+}
+
+// GetRawSpacePolicy implements [Store].
+func (s *store) GetRawSpacePolicy(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+) (json.RawMessage, error) {
+	var row space
+	err := s.spacePolicyRow(ctx, uri).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrSpaceNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(row.Policy), nil
 }
 
 func (s *store) getSpacePolicy(
@@ -273,6 +284,25 @@ func (s *store) setGroupSpacePolicy(
 		)
 		return err
 	})
+}
+
+// encodeSpacePolicy validates a non-group policy for a new space and returns
+// its canonical encoding.
+func encodeSpacePolicy(policy Policy) ([]byte, error) {
+	if policy.Type == PolicyAtgrp {
+		return nil, fmt.Errorf(
+			"%w: group policy requires group space management", ErrUnsupportedPolicy,
+		)
+	}
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		return nil, err
+	}
+	policy, err = ParsePolicy(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(policy)
 }
 
 func (s *store) saveSpacePolicy(
