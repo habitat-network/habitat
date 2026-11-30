@@ -179,7 +179,12 @@ func putMeta(
 	}
 	if _, err := store.ApplyWrites(ctx, meta, group, []spaces.Write{
 		{Action: spaces.WriteCreate, Collection: AboutCollection, Rkey: "self", Value: aboutValue},
-		{Action: spaces.WriteCreate, Collection: ConfigCollection, Rkey: "self", Value: configValue},
+		{
+			Action:     spaces.WriteCreate,
+			Collection: ConfigCollection,
+			Rkey:       "self",
+			Value:      configValue,
+		},
 	}); err != nil {
 		return fmt.Errorf("write about and config: %w", err)
 	}
