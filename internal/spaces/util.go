@@ -69,6 +69,21 @@ func marshaledFromCanonical(cborBytes []byte, recordMap map[string]any) (Marshal
 	}, nil
 }
 
+// cborToJSON re-encodes a CBOR record value as JSON text, for the paths that
+// hold a record only as CBOR (remote records) but read it through the JSON
+// column.
+func cborToJSON(value []byte) (datatypes.JSON, error) {
+	record, err := atdata.UnmarshalCBOR(value)
+	if err != nil {
+		return nil, fmt.Errorf("decode record cbor: %w", err)
+	}
+	out, err := json.Marshal(record)
+	if err != nil {
+		return nil, fmt.Errorf("encode record json: %w", err)
+	}
+	return datatypes.JSON(out), nil
+}
+
 // decode returns the record's value, read from the JSON column.
 func (r spaceRecord) decode() (map[string]any, error) {
 	return atdata.UnmarshalJSON(r.ValueJSON)
