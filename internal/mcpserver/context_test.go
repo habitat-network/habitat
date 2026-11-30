@@ -93,8 +93,15 @@ func newContextTestServer(
 	t.Helper()
 	spacesStore, permStore := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, permStore, servers, nil, newTestDirectory(),
-		"https://habitat.example", "https://habitat.example/mcp", opts...,
+		fakeTokens{},
+		spacesStore,
+		enforcerFor(t, spacesStore, permStore),
+		servers,
+		nil,
+		newTestDirectory(),
+		"https://habitat.example",
+		"https://habitat.example/mcp",
+		opts...,
 	)
 	httpServer := httptest.NewServer(srv.Handler())
 	t.Cleanup(httpServer.Close)

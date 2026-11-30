@@ -75,16 +75,12 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	uri, err := p.simpleStore.CreateSpace(ctx, credInfo.Subject, spaceType, skey)
+	uri, err := p.simpleStore.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
 	if errors.Is(err, simplespace.ErrSpaceAlreadyExists) {
 		httpx.WriteError(ctx, w, "SpaceAlreadyExists", "" /* msg */, http.StatusBadRequest)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("create space: %w", err))
-		return
-	}
-	if err := p.spacesStore.SetSpacePolicy(ctx, uri, policy); err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("set space policy: %w", err))
 		return
 	}
 	httpx.WriteJSON(

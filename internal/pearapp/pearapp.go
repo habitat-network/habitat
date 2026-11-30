@@ -31,6 +31,7 @@ import (
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/simplespace"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
 )
@@ -66,7 +67,9 @@ type App struct {
 	OAuthServer     *oauthserver.OAuthServer
 	ServiceAuth     *authn.AtprotoServiceAuthMethod
 	PermStore       perms.Store
-	Validator       authn.RequestValidator
+	// Enforcer decides access to every space under the space's policy.
+	Enforcer  *spacepolicy.Enforcer
+	Validator authn.RequestValidator
 	// CredentialRevocations holds the space credentials authorities revoked
 	// through notifyCredentialsRevoked; the validator refuses them.
 	CredentialRevocations *authn.CredentialRevocations
@@ -120,6 +123,7 @@ func New(
 	oauthServer *oauthserver.OAuthServer,
 	serviceAuth *authn.AtprotoServiceAuthMethod,
 	permStore perms.Store,
+	enforcer *spacepolicy.Enforcer,
 	validator authn.RequestValidator,
 	credentialRevocations *authn.CredentialRevocations,
 	delegationTokensSpent keyval.Store,
@@ -159,6 +163,7 @@ func New(
 		OAuthServer:           oauthServer,
 		ServiceAuth:           serviceAuth,
 		PermStore:             permStore,
+		Enforcer:              enforcer,
 		Validator:             validator,
 		CredentialRevocations: credentialRevocations,
 		DelegationTokensSpent: delegationTokensSpent,

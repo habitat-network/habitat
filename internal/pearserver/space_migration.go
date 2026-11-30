@@ -12,6 +12,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/simplespace"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -124,7 +125,7 @@ func (p *PearServer) ExportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(spaceURI, habitat_syntax.SpaceRoleOwner),
+		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r); !ok {
 		return
 	}
@@ -158,8 +159,13 @@ func (p *PearServer) exportSpaceMeta(
 	}
 	meta := &spaces.SpaceMeta{Space: uri, Policy: policy}
 	if policy.Type == spaces.PolicyMemberSpace {
-		if meta.Members, err = p.simpleStore.ListMembers(ctx, uri); err != nil {
+		entries, err := p.simpleStore.ListMembers(ctx, uri)
+		if err != nil {
 			return nil, fmt.Errorf("list members: %w", err)
+		}
+		// The archive's member list has no read/write split yet.
+		for _, entry := range entries {
+			meta.Members = append(meta.Members, entry.DID)
 		}
 	}
 	// Removed writers are left behind: the archive carries the writer set
@@ -242,12 +248,12 @@ func (p *PearServer) importSpaceMeta(
 		return fmt.Errorf("check space: %w", err)
 	}
 	if exists {
-		isOwner, err := p.permStore.CheckUserHasSpaceRole(
-			ctx, caller, uri, habitat_syntax.SpaceRoleOwner,
-		)
+		decision, err := p.enforcer.Authorize(ctx, spacepolicy.Request{
+			Space: uri, Actor: spacepolicy.UserActor{DID: caller}, Action: spacepolicy.ActionManage,
+		})
 		if err != nil {
-			return fmt.Errorf("check owner: %w", err)
-		} else if !isOwner {
+			return fmt.Errorf("check authority: %w", err)
+		} else if !decision.Allowed {
 			return errNotSpaceAuthority
 		}
 	} else {
@@ -256,7 +262,7 @@ func (p *PearServer) importSpaceMeta(
 			return errNotSpaceAuthority
 		}
 		if _, err := p.spacesStore.CreateSpace(
-			ctx, uri.SpaceOwner(), uri.SpaceType(), uri.Skey(),
+			ctx, uri.SpaceOwner(), uri.SpaceType(), uri.Skey(), meta.Policy,
 		); err != nil {
 			return fmt.Errorf("create space: %w", err)
 		}
@@ -302,7 +308,8 @@ func (p *PearServer) replaceMembers(
 	if err != nil {
 		return fmt.Errorf("list members: %w", err)
 	}
-	for _, did := range current {
+	for _, entry := range current {
+		did := entry.DID
 		if _, keep := want[did]; keep || did == caller {
 			continue
 		}

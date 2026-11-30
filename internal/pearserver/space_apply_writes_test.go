@@ -10,11 +10,18 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 func TestServer_ApplyWrites(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	uri, err := ts.SpaceStore.CreateSpace(t.Context(), org, groupTp, "apply")
+	uri, err := ts.SpaceStore.CreateSpace(
+		t.Context(),
+		org,
+		groupTp,
+		"apply",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	client := httpx_testutil.NewTestXRPCClient(t)
 
