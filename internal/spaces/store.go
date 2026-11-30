@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
+	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 	"go.opentelemetry.io/otel"
@@ -156,6 +157,14 @@ type Record struct {
 	Prev       string
 	Cid        cid.Cid
 	UpdatedAt  time.Time
+}
+
+// LocalIdentities answers whether an identity is hosted by this server, which
+// is how the store tells a space it would host from one hosted elsewhere. Hive
+// satisfies it: LookupDID returns [identity.ErrDIDNotFound] for an account
+// that isn't one of its own.
+type LocalIdentities interface {
+	LookupDID(ctx context.Context, did syntax.DID) (*identity.Identity, error)
 }
 
 // Store defines the persistence interface for spaces
@@ -365,6 +374,18 @@ type Store interface {
 		repo syntax.DID,
 		writes []Write,
 	) ([]WriteResult, error)
+	// ApplyRemoteWrites is ApplyWrites for a repo in a space whose authority is
+	// another host. This store keeps the repo, its commit and its operation
+	// log as it does for any repo, but holds no row for the space itself: the
+	// space's revision, writer set and syncers belong to its authority, which
+	// the caller notifies of the repo's new state. It returns ErrSpaceHostedHere
+	// if the space exists here.
+	ApplyRemoteWrites(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+		writes []Write,
+	) ([]WriteResult, error)
 
 	// Oplog operations
 	//
@@ -529,7 +550,10 @@ func (n Notifiers) NotifySpaceDeleted(ctx context.Context, space habitat_syntax.
 }
 
 var (
-	ErrSpaceNotFound       = errors.New("space not found")
+	ErrSpaceNotFound = errors.New("space not found")
+	// ErrSpaceHostedHere is returned by ApplyRemoteWrites for a space this
+	// store hosts, whose repos are written through the ordinary paths.
+	ErrSpaceHostedHere     = errors.New("space is hosted here")
 	ErrSpaceAlreadyExists  = errors.New("space already exists")
 	ErrRecordNotFound      = errors.New("record not found")
 	ErrRecordAlreadyExists = errors.New("record already exists")
@@ -549,20 +573,24 @@ type store struct {
 	db       *gorm.DB
 	clock    *syntax.TIDClock
 	notifier Notifier
+	local    LocalIdentities
 }
 
 var _ Store = &store{}
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
-// delivery.
+// delivery. local says which accounts this server hosts, for
+// [Store.ApplyRemoteWrites].
 func NewStore(
 	db *gorm.DB,
 	notifier Notifier,
+	local LocalIdentities,
 ) (*store, error) {
 	return &store{
 		db:       db,
 		clock:    syntax.NewTIDClock(0),
 		notifier: notifier,
+		local:    local,
 	}, nil
 }
 
@@ -576,6 +604,7 @@ func (s *store) withTx(tx *gorm.DB) *store {
 		db:       tx,
 		clock:    s.clock,
 		notifier: s.notifier,
+		local:    s.local,
 	}
 }
 
@@ -1820,18 +1849,52 @@ func (s *store) ApplyWrites(
 	spaceURI habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	writes []Write,
+) ([]WriteResult, error) {
+	return s.applyWrites(ctx, spaceURI, repo, writes, false)
+}
+
+// ApplyRemoteWrites implements [Store].
+func (s *store) ApplyRemoteWrites(
+	ctx context.Context,
+	spaceURI habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	writes []Write,
+) ([]WriteResult, error) {
+	return s.applyWrites(ctx, spaceURI, repo, writes, true)
+}
+
+// applyWrites applies a batch to a repo. A remote batch is one for a space
+// this store holds no row for: it neither advances the space's revision nor
+// tells local syncers, which only exist for spaces hosted here.
+func (s *store) applyWrites(
+	ctx context.Context,
+	spaceURI habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	writes []Write,
+	remote bool,
 ) (_ []WriteResult, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.ApplyWrites", trace.WithAttributes(
 		telemetry.Space(spaceURI),
 		telemetry.Repo(repo),
 		attribute.Int("habitat.writes", len(writes)),
+		attribute.Bool("habitat.space.remote", remote),
 	))
 	defer func() { telemetry.End(span, err) }()
 	ok, err := s.CheckSpaceExists(ctx, spaceURI)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get space: %w", err)
-	} else if !ok {
+	} else if remote && ok {
+		return nil, ErrSpaceHostedHere
+	} else if !remote && !ok {
 		return nil, ErrSpaceNotFound
+	} else if remote {
+		// A space whose authority is hosted here is ours to hold, so one that
+		// doesn't exist is not found rather than remote.
+		if _, err := s.local.LookupDID(ctx, spaceURI.SpaceAuthority()); err == nil {
+			return nil, ErrSpaceNotFound
+		} else if !errors.Is(err, identity.ErrDIDNotFound) {
+			return nil, fmt.Errorf("look up space authority: %w", err)
+		}
 	}
 
 	results := make([]WriteResult, len(writes))
@@ -1933,9 +1996,11 @@ func (s *store) ApplyWrites(
 		}
 		headHash = h.Sum()
 		// The batch is one revision of the space, however many records it wrote.
-		prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, spaceURI)
-		if err != nil {
-			return err
+		if !remote {
+			prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, spaceURI)
+			if err != nil {
+				return err
+			}
 		}
 		// Drop the hash row entirely once the repo holds no more records.
 		var remaining int64
@@ -1967,8 +2032,11 @@ func (s *store) ApplyWrites(
 	}
 	if headRev != "" {
 		span.SetAttributes(telemetry.Rev(headRev.String()))
-		// Best-effort: notify registered syncers that this repo advanced.
-		s.notifier.NotifyWrite(ctx, spaceURI, repo, headRev, headHash, spaceRev, prevSpaceRev)
+		if !remote {
+			// Best-effort: notify registered syncers that this repo advanced.
+			s.notifier.NotifyWrite(
+				ctx, spaceURI, repo, headRev, headHash, spaceRev, prevSpaceRev)
+		}
 	}
 	return results, nil
 }

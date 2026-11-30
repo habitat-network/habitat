@@ -1,7 +1,12 @@
 package testutil
 
 import (
+	"context"
+	"slices"
 	"testing"
+
+	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -27,6 +32,7 @@ type testOptions struct {
 	fga      fgastore.Store
 	db       *gorm.DB
 	notifier spaces.Notifier
+	local    spaces.LocalIdentities
 }
 
 type Option func(*testOptions)
@@ -49,6 +55,27 @@ func WithNotifier(notifier spaces.Notifier) Option {
 	}
 }
 
+// WithLocalIdentities sets the accounts the store treats as hosted here.
+func WithLocalIdentities(local spaces.LocalIdentities) Option {
+	return func(o *testOptions) {
+		o.local = local
+	}
+}
+
+// LocalDIDs is a [spaces.LocalIdentities] that hosts exactly the given
+// accounts.
+type LocalDIDs []syntax.DID
+
+// LookupDID implements [spaces.LocalIdentities].
+func (l LocalDIDs) LookupDID(
+	_ context.Context, did syntax.DID,
+) (*identity.Identity, error) {
+	if slices.Contains(l, did) {
+		return &identity.Identity{DID: did}, nil
+	}
+	return nil, identity.ErrDIDNotFound
+}
+
 func NewTestStore(t *testing.T, opts ...Option) spaces.Store {
 	t.Helper()
 
@@ -59,13 +86,14 @@ func NewTestStore(t *testing.T, opts ...Option) spaces.Store {
 		fga:      fga,
 		db:       db_testutil.NewDB(t, spaces.Models()),
 		notifier: &testutil.TestNotifier{},
+		local:    LocalDIDs{},
 	}
 
 	for _, o := range opts {
 		o(options)
 	}
 
-	s, err := spaces.NewStore(options.db, options.notifier)
+	s, err := spaces.NewStore(options.db, options.notifier, options.local)
 	require.NoError(t, err)
 	return s
 }
