@@ -129,7 +129,22 @@ APP_RUN_DOMAIN=apps.local.habitat.network
 ```
 
 then `moon run app:dev` (port 5181; it applies D1 migrations locally
-first). After changing `src/db/schema.ts`, run `pnpm db:generate`.
+first).
+
+### Real atproto accounts
+
+atproto OAuth makes the member's PDS fetch the app's client metadata, so
+`localhost`-style origins only work for the `*.test` accounts that pear
+itself hosts. To sign in with real accounts, expose the app with ngrok:
+reserve a domain, set `NGROK_APP_DOMAIN`, `APP_PUBLIC_URL` and (for the app
+run by `moon run app:dev`) `NGROK_APP_UPSTREAM=host.docker.internal:5181` in
+`dev.env` (see `dev.env.example`), start the tunnel with
+`docker compose --profile ngrok-app up ngrok-app`, set
+`APP_BASE_URL=<that URL>` in `.dev.vars`, restart the app, and open the app at
+that URL. The session cookie is per origin, so use that URL for the whole
+session.
+
+After changing `src/db/schema.ts`, run `pnpm db:generate`.
 
 ## Deploying
 
