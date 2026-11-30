@@ -401,11 +401,20 @@ export function toHabitatError(
   return new HabitatError({ nsid, status: 0, message: messageOf(cause) });
 }
 
+// messageOf is an error's message followed by those of its causes, since
+// the OAuth client wraps what actually went wrong (a resolver failing, a
+// refused request) in a generic message of its own.
 export function messageOf(cause: unknown): string {
-  return Predicate.hasProperty(cause, "message") &&
-    Predicate.isString(cause.message)
-    ? cause.message
-    : String(cause);
+  const messages: string[] = [];
+  for (let e = cause, depth = 0; e != null && depth < 5; depth++) {
+    const message =
+      Predicate.hasProperty(e, "message") && Predicate.isString(e.message)
+        ? e.message
+        : String(e);
+    if (messages.at(-1) !== message) messages.push(message);
+    e = Predicate.hasProperty(e, "cause") ? e.cause : undefined;
+  }
+  return messages.join(": ");
 }
 
 export const AppLayer = Habitat.layer.pipe(

@@ -1,14 +1,93 @@
-import { test as base, expect } from "@playwright/test";
+import {
+  test as base,
+  expect,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
 import { PearApi, type CreateOrgInput, type Org } from "./api";
 import { PEAR_ORIGIN, hostResolverRule } from "./pear";
 import { registerMcpClient, type McpClient } from "./oauth";
 import type { SeedData } from "./seed";
-import type { PdsAccounts } from "./pds";
+import type { PdsAccount, PdsAccountName, PdsAccounts } from "./pds";
 import { MemberLoginPage } from "./pages/memberLogin";
 import { WebApp } from "./pages/webApp";
 import { ChalkApp } from "./pages/chalkApp";
 
 let orgCounter = 0;
+
+/** One account's browser, signed in to the Habitat app. */
+export interface Actor {
+  name: PdsAccountName;
+  account: PdsAccount;
+  page: Page;
+  app: ChalkApp;
+}
+
+/**
+ * The accounts of a multi-account test. `as(name)` is that account's browser,
+ * signed in to the app (the first call signs in); every account has a browser
+ * context of its own, so they stay signed in side by side and a test switches
+ * between them by naming one. They last for the whole worker, which is what a
+ * serial spec that builds up state across its tests needs.
+ */
+export interface Accounts {
+  as(name: PdsAccountName): Promise<Actor>;
+  /** Attaches a screenshot of every open account's page to the test. */
+  attachScreenshots(): Promise<void>;
+}
+
+async function openAccounts(browser: Browser): Promise<{
+  accounts: Accounts;
+  close(): Promise<void>;
+}> {
+  const pds = JSON.parse(process.env.E2E_PDS_ACCOUNTS ?? "{}") as PdsAccounts;
+  const actors = new Map<PdsAccountName, Promise<Actor>>();
+  const contexts: BrowserContext[] = [];
+  const failed = new Map<PdsAccountName, Page>();
+  return {
+    accounts: {
+      as(name) {
+        let actor = actors.get(name);
+        if (!actor) {
+          actor = (async () => {
+            const account = pds[name];
+            if (!account) throw new Error(`no PDS account ${name}`);
+            const context = await browser.newContext({
+              ignoreHTTPSErrors: true,
+              baseURL: PEAR_ORIGIN,
+            });
+            contexts.push(context);
+            const page = await context.newPage();
+            failed.set(name, page);
+            const app = new ChalkApp(page);
+            await app.signIn(account);
+            return { name, account, page, app };
+          })();
+          actors.set(name, actor);
+        }
+        return actor;
+      },
+      async attachScreenshots() {
+        for (const [name, signedIn] of actors) {
+          const actor = await signedIn.catch(() => undefined);
+          // A sign-in that failed leaves its page behind in `contexts` only.
+          const page = actor?.page ?? failed.get(name);
+          if (!page) continue;
+          await test.info().attach(`${name}.png`, {
+            body: await page
+              .screenshot({ timeout: 5_000 })
+              .catch(() => Buffer.alloc(0)),
+            contentType: "image/png",
+          });
+        }
+      },
+    },
+    close: async () => {
+      await Promise.all(contexts.map((c) => c.close()));
+    },
+  };
+}
 
 interface Fixtures {
   /** Client for the pear under test. */
@@ -31,11 +110,24 @@ interface Fixtures {
   chalk: ChalkApp;
 }
 
+interface WorkerFixtures {
+  /** Several signed-in accounts at once; see Accounts. */
+  accounts: Accounts;
+}
+
 /**
  * Import `test` and `expect` from here, not from @playwright/test. Add new
  * fixtures (page objects, helpers, pre-authenticated pages) to this file.
  */
-export const test = base.extend<Fixtures>({
+export const test = base.extend<Fixtures, WorkerFixtures>({
+  accounts: [
+    async ({ browser }, use) => {
+      const { accounts, close } = await openAccounts(browser);
+      await use(accounts);
+      await close();
+    },
+    { scope: "worker" },
+  ],
   // Browsers reach the pear started in global setup at its domain (PEAR_ORIGIN);
   // the host resolver rule maps that to wherever it is really listening.
   baseURL: PEAR_ORIGIN,
