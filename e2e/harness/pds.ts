@@ -52,6 +52,8 @@ export interface PdsAccount {
   handle: string;
   password: string;
   did: string;
+  /** The name on the account's public profile. */
+  displayName: string;
 }
 
 export type PdsAccounts = Record<PdsAccountName, PdsAccount>;
@@ -65,10 +67,48 @@ export async function seedPdsAccounts(address: string): Promise<PdsAccounts> {
       const did =
         (await signIn(base, handle, password)) ??
         (await createAccount(base, handle, password, `${name}@example.com`));
-      return [name, { handle, password, did }] as const;
+      const displayName = `${name[0].toUpperCase()}${name.slice(1)} E2E`;
+      await putPublicProfile(base, handle, password, did, displayName);
+      return [name, { handle, password, did, displayName }] as const;
     }),
   );
   return Object.fromEntries(entries) as PdsAccounts;
+}
+
+/**
+ * Gives the account a public atproto profile (app.bsky.actor.profile), the
+ * way a member shows in an org.atgrp group: their own identity, not a record
+ * the group keeps.
+ */
+async function putPublicProfile(
+  base: string,
+  handle: string,
+  password: string,
+  did: string,
+  displayName: string,
+) {
+  const session = await xrpc(base, "com.atproto.server.createSession", {
+    identifier: handle,
+    password,
+  });
+  if (!session.ok)
+    throw new Error(`createSession ${session.status}: ${await session.text()}`);
+  const { accessJwt } = (await session.json()) as { accessJwt: string };
+  const res = await xrpc(
+    base,
+    "com.atproto.repo.putRecord",
+    {
+      repo: did,
+      collection: "app.bsky.actor.profile",
+      rkey: "self",
+      record: { $type: "app.bsky.actor.profile", displayName },
+    },
+    accessJwt,
+  );
+  if (!res.ok)
+    throw new Error(
+      `putRecord profile ${handle} ${res.status}: ${await res.text()}`,
+    );
 }
 
 async function signIn(
@@ -114,10 +154,13 @@ async function createAccount(
   return ((await res.json()) as { did: string }).did;
 }
 
-function xrpc(base: string, nsid: string, body: unknown) {
+function xrpc(base: string, nsid: string, body: unknown, token?: string) {
   return fetch(`${base}/xrpc/${nsid}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
     body: JSON.stringify(body),
   });
 }

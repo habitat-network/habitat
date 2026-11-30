@@ -8,8 +8,11 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/habitat"
 	opensocial_api "github.com/habitat-network/habitat/api/opensocial"
+	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/authn"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/opensocial"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -87,5 +90,36 @@ func TestServer_GetProfiles(t *testing.T) {
 		require.Equal(t, "Hi, I'm Alice", byDID[alice.String()].Bio)
 		_, ok := byDID[notAMember.String()]
 		require.False(t, ok)
+	})
+}
+
+// TestServer_GetProfiles_AtgrpGroup serves members of an org.atgrp group, as
+// it does a legacy community's, and still refuses everyone else.
+func TestServer_GetProfiles_AtgrpGroup(t *testing.T) {
+	client := httpx_testutil.NewTestXRPCClient(t)
+	creator := newOpenSocialServer(t, admin)
+	group, err := atgrp.NewProvisioner(creator.DB, creator.SpaceStore, creator.Hive).
+		CreateGroup(t.Context(), atgrp.CreateGroupInput{
+			Handle:     "gardeners",
+			Creator:    admin,
+			About:      atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+			JoinPolicy: atgrp.JoinPolicyInvite,
+		})
+	require.NoError(t, err)
+	query := url.Values{"org": {group.String()}, "dids": {string(admin)}}
+
+	t.Run("a member is served", func(t *testing.T) {
+		var out habitat.NetworkHabitatOpensocialGetProfilesOutput
+		require.Equal(t, http.StatusOK, client.Query(creator.Server.GetProfiles, query, &out))
+	})
+
+	t.Run("someone outside the group is refused", func(t *testing.T) {
+		outsider := newOpenSocialServerAs(
+			t, creator, alice, authn.ValidatorMethodServiceAuth,
+		)
+		var out habitat.NetworkHabitatOpensocialGetProfilesOutput
+		require.Equal(
+			t, http.StatusUnauthorized, client.Query(outsider.Server.GetProfiles, query, &out),
+		)
 	})
 }

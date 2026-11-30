@@ -61,21 +61,42 @@ func (p *PearServer) requireAdmin(
 	return true
 }
 
-// requireMember validates that caller holds any role in the community,
-// writing an appropriate error response and returning false if not.
+// isMember reports whether did is a member of org: it holds a role in a legacy
+// opensocial community, or is a member of an org.atgrp group.
+func (p *PearServer) isMember(ctx context.Context, org, did syntax.DID) (bool, error) {
+	roles, err := p.opensocialStore.GetUserRoles(ctx, org, did)
+	if err != nil {
+		return false, fmt.Errorf("get user roles: %w", err)
+	}
+	if len(roles) > 0 {
+		return true, nil
+	}
+	if p.groups == nil {
+		return false, nil
+	}
+	member, err := p.groups.IsMember(ctx, org, did)
+	if err != nil {
+		return false, fmt.Errorf("check group member: %w", err)
+	}
+	return member, nil
+}
+
+// requireMember validates that caller is a member of the community or
+// org.atgrp group, writing an appropriate error response and returning false
+// if not.
 func (p *PearServer) requireMember(
 	ctx context.Context,
 	w http.ResponseWriter,
 	org syntax.DID,
 	caller syntax.DID,
 ) bool {
-	roles, err := p.opensocialStore.GetUserRoles(ctx, org, caller)
+	member, err := p.isMember(ctx, org, caller)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("get user roles: %w", err))
+		httpx.WriteServerError(ctx, w, err)
 		return false
 	}
-	annotateAuthz(ctx, org, "member", len(roles) > 0)
-	if len(roles) == 0 {
+	annotateAuthz(ctx, org, "member", member)
+	if !member {
 		httpx.WriteUnauthorized(ctx, w, "caller is not a member of this community", nil)
 		return false
 	}

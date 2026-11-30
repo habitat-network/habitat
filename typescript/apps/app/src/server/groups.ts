@@ -270,16 +270,55 @@ export const listMembers = Effect.fn("listMembers")(function* (
 
 export type ProfileView = network.habitat.opensocial.getProfiles.ProfileView;
 
-// getProfiles fetches members' profiles within the group (their
-// memberProfile record, else their public profile), 100 at a time. A batch
-// that fails is left out: names fall back to DIDs.
+// getProfiles fetches members' profiles within the group, 100 at a time. A
+// legacy group serves them (memberProfile record, else public profile). An
+// org.atgrp group has no profile endpoint or record of its own, so each member
+// is shown as their own public atproto identity. Anyone left without a
+// profile is shown by the handle their DID document claims, not their DID.
 export const getProfiles = Effect.fn("getProfiles")(function* (
   did: string,
   org: string,
   dids: readonly string[],
 ) {
-  const habitat = yield* Habitat;
   const profiles = new Map<string, ProfileView>();
+  if (dids.length === 0) return profiles;
+  const kind = yield* groupKind(did, org);
+  if (kind === "legacy") {
+    yield* legacyProfiles(did, org, dids, profiles);
+  } else {
+    yield* atgrpProfiles(dids, profiles);
+  }
+  const env = yield* AppEnv;
+  const resolver = createOAuthClient(env).identityResolver;
+  yield* Effect.forEach(
+    dids,
+    (d) => {
+      const known = profiles.get(d);
+      if (known && known.handle && known.handle !== d) return Effect.void;
+      return Effect.tryPromise(() => resolver.resolve(d)).pipe(
+        Effect.map((ident) => {
+          if (!ident.handle || ident.handle === "handle.invalid") return;
+          profiles.set(d, {
+            ...known,
+            did: d as DidString,
+            handle: ident.handle,
+          });
+        }),
+        Effect.catch(() => Effect.void),
+      );
+    },
+    { concurrency: 8, discard: true },
+  );
+  return profiles;
+});
+
+const legacyProfiles = Effect.fn("legacyProfiles")(function* (
+  did: string,
+  org: string,
+  dids: readonly string[],
+  profiles: Map<string, ProfileView>,
+) {
+  const habitat = yield* Habitat;
   for (let i = 0; i < dids.length; i += 100) {
     const batch = dids.slice(i, i + 100) as DidString[];
     const body = yield* habitat
@@ -297,26 +336,77 @@ export const getProfiles = Effect.fn("getProfiles")(function* (
       for (const p of body.value.profiles) profiles.set(p.did, p);
     }
   }
-  // Members the group didn't return a profile for (an org.atgrp group's
-  // members aren't in the profiles pear serves yet) are shown by the handle
-  // their DID document claims.
+});
+
+// atgrpProfiles shows each member as their own atproto identity. The
+// org.atgrp spec has no per-group member profile: a member is their DID, with
+// the handle its document claims and the app.bsky.actor.profile record in
+// their own repo, read from their own PDS (public data, so it needs no space
+// credential). A member with no such record keeps just their handle.
+const atgrpProfiles = Effect.fn("atgrpProfiles")(function* (
+  dids: readonly string[],
+  profiles: Map<string, ProfileView>,
+) {
   const env = yield* AppEnv;
   const resolver = createOAuthClient(env).identityResolver;
   yield* Effect.forEach(
-    dids.filter((d) => !profiles.has(d)),
+    dids,
     (d) =>
-      Effect.tryPromise(() => resolver.resolve(d)).pipe(
-        Effect.map((ident) => {
-          if (ident.handle && ident.handle !== "handle.invalid") {
-            profiles.set(d, { did: d as DidString, handle: ident.handle });
-          }
-        }),
-        Effect.catch(() => Effect.void),
+      Effect.tryPromise(async () => {
+        const ident = await resolver.resolve(d);
+        const view: ProfileView = {
+          did: d as DidString,
+          handle:
+            ident.handle && ident.handle !== "handle.invalid"
+              ? ident.handle
+              : d,
+        };
+        const pds = ident.didDoc?.service?.find(
+          (s) => s.id === "#atproto_pds" || s.id.endsWith("#atproto_pds"),
+        )?.serviceEndpoint;
+        if (typeof pds === "string") {
+          Object.assign(view, await publicProfile(pds, d));
+        }
+        profiles.set(d, view);
+      }).pipe(
+        Effect.catch((e) =>
+          Effect.logWarning("reading a member's profile failed", e),
+        ),
       ),
     { concurrency: 8, discard: true },
   );
-  return profiles;
 });
+
+// publicProfile reads the member's app.bsky.actor.profile record from their
+// PDS, or nothing if they have none.
+async function publicProfile(pds: string, did: string) {
+  const url = new URL("/xrpc/com.atproto.repo.getRecord", pds);
+  url.searchParams.set("repo", did);
+  url.searchParams.set("collection", "app.bsky.actor.profile");
+  url.searchParams.set("rkey", "self");
+  const res = await fetch(url);
+  if (!res.ok) return {};
+  const { value } = (await res.json()) as {
+    value?: {
+      displayName?: unknown;
+      description?: unknown;
+      avatar?: { ref?: { $link?: unknown } };
+    };
+  };
+  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const cid = value?.avatar?.ref?.$link;
+  const avatar =
+    typeof cid === "string"
+      ? new URL("/xrpc/com.atproto.sync.getBlob", pds)
+      : undefined;
+  avatar?.searchParams.set("did", did);
+  avatar?.searchParams.set("cid", String(cid));
+  return {
+    displayName: text(value?.displayName),
+    bio: text(value?.description),
+    avatarUrl: avatar?.toString(),
+  };
+}
 
 export interface RoleView {
   id: string;
