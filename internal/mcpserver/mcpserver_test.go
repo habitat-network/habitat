@@ -18,9 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/authn"
+	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/fgastore"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -83,7 +85,12 @@ func setupStores(t *testing.T) (spaces.Store, perms.Store) {
 // enforcerFor returns the space policy enforcer over spacesStore and permStore.
 func enforcerFor(t *testing.T, spacesStore spaces.Store, permStore perms.Store) SpaceAuthorizer {
 	t.Helper()
-	enforcer, err := policies.NewEnforcer(spacesStore, permStore, "did:web:pear.example.com")
+	enforcer, err := policies.NewEnforcer(
+		spacesStore,
+		memberspace.NewStore(db_testutil.NewDB(t, memberspace.Models())),
+		permStore,
+		"did:web:pear.example.com",
+	)
 	require.NoError(t, err)
 	return enforcer
 }

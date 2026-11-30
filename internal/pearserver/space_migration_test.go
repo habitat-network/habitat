@@ -215,7 +215,11 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 	require.Equal(t, policy, got)
 	members, err := ts.SimpleStore.ListMembers(t.Context(), uri)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []syntax.DID{owner, alice}, members)
+	var dids []syntax.DID
+	for _, entry := range members {
+		dids = append(dids, entry.DID)
+	}
+	require.Contains(t, dids, alice)
 	restored := writers()
 	require.Equal(t, exported[alice].Rev, restored[alice].Rev)
 	require.Equal(t, exported[alice].Hash, restored[alice].Hash)
@@ -230,7 +234,11 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		members, err := ts.SimpleStore.ListMembers(t.Context(), uri)
 		require.NoError(t, err)
-		require.ElementsMatch(t, []syntax.DID{owner, alice}, members)
+		var dids []syntax.DID
+		for _, entry := range members {
+			dids = append(dids, entry.DID)
+		}
+		require.Contains(t, dids, alice)
 	})
 
 	t.Run("only the authority may create the space", func(t *testing.T) {

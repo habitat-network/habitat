@@ -159,8 +159,13 @@ func (p *PearServer) exportSpaceMeta(
 	}
 	meta := &spaces.SpaceMeta{Space: uri, Policy: policy}
 	if policy.Type == spaces.PolicyMemberSpace {
-		if meta.Members, err = p.simpleStore.ListMembers(ctx, uri); err != nil {
+		entries, err := p.simpleStore.ListMembers(ctx, uri)
+		if err != nil {
 			return nil, fmt.Errorf("list members: %w", err)
+		}
+		// The archive's member list has no read/write split yet.
+		for _, entry := range entries {
+			meta.Members = append(meta.Members, entry.DID)
 		}
 	}
 	// Removed writers are left behind: the archive carries the writer set
@@ -303,7 +308,8 @@ func (p *PearServer) replaceMembers(
 	if err != nil {
 		return fmt.Errorf("list members: %w", err)
 	}
-	for _, did := range current {
+	for _, entry := range current {
+		did := entry.DID
 		if _, keep := want[did]; keep || did == caller {
 			continue
 		}

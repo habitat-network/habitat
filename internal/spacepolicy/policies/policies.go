@@ -19,15 +19,17 @@ type RoleChecker interface {
 }
 
 // NewEnforcer returns the enforcer for the spaces of the host whose DID is
-// host, reading policies from source and relationships from roles.
+// host, reading policies from source, memberspace member lists from members and
+// relationships from roles.
 func NewEnforcer(
 	source spacepolicy.PolicySource,
+	members memberspace.Members,
 	roles RoleChecker,
 	host syntax.DID,
 ) (*spacepolicy.Enforcer, error) {
 	registry, err := spacepolicy.NewRegistry(
 		personalspace.New(),
-		memberspace.New(memberspace.NewRelationshipMembers(roles)),
+		memberspace.New(members),
 		relationspace.New(roles),
 	)
 	if err != nil {

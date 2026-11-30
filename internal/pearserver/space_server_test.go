@@ -179,7 +179,7 @@ func TestServer_Space(t *testing.T) {
 			for _, m := range output.Members {
 				dids = append(dids, m.Did)
 			}
-			require.ElementsMatch(t, []string{owner.String(), alice.String(), org.String()}, dids)
+			require.ElementsMatch(t, []string{alice.String()}, dids)
 		})
 	})
 

@@ -38,6 +38,7 @@ import (
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/simplespace"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -213,8 +214,9 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	os, err := opensocial.NewStore(ts.DB, ts.SpaceStore, blobStore, ts.Hive)
 	require.NoError(t, err)
 	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, os)
-	ss := simplespace.NewStore(ts.DB, ts.SpaceStore, ps, org)
-	enforcer, err := policies.NewEnforcer(ts.SpaceStore, ps, org)
+	memberStore := memberspace.NewStore(ts.DB)
+	ss := simplespace.NewStore(ts.DB, ts.SpaceStore, ps, memberStore, org)
+	enforcer, err := policies.NewEnforcer(ts.SpaceStore, memberStore, ps, org)
 	require.NoError(t, err)
 
 	ts.OpenSocialStore = os

@@ -169,6 +169,7 @@ func TestServer_SpaceEndpointsEncodeRequestNamespace(t *testing.T) {
 	})
 
 	t.Run("memberspace listMembers", func(t *testing.T) {
+		require.NoError(t, ts.SimpleStore.AddMember(t.Context(), simpleURI, "did:plc:member"))
 		params := url.Values{"space": {simpleURI.String()}}
 		var out struct {
 			Members []typed `json:"members"`
