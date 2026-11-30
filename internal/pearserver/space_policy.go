@@ -72,7 +72,7 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 	if !writePolicyError(ctx, w, err) {
 		return
 	}
-	err = p.spacesStore.SetSpacePolicy(ctx, spaceURI, policy)
+	err = p.lifecycle.SetPolicy(ctx, spaceURI, policy)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
 		return
@@ -81,10 +81,6 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update space: %w", err))
-		return
-	}
-	if err := p.memberManager.Republish(ctx, spaceURI); err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("publish space: %w", err))
 		return
 	}
 }

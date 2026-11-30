@@ -126,6 +126,9 @@ type Policy interface {
 	// canonical configuration. Fields that don't apply are dropped. A
 	// malformed object returns an error wrapping [ErrInvalidPolicy].
 	Parse(raw json.RawMessage) (Config, error)
+	// Hooks is the policy's part in a space's lifecycle. Policies that keep no
+	// state embed [NoHooks].
+	Hooks
 }
 
 // Config is one space's parsed policy object.

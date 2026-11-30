@@ -41,7 +41,7 @@ var members = fakeMembers{
 
 func parse(t *testing.T, raw string) spacepolicy.Config {
 	t.Helper()
-	cfg, err := memberspace.New(members).Parse(json.RawMessage(raw))
+	cfg, err := memberspace.New(members, spacepolicy.NoHooks{}).Parse(json.RawMessage(raw))
 	require.NoError(t, err)
 	return cfg
 }
@@ -54,7 +54,7 @@ func TestParse(t *testing.T) {
 	require.JSONEq(t, `{"$type":"com.atproto.memberspace.policy","publicRead":true,
 		"allowedApps":["https://app.example"]}`, string(raw), "unknown fields are dropped")
 
-	_, err = memberspace.New(members).Parse(json.RawMessage(`[1]`))
+	_, err = memberspace.New(members, spacepolicy.NoHooks{}).Parse(json.RawMessage(`[1]`))
 	require.ErrorIs(t, err, spacepolicy.ErrInvalidPolicy)
 }
 
@@ -123,7 +123,7 @@ func TestCheck(t *testing.T) {
 }
 
 func TestType(t *testing.T) {
-	p := memberspace.New(members)
+	p := memberspace.New(members, spacepolicy.NoHooks{})
 	require.Equal(t, memberspace.Type, p.Type())
 	cfg, err := p.Parse(json.RawMessage(`{"$type":"com.atproto.memberspace.policy"}`))
 	require.NoError(t, err)

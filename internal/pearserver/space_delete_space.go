@@ -32,7 +32,7 @@ func (p *PearServer) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := p.memberManager.DeleteSpace(ctx, spaceURI)
+	err := p.lifecycle.Delete(ctx, spaceURI)
 	if errors.Is(err, spaces.ErrReservedSpace) {
 		httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 		return

@@ -32,7 +32,7 @@ func TestServer_Space(t *testing.T) {
 	// (org/owner), so a subtest can seed a space directly with a distinct key.
 	createGroupSpace := func(t *testing.T, skey string) habitat_syntax.SpaceURI {
 		t.Helper()
-		uri, err := ts.MemberManager.CreateSpace(
+		uri, err := ts.SpaceLifecycle.Create(
 			t.Context(),
 			owner,
 			groupTp,
@@ -65,7 +65,7 @@ func TestServer_Space(t *testing.T) {
 		// spaces.ErrSpaceAlreadyExists into the local ErrSpaceAlreadyExists that
 		// this handler's errors.Is check actually matches against.
 		t.Run("reports a duplicate as SpaceAlreadyExists", func(t *testing.T) {
-			_, err := ts.MemberManager.CreateSpace(
+			_, err := ts.SpaceLifecycle.Create(
 				t.Context(),
 				owner,
 				groupTp,

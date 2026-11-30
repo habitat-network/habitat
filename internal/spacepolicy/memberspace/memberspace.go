@@ -37,11 +37,15 @@ type Members interface {
 
 // Policy is the memberspace [spacepolicy.Policy].
 type Policy struct {
+	spacepolicy.Hooks
 	members Members
 }
 
-// New returns the memberspace policy, which reads member lists from members.
-func New(members Members) Policy { return Policy{members: members} }
+// New returns the memberspace policy, which reads member lists from members
+// and keeps its published records with hooks.
+func New(members Members, hooks spacepolicy.Hooks) Policy {
+	return Policy{Hooks: hooks, members: members}
+}
 
 // Type implements [spacepolicy.Policy].
 func (Policy) Type() syntax.NSID { return Type }

@@ -66,7 +66,7 @@ func TestValidator(t *testing.T) {
 
 	ps := perms.NewStore(db, sp, fga, os)
 
-	enforcer, err := policies.NewEnforcer(
+	_, enforcer, err := policies.NewHosted(
 		sp, memberspace.NewStore(db), ps, managedspace.Disabled{}, "did:web:host.example",
 	)
 	require.NoError(t, err)

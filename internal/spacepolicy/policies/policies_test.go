@@ -50,11 +50,22 @@ func (noRoles) CheckUserHasSpaceRole(
 	return false, nil
 }
 
-func TestNewEnforcerRegistersTheHostedPolicies(t *testing.T) {
-	enforcer, err := policies.NewEnforcer(fakeSource{
-		space: `{"$type":"com.atproto.memberspace.policy","publicRead":true}`,
-	}, noMembers{}, noRoles{}, managedspace.Disabled{}, host)
+func enforcerFor(t *testing.T, source fakeSource) *spacepolicy.Enforcer {
+	t.Helper()
+	registry, err := policies.NewRegistry(policies.Deps{
+		Members:     noMembers{},
+		MemberHooks: spacepolicy.NoHooks{},
+		Roles:       noRoles{},
+		Managing:    managedspace.Disabled{},
+	})
 	require.NoError(t, err)
+	return policies.NewEnforcer(registry, source, noRoles{}, host)
+}
+
+func TestNewEnforcerRegistersTheHostedPolicies(t *testing.T) {
+	enforcer := enforcerFor(t, fakeSource{
+		space: `{"$type":"com.atproto.memberspace.policy","publicRead":true}`,
+	})
 
 	read, err := enforcer.Authorize(t.Context(), spacepolicy.Request{
 		Space: space, Actor: spacepolicy.UserActor{DID: alice}, Action: spacepolicy.ActionRead,
@@ -70,12 +81,9 @@ func TestNewEnforcerRegistersTheHostedPolicies(t *testing.T) {
 }
 
 func TestNewEnforcerRefusesAtgrpUntilItIsRegistered(t *testing.T) {
-	enforcer, err := policies.NewEnforcer(fakeSource{
-		space: `{"$type":"org.atgrp.policy"}`,
-	}, noMembers{}, noRoles{}, managedspace.Disabled{}, host)
-	require.NoError(t, err)
+	enforcer := enforcerFor(t, fakeSource{space: `{"$type":"org.atgrp.policy"}`})
 
-	_, err = enforcer.Authorize(t.Context(), spacepolicy.Request{
+	_, err := enforcer.Authorize(t.Context(), spacepolicy.Request{
 		Space: space, Actor: spacepolicy.UserActor{DID: alice}, Action: spacepolicy.ActionRead,
 	})
 	require.ErrorIs(t, err, spacepolicy.ErrUnsupportedPolicy)
