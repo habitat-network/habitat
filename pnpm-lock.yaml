@@ -457,8 +457,8 @@ importers:
         specifier: ^0.45.1
         version: 0.45.4(@cloudflare/workers-types@5.20261122.2)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)
       effect:
-        specifier: 4.1.6
-        version: 4.1.6
+        specifier: 4.1.7
+        version: 4.1.7
       internal:
         specifier: workspace:*
         version: link:../../internal
@@ -1192,8 +1192,8 @@ importers:
         specifier: 0.1.10
         version: 0.1.10
       effect:
-        specifier: 4.1.6
-        version: 4.1.6
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       typescript:
         specifier: 'catalog:'
