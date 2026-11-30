@@ -100,8 +100,8 @@ catalogs:
       specifier: ^19.2.8
       version: 19.2.8
     react-hook-form:
-      specifier: 7.91.0
-      version: 7.91.0
+      specifier: 7.92.0
+      version: 7.92.0
     tailwindcss:
       specifier: ^4.3.3
       version: 4.3.5
@@ -301,7 +301,7 @@ importers:
         version: 19.2.8(react@19.2.8)
       react-hook-form:
         specifier: 'catalog:'
-        version: 7.91.0(@types/react@19.2.18)(react@19.2.8)
+        version: 7.92.0(@types/react@19.2.18)(react@19.2.8)
       tailwindcss:
         specifier: 'catalog:'
         version: 4.3.5
@@ -482,7 +482,7 @@ importers:
         version: 19.2.8(react@19.2.8)
       react-hook-form:
         specifier: 'catalog:'
-        version: 7.91.0(@types/react@19.2.18)(react@19.2.8)
+        version: 7.92.0(@types/react@19.2.18)(react@19.2.8)
       tailwindcss:
         specifier: 'catalog:'
         version: 4.3.5
@@ -781,7 +781,7 @@ importers:
         version: 19.2.8(react@19.2.8)
       react-hook-form:
         specifier: 'catalog:'
-        version: 7.91.0(@types/react@19.2.18)(react@19.2.8)
+        version: 7.92.0(@types/react@19.2.18)(react@19.2.8)
       tailwindcss:
         specifier: 'catalog:'
         version: 4.3.5
@@ -981,7 +981,7 @@ importers:
         version: 19.2.8(react@19.2.8)
       react-hook-form:
         specifier: 'catalog:'
-        version: 7.91.0(@types/react@19.2.18)(react@19.2.8)
+        version: 7.92.0(@types/react@19.2.18)(react@19.2.8)
       tailwindcss:
         specifier: 'catalog:'
         version: 4.3.5
@@ -1123,7 +1123,7 @@ importers:
         version: 9.14.0(react@19.2.8)
       react-hook-form:
         specifier: 'catalog:'
-        version: 7.91.0(@types/react@19.2.18)(react@19.2.8)
+        version: 7.92.0(@types/react@19.2.18)(react@19.2.8)
       shadcn:
         specifier: ^4.0.0
         version: 4.19.0(@cfworker/json-schema@4.1.7)(supports-color@10.2.2)(typescript@7.0.2)
@@ -7660,9 +7660,6 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  effect@4.1.6:
-    resolution: {integrity: sha512-P3CxMsdcSCle/7/FnPILd9GJkNqGtduKam2LX9Xsb8LoOjmeQ9Kmsuh16JwtIthaxLyiTCOzUUt+PZsXIohl+A==}
-
   effect@4.1.7:
     resolution: {integrity: sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing==}
 
@@ -10494,8 +10491,8 @@ packages:
   react-fast-compare@3.2.2:
     resolution: {integrity: sha512-nsO+KSNgo1SbJqJEYRE9ERzo7YtYbou/OqjSQKxV7jcKox7+usiUVZOAC+XnDOABXggQTno0Y1CpVnuWEc1boQ==}
 
-  react-hook-form@7.91.0:
-    resolution: {integrity: sha512-5BEBUnCBwa28AFXYTYmOaB/+CSpJ/+CWVASHEvIGUzFdHyUiPHeRhG7r5hOZ8nZi0yP7pbHdFNXO/p31EKTJFQ==}
+  react-hook-form@7.92.0:
+    resolution: {integrity: sha512-O5ILyY5fYHN7N13Pfxpe55KboyNFsJdM03BHpshQkClJd8raugiAUGY7VjifITrfhVxyx81ko25azXCoayhf1w==}
     engines: {node: '>=18.0.0'}
     peerDependencies:
       '@types/react': '*'
@@ -15501,11 +15498,11 @@ snapshots:
     dependencies:
       hono: 4.13.2
 
-  '@hookform/error-message@2.0.1(react-dom@19.2.8(react@19.2.8))(react-hook-form@7.91.0(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)':
+  '@hookform/error-message@2.0.1(react-dom@19.2.8(react@19.2.8))(react-hook-form@7.92.0(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)':
     dependencies:
       react: 19.2.8
       react-dom: 19.2.8(react@19.2.8)
-      react-hook-form: 7.91.0(@types/react@19.2.18)(react@19.2.8)
+      react-hook-form: 7.92.0(@types/react@19.2.18)(react@19.2.8)
 
   '@img/colour@1.1.0': {}
 
@@ -19594,7 +19591,7 @@ snapshots:
   docusaurus-theme-openapi-docs@5.2.0(@docusaurus/theme-common@3.10.2(c4302e5ac1d1990940b4746e601a43d2))(@rspack/core@1.7.12(@swc/helpers@0.5.24))(@types/react@19.2.18)(docusaurus-plugin-openapi-docs@5.2.0(8a3351ce90d3567d06b60ed0b6e91b4d))(docusaurus-plugin-sass@0.2.6(1696d3f467496c7a9d5c3984ab140d52))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(redux@5.0.1)(supports-color@10.2.2)(webpack@5.108.4(@swc/core@1.15.47(@swc/helpers@0.5.24))(@swc/html@1.15.47)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.26))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.26)):
     dependencies:
       '@docusaurus/theme-common': 3.10.2(c4302e5ac1d1990940b4746e601a43d2)
-      '@hookform/error-message': 2.0.1(react-dom@19.2.8(react@19.2.8))(react-hook-form@7.91.0(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)
+      '@hookform/error-message': 2.0.1(react-dom@19.2.8(react@19.2.8))(react-hook-form@7.92.0(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)
       '@reduxjs/toolkit': 2.12.0(react-redux@9.3.0(@types/react@19.2.18)(react@19.2.8)(redux@5.0.1))(react@19.2.8)
       allof-merge: 0.6.8
       buffer: 6.0.3
@@ -19613,7 +19610,7 @@ snapshots:
       process: 0.11.10
       react: 19.2.8
       react-dom: 19.2.8(react@19.2.8)
-      react-hook-form: 7.91.0(@types/react@19.2.18)(react@19.2.8)
+      react-hook-form: 7.92.0(@types/react@19.2.18)(react@19.2.8)
       react-live: 4.1.8(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       react-magic-dropzone: 1.0.1
       react-markdown: 10.1.0(@types/react@19.2.18)(react@19.2.8)(supports-color@10.2.2)
@@ -19714,8 +19711,6 @@ snapshots:
   eastasianwidth@0.2.0: {}
 
   ee-first@1.1.1: {}
-
-  effect@4.1.6: {}
 
   effect@4.1.7: {}
 
@@ -23299,7 +23294,7 @@ snapshots:
 
   react-fast-compare@3.2.2: {}
 
-  react-hook-form@7.91.0(@types/react@19.2.18)(react@19.2.8):
+  react-hook-form@7.92.0(@types/react@19.2.18)(react@19.2.8):
     dependencies:
       react: 19.2.8
     optionalDependencies:
