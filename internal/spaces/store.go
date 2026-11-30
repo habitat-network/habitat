@@ -1737,6 +1737,7 @@ func setBlobRefs(
 	for i, b := range blobs {
 		refs[i] = blobRef{
 			Cid:        b.Ref.CID().String(),
+			SpaceRef:   space.Ref(),
 			Repo:       repo,
 			Collection: collection,
 			Rkey:       rkey,
