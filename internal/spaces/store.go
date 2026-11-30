@@ -59,9 +59,9 @@ type deletedSpace struct {
 type spaceRecord struct {
 	// SpaceRef holds the parts of Space and is the key
 	SpaceRef   habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
-	Repo       syntax.DID              `gorm:"primaryKey"`
-	Collection syntax.NSID             `gorm:"primaryKey"`
-	Rkey       syntax.RecordKey        `gorm:"primaryKey"`
+	Repo       syntax.DID                   `gorm:"primaryKey"`
+	Collection syntax.NSID                  `gorm:"primaryKey"`
+	Rkey       syntax.RecordKey             `gorm:"primaryKey"`
 	// ValueJSON is the record as JSON in the database's native JSON type. The
 	// record's DAG-CBOR block is rebuilt from it when needed (see cbor).
 	ValueJSON datatypes.JSON
@@ -86,9 +86,9 @@ type blobRef struct {
 	Cid string `gorm:"primaryKey"`
 	// SpaceRef holds the parts of Space and is the key
 	SpaceRef   habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
-	Repo       syntax.DID              `gorm:"primaryKey"`
-	Collection syntax.NSID             `gorm:"primaryKey"`
-	Rkey       syntax.RecordKey        `gorm:"primaryKey"`
+	Repo       syntax.DID                   `gorm:"primaryKey"`
+	Collection syntax.NSID                  `gorm:"primaryKey"`
+	Rkey       syntax.RecordKey             `gorm:"primaryKey"`
 }
 
 // spaceRepo caches a permissioned repo's LtHash so reads (listRepos,
@@ -107,7 +107,7 @@ type blobRef struct {
 type spaceRepo struct {
 	// SpaceRef holds the parts of Space and is the key
 	SpaceRef habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
-	Repo     syntax.DID              `gorm:"primaryKey"`
+	Repo     syntax.DID                   `gorm:"primaryKey"`
 	Hash     []byte
 	Rev      syntax.TID
 	// SpaceRev is the space revision at this repo's latest write, so listRepos
@@ -659,7 +659,10 @@ func (s *store) ListSpaces(
 }
 
 // CheckSpaceExists implements [Store].
-func (s *store) CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error) {
+func (s *store) CheckSpaceExists(
+	ctx context.Context,
+	uri habitat_syntax.SpaceString,
+) (bool, error) {
 	var sp space
 	err := s.db.WithContext(ctx).
 		Where("owner = ?", uri.SpaceAuthority()).
@@ -720,7 +723,7 @@ func escapeLike(s string) string {
 // empty rev (found=false) when no row exists yet.
 func loadRepoHash(
 	tx *gorm.DB,
-	space habitat_syntax.SpaceURI,
+	space habitat_syntax.SpaceString,
 	repo syntax.DID,
 ) (spacecommit.LtHash, syntax.TID, bool, error) {
 	var row spaceRepo
@@ -748,7 +751,7 @@ func loadRepoHash(
 // repo.
 func saveRepoHash(
 	tx *gorm.DB,
-	space habitat_syntax.SpaceURI,
+	space habitat_syntax.SpaceString,
 	repo syntax.DID,
 	h spacecommit.LtHash,
 	rev syntax.TID,
@@ -775,7 +778,7 @@ func saveRemoteRepoHash(
 	spaceRev syntax.TID,
 ) error {
 	return tx.Save(&spaceRepo{
-		SpaceRef: space.Model(),
+		SpaceRef: habitat_syntax.ToModel(space),
 		Repo:     repo,
 		Hash:     digest,
 		Rev:      rev,
@@ -790,7 +793,7 @@ func saveRemoteRepoHash(
 // each sees the revision the one before it produced as its previous revision.
 func (s *store) advanceSpaceRev(
 	tx *gorm.DB,
-	uri habitat_syntax.SpaceURI,
+	uri habitat_syntax.SpaceString,
 ) (syntax.TID, syntax.TID, error) {
 	var sp space
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -814,7 +817,7 @@ func (s *store) advanceSpaceRev(
 // concurrent writer: it blocks until an in-flight write finishes and holds the
 // lock until the read commits. It is a no-op outside Postgres, where SQLite
 // serializes whole transactions already.
-func lockRepo(tx *gorm.DB, space habitat_syntax.SpaceURI, repo syntax.DID) error {
+func lockRepo(tx *gorm.DB, space fmt.Stringer, repo syntax.DID) error {
 	if tx.Name() != "postgres" {
 		return nil
 	}
@@ -1065,19 +1068,19 @@ func (s *store) ImportWriters(
 
 func (s *store) PutRecord(
 	ctx context.Context,
-	spaceURI habitat_syntax.SpaceURI,
+	spaceRef syntax.SpaceRef,
 	repo syntax.DID,
 	collection syntax.NSID,
 	rkey syntax.RecordKey,
 	value MarshaledRecord,
 ) (_ habitat_syntax.SpaceRecordURI, _ *cid.Cid, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.PutRecord", trace.WithAttributes(
-		telemetry.Space(spaceURI),
+		telemetry.SpaceRef(spaceRef),
 		telemetry.Repo(repo),
 		telemetry.Collection(collection),
 	))
 	defer func() { telemetry.End(span, err) }()
-	ok, err := s.CheckSpaceExists(ctx, spaceURI)
+	ok, err := s.CheckSpaceExists(ctx, spaceRef)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to get space: %w", err)
 	} else if !ok {
@@ -1095,7 +1098,7 @@ func (s *store) PutRecord(
 	var prevSpaceRev, spaceRev syntax.TID
 	var skipped bool
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockRepo(tx, spaceURI, repo); err != nil {
+		if err := lockRepo(tx, spaceRef, repo); err != nil {
 			return err
 		}
 		tid := s.clock.Next()
@@ -1103,9 +1106,9 @@ func (s *store) PutRecord(
 		if rkey == "" {
 			rkey = syntax.RecordKey(tid)
 		}
-		recordURI = habitat_syntax.ConstructSpaceRecordURI(spaceURI, repo, collection, rkey)
+		recordURI = habitat_syntax.ConstructSpaceRecordURI(spaceRef, repo, collection, rkey)
 
-		h, _, _, err := loadRepoHash(tx, spaceURI, repo)
+		h, _, _, err := loadRepoHash(tx, spaceRef, repo)
 		if err != nil {
 			return fmt.Errorf("failed to load repo hash: %w", err)
 		}
@@ -1114,7 +1117,7 @@ func (s *store) PutRecord(
 		var existing spaceRecord
 		err = tx.
 			Scopes(
-				habitat_syntax.InSpace(spaceURI),
+				habitat_syntax.InSpace(spaceRef),
 			).Where("repo = ? AND collection = ? AND rkey = ?", repo, collection, rkey).
 			First(&existing).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1130,24 +1133,24 @@ func (s *store) PutRecord(
 			h.Remove(spacecommit.RecordElement(collection, rkey, existing.Cid))
 		}
 		h.Add(spacecommit.RecordElement(collection, rkey, newCidStr))
-		prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, spaceURI)
+		prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, spaceRef)
 		if err != nil {
 			return err
 		}
-		if err := saveRepoHash(tx, spaceURI, repo, h, tid, spaceRev); err != nil {
+		if err := saveRepoHash(tx, spaceRef, repo, h, tid, spaceRev); err != nil {
 			return fmt.Errorf("failed to save repo hash: %w", err)
 		}
 		repoHash = h.Sum()
 
 		// Clear this record's prior blob references and set them to exactly
 		// what its new value references.
-		if err := setBlobRefs(tx, spaceURI, repo, collection, rkey, value.blobs); err != nil {
+		if err := setBlobRefs(tx, spaceRef, repo, collection, rkey, value.blobs); err != nil {
 			return err
 		}
 
 		return tx.Save(&spaceRecord{
 			Repo:       repo,
-			SpaceRef:   spaceURI.Model(),
+			SpaceRef:   spaceRef.Ref(),
 			Collection: collection,
 			Rkey:       rkey,
 			ValueJSON:  value.json,
@@ -1166,7 +1169,7 @@ func (s *store) PutRecord(
 	)...)
 	if !skipped {
 		// Best-effort: notify registered syncers that this repo advanced.
-		s.notifier.NotifyWrite(ctx, spaceURI, repo, newRev, repoHash, spaceRev, prevSpaceRev)
+		s.notifier.NotifyWrite(ctx, spaceRef, repo, newRev, repoHash, spaceRev, prevSpaceRev)
 	}
 	return recordURI, &newCid, nil
 }
@@ -1232,7 +1235,7 @@ func (s *store) GetRecords(
 	conds := make([]string, len(uris))
 	args := make([]any, 0, len(uris)*6)
 	for i, uri := range uris {
-		ref := uri.SpaceURI().Model()
+		ref := habitat_syntax.ToModel(uri.SpaceURI())
 		conds[i] = "(space_owner = ? AND space_type = ? AND space_skey = ? AND repo = ? AND collection = ? AND rkey = ?)"
 		args = append(args, ref.Owner, ref.Type, ref.Skey, uri.Repo(), uri.Collection(), uri.Rkey())
 	}
@@ -1595,8 +1598,8 @@ func (s *store) ListRepoHeads(ctx context.Context) (_ []RepoHead, err error) {
 	defer func() { telemetry.End(span, err) }()
 	var rows []struct {
 		habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
-		Repo                    syntax.DID
-		Rev                     syntax.TID
+		Repo                         syntax.DID
+		Rev                          syntax.TID
 	}
 	// Unscoped, so deleted records' tombstones count towards the head.
 	if err := s.db.WithContext(ctx).Unscoped().Model(&spaceRecord{}).
@@ -1737,7 +1740,7 @@ func setBlobRefs(
 	for i, b := range blobs {
 		refs[i] = blobRef{
 			Cid:        b.Ref.CID().String(),
-			SpaceRef:   space.Model(),
+			SpaceRef:   habitat_syntax.ToModel(space),
 			Repo:       repo,
 			Collection: collection,
 			Rkey:       rkey,
@@ -1872,7 +1875,7 @@ func (s *store) ApplyWrites(
 				h.Add(spacecommit.RecordElement(w.Collection, rkey, newCid.String()))
 				if err := tx.Save(&spaceRecord{
 					Repo:       repo,
-					SpaceRef:   spaceURI.Model(),
+					SpaceRef:   habitat_syntax.ToModel(spaceURI),
 					Collection: w.Collection,
 					Rkey:       rkey,
 					ValueJSON:  w.Value.json,

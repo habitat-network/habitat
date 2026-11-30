@@ -424,7 +424,7 @@ func commitEvent(row spaceRecord) (CommitEvent, error) {
 func spaceRefTuples(spaces []habitat_syntax.SpaceURI) [][]any {
 	tuples := make([][]any, len(spaces))
 	for i, space := range spaces {
-		ref := space.Model()
+		ref := habitat_syntax.ToModel(space)
 		tuples[i] = []any{ref.Owner, ref.Type, ref.Skey}
 	}
 	return tuples

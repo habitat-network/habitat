@@ -49,6 +49,11 @@ func Space(uri habitat_syntax.SpaceURI) attribute.KeyValue {
 	return SpaceURIKey.String(uri.String())
 }
 
+// Space is the attribute of a space URI.
+func SpaceRef(uri syntax.SpaceRef) attribute.KeyValue {
+	return SpaceURIKey.String(uri.String())
+}
+
 // Repo is the attribute of a repo DID.
 func Repo(did syntax.DID) attribute.KeyValue {
 	return RepoKey.String(did.String())

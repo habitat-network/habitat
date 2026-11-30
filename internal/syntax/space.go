@@ -9,6 +9,12 @@ import (
 	"gorm.io/gorm"
 )
 
+type SpaceString interface {
+	SpaceAuthority() syntax.DID
+	SpaceType() syntax.NSID
+	SpaceKey() syntax.RecordKey
+}
+
 // SpaceKey is a space's key, a record key as indigo defines it.
 type SpaceKey = syntax.RecordKey
 
@@ -56,7 +62,7 @@ func toAtSpace(raw string) (atSpace string, ok bool) {
 }
 
 func ConstructSpaceURI(spaceDID syntax.DID, spaceType syntax.NSID, skey SpaceKey) SpaceURI {
-	return SpaceURI(fmt.Sprintf("at://%s/space/%s/%s", spaceDID, spaceType, skey))
+	return SpaceURI(fmt.Sprintf("at:space/%s/space/%s/%s", spaceDID, spaceType, skey))
 }
 
 // spaceURIFromRef is the current-format URI for an indigo space ref.
@@ -164,7 +170,7 @@ func (s SpaceURI) Legacy() SpaceURI {
 type SpaceRecordURI string
 
 func ConstructSpaceRecordURI(
-	spaceUri SpaceURI,
+	spaceUri SpaceString,
 	repo syntax.DID,
 	collection syntax.NSID,
 	rkey syntax.RecordKey,
@@ -290,7 +296,7 @@ type SpaceRefModel struct {
 
 // Model splits the URI into its parts. A URI that matches no accepted format
 // gives the zero SpaceRef.
-func (s SpaceURI) Model() SpaceRefModel {
+func ToModel(s SpaceString) SpaceRefModel {
 	return SpaceRefModel{Owner: s.SpaceAuthority(), Type: s.SpaceType(), Skey: s.SpaceKey()}
 }
 
@@ -305,13 +311,12 @@ func (r SpaceRefModel) URI() SpaceURI {
 
 // InSpace is a GORM scope that restricts a query to the rows of a space,
 // matching on the space_owner, space_type and space_skey columns that
-// [SpaceRefModel] embeds, for tables laid out as the models describe.
-func InSpace(uri SpaceURI) func(*gorm.DB) *gorm.DB {
-	ref := uri.Model()
+// [SpaceRef] embeds, for tables laid out as the models describe.
+func InSpace(uri SpaceString) func(*gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
 		return db.Where(
 			"space_owner = ? AND space_type = ? AND space_skey = ?",
-			ref.Owner, ref.Type, ref.Skey,
+			uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey(),
 		)
 	}
 }

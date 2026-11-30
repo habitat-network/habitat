@@ -29,12 +29,10 @@ import (
 // distinct registrations. Registrations predating the service field carry their
 // endpoint URL as the audience; see the audience migration.
 type registration struct {
-	Space habitat_syntax.SpaceURI `gorm:"-"`
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key
 	SpaceRef habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
-	Repo     syntax.DID              `gorm:"primaryKey"`
-	Audience string                  `gorm:"primaryKey"`
+	Repo     syntax.DID                   `gorm:"primaryKey"`
+	Audience string                       `gorm:"primaryKey"`
 	Endpoint string
 	// Registrations predating the column were all made through
 	// network.habitat.space.registerNotify.
@@ -50,12 +48,10 @@ type registration struct {
 // token travels in each request body. It stays active while the credential it
 // was registered with is valid (ExpiresAt).
 type webhook struct {
-	Space habitat_syntax.SpaceURI `gorm:"-"`
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key
 	SpaceRef habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
-	Endpoint string                  `gorm:"primaryKey"`
-	Token    string                  `gorm:"primaryKey"`
+	Endpoint string                       `gorm:"primaryKey"`
+	Token    string                       `gorm:"primaryKey"`
 	// ExpiresAt is when the credential the registration was made with expires.
 	ExpiresAt time.Time
 	// ExpiryNotified is set once the endpoint was sent registrationExpired, so
@@ -190,11 +186,9 @@ type Store interface {
 // RetryAt is unix milliseconds rather than a timestamp so it compares exactly
 // in the guarded updates on every dialect.
 type spaceDeletedDelivery struct {
-	Space habitat_syntax.SpaceURI `gorm:"-"`
-	// SpaceRef holds the parts of Space and is the key. Space is not a column:
-	// it is derived from SpaceRef on load, and SpaceRef from Space on save.
+	// SpaceRef holds the parts of Space and is the key
 	SpaceRef  habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
-	Audience  string                  `gorm:"primaryKey"`
+	Audience  string                       `gorm:"primaryKey"`
 	Endpoint  string
 	Namespace Namespace
 	// ExpiresAt is the registration's expiry: past it the syncer must renew
@@ -284,7 +278,7 @@ func (s *store) list(query *gorm.DB) ([]Registration, error) {
 	regs := make([]Registration, len(rows))
 	for i, row := range rows {
 		regs[i] = Registration{
-			Space:     row.Space,
+			Space:     row.SpaceRef.URI(),
 			Repo:      row.Repo,
 			Audience:  row.Audience,
 			Endpoint:  row.Endpoint,
@@ -369,7 +363,7 @@ func (s *store) DueSpaceDeleted(
 	for i, row := range rows {
 		pending[i] = PendingDeletion{
 			Registration: Registration{
-				Space:     row.Space,
+				Space:     row.SpaceRef.URI(),
 				Audience:  row.Audience,
 				Endpoint:  row.Endpoint,
 				Namespace: row.Namespace,
@@ -439,7 +433,7 @@ func (s *store) ListWebhooks(
 	out := make([]Webhook, len(rows))
 	for i, r := range rows {
 		out[i] = Webhook{
-			Space: r.Space, Endpoint: r.Endpoint, Token: r.Token,
+			Space: r.SpaceRef.URI(), Endpoint: r.Endpoint, Token: r.Token,
 			ExpiresAt: r.ExpiresAt, ExpiryNotified: r.ExpiryNotified,
 		}
 	}
@@ -478,34 +472,6 @@ func (s *store) pendingDeletion(ctx context.Context, p PendingDeletion) *gorm.DB
 // created by db.Migrate.
 func Models() []any {
 	return []any{&registration{}, &spaceDeletedDelivery{}, &webhook{}}
-}
-
-// BeforeSave stores the parts of Space in the space_* columns.
-func (r *registration) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Model()
-	return nil
-}
-
-// AfterFind reads Space from the space_* columns.
-func (r *registration) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRefModel{}) {
-		r.Space = r.SpaceRef.URI()
-	}
-	return nil
-}
-
-// BeforeSave stores the parts of Space in the space_* columns.
-func (r *webhook) BeforeSave(*gorm.DB) error {
-	r.SpaceRef = r.Space.Model()
-	return nil
-}
-
-// AfterFind reads Space from the space_* columns.
-func (r *webhook) AfterFind(*gorm.DB) error {
-	if r.SpaceRef != (habitat_syntax.SpaceRefModel{}) {
-		r.Space = r.SpaceRef.URI()
-	}
-	return nil
 }
 
 // BeforeSave stores the parts of Space in the space_* columns.
