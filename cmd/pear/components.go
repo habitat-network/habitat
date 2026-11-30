@@ -260,6 +260,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	spacesStore, err := spaces.NewStore(
 		database.WithContext(ctx),
 		notifiers,
+		hive,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup spaces store: %w", err)
