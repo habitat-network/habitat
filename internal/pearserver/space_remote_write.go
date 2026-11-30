@@ -8,7 +8,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -34,22 +33,6 @@ func (p *PearServer) hostedElsewhere(
 	return remote, true
 }
 
-// checkRemoteWrites limits what a local account may write into a space hosted
-// elsewhere. Habitat can't see that space's policy, so it accepts only the
-// protocol's open inbox: invites, which anyone may write into another
-// account's org.atgrp.inbox space.
-func checkRemoteWrites(space habitat_syntax.SpaceURI, writes []spaces.Write) error {
-	if space.SpaceType() != atgrp.InboxSpaceType {
-		return fmt.Errorf("only %s spaces can be written from here", atgrp.InboxSpaceType)
-	}
-	for _, write := range writes {
-		if write.Collection != atgrp.InviteCollection {
-			return fmt.Errorf("only %s records can be written to an inbox", atgrp.InviteCollection)
-		}
-	}
-	return nil
-}
-
 // applyRemoteWrites writes to subject's own repo in a space hosted elsewhere
 // and answers any failure on w.
 func (p *PearServer) applyRemoteWrites(
@@ -60,10 +43,6 @@ func (p *PearServer) applyRemoteWrites(
 	writes []spaces.Write,
 ) ([]spaces.WriteResult, bool) {
 	ctx := r.Context()
-	if err := checkRemoteWrites(space, writes); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, err.Error(), err)
-		return nil, false
-	}
 	results, err := p.spacesStore.ApplyRemoteWrites(ctx, space, repo, writes)
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):

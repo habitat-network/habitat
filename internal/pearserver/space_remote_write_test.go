@@ -73,13 +73,10 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		require.Len(t, out.Results, 1)
 	})
 
-	t.Run("refuses other records and other spaces", func(t *testing.T) {
-		code, _ := create(inbox, "network.habitat.note", map[string]any{"x": 1})
-		require.Equal(t, http.StatusBadRequest, code)
-
+	t.Run("any record can be written to a space hosted elsewhere", func(t *testing.T) {
 		other := habitat_syntax.ConstructSpaceURI("did:plc:invitee", "network.habitat.group", "x")
-		code, _ = create(other, "org.atgrp.invite", invite)
-		require.Equal(t, http.StatusBadRequest, code)
+		code, _ := create(other, "network.habitat.note", map[string]any{"x": 1})
+		require.Equal(t, http.StatusOK, code)
 	})
 
 	t.Run("a local invitee's inbox must exist", func(t *testing.T) {
