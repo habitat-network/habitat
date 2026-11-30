@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/fgastore"
@@ -86,11 +87,13 @@ func setupStores(t *testing.T) (spaces.Store, perms.Store) {
 // enforcerFor returns the space policy enforcer over spacesStore and permStore.
 func enforcerFor(t *testing.T, spacesStore spaces.Store, permStore perms.Store) SpaceAuthorizer {
 	t.Helper()
+	db := db_testutil.NewDB(t, memberspace.Models())
 	_, enforcer, err := policies.NewHosted(
 		spacesStore,
-		memberspace.NewStore(db_testutil.NewDB(t, memberspace.Models())),
+		memberspace.NewStore(db),
 		permStore,
 		managedspace.Disabled{},
+		atgrp.NewStore(db, spacesStore),
 		"did:web:pear.example.com",
 	)
 	require.NoError(t, err)

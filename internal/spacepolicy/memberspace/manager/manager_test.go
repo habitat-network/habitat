@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/fgastore"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
@@ -85,7 +86,8 @@ func buildManager(
 	members := memberspace.NewStore(db)
 	publisher := memberspace.NewPublisher(spacesStore, members)
 	registry, _, err := policies.NewHosted(
-		spacesStore, members, permsStore, managedspace.Disabled{}, "did:web:host.example",
+		spacesStore, members, permsStore, managedspace.Disabled{},
+		atgrp.NewStore(db, spacesStore), "did:web:host.example",
 	)
 	require.NoError(t, err)
 	return &testManager{

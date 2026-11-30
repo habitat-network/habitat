@@ -8,6 +8,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/personalspace"
@@ -32,6 +33,8 @@ type Deps struct {
 	Roles RoleChecker
 	// Managing asks managedspace's managing apps.
 	Managing managedspace.Checker
+	// Groups resolves a member's roles in an Atmosphere Group for org.atgrp.policy.
+	Groups atgrp.Roles
 }
 
 // NewRegistry returns the registry of the policies this host implements.
@@ -41,6 +44,7 @@ func NewRegistry(d Deps) (*spacepolicy.Registry, error) {
 		memberspace.New(d.Members, d.MemberHooks),
 		relationspace.New(d.Roles),
 		managedspace.New(d.Managing, d.Spaces),
+		atgrp.New(d.Groups),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("space policies: %w", err)
@@ -63,13 +67,14 @@ func NewEnforcer(
 }
 
 // NewHosted returns the registry of the policies this host implements over
-// store and members, and the enforcer for the spaces of the host whose DID is
+// store, members and groups, and the enforcer for the spaces of the host whose DID is
 // host.
 func NewHosted(
 	store spaces.Store,
 	members *memberspace.Store,
 	roles RoleChecker,
 	managing managedspace.Checker,
+	groups atgrp.Roles,
 	host syntax.DID,
 ) (*spacepolicy.Registry, *spacepolicy.Enforcer, error) {
 	registry, err := NewRegistry(Deps{
@@ -78,6 +83,7 @@ func NewHosted(
 		MemberHooks: memberspace.NewPublisher(store, members),
 		Roles:       roles,
 		Managing:    managing,
+		Groups:      groups,
 	})
 	if err != nil {
 		return nil, nil, err
