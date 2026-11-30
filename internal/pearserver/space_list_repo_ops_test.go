@@ -14,6 +14,7 @@ import (
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -26,7 +27,13 @@ func TestServer_ListRepoOps(t *testing.T) {
 	// operates on isolated data while reusing the single TestServer.
 	newSpace := func(t *testing.T, name string) habitat_syntax.SpaceURI {
 		t.Helper()
-		uri, err := store.CreateSpace(t.Context(), org, groupTp, habitat_syntax.SpaceKey(name))
+		uri, err := store.CreateSpace(
+			t.Context(),
+			org,
+			groupTp,
+			habitat_syntax.SpaceKey(name),
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 		return uri
 	}

@@ -100,7 +100,11 @@ func newSharedOpenSocialServers(
 func bootstrapAdminMemberships(t *testing.T, sp spaces.Store) {
 	t.Helper()
 	membersSpace, err := sp.CreateSpace(
-		t.Context(), org, "community.opensocial.members", "self",
+		t.Context(),
+		org,
+		"community.opensocial.members",
+		"self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 	_, _, err = sp.PutRecord(

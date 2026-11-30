@@ -63,6 +63,14 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if habitat_syntax.IsAtgrpConfigurationSpaceType(spaceType) {
+		httpx.WriteInvalidRequest(ctx, w, spaces.ErrReservedSpace.Error(), nil)
+		return
+	}
+	if policy.Type == spaces.PolicyAtgrp {
+		writePolicyError(ctx, w, spaces.ErrUnsupportedPolicy)
+		return
+	}
 	skey, ok := parseSkeyInput(w, r, input.Skey)
 	if !ok {
 		return
@@ -84,9 +92,9 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 		}
 		// Unlike a Habitat-managed space, an inbox belongs to the personal
 		// account itself. A group must not create an inbox for its invitee.
-		uri, err = p.spacesStore.CreateSpace(ctx, credInfo.Subject, spaceType, skey)
+		uri, err = p.spacesStore.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
 	} else {
-		uri, err = p.simpleStore.CreateSpace(ctx, credInfo.Subject, spaceType, skey)
+		uri, err = p.simpleStore.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
 	}
 	if errors.Is(err, simplespace.ErrSpaceAlreadyExists) ||
 		errors.Is(err, spaces.ErrSpaceAlreadyExists) {
@@ -94,10 +102,6 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("create space: %w", err))
-		return
-	}
-	if err := p.spacesStore.SetSpacePolicy(ctx, uri, policy); err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("set space policy: %w", err))
 		return
 	}
 	httpx.WriteJSON(

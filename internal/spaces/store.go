@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -36,8 +37,7 @@ type space struct {
 	// write to any of its repos. Syncers use it to detect missed
 	// notifications and to catch up via listRepos's since.
 	Rev syntax.TID
-	// Policy is the JSON-encoded space policy; empty means the default
-	// memberspace policy (see [ParsePolicy]).
+	// Policy is the JSON-encoded space policy. Every space has one.
 	Policy    []byte
 	CreatedAt time.Time
 }
@@ -65,9 +65,8 @@ type spaceRecord struct {
 	Repo       syntax.DID              `gorm:"primaryKey"`
 	Collection syntax.NSID             `gorm:"primaryKey"`
 	Rkey       syntax.RecordKey        `gorm:"primaryKey"`
-	Value      []byte
-	// ValueJSON is the same record as JSON in the native JSON column. It is
-	// written alongside Value so records can be queried; reads still use Value.
+	// ValueJSON is the record as JSON in the database's native JSON type. The
+	// record's DAG-CBOR block is rebuilt from it when needed (see cbor).
 	ValueJSON datatypes.JSON
 	Rev       syntax.TID `gorm:"uniqueIndex"`
 	Cid       string
@@ -169,11 +168,16 @@ type Record struct {
 // Store defines the persistence interface for spaces
 type Store interface {
 	// Space operations
+
+	// CreateSpace creates a space governed by policy, which every space must
+	// have. A policy that doesn't validate returns ErrInvalidPolicy, and a
+	// group policy, which must be published as well, ErrUnsupportedPolicy.
 	CreateSpace(
 		ctx context.Context,
 		authority syntax.DID,
 		spaceType syntax.NSID,
 		skey habitat_syntax.SpaceKey,
+		policy Policy,
 	) (habitat_syntax.SpaceURI, error)
 	// Delete a space and all of its corresponding records
 	DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error
@@ -190,9 +194,13 @@ type Store interface {
 	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
 	// GetSpacePolicy returns the space's policy, or ErrSpaceNotFound.
 	GetSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (Policy, error)
+	// GetRawSpacePolicy returns the space's stored policy object unparsed,
+	// which is empty for a space stored without one, or ErrSpaceNotFound.
+	GetRawSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (json.RawMessage, error)
 	// SetSpacePolicy replaces the space's policy wholesale, or returns
 	// ErrSpaceNotFound.
 	SetSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI, policy Policy) error
+	setGroupSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI, policy Policy) error
 	// IsSpaceDeleted reports whether the space was deleted and hasn't been
 	// recreated since. A space that never existed is not deleted.
 	IsSpaceDeleted(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
@@ -567,6 +575,10 @@ func NewStore(
 
 // WithTx implements [Store], returning a store whose DB operations run on tx.
 func (s *store) WithTx(tx *gorm.DB) Store {
+	return s.withTx(tx)
+}
+
+func (s *store) withTx(tx *gorm.DB) *store {
 	return &store{
 		db:       tx,
 		clock:    s.clock,
@@ -579,12 +591,17 @@ func (s *store) CreateSpace(
 	authority syntax.DID,
 	spaceType syntax.NSID,
 	skey habitat_syntax.SpaceKey,
+	policy Policy,
 ) (_ habitat_syntax.SpaceURI, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.CreateSpace", trace.WithAttributes(
 		attribute.String("habitat.space.owner", authority.String()),
 		attribute.String("habitat.space.type", spaceType.String()),
 	))
 	defer func() { telemetry.End(span, err) }()
+	rawPolicy, err := encodeSpacePolicy(policy)
+	if err != nil {
+		return "", err
+	}
 	if skey == "" {
 		// TODO: should this / does this need to be a TID?
 		skey = habitat_syntax.NewSkey(s.clock.Next())
@@ -594,9 +611,10 @@ func (s *store) CreateSpace(
 	span.SetAttributes(telemetry.Space(uri))
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&space{
-			Owner: authority,
-			Type:  spaceType,
-			Skey:  skey,
+			Owner:  authority,
+			Type:   spaceType,
+			Skey:   skey,
+			Policy: rawPolicy,
 		}).Error; err != nil {
 			return err
 		}
@@ -1159,7 +1177,6 @@ func (s *store) PutRecord(
 			SpaceRef:   spaceURI.Ref(),
 			Collection: collection,
 			Rkey:       rkey,
-			Value:      value,
 			ValueJSON:  valueJSON,
 			Rev:        tid,
 			PrevCid:    existing.Cid,
@@ -1212,7 +1229,7 @@ func (s *store) GetRecord(
 		return nil, err
 	}
 
-	value, err := atdata.UnmarshalCBOR(row.Value)
+	value, err := row.decode()
 	if err != nil {
 		return nil, err
 	}
@@ -1256,7 +1273,7 @@ func (s *store) GetRecords(
 
 	records := make([]Record, 0, len(rows))
 	for _, row := range rows {
-		value, err := atdata.UnmarshalCBOR(row.Value)
+		value, err := row.decode()
 		if err != nil {
 			// A record that can no longer be decoded (e.g. written before
 			// write-time validation existed) shouldn't take down the whole
@@ -1315,7 +1332,7 @@ func (s *store) ListRecords(
 
 	records := make([]Record, 0, len(rows))
 	for _, row := range rows {
-		value, err := atdata.UnmarshalCBOR(row.Value)
+		value, err := row.decode()
 		if err != nil {
 			// A record that can no longer be decoded (e.g. written before
 			// write-time validation existed) shouldn't take down the whole
@@ -1390,11 +1407,15 @@ func (s *store) RepoSnapshot(
 		}
 		blocks = make([]recordBlock, len(rows))
 		for i, row := range rows {
+			raw, err := row.cbor()
+			if err != nil {
+				return fmt.Errorf("record %s/%s: %w", row.Collection, row.Rkey, err)
+			}
 			blocks[i] = recordBlock{
 				Collection: row.Collection,
 				Rkey:       row.Rkey,
 				Cid:        cid.MustParse(row.Cid),
-				Bytes:      row.Value,
+				Bytes:      raw,
 			}
 		}
 		return nil
@@ -1410,6 +1431,9 @@ func (s *store) RepoSnapshot(
 }
 
 func (s *store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (err error) {
+	if habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) {
+		return ErrReservedSpace
+	}
 	ctx, span := tracer.Start(ctx, "spaces.DeleteSpace", trace.WithAttributes(
 		telemetry.Space(uri),
 	))
@@ -1453,7 +1477,12 @@ func (s *store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 
 		// Drop the space itself
 		deleteSpace := tx.
-			Where("owner = ? AND skey = ?", uri.SpaceOwner(), uri.Skey()).
+			Where(
+				"owner = ? AND type = ? AND skey = ?",
+				uri.SpaceOwner(),
+				uri.SpaceType(),
+				uri.Skey(),
+			).
 			Delete(&space{})
 		if deleteSpace.Error != nil {
 			return deleteSpace.Error
@@ -1539,7 +1568,7 @@ func (s *store) ListRepoOps(
 
 	records = make([]Record, len(rows))
 	for i, row := range rows {
-		value, err := atdata.UnmarshalCBOR(row.Value)
+		value, err := row.decode()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1763,7 +1792,7 @@ func BackfillBlobRefs(tx *gorm.DB) error {
 			return fmt.Errorf("backfill blob refs: list records: %w", err)
 		}
 		for _, r := range records {
-			parsed, err := atdata.UnmarshalCBOR(r.Value)
+			parsed, err := r.decode()
 			if err != nil {
 				return fmt.Errorf("backfill blob refs: decode record %s/%s/%s/%s: %w",
 					r.Space, r.Repo, r.Collection, r.Rkey, err)
@@ -1888,7 +1917,6 @@ func (s *store) ApplyWrites(
 					SpaceRef:   spaceURI.Ref(),
 					Collection: w.Collection,
 					Rkey:       rkey,
-					Value:      w.Value,
 					ValueJSON:  valueJSON,
 					Rev:        rev,
 					PrevCid:    existing.Cid,

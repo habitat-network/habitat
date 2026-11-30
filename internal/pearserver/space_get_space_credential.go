@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/httpsig"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/utils"
@@ -55,8 +55,9 @@ type credentialRequest struct {
 	userNotAuthorized string
 }
 
-// issueCredential authorizes req and mints the space credential, writing the
-// error response itself and returning false when it can't.
+// issueCredential authorizes req under the space's policy and mints the
+// space credential, writing the error response itself and returning false
+// when it can't.
 func (p *PearServer) issueCredential(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -84,40 +85,70 @@ func (p *PearServer) issueCredential(
 		)
 		return "", false
 	}
-	policy, err := p.spacesStore.GetSpacePolicy(ctx, spaceURI)
-	if errors.Is(err, spaces.ErrSpaceNotFound) {
-		httpx.WriteSpaceNotFound(ctx, w, err)
-		return "", false
-	} else if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("get space policy: %w", err))
-		return "", false
-	}
-	// Only a memberspace with publicRead issues credentials without a user:
-	// every other space gates on the user, so a request without a delegation
-	// token answers SpaceNotFound, which doesn't reveal whether the space
-	// exists.
-	publicRead := policy.Type == spaces.PolicyMemberSpace && policy.PublicRead &&
-		spaceURI.SpaceType() != atgrp.InboxSpaceType
-	if req.delegationToken == "" && !publicRead {
+	inbox := spaceURI.SpaceType() == atgrp.InboxSpaceType
+	if inbox && req.delegationToken == "" {
 		httpx.WriteSpaceNotFound(ctx, w, errors.New("delegation token required"))
 		return "", false
 	}
+	// Without a delegation token the request acts for nobody, which only a
+	// public space admits.
+	var actor spacepolicy.Actor = spacepolicy.AnonymousActor{}
 	if req.delegationToken != "" {
-		if _, err := p.delegations.Verify(ctx, req.delegationToken, spaceURI); err != nil {
-			switch {
-			case errors.Is(err, authn.ErrInvalidDelegationToken):
-				httpx.WriteError(
-					ctx, w, "InvalidDelegationToken", err.Error(), http.StatusBadRequest,
-				)
-			case errors.Is(err, authn.ErrUserNotAuthorized):
-				httpx.WriteError(ctx, w, req.userNotAuthorized, "", http.StatusBadRequest)
-			default:
-				httpx.WriteServerError(ctx, w, err)
-			}
+		user, err := p.delegations.Verify(ctx, req.delegationToken, spaceURI)
+		if errors.Is(err, authn.ErrInvalidDelegationToken) {
+			httpx.WriteError(ctx, w, "InvalidDelegationToken", err.Error(), http.StatusBadRequest)
+			return "", false
+		} else if err != nil {
+			httpx.WriteServerError(ctx, w, err)
 			return "", false
 		}
+		if inbox && user != spaceURI.SpaceOwner() {
+			httpx.WriteError(ctx, w, req.userNotAuthorized, "", http.StatusBadRequest)
+			return "", false
+		}
+		actor = spacepolicy.UserActor{DID: user}
 	}
-	if !p.verifyClientAttestation(ctx, w, spaceURI, policy, req.clientAttestation) {
+	authorize := func(client *spacepolicy.ClientID) (spacepolicy.Decision, error) {
+		return p.enforcer.Authorize(ctx, spacepolicy.Request{
+			Space: spaceURI, Actor: actor, Action: spacepolicy.ActionRead, Client: client,
+		})
+	}
+	decision, err := authorize(nil)
+	// The attestation is only verified when the policy turned the request down
+	// without it, so a space that never asks for an app doesn't depend on
+	// resolving the client's metadata.
+	if err == nil && !decision.Allowed && req.clientAttestation != "" {
+		client, ok := p.attestedClient(ctx, w, spaceURI, req.clientAttestation)
+		if !ok {
+			return "", false
+		}
+		decision, err = authorize(client)
+	}
+	switch {
+	case errors.Is(err, spaces.ErrSpaceNotFound):
+		httpx.WriteSpaceNotFound(ctx, w, err)
+		return "", false
+	case errors.Is(err, spacepolicy.ErrSpaceDeleted):
+		httpx.WriteError(ctx, w, "SpaceDeleted", "space was deleted", http.StatusBadRequest)
+		return "", false
+	case err != nil:
+		httpx.WriteServerError(ctx, w, fmt.Errorf("authorize credential: %w", err))
+		return "", false
+	}
+	if !decision.Allowed {
+		_, identified := actor.Account()
+		switch {
+		case decision.Reason == spacepolicy.DenyAppNotAuthorized:
+			httpx.WriteError(
+				ctx, w, "AppNotAuthorized", "the space doesn't allow this app",
+				http.StatusBadRequest,
+			)
+		case identified:
+			httpx.WriteError(ctx, w, req.userNotAuthorized, "", http.StatusBadRequest)
+		default:
+			// Answering SpaceNotFound doesn't reveal whether the space exists.
+			httpx.WriteSpaceNotFound(ctx, w, errors.New("delegation token required"))
+		}
 		return "", false
 	}
 	privKey, err := p.hive.PrivateKeyForDID(ctx, spaceURI.SpaceOwner())
@@ -139,77 +170,28 @@ func (p *PearServer) issueCredential(
 	return token, true
 }
 
-func (p *PearServer) verifyClientAttestation(
+// attestedClient verifies a client attestation, if the request carries one,
+// and returns the attested client_id. A public client has no signing key, so
+// it can't attest, and its requests carry none.
+func (p *PearServer) attestedClient(
 	ctx context.Context,
 	w http.ResponseWriter,
 	spaceURI habitat_syntax.SpaceURI,
-	policy spaces.Policy,
 	attestation string,
-) bool {
-	// A memberspace allowedApps list limits which apps may read, checked
-	// against the attested client_id, so a credential request must attest.
-	if policy.Type == spaces.PolicyMemberSpace && len(policy.AllowedApps) > 0 {
-		if attestation == "" {
-			httpx.WriteError(
-				ctx, w, "AppNotAuthorized", "space restricts readers to allowed apps",
-				http.StatusBadRequest,
-			)
-			return false
-		}
-		clientID, err := clientmetadata.VerifyAttestation(
-			ctx, p.clientMeta, attestation, spaceURI.SpaceOwner(),
-		)
-		if errors.Is(err, clientmetadata.ErrInvalidAttestation) {
-			httpx.WriteInvalidClientAttestation(ctx, w, err.Error(), err)
-			return false
-		} else if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("verify attestation: %w", err))
-			return false
-		}
-		if !slices.Contains(policy.AllowedApps, clientID) {
-			httpx.WriteError(
-				ctx, w, "AppNotAuthorized", "app is not in the space's allowedApps",
-				http.StatusBadRequest,
-			)
-			return false
-		}
-	}
-	orgDID := spaceURI.SpaceOwner()
-	isOrg, err := p.opensocialStore.IsOrg(ctx, orgDID)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check if org: %w", err))
-		return false
-	}
-	if !isOrg {
-		return true
-	}
+) (*spacepolicy.ClientID, bool) {
 	if attestation == "" {
-		// Per https://atproto.com/specs/oauth, a public client has no signing
-		// key, so it structurally cannot produce a client attestation (which
-		// must be signed by the client's own key) — there's no client_id to
-		// check app access against. Only confidential clients (which can
-		// attest) are gated by the org's app-access allow-list.
-		return true
+		return nil, true
 	}
-	clientID, err := clientmetadata.VerifyAttestation(ctx, p.clientMeta, attestation, orgDID)
+	clientID, err := clientmetadata.VerifyAttestation(
+		ctx, p.clientMeta, attestation, spaceURI.SpaceOwner(),
+	)
 	if errors.Is(err, clientmetadata.ErrInvalidAttestation) {
 		httpx.WriteInvalidClientAttestation(ctx, w, err.Error(), err)
-		return false
+		return nil, false
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("verify attestation: %w", err))
-		return false
+		return nil, false
 	}
-	granted, err := p.opensocialStore.CheckAppAccess(ctx, spaceURI, clientID)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("check app access grant: %w", err))
-		return false
-	}
-	if !granted {
-		httpx.WriteError(
-			ctx, w, "AppNotAuthorized", "org has not approved app",
-			http.StatusBadRequest,
-		)
-		return false
-	}
-	return true
+	client := spacepolicy.ClientID(clientID)
+	return &client, true
 }

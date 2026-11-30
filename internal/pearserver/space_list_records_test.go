@@ -11,6 +11,7 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
@@ -18,7 +19,13 @@ func TestServer_ListRecords(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
 	store := ts.SpaceStore
 
-	uri, err := store.CreateSpace(t.Context(), org, groupTp, "test")
+	uri, err := store.CreateSpace(
+		t.Context(),
+		org,
+		groupTp,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")

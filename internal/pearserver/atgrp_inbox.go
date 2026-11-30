@@ -11,6 +11,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -27,7 +28,7 @@ func (p *PearServer) validateRecordWriter(
 			authn.ValidatorMethodServiceAuth,
 			authn.ValidatorMethodSpaceCredential,
 		),
-		authn.WithSpace(space, habitat_syntax.SpaceRoleWriter),
+		authn.WithSpace(space, spacepolicy.ActionWrite),
 	).Validate(w, r)
 	if !ok {
 		return false
@@ -143,6 +144,6 @@ func (p *PearServer) validateRecordReader(
 			authn.ValidatorMethodServiceAuth,
 			authn.ValidatorMethodSpaceCredential,
 		),
-		authn.WithSpace(space, habitat_syntax.SpaceRoleReader),
+		authn.WithSpace(space, spacepolicy.ActionRead),
 	).Validate(w, r)
 }

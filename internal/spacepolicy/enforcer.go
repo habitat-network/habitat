@@ -1,0 +1,102 @@
+package spacepolicy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+// PolicySource is where the [Enforcer] reads each space's stored policy.
+// [spaces.Store] implements it.
+type PolicySource interface {
+	// GetRawSpacePolicy returns the stored policy object, or
+	// spaces.ErrSpaceNotFound.
+	GetRawSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (json.RawMessage, error)
+	// IsSpaceDeleted reports whether the space was deleted and not recreated.
+	IsSpaceDeleted(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
+}
+
+// Authorities decides who is a space's authority, which 0016 always admits.
+type Authorities interface {
+	IsAuthority(ctx context.Context, space habitat_syntax.SpaceURI, did syntax.DID) (bool, error)
+}
+
+// SpaceOwnerAuthority makes a space's owner DID its only authority, as 0016
+// defines it.
+type SpaceOwnerAuthority struct{}
+
+// IsAuthority implements [Authorities].
+func (SpaceOwnerAuthority) IsAuthority(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+	did syntax.DID,
+) (bool, error) {
+	return did == space.SpaceOwner(), nil
+}
+
+// Enforcer makes every access decision for spaces on this host.
+type Enforcer struct {
+	source      PolicySource
+	registry    *Registry
+	authorities Authorities
+}
+
+// NewEnforcer returns an Enforcer that reads policies from source, parses
+// them with registry, and admits the accounts authorities names.
+func NewEnforcer(source PolicySource, registry *Registry, authorities Authorities) *Enforcer {
+	return &Enforcer{source: source, registry: registry, authorities: authorities}
+}
+
+// Config returns the space's parsed policy. Every space must have one: a
+// space stored without a policy returns [ErrInvalidPolicy], and one whose
+// $type is no longer registered returns [ErrUnsupportedPolicy], so callers
+// fail closed.
+func (e *Enforcer) Config(ctx context.Context, uri habitat_syntax.SpaceURI) (Config, error) {
+	deleted, err := e.source.IsSpaceDeleted(ctx, uri)
+	if err != nil {
+		return nil, fmt.Errorf("check space deleted: %w", err)
+	}
+	if deleted {
+		return nil, ErrSpaceDeleted
+	}
+	raw, err := e.source.GetRawSpacePolicy(ctx, uri)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, fmt.Errorf("%w: space %s has no policy", ErrInvalidPolicy, uri)
+	}
+	return e.registry.Parse(raw)
+}
+
+// Authorize decides req. It applies the rules 0016 sets for every policy and
+// then asks the space's policy:
+//
+//  1. a deleted space returns [ErrSpaceDeleted] and a missing one
+//     spaces.ErrSpaceNotFound;
+//  2. the space's authority may read, write and manage;
+//  3. everyone else is decided by the space's policy.
+func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error) {
+	if req.Actor == nil {
+		return Decision{}, errors.New("authorize: request has no actor")
+	}
+	cfg, err := e.Config(ctx, req.Space)
+	if err != nil {
+		return Decision{}, err
+	}
+	if did, ok := req.Actor.Account(); ok {
+		authority, err := e.authorities.IsAuthority(ctx, req.Space, did)
+		if err != nil {
+			return Decision{}, fmt.Errorf("check authority: %w", err)
+		}
+		if authority {
+			return Allow(), nil
+		}
+	}
+	return cfg.Check(ctx, req)
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/db"
@@ -36,14 +37,17 @@ import (
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/simplespace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+
+	"github.com/urfave/cli/v3"
+	"gocloud.dev/blob"
 
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/remotesync"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
-	"github.com/urfave/cli/v3"
-	"gocloud.dev/blob"
 )
 
 // searchIndexName names the Meilisearch index of space records; their
@@ -320,17 +324,26 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// identity under this server's own domain: hiveDir resolves it locally
 	// instead of this server fetching its own DID document over the network.
 	spaceCredential := authn.NewSpaceCredentialAuthMethod(hiveDir, credentialRevocations)
+	memberStore := memberspace.NewStore(database)
+	enforcer, err := policies.NewEnforcer(
+		spacesStore, memberStore, permStore, syntax.DID("did:web:"+domain),
+	)
+	if err != nil {
+		return nil, err
+	}
 	validator := authn.NewValidator(
 		oauthServer,
 		serviceAuth,
 		spaceCredential,
 		permStore,
+		enforcer,
 	)
 
 	simpleStore := simplespace.NewStore(
 		database,
 		spacesStore,
 		permStore,
+		memberStore,
 		syntax.DID("did:web:"+domain),
 	)
 
@@ -437,6 +450,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		oauthServer,
 		serviceAuth,
 		permStore,
+		enforcer,
 		validator,
 		credentialRevocations,
 		kv.Namespace("space_delegation_spent"),

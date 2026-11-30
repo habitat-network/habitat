@@ -114,7 +114,9 @@ func TestConsumeInvite(t *testing.T) {
 	ctx := t.Context()
 	db := pear_testutil.NewPearDB(t)
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	space, err := store.CreateSpace(ctx, invitee, atgrp.InboxSpaceType, "self")
+	space, err := store.CreateSpace(
+		ctx, invitee, atgrp.InboxSpaceType, "self", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
