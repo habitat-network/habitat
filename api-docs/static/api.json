@@ -4677,7 +4677,7 @@
             }
           },
           {
-            "name": "type",
+            "name": "spaceType",
             "in": "query",
             "description": "Filter to spaces of this type.",
             "required": false,
