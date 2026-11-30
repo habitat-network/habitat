@@ -264,10 +264,11 @@ func prepareWrite(
 	if !utf8.ValidString(value.Message) || inviteText.Validate(value.Message, 0) != nil {
 		return nil, "", spaces.ErrInvalidRecord
 	}
-	encoded, err := spaces.MarshalRecord(value)
+	record, err := spaces.MarshalRecord(value)
 	if err != nil {
 		return nil, "", err
 	}
+	encoded := record.CBOR()
 	if len(encoded) > maxInviteBytes {
 		return nil, "", spaces.ErrRecordTooLarge
 	}

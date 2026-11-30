@@ -217,7 +217,7 @@ func TestScopeAndStorageIsolation(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = f.ordinary.PutRecord(ctx, home, f.first, InviteCollection, key, encoded)
 	require.NoError(t, err)
-	mirrorCID, err := recordPrefix.Sum(encoded)
+	mirrorCID, err := recordPrefix.Sum(encoded.CBOR())
 	require.NoError(t, err)
 	rev := syntax.NewTIDNow(0)
 	require.NoError(t, f.ordinary.ApplyRemoteSync(ctx, home, recipient, spaces.RemoteSync{
@@ -227,7 +227,7 @@ func TestScopeAndStorageIsolation(t *testing.T) {
 				Collection: InviteCollection,
 				Rkey:       key,
 				Rev:        rev,
-				Value:      encoded,
+				Value:      encoded.CBOR(),
 				Cid:        mirrorCID.String(),
 			},
 		},

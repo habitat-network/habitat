@@ -281,6 +281,9 @@ func (p *PearServer) importSpaceMeta(
 			return err
 		}
 	}
+	if err := p.simpleStore.Republish(ctx, uri); err != nil {
+		return fmt.Errorf("publish space: %w", err)
+	}
 	if err := p.spacesStore.ImportWriters(ctx, uri, meta.Writers); err != nil {
 		return fmt.Errorf("import writers: %w", err)
 	}

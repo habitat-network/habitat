@@ -84,7 +84,7 @@ func (m *Store) CreateSpace(
 		if err != nil {
 			return fmt.Errorf("err writing permissions: %w", err)
 		}
-		return nil
+		return m.republish(ctx, tx, uri)
 	})
 	if err != nil {
 		return "", fmt.Errorf("err creating space: %w", err)
@@ -153,8 +153,15 @@ func (m *Store) PutMember(
 	// TODO: there could be a race here between TOCTOU -- the space could get deleted by another process here.
 	// We need a way to detect this after the fact and clean it up.
 
+	previous, wasMember, err := m.members.GetMember(ctx, uri, did)
+	if err != nil {
+		return fmt.Errorf("err reading member: %w", err)
+	}
 	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := m.members.WithTx(tx).PutMember(ctx, uri, did, member); err != nil {
+			return err
+		}
+		if err := m.publishMember(ctx, tx, uri, did, &member); err != nil {
 			return err
 		}
 		roles := m.perms.WithTx(tx)
@@ -177,6 +184,22 @@ func (m *Store) PutMember(
 	})
 	if err != nil {
 		return fmt.Errorf("err adding member: %w", err)
+	}
+	if wasMember && previous.Write && !member.Write {
+		return m.revokeWriter(ctx, uri, did)
+	}
+	return nil
+}
+
+// revokeWriter takes did out of the space's writer set, as a member that lost
+// write access must be (0016 says a host SHOULD).
+func (m *Store) revokeWriter(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	did syntax.DID,
+) error {
+	if err := m.spaces.RemoveWriter(ctx, uri, did); err != nil {
+		return fmt.Errorf("err removing writer: %w", err)
 	}
 	return nil
 }
@@ -203,12 +226,15 @@ func (m *Store) RemoveMember(
 		if err := m.members.WithTx(tx).DeleteMember(ctx, uri, did); err != nil {
 			return err
 		}
+		if err := m.publishMember(ctx, tx, uri, did, nil); err != nil {
+			return err
+		}
 		return m.perms.WithTx(tx).RevokeUser(ctx, did, uri)
 	})
 	if err != nil {
 		return fmt.Errorf("err removing member: %w", err)
 	}
-	return nil
+	return m.revokeWriter(ctx, uri, did)
 }
 
 func (m *Store) IsMember(

@@ -36,8 +36,8 @@ func (p *PearServer) ListRelatedSpaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var filterType *syntax.NSID
-	if params.Type != "" {
-		t, ok := httpx.ParseNSIDInput(ctx, w, params.Type, "type filter")
+	if params.SpaceType != "" {
+		t, ok := httpx.ParseNSIDInput(ctx, w, params.SpaceType, "type filter")
 		if !ok {
 			return
 		}
