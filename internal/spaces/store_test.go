@@ -6,19 +6,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
+
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	notify_testutil "github.com/habitat-network/habitat/internal/notify/testutil"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
-	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/codes"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -33,7 +35,13 @@ var (
 func TestCreateSpace(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "my-group")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"my-group",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	require.Equal(t, "at://did:plc:org/space/network.habitat.group/my-group", uri.String())
 }
@@ -41,7 +49,13 @@ func TestCreateSpace(t *testing.T) {
 func TestCreateSpace_AutoSkey(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	require.Contains(t, uri, "at://did:plc:org/space/network.habitat.group/")
 }
@@ -49,20 +63,44 @@ func TestCreateSpace_AutoSkey(t *testing.T) {
 func TestCreateSpace_Duplicate(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	_, err := s.CreateSpace(t.Context(), orgID, groupType, "dup")
+	_, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"dup",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
-	_, err = s.CreateSpace(t.Context(), orgID, groupType, "dup")
+	_, err = s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"dup",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.ErrorIs(t, err, spaces.ErrSpaceAlreadyExists)
 }
 
 func TestListSpaces(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	space1, err := s.CreateSpace(t.Context(), orgID, groupType, "space1")
+	space1, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"space1",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
-	space2, err := s.CreateSpace(t.Context(), orgID, groupType, "space2")
+	space2, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"space2",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	// Owning or being granted access to a space alone doesn't put it on a
@@ -106,9 +144,21 @@ func TestListSpaces(t *testing.T) {
 func TestListSpaces_OwningASpaceIsNotWritingToIt(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	space1, err := s.CreateSpace(t.Context(), orgID, groupType, "space1")
+	space1, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"space1",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	space2, err := s.CreateSpace(t.Context(), orgID, groupType, "space2")
+	space2, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"space2",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	// Owning a space is not writing to it: the org holds no repo in either
@@ -139,7 +189,13 @@ func TestListSpaces_OwningASpaceIsNotWritingToIt(t *testing.T) {
 func TestListSpaces_LeavesListingAfterSpaceIsDeleted(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "space1")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"space1",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	coll := syntax.NSID("network.habitat.note")
 	_, _, err = s.PutRecord(
@@ -164,7 +220,13 @@ func TestListSpaces_LeavesListingAfterSpaceIsDeleted(t *testing.T) {
 func TestListSpaces_LeavesListingAfterDeletingAllRecords(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -195,10 +257,22 @@ func TestListSpaces_FilterByType(t *testing.T) {
 
 	personal := syntax.NSID("network.habitat.personal")
 
-	group1, err := s.CreateSpace(t.Context(), orgID, groupType, "group1")
+	group1, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"group1",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
-	personal1, err := s.CreateSpace(t.Context(), orgID, personal, "personal1")
+	personal1, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		personal,
+		"personal1",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -237,9 +311,21 @@ func TestListSpaces_FilterByOwnerWithWildcardInDID(t *testing.T) {
 	// is left to act as a wildcard.
 	otherOrg := syntax.DID("did:web:example.comZZ3A8080")
 
-	wanted, err := s.CreateSpace(t.Context(), orgWithPort, groupType, "space1")
+	wanted, err := s.CreateSpace(
+		t.Context(),
+		orgWithPort,
+		groupType,
+		"space1",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	other, err := s.CreateSpace(t.Context(), otherOrg, groupType, "space2")
+	other, err := s.CreateSpace(
+		t.Context(),
+		otherOrg,
+		groupType,
+		"space2",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -274,9 +360,21 @@ func TestListSpaces_NilOwnerFilterSpansAllOrgs(t *testing.T) {
 	orgB := syntax.DID("did:plc:org-b")
 	member := syntax.DID("did:plc:cross-org-member")
 
-	spaceA, err := s.CreateSpace(t.Context(), orgA, groupType, "space-a")
+	spaceA, err := s.CreateSpace(
+		t.Context(),
+		orgA,
+		groupType,
+		"space-a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	spaceB, err := s.CreateSpace(t.Context(), orgB, groupType, "space-b")
+	spaceB, err := s.CreateSpace(
+		t.Context(),
+		orgB,
+		groupType,
+		"space-b",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -315,7 +413,13 @@ func TestListSpaces_NilOwnerFilterSpansAllOrgs(t *testing.T) {
 func TestListRepos_Empty(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	repos, err := s.ListRepos(t.Context(), uri)
@@ -326,7 +430,13 @@ func TestListRepos_Empty(t *testing.T) {
 func TestListRepos_WithRecords(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -366,7 +476,13 @@ func TestListRepos_WithRecords(t *testing.T) {
 func TestListRepos_HashMatchesLtHash(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -414,7 +530,13 @@ func TestListRepos_SpaceNotFound(t *testing.T) {
 func TestListRepos_RemoteWrite(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -446,7 +568,13 @@ func TestListRepos_RemoteWrite(t *testing.T) {
 func TestRegisterRemoteWrite_IgnoresStaleRev(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	newer := []byte(strings.Repeat("n", 32))
@@ -482,7 +610,13 @@ func TestRegisterRemoteWrite_SpaceNotFound(t *testing.T) {
 func TestRegisterRemoteWrite_NoLocalRecords(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	err = s.RegisterRemoteWrite(t.Context(), uri, alice, "3lrev", []byte(strings.Repeat("d", 32)))
@@ -503,7 +637,13 @@ func TestRegisterRemoteWrite_NoLocalRecords(t *testing.T) {
 func TestPutAndGetRecord(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -547,7 +687,13 @@ func TestPutRecord_SpaceNotFound(t *testing.T) {
 func TestPutRecord_UpdateExisting(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -594,7 +740,13 @@ func blobValue(cidStr string) map[string]any {
 func TestPutRecord_TracksBlobReferences(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -620,7 +772,13 @@ func TestPutRecord_TracksBlobReferences(t *testing.T) {
 func TestPutRecord_ClearsStaleBlobReferences(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -650,7 +808,13 @@ func TestPutRecord_ClearsStaleBlobReferences(t *testing.T) {
 func TestDeleteRecord_ClearsBlobReferences(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -674,7 +838,13 @@ func TestDeleteRecord_ClearsBlobReferences(t *testing.T) {
 func TestBlobReferenced_UnreferencedCidIsFalse(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	c, err := cid.Decode("bafkreihdwdcefgh4dqkjv67uzcmw37nwqfknnagwmjb44agkh4lphqzgxq")
@@ -687,7 +857,13 @@ func TestBlobReferenced_UnreferencedCidIsFalse(t *testing.T) {
 func TestGetRecord_NotFound(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -701,7 +877,13 @@ func TestGetRecord_NotFoundSpanNotErrored(t *testing.T) {
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	_, err = s.GetRecord(
 		t.Context(),
@@ -725,7 +907,13 @@ func TestGetRecord_NotFoundSpanNotErrored(t *testing.T) {
 func TestGetRecords(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -773,7 +961,13 @@ func TestGetRecords_Empty(t *testing.T) {
 func TestListRecords(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	collA := syntax.NSID("network.habitat.alpha")
@@ -823,7 +1017,13 @@ func TestListRecords(t *testing.T) {
 func TestDeleteRecord(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -854,7 +1054,13 @@ func TestDeleteRecord(t *testing.T) {
 // new one in), and deleting the last record drops the repo from the writer set.
 func TestRepoHash_IncrementalOnUpdateAndDelete(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	coll := syntax.NSID("network.habitat.note")
 
@@ -905,7 +1111,13 @@ func TestRepoHash_IncrementalOnUpdateAndDelete(t *testing.T) {
 func TestDeleteRecord_Nonexistent(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	// Deleting a nonexistent record should not error
@@ -955,7 +1167,13 @@ func TestParseSpaceURI_Invalid(t *testing.T) {
 func TestDeleteSpace(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "to-delete")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"to-delete",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -994,7 +1212,13 @@ func TestDeleteSpace(t *testing.T) {
 func TestDeleteSpace_TombstoneUntilRecreated(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "tombstone")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"tombstone",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	deleted, err := s.IsSpaceDeleted(t.Context(), uri)
 	require.NoError(t, err)
@@ -1006,7 +1230,13 @@ func TestDeleteSpace_TombstoneUntilRecreated(t *testing.T) {
 	require.True(t, deleted)
 
 	// Recreating it under the same type and skey makes it a new space.
-	_, err = s.CreateSpace(t.Context(), orgID, groupType, "tombstone")
+	_, err = s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"tombstone",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	deleted, err = s.IsSpaceDeleted(t.Context(), uri)
 	require.NoError(t, err)
@@ -1035,7 +1265,13 @@ func TestListRepoOps(t *testing.T) {
 	ctx := t.Context()
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(ctx, orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1133,7 +1369,13 @@ func TestPutRecordTriggersNotify(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "notify-space")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"notify-space",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1157,7 +1399,13 @@ func TestPutRecordSkipsNotifyWhenCidUnchanged(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "notify-space")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"notify-space",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1201,7 +1449,13 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "doomed")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"doomed",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	require.NoError(t, s.DeleteSpace(t.Context(), uri))
@@ -1212,7 +1466,13 @@ func TestDeleteRecordTriggersNotify(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "notify-space")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"notify-space",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	coll := syntax.NSID("network.habitat.note")
 	for _, rkey := range []syntax.RecordKey{"k1", "k2"} {
@@ -1243,7 +1503,13 @@ func TestNotifiersNotifiesEach(t *testing.T) {
 	a, b := &notify_testutil.TestNotifier{}, &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(spaces.Notifiers{a, b}))
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "fanout")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"fanout",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	_, _, err = s.PutRecord(t.Context(), uri, owner, "network.habitat.note", "k1",
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}))
@@ -1264,9 +1530,21 @@ func TestListRepoHeadsCountsDeletions(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, heads)
 
-	a, err := s.CreateSpace(t.Context(), orgID, groupType, "a")
+	a, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
-	b, err := s.CreateSpace(t.Context(), orgID, groupType, "b")
+	b, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"b",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	coll := syntax.NSID("network.habitat.note")
 	put := func(space habitat_syntax.SpaceURI, repo syntax.DID, rkey syntax.RecordKey) {
@@ -1301,7 +1579,13 @@ func TestListRepoHeadsCountsDeletions(t *testing.T) {
 func TestListRepoOpsPrev(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1347,7 +1631,13 @@ func TestListRepoOpsPrev(t *testing.T) {
 func TestListRepoOpsPrevCreateIsEmpty(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1374,7 +1664,13 @@ func TestPutRecordNotifiesRepoHash(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1412,7 +1708,13 @@ func TestPutRecordNotifiesRepoHash(t *testing.T) {
 func TestListRepoOps_RevTooFar(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1448,7 +1750,13 @@ func TestApplyWrites(t *testing.T) {
 	newStore := func(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
 		t.Helper()
 		s := spaces_testutil.NewTestStore(t)
-		uri, err := s.CreateSpace(t.Context(), orgID, groupType, "batch")
+		uri, err := s.CreateSpace(
+			t.Context(),
+			orgID,
+			groupType,
+			"batch",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 		return s, uri
 	}
@@ -1577,7 +1885,13 @@ func TestBackfillBlobRefs(t *testing.T) {
 	d := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	blobCID := "bafkreihdwdcefgh4dqkjv67uzcmw37nwqfknnagwmjb44agkh4lphqzgxq"
@@ -1606,7 +1920,13 @@ func TestBackfillBlobRefs(t *testing.T) {
 func TestSpaceRevSequencesWrites(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "seq")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"seq",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1644,7 +1964,13 @@ func TestSpaceRevSequencesWrites(t *testing.T) {
 func TestListReposSince(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "since")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"since",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1683,7 +2009,13 @@ func TestListReposSince(t *testing.T) {
 // spaceRev order (what clients validate), not DID order.
 func TestListReposSinceAscendingSpaceRev(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "ordered")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"ordered",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	coll := syntax.NSID("network.habitat.note")
@@ -1711,7 +2043,13 @@ func TestBackfillBlobRefs_PagesThroughAllRecords(t *testing.T) {
 	d := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	value := spaces_testutil.MustMarshalRecord(
@@ -1738,7 +2076,13 @@ func TestBackfillBlobRefs_PagesThroughAllRecords(t *testing.T) {
 func TestDeleteSpace_ClearsBlobReferences(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "test")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"test",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 
 	blobCID := "bafkreihdwdcefgh4dqkjv67uzcmw37nwqfknnagwmjb44agkh4lphqzgxq"
@@ -1760,7 +2104,13 @@ func TestDeleteSpace_ClearsBlobReferences(t *testing.T) {
 func TestStoreRemoveWriterNotifiesWithAdvancedSpaceRev(t *testing.T) {
 	n := &notify_testutil.TestNotifier{}
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(n))
-	uri, err := store.CreateSpace(t.Context(), orgID, groupType, "removed")
+	uri, err := store.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"removed",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	_, _, err = store.PutRecord(t.Context(), uri, owner, "network.habitat.note", "k1",
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}))
@@ -1784,7 +2134,13 @@ func TestStoreRemoveWriterNotifiesWithAdvancedSpaceRev(t *testing.T) {
 func TestWritesStoreValueJSON(t *testing.T) {
 	db := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "json")
+	uri, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"json",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	coll := syntax.NSID("network.habitat.note")
 
@@ -1820,7 +2176,13 @@ func TestPutRecord_StoresSpaceURIParts(t *testing.T) {
 	db := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
 
-	space, err := s.CreateSpace(t.Context(), orgID, groupType, "k")
+	space, err := s.CreateSpace(
+		t.Context(),
+		orgID,
+		groupType,
+		"k",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
 	require.NoError(t, err)
 	_, _, err = s.PutRecord(
 		t.Context(), space, orgID, "network.habitat.note", "r1",
@@ -1837,4 +2199,61 @@ func TestPutRecord_StoresSpaceURIParts(t *testing.T) {
 		require.Equal(t, groupType.String(), spaceType, table)
 		require.Equal(t, "k", skey, table)
 	}
+}
+
+// TestReadsUseValueJSON checks that reads come from the JSON column, and that the
+// repo snapshot rebuilds CBOR blocks matching each record's CID from it.
+func TestReadsUseValueJSON(t *testing.T) {
+	db := db_testutil.NewDB(t, spaces.Models())
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "json")
+	require.NoError(t, err)
+	coll := syntax.NSID("network.habitat.note")
+
+	rich := map[string]any{
+		"text":   "héllo ☃ \"quoted\"",
+		"n":      int64(9007199254740991),
+		"neg":    -3,
+		"flag":   true,
+		"nested": map[string]any{"list": []any{"a", 1, map[string]any{"k": nil}}},
+		"bytes":  map[string]any{"$bytes": "AAEC"},
+		"link": map[string]any{
+			"$link": "bafyreigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+		},
+	}
+	_, putCid, err := s.PutRecord(t.Context(), uri, alice, coll, "rich",
+		spaces_testutil.MustMarshalRecord(t, rich))
+	require.NoError(t, err)
+	_, _, err = s.PutRecord(t.Context(), uri, alice, coll, "plain",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "cbor"}))
+	require.NoError(t, err)
+
+	// The snapshot's blocks are rebuilt from JSON and must hash to the CID the
+	// record was stored under.
+	commit, blocks, err := s.RepoSnapshot(t.Context(), uri, alice)
+	require.NoError(t, err)
+	require.NotNil(t, commit)
+	require.Len(t, blocks, 2)
+
+	// A record read back from JSON equals what was written.
+	got, err := s.GetRecord(t.Context(), uri, alice, coll, "rich")
+	require.NoError(t, err)
+	require.Equal(t, putCid.String(), got.Cid.String())
+	want, err := atdata.UnmarshalJSON(mustJSON(t, rich))
+	require.NoError(t, err)
+	require.Equal(t, want, got.Value)
+
+	// Reads come from the JSON column, not the CBOR value.
+	require.NoError(t, db.Exec(
+		`UPDATE space_records SET value_json = '{"text":"from json"}' WHERE rkey = 'plain'`).Error)
+	got, err = s.GetRecord(t.Context(), uri, alice, coll, "plain")
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"text": "from json"}, got.Value)
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return b
 }

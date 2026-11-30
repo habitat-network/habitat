@@ -37,7 +37,7 @@ func grantAppAccess(
 		t.Context(),
 		orgDID,
 		opensocial.MembersSpaceType,
-		"self",
+		"self", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	); err != nil &&
 		!errors.Is(err, spaces.ErrSpaceAlreadyExists) {
 		require.NoError(t, err)
@@ -84,7 +84,13 @@ func delegationToken(
 func TestServer_GetSpaceCredential(t *testing.T) {
 	t.Run("deleted space answers SpaceDeleted", func(t *testing.T) {
 		ts := pearserver_testutil.NewTestServer(t)
-		uri, err := ts.SpaceStore.CreateSpace(t.Context(), owner, groupTp, "deleted")
+		uri, err := ts.SpaceStore.CreateSpace(
+			t.Context(),
+			owner,
+			groupTp,
+			"deleted",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 		require.NoError(t, ts.SpaceStore.DeleteSpace(t.Context(), uri))
 
@@ -108,7 +114,13 @@ func TestServer_GetSpaceCredential(t *testing.T) {
 	t.Run("open space", func(t *testing.T) {
 		ts := pearserver_testutil.NewTestServer(t)
 		// owner is not an opensocial org, so no attestation is required.
-		uri, err := ts.SpaceStore.CreateSpace(t.Context(), owner, groupTp, "test")
+		uri, err := ts.SpaceStore.CreateSpace(
+			t.Context(),
+			owner,
+			groupTp,
+			"test",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 
 		request := func(in habitat.NetworkHabitatSpaceGetSpaceCredentialInput, out any) int {
@@ -230,7 +242,13 @@ func TestServer_GetSpaceCredential(t *testing.T) {
 
 	t.Run("org-owned space", func(t *testing.T) {
 		ts := pearserver_testutil.NewTestServer(t)
-		uri, err := ts.SpaceStore.CreateSpace(t.Context(), org, groupTp, "test")
+		uri, err := ts.SpaceStore.CreateSpace(
+			t.Context(),
+			org,
+			groupTp,
+			"test",
+			spaces.Policy{Type: spaces.PolicyMemberSpace},
+		)
 		require.NoError(t, err)
 
 		// GetSpaceCredential verifies the attestation's aud against the space

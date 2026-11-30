@@ -9,6 +9,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -40,7 +41,7 @@ func newSpace(
 		t.Context(),
 		org,
 		spaceType,
-		habitat_syntax.SpaceKey(skey),
+		habitat_syntax.SpaceKey(skey), spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
 	return uri
