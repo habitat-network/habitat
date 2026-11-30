@@ -278,7 +278,9 @@ func TestScopeAndStorageIsolation(t *testing.T) {
 	require.Equal(t, before, after)
 	_, err = f.ordinary.GetRecord(ctx, home, f.first, InviteCollection, key)
 	require.NoError(t, err)
-	for _, table := range []string{"spaces", "space_repos", "space_records", "space_remote_records", "space_remote_syncs"} {
+	for _, table := range []string{
+		"spaces", "space_repos", "space_records", "space_remote_records", "space_remote_syncs",
+	} {
 		require.NoError(t, f.db.Table(table).Count(&count).Error)
 		require.EqualValues(t, 1, count, table)
 	}
