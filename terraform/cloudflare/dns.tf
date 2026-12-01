@@ -185,6 +185,15 @@ resource "cloudflare_dns_record" "txt_atproto_946746" {
   proxied = false
 }
 
+resource "cloudflare_dns_record" "txt_lexicon" {
+  zone_id = local.zone_id
+  name    = "_lexicon.habitat.network"
+  type    = "TXT"
+  content = "\"did=did:plc:v3amhno5wvyfams6aioqqj66\""
+  ttl     = 1
+  proxied = false
+}
+
 import {
   to = cloudflare_dns_record.txt_cf2024_1_domainkey_4572dc
   id = "${local.zone_id}/4572dc7dfda3f2b22d428e3c13269aa3"
