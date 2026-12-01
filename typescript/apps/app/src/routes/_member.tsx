@@ -29,7 +29,7 @@ function MemberLayout() {
   const { data: groups } = useSuspenseQuery(myGroupsQuery);
   const { org } = useParams({ strict: false });
   const lastGroup = useLastGroup(org);
-  // Pages outside a group (Connections, Organizations, Create) keep the sidebar on
+  // Pages outside a group (Organizations) keep the sidebar on
   // the group the member was last in.
   const currentOrg =
     org ??

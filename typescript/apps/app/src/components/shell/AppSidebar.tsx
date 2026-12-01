@@ -25,7 +25,6 @@ import {
 import {
   AppWindow,
   Building2,
-  Cable,
   ChevronsUpDown,
   FolderOpen,
   Home,
@@ -326,10 +325,6 @@ function MemberCard({
                 Your profile in this group
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem render={<Link to="/connections" />}>
-              <Cable />
-              Connections
-            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={async () => {

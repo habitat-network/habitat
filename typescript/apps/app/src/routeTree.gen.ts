@@ -13,7 +13,6 @@ import { Route as MemberRouteImport } from './routes/_member'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as DotwellKnownDidDotjsonRouteImport } from './routes/[.]well-known.did[.]json'
 import { Route as MemberIndexRouteImport } from './routes/_member/index'
-import { Route as MemberConnectionsRouteImport } from './routes/_member/connections'
 import { Route as MemberOrganizationsRouteImport } from './routes/_member/organizations'
 import { Route as ApiDownloadRouteImport } from './routes/api.download'
 import { Route as ApiUploadRouteImport } from './routes/api.upload'
@@ -50,11 +49,6 @@ const DotwellKnownDidDotjsonRoute = DotwellKnownDidDotjsonRouteImport.update({
 const MemberIndexRoute = MemberIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => MemberRoute,
-} as any)
-const MemberConnectionsRoute = MemberConnectionsRouteImport.update({
-  id: '/connections',
-  path: '/connections',
   getParentRoute: () => MemberRoute,
 } as any)
 const MemberOrganizationsRoute = MemberOrganizationsRouteImport.update({
@@ -153,7 +147,6 @@ export interface FileRoutesByFullPath {
   '/': typeof MemberIndexRoute
   '/login': typeof LoginRoute
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
-  '/connections': typeof MemberConnectionsRoute
   '/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/upload': typeof ApiUploadRoute
@@ -176,7 +169,6 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
-  '/connections': typeof MemberConnectionsRoute
   '/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/upload': typeof ApiUploadRoute
@@ -201,7 +193,6 @@ export interface FileRoutesById {
   '/_member': typeof MemberRouteWithChildren
   '/login': typeof LoginRoute
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
-  '/_member/connections': typeof MemberConnectionsRoute
   '/_member/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/upload': typeof ApiUploadRoute
@@ -228,7 +219,6 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/.well-known/did.json'
-    | '/connections'
     | '/organizations'
     | '/api/download'
     | '/api/upload'
@@ -251,7 +241,6 @@ export interface FileRouteTypes {
   to:
     | '/login'
     | '/.well-known/did.json'
-    | '/connections'
     | '/organizations'
     | '/api/download'
     | '/api/upload'
@@ -275,7 +264,6 @@ export interface FileRouteTypes {
     | '/_member'
     | '/login'
     | '/.well-known/did.json'
-    | '/_member/connections'
     | '/_member/organizations'
     | '/api/download'
     | '/api/upload'
@@ -336,13 +324,6 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof MemberIndexRouteImport
-      parentRoute: typeof MemberRoute
-    }
-    '/_member/connections': {
-      id: '/_member/connections'
-      path: '/connections'
-      fullPath: '/connections'
-      preLoaderRoute: typeof MemberConnectionsRouteImport
       parentRoute: typeof MemberRoute
     }
     '/_member/organizations': {
@@ -507,14 +488,12 @@ const MemberGOrgRouteWithChildren = MemberGOrgRoute._addFileChildren(
 )
 
 interface MemberRouteChildren {
-  MemberConnectionsRoute: typeof MemberConnectionsRoute
   MemberOrganizationsRoute: typeof MemberOrganizationsRoute
   MemberIndexRoute: typeof MemberIndexRoute
   MemberGOrgRoute: typeof MemberGOrgRouteWithChildren
 }
 
 const MemberRouteChildren: MemberRouteChildren = {
-  MemberConnectionsRoute: MemberConnectionsRoute,
   MemberOrganizationsRoute: MemberOrganizationsRoute,
   MemberIndexRoute: MemberIndexRoute,
   MemberGOrgRoute: MemberGOrgRouteWithChildren,
