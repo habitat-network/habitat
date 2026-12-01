@@ -58,6 +58,11 @@ const docInitialStateQueryOptions = (org: string, docId: string) =>
   queryOptions({
     queryKey: ["docInitialState", org, docId],
     queryFn: () => getDocInitialState({ data: { org, docId } }),
+    // A snapshot to seed the editor; ensureQueryData in the loader would hand
+    // back a cached one forever, so drop it once the page unmounts and reopen
+    // from the server's current state.
+    staleTime: 0,
+    gcTime: 0,
   });
 
 // caretColor derives a stable per-user cursor color from the DID, so a given
