@@ -11,6 +11,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/star"
@@ -21,7 +22,7 @@ import (
 // is malformed or fails verification. importRepo answers it as InvalidRepoFile.
 var ErrInvalidRepoArchive = errors.New("invalid repo archive")
 
-// ErrReservedCollection is returned by [ImportRepo] for an archive holding
+// ErrReservedCollection is returned by [Store.ImportRepo] for an archive holding
 // records in a collection that is managed through its own endpoints (see
 // [habitat_syntax.ReservedCollections]).
 var ErrReservedCollection = errors.New("archive holds records in a reserved collection")
@@ -159,105 +160,108 @@ func importedRecord(path string, value []byte) (ImportedRecord, error) {
 	}, nil
 }
 
-// ClearRepo deletes every record repo holds in space, as
-// com.atproto.space.clearRecords does, as one batch. Records in reserved
-// collections are kept: they are the space's configuration, managed through
-// their own endpoints, not the account's data. It does nothing if there is
-// nothing to delete.
-func ClearRepo(
+// ClearRepo implements [Store].
+func (s *store) ClearRepo(
 	ctx context.Context,
-	s Store,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 ) error {
-	existing, err := s.ListRecords(ctx, space, repo, nil)
-	if err != nil {
-		return fmt.Errorf("list records: %w", err)
-	}
-	var writes []Write
-	for _, rec := range existing {
-		if habitat_syntax.ReservedCollections.Contains(rec.Collection) {
-			continue
-		}
-		writes = append(writes, Write{
-			Action: WriteDelete, Collection: rec.Collection, Rkey: rec.Rkey,
-		})
-	}
-	if len(writes) == 0 {
+	remote, err := s.HostedElsewhere(ctx, space)
+	if errors.Is(err, ErrSpaceNotFound) {
+		// A space hosted here that doesn't exist holds no records.
 		return nil
+	} else if err != nil {
+		return err
 	}
-	if _, err := s.ApplyWrites(ctx, space, repo, writes); err != nil {
-		return fmt.Errorf("clear records: %w", err)
+	_, err = s.applyWrites(ctx, "spaces.ClearRepo", space, repo, remote,
+		func(tx *gorm.DB) ([]Write, error) {
+			held, err := listRecordPaths(tx, space, repo)
+			if err != nil {
+				return nil, err
+			}
+			var writes []Write
+			for _, p := range held {
+				if !habitat_syntax.ReservedCollections.Contains(p.collection) {
+					writes = append(writes, Write{
+						Action: WriteDelete, Collection: p.collection, Rkey: p.rkey,
+					})
+				}
+			}
+			return writes, nil
+		})
+	if err != nil {
+		return fmt.Errorf("clear repo: %w", err)
 	}
 	return nil
 }
 
-// ImportRepo makes repo's records in space exactly those of a verified
-// archive, as com.atproto.space.importRepo does: records the archive lacks are
-// deleted, the rest are created or updated, in one batch (so one new
-// revision). The space must exist on this host. Records in reserved
-// collections are left alone, and an archive holding any is refused with
-// [ErrReservedCollection]. Blobs the records reference are uploaded
-// afterwards; they are associated here without being checked.
-func ImportRepo(
+// ImportRepo implements [Store].
+func (s *store) ImportRepo(
 	ctx context.Context,
-	s Store,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	records []ImportedRecord,
 ) error {
-	type path struct {
-		collection syntax.NSID
-		rkey       syntax.RecordKey
-	}
-	incoming := make(map[path]struct{}, len(records))
+	incoming := make(map[heldRecord]struct{}, len(records))
 	for _, rec := range records {
 		if habitat_syntax.ReservedCollections.Contains(rec.Collection) {
 			return fmt.Errorf("%w: %s", ErrReservedCollection, rec.Collection)
 		}
-		incoming[path{rec.Collection, rec.Rkey}] = struct{}{}
+		incoming[heldRecord{rec.Collection, rec.Rkey}] = struct{}{}
 	}
-
-	existing, err := s.ListRecords(ctx, space, repo, nil)
-	if err != nil {
-		return fmt.Errorf("list records: %w", err)
-	}
-	held := make(map[path]struct{}, len(existing))
-	var writes []Write
-	for _, rec := range existing {
-		p := path{rec.Collection, rec.Rkey}
-		if habitat_syntax.ReservedCollections.Contains(rec.Collection) {
-			continue
-		}
-		held[p] = struct{}{}
-		if _, keep := incoming[p]; !keep {
-			writes = append(writes, Write{
-				Action: WriteDelete, Collection: rec.Collection, Rkey: rec.Rkey,
-			})
-		}
-	}
-	for _, rec := range records {
-		action := WriteCreate
-		if _, ok := held[path{rec.Collection, rec.Rkey}]; ok {
-			action = WriteUpdate
-		}
-		writes = append(writes, Write{
-			Action: action, Collection: rec.Collection, Rkey: rec.Rkey, Value: rec.Value,
+	_, err := s.applyWrites(ctx, "spaces.ImportRepo", space, repo, false,
+		func(tx *gorm.DB) ([]Write, error) {
+			held, err := listRecordPaths(tx, space, repo)
+			if err != nil {
+				return nil, err
+			}
+			var writes []Write
+			for _, p := range held {
+				_, keep := incoming[p]
+				if !keep && !habitat_syntax.ReservedCollections.Contains(p.collection) {
+					writes = append(writes, Write{
+						Action: WriteDelete, Collection: p.collection, Rkey: p.rkey,
+					})
+				}
+			}
+			for _, rec := range records {
+				writes = append(writes, Write{
+					Action: WritePut, Collection: rec.Collection, Rkey: rec.Rkey, Value: rec.Value,
+				})
+			}
+			return writes, nil
 		})
-	}
-	if len(writes) == 0 {
-		// Still say whether the space exists, so importing into a missing
-		// space is never silently accepted.
-		ok, err := s.CheckSpaceExists(ctx, space)
-		if err != nil {
-			return fmt.Errorf("check space: %w", err)
-		} else if !ok {
-			return ErrSpaceNotFound
-		}
-		return nil
-	}
-	if _, err := s.ApplyWrites(ctx, space, repo, writes); err != nil {
+	if err != nil {
 		return fmt.Errorf("import repo: %w", err)
 	}
 	return nil
+}
+
+// heldRecord is the path of a record a repo holds.
+type heldRecord struct {
+	collection syntax.NSID
+	rkey       syntax.RecordKey
+}
+
+// listRecordPaths lists the paths of the live records repo holds in space, in
+// rkey order.
+func listRecordPaths(
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) ([]heldRecord, error) {
+	var rows []spaceRecord
+	if err := tx.
+		Scopes(habitat_syntax.InSpace(space)).
+		Where("repo = ?", repo).
+		Select("collection", "rkey").
+		Order("rkey ASC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list records: %w", err)
+	}
+	paths := make([]heldRecord, len(rows))
+	for i, row := range rows {
+		paths[i] = heldRecord{row.Collection, row.Rkey}
+	}
+	return paths, nil
 }

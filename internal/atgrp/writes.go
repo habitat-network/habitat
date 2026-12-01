@@ -157,6 +157,10 @@ func (s *Store) AuthorizePersonalRecordWrites(
 	if !writer {
 		return fmt.Errorf("%w: member does not have current write access", ErrWriteForbidden)
 	}
+	writes, err = s.resolvePuts(ctx, space, member, writes)
+	if err != nil {
+		return err
+	}
 	token := ParsePermissions(member, scopes)
 	for _, write := range writes {
 		if !token.AllowsRecord(space, write.Collection, string(write.Action)) {
@@ -192,6 +196,42 @@ func (s *Store) AuthorizePersonalRecordWrites(
 		}
 	}
 	return nil
+}
+
+// resolvePuts returns writes with each put replaced by the create or update it
+// amounts to against repo's records in space, as the writes before it leave
+// them, so that it can be authorized as what it does. A put without an rkey
+// is a create, of a record at a generated one.
+func (s *Store) resolvePuts(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	writes []spaces.Write,
+) ([]spaces.Write, error) {
+	resolved := slices.Clone(writes)
+	held := make(map[[2]string]bool)
+	for i, write := range resolved {
+		path := [2]string{write.Collection.String(), write.Rkey.String()}
+		if write.Action == spaces.WritePut {
+			exists, known := held[path]
+			if !known && write.Rkey != "" {
+				_, err := s.spaces.GetRecord(ctx, space, repo, write.Collection, write.Rkey)
+				if err != nil && !errors.Is(err, spaces.ErrRecordNotFound) &&
+					!errors.Is(err, spaces.ErrSpaceNotFound) {
+					return nil, fmt.Errorf("resolve put: %w", err)
+				}
+				exists = err == nil
+			}
+			resolved[i].Action = spaces.WriteCreate
+			if exists {
+				resolved[i].Action = spaces.WriteUpdate
+			}
+		}
+		if write.Rkey != "" {
+			held[path] = resolved[i].Action != spaces.WriteDelete
+		}
+	}
+	return resolved, nil
 }
 
 // ValidateGroupWriteResult checks the proposed state inside the same group

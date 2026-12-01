@@ -412,6 +412,51 @@ func TestApplyGroupWritesChecksAppliesAndReconciles(t *testing.T) {
 	require.Equal(t, []string{MemberRole, "helper"}, got.Roles)
 }
 
+// TestApplyGroupWritesAuthorizesPutsAsWhatTheyDo pins that a put is checked as
+// the create or update it turns out to be: a membership can only be updated,
+// so a put of an existing one is allowed and a put of a new one is refused.
+func TestApplyGroupWritesAuthorizesPutsAsWhatTheyDo(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	scopes := []string{memberAdminScope}
+	members := MembersSpace(testGroup)
+	admit(t, s, member, MemberRole)
+
+	role := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})
+	role.Action = spaces.WritePut
+	assign := membershipWrite(t, s, member, MemberRole, "helper")
+	assign.Action = spaces.WritePut
+	_, err := s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{role, assign})
+	require.NoError(t, err, "a put of a new role creates it, a put of a membership updates it")
+	got, err := s.GetMembership(ctx, testGroup, member)
+	require.NoError(t, err)
+	require.Equal(t, []string{MemberRole, "helper"}, got.Roles)
+
+	stranger := spaces.Write{
+		Action: spaces.WritePut, Collection: MembershipCollection, Rkey: "did:plc:stranger",
+		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpMembership{
+			CreatedAt: got.CreatedAt, Roles: []string{MemberRole},
+		}),
+	}
+	_, err = s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{stranger})
+	require.ErrorIs(t, err, ErrWriteForbidden, "a put of a new membership is a create")
+}
+
+func TestAuthorizePersonalRecordWritesResolvesPuts(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	admit(t, s, member, MemberRole)
+	write := spaces.Write{
+		Action: spaces.WritePut, Collection: ConfirmationCollection, Rkey: "self",
+		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+			CreatedAt: "2026-11-27T00:00:00Z",
+		}),
+	}
+	token := []string{"include:org.atgrp.authParticipate"}
+	require.NoError(t, s.AuthorizePersonalRecordWrites(
+		ctx, MembersSpace(testGroup), member, token, []spaces.Write{write}))
+}
+
 func TestUpdateSpacePolicyAsChecksTheAuthorizer(t *testing.T) {
 	s, _ := canonicalMembers(t)
 	ctx := t.Context()

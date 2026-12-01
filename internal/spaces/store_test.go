@@ -1226,7 +1226,7 @@ func TestApplyWritesDeletingEveryRecordKeepsRepo(t *testing.T) {
 	rev, _, _, err := s.RepoHead(t.Context(), uri, owner)
 	require.NoError(t, err)
 
-	require.NoError(t, spaces.ClearRepo(t.Context(), s, uri, owner))
+	require.NoError(t, s.ClearRepo(t.Context(), uri, owner))
 	requireEmptyRepo(t, s, uri, owner, rev)
 }
 
@@ -1919,6 +1919,66 @@ func TestApplyWrites(t *testing.T) {
 		recs, err := s.ListRecords(t.Context(), uri, alice, &coll)
 		require.NoError(t, err)
 		require.Len(t, recs, 3)
+	})
+
+	t.Run("put creates a missing record and updates an existing one", func(t *testing.T) {
+		s, uri := newStore(t)
+		_, oldCid, err := s.PutRecord(t.Context(), uri, alice, coll, "upd", val(t, "old"))
+		require.NoError(t, err)
+
+		results, err := s.ApplyWrites(t.Context(), uri, alice, []spaces.Write{
+			{Action: spaces.WritePut, Collection: coll, Rkey: "upd", Value: val(t, "new")},
+			{Action: spaces.WritePut, Collection: coll, Rkey: "fresh", Value: val(t, "fresh")},
+			{Action: spaces.WritePut, Collection: coll, Value: val(t, "auto")},
+		})
+		require.NoError(t, err)
+		require.Len(t, results, 3)
+		require.NotEmpty(t, results[2].URI, "a put without rkey gets one")
+		require.NotNil(t, results[2].Cid)
+
+		ops, _, err := s.ListRepoOps(t.Context(), uri, alice, "", 100)
+		require.NoError(t, err)
+		require.Len(t, ops, 3)
+		prevs := map[syntax.RecordKey]string{}
+		for _, op := range ops {
+			prevs[op.Rkey] = op.Prev
+		}
+		require.Equal(t, oldCid.String(), prevs["upd"], "an existing record is updated")
+		require.Empty(t, prevs["fresh"], "a missing record is created")
+		rec, err := s.GetRecord(t.Context(), uri, alice, coll, "upd")
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"text": "new"}, rec.Value)
+	})
+
+	t.Run("put sees earlier writes in the batch", func(t *testing.T) {
+		s, uri := newStore(t)
+		_, err := s.ApplyWrites(t.Context(), uri, alice, []spaces.Write{
+			{Action: spaces.WriteCreate, Collection: coll, Rkey: "k", Value: val(t, "1")},
+			{Action: spaces.WritePut, Collection: coll, Rkey: "k", Value: val(t, "2")},
+			{Action: spaces.WriteDelete, Collection: coll, Rkey: "k"},
+			{Action: spaces.WritePut, Collection: coll, Rkey: "k", Value: val(t, "3")},
+		})
+		require.NoError(t, err)
+		rec, err := s.GetRecord(t.Context(), uri, alice, coll, "k")
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"text": "3"}, rec.Value)
+	})
+
+	t.Run("put of an unchanged record writes nothing", func(t *testing.T) {
+		s, uri := newStore(t)
+		_, written, err := s.PutRecord(t.Context(), uri, alice, coll, "k", val(t, "same"))
+		require.NoError(t, err)
+		rev, _, _, err := s.RepoHead(t.Context(), uri, alice)
+		require.NoError(t, err)
+
+		results, err := s.ApplyWrites(t.Context(), uri, alice, []spaces.Write{
+			{Action: spaces.WritePut, Collection: coll, Rkey: "k", Value: val(t, "same")},
+		})
+		require.NoError(t, err)
+		require.Equal(t, written, results[0].Cid)
+		again, _, _, err := s.RepoHead(t.Context(), uri, alice)
+		require.NoError(t, err)
+		require.Equal(t, rev, again)
 	})
 
 	t.Run("keeps the repo hash consistent with individual writes", func(t *testing.T) {

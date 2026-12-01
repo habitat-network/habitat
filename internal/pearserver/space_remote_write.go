@@ -7,7 +7,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -33,17 +33,35 @@ func (p *PearServer) hostedElsewhere(
 	return remote, true
 }
 
-// applyRemoteWrites writes to subject's own repo in a space hosted elsewhere
-// and answers any failure on w.
-func (p *PearServer) applyRemoteWrites(
+// writeRecords applies writes to repo in space and answers any failure on w:
+// as a write to a repo kept here for a space hosted elsewhere when remote is
+// set, through the Atmosphere Groups write rules when they govern the space
+// and the writer, and as an ordinary write otherwise.
+func (p *PearServer) writeRecords(
 	w http.ResponseWriter,
 	r *http.Request,
+	cred *authn.CredentialInfo,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
+	remote bool,
 	writes []spaces.Write,
 ) ([]spaces.WriteResult, bool) {
 	ctx := r.Context()
-	results, err := p.spacesStore.ApplyRemoteWrites(ctx, space, repo, writes)
+	var results []spaces.WriteResult
+	var err error
+	if remote {
+		results, err = p.spacesStore.ApplyRemoteWrites(ctx, space, repo, writes)
+	} else {
+		var handled, ok bool
+		results, handled, ok = p.guardAtgrpWrites(w, r, cred, space, repo, writes)
+		if !ok {
+			return nil, false
+		}
+		if handled {
+			return results, true
+		}
+		results, err = p.spacesStore.ApplyWrites(ctx, space, repo, writes)
+	}
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):
 		httpx.WriteSpaceNotFound(ctx, w, err)
@@ -52,43 +70,9 @@ func (p *PearServer) applyRemoteWrites(
 	case errors.Is(err, spaces.ErrRecordAlreadyExists):
 		httpx.WriteRecordAlreadyExists(ctx, w, err)
 	case err != nil:
-		httpx.WriteServerError(ctx, w, fmt.Errorf("apply remote writes: %w", err))
+		httpx.WriteServerError(ctx, w, fmt.Errorf("apply writes: %w", err))
 	default:
 		return results, true
 	}
 	return nil, false
-}
-
-// putRemoteRecord is putRecord (or createRecord) for a space hosted elsewhere.
-func (p *PearServer) putRemoteRecord(
-	w http.ResponseWriter,
-	r *http.Request,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	collection syntax.NSID,
-	rkey syntax.RecordKey,
-	create bool,
-	value spaces.MarshaledRecord,
-) {
-	ctx := r.Context()
-	action := spaces.WriteCreate
-	if !create && rkey != "" {
-		_, err := p.spacesStore.GetRecord(ctx, space, repo, collection, rkey)
-		if err == nil {
-			action = spaces.WriteUpdate
-		} else if !errors.Is(err, spaces.ErrRecordNotFound) {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("get record: %w", err))
-			return
-		}
-	}
-	results, ok := p.applyRemoteWrites(w, r, space, repo, []spaces.Write{{
-		Action: action, Collection: collection, Rkey: rkey, Value: value,
-	}})
-	if !ok {
-		return
-	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpacePutRecordOutput{
-		Uri: results[0].URI.AtSpace().String(),
-		Cid: results[0].Cid.String(),
-	})
 }
