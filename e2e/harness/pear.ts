@@ -76,6 +76,11 @@ export interface PearInstance {
    * PDS_ORIGIN through the TLS proxy.
    */
   pdsAddress?: string;
+  /**
+   * host:port of the local PLC directory (compose test bed only), which the
+   * harness seeds with the lexicon authority's DID (harness/pds.ts).
+   */
+  plcAddress?: string;
   stop(): Promise<void>;
 }
 
@@ -128,6 +133,7 @@ export async function startPear(): Promise<PearInstance> {
       address: process.env.PEAR_ADDRESS,
       tlsAddress: process.env.PEAR_TLS_ADDRESS,
       pdsAddress: process.env.PDS_ADDRESS,
+      plcAddress: process.env.PLC_ADDRESS,
       stop: async () => {},
     };
   }
@@ -185,11 +191,13 @@ async function startCompose(): Promise<PearInstance> {
   const pear = started.getContainer("pear-1");
   const caddy = started.getContainer("caddy-1");
   const pds = started.getContainer("pds-1");
+  const plc = started.getContainer("plc-1");
   return {
     address: `${pear.getHost()}:${pear.getMappedPort(8000)}`,
     tlsAddress: `${caddy.getHost()}:${caddy.getMappedPort(443)}`,
     app: true,
     pdsAddress: `${pds.getHost()}:${pds.getMappedPort(3000)}`,
+    plcAddress: `${plc.getHost()}:${plc.getMappedPort(2582)}`,
     stop: async () => {
       // E2E_PEAR_LOGS=1 prints pear's logs; a comma-separated list of service
       // names (e.g. "pear,pds,plc") prints those. (Container.logs() follows the
