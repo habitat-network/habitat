@@ -10,11 +10,16 @@ import {
   type XrpcOptions,
   type XrpcResponse,
 } from "@atproto/lex";
-import type { OAuthClient, OAuthSession } from "@atproto/oauth-client";
+import type { OAuthClient } from "@atproto/oauth-client";
 import { Context, Effect, Layer, Predicate } from "effect";
 import { getDb, orgConnectedBy, type Db } from "@/db";
 import { createOAuthClient } from "@/server/oauth";
-import { type HabitatClient, instanceProxy } from "@/server/habitatClient";
+import type { HabitatClient } from "@/server/habitatClient";
+import {
+  sessionAgent,
+  SessionUnavailable,
+  type SessionAgent,
+} from "@/server/sessions";
 import { HabitatError, NotManaging, SessionExpired } from "./errors";
 
 // The services every server-side Effect in the app can ask for. AppEnv and
@@ -38,8 +43,13 @@ export class Database extends Context.Service<Database, Db>()("app/Database") {
   );
 }
 
-// OAuth is the app's atproto OAuth client of the Habitat instance.
-export class OAuth extends Context.Service<OAuth, OAuthClient>()("app/OAuth") {
+// OAuth is the app's atproto OAuth client of the Habitat instance, for
+// signing in and out. Calls made as a signed-in session go through its
+// SessionHost instead (see Habitat).
+export class OAuth extends Context.Service<
+  OAuth,
+  Pick<OAuthClient, "authorize" | "callback" | "revoke">
+>()("app/OAuth") {
   static readonly layer = Layer.effect(
     OAuth,
     Effect.gen(function* () {
@@ -63,10 +73,12 @@ export interface CallOptions {
 // source, SessionExpired when pear no longer accepts the session,
 // HabitatError (with the HTTP status and XRPC error name) for anything else.
 export interface HabitatService {
-  // session restores the DID's OAuth session.
-  readonly session: (
-    did: string,
-  ) => Effect.Effect<OAuthSession, SessionExpired>;
+  // session is the agent that calls as the DID. It fails with SessionExpired
+  // when the app holds no usable session for it.
+  readonly session: (did: string) => Effect.Effect<SessionAgent>;
+  // ready checks the app holds a usable session for the DID, failing with
+  // SessionExpired when it doesn't.
+  readonly ready: (did: string) => Effect.Effect<void, SessionExpired>;
   // xrpc is @atproto/lex's typed xrpc() as the DID. It answers with the
   // response body, already decoded against the method's output schema.
   readonly xrpc: <const M extends Query | Procedure>(
@@ -112,7 +124,7 @@ export class Habitat extends Context.Service<Habitat, HabitatService>()(
   static readonly layer = Layer.effect(
     Habitat,
     Effect.gen(function* () {
-      return makeHabitat(yield* AppEnv, yield* OAuth);
+      return makeHabitat(yield* AppEnv);
     }),
   );
 }
@@ -128,8 +140,8 @@ export const asManager = Effect.fn("asManager")(function* (
   org: string,
 ) {
   const env = yield* AppEnv;
-  const managing = makeHabitat(env, createOAuthClient(env, member));
-  const restored = yield* managing.session(org).pipe(
+  const managing = makeHabitat(env, member);
+  const restored = yield* managing.ready(org).pipe(
     Effect.as(true),
     Effect.orElseSucceed(() => false),
   );
@@ -138,20 +150,26 @@ export const asManager = Effect.fn("asManager")(function* (
     orgConnectedBy(getDb(env), org),
   );
   if (connectedBy !== member) return yield* new NotManaging({ org });
-  const connected = makeHabitat(env, createOAuthClient(env));
+  const connected = makeHabitat(env);
   yield* connected
-    .session(org)
+    .ready(org)
     .pipe(Effect.mapError(() => new NotManaging({ org })));
   return connected;
 });
 
-// makeHabitat builds the service from the Worker's bindings and an OAuth
-// client; Habitat.layer provides the app's, and createHabitatClient (for
+// makeHabitat builds the service from the Worker's bindings. Its calls are
+// made by the SessionHosts of the sessions they're made as (see sessions.ts):
+// the app's own sessions, or with a manager the group sessions that member
+// authorized. Habitat.layer provides the app's, and createHabitatClient (for
 // code outside an Effect runtime) builds its own.
-export function makeHabitat(env: Env, oauth: OAuthClient): HabitatService {
-  const session = Effect.fn("Habitat.session")(function* (did: string) {
-    return yield* Effect.tryPromise({
-      try: () => oauth.restore(did),
+export function makeHabitat(env: Env, manager?: string): HabitatService {
+  const session = (did: string) =>
+    Effect.sync(() => sessionAgent(env, did, manager));
+
+  const ready = Effect.fn("Habitat.ready")(function* (did: string) {
+    const agent = yield* session(did);
+    yield* Effect.tryPromise({
+      try: () => agent.ready(),
       catch: (cause) =>
         new SessionExpired({
           did,
@@ -167,12 +185,11 @@ export function makeHabitat(env: Env, oauth: OAuthClient): HabitatService {
     call?: CallOptions,
   ) =>
     Effect.gen(function* () {
-      const oauthSession = yield* session(did);
-      const agent: Agent = oauthSession;
+      const agent: Agent = yield* session(did);
       const nsid = methodNsid(method);
       const opts = withProxy(
         options ?? {},
-        proxyFor(oauthSession, env, nsid, call),
+        call?.proxy ? `${call.proxy}#habitat` : undefined,
       ) as XrpcOptions<M>;
       const res = yield* Effect.tryPromise({
         try: () => lexXrpc(agent, method, opts),
@@ -195,13 +212,12 @@ export function makeHabitat(env: Env, oauth: OAuthClient): HabitatService {
     call?: CallOptions,
   ) =>
     Effect.gen(function* () {
-      const oauthSession = yield* session(did);
-      const proxy = proxyFor(oauthSession, env, nsid, call);
-      if (proxy) headers["atproto-proxy"] = proxy;
+      const agent = yield* session(did);
+      if (call?.proxy) headers["atproto-proxy"] = `${call.proxy}#habitat`;
       const path = `/xrpc/${nsid}${init.query ? `?${init.query}` : ""}`;
       const res = yield* Effect.tryPromise({
         try: () =>
-          oauthSession.fetchHandler(path, {
+          agent.fetchHandler(path, {
             method: init.method,
             body: init.body,
             headers,
@@ -276,6 +292,7 @@ export function makeHabitat(env: Env, oauth: OAuthClient): HabitatService {
 
   const service: HabitatService = {
     session,
+    ready,
     xrpc,
     call: callNsid,
     uploadBlob,
@@ -300,17 +317,6 @@ export function promiseClient(
       Effect.runPromise(habitat.getBlob(did, space, repo, cid)),
     asDid: (other) => promiseClient(habitat, other),
   };
-}
-
-function proxyFor(
-  session: OAuthSession,
-  env: Env,
-  nsid: string,
-  call?: CallOptions,
-): string | undefined {
-  return call?.proxy
-    ? `${call.proxy}#habitat`
-    : instanceProxy(session, env, nsid);
 }
 
 // methodNsid reads a lexicon method's NSID off its schema, for logs and
@@ -385,6 +391,9 @@ export function toHabitatError(
   if (cause instanceof SessionExpired || cause instanceof HabitatError) {
     return cause;
   }
+  if (cause instanceof SessionUnavailable) {
+    return new SessionExpired({ did, message: messageOf(cause) });
+  }
   if (cause instanceof XrpcError) {
     const status = Predicate.hasProperty(cause, "status")
       ? Number(cause.status)
@@ -425,14 +434,16 @@ export const IsolateLayer = Database.layer.pipe(
   Layer.provideMerge(AppEnv.layer),
 );
 
-// withRequestServices gives effect its own OAuth client, and a Habitat over
-// it, for this request alone. The client must not be shared across requests:
-// it dedupes concurrent session restores per DID through a map of pending
-// promises (CachedGetter). A Worker never settles a promise once the request
-// that created it ends, so a restore cut short by a disconnect stays pending
-// in that map forever, and every later restore of that DID in the isolate
-// spins on it (CachedGetter.get retries in a loop that swallows the error),
-// burning CPU and allocating until the isolate runs out of memory.
+// withRequestServices gives effect its own OAuth client, for signing in and
+// out, and a Habitat, for this request alone. The client must not be shared
+// across requests: it dedupes concurrent session restores per DID through a
+// map of pending promises (CachedGetter). A Worker never settles a promise
+// once the request that created it ends, so a restore cut short by a
+// disconnect stays pending in that map forever, and every later restore of
+// that DID in the isolate spins on it, burning CPU and allocating until the
+// isolate runs out of memory. (Calls as a session don't have the problem:
+// their SessionHost's client lives in a Durable Object, which keeps running
+// after the request that started a restore has gone.)
 export const withRequestServices = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, Exclude<Exclude<R, Habitat>, OAuth> | AppEnv> =>
@@ -440,7 +451,7 @@ export const withRequestServices = <A, E, R>(
     const env = yield* AppEnv;
     const oauth = createOAuthClient(env);
     return yield* effect.pipe(
-      Effect.provideService(Habitat, makeHabitat(env, oauth)),
+      Effect.provideService(Habitat, makeHabitat(env)),
       Effect.provideService(OAuth, oauth),
     );
   });

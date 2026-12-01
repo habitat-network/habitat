@@ -187,8 +187,9 @@ export class OrgStream extends DurableObject<Env> {
       const [{ appIndexer }, fetch] = yield* Effect.all([
         Effect.promise(() => import("./appIndexer")),
         Effect.promise(async () => {
-          const { createOAuthClient } = await import("../oauth");
-          const session = await createOAuthClient(env).restore(org);
+          const { sessionAgent } = await import("../sessions");
+          const session = sessionAgent(env, org);
+          await session.ready();
           return (input: string, init?: RequestInit) =>
             session.fetchHandler(input, init);
         }),

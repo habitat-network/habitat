@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { network } from "api";
 import { Effect, Schema } from "effect";
-import { BadRequest } from "@/server/effect/errors";
+import { BadRequest, SessionExpired } from "@/server/effect/errors";
 import { currentMember, requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Habitat } from "@/server/effect/services";
@@ -368,7 +368,14 @@ export const listConnectedApps = createServerFn({ method: "GET" }).handler(() =>
       // would sign them out).
       const env = yield* AppEnv;
       const session = yield* habitat.session(did);
-      const issuer = session.serverMetadata?.issuer;
+      const issuer = yield* Effect.tryPromise({
+        try: () => session.issuer(),
+        catch: () =>
+          new SessionExpired({
+            did,
+            message: "the app has no session for you",
+          }),
+      });
       if (
         issuer &&
         new URL(issuer).origin !== new URL(env.APP_HABITAT_URL).origin

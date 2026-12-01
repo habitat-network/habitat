@@ -2,7 +2,6 @@ import { JoseKey } from "@atproto/jwk-jose";
 import {
   OAuthClient,
   type OAuthClientMetadataInput,
-  type Session,
   type SessionStore,
   type StateStore,
 } from "@atproto/oauth-client";
@@ -36,35 +35,6 @@ async function boundedLock<T>(name: string, fn: () => T | PromiseLike<T>) {
     release();
     if (lockTails.get(name) === tail) lockTails.delete(name);
   }
-}
-
-const LOCK_PREFIX = "@atproto-oauth-client-";
-
-// How close to expiry a session's access token must be for a refresh to be
-// worth delegating. It is above the client's own staleness window (10s plus
-// up to 30s of jitter), so whenever the client would refresh a session
-// itself, the delegate already has.
-export const REFRESH_WINDOW_MS = 40_000;
-
-// sessionNeedsRefresh reports whether session's access token is about to
-// expire and can be refreshed.
-export function sessionNeedsRefresh(session: Session): boolean {
-  const { expires_at, refresh_token } = session.tokenSet;
-  return (
-    !!refresh_token &&
-    !!expires_at &&
-    new Date(expires_at).getTime() < Date.now() + REFRESH_WINDOW_MS
-  );
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    p,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("timed out")), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
 }
 
 // Shared setup for the Cloudflare Worker apps (brain, chalk, drop, app), each
@@ -117,13 +87,6 @@ export function createOAuthClient(options: {
   // did:plc documents from this directory. The e2e test bed uses it so
   // sign-in goes straight to the members' own PDS.
   directIdentity?: { handleResolver: string; plcDirectoryUrl?: string };
-  // Refreshes the session stored under did, somewhere only one refresh of it
-  // runs at a time (the app's SessionRefresher Durable Object). It is called
-  // before the client would refresh a session itself, so the client finds the
-  // rotated tokens already stored and doesn't race another isolate to use the
-  // old refresh token. Best-effort: if it fails, the client carries on and
-  // refreshes under its own lock.
-  refreshSession?: (did: string) => Promise<void>;
 }): OAuthClient {
   return new OAuthClient({
     responseMode: "query",
@@ -145,26 +108,10 @@ export function createOAuthClient(options: {
       // session waits forever ("Worker's code had hung"). This lock gives
       // up waiting for a stuck holder after LOCK_WAIT_MS. It still
       // serializes refreshes within an isolate. Refresh tokens rotate (pear
-      // deletes the old one once used), so two isolates racing is possible,
-      // and giving a requestLock turns off the client's invalid_grant
-      // recovery. refreshSession closes that gap: the refresh runs in one
-      // Durable Object per session, ahead of the client's own.
-      requestLock: (name, fn) =>
-        boundedLock(name, async () => {
-          const refresh = options.refreshSession;
-          if (refresh && name.startsWith(LOCK_PREFIX)) {
-            const did = name.slice(LOCK_PREFIX.length);
-            try {
-              const session = await options.sessionStore.get(did);
-              if (session && sessionNeedsRefresh(session)) {
-                await withTimeout(refresh(did), LOCK_WAIT_MS);
-              }
-            } catch (err) {
-              console.warn("[oauth] delegated refresh failed", did, err);
-            }
-          }
-          return fn();
-        }),
+      // deletes the old one once used), so two isolates racing is still
+      // possible, and giving a requestLock turns off the client's
+      // invalid_grant recovery; a rare lost race costs a re-login.
+      requestLock: boundedLock,
       createKey: (algs) => JoseKey.generate(algs),
       getRandomValues: (length) =>
         crypto.getRandomValues(new Uint8Array(length)),

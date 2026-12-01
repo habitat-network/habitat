@@ -8,7 +8,6 @@ export {
   CLIENT_METADATA_PATH,
   clientMetadata,
   createOAuthClient,
-  sessionNeedsRefresh,
   trimTrailingSlashes,
 } from "./client";
 export { DrizzleSessionStore, DrizzleStateStore } from "./stores";

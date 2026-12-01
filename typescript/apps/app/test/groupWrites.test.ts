@@ -21,12 +21,7 @@ import {
   joinAtgrp,
   putGroupRecord,
 } from "@/server/groupWrites";
-import {
-  createOAuthClient,
-  managers,
-  TEST_DID_HEADER,
-  TEST_MANAGER_HEADER,
-} from "./fakeOAuth";
+import { managers, TEST_DID_HEADER, TEST_MANAGER_HEADER } from "./fakeOAuth";
 import { warmHabitat } from "./warmHabitat";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
@@ -79,7 +74,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, AppEnv | Habitat>) =>
       Effect.provide(
         Layer.mergeAll(
           Layer.succeed(AppEnv, env),
-          Layer.succeed(Habitat, makeHabitat(env, createOAuthClient(env))),
+          Layer.succeed(Habitat, makeHabitat(env)),
         ),
       ),
     ),

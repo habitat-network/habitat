@@ -119,9 +119,8 @@ export interface HabitatClient {
 // vi.mock() the tests swap in a fake OAuth client with (test/fakeOAuth.ts).
 export function createHabitatClient(env: Env, did: string): HabitatClient {
   const make = async (did: string) => {
-    const [{ makeHabitat, promiseClient }, { createOAuthClient }] =
-      await Promise.all([import("./effect/services"), import("./oauth")]);
-    return promiseClient(makeHabitat(env, createOAuthClient(env)), did);
+    const { makeHabitat, promiseClient } = await import("./effect/services");
+    return promiseClient(makeHabitat(env), did);
   };
   const lazy = (did: string): HabitatClient => {
     let client: Promise<HabitatClient> | undefined;

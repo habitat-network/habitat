@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import {
   beforeAll,
   afterEach,
@@ -115,7 +116,7 @@ describe("parseCommentRecordUri / parseCommentsRecordUri", () => {
   });
 });
 
-const testEnv = {} as Env;
+const testEnv = env;
 
 describe("ensureCommentsSpace", () => {
   const server = setupServer();

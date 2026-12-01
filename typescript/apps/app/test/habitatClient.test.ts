@@ -7,6 +7,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { env } from "cloudflare:workers";
 import { warmHabitat } from "./warmHabitat";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
@@ -23,7 +24,7 @@ vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
 beforeAll(warmHabitat, 60_000);
 
-const testEnv = {} as Env;
+const testEnv = env;
 
 describe("startLogin", () => {
   beforeEach(() => authorize.mockClear());
