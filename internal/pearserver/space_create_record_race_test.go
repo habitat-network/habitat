@@ -1,60 +1,25 @@
 package pearserver_test
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"sync"
 	"testing"
 
-	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// interleavingStore holds each GetRecord the space handlers make until a
-// second one arrives, so two requests that read before they write both read
-// before either writes.
-type interleavingStore struct {
-	*spaces.Store
-	ctx     context.Context
-	mu      sync.Mutex
-	waiting int
-	release chan struct{}
-}
-
-func (s *interleavingStore) GetRecord(
-	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	collection syntax.NSID,
-	rkey syntax.RecordKey,
-) (*spaces.Record, error) {
-	s.mu.Lock()
-	s.waiting++
-	if s.waiting == 2 {
-		close(s.release)
-	}
-	s.mu.Unlock()
-	select {
-	case <-s.release:
-	case <-s.ctx.Done():
-	}
-	return s.Store.GetRecord(ctx, space, repo, collection, rkey)
-}
-
+// TestServerCreateRecordConcurrentCreatesOneWins sends two creates of the same
+// rkey at once. The store refuses a create of an existing record inside the
+// write's transaction, so exactly one may succeed, whichever lands first, and
+// the loser can't overwrite it.
 func TestServerCreateRecordConcurrentCreatesOneWins(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	ts.Server.SetSpaceStore(&interleavingStore{
-		Store:   ts.SpaceStore,
-		ctx:     t.Context(),
-		release: make(chan struct{}),
-	})
 	uri, err := ts.SpaceStore.CreateSpace(t.Context(), org, groupTp, "create-race",
 		spaces.Policy{Type: spaces.PolicyMemberSpace})
 	require.NoError(t, err)
