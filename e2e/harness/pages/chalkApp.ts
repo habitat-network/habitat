@@ -32,16 +32,16 @@ export class ChalkApp {
 
   /**
    * Creates an org.atgrp group with a unique handle, with `creator` as its
-   * admin, and lands on its files. The app asks pear to create it
-   * (prompt=create): pear's create-group page takes the group's name and
-   * handle and the creator's own handle, the creator signs in at their PDS
-   * and approves the app, and the app comes back holding the group's own
-   * session, so the group is linked from the start.
+   * admin, and lands on its files. Create on the Organizations page asks
+   * pear to create it (prompt=create): pear's create-group page takes the
+   * group's name and handle and the creator's own handle, the creator signs
+   * in at their PDS and approves the app, and the app comes back holding the
+   * group's own session, so the group is linked from the start.
    */
   async createGroup(name: string, creator: PdsAccount) {
     const { page } = this;
-    await page.goto(`${CHALK_ORIGIN}/groups/new`);
-    await page.getByRole("button", { name: "Create group" }).click();
+    await page.goto(`${CHALK_ORIGIN}/organizations`);
+    await page.getByRole("button", { name: "Create", exact: true }).click();
     await page.waitForURL(`${PEAR_ORIGIN}/**`);
     await page.getByLabel("Group name").fill(name);
     await page.getByLabel("Group handle").fill(`g${Date.now().toString(36)}`);
@@ -95,18 +95,13 @@ export class ChalkApp {
       await expect(page.getByText("Couldn't open this group")).toHaveCount(0);
       await this.expectClean();
     }
-    for (const [path, title] of [
-      ["/connections", "Connections"],
-      ["/organizations", "Organizations"],
-    ]) {
-      await page.goto(`${CHALK_ORIGIN}${path}`);
-      await page.waitForLoadState("networkidle");
-      await expect(
-        page.getByRole("heading", { level: 1, name: title }),
-        `the ${title} page`,
-      ).toBeVisible({ timeout: 15_000 });
-      await this.expectClean();
-    }
+    await page.goto(`${CHALK_ORIGIN}/organizations`);
+    await page.waitForLoadState("networkidle");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Organizations" }),
+      "the Organizations page",
+    ).toBeVisible({ timeout: 15_000 });
+    await this.expectClean();
   }
 
   /** Invites someone to the group whose Members page is open. */

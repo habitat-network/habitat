@@ -192,7 +192,7 @@ test("members open the group's Home, and show as their own profiles", async ({
 test("every member can open every page of the group", async ({ accounts }) => {
   // dave is an admin and erin a plain member: both see Home, Files, Search,
   // Apps, Members, and each of the settings pages (Roles & access, MCP
-  // servers, Group settings), and the app's own Connections and Organizations pages.
+  // servers, Group settings), and the app's own Organizations page.
   for (const name of ["dave", "erin"] as const) {
     const member = await accounts.as(name);
     await member.app.visitEveryPage(group.did);
