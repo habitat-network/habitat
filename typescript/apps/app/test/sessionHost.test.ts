@@ -86,6 +86,8 @@ describe("sessionAgent", () => {
     await expect(agent.fetchHandler("/xrpc/x.y.z")).rejects.toBeInstanceOf(
       SessionUnavailable,
     );
-    await expect(agent.ready()).rejects.toThrow(/no session/);
+    expect(await agent.status()).toEqual({
+      unavailable: expect.stringMatching(/no session/),
+    });
   });
 });

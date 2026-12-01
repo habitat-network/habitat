@@ -14,16 +14,16 @@ import type { Agent } from "@atproto/lex";
 // A SessionAgent calls as one session.
 export interface SessionAgent extends Agent {
   // fetchHandler takes a path on the session's server, or an absolute URL
-  // (a stream's upgrade request), like the OAuth session's own.
+  // (a stream's upgrade request), like the OAuth session's own. It rejects
+  // with SessionUnavailable when the session can't be used.
   fetchHandler(path: string, init?: RequestInit): Promise<Response>;
-  // ready resolves once the session is usable and rejects with
-  // SessionUnavailable when there is none (never signed in, revoked, or
-  // refused its refresh).
-  ready(): Promise<void>;
-  // issuer is the authorization server the session signed in at: pear, or
-  // the member's own PDS.
-  issuer(): Promise<string | undefined>;
+  // status says whether the session is usable: with the authorization
+  // server it signed in at (pear, or the member's own PDS) if so, or why not
+  // (never signed in, revoked, or refused its refresh).
+  status(): Promise<SessionStatus>;
 }
+
+export type SessionStatus = { issuer?: string } | { unavailable: string };
 
 // SessionUnavailable: the session can't be used.
 export class SessionUnavailable extends Error {
@@ -56,14 +56,14 @@ export function parseHostName(name: string): {
   };
 }
 
-// The header on the requests the Worker side sends its host that names what
-// to call: a path on the session's server, or an absolute URL.
-export const HOST_TARGET = "x-session-target";
+// A request the Worker side sends its host is for this origin when its
+// target is a path on the session's server, and for the target's own URL
+// when that is absolute.
+export const HOST_ORIGIN = "https://session.invalid";
+
 // Set on a host's reply when the session is unavailable (the body is the
 // message), as opposed to an answer from the server the call was for.
 export const HOST_UNAVAILABLE = "x-session-unavailable";
-
-const HOST_ORIGIN = "https://session.invalid";
 
 // sessionAgent is the Agent for did's session (the one manager authorized,
 // if given).
@@ -74,25 +74,17 @@ export function sessionAgent(
 ): SessionAgent {
   const host = () =>
     env.SESSIONS.get(env.SESSIONS.idFromName(hostName(did, manager)));
-  const status = async () => {
-    const res = await host().status();
-    if ("unavailable" in res) throw new SessionUnavailable(res.unavailable);
-    return res;
-  };
   return {
     did: did as Agent["did"],
     async fetchHandler(path, init) {
-      const request = new Request(HOST_ORIGIN, init);
-      request.headers.set(HOST_TARGET, path);
-      const res = await host().fetch(request);
+      const res = await host().fetch(
+        new Request(new URL(path, HOST_ORIGIN), init),
+      );
       if (res.headers.has(HOST_UNAVAILABLE)) {
         throw new SessionUnavailable(await res.text());
       }
       return res;
     },
-    ready: async () => {
-      await status();
-    },
-    issuer: async () => (await status()).issuer,
+    status: () => host().status(),
   };
 }

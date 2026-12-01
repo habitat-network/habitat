@@ -1,7 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { OAuthClient } from "@atproto/oauth-client";
 import { instanceProxy } from "./habitatClient";
-import { HOST_TARGET, HOST_UNAVAILABLE, parseHostName } from "./sessions";
+import { messageOf } from "./effect/errors";
+import {
+  HOST_ORIGIN,
+  HOST_UNAVAILABLE,
+  parseHostName,
+  type SessionStatus,
+} from "./sessions";
 
 // SessionHost owns one OAuth session: its client, and every call made as it.
 // There is one per session (named by hostName), so the session's refresh
@@ -48,33 +54,34 @@ export class SessionHost extends DurableObject<Env> {
   // status says whether the session can be restored: its issuer if so, or
   // why not. (A failure is an answer rather than a throw, so it crosses to
   // the caller as plain data.)
-  async status(): Promise<{ issuer?: string } | { unavailable: string }> {
+  async status(): Promise<SessionStatus> {
     try {
       const session = await this.restore();
       return { issuer: session.serverMetadata?.issuer };
     } catch (err) {
-      return { unavailable: describe(err) };
+      return { unavailable: messageOf(err) };
     }
   }
 
-  // fetch makes the call the request describes (its target, method, headers
-  // and body) as the session. The target is a path on the session's server,
-  // or an absolute URL (a stream's upgrade request), as the OAuth session's
-  // own fetchHandler takes.
+  // fetch makes the call the request describes as the session. Its target
+  // is a path on the session's server (a request for HOST_ORIGIN) or an
+  // absolute URL (a stream's upgrade request), as the OAuth session's own
+  // fetchHandler takes.
   async fetch(request: Request): Promise<Response> {
-    const target = request.headers.get(HOST_TARGET);
-    if (!target) return new Response("bad request", { status: 400 });
+    const url = new URL(request.url);
+    const target =
+      url.origin === HOST_ORIGIN ? `${url.pathname}${url.search}` : request.url;
     let session;
     try {
       session = await this.restore();
     } catch (err) {
-      return new Response(describe(err), {
+      return new Response(messageOf(err), {
         status: 401,
         headers: { [HOST_UNAVAILABLE]: "1" },
       });
     }
     const headers = new Headers(request.headers);
-    for (const name of [HOST_TARGET, "content-length"]) headers.delete(name);
+    headers.delete("content-length");
     // Route network.habitat.* methods to the app's instance when the session
     // signed in somewhere else (see instanceProxy).
     const nsid = /^\/xrpc\/([^/?]+)/.exec(target)?.[1];
@@ -88,25 +95,9 @@ export class SessionHost extends DurableObject<Env> {
       method: request.method,
       // A plain object: the session's fetch takes it as is.
       headers: Object.fromEntries(headers),
-      body: hasBody ? ((await bodyOf(request)) as BodyInit) : undefined,
+      body: hasBody
+        ? (new Uint8Array(await request.arrayBuffer()) as BodyInit)
+        : undefined,
     });
   }
-}
-
-// bodyOf reads the request's body as it was sent: text for a JSON or text
-// content type, bytes otherwise.
-async function bodyOf(request: Request): Promise<string | Uint8Array> {
-  const type = request.headers.get("content-type") ?? "";
-  return /json|^text\//.test(type)
-    ? request.text()
-    : new Uint8Array(await request.arrayBuffer());
-}
-
-function describe(err: unknown): string {
-  const messages: string[] = [];
-  for (let e = err, depth = 0; e instanceof Error && depth < 5; depth++) {
-    messages.push(e.message);
-    e = e.cause;
-  }
-  return messages.join(": ");
 }

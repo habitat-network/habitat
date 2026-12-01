@@ -189,7 +189,6 @@ export class OrgStream extends DurableObject<Env> {
         Effect.promise(async () => {
           const { sessionAgent } = await import("../sessions");
           const session = sessionAgent(env, org);
-          await session.ready();
           return (input: string, init?: RequestInit) =>
             session.fetchHandler(input, init);
         }),

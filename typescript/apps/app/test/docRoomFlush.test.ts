@@ -81,10 +81,10 @@ it("uploads a blob and putRecords to the member's own repo when the alarm fires"
   const put = fetchMock.mock.calls.find(
     (c) =>
       String(c[0]).includes("space.putRecord") &&
-      JSON.parse(String(c[1].body)).space === uri,
+      JSON.parse(bodyText(c[1].body)).space === uri,
   );
   expect(put).toBeDefined();
-  expect(JSON.parse(String(put![1].body))).toMatchObject({
+  expect(JSON.parse(bodyText(put![1].body))).toMatchObject({
     space: uri,
     repo: "did:web:bob.example",
     collection: "network.habitat.docs.crdt",
@@ -108,7 +108,7 @@ it("flushes each member to their own repo separately", async () => {
   const repos = fetchMock.mock.calls
     .filter((c) => String(c[0]).includes("space.putRecord"))
     .map(
-      (c) => JSON.parse(String(c[1].body)) as { space: string; repo: string },
+      (c) => JSON.parse(bodyText(c[1].body)) as { space: string; repo: string },
     )
     .filter((body) => body.space === uri)
     .map((body) => body.repo);
@@ -141,3 +141,11 @@ it("keeps the pending flush when the pear write fails", async () => {
   // Don't leave a failing alarm to fire (and throw) after the test is over.
   await cancelAlarm(stub);
 });
+
+// bodyText reads a stubbed fetch's body, which the session host sends as
+// bytes.
+function bodyText(body: unknown): string {
+  return typeof body === "string"
+    ? body
+    : new TextDecoder().decode(body as Uint8Array);
+}
