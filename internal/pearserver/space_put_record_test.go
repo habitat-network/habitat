@@ -94,7 +94,7 @@ func TestServer_PutRecord(t *testing.T) {
 		code, _ = create("fixed")
 		require.Equal(t, http.StatusOK, code)
 		code, _ = create("fixed")
-		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, http.StatusConflict, code)
 	})
 
 	t.Run("rejects writing to another repo", func(t *testing.T) {
