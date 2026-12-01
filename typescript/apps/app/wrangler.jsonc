@@ -69,6 +69,14 @@
   },
   "dev": { "port": 5181 },
   "observability": {
+    // Traces cover the invocation, fetches, D1 and Durable Object calls
+    // automatically; Effect spans join them (see
+    // src/server/effect/cloudflareTracer.ts). Stored traces are billed
+    // from 2026-12-01; lower head_sampling_rate if that adds up.
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+    },
     "logs": {
       "enabled": true,
       "invocation_logs": true,
