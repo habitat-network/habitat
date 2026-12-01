@@ -9,6 +9,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/hive"
@@ -16,6 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/opensocial"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // stubProvider is a login.Provider whose results and errors a test controls.
@@ -241,4 +243,64 @@ func TestLoginRouterPDSFallback(t *testing.T) {
 		err := router.Exchange(t.Context(), unknown, url.Values{}, "")
 		require.ErrorContains(t, err, "failed to exchange code")
 	})
+}
+
+// noRelations is an atgrp.SpaceRelations for groups nothing relates to.
+type noRelations struct{}
+
+func (noRelations) SetSpaceRoleRelation(
+	context.Context,
+	habitat_syntax.SpaceURI,
+	habitat_syntax.SpaceRole,
+	habitat_syntax.SpaceURI,
+	habitat_syntax.SpaceRole,
+) (habitat_syntax.SpaceRecordURI, error) {
+	return "", errors.New("unexpected space relation")
+}
+
+// TestLoginRouterEmailDomainAtgrpGroup signs members in to an email-domain org
+// that is an org.atgrp group, as network.habitat.emaildomain.createOrg
+// creates them: each must be admitted on the org.atgrp side too, the first
+// as its admin.
+func TestLoginRouterEmailDomainAtgrpGroup(t *testing.T) {
+	emailStore, osStore, orgDID := newEmailOrg(t)
+	_, err := atgrp.NewLegacyMigrator(osStore.DB, osStore.SpaceStore, noRelations{}).
+		Migrate(t.Context(), orgDID)
+	require.NoError(t, err)
+	groups := atgrp.NewStore(osStore.DB, osStore.SpaceStore)
+	alice := syntax.DID("did:web:alice.example.com")
+	bob := syntax.DID("did:web:bob.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "alice@acme.com", orgDID, alice))
+	require.NoError(t, emailStore.Provision(t.Context(), "bob@acme.com", orgDID, bob))
+
+	google := &stubProvider{}
+	router := &login.Router{
+		Google:          google,
+		EmailStore:      emailStore,
+		OpensocialStore: osStore.Store,
+		Groups:          groups,
+	}
+	signIn := func(t *testing.T, member syntax.DID, email string) {
+		t.Helper()
+		google.loginID = email
+		require.NoError(t, router.Exchange(t.Context(), member, url.Values{}, ""))
+	}
+	requireAdmitted := func(t *testing.T, member syntax.DID, roles []string) {
+		t.Helper()
+		membership, err := groups.GetMembership(t.Context(), orgDID, member)
+		require.NoError(t, err)
+		require.Equal(t, roles, membership.Roles)
+		confirmed, err := groups.IsConfirmedMember(t.Context(), orgDID, member)
+		require.NoError(t, err)
+		require.True(t, confirmed)
+	}
+
+	signIn(t, alice, "alice@acme.com")
+	requireAdmitted(t, alice, []string{atgrp.AdminRole, atgrp.MemberRole})
+	signIn(t, bob, "bob@acme.com")
+	requireAdmitted(t, bob, []string{atgrp.MemberRole})
+
+	// Signing in again keeps the roles the member holds.
+	signIn(t, alice, "alice@acme.com")
+	requireAdmitted(t, alice, []string{atgrp.AdminRole, atgrp.MemberRole})
 }
