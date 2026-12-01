@@ -39,9 +39,7 @@ const LoggerLayer = Logger.layer([
 const runtime = ManagedRuntime.make(Layer.mergeAll(IsolateLayer, LoggerLayer));
 
 export type AppServices =
-  | ManagedRuntime.ManagedRuntime.Services<typeof runtime>
-  | Habitat
-  | OAuth;
+  ManagedRuntime.ManagedRuntime.Services<typeof runtime> | Habitat | OAuth;
 
 type Program<A> = Effect.Effect<A, AppError, AppServices | CurrentSession>;
 
