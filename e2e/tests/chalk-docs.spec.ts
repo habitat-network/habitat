@@ -28,9 +28,9 @@ test("a member links a group, creates a doc and edits it", async ({
 
   await test.step("create a group, linked to the app from the start", async () => {
     await chalk.createGroup("E2E Docs", carol);
-    await expect(
-      page.getByRole("button", { name: "Connect group" }),
-    ).toHaveCount(0);
+    // A group is connected before its pages open; an unconnected one would
+    // have sent the member to Organizations.
+    await expect(page).toHaveURL(/\/g\/[^/]+\//);
     await chalk.expectClean();
   });
 

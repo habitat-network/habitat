@@ -170,7 +170,7 @@ function MembersPage() {
             {invites.length === 0 ? (
               <EmptyState icon={<MailPlus />} title="No pending invites">
                 {can("invite")
-                  ? "Invite someone by their handle; they'll see it under Join a group."
+                  ? "Invite someone by their handle; they'll see it under Manage organizations."
                   : "Members with the invite permission can invite people here."}
               </EmptyState>
             ) : (

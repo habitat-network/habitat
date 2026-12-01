@@ -22,13 +22,13 @@ function MemberLayout() {
   const { data: groups } = useSuspenseQuery(myGroupsQuery);
   const { org } = useParams({ strict: false });
   const lastGroup = useLastGroup(org);
-  // Pages outside a group (Connections, Join, Create) keep the sidebar on
+  // Pages outside a group (Connections, Organizations, Create) keep the sidebar on
   // the group the member was last in.
   const currentOrg =
     org ??
-    (groups.some((g) => g.did === lastGroup)
+    (groups.some((g) => g.did === lastGroup && g.connected)
       ? lastGroup
-      : (groups[0]?.did ?? null));
+      : (groups.find((g) => g.connected)?.did ?? null));
   return (
     <SidebarProvider>
       <AppSidebar member={member} groups={groups} currentOrg={currentOrg} />

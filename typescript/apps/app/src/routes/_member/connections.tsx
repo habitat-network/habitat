@@ -1,12 +1,7 @@
-import {
-  useMutation,
-  useQueryClient,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { OrgAvatar, UserAvatar } from "internal";
+import { UserAvatar } from "internal";
 import {
-  Badge,
   Button,
   Card,
   CardContent,
@@ -20,24 +15,18 @@ import {
   ItemGroup,
   ItemMedia,
   ItemTitle,
-  toast,
 } from "internal/components/ui";
 import { AppWindow } from "lucide-react";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
-import { groupLabel, myGroupsQuery } from "@/lib/queries/groups";
 import { connectedAppsQuery } from "@/lib/queries/mcp";
 import { signOut } from "@/server/fns/auth";
-import { leaveGroup } from "@/server/fns/groups";
 
-// Connections: the member's account, the groups they belong to, and the
+// Connections: the member's account and the
 // apps they've authorized to act for them.
 
 export const Route = createFileRoute("/_member/connections")({
   loader: ({ context }) =>
-    Promise.all([
-      context.queryClient.ensureQueryData(myGroupsQuery),
-      context.queryClient.ensureQueryData(connectedAppsQuery),
-    ]),
+    Promise.all([context.queryClient.ensureQueryData(connectedAppsQuery)]),
   component: ConnectionsPage,
 });
 
@@ -51,25 +40,13 @@ function ConnectionsPage() {
   const { member } = Route.useRouteContext();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { data: groups } = useSuspenseQuery(myGroupsQuery);
   const { data: apps } = useSuspenseQuery(connectedAppsQuery);
-  const leave = useMutation({
-    mutationFn: (org: string) => leaveGroup({ data: { org } }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: myGroupsQuery.queryKey }),
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't leave the group",
-        description: e.message,
-      }),
-  });
 
   return (
     <>
       <PageHeader
         title="Connections"
-        description="Your account, groups and apps"
+        description="Your account and the apps you've authorized"
       />
       <PageBody className="flex max-w-3xl flex-col gap-6">
         <Card>
@@ -112,57 +89,15 @@ function ConnectionsPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Groups</CardTitle>
+            <CardTitle>Organizations</CardTitle>
             <CardDescription>
-              Groups you belong to. A connected group can hold docs and files in
-              this app.
+              Your invites and the groups you belong to.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <ItemGroup className="gap-2">
-              {groups.length === 0 && (
-                <p className="text-sm text-muted-foreground">
-                  You're not in any groups yet.{" "}
-                  <Link to="/join" className="underline">
-                    Join one
-                  </Link>
-                  .
-                </p>
-              )}
-              {groups.map((g) => (
-                <Item key={g.did} variant="outline">
-                  <ItemMedia>
-                    <OrgAvatar did={g.did} name={g.name ?? undefined} />
-                  </ItemMedia>
-                  <ItemContent>
-                    <ItemTitle>
-                      <Link
-                        to="/g/$org/files"
-                        params={{ org: g.did }}
-                        className="hover:underline"
-                      >
-                        {groupLabel(g)}
-                      </Link>
-                      <Badge variant={g.connected ? "default" : "outline"}>
-                        {g.connected ? "Connected" : "Not connected"}
-                      </Badge>
-                    </ItemTitle>
-                    <ItemDescription className="break-all">
-                      {g.did}
-                    </ItemDescription>
-                  </ItemContent>
-                  <ItemActions>
-                    <Button
-                      variant="ghost"
-                      disabled={leave.isPending}
-                      onClick={() => leave.mutate(g.did)}
-                    >
-                      Leave
-                    </Button>
-                  </ItemActions>
-                </Item>
-              ))}
-            </ItemGroup>
+            <Button render={<Link to="/organizations" />} variant="outline">
+              Manage organizations
+            </Button>
           </CardContent>
         </Card>
 

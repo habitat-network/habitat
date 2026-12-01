@@ -97,7 +97,7 @@ export class ChalkApp {
     }
     for (const [path, title] of [
       ["/connections", "Connections"],
-      ["/join", "Join a group"],
+      ["/organizations", "Organizations"],
     ]) {
       await page.goto(`${CHALK_ORIGIN}${path}`);
       await page.waitForLoadState("networkidle");

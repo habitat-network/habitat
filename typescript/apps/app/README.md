@@ -23,8 +23,8 @@ Everything is scoped to a group, under `/g/$org/...`.
 |                 | Roles & access                                             | `/g/$org/roles`       |
 |                 | MCP servers                                                | `/g/$org/mcp`         |
 |                 | Group settings (profile, your profile in the group, leave) | `/g/$org/settings`    |
-| You             | Connections (account, groups, authorized apps)             | `/connections`        |
-|                 | Join a group (invites, look up a group)                    | `/join`               |
+| You             | Organizations (invites, connect/disconnect your groups)    | `/organizations`      |
+|                 | Connections (account, authorized apps)                     | `/connections`        |
 |                 | Create a group                                             | `/groups/new`         |
 
 The sidebar shell is `src/components/shell/AppSidebar.tsx`; pages use the
