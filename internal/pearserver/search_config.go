@@ -31,7 +31,14 @@ func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !p.requireAction(ctx, w, org, credInfo.Subject, searchConfigureAction) {
+	if !p.requireConfigure(
+		ctx,
+		w,
+		org,
+		credInfo.Subject,
+		searchConfigureAction,
+		"network.habitat.search.listCollections",
+	) {
 		return
 	}
 	configured, err := p.searchConfig.List(ctx, org)
@@ -69,7 +76,14 @@ func (p *PearServer) AddSearchCollection(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !p.requireAction(ctx, w, org, credInfo.Subject, searchConfigureAction) {
+	if !p.requireConfigure(
+		ctx,
+		w,
+		org,
+		credInfo.Subject,
+		searchConfigureAction,
+		"network.habitat.search.addCollection",
+	) {
 		return
 	}
 	if err := p.searchConfig.Add(ctx, org, collection); err != nil {
@@ -100,7 +114,14 @@ func (p *PearServer) RemoveSearchCollection(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if !p.requireAction(ctx, w, org, credInfo.Subject, searchConfigureAction) {
+	if !p.requireConfigure(
+		ctx,
+		w,
+		org,
+		credInfo.Subject,
+		searchConfigureAction,
+		"network.habitat.search.removeCollection",
+	) {
 		return
 	}
 	if err := p.searchConfig.Remove(ctx, org, collection); err != nil {

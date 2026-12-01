@@ -7,7 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/authn"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 )
@@ -95,4 +98,27 @@ func TestServer_SearchCollections(t *testing.T) {
 		))
 		require.Equal(t, []string{"com.example.note"}, list().Collections)
 	})
+}
+
+// TestServer_SearchCollections_AtgrpGroup checks an org.atgrp group's
+// configuration against the caller's rpc: permissions: the admin role grants
+// it, and someone else is refused.
+func TestServer_SearchCollections_AtgrpGroup(t *testing.T) {
+	client := httpx_testutil.NewTestXRPCClient(t)
+	creator := newOpenSocialServer(t, admin)
+	group, err := atgrp.NewProvisioner(creator.DB, creator.SpaceStore, creator.Hive).
+		CreateGroup(t.Context(), atgrp.CreateGroupInput{
+			Handle:  "gardeners",
+			Creator: admin,
+			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		})
+	require.NoError(t, err)
+	query := url.Values{"org": {group.String()}}
+
+	var out habitat.NetworkHabitatSearchListCollectionsOutput
+	require.Equal(t, http.StatusOK, client.Query(creator.Server.ListSearchCollections, query, &out))
+
+	outsider := newOpenSocialServerAs(t, creator, alice, authn.ValidatorMethodServiceAuth)
+	require.Equal(t, http.StatusUnauthorized,
+		client.Query(outsider.Server.ListSearchCollections, query, &out))
 }

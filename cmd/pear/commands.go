@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/cmd/pear/migrations"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/log"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -51,6 +52,9 @@ func migrate(ctx context.Context, cmd *cli.Command) error {
 	if err := migrations.Run(ctx, migrations.PearMigrationContext{
 		DB:     app.DB,
 		Spaces: app.SpacesStore,
+		Relations: func(tx *gorm.DB) atgrp.SpaceRelations {
+			return app.PermStore.WithTx(tx)
+		},
 	}); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}

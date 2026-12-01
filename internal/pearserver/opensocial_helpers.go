@@ -156,3 +156,44 @@ func (p *PearServer) requireAction(
 	}
 	return true
 }
+
+// requireConfigure validates that caller may call method, one of Habitat's
+// group configuration methods, for org: in an org.atgrp group their roles must
+// grant method's rpc: permission, and in a legacy group they must hold a role
+// bound to action. It writes an appropriate error response and returns false
+// if not.
+func (p *PearServer) requireConfigure(
+	ctx context.Context,
+	w http.ResponseWriter,
+	org syntax.DID,
+	caller syntax.DID,
+	action opensocial.Action,
+	method syntax.NSID,
+) bool {
+	if p.groups == nil {
+		return p.requireAction(ctx, w, org, caller, action)
+	}
+	group, err := p.groups.IsGroup(ctx, org)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("check group: %w", err))
+		return false
+	}
+	if !group {
+		return p.requireAction(ctx, w, org, caller, action)
+	}
+	ok, err := p.groups.AllowsMethod(ctx, org, caller, method)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("check group permission: %w", err))
+		return false
+	}
+	annotateAuthz(ctx, org, "rpc:"+method.String(), ok)
+	if !ok {
+		httpx.WriteUnauthorized(
+			ctx, w,
+			fmt.Sprintf("caller's roles do not grant %s", method),
+			nil,
+		)
+		return false
+	}
+	return true
+}
