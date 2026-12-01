@@ -1,4 +1,4 @@
-import { HabitatError } from "@/server/effect/errors";
+import { HabitatError, isRefusal } from "@/server/effect/errors";
 import type { HabitatClient } from "@/server/habitatClient";
 import { commentsSpaceUri } from "./comments.server";
 
@@ -40,7 +40,10 @@ export async function createDocSpace(
 // itself has no ACL, so it would otherwise fan out to whoever asks. A
 // caller who doesn't already hold at least reader has that same check
 // endpoint reject the query itself (it requires reader to call), not
-// return { allowed: false } — both outcomes mean "no access" here.
+// return { allowed: false } — both outcomes mean "no access" here. Pear
+// turning the check down is a 4xx (isRefusal); anything else (an expired
+// session, pear failing) isn't an answer, so it's thrown for the caller to
+// report rather than shown to the member as "no access".
 export async function hasDocAccess(
   client: HabitatClient,
   did: string,
@@ -53,14 +56,15 @@ export async function hasDocAccess(
       { subject: did, relation: "reader", space: docId },
     );
     return res.allowed;
-  } catch {
-    return false;
+  } catch (err) {
+    if (isRefusal(err)) return false;
+    throw err;
   }
 }
 
-// checkRelation asks pear whether did holds relation on space. A failure
-// (including the check endpoint itself rejecting the caller) is "no" —
-// see hasDocAccess for why both outcomes mean the same thing here.
+// checkRelation asks pear whether did holds relation on space. Pear
+// turning the check down (including the check endpoint itself rejecting
+// the caller) is "no", and anything else is thrown — see hasDocAccess.
 async function checkRelation(
   client: HabitatClient,
   did: string,
@@ -74,8 +78,9 @@ async function checkRelation(
       { subject: did, relation, space },
     );
     return res.allowed;
-  } catch {
-    return false;
+  } catch (err) {
+    if (isRefusal(err)) return false;
+    throw err;
   }
 }
 
