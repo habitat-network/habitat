@@ -37,7 +37,14 @@ export const MEMBER_WRITE_COLLECTIONS = [
   "community.opensocial.memberProfile",
   "network.habitat.docs.comment",
   "network.habitat.docs.commentReply",
+  // A doc room publishes a member's edits to their own repo as a crdt record
+  // whose state is a blob (see DocRoom.flushMember).
+  "network.habitat.docs.crdt",
 ];
+
+// The CRDT state a member uploads to their own PDS. A PDS serves
+// com.atproto.repo.uploadBlob itself, so it needs a blob: scope for it.
+const MEMBER_BLOB_SCOPE = "blob:application/octet-stream";
 
 // RPC_METHODS are the XRPC methods the app calls through the member's PDS,
 // which proxies them to the Habitat instance or to a group's host
@@ -85,6 +92,7 @@ export const MEMBER_SCOPE = [
   "atproto",
   ...RPC_SCOPES,
   READ_SPACES,
+  MEMBER_BLOB_SCOPE,
   `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
 ].join(" ");
 
