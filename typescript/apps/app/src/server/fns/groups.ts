@@ -300,7 +300,8 @@ interface InboxInvite {
   value: Record<string, unknown>;
 }
 
-// listInboxRecords lists the invites in the member's inbox.
+// listInboxRecords lists the invites in the member's inbox: the writers from
+// the PDS, then each group's current invite records from its host.
 const listInboxRecords = (did: string, space: string) =>
   withSpaceReader(did, async (reader) => {
     const { repos } = await reader.listWriters(space);
@@ -309,21 +310,16 @@ const listInboxRecords = (did: string, space: string) =>
     );
     const perGroup = await Promise.all(
       groups.map(async (org) => {
-        const { ops } = await reader.listRepoOps(space, org);
-        // The latest op for each invite decides whether it still stands.
-        const latest = new Map<string, (typeof ops)[number]>();
-        for (const op of ops) {
-          if (op.collection !== atgrp.INVITE_COLLECTION) continue;
-          const prev = latest.get(op.rkey);
-          if (!prev || prev.rev < op.rev) latest.set(op.rkey, op);
-        }
-        return [...latest.values()]
-          .filter((op) => op.cid !== null && op.value !== undefined)
-          .map((op): InboxInvite => ({
-            org,
-            rkey: op.rkey,
-            value: op.value as Record<string, unknown>,
-          }));
+        const records = await reader.listRecords(
+          space,
+          org,
+          atgrp.INVITE_COLLECTION,
+        );
+        return records.map((r): InboxInvite => ({
+          org,
+          rkey: r.rkey,
+          value: (r.value ?? {}) as Record<string, unknown>,
+        }));
       }),
     );
     return perGroup.flat();
