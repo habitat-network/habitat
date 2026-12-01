@@ -29,6 +29,9 @@ import { managerNamespace } from "./sessions";
 // a request, or a refresh of a session, outside what the client registered.
 // Space types stay wildcards: the spaces alpha PDS refuses sign-in ("Unable to
 // retrieve space declarations") when a scope names space types.
+// Tried naming the org.atgrp types here (#1660): sign-in failed in the e2e
+// with "Unable to retrieve space declarations". The wildcard is the only read
+// the alpha PDS accepts, and its consent text ("every private space") follows.
 const READ_SPACES = "space:*?authority=*&action=read";
 
 export const MEMBER_WRITE_COLLECTIONS = [
