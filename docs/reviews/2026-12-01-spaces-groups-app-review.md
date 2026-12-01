@@ -83,6 +83,11 @@ Work that doesn't depend on those decisions, roughly in order of payoff:
    This is independent of the Go work.
 5. **Move `pkg/sap` to the `com.atproto.space.*` methods (4.4, 9).** This unblocks removing the `network.habitat.space.*` aliases.
 
+Decisions taken on 2026-12-01:
+- **relationspace stays.** It is Habitat's own policy for richer permissions across apps, so `network.habitat.relationship.*`, `spacepolicy/relationspace`, `perms` and `fgastore` are kept and are no longer deletion candidates. Open decision 1 is closed.
+- **`frontend/` and `brain` are set aside for now.** They neither drive nor block this plan.
+- **Started:** items 2 (spaces write path) and 4 (app Effect and structure).
+
 Decision-dependent, afterwards:
 - Section 2's deletion: frontend and brain, relationspace and `perms`/`fgastore`, and moving pear's legacy-membership consumers onto atgrp.
 - 3.3 (`spacepolicy` owning all policy types).
