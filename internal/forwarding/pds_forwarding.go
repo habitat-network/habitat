@@ -32,6 +32,13 @@ var targetRoutedMethods = map[string]string{
 	"com.atproto.sync.getBlob":         "did",
 }
 
+// forwardedHeader marks a request this host forwarded to a target's PDS. Pear
+// hosts no repos, so when a marked request arrives back here the target's PDS
+// is this host (e.g. a did:web:*.test identity, which names pear as its PDS)
+// and there is nothing to forward to: forwarding again would loop until the
+// growing header list is refused.
+const forwardedHeader = "X-Habitat-Pds-Forwarded"
+
 type PDSForwarding struct {
 	validator        authn.RequestValidator
 	pdsClientFactory pdsoauth.HttpClientFactory
@@ -92,6 +99,13 @@ func (p *PDSForwarding) serveTargetPDS(
 	r *http.Request,
 	caller syntax.AtIdentifier,
 ) {
+	if r.Header.Get(forwardedHeader) != "" {
+		httpx.WriteRepoNotFound(
+			r.Context(), w,
+			fmt.Errorf("%s has no repo on this host", caller),
+		)
+		return
+	}
 	// Use context.Background() to avoid cached context cancelled errors: https://github.com/bluesky-social/indigo/pull/1345
 	id, err := p.dir.Lookup(context.Background(), caller)
 	if err != nil {
@@ -171,6 +185,7 @@ func (p *PDSForwarding) serveTargetPDS(
 	// third-party PDS would be a security issue.
 	req.Header.Del("Authorization")
 	req.Header.Del("DPoP")
+	req.Header.Set(forwardedHeader, "1")
 
 	resp, err := p.plainHTTPClient.Do(req)
 	if err != nil {

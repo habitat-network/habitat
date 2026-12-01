@@ -101,3 +101,32 @@ func TestServeHTTP_ForwardsToCallerPDS(t *testing.T) {
 	require.JSONEq(t, `{"ok":true}`, string(body))
 	require.Equal(t, "/xrpc/com.atproto.repo.uploadBlob", *lastPath)
 }
+
+// A target whose PDS is this host (e.g. a did:web:*.test identity, which names
+// pear as its PDS) must not be forwarded back here forever: pear hosts no
+// repos, so the second hop answers RepoNotFound.
+func TestServeHTTP_TargetPDSIsSelf(t *testing.T) {
+	var hops int
+	var self *httptest.Server
+	self = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hops++
+		p := &PDSForwarding{
+			dir:             pdsoauth.NewDummyDirectory(self.URL),
+			plainHTTPClient: self.Client(),
+		}
+		p.ServeHTTP(w, r)
+	}))
+	t.Cleanup(self.Close)
+
+	resp, err := self.Client().Get(
+		self.URL + "/xrpc/com.atproto.repo.getRecord?repo=did:web:alice.test&collection=app.bsky.actor.profile&rkey=self",
+	)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	require.Equal(t, 2, hops)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	require.Contains(t, string(body), `"error":"RepoNotFound"`)
+}
