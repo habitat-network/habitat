@@ -3,6 +3,8 @@ id: communities
 slug: /communities
 sidebar_label: Community portal
 sidebar_position: 0
+title: Community portal
+description: "Build a members-only portal for your community, with Habitat handling members, profiles, roles, and permissions."
 ---
 
 # Community portal
@@ -12,3 +14,94 @@ sidebar_position: 0
 
 Today, many communities use a variety of tools and products to communicate and do things together. Often, groups use some amalgamation of Slack, Google Drive, Eventbrite, Luma, Signal, and other products. However, many of these tools are built for specific customers, often enterprises, and their features and pricing reflects those priorities. Habitat provides infrastructure for communities to build applications that are attuned to their unique needs and can enable communities to diminish and eliminate their reliance on a sprawl of complicated platforms. Habitat can be deployed in a variety of ways depending on what works best for a given community: from fully managed hosting to managed hosting deployed into a cloud provider of choice to fully self-hosted. 
 
+## What comes built in
+
+Something like a community members-only portal needs a lot of behind-the-scenes machinery that is sensitive and shouldn't be vibecoded: accounts, a member list, profiles with personal information, who's allowed to see
+what. When you create a community on Habitat, that machinery already exists:
+
+- **Your community's own identity.** The community gets its own data store and
+  handle as a public identifier, separate from any one organizer's.
+- **Members and invites.** Admins invite people, and accepting an invite
+  makes them a member. The logic for this is built-in to Habitat. 
+- **Member profiles.** Each member has a display name, bio, and avatar for
+  your community, which they manage themselves.
+- **Roles.** Define roles like *organizer*, *member*, or *volunteer*, and
+  decide what each one can do.
+- **Members-only spaces.** Keep content in spaces that only certain roles can
+  see: one for all members, one for organizers, one per working group.
+
+Habitat checks permissions on every request, reducing the chance of leaked data and bugs.
+
+## What you build
+
+You decide what your community portal needs. For example:
+
+- a member directory with profiles
+- an events calendar with RSVPs
+- a library of shared resources
+- announcements from organizers
+- a private space for each working group
+
+Because the members, roles, and data live in Habitat, separate from the portal,
+you can redesign the portal, add a second app, or switch tools later without
+moving your community.
+
+## Getting started
+
+### 1. Create your community
+
+Create your community at
+[app.habitat.network/groups/new](https://app.habitat.network/groups/new).
+You'll be its first admin and will need an AT Protocol (e.g. Bluesky, Blacksky) account to sign up. Habitat also supports sign-in with email domains for organizations with a shared domain.
+
+### 2. Set up roles and invite members
+
+From your community's page, create the roles you need, then invite members and
+assign them roles. You can change roles at any time.
+
+### 3. Build your portal yourself or with an AI coding tool
+
+You don't need to know Habitat's APIs to build on it. Tools like Claude Code
+and Cursor can help, as long as they have the right context and instructions.
+
+1. Start a new project.
+2. Copy the template from [Coding agents](../coding-agents.mdx) into your
+   project's `CLAUDE.md` or `AGENTS.md`. It tells the tool how Habitat works and
+   where to find these docs.
+3. Describe what you want. For example:
+
+   ```text
+   Build a members-only portal for my community on Habitat. My community's
+   handle is <your community's handle>.
+
+   - Members sign in with Habitat.
+   - The home page shows a member directory using each member's community
+     profile (name, bio, avatar).
+   - Members can edit their own profile.
+   - Organizers can post announcements that every member sees.
+   - Only members can see anything; signed-out visitors see the community's
+     public profile and a sign-in button.
+   ```
+
+4. Build one feature at a time, and try each one signed in as different
+   members to check that everyone sees what they should.
+
+### 4. Approve your portal
+
+The first time you connect your portal to Habitat, an admin will be asked
+to approve it to make it accessible by members. Since you're the admin, sign in and approve it. See
+[Get your app approved](../guides/get-app-approved.mdx) for what's being
+approved.
+
+### 5. Put it online
+
+Your portal is an ordinary web app, so you can host it wherever you like. Your
+community's data stays in Habitat either way. To run Habitat itself on your own
+infrastructure, see [Self-hosting](../self-hosting.mdx).
+
+## Learn more
+
+- [Groups & roles](../concepts/groups-and-roles.mdx): how communities, members,
+  and profiles are stored.
+- [Permissions](../concepts/permissions.mdx): how roles decide who sees what.
+- Questions? Ask on [Discord](https://discord.com/invite/6bhj73CSrr).

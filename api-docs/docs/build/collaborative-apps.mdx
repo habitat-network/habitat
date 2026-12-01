@@ -4,15 +4,57 @@ slug: /build/collaborative-apps
 sidebar_label: Collaborative apps
 sidebar_position: 0
 title: Collaborative apps
-description: "Why build on Habitat: shared identity, auth, permissions, and data-sync infrastructure so developers can focus on product experience."
+description: "Build a focused collaborative app, like a notes or planning tool, on Habitat's identity, permissions, sync, and search instead of building them yourself."
 ---
 
 # Collaborative apps
 
-Habitat provides core infrastructure that is replicated across products built today, such as user identities, authentication, permissions, and data syncing. We aim to get these primitives right and be versatile enough so developers can focus on what matters most to users: the product experience. Additionally, because Habitat is built around concepts of data interoperability, products build on Habitat can naturally integrate and interoperate with each other, delivering product experiences that are much harder to build on the web today. In short, the reasons to build on Habitat are:
+Habitat provides core infrastructure that is replicated across products built today, such as user identities, authentication, permissions, and data syncing. We aim to get these primitives right and be versatile enough so developers can focus on what matters most to users: the product experience. Additionally, because Habitat is built around data interoperability, products on Habitat can naturally integrate and interoperate with each other, delivering product experiences that are much harder to build on the web today. In short, the reasons to build on Habitat are:
 - skip rebuilding auth, permissions, etc.
 - no cold start from the data perspective
-- give your customers more usability out of their data
+- give your users more usability out of their data
 - easily integrate with other apps
+
+## What you don't have to build
+
+Let's take the example of a note-taking app. To build a full-functioning app, you'd need to build user accounts, sharing and permissions, search, and figure out where and how data will be stored. With Habitat, these primitives come built-in, on open standards that make your app interoperate with other applications.
+
+| Your app needs | What Habitat gives you |
+| --- | --- |
+| Sign-up and login | Members sign in with an identity they already have, through standard OAuth. See [Identity & authentication](../concepts/identity.mdx). |
+| Workspaces, teams, and member lists | Your app is installed into an org that already has its members, groups, and roles. See [Groups & roles](../concepts/groups-and-roles.mdx). |
+| Sharing a notebook with some people and not others | Put each note in its own **space** and grant roles on it. Habitat checks every read and write. See [Permissions](../concepts/permissions.mdx). |
+| Seeing teammates' changes without refreshing | Your backend follows one event stream for every space it can read. See [Sync](../concepts/sync.mdx). |
+| Search | Records are indexed as they're written, and results are already filtered to what the caller can read. See [Search & LLM context](../concepts/search-and-context.mdx). |
+| An AI assistant that knows about your app's data | Notes show up in members' agents through the org's MCP server. |
+
+What's left to build is the product: the editor, record types, and the experience
+around them.
+
+## No cold start
+
+A new app usually starts empty: no users, no teams, no content. An app built on
+Habitat starts inside an org that already has all three.
+
+- **People and teams.** The first time someone opens your app, their teammates
+  and teams are already there to share with since they can login with an identity provider or an existing AT Protocol group.
+- **Existing data.** Records are typed with
+  [Lexicons](https://atproto.com/specs/lexicon), so your app can read data
+  other apps have written. A planning app can link to your notes,
+  and your notes app can attach files from Habitat's [Drop](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop) app.
+- **Data outlives the particular version of your app.** Records live in the org's Habitat, and are synced into your database. That makes your app easier to adopt and easier to change in the future.
+
+
+## What's up to you
+
+- **Your UI and your backend.** A Habitat app is an ordinary web app. Use
+  whatever stack you like, and index records in your own database however suits
+  your queries. 
+- **Simultaneous edits.** Habitat stores the latest version of each record. If
+  two people edit the same record at once, merging their changes is up to your
+  app. For example, Habitat's own docs app keeps each document's
+  [Yjs](https://yjs.dev) state in a single record.
+- **Your record types.** Design them so other apps can make sense of them, or
+  reuse existing ones where they fit.
 
 If you are interested in building on Habitat and have questions about the best way to get started, we'd love to chat. Reach out on our [Discord](https://discord.com/invite/6bhj73CSrr) or DM us on [Bluesky](https://bsky.app/profile/habitat.network).

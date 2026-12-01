@@ -4,55 +4,126 @@ slug: /build/internal-tools
 sidebar_label: Internal tools
 sidebar_position: 1
 title: Internal tools
-description: "Why organizations use Habitat: one place to connect and govern AI, a shared context layer for every agent, and data the org owns."
+description: "Build internal apps, dashboards, and agents on one permission model and one data layer that covers your org's own records and its connected apps."
 ---
 
 # Internal tools
 
-An organization's data is spread across SaaS tools that restrict access, make switching expensive, and limit workflows that span more than one app. Agents feel this most: an agent is only as useful as the context it can reach, and today every person and every agent puts that context together on their own.
+This page is for developers inside an organization who build internal apps or
+put together AI context for their colleagues. Running Habitat for your organization
+gives you a framework for both: one permission model across your data
+sources, one place for new data and data from other systems, and records that
+outlive any single app.
 
-Habitat gives the organization one layer under its agents and internal software. Data from internal and external sources lives in one place, under one permission model, and every agent and app reads from it.
+## The problem Habitat solves
 
-## Why organizations use Habitat
+Internal tooling usually grows one app at a time. Each tool has its own
+database, its own model for groups and roles, and its own access rules, and pulls
+data from SaaS APIs in its own way. Building on top of it is bespoke, and much of this infrastructure is rebuilt for other tools.
 
-### Configure AI in one place
+Habitat puts a shared layer under internal apps, agents, and custom tools:
 
-Instead of each person wiring up their own tools, an admin connects things once for the whole org:
+- **One identity and role model.** Members, groups, and roles are defined once
+  by the org, can be synced from identity providers, and exposes ways for every tool uses them. See
+  [Groups & roles](../concepts/groups-and-roles.mdx).
+- **One permission model across sources.** Records in Habitat are governed by
+  [spaces](../concepts/permissions.mdx). Connected apps like Google
+  Drive or Slack are reached with each member's own account, so their own
+  permissions apply. An agent or tool acting for a member can only reach what
+  that member can. All data sits behind a unified permissions API.
+- **One data layer.** Data your tools create and data brought in from other
+  systems are stored the same way, as typed JSON records and linked blobs, so they can be
+  searched, synced, linked, and queried together.
 
-- **Connected apps.** Add MCP servers such as Google Drive, Calendar, Gmail, Slack and GitHub, or any other MCP server. Each member signs in with their own account, so they only reach what they can already see in that app.
-- **Model providers.** Connect OpenAI, Anthropic, Google Gemini, Ollama, or any OpenAI-compatible API. Keys are stored encrypted and never handed out. Members and internal tools call models through one OpenAI-compatible endpoint using their Habitat sign-in.
-- **Search.** Choose which kinds of data show up in org-wide search and in members' agents.
+## Common tasks
 
-When one person sets something up, everyone benefits. A new hire's agent has the org's context from day one.
+### Bring data from other systems into Habitat
 
-### Shared context for every agent
+Connected apps are queried live: when an agent searches, Habitat asks each
+app's MCP server as the member. Nothing is copied.
 
-Each org gets an MCP server. Any MCP client (Claude, Cursor, or an agent you build) connects to it and gets one tool, `get_context`. That tool searches the org's Habitat data and the member's connected apps together, ranks the results, and suggests which app tools to call next. Agents stop guessing and stop asking users to paste context in.
+When you need a copy, for example to join it with your own data, report on
+it, or keep it after the source is gone, write it into Habitat as records:
 
-The context layer belongs to the org, not to any model provider. If you switch models or agent tools, the context stays where it is.
+1. Define a record type for it, such as `com.example.crm.account`. See
+   [Decide your data model](../guides/data-model.mdx).
+2. Put it in spaces whose roles match who should see it in the source system.
+3. Run a job with an org session that reads the source and writes records with
+   [`putRecord`](/docs/api/com-atproto-space-put-record), using a stable record
+   key so reruns update rather than duplicate.
 
-See [Search & AI context](../concepts/search-and-context.mdx).
+From then on, the imported records are searched, synced, and permissioned just
+like records your own tools create.
 
-### Governed data through consistent permissions
+### Build an internal app
 
-Search, agent context and apps all go through the same [roles and permissions](../concepts/permissions.mdx). An agent acting for a member can only read what that member can read, in Habitat and in each connected app. Nobody has to maintain a separate access list for AI.
+An internal app is an ordinary web app that signs members in with Habitat and
+stores its data in spaces. You get sign-in, the org's teams, and access
+control without building them. Start with the [Quickstart](../quickstart.mdx)
+and [Application development](../app-development.mdx).
 
-### Internal tools that share one data layer
+Because the data lives in the org's spaces rather than in the app, a
+replacement app can read everything the old one wrote.
 
-Internal apps built on Habitat share identities, groups and data instead of each keeping its own copy. A team defined once means the same thing in every tool. Records written by one app can be searched and used by the others, and by the org's agents. See [Application development](../app-development.mdx).
+### Call models without handing out keys
 
-### Own your stack
+Each org has an OpenAI-compatible endpoint for the models its admin has
+configured:
 
-- **Open formats.** Data is stored as typed [AT Protocol](https://atproto.com) records that you can export and read without Habitat.
-- **Deploy where you want.** Use fully managed hosting, managed hosting in your own cloud account, or [self-host](../self-hosting.mdx) the open-source server.
-- **Data stays with the org.** Records are tied to the org's identities and spaces, so knowledge stays when people leave.
+```
+https://pear.habitat.network/llm/<org DID>/v1
+```
 
-## Getting started
+Use any OpenAI client library. Pass the base URL above, and a Habitat OAuth
+access token as the API key. The caller must be a member of the org. Provider
+keys stay in Habitat and are never sent to your tool.
 
-Habitat is in alpha and ready to use today. Some ways organizations start:
+```ts
+import OpenAI from "openai";
 
-1. **Give everyone's agents the same context.** Connect the org's MCP endpoint to the AI tools people already use, then add the apps that hold your knowledge.
-2. **Make your own data searchable.** Bring documents and files into Habitat and [configure search](../guides/configure-search.mdx) so agents can find them.
-3. **Build internal tools on a shared layer.** Start with the [quickstart](../quickstart.mdx) and use spaces and roles instead of building auth and permissions for each tool.
+const client = new OpenAI({
+  baseURL: `https://pear.habitat.network/llm/${orgDid}/v1`,
+  apiKey: accessToken, // the member's Habitat OAuth access token
+});
 
-To discuss deployment models and running Habitat in production, reach out on [Discord](https://discord.gg/6bhj73CSrr) or [book a call](https://calendly.com/arushi-habitat/30min).
+const models = await client.models.list();
+const reply = await client.chat.completions.create({
+  model: models.data[0].id,
+  messages: [{ role: "user", content: "Summarize this week's incidents." }],
+});
+```
+
+### Build a custom agent
+
+Combine the LLM gateway with search, acting as the member:
+
+- Give the model a tool that calls
+  [`searchRecords`](/docs/api/network-habitat-space-search-records) for
+  Habitat records only, or
+  [`network.habitat.mcp.search`](/docs/api/network-habitat-mcp-search) to
+  include connected apps.
+- Or connect an MCP-capable agent framework to the org's MCP server and use
+  `get_context`.
+
+Either way, results are limited to what the member can read.
+[Brain](https://github.com/habitat-network/habitat/tree/main/typescript/apps/brain)
+is a small chat app built this way as an example.
+
+### Bring context into agents
+
+An org admin can make arbitrary data in Habitat searchable to use as context for agents.
+When you add a new record type, ask your admin to surface it, or do it yourself
+if you're an admin. See [Configure search](../guides/configure-search.mdx).
+
+### Feed dashboards, analytics, and other systems
+
+Habitat data can be synced into other applications, data warehouses, or indexed in a relational database. This allows the same data to be read by teams in your organization in different formats. Habitat provides primitives for keeping sync consumers up to date (see Guides).
+
+## Deployment
+
+Habitat runs as fully managed hosting, as managed hosting in your own cloud
+account, or [self-hosted](../self-hosting.mdx). Endpoints are the same in each
+case: replace `pear.habitat.network` with your instance's domain.
+
+Questions about running Habitat in your org? Ask on
+[Discord](https://discord.gg/6bhj73CSrr). To learn more about how Habitat works for businesses and enterprises, [talk to the team](https://calendly.com/arushi-habitat/30min) directly.
