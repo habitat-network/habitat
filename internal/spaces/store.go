@@ -827,10 +827,40 @@ func loadRepoHash(
 	if row.Remote {
 		// Remote rows hold a reported digest, not a raw LtHash state this
 		// host can fold or serve records against — treat as "holds no local
-		// records" for every local-data read/write path.
+		// records" for every local-data read path. Writes rebuild the state
+		// instead; see loadRepoHashForWrite.
 		return spacecommit.LtHash{}, "", false, nil
 	}
 	return spacecommit.Load(row.Hash), row.Rev, true, nil
+}
+
+// loadRepoHashForWrite reads the LtHash state a local write folds into. With
+// no local state cached (no row, or a Remote row, which holds only a digest
+// the repo's own PDS reported), the state is rebuilt from the records this
+// host holds for the repo. That is the empty state for a repo never written
+// here, but a repo written here before its PDS reported it still has those
+// records, and the commit must cover every record the repo serves.
+func loadRepoHashForWrite(
+	tx *gorm.DB,
+	space habitat_syntax.SpaceString,
+	repo syntax.DID,
+) (spacecommit.LtHash, error) {
+	h, _, found, err := loadRepoHash(tx, space, repo)
+	if err != nil || found {
+		return h, err
+	}
+	var rows []spaceRecord
+	if err := tx.
+		Scopes(habitat_syntax.InSpace(space)).
+		Where("repo = ?", repo).
+		Select("collection", "rkey", "cid").
+		Find(&rows).Error; err != nil {
+		return spacecommit.LtHash{}, fmt.Errorf("rebuild repo hash: %w", err)
+	}
+	for _, row := range rows {
+		h.Add(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
+	}
+	return h, nil
 }
 
 // saveRepoHash persists a repo's LtHash state and rev for a locally-written
@@ -1201,7 +1231,7 @@ func (s *store) PutRecord(
 		}
 		recordURI = habitat_syntax.ConstructSpaceRecordURI(spaceRef, repo, collection, rkey)
 
-		h, _, _, err := loadRepoHash(tx, spaceRef, repo)
+		h, err := loadRepoHashForWrite(tx, spaceRef, repo)
 		if err != nil {
 			return fmt.Errorf("failed to load repo hash: %w", err)
 		}
@@ -1753,6 +1783,11 @@ func (s *store) DeleteRecord(
 		if len(rows) == 0 {
 			return nil
 		}
+		// Read before the delete below, which a rebuilt state would miss.
+		h, err := loadRepoHashForWrite(tx, uri, repo)
+		if err != nil {
+			return err
+		}
 		rev = s.clock.Next()
 		if err := tx.Model(&spaceRecord{}).
 			Scopes(habitat_syntax.InSpace(uri)).
@@ -1770,10 +1805,6 @@ func (s *store) DeleteRecord(
 			return err
 		}
 		// Fold the deleted records out of the cached LtHash.
-		h, _, _, err := loadRepoHash(tx, uri, repo)
-		if err != nil {
-			return err
-		}
 		for _, row := range rows {
 			h.Remove(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
 		}
@@ -1945,7 +1976,7 @@ func (s *store) applyWrites(
 		if err := lockRepo(tx, spaceURI, repo); err != nil {
 			return err
 		}
-		h, _, _, err := loadRepoHash(tx, spaceURI, repo)
+		h, err := loadRepoHashForWrite(tx, spaceURI, repo)
 		if err != nil {
 			return fmt.Errorf("failed to load repo hash: %w", err)
 		}
