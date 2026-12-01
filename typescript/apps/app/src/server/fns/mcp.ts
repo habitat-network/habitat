@@ -2,7 +2,8 @@ import { createServerFn } from "@tanstack/react-start";
 import { network } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
-import { currentMember, requireOrg } from "@/server/effect/member";
+import { currentMember } from "@/server/effect/member";
+import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Habitat } from "@/server/effect/services";
 import { viaGroup } from "@/server/groups";
@@ -37,16 +38,13 @@ export interface SearchPage {
   backends: SearchBackend[];
 }
 
-const OrgInput = Schema.Struct({ org: Schema.String });
-const ServerInput = Schema.Struct({ org: Schema.String, id: Schema.String });
+const ServerFields = { id: Schema.String };
 
 export const listMcpServers = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.list",
+  .validator(orgInput())
+  .handler(
+    orgFn("mcp.list", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         const { servers } = yield* habitat.xrpc(
           did,
@@ -62,7 +60,7 @@ export const listMcpServers = createServerFn({ method: "GET" })
 // getOrgMcpUrl is the org's MCP endpoint on the Habitat instance, which MCP
 // clients are pointed at (see orgMcpUrl).
 export const getOrgMcpUrl = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
+  .validator(orgInput())
   .handler(({ data }) => runEffect("mcp.url", orgMcpUrl(data.org)));
 
 const AUTH_TYPES = ["oauth", "token", "manual"] as const;
@@ -77,24 +75,19 @@ const PRESETS = [
 
 export const addMcpServer = createServerFn({ method: "POST" })
   .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({
-        org: Schema.String,
-        name: Schema.String,
-        description: Schema.optional(Schema.String),
-        preset: Schema.optional(Schema.Literals(PRESETS)),
-        url: Schema.optional(Schema.String),
-        authType: Schema.optional(Schema.Literals(AUTH_TYPES)),
-        clientId: Schema.optional(Schema.String),
-        clientSecret: Schema.optional(Schema.String),
-      }),
-    ),
+    orgInput({
+      name: Schema.String,
+      description: Schema.optional(Schema.String),
+      preset: Schema.optional(Schema.Literals(PRESETS)),
+      url: Schema.optional(Schema.String),
+      authType: Schema.optional(Schema.Literals(AUTH_TYPES)),
+      clientId: Schema.optional(Schema.String),
+      clientSecret: Schema.optional(Schema.String),
+    }),
   )
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.add",
+  .handler(
+    orgFn("mcp.add", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         const { org: _org, url, ...input } = data;
         const { server } = yield* habitat.xrpc(
@@ -111,20 +104,15 @@ export const addMcpServer = createServerFn({ method: "POST" })
 
 export const updateMcpServer = createServerFn({ method: "POST" })
   .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({
-        org: Schema.String,
-        id: Schema.String,
-        description: Schema.optional(Schema.String),
-        url: Schema.optional(Schema.String),
-      }),
-    ),
+    orgInput({
+      id: Schema.String,
+      description: Schema.optional(Schema.String),
+      url: Schema.optional(Schema.String),
+    }),
   )
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.update",
+  .handler(
+    orgFn("mcp.update", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         const { server } = yield* habitat.xrpc(
           did,
@@ -145,12 +133,10 @@ export const updateMcpServer = createServerFn({ method: "POST" })
   );
 
 export const removeMcpServer = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(ServerInput))
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.remove",
+  .validator(orgInput(ServerFields))
+  .handler(
+    orgFn("mcp.remove", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         yield* habitat.xrpc(
           did,
@@ -168,19 +154,11 @@ export const removeMcpServer = createServerFn({ method: "POST" })
 // the browser to; for a token server it stores the token given.
 export const connectMcpServer = createServerFn({ method: "POST" })
   .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({
-        org: Schema.String,
-        id: Schema.String,
-        token: Schema.optional(Schema.String),
-      }),
-    ),
+    orgInput({ id: Schema.String, token: Schema.optional(Schema.String) }),
   )
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.connect",
+  .handler(
+    orgFn("mcp.connect", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         const out = yield* habitat.xrpc(
           did,
@@ -224,12 +202,10 @@ export function connectFailureMessage(error: string | undefined): string {
 }
 
 export const disconnectMcpServer = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(ServerInput))
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.disconnect",
+  .validator(orgInput(ServerFields))
+  .handler(
+    orgFn("mcp.disconnect", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         yield* habitat.xrpc(
           did,
@@ -256,12 +232,10 @@ export interface McpToolsView {
 // listMcpTools lists the tools a server offers, by making a tools/list
 // request to it as the member (so it needs the member to be connected).
 export const listMcpTools = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(ServerInput))
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.tools",
+  .validator(orgInput(ServerFields))
+  .handler(
+    orgFn("mcp.tools", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         const out = yield* habitat.xrpc(
           did,
@@ -299,19 +273,14 @@ export const listMcpTools = createServerFn({ method: "GET" })
 // or the next page of one with cursor. pear waits up to 10s for results.
 export const searchGroup = createServerFn({ method: "POST" })
   .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({
-        org: Schema.String,
-        query: Schema.optional(Schema.String),
-        cursor: Schema.optional(Schema.String),
-      }),
-    ),
+    orgInput({
+      query: Schema.optional(Schema.String),
+      cursor: Schema.optional(Schema.String),
+    }),
   )
-  .handler(({ data }) =>
-    runEffect(
-      "search.query",
+  .handler(
+    orgFn("search.query", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         const page = yield* habitat.xrpc(
           did,

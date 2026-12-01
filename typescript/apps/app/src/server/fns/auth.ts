@@ -6,8 +6,8 @@ import {
   CurrentSession,
   currentMember,
   refreshMemberships,
-  requireOrg,
 } from "@/server/effect/member";
+import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
 import { confirm, ensureInbox } from "@/server/groupWrites";
@@ -72,12 +72,10 @@ export const startLogin = createServerFn({ method: "POST" })
 // pear shows its admin-approval page (only an admin can complete it), then
 // redirects back to /oauth/callback.
 export const startGroupConnect = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(Schema.Struct({ org: Schema.String })))
-  .handler(({ data }) =>
-    runEffect(
-      "auth.startGroupConnect",
+  .validator(orgInput())
+  .handler(
+    orgFn("auth.startGroupConnect", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         return yield* authorize(org, {
           kind: "org",
           orgDid: org,
@@ -92,12 +90,10 @@ export const startGroupConnect = createServerFn({ method: "POST" })
 // on their behalf. pear asks them to approve it and limits it to what their
 // roles allow.
 export const startManageConnect = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(Schema.Struct({ org: Schema.String })))
-  .handler(({ data }) =>
-    runEffect(
-      "auth.startManageConnect",
+  .validator(orgInput())
+  .handler(
+    orgFn("auth.startManageConnect", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         return yield* authorize(org, {
           kind: "manage",
           orgDid: org,

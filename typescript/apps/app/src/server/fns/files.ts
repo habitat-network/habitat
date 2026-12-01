@@ -4,8 +4,7 @@ import { Effect, Schema } from "effect";
 import { fileByUri, filesForOrg, type FileSummary } from "@/db";
 import { deleteFileRecord } from "@/server/files/files.server";
 import { NotFound } from "@/server/effect/errors";
-import { requireOrg } from "@/server/effect/member";
-import { runEffect } from "@/server/effect/run";
+import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { Database } from "@/server/effect/services";
 import { getProfiles, requireConnected } from "@/server/groups";
 
@@ -20,17 +19,13 @@ export interface FileView extends FileSummary {
   uploaderName: string | null;
 }
 
-const OrgInput = Schema.Struct({ org: Schema.String });
-
 // listFiles returns the group's synced files, newest first, with who
 // uploaded each.
 export const listFiles = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "files.list",
+  .validator(orgInput())
+  .handler(
+    orgFn("files.list", ({ org }) =>
       Effect.gen(function* () {
-        const { org } = yield* requireOrg(data.org);
         const db = yield* Database;
         const rows = yield* Effect.promise(() => filesForOrg(db, org));
         const uploaders = [
@@ -49,26 +44,20 @@ export const listFiles = createServerFn({ method: "GET" })
 // the blob is no longer referenced, so pear garbage collects it. Any member
 // may delete, matching who can see the file.
 export const deleteFile = createServerFn({ method: "POST" })
-  .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({ org: Schema.String, uri: Schema.String }),
-    ),
-  )
-  .handler(({ data }) =>
-    runEffect(
-      "files.delete",
+  .validator(orgInput({ uri: Schema.String }))
+  .handler(
+    orgFn("files.delete", ({ org }, { uri }) =>
       Effect.gen(function* () {
-        const { org } = yield* requireOrg(data.org);
         yield* requireConnected(org);
         const db = yield* Database;
-        const file = yield* Effect.promise(() => fileByUri(db, data.uri));
+        const file = yield* Effect.promise(() => fileByUri(db, uri));
         // A file in another group looks the same as one that doesn't exist.
         if (!file || file.orgDid !== org) {
           return yield* new NotFound({ message: "File not found" });
         }
         // Returns once the files table no longer lists it.
         yield* deleteFileRecord(org as DidString, file.space as SpaceRefString);
-        yield* Effect.logInfo("deleted file", { file: data.uri });
+        yield* Effect.logInfo("deleted file", { file: uri });
       }),
     ),
   );
