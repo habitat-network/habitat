@@ -144,6 +144,8 @@ services:
     build:
       context: https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334
       dockerfile: packages/server/Dockerfile
+    # Published so the harness can seed the PLC store (harness/pds.ts).
+    ports: ["2582"]
     environment:
       PORT: "2582"
       ENABLE_MIGRATIONS: "true"
