@@ -1,78 +1,40 @@
-import {
-  beforeAll,
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
-import { warmHabitat } from "./warmHabitat";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
-import {
-  EmailDomainNotFoundError,
-  createHabitatClient,
-  instanceProxy,
-  startLogin,
-} from "../src/server/habitatClient";
+import { network } from "api";
+import { Effect } from "effect";
+import { instanceProxy } from "../src/server/habitatClient";
 import { SessionExpired } from "../src/server/effect/errors";
-import { authorize } from "./fakeOAuth";
+import { makeHabitat } from "../src/server/effect/services";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
-beforeAll(warmHabitat, 60_000);
-
 const testEnv = env;
 
-describe("startLogin", () => {
-  beforeEach(() => authorize.mockClear());
+// habitat is the Habitat service as the Durable Objects and requests build
+// it, with each call run to a Promise that rejects with its typed failure.
+const habitat = () => {
+  const service = makeHabitat(testEnv);
+  return {
+    call: <T>(...args: Parameters<typeof service.call>) =>
+      Effect.runPromise(service.call<T>(...args)),
+    getBlob: (...args: Parameters<typeof service.getBlob>) =>
+      Effect.runPromise(service.getBlob(...args)),
+    uploadBlob: (...args: Parameters<typeof service.uploadBlob>) =>
+      Effect.runPromise(service.uploadBlob(...args)),
+    deleteRelation: (uri: string) =>
+      Effect.runPromise(
+        service.xrpc(
+          "did:plc:member1",
+          network.habitat.relationship.deleteRelation.main,
+          { body: { uri } },
+        ),
+      ),
+  };
+};
 
-  it("authorizes the login hint as a member sign-in, returning the authorization URL", async () => {
-    const url = await startLogin(testEnv, "alice.test");
-    expect(url).toBe("https://pear.test/oauth/authorize");
-    expect(authorize).toHaveBeenCalledWith("alice.test", {
-      scope: "atproto",
-      state: JSON.stringify({ kind: "member" }),
-    });
-  });
-
-  it("carries an org connect's state through the round-trip", async () => {
-    const state = {
-      kind: "org" as const,
-      orgDid: "did:web:org.example",
-      memberDid: "did:plc:member1",
-    };
-    await startLogin(testEnv, "did:web:org.example", state);
-    expect(authorize).toHaveBeenCalledWith("did:web:org.example", {
-      scope: "atproto",
-      state: JSON.stringify(state),
-    });
-  });
-
-  it("throws EmailDomainNotFoundError when a work email's domain isn't mapped", async () => {
-    // The OAuth client wraps the identity resolver's error, so DidNotFound
-    // arrives as a cause.
-    const resolverError = Object.assign(new Error("not found"), {
-      xrpcError: "DidNotFound",
-    });
-    authorize.mockRejectedValueOnce(
-      new Error("resolve failed", { cause: resolverError }),
-    );
-    await expect(startLogin(testEnv, "bob@gmail.com")).rejects.toBeInstanceOf(
-      EmailDomainNotFoundError,
-    );
-  });
-
-  it("rethrows other failures as they are", async () => {
-    const boom = new Error("boom");
-    authorize.mockRejectedValueOnce(boom);
-    await expect(startLogin(testEnv, "alice.test")).rejects.toBe(boom);
-  });
-});
-
-describe("createHabitatClient", () => {
+describe("Habitat", () => {
   const server = setupServer();
   beforeEach(() => server.listen({ onUnhandledRequest: "error" }));
   afterEach(() => {
@@ -91,11 +53,15 @@ describe("createHabitatClient", () => {
         },
       ),
     );
-    const client = createHabitatClient(testEnv, "did:plc:member1");
-    await client.call("com.atproto.space.listRecords", "GET", {
-      space: "at:space/did:plc:owner/network.habitat.docs/abc",
-      cursor: undefined,
-    });
+    await habitat().call(
+      "did:plc:member1",
+      "com.atproto.space.listRecords",
+      "GET",
+      {
+        space: "at:space/did:plc:owner/network.habitat.docs/abc",
+        cursor: undefined,
+      },
+    );
     expect(request?.headers.get("X-Test-Did")).toBe("did:plc:member1");
     expect(new URL(request!.url).searchParams.toString()).toBe(
       new URLSearchParams({
@@ -104,7 +70,7 @@ describe("createHabitatClient", () => {
     );
   });
 
-  it("asDid calls through the other DID's session", async () => {
+  it("calls through each DID's own session", async () => {
     let did: string | null = null;
     server.use(
       http.post(
@@ -115,9 +81,12 @@ describe("createHabitatClient", () => {
         },
       ),
     );
-    await createHabitatClient(testEnv, "did:plc:member1")
-      .asDid("did:plc:owner")
-      .call("network.habitat.relationship.setSpaceRelation", "POST", {});
+    await habitat().call(
+      "did:plc:owner",
+      "network.habitat.relationship.setSpaceRelation",
+      "POST",
+      {},
+    );
     expect(did).toBe("did:plc:owner");
   });
 
@@ -134,9 +103,8 @@ describe("createHabitatClient", () => {
         },
       ),
     );
-    const out = await createHabitatClient(testEnv, "did:plc:member1").call<{
-      uri: string;
-    }>(
+    const out = await habitat().call<{ uri: string }>(
+      "did:plc:member1",
       "community.opensocial.createSpace",
       "POST",
       { org: "did:web:org.example" },
@@ -154,7 +122,8 @@ describe("createHabitatClient", () => {
       ),
     );
     await expect(
-      createHabitatClient(testEnv, "did:plc:member1").call(
+      habitat().call(
+        "did:plc:member1",
         "com.atproto.space.createSpace",
         "POST",
         {},
@@ -174,8 +143,8 @@ describe("createHabitatClient", () => {
         HttpResponse.json({ error: "InvalidToken" }, { status: 401 }),
       ),
     );
-    const err = await createHabitatClient(testEnv, "did:plc:member1")
-      .call("com.atproto.space.listSpaces", "GET", {})
+    const err = await habitat()
+      .call("did:plc:member1", "com.atproto.space.listSpaces", "GET", {})
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SessionExpired);
     expect((err as SessionExpired).did).toBe("did:plc:member1");
@@ -195,7 +164,8 @@ describe("createHabitatClient", () => {
       ),
     );
     await expect(
-      createHabitatClient(testEnv, "did:web:org").getBlob(
+      habitat().getBlob(
+        "did:web:org",
         "at:space/did:web:org/t/k",
         "did:web:org",
         "bafkcode",
@@ -211,7 +181,8 @@ describe("createHabitatClient", () => {
       ),
     );
     await expect(
-      createHabitatClient(testEnv, "did:plc:member1").uploadBlob(
+      habitat().uploadBlob(
+        "did:plc:member1",
         new Uint8Array([1]),
         "application/octet-stream",
       ),
@@ -231,11 +202,19 @@ describe("createHabitatClient", () => {
         () => new HttpResponse(null, { status: 200 }),
       ),
     );
-    const client = createHabitatClient(testEnv, "did:plc:member1");
     await expect(
-      client.call("network.habitat.relationship.deleteRelation", "POST", {
-        uri: "at:space/did:plc:owner/network.habitat.docs/abc/rel/xyz",
-      }),
+      habitat().call(
+        "did:plc:member1",
+        "network.habitat.relationship.deleteRelation",
+        "POST",
+        { uri: "at:space/did:plc:owner/network.habitat.docs/abc/rel/xyz" },
+      ),
+    ).resolves.toBeUndefined();
+    // The same through the typed client, as the sharing paths call it.
+    await expect(
+      habitat().deleteRelation(
+        "at:space/did:plc:owner/network.habitat.docs/abc/rel/xyz",
+      ),
     ).resolves.toBeUndefined();
   });
 
@@ -256,8 +235,8 @@ describe("createHabitatClient", () => {
         },
       ),
     );
-    const client = createHabitatClient(testEnv, "did:plc:member1");
-    const out = await client.uploadBlob(
+    const out = await habitat().uploadBlob(
+      "did:plc:member1",
       new Uint8Array([1, 2, 3]),
       "application/octet-stream",
     );

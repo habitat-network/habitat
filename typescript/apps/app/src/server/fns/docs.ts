@@ -1,4 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
+import {
+  isSpaceRefString,
+  isValidDid,
+  type DidString,
+  type SpaceRefString,
+} from "@atproto/syntax";
+import { network } from "api";
 import { Effect, Schema } from "effect";
 import {
   commentsForDoc,
@@ -34,9 +41,9 @@ import {
 } from "@/server/docs/docs.server";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { currentMember } from "@/server/effect/member";
-import { orgFn, orgInput } from "@/server/effect/orgFn";
+import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, attempt, Database, Habitat } from "@/server/effect/services";
+import { AppEnv, Database, Habitat } from "@/server/effect/services";
 import { groupMembersSpace } from "@/server/groupSpaces";
 import { requireConnected } from "@/server/groups";
 
@@ -48,7 +55,18 @@ import { requireConnected } from "@/server/groups";
 
 export type { CommentReplyView, CommentView, DocRole, DocSummary, StrongRef };
 
+const relationship = network.habitat.relationship;
+
 const DocFields = { docId: Schema.String };
+
+// SharedDocFields name a doc whose grants are read or written, so its id
+// has to be a space URI. The other functions take any id, which reads as a
+// doc the member has no access to.
+const SharedDocFields = {
+  docId: Schema.String.pipe(
+    Schema.refine((s): s is SpaceRefString => isSpaceRefString(s)),
+  ),
+};
 
 // The tiers a doc grantee can hold, and the relation each is stored as:
 //
@@ -71,7 +89,7 @@ const ROLE_TO_GRANT: Record<
 
 // grantSpaces returns the two spaces a doc's grants can live on: its own
 // and its comments space.
-function grantSpaces(docId: string): { space: string; onComments: boolean }[] {
+function grantSpaces(docId: SpaceRefString) {
   const commentsSpace = commentsSpaceUri(docId);
   return [
     { space: docId, onComments: false },
@@ -96,12 +114,7 @@ function canComment(role: DocRole | null): boolean {
 }
 
 // roleOn resolves the member's tier on a doc.
-const roleOn = Effect.fn("docs.roleOn")(function* (did: string, docId: string) {
-  const habitat = yield* Habitat;
-  return yield* attempt(did, "docs.docRole", () =>
-    docRole(habitat.client(did), did, docId),
-  );
-});
+const roleOn = docRole;
 
 // requireDocInGroup checks the doc belongs to the group the page is in, so
 // a group's pages can't be pointed at another group's doc.
@@ -143,32 +156,21 @@ export const createDoc = createServerFn({ method: "POST" })
         const habitat = yield* Habitat;
         const env = yield* AppEnv;
         const db = yield* Database;
-        const client = habitat.client(did);
+        const ownerDid = org;
 
-        const { uri, ownerDid } = yield* attempt(did, "docs.createSpace", () =>
-          createDocSpace(client, did, org),
-        );
+        const uri = yield* createDocSpace(org);
         yield* Effect.annotateCurrentSpan({ doc: uri });
 
         // An org doc space is created with no roles, so its creator holds
         // nothing on it yet. The group owns the space, so its
         // session can grant them manager.
-        yield* habitat.call(
-          org,
-          "network.habitat.relationship.setUserRelation",
-          "POST",
-          {
-            subject: did,
-            relation: "manager",
-            space: uri,
-          },
-        );
+        yield* habitat.xrpc(org, relationship.setUserRelation.main, {
+          body: { subject: did, relation: "manager", space: uri },
+        });
 
         // The comments space exists from the start, so the doc can be
         // shared with commenters right away.
-        yield* attempt(did, "docs.ensureCommentsSpace", () =>
-          ensureCommentsSpace(client, uri, { ownerDid }),
-        );
+        yield* ensureCommentsSpace(uri, ownerDid);
         yield* Effect.promise(async () => {
           await upsertDoc(db, {
             spaceUri: uri,
@@ -239,18 +241,15 @@ export const getDocSummary = createServerFn({ method: "GET" })
 // tier it gives them, read with the group's session (the group owns the
 // doc, so it can always list them).
 export const listDocAccess = createServerFn({ method: "GET" })
-  .validator(orgInput(DocFields))
+  .validator(orgInput(SharedDocFields))
   .handler(
     orgFn("docs.listAccess", ({ org }, data) =>
       Effect.gen(function* () {
         yield* requireDocInGroup(org, data.docId);
-        const habitat = yield* Habitat;
         const perSpace = yield* Effect.forEach(
           grantSpaces(data.docId),
           ({ space, onComments }) =>
-            attempt(org, "docs.listUserGrants", () =>
-              listUserGrants(habitat.client(org), space),
-            ).pipe(
+            listUserGrants(org, space).pipe(
               Effect.map((relations) =>
                 relations.flatMap((r) => {
                   const role = relationToRole(r.relation, onComments);
@@ -266,8 +265,8 @@ export const listDocAccess = createServerFn({ method: "GET" })
   );
 
 const ShareFields = {
-  docId: Schema.String,
-  subjectDid: Schema.String,
+  ...SharedDocFields,
+  subjectDid: Did,
   role: Schema.Literals(["editor", "commenter", "viewer"]),
 };
 
@@ -288,33 +287,21 @@ export const shareDoc = createServerFn({ method: "POST" })
         const habitat = yield* Habitat;
         const db = yield* Database;
         const { relation, onComments } = ROLE_TO_GRANT[data.role];
-        const space = onComments ? commentsSpaceUri(data.docId) : data.docId;
+        const spaces = grantSpaces(data.docId);
+        const space = spaces.find((s) => s.onComments === onComments)?.space;
         if (!space) return yield* new BadRequest({ message: "Invalid doc" });
 
-        if (onComments) {
-          yield* attempt(did, "docs.ensureCommentsSpace", () =>
-            ensureCommentsSpace(habitat.client(did), data.docId, {
-              ownerDid: org,
-            }),
-          );
-        }
-        const { uri } = yield* habitat.call<{ uri: string }>(
+        if (onComments) yield* ensureCommentsSpace(data.docId, org);
+        const { uri } = yield* habitat.xrpc(
           org,
-          "network.habitat.relationship.setUserRelation",
-          "POST",
-          { subject: data.subjectDid, relation, space },
+          relationship.setUserRelation.main,
+          { body: { subject: data.subjectDid, relation, space } },
         );
         // Clear the grant on the other space, written after the new one so
         // the subject is never briefly without access.
-        const stale = grantSpaces(data.docId).find((s) => s.space !== space);
+        const stale = spaces.find((s) => s.space !== space);
         const staleUri = stale
-          ? yield* attempt(org, "docs.deleteUserGrant", () =>
-              deleteUserGrant(
-                habitat.client(org),
-                stale.space,
-                data.subjectDid,
-              ),
-            )
+          ? yield* deleteUserGrant(org, stale.space, data.subjectDid)
           : undefined;
         // Update the mirror now rather than waiting on the syncer, so the
         // doc shows up in the subject's list right away.
@@ -337,7 +324,7 @@ export const shareDoc = createServerFn({ method: "POST" })
   );
 
 export const revokeDocAccess = createServerFn({ method: "POST" })
-  .validator(orgInput({ docId: Schema.String, subjectDid: Schema.String }))
+  .validator(orgInput({ ...SharedDocFields, subjectDid: Did }))
   .handler(
     orgFn("docs.revoke", ({ did, org }, data) =>
       Effect.gen(function* () {
@@ -347,14 +334,11 @@ export const revokeDocAccess = createServerFn({ method: "POST" })
             message: "Only editors can change who has access",
           });
         }
-        const habitat = yield* Habitat;
         const db = yield* Database;
         // Sweep both spaces: leaving a stale grant on either would keep
         // access alive.
         for (const { space } of grantSpaces(data.docId)) {
-          const uri = yield* attempt(org, "docs.deleteUserGrant", () =>
-            deleteUserGrant(habitat.client(org), space, data.subjectDid),
-          );
+          const uri = yield* deleteUserGrant(org, space, data.subjectDid);
           if (uri) yield* Effect.promise(() => deleteDocAccess(db, uri));
         }
       }),
@@ -370,31 +354,26 @@ const ORG_ROLE_TO_RELATION: Record<"editor" | "viewer", "writer" | "reader"> = {
   viewer: "reader",
 };
 
-interface SpaceRelationView {
-  uri: string;
-  subject: string;
-  relation: string;
-}
-
 // groupRelation finds the doc's spaceRelation naming the group's members
 // space, the record behind "share with everyone in the group".
 const groupRelation = Effect.fn("docs.groupRelation")(function* (
-  org: string,
-  docId: string,
+  org: DidString,
+  docId: SpaceRefString,
 ) {
   const habitat = yield* Habitat;
-  const { relations } = yield* habitat.call<{ relations: SpaceRelationView[] }>(
+  const { relations } = yield* habitat.xrpc(
     org,
-    "network.habitat.relationship.listRelations",
-    "GET",
-    { space: docId, subjectType: "space" },
+    relationship.listRelations.main,
+    { params: { space: docId, subjectType: "space" } },
   );
   const members = groupMembersSpace(org);
-  return relations.find((r) => r.subject === members);
+  return relations
+    .filter((r) => relationship.listRelations.spaceRelationView.isTypeOf(r))
+    .find((r) => r.subject === members);
 });
 
 export const getDocOrgAccess = createServerFn({ method: "GET" })
-  .validator(orgInput(DocFields))
+  .validator(orgInput(SharedDocFields))
   .handler(
     orgFn("docs.groupAccess", ({ org }, data) =>
       Effect.gen(function* () {
@@ -410,7 +389,7 @@ export const getDocOrgAccess = createServerFn({ method: "GET" })
 export const shareDocWithOrg = createServerFn({ method: "POST" })
   .validator(
     orgInput({
-      docId: Schema.String,
+      ...SharedDocFields,
       role: Schema.Literals(["editor", "viewer"]),
     }),
   )
@@ -425,15 +404,16 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
         }
         const habitat = yield* Habitat;
         const db = yield* Database;
-        const { uri } = yield* habitat.call<{ uri: string }>(
+        const { uri } = yield* habitat.xrpc(
           org,
-          "network.habitat.relationship.setSpaceRelation",
-          "POST",
+          relationship.setSpaceRelation.main,
           {
-            subject: groupMembersSpace(org),
-            subjectRole: "reader",
-            relation: ORG_ROLE_TO_RELATION[data.role],
-            space: data.docId,
+            body: {
+              subject: groupMembersSpace(org),
+              subjectRole: "reader",
+              relation: ORG_ROLE_TO_RELATION[data.role],
+              space: data.docId,
+            },
           },
         );
         yield* Effect.promise(() =>
@@ -449,7 +429,7 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
   );
 
 export const revokeDocOrgAccess = createServerFn({ method: "POST" })
-  .validator(orgInput(DocFields))
+  .validator(orgInput(SharedDocFields))
   .handler(
     orgFn("docs.unshareWithGroup", ({ did, org }, data) =>
       Effect.gen(function* () {
@@ -462,14 +442,9 @@ export const revokeDocOrgAccess = createServerFn({ method: "POST" })
         if (!relation) return;
         const habitat = yield* Habitat;
         const db = yield* Database;
-        yield* habitat.call(
-          org,
-          "network.habitat.relationship.deleteRelation",
-          "POST",
-          {
-            uri: relation.uri,
-          },
-        );
+        yield* habitat.xrpc(org, relationship.deleteRelation.main, {
+          body: { uri: relation.uri },
+        });
         yield* Effect.promise(() => deleteDocOrgAccess(db, relation.uri));
       }),
     ),
@@ -515,7 +490,7 @@ export const listComments = createServerFn({ method: "GET" })
   );
 
 const requireCommenter = Effect.fn("docs.requireCommenter")(function* (
-  did: string,
+  did: DidString,
   docId: string,
 ) {
   if (!canComment(yield* roleOn(did, docId))) {
@@ -540,19 +515,15 @@ export const createComment = createServerFn({ method: "POST" })
     orgFn("docs.createComment", ({ did, org }, data) =>
       Effect.gen(function* () {
         yield* requireCommenter(did, data.docId);
-        const habitat = yield* Habitat;
         const db = yield* Database;
         const doc = yield* Effect.promise(() => docByUri(db, data.docId));
-        const ownerDid = doc?.ownerDid ?? org;
-        return yield* attempt(did, "docs.writeComment", () =>
-          writeComment(habitat.client(did), db, did, data.docId, {
-            body: data.body,
-            anchorStart: data.anchorStart,
-            anchorEnd: data.anchorEnd,
-            quotedText: data.quotedText,
-            ownerDid,
-          }),
-        );
+        return yield* writeComment(did, data.docId, {
+          body: data.body,
+          anchorStart: data.anchorStart,
+          anchorEnd: data.anchorEnd,
+          quotedText: data.quotedText,
+          ownerDid: doc && isValidDid(doc.ownerDid) ? doc.ownerDid : org,
+        });
       }),
     ),
   );
@@ -566,14 +537,10 @@ export const createReply = createServerFn({ method: "POST" })
     orgFn("docs.createReply", ({ did }, data) =>
       Effect.gen(function* () {
         yield* requireCommenter(did, data.docId);
-        const habitat = yield* Habitat;
-        const db = yield* Database;
-        return yield* attempt(did, "docs.writeReply", () =>
-          writeReply(habitat.client(did), db, did, data.docId, {
-            comment: data.comment,
-            body: data.body,
-          }),
-        );
+        return yield* writeReply(did, data.docId, {
+          comment: data.comment,
+          body: data.body,
+        });
       }),
     ),
   );
@@ -591,12 +558,7 @@ export const deleteComment = createServerFn({ method: "POST" })
     runEffect(
       "docs.deleteComment",
       Effect.gen(function* () {
-        const did = yield* currentMember;
-        const habitat = yield* Habitat;
-        const db = yield* Database;
-        yield* attempt(did, "docs.removeComment", () =>
-          removeComment(habitat.client(did), db, did, data.uri),
-        );
+        yield* removeComment(yield* currentMember, data.uri);
       }),
     ),
   );
@@ -607,12 +569,7 @@ export const deleteReply = createServerFn({ method: "POST" })
     runEffect(
       "docs.deleteReply",
       Effect.gen(function* () {
-        const did = yield* currentMember;
-        const habitat = yield* Habitat;
-        const db = yield* Database;
-        yield* attempt(did, "docs.removeReply", () =>
-          removeReply(habitat.client(did), db, did, data.uri),
-        );
+        yield* removeReply(yield* currentMember, data.uri);
       }),
     ),
   );

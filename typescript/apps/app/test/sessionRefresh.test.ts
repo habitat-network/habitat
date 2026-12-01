@@ -8,7 +8,6 @@ import { DrizzleSessionStore } from "internal/oauthClient";
 import { getDb } from "@/db";
 import { oauthSessions } from "@/db/schema";
 import { sessionAgent } from "@/server/sessions";
-import { warmHabitat } from "./warmHabitat";
 
 // The session host with the real OAuth client (no fakeOAuth here) against a
 // fake pear: identity, authorization server metadata, a token endpoint that
@@ -16,8 +15,6 @@ import { warmHabitat } from "./warmHabitat";
 
 const PEAR = env.APP_HABITAT_URL;
 const DID = "did:plc:abcdefghijklmnopqrstuvwx";
-
-beforeAll(warmHabitat, 60_000);
 
 let refreshes: string[];
 // The refresh token pear currently accepts; using any other fails, as a

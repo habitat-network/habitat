@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test";
+import { org } from "api";
 import { Effect, Exit, Layer } from "effect";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
@@ -27,11 +28,8 @@ import {
   putGroupRecord,
 } from "@/server/groupWrites";
 import { managers, TEST_DID_HEADER, TEST_MANAGER_HEADER } from "./fakeOAuth";
-import { warmHabitat } from "./warmHabitat";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
-
-beforeAll(warmHabitat, 60_000);
 
 const ORG = "did:web:org.example";
 const MEMBER = "did:web:alice.example";
@@ -55,8 +53,22 @@ beforeEach(async () => {
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
+const CID = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
+
+// What pear answers a successful write with, by method.
+const OK: Record<string, object> = {
+  "/xrpc/com.atproto.space.putRecord": {
+    uri: `${META}/${ORG}/org.atgrp.about/self`,
+    cid: CID,
+  },
+  "/xrpc/com.atproto.space.createSpace": {
+    space: `at:space/${MEMBER}/org.atgrp.inbox/self`,
+  },
+  "/xrpc/org.atgrp.requestJoin": { status: "admitted" },
+};
+
 // answer records every call to pear and answers it with respond's result,
-// or an empty 200.
+// or a successful write.
 function answer(respond: (path: string) => Response | undefined = () => {}) {
   server.use(
     http.all("http://pds.test/xrpc/*", async ({ request }) => {
@@ -68,7 +80,7 @@ function answer(respond: (path: string) => Response | undefined = () => {}) {
         manager: request.headers.get(TEST_MANAGER_HEADER),
         body: text ? (JSON.parse(text) as Record<string, unknown>) : null,
       });
-      return respond(path) ?? HttpResponse.json({});
+      return respond(path) ?? HttpResponse.json(OK[path] ?? {});
     }),
   );
 }
@@ -91,7 +103,7 @@ describe("putGroupRecord", () => {
     managers.add(`${MEMBER}|${ORG}`);
     answer();
     const exit = await run(
-      putGroupRecord(MEMBER, ORG, META, "org.atgrp.about", "self", {
+      putGroupRecord(MEMBER, ORG, META, org.atgrp.about.main, "self", {
         displayName: "Gardeners",
       }),
     );
@@ -115,7 +127,9 @@ describe("putGroupRecord", () => {
   it("fails NotManaging, without writing, when the member hasn't authorized a session", async () => {
     answer();
     const exit = await run(
-      putGroupRecord(MEMBER, ORG, META, "org.atgrp.about", "self", {}),
+      putGroupRecord(MEMBER, ORG, META, org.atgrp.about.main, "self", {
+        displayName: "Gardeners",
+      }),
     );
     expect(exit).toMatchObject({
       _tag: "Failure",
@@ -132,7 +146,9 @@ describe("putGroupRecord", () => {
     });
     answer();
     const exit = await run(
-      putGroupRecord(MEMBER, ORG, META, "org.atgrp.about", "self", {}),
+      putGroupRecord(MEMBER, ORG, META, org.atgrp.about.main, "self", {
+        displayName: "Gardeners",
+      }),
     );
     expect(Exit.isSuccess(exit)).toBe(true);
     expect(calls.map((c) => [c.path, c.as, c.manager])).toEqual([
@@ -148,7 +164,9 @@ describe("putGroupRecord", () => {
     });
     answer();
     const exit = await run(
-      putGroupRecord(MEMBER, ORG, META, "org.atgrp.about", "self", {}),
+      putGroupRecord(MEMBER, ORG, META, org.atgrp.about.main, "self", {
+        displayName: "Gardeners",
+      }),
     );
     expect(exit).toMatchObject({
       _tag: "Failure",
@@ -196,7 +214,7 @@ describe("deleteGroupRecord", () => {
         MEMBER,
         ORG,
         `at:space/did:web:bob.example/org.atgrp.inbox/self`,
-        "org.atgrp.invite",
+        org.atgrp.invite.main,
         "3lbmvqmzo2k2a",
       ),
     );

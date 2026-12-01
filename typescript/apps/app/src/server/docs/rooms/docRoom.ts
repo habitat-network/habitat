@@ -1,11 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
-import { SpaceRef } from "@atproto/syntax";
+import { isSpaceRefString, isValidDid, SpaceRef } from "@atproto/syntax";
+import { network } from "api";
+import { Effect } from "effect";
 import * as Y from "yjs";
 import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as awarenessProtocol from "y-protocols/awareness";
-import { createHabitatClient } from "@/server/habitatClient";
+import { objectRuntime } from "@/server/effect/layers";
+import { Habitat } from "@/server/effect/services";
+import { spaceRepo } from "@/server/pear/spaceRepo";
 import { renderDoc } from "@/lib/render";
 import { docByUri, getDb, upsertDoc } from "@/db";
 
@@ -17,9 +21,38 @@ import { docByUri, getDb, upsertDoc } from "@/db";
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
 
-const CRDT_COLLECTION = "network.habitat.docs.crdt";
-const MARKDOWN_COLLECTION = "network.habitat.docs.markdown";
-const SELF = "self";
+const { crdt, markdown } = network.habitat.docs;
+
+// publish writes the doc's state to did's own repo in space: the merged
+// Yjs state as a blob in its crdt record and, for the owner's canonical
+// copy, the rendered markdown beside it.
+const publish = Effect.fn("DocRoom.publish")(function* (
+  did: string,
+  space: string,
+  state: Uint8Array,
+  rendered?: { title: string; markdown: string },
+) {
+  // A room's identity comes from a checked connection or createDoc, so this
+  // holds; retrying a doc that isn't one wouldn't help.
+  if (!isValidDid(did) || !isSpaceRefString(space)) {
+    return yield* Effect.logWarning("malformed doc", { did, space });
+  }
+  const habitat = yield* Habitat;
+  const repo = spaceRepo(habitat, did);
+  const at = { space, rkey: "self" };
+  const { blob } = yield* habitat.uploadBlob(
+    did,
+    state,
+    "application/octet-stream",
+  );
+  // The crdt lexicon says its blob is a base64 string, but the record has
+  // always carried a blob ref (which the sink reads), so it's written as is.
+  yield* repo.putRecord(crdt.$nsid, at, { blob });
+  if (rendered) {
+    const { title, markdown: content } = rendered;
+    yield* repo.put(markdown.main, at, { title, content });
+  }
+});
 
 export interface DocIdentity {
   spaceUri: string;
@@ -112,6 +145,8 @@ export function syncReplies(
 
 export class DocRoom extends DurableObject<Env> {
   private ydoc = new Y.Doc();
+  // How the room calls pear: outside a request, with its own runtime.
+  private readonly run = objectRuntime(this.env);
   private id: DocIdentity | undefined;
   // Ephemeral (cursor-position-style) presence, not persisted — a
   // hibernation eviction re-running the constructor is expected to reset
@@ -130,7 +165,7 @@ export class DocRoom extends DurableObject<Env> {
       // Registered only after the load above applies: an "updateV2"
       // listener attached earlier would fire onUpdate for this restore on
       // every cold start/hibernation wake, needlessly re-scheduling a
-      // member/owner flush (and its HabitatClient upload) for content that
+      // member/owner flush (and its blob upload) for content that
       // hasn't actually changed.
       //
       // Pushed onto `pending` rather than awaited here directly: Yjs's
@@ -471,18 +506,10 @@ export class DocRoom extends DurableObject<Env> {
   // missing everything that predates this batch.
   private async flushMember(memberDid: string): Promise<void> {
     if (!this.id) return;
-    const client = createHabitatClient(this.env, memberDid);
-    const blob = await client.uploadBlob(
-      Y.encodeStateAsUpdateV2(this.ydoc),
-      "application/octet-stream",
+    await this.run(
+      "DocRoom.flushMember",
+      publish(memberDid, this.id.spaceUri, Y.encodeStateAsUpdateV2(this.ydoc)),
     );
-    await client.call("com.atproto.space.putRecord", "POST", {
-      space: this.id.spaceUri,
-      repo: memberDid,
-      collection: CRDT_COLLECTION,
-      rkey: SELF,
-      record: { blob: blob.blob },
-    });
   }
 
   // republishCanonical writes the merged markdown + CRDT snapshot back under
@@ -496,25 +523,15 @@ export class DocRoom extends DurableObject<Env> {
     const ownerDid = this.id?.ownerDid;
     if (!this.id || !ownerDid) return;
     const rendered = renderDoc(this.ydoc);
-    const client = createHabitatClient(this.env, ownerDid);
-    const blob = await client.uploadBlob(
-      Y.encodeStateAsUpdateV2(this.ydoc),
-      "application/octet-stream",
+    await this.run(
+      "DocRoom.republish",
+      publish(
+        ownerDid,
+        this.id.spaceUri,
+        Y.encodeStateAsUpdateV2(this.ydoc),
+        rendered,
+      ),
     );
-    await client.call("com.atproto.space.putRecord", "POST", {
-      space: this.id.spaceUri,
-      repo: ownerDid,
-      collection: CRDT_COLLECTION,
-      rkey: SELF,
-      record: { blob: blob.blob },
-    });
-    await client.call("com.atproto.space.putRecord", "POST", {
-      space: this.id.spaceUri,
-      repo: ownerDid,
-      collection: MARKDOWN_COLLECTION,
-      rkey: SELF,
-      record: { title: rendered.title, content: rendered.markdown },
-    });
     const existing = await docByUri(getDb(this.env), this.id.spaceUri);
     await upsertDoc(getDb(this.env), {
       spaceUri: this.id.spaceUri,

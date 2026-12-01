@@ -1,5 +1,6 @@
 import { env as workerEnv } from "cloudflare:workers";
 import {
+  LexValidationError,
   xrpc as lexXrpc,
   XrpcError,
   type Agent,
@@ -14,7 +15,6 @@ import type { OAuthClient } from "@atproto/oauth-client";
 import { Context, Effect, Layer, Predicate } from "effect";
 import { getDb, orgConnectedBy, type Db } from "@/db";
 import { createOAuthClient } from "@/server/oauth";
-import type { HabitatClient } from "@/server/habitatClient";
 import {
   sessionAgent,
   SessionUnavailable,
@@ -139,9 +139,6 @@ export interface HabitatService {
     repo: string,
     cid: string,
   ) => Effect.Effect<Uint8Array, HabitatError | SessionExpired>;
-  // client is the same service as a Promise-based HabitatClient for the DID,
-  // for the code that isn't written as Effects (the doc helpers, comments).
-  readonly client: (did: string) => HabitatClient;
   // forManager is the same service calling through the group sessions
   // member authorized (see asManager) instead of the app's own sessions.
   readonly forManager: (member: string) => HabitatService;
@@ -187,8 +184,7 @@ export const asManager = Effect.fn("asManager")(function* (
 // makeHabitat builds the service from the Worker's bindings. Its calls are
 // made by the SessionHosts of the sessions they're made as (see sessions.ts):
 // the app's own sessions, or with a manager the group sessions that member
-// authorized (forManager). Habitat.layer provides the app's, and
-// createHabitatClient (for code outside an Effect runtime) builds its own.
+// authorized (forManager). Habitat.layer provides the app's.
 export function makeHabitat(env: Env, manager?: string): HabitatService {
   const session = (did: string) => sessionAgent(env, did, manager);
 
@@ -322,27 +318,9 @@ export function makeHabitat(env: Env, manager?: string): HabitatService {
     call: callNsid,
     uploadBlob,
     getBlob,
-    client: (did) => promiseClient(service, did),
     forManager: (member) => makeHabitat(env, member),
   };
   return service;
-}
-
-// promiseClient is the Promise view of the service for one DID. A failed
-// call rejects with the typed SessionExpired or HabitatError itself.
-export function promiseClient(
-  habitat: HabitatService,
-  did: string,
-): HabitatClient {
-  return {
-    call: (nsid, method, payload, opts) =>
-      Effect.runPromise(habitat.call(did, nsid, method, payload, opts)),
-    uploadBlob: (bytes, mimeType) =>
-      Effect.runPromise(habitat.uploadBlob(did, bytes, mimeType)),
-    getBlob: (space, repo, cid) =>
-      Effect.runPromise(habitat.getBlob(did, space, repo, cid)),
-    asDid: (other) => promiseClient(habitat, other),
-  };
 }
 
 // methodNsid reads a lexicon method's NSID off its schema, for logs and
@@ -407,7 +385,9 @@ export function failure(
 
 // toHabitatError classifies whatever a call threw: the typed errors pass
 // through, an XrpcError from the typed client is classified like a raw
-// response, and anything else is a HabitatError with status 0.
+// response, a request the typed client won't send (it doesn't match the
+// method's schema) is the 400 pear would have answered, and anything else is
+// a HabitatError with status 0.
 export function toHabitatError(
   did: string,
   nsid: string,
@@ -434,20 +414,13 @@ export function toHabitatError(
       message: messageOf(cause),
     });
   }
+  if (cause instanceof LexValidationError) {
+    return new HabitatError({
+      nsid,
+      status: 400,
+      error: "InvalidRequest",
+      message: messageOf(cause),
+    });
+  }
   return new HabitatError({ nsid, status: 0, message: messageOf(cause) });
-}
-
-// attempt runs Promise-based code that calls the Habitat instance (the
-// helpers ported from Chalk and Drop) as an Effect, classifying what it
-// throws the same way Habitat's own calls are: SessionExpired for a lapsed
-// session, HabitatError for anything else.
-export function attempt<A>(
-  did: string,
-  label: string,
-  f: () => Promise<A>,
-): Effect.Effect<A, HabitatError | SessionExpired> {
-  return Effect.tryPromise({
-    try: f,
-    catch: (cause) => toHabitatError(did, label, cause),
-  }).pipe(Effect.withSpan(label));
 }

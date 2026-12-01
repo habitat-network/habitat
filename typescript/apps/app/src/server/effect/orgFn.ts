@@ -1,4 +1,4 @@
-import type { DidString } from "@atproto/syntax";
+import { isValidDid, type DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
 import { requireOrg } from "./member";
 import { type Program, runEffect } from "./run";
@@ -21,6 +21,11 @@ import { type Program, runEffect } from "./run";
 // server function's validator and handler from the client bundle, and with
 // them every use of this module, which reaches server-only services; it
 // must only ever be used inside them.
+
+// Did decodes a DID-shaped string as a DidString.
+export const Did = Schema.String.pipe(
+  Schema.refine((s): s is DidString => isValidDid(s)),
+);
 
 // OrgInput is the input every group-scoped server function takes.
 export const OrgInput = Schema.Struct({ org: Schema.String });

@@ -1,6 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { warmHabitat } from "./warmHabitat";
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocRoom } from "../src/server/docs/rooms/docRoom";
 import { runAlarmNow } from "./docRoomAlarm";
@@ -10,14 +9,21 @@ import { getDb, docByUri, upsertDoc } from "../src/db";
 
 const URI = "at:space/did:web:alice.example/network.habitat.docs/pub";
 
-beforeAll(warmHabitat, 60_000);
+// pear's answer to a putRecord.
+const PUT = {
+  uri: `${URI}/did:web:alice.example/network.habitat.docs.crdt/self`,
+  cid: "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm",
+};
 
 const fetchMock = vi.fn();
 beforeEach(async () => {
   fetchMock.mockReset();
-  fetchMock.mockImplementation(
-    async () =>
-      new Response(JSON.stringify({ blob: { ref: { $link: "c" } }, cid: "c" })),
+  fetchMock.mockImplementation(async (url: unknown) =>
+    Response.json(
+      String(url).includes("uploadBlob")
+        ? { blob: { ref: { $link: "c" } }, cid: "c" }
+        : PUT,
+    ),
   );
   vi.stubGlobal("fetch", fetchMock);
   await env.DB.exec("DELETE FROM docs");
