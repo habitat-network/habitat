@@ -1,4 +1,5 @@
 import { Effect, Layer } from "effect";
+import { SpaceReads } from "@/server/spaceReads";
 import { OrgStreams } from "@/server/stream";
 import { AppEnv, Database, Habitat, OAuth } from "./services";
 
@@ -18,14 +19,17 @@ import { AppEnv, Database, Habitat, OAuth } from "./services";
 // on it, burning CPU and allocating until the isolate runs out of memory.
 // (Calls as a session don't have the problem: their SessionHost's client
 // lives in a Durable Object, which keeps running after the request that
-// started a restore has gone.)
+// started a restore has gone.) SpaceReads caches resolved identities and
+// space credentials, minted with the request's sessions, for the request.
 
 export const IsolateLayer = Layer.mergeAll(
   Database.layer,
   OrgStreams.layer,
 ).pipe(Layer.provideMerge(AppEnv.layer));
 
-export const RequestLayer = Layer.mergeAll(Habitat.layer, OAuth.layer);
+export const RequestLayer = SpaceReads.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(Habitat.layer, OAuth.layer)),
+);
 
 export type RequestServices = Layer.Success<typeof RequestLayer>;
 

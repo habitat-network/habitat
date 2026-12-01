@@ -11,7 +11,11 @@ import {
 import { runEffect } from "@/server/effect/run";
 import { asManager, Database, OAuth } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
-import { readRepoRecordIfReadable, withSpaceReader } from "@/server/spaceReads";
+import {
+  listRepoRecords,
+  listSpaceWriters,
+  readRepoRecordIfReadable,
+} from "@/server/spaceReads";
 import {
   ensureInbox,
   joinAtgrp,
@@ -250,28 +254,30 @@ interface InboxInvite {
 
 // listInboxRecords lists the invites in the member's inbox: the writers from
 // the PDS, then each group's current invite records from its host.
-const listInboxRecords = (did: string, space: string) =>
-  withSpaceReader(did, async (reader) => {
-    const { repos } = await reader.listWriters(space);
-    const groups = repos.flatMap((r) =>
-      "data" in r && r.repo !== did ? [r.repo] : [],
-    );
-    const perGroup = await Promise.all(
-      groups.map(async (org) => {
-        const records = await reader.listRecords(
-          space,
-          org,
-          atgrp.INVITE_COLLECTION,
-        );
-        return records.map((r): InboxInvite => ({
-          org,
-          rkey: r.rkey,
-          value: (r.value ?? {}) as Record<string, unknown>,
-        }));
-      }),
-    );
-    return perGroup.flat();
-  });
+const listInboxRecords = Effect.fn("listInboxRecords")(function* (
+  did: string,
+  space: string,
+) {
+  const writers = yield* listSpaceWriters(did, space);
+  const groups = writers.flatMap((r) =>
+    "data" in r && r.repo !== did ? [r.repo] : [],
+  );
+  const perGroup = yield* Effect.forEach(
+    groups,
+    (org) =>
+      listRepoRecords(did, space, org, atgrp.INVITE_COLLECTION).pipe(
+        Effect.map((records) =>
+          records.map((r): InboxInvite => ({
+            org,
+            rkey: r.rkey,
+            value: (r.value ?? {}) as Record<string, unknown>,
+          })),
+        ),
+      ),
+    { concurrency: "unbounded" },
+  );
+  return perGroup.flat();
+});
 
 export const acceptInvite = createServerFn({ method: "POST" })
   .validator(

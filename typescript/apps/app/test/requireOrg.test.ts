@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { Effect, Exit } from "effect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { getDb } from "@/db";
 import { memberships } from "@/db/schema";
 import { upsertMembershipStatement } from "@/db/memberships";
@@ -8,12 +8,7 @@ import { NotAMember } from "@/server/effect/errors";
 import { CurrentSession, myOrgs, requireOrg } from "@/server/effect/member";
 import { Database, Habitat } from "@/server/effect/services";
 import { OrgStreams } from "@/server/stream";
-
-// The membership record is read from the group's host with a space
-// credential; the group's host answers that the member's record is there.
-vi.mock("@/server/spaceReads", () => ({
-  readRepoRecordIfReadable: () => Effect.succeed({ roles: ["member"] }),
-}));
+import { fakeSpaceReads } from "./fakeSpaceReads";
 
 const ORG = "did:web:org.example";
 const MEMBER = "did:plc:member";
@@ -35,6 +30,14 @@ function run<A>(
   };
   return Effect.runPromiseExit(
     effect.pipe(
+      // The membership record is read from the group's host with a space
+      // credential; the group's host answers that the member's record is
+      // there.
+      Effect.provide(
+        fakeSpaceReads({
+          getRecord: () => Effect.succeed({ roles: ["member"] }),
+        }),
+      ),
       Effect.provideService(
         OrgStreams,
         OrgStreams.of({
