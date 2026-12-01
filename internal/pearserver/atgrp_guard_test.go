@@ -64,3 +64,42 @@ func TestServerAtgrpGroupSessionWritesAreCheckedAgainstTheAuthorizer(t *testing.
 	cred.Authorizer = ""
 	require.Equal(t, http.StatusForbidden, putRole("other"))
 }
+
+func TestServerAtgrpGuardRefusesUnsupportedWriters(t *testing.T) {
+	cred := &authn.CredentialInfo{Subject: owner, Method: authn.ValidatorMethodOAuth}
+	ts := pearserver_testutil.NewTestServer(
+		t, pearserver_testutil.WithValidator(authntest.NewSuccessValidator(cred)),
+	)
+	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
+		t.Context(),
+		atgrp.CreateGroupInput{
+			Handle:  "gardeners",
+			Creator: owner,
+			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		},
+	)
+	require.NoError(t, err)
+	members := atgrp.MembersSpace(group)
+
+	write := func(repo syntax.DID) int {
+		body, err := json.Marshal(map[string]any{
+			"space": members.String(), "repo": repo.String(),
+			"collection": atgrp.RoleCollection, "rkey": "helper",
+			"record": map[string]any{"$type": atgrp.RoleCollection},
+		})
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		ts.Server.PutRecord(w, httptest.NewRequest(
+			http.MethodPost, "/xrpc/com.atproto.space.putRecord", bytes.NewReader(body),
+		))
+		return w.Code
+	}
+
+	// The group writes only through an OAuth session.
+	cred.Subject, cred.Method = group, authn.ValidatorMethodServiceAuth
+	require.Equal(t, http.StatusForbidden, write(group))
+
+	// A member in their own name writes nothing but a confirmation.
+	cred.Subject, cred.Method = owner, authn.ValidatorMethodOAuth
+	require.Equal(t, http.StatusForbidden, write(owner))
+}
