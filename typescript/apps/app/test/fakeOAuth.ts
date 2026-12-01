@@ -16,7 +16,7 @@ export const TEST_MANAGER_HEADER = "X-Test-Manager";
 // managers lists the members holding a group session, as "member|group".
 // A test adds to it to let a member manage a group.
 export const managers = new Set<string>();
-export const OAUTH_SCOPE = "atproto";
+export const scopeFor = () => "atproto";
 
 export const authorize = vi.fn(
   async (_hint: string, _opts?: unknown) =>

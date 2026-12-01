@@ -15,11 +15,7 @@ import { readGroupProfile } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
 import { DrizzleStateStore } from "internal/oauthClient";
-import {
-  OAUTH_SCOPE,
-  createOAuthClient,
-  resolveIdentity,
-} from "@/server/oauth";
+import { scopeFor, createOAuthClient, resolveIdentity } from "@/server/oauth";
 import { followOrg } from "@/server/stream";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
@@ -39,7 +35,7 @@ const authorize = Effect.fn("authorize")(function* (
   const url = yield* Effect.tryPromise({
     try: () =>
       oauth.authorize(loginHint, {
-        scope: OAUTH_SCOPE,
+        scope: scopeFor(state.kind),
         state: JSON.stringify(state),
         prompt,
       }),

@@ -42,10 +42,10 @@ export async function startLogin(
   loginHint: string,
   state: OAuthAppState = { kind: "member" },
 ): Promise<string> {
-  const { createOAuthClient, OAUTH_SCOPE } = await import("./oauth");
+  const { createOAuthClient, scopeFor } = await import("./oauth");
   try {
     const url = await createOAuthClient(env).authorize(loginHint, {
-      scope: OAUTH_SCOPE,
+      scope: scopeFor(state.kind),
       state: JSON.stringify(state),
     });
     return url.toString();
