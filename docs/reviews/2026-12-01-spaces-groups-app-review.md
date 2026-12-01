@@ -52,6 +52,7 @@ Two reference caveats:
 | §7 E4 and E1 | #1671 | One per-request layer (`effect/layers.ts`). A `SpaceReads` service over the `spaceSync` Effect services replaces `withSpaceReader`, so credentials and identities are shared per request. An expired session while minting a delegation now signs the member out. App source net +235, mostly explicit error mapping in `spaceReads.ts` |
 | §6.5 and §6.2 | #1674 | `orgInput`/`orgFn` replace ~40 hand-written `requireOrg` preambles. `GroupSnapshots` reads roles, memberships and confirmations at most once per request. Members page: confirmation reads 4N→3N, profile fetches 2N→N. App source −124 |
 | §6.6, in part | #1672 (not from this review) | The app's proxy service id is `#atgrp` instead of `#habitat` |
+| §4.3 `listBlobs` | this PR | `com.atproto.space.listBlobs` is registered and served by pear, paged by cid |
 
 **Current sizes on main.**
 - Go, non-test lines: `spaces` 4,079 (was 4,302), `pearserver` 7,336 (was 7,376), `atgrp` 3,772, `spacepolicy` 2,143, `opensocial` 1,536.
