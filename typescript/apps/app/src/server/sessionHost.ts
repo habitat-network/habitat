@@ -1,12 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { OAuthClient } from "@atproto/oauth-client";
 import { instanceProxy } from "./habitatClient";
-import {
-  HOST_DID,
-  HOST_MANAGER,
-  HOST_TARGET,
-  HOST_UNAVAILABLE,
-} from "./sessions";
+import { HOST_TARGET, HOST_UNAVAILABLE, parseHostName } from "./sessions";
 
 // SessionHost owns one OAuth session: its client, and every call made as it.
 // There is one per session (named by hostName), so the session's refresh
@@ -17,26 +12,35 @@ import {
 // (authorize/callback) and out (revoke) stay with the request's own client,
 // which writes the same D1 rows the host reads.
 export class SessionHost extends DurableObject<Env> {
-  private client: OAuthClient | undefined;
+  // The session this host is for, read off the name it was addressed by.
+  private readonly did: string;
+  private readonly manager: string | undefined;
+  private client: Promise<OAuthClient>;
 
-  // oauth is this host's one client, built on first use.
-  private async oauth(manager: string | null): Promise<OAuthClient> {
-    if (!this.client) {
-      const { createOAuthClient } = await import("./oauth");
-      this.client = createOAuthClient(this.env, manager ?? undefined);
-    }
-    return this.client;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    if (!ctx.id.name) throw new Error("a SessionHost needs a name");
+    ({ did: this.did, manager: this.manager } = parseHostName(ctx.id.name));
+    this.client = this.newClient();
+  }
+
+  // newClient builds the host's one OAuth client. The module is imported
+  // here rather than at the top so the Worker entry (which exports this
+  // class) doesn't evaluate it until a session is used.
+  private async newClient(): Promise<OAuthClient> {
+    const { createOAuthClient } = await import("./oauth");
+    return createOAuthClient(this.env, this.manager);
   }
 
   // restore restores the session, refreshing it if it's about to expire. A
-  // restore that fails drops the client: it dedupes restores through a map
-  // of pending promises, and a start over is the surest way to be rid of one
-  // that was left behind.
-  private async restore(did: string, manager: string | null) {
+  // restore that fails starts the client over: it dedupes restores through a
+  // map of pending promises, and a fresh one is the surest way to be rid of
+  // one that was left behind.
+  private async restore() {
     try {
-      return await (await this.oauth(manager)).restore(did);
+      return await (await this.client).restore(this.did);
     } catch (err) {
-      this.client = undefined;
+      this.client = this.newClient();
       throw err;
     }
   }
@@ -44,12 +48,9 @@ export class SessionHost extends DurableObject<Env> {
   // status says whether the session can be restored: its issuer if so, or
   // why not. (A failure is an answer rather than a throw, so it crosses to
   // the caller as plain data.)
-  async status(
-    did: string,
-    manager: string | null,
-  ): Promise<{ issuer?: string } | { unavailable: string }> {
+  async status(): Promise<{ issuer?: string } | { unavailable: string }> {
     try {
-      const session = await this.restore(did, manager);
+      const session = await this.restore();
       return { issuer: session.serverMetadata?.issuer };
     } catch (err) {
       return { unavailable: describe(err) };
@@ -62,11 +63,10 @@ export class SessionHost extends DurableObject<Env> {
   // own fetchHandler takes.
   async fetch(request: Request): Promise<Response> {
     const target = request.headers.get(HOST_TARGET);
-    const did = request.headers.get(HOST_DID);
-    if (!target || !did) return new Response("bad request", { status: 400 });
+    if (!target) return new Response("bad request", { status: 400 });
     let session;
     try {
-      session = await this.restore(did, request.headers.get(HOST_MANAGER));
+      session = await this.restore();
     } catch (err) {
       return new Response(describe(err), {
         status: 401,
@@ -74,14 +74,7 @@ export class SessionHost extends DurableObject<Env> {
       });
     }
     const headers = new Headers(request.headers);
-    for (const name of [
-      HOST_TARGET,
-      HOST_DID,
-      HOST_MANAGER,
-      "content-length",
-    ]) {
-      headers.delete(name);
-    }
+    for (const name of [HOST_TARGET, "content-length"]) headers.delete(name);
     // Route network.habitat.* methods to the app's instance when the session
     // signed in somewhere else (see instanceProxy).
     const nsid = /^\/xrpc\/([^/?]+)/.exec(target)?.[1];

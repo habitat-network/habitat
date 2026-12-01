@@ -40,10 +40,25 @@ export function hostName(did: string, manager?: string): string {
   return `${manager ? managerNamespace(manager) : ""}|${did}`;
 }
 
-// Headers on the requests the Worker side sends its host.
+// parseHostName is hostName's inverse: the session a host was named for.
+export function parseHostName(name: string): {
+  did: string;
+  manager?: string;
+} {
+  const bar = name.indexOf("|");
+  const namespace = name.slice(0, bar);
+  const prefix = managerNamespace("");
+  return {
+    did: name.slice(bar + 1),
+    manager: namespace.startsWith(prefix)
+      ? namespace.slice(prefix.length)
+      : undefined,
+  };
+}
+
+// The header on the requests the Worker side sends its host that names what
+// to call: a path on the session's server, or an absolute URL.
 export const HOST_TARGET = "x-session-target";
-export const HOST_DID = "x-session-did";
-export const HOST_MANAGER = "x-session-manager";
 // Set on a host's reply when the session is unavailable (the body is the
 // message), as opposed to an answer from the server the call was for.
 export const HOST_UNAVAILABLE = "x-session-unavailable";
@@ -60,7 +75,7 @@ export function sessionAgent(
   const host = () =>
     env.SESSIONS.get(env.SESSIONS.idFromName(hostName(did, manager)));
   const status = async () => {
-    const res = await host().status(did, manager ?? null);
+    const res = await host().status();
     if ("unavailable" in res) throw new SessionUnavailable(res.unavailable);
     return res;
   };
@@ -69,8 +84,6 @@ export function sessionAgent(
     async fetchHandler(path, init) {
       const request = new Request(HOST_ORIGIN, init);
       request.headers.set(HOST_TARGET, path);
-      request.headers.set(HOST_DID, did);
-      if (manager) request.headers.set(HOST_MANAGER, manager);
       const res = await host().fetch(request);
       if (res.headers.has(HOST_UNAVAILABLE)) {
         throw new SessionUnavailable(await res.text());
