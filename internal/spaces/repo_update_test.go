@@ -11,7 +11,7 @@ import (
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
-func remoteWrite(t *testing.T, s spaces.Store, rkey syntax.RecordKey, x int) {
+func remoteWrite(t *testing.T, s *spaces.Store, rkey syntax.RecordKey, x int) {
 	t.Helper()
 	_, err := s.ApplyRemoteWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
 		Action:     spaces.WriteCreate,

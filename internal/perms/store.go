@@ -130,13 +130,13 @@ type Store interface {
 type store struct {
 	db         *gorm.DB
 	fga        fgastore.Store
-	spaces     spaces.Store
+	spaces     *spaces.Store
 	opensocial OpenSocialStore
 }
 
 func NewStore(
 	db *gorm.DB,
-	spaces spaces.Store,
+	spaces *spaces.Store,
 	fga fgastore.Store,
 	opensocialStore OpenSocialStore,
 ) *store {

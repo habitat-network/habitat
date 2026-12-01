@@ -59,7 +59,7 @@ func newTestStoreWithOpensocial(t *testing.T) (*store, *opensocial_testutil.Test
 // the spaces store, which requires the space to already exist.
 func newSpace(
 	t *testing.T,
-	sp spaces.Store,
+	sp *spaces.Store,
 	spaceType syntax.NSID,
 	skey string,
 ) habitat_syntax.SpaceURI {

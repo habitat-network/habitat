@@ -37,7 +37,7 @@ var (
 type testManager struct {
 	*manager.Manager
 	lifecycle *spacepolicy.Lifecycle
-	spaces    spaces.Store
+	spaces    *spaces.Store
 	perms     perms.Store
 }
 
@@ -80,7 +80,7 @@ func newTestStore(t *testing.T) *testManager {
 func buildManager(
 	t *testing.T,
 	db *gorm.DB,
-	spacesStore spaces.Store,
+	spacesStore *spaces.Store,
 	permsStore perms.Store,
 ) *testManager {
 	t.Helper()

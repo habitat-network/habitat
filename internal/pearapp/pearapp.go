@@ -63,7 +63,7 @@ type App struct {
 	WebhookClient   *http.Client
 	BlobBucket      *blob.Bucket
 	BlobStore       spaces.BlobStore
-	SpacesStore     spaces.Store
+	SpacesStore     *spaces.Store
 	OpensocialStore *opensocial.Store
 	EmailResolver   *habitat_identity.EmailResolver
 	OAuthServer     *oauthserver.OAuthServer
@@ -127,7 +127,7 @@ func New(
 	notifier *notify.Deliverer,
 	blobBucket *blob.Bucket,
 	blobStore spaces.BlobStore,
-	spacesStore spaces.Store,
+	spacesStore *spaces.Store,
 	opensocialStore *opensocial.Store,
 	emailResolver *habitat_identity.EmailResolver,
 	oauthServer *oauthserver.OAuthServer,

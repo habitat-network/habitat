@@ -69,7 +69,7 @@ func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // setupStores builds a spaces.Store and a perms.Store sharing the same
 // throwaway DB and an in-memory FGA store, mirroring how cmd/pear/main.go
 // wires them together.
-func setupStores(t *testing.T) (spaces.Store, perms.Store) {
+func setupStores(t *testing.T) (*spaces.Store, perms.Store) {
 	t.Helper()
 	db := pear_testutil.NewPearDB(t)
 	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
@@ -85,7 +85,7 @@ func setupStores(t *testing.T) (spaces.Store, perms.Store) {
 }
 
 // enforcerFor returns the space policy enforcer over spacesStore and permStore.
-func enforcerFor(t *testing.T, spacesStore spaces.Store, permStore perms.Store) SpaceAuthorizer {
+func enforcerFor(t *testing.T, spacesStore *spaces.Store, permStore perms.Store) SpaceAuthorizer {
 	t.Helper()
 	db := db_testutil.NewDB(t, memberspace.Models())
 	_, enforcer, err := policies.NewHosted(

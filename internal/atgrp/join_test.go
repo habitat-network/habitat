@@ -14,7 +14,7 @@ import (
 
 const joiner = syntax.DID("did:plc:joiner")
 
-func newGroup(t *testing.T, policy JoinPolicy) (*Store, spaces.Store, syntax.DID) {
+func newGroup(t *testing.T, policy JoinPolicy) (*Store, *spaces.Store, syntax.DID) {
 	t.Helper()
 	p, store, repo := newProvisioner(t)
 	group, err := p.CreateGroup(t.Context(), CreateGroupInput{
@@ -31,7 +31,7 @@ func newGroup(t *testing.T, policy JoinPolicy) (*Store, spaces.Store, syntax.DID
 // inbox if needed, and returns its URI.
 func putInvite(
 	t *testing.T,
-	repo spaces.Store,
+	repo *spaces.Store,
 	group, member syntax.DID,
 	key syntax.RecordKey,
 	expires string,
@@ -59,7 +59,7 @@ func putInvite(
 func inviteAndJoin(
 	t *testing.T,
 	store *Store,
-	repo spaces.Store,
+	repo *spaces.Store,
 	group, member syntax.DID,
 	key syntax.RecordKey,
 ) {
@@ -163,7 +163,7 @@ func TestLeaveKeepsTheLastAdministrator(t *testing.T) {
 
 // writerDIDs lists the repos of space other than the group's own.
 func writerDIDs(
-	t *testing.T, repo spaces.Store, space habitat_syntax.SpaceURI, group syntax.DID,
+	t *testing.T, repo *spaces.Store, space habitat_syntax.SpaceURI, group syntax.DID,
 ) []syntax.DID {
 	t.Helper()
 	repos, err := repo.ListRepos(t.Context(), space)

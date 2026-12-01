@@ -72,7 +72,7 @@ func migrate(ctx context.Context, cmd *cli.Command) error {
 // that isn't available yet.
 type taskEnv struct {
 	DB     *gorm.DB
-	Spaces spaces.Store
+	Spaces *spaces.Store
 	Access search.AccessSource
 	Blobs  spaces.BlobStore
 	// Search is nil where search isn't configured (no --meilisearch_url), so

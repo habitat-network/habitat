@@ -18,7 +18,7 @@ import (
 
 type TestStore struct {
 	*opensocial.Store
-	SpaceStore spaces.Store
+	SpaceStore *spaces.Store
 	DB         *gorm.DB
 	Hive       hive.Hive
 	BlobStore  spaces.BlobStore
@@ -30,7 +30,7 @@ func WithDB(db *gorm.DB) utils.Opt[TestStore] {
 	}
 }
 
-func WithSpaceStore(store spaces.Store) utils.Opt[TestStore] {
+func WithSpaceStore(store *spaces.Store) utils.Opt[TestStore] {
 	return func(o *TestStore) {
 		o.SpaceStore = store
 	}

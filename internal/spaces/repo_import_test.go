@@ -27,7 +27,7 @@ const (
 	postColl        = syntax.NSID("network.habitat.post")
 )
 
-func newImportSpace(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
+func newImportSpace(t *testing.T) (*spaces.Store, habitat_syntax.SpaceURI) {
 	t.Helper()
 	store := spaces_testutil.NewTestStore(t)
 	uri, err := store.CreateSpace(
@@ -43,7 +43,7 @@ func newImportSpace(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
 
 func putImport(
 	t *testing.T,
-	store spaces.Store,
+	store *spaces.Store,
 	uri habitat_syntax.SpaceURI,
 	coll syntax.NSID,
 	rkey syntax.RecordKey,
@@ -57,7 +57,7 @@ func putImport(
 }
 
 // archiveOf is the getRepo archive of importAuthor's repo in uri.
-func archiveOf(t *testing.T, store spaces.Store, uri habitat_syntax.SpaceURI) []byte {
+func archiveOf(t *testing.T, store *spaces.Store, uri habitat_syntax.SpaceURI) []byte {
 	t.Helper()
 	commit, blocks, err := store.RepoSnapshot(t.Context(), uri, importAuthor)
 	require.NoError(t, err)
