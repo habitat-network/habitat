@@ -634,6 +634,42 @@ func TestRegisterRemoteWrite_NoLocalRecords(t *testing.T) {
 	require.Empty(t, blocks)
 }
 
+// TestLocalWriteAfterRemoteWriteCommitsToItsRecords covers a repo that was
+// written here, then reported by its own PDS (a Remote row), then written
+// here again. The local records written before the remote report are still
+// served, so the new commit must cover them: a commit over only the new
+// write would never match the repo's records, and no syncer could verify it.
+func TestLocalWriteAfterRemoteWriteCommitsToItsRecords(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "moved",
+		spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	coll := syntax.NSID("network.habitat.note")
+	put := func(rkey syntax.RecordKey) {
+		t.Helper()
+		_, _, err := s.PutRecord(t.Context(), uri, alice, coll, rkey,
+			spaces_testutil.MustMarshalRecord(t, map[string]any{"k": rkey.String()}))
+		require.NoError(t, err)
+	}
+
+	put("k1")
+	put("k2")
+	require.NoError(t, s.RegisterRemoteWrite(t.Context(), uri, alice,
+		syntax.NewTIDClock(0).Next(), []byte(strings.Repeat("d", 32))))
+	put("k3")
+	require.NoError(t, s.DeleteRecord(t.Context(), uri, alice, coll, "k1"))
+
+	commit, blocks, err := s.RepoSnapshot(t.Context(), uri, alice)
+	require.NoError(t, err)
+	require.NotNil(t, commit)
+	require.Len(t, blocks, 2)
+	var held spacecommit.LtHash
+	for _, b := range blocks {
+		held.Add(spacecommit.RecordElement(b.Collection, b.Rkey, b.Cid.String()))
+	}
+	require.Equal(t, held.Sum(), commit.Data, "the commit covers the records served")
+}
+
 func TestPutAndGetRecord(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
