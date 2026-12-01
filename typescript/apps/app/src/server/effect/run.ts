@@ -11,7 +11,12 @@ import {
 import { useAppSession, type AppSessionData } from "@/server/session";
 import { type AppError, userMessage } from "./errors";
 import { CurrentSession } from "./member";
-import { AppLayer } from "./services";
+import {
+  type Habitat,
+  IsolateLayer,
+  type OAuth,
+  withRequestServices,
+} from "./services";
 
 // The bridge between TanStack Start and Effect. Server functions and server
 // routes describe their work as Effects over the app's services; runEffect
@@ -29,11 +34,12 @@ const LoggerLayer = Logger.layer([
   import.meta.env.DEV ? Logger.consolePretty() : Logger.consoleJson,
 ]);
 
-const runtime = ManagedRuntime.make(Layer.mergeAll(AppLayer, LoggerLayer));
+// One runtime per isolate for the services that are safe to share; each run
+// gets its own OAuth client and Habitat (see withRequestServices).
+const runtime = ManagedRuntime.make(Layer.mergeAll(IsolateLayer, LoggerLayer));
 
-export type AppServices = ManagedRuntime.ManagedRuntime.Services<
-  typeof runtime
->;
+export type AppServices =
+  ManagedRuntime.ManagedRuntime.Services<typeof runtime> | Habitat | OAuth;
 
 type Program<A> = Effect.Effect<A, AppError, AppServices | CurrentSession>;
 
@@ -69,6 +75,7 @@ async function execute<A>(name: string, effect: Program<A>) {
       Effect.annotateLogs({ fn: name, member: cookie.data.did ?? "anonymous" }),
       Effect.withSpan(name),
       Effect.provideService(CurrentSession, service),
+      withRequestServices,
     ),
   );
   return { exit, cookie };
@@ -174,6 +181,7 @@ export function runBackground(
       Effect.withLogSpan(name),
       Effect.annotateLogs({ fn: name }),
       Effect.withSpan(name),
+      withRequestServices,
     ),
   );
 }

@@ -22,7 +22,9 @@ async function boundedLock<T>(name: string, fn: () => T | PromiseLike<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      prev,
+      // prev may belong to a request that has since ended, and a Worker
+      // rejects awaiting it ("can never settle"): treat that as released.
+      prev.catch(() => {}),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, LOCK_WAIT_MS);
       }),

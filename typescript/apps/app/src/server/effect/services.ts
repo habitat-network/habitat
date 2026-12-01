@@ -17,10 +17,11 @@ import { createOAuthClient } from "@/server/oauth";
 import { type HabitatClient, instanceProxy } from "@/server/habitatClient";
 import { HabitatError, NotManaging, SessionExpired } from "./errors";
 
-// The services every server-side Effect in the app can ask for. They're all
-// built once per isolate from the Worker's bindings (see ./run.ts's runtime);
-// anything request-scoped (the session cookie, the signed-in member) is
-// provided per call by runEffect instead.
+// The services every server-side Effect in the app can ask for. AppEnv and
+// Database are built once per isolate from the Worker's bindings (see
+// ./run.ts's runtime); OAuth and Habitat once per request (see
+// withRequestServices), as is anything else request-scoped (the session
+// cookie, the signed-in member).
 
 // AppEnv is the Worker's bindings and vars.
 export class AppEnv extends Context.Service<AppEnv, Env>()("app/AppEnv") {
@@ -417,6 +418,36 @@ export function messageOf(cause: unknown): string {
   return messages.join(": ");
 }
 
+// IsolateLayer is what runEffect's runtime builds once per isolate: the
+// services that hold no in-flight state, so sharing them across requests is
+// safe.
+export const IsolateLayer = Database.layer.pipe(
+  Layer.provideMerge(AppEnv.layer),
+);
+
+// withRequestServices gives effect its own OAuth client, and a Habitat over
+// it, for this request alone. The client must not be shared across requests:
+// it dedupes concurrent session restores per DID through a map of pending
+// promises (CachedGetter). A Worker never settles a promise once the request
+// that created it ends, so a restore cut short by a disconnect stays pending
+// in that map forever, and every later restore of that DID in the isolate
+// spins on it (CachedGetter.get retries in a loop that swallows the error),
+// burning CPU and allocating until the isolate runs out of memory.
+export const withRequestServices = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, Exclude<Exclude<R, Habitat>, OAuth> | AppEnv> =>
+  Effect.gen(function* () {
+    const env = yield* AppEnv;
+    const oauth = createOAuthClient(env);
+    return yield* effect.pipe(
+      Effect.provideService(Habitat, makeHabitat(env, oauth)),
+      Effect.provideService(OAuth, oauth),
+    );
+  });
+
+// AppLayer is every app service in one layer, for tests: it shares one
+// OAuth client among everything that uses it, which a Worker serving
+// requests must not do (see withRequestServices).
 export const AppLayer = Habitat.layer.pipe(
   Layer.provideMerge(Layer.mergeAll(Database.layer, OAuth.layer)),
   Layer.provideMerge(AppEnv.layer),
