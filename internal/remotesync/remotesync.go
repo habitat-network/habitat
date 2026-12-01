@@ -12,8 +12,12 @@
 // other syncer. Each page asks for a MAC keyed to the writer's #atproto_kem
 // key, and the ops are folded into the writer's LtHash, which must match the
 // MAC-authenticated commit at the head of the oplog before any of them is
-// stored. A writer whose ops don't add up is rebuilt from the start of its
-// oplog.
+// stored.
+//
+// The oplog may be compacted (pear's keeps only each record's latest op), so
+// it can't be replayed from its start. A writer fetched for the first time,
+// or whose ops don't add up, is instead read whole with
+// com.atproto.space.getRepo, and followed through its oplog from there.
 package remotesync
 
 import (
@@ -72,9 +76,8 @@ type OwnerKeys interface {
 	PrivateKeyForDID(ctx context.Context, did syntax.DID) (atcrypto.PrivateKey, error)
 }
 
-// ErrInvalidOps is returned by [Syncer.Sync] when a writer's ops don't match
-// the commit its PDS authenticated, even after a rebuild from the start of
-// its oplog.
+// ErrInvalidOps is returned by [Syncer.Sync] when a writer's ops, or the repo
+// read whole, don't match the commit its PDS authenticated.
 var ErrInvalidOps = errors.New("remote ops do not match the repo's commit")
 
 const (
@@ -88,6 +91,7 @@ const (
 	// none is stored until the whole run is verified against the commit.
 	maxOps      = 100_000
 	listRepoOps = "com.atproto.space.listRepoOps"
+	getRepo     = "com.atproto.space.getRepo"
 )
 
 // repoKey names one external writer of one space.
@@ -260,14 +264,22 @@ func (s *Syncer) Sync(
 		return err
 	}
 
-	result, err := reader.fetch(ctx, remote.SyncedRev, remote.State)
-	if remote.SyncedRev != "" && (errors.Is(err, errRevNotFound) || errors.Is(err, ErrInvalidOps)) {
-		// The stored position doesn't lead to the repo's head: start over.
-		span.AddEvent(
-			"rebuild",
-			trace.WithAttributes(attribute.String("habitat.cause", err.Error())),
-		)
-		result, err = reader.fetch(ctx, "", spacecommit.LtHash{})
+	var result spaces.RemoteSync
+	if remote.SyncedRev == "" {
+		// Nothing to fetch from: the oplog may not reach back to the
+		// repo's first write, so read the repo whole.
+		result, err = reader.getRepo(ctx)
+	} else {
+		result, err = reader.fetch(ctx, remote.SyncedRev, remote.State)
+		if errors.Is(err, errRevNotFound) || errors.Is(err, ErrInvalidOps) {
+			// The stored position doesn't lead to the repo's head: read
+			// the repo whole.
+			span.AddEvent(
+				"rebuild",
+				trace.WithAttributes(attribute.String("habitat.cause", err.Error())),
+			)
+			result, err = reader.getRepo(ctx)
+		}
 	}
 	if err != nil {
 		return err
@@ -348,14 +360,16 @@ type repoReader struct {
 }
 
 // fetch reads every op after since, folding them into state, and returns
-// them once the folded state matches the repo's authenticated commit. An
-// empty since reads the whole oplog, as a rebuild.
+// them once the folded state matches the repo's authenticated commit. Each
+// op's prev is the version it replaced, which state holds only if it is the
+// repo's state at since: a compacted oplog read from further back doesn't
+// add up.
 func (r *repoReader) fetch(
 	ctx context.Context,
 	since syntax.TID,
 	state spacecommit.LtHash,
 ) (spaces.RemoteSync, error) {
-	result := spaces.RemoteSync{Rev: since, State: state, Rebuild: since == ""}
+	result := spaces.RemoteSync{Rev: since, State: state}
 	var head *spacecommit.Commit
 	for {
 		page, commit, err := r.listRepoOps(ctx, result.Rev)
@@ -406,50 +420,15 @@ func (r *repoReader) listRepoOps(
 	since syntax.TID,
 ) (comatproto.ComAtprotoSpaceListRepoOpsOutput, *spacecommit.Commit, error) {
 	var out comatproto.ComAtprotoSpaceListRepoOpsOutput
-	keyShare, secret, err := spacecommit.Encapsulate(r.kem)
-	if err != nil {
-		return out, nil, fmt.Errorf("encapsulate: %w", err)
-	}
-	wantMAC := spacecommit.FormatMACRequest(spacecommit.CommitMACType, keyShare)
-	q := url.Values{
-		// Alpha PDSes require the at:space/ form.
-		"space": {r.space.AtSpace().String()},
-		"repo":  {r.repo.String()},
-		"limit": {strconv.Itoa(pageSize)},
-	}
+	q := url.Values{"limit": {strconv.Itoa(pageSize)}}
 	if since != "" {
 		q.Set("since", since.String())
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		r.pds+"/xrpc/"+listRepoOps+"?"+q.Encode(), http.NoBody)
+	resp, keyShare, secret, err := r.do(ctx, listRepoOps, q, "application/json")
 	if err != nil {
 		return out, nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", httpsig.CredentialScheme+" "+r.credential)
-	// Repo methods are presented to the repo they name.
-	req.Header.Set(httpsig.AudienceHeader, r.repo.String())
-	req.Header.Set(spacecommit.AcceptSignatureHeader, wantMAC)
-	if err := httpsig.Sign(req, r.bindKey, "authorization", "atproto-space-audience"); err != nil {
-		return out, nil, fmt.Errorf("sign request: %w", err)
-	}
-	resp, err := r.httpc.Do(req)
-	if err != nil {
-		return out, nil, fmt.Errorf("list repo ops: %w", err)
-	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		var body struct {
-			Error   string `json:"error"`
-			Message string `json:"message"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&body)
-		if body.Error == "RevNotFound" {
-			return out, nil, errRevNotFound
-		}
-		return out, nil, fmt.Errorf("list repo ops: %s: %s %s",
-			resp.Status, body.Error, body.Message)
-	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, nil, fmt.Errorf("decode list repo ops: %w", err)
 	}
@@ -461,6 +440,93 @@ func (r *repoReader) listRepoOps(
 		return out, nil, err
 	}
 	return out, &commit, nil
+}
+
+// getRepo reads the whole repo, as a STAR archive whose records must match
+// its MAC-authenticated commit, and returns it as a rebuild at the commit:
+// every record the repo holds, so any other stored record is deleted.
+func (r *repoReader) getRepo(ctx context.Context) (spaces.RemoteSync, error) {
+	resp, keyShare, secret, err := r.do(ctx, getRepo, url.Values{}, "application/vnd.dasl.star")
+	if err != nil {
+		return spaces.RemoteSync{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	archive, err := spaces.ReadRepoStar(resp.Body)
+	if errors.Is(err, spaces.ErrInvalidRepoArchive) {
+		return spaces.RemoteSync{}, fmt.Errorf("%w: %w", ErrInvalidOps, err)
+	} else if err != nil {
+		return spaces.RemoteSync{}, fmt.Errorf("read repo: %w", err)
+	}
+	if err := archive.Commit.Verify(r.space, r.repo, resp.Header, keyShare, secret); err != nil {
+		return spaces.RemoteSync{}, err
+	}
+	rev, err := syntax.ParseTID(archive.Commit.Rev)
+	if err != nil {
+		return spaces.RemoteSync{}, fmt.Errorf("commit rev %q: %w", archive.Commit.Rev, err)
+	}
+	result := spaces.RemoteSync{Rev: rev, Rebuild: true}
+	for _, rec := range archive.Records {
+		result.State.Add(spacecommit.RecordElement(rec.Collection, rec.Rkey, rec.Cid.String()))
+		result.Ops = append(result.Ops, spaces.RemoteOp{
+			Rev:        rev,
+			Collection: rec.Collection,
+			Rkey:       rec.Rkey,
+			Cid:        rec.Cid.String(),
+			Value:      rec.Value.CBOR(),
+		})
+	}
+	return result, nil
+}
+
+// do sends a GET for one of the repo's sync methods, with q's parameters,
+// presenting the space credential and asking for the response's commit to
+// be MACed. It returns the OK response, with the key share and secret its
+// MAC is checked with.
+func (r *repoReader) do(
+	ctx context.Context,
+	method string,
+	q url.Values,
+	accept string,
+) (*http.Response, string, []byte, error) {
+	keyShare, secret, err := spacecommit.Encapsulate(r.kem)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("encapsulate: %w", err)
+	}
+	// Alpha PDSes require the at:space/ form.
+	q.Set("space", r.space.AtSpace().String())
+	q.Set("repo", r.repo.String())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		r.pds+"/xrpc/"+method+"?"+q.Encode(), http.NoBody)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("Authorization", httpsig.CredentialScheme+" "+r.credential)
+	// Repo methods are presented to the repo they name.
+	req.Header.Set(httpsig.AudienceHeader, r.repo.String())
+	req.Header.Set(spacecommit.AcceptSignatureHeader,
+		spacecommit.FormatMACRequest(spacecommit.CommitMACType, keyShare))
+	if err := httpsig.Sign(req, r.bindKey, "authorization", "atproto-space-audience"); err != nil {
+		return nil, "", nil, fmt.Errorf("sign request: %w", err)
+	}
+	resp, err := r.httpc.Do(req)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("%s: %w", method, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer func() { _ = resp.Body.Close() }()
+		var body struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		if body.Error == "RevNotFound" {
+			return nil, "", nil, errRevNotFound
+		}
+		return nil, "", nil, fmt.Errorf("%s: %s: %s %s",
+			method, resp.Status, body.Error, body.Message)
+	}
+	return resp, keyShare, secret, nil
 }
 
 // remoteOp parses one listRepoOps entry, checking that a record's value is

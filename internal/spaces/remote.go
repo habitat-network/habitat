@@ -102,9 +102,11 @@ type RemoteSync struct {
 	// Rev and State are the repo's fetch position after Ops.
 	Rev   syntax.TID
 	State spacecommit.LtHash
-	// Rebuild marks a fetch from the start of the repo's oplog: every record
-	// the repo still holds is in Ops, so a stored record that isn't was
-	// deleted while it wasn't being followed, and is deleted here too.
+	// Rebuild marks the repo read whole (getRepo): every record the repo
+	// still holds is in Ops, so a stored record that isn't was deleted while
+	// it wasn't being followed, and is deleted here too. A record already
+	// stored with the op's CID is left as it is, and an op without a Prev
+	// replaces the stored version, if any.
 	Rebuild bool
 }
 
@@ -187,10 +189,29 @@ func (s *store) ApplyRemoteSync(
 	))
 	defer func() { telemetry.End(span, err) }()
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var held map[[2]string]string
+		if sync.Rebuild {
+			var err error
+			if held, err = heldRemoteCids(tx, space, repo); err != nil {
+				return err
+			}
+		}
 		// Ops come in rev order, so a record's last op is its current state.
 		touched := map[[2]string]bool{}
 		for _, op := range sync.Ops {
-			touched[[2]string{op.Collection.String(), op.Rkey.String()}] = true
+			key := [2]string{op.Collection.String(), op.Rkey.String()}
+			touched[key] = true
+			if sync.Rebuild {
+				// A rebuild names records as the repo holds them, not as
+				// writes: one already stored as it is isn't written again,
+				// and one stored otherwise is an update of what's stored.
+				if held[key] == op.Cid {
+					continue
+				}
+				if op.Prev == "" {
+					op.Prev = held[key]
+				}
+			}
 			if err := applyRemoteOp(tx, space, repo, op); err != nil {
 				return err
 			}
@@ -263,6 +284,26 @@ func applyRemoteOp(
 		return fmt.Errorf("put remote record: %w", err)
 	}
 	return nil
+}
+
+// heldRemoteCids maps each record repo holds in space, by collection and
+// rkey, to its stored CID.
+func heldRemoteCids(
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) (map[[2]string]string, error) {
+	var live []spaceRemoteRecord
+	if err := tx.Select("collection", "rkey", "cid").
+		Scopes(habitat_syntax.InSpace(space)).Where("repo = ?", repo).
+		Find(&live).Error; err != nil {
+		return nil, fmt.Errorf("list remote records: %w", err)
+	}
+	held := make(map[[2]string]string, len(live))
+	for _, r := range live {
+		held[[2]string{r.Collection.String(), r.Rkey.String()}] = r.Cid
+	}
+	return held, nil
 }
 
 // deleteUntouched deletes the stored records of repo that a rebuild's ops
