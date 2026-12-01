@@ -57,10 +57,17 @@ Two reference caveats:
 - Go, non-test lines: `spaces` 4,079 (was 4,302), `pearserver` 7,336 (was 7,376), `atgrp` 3,772, `spacepolicy` 2,143, `opensocial` 1,536.
 - App: `requireOrg(` appears 5 times (was ~50).
 
-### In progress
-- **§6.3 typed `spaceRepo` and §7 E2, docs Promise helpers to Effect.**
-  - Typed record reads and writes over the generated lexicon schemas replace untyped `call("…")` and string-built URIs.
-  - `docs.server.ts` and `comments.server.ts` (650 lines of try/catch Promise code) move to Effect, removing `attempt`/`promiseClient` (16 call sites).
+### In review
+- **§6.3 typed `spaceRepo` and §7 E2, docs helpers to Effect: #1679.**
+  - Group and doc writes go through a typed `spaceRepo` over the generated schemas, and every relationship call is typed.
+  - The docs and comments helpers are `Effect.fn` over `Habitat`.
+  - `attempt`, `promiseClient` and `habitat.client` are removed.
+  - Durable Objects run Effects through one `objectRuntime` each.
+  - App source net −105.
+- **Its follow-ups:**
+  - A named `LastAdmin` error from pear's `leaveGroup`, since the app still matches on message text.
+  - Fix the crdt lexicon's `blob` type.
+  - Move `getSpaceBlob` and the apps runner onto `objectRuntime`.
 
 ### Still open from section 1
 - **Invites skip the authorizer check.** A group session's invites written to an inbox are not checked against the authorizer's live invite rights.
