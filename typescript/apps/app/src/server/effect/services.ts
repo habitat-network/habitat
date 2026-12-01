@@ -85,7 +85,7 @@ export class OAuth extends Context.Service<OAuth, OAuthService>()("app/OAuth") {
 
 // CallOptions tune one call to the Habitat instance.
 export interface CallOptions {
-  // proxy names the DID whose `#habitat` service should handle the call
+  // proxy names the DID whose `#atgrp` service should handle the call
   // (sent as Atproto-Proxy). org.atgrp.* and other
   // management-plane methods are served by the group's own Habitat
   // instance, which a member's session doesn't necessarily talk to directly.
@@ -214,7 +214,7 @@ export function makeHabitat(env: Env, manager?: string): HabitatService {
       const nsid = methodNsid(method);
       const opts = withProxy(
         options ?? {},
-        call?.proxy ? `${call.proxy}#habitat` : undefined,
+        call?.proxy ? `${call.proxy}#atgrp` : undefined,
       ) as XrpcOptions<M>;
       const res = yield* Effect.tryPromise({
         try: () => lexXrpc(agent, method, opts),
@@ -238,7 +238,7 @@ export function makeHabitat(env: Env, manager?: string): HabitatService {
   ) =>
     Effect.gen(function* () {
       const agent = session(did);
-      if (call?.proxy) headers["atproto-proxy"] = `${call.proxy}#habitat`;
+      if (call?.proxy) headers["atproto-proxy"] = `${call.proxy}#atgrp`;
       const path = `/xrpc/${nsid}${init.query ? `?${init.query}` : ""}`;
       const res = yield* Effect.tryPromise({
         try: () =>

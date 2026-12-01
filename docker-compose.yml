@@ -8,7 +8,7 @@
 x-dev-env: &devEnv
   HABITAT_DEBUG: 'true'
   HABITAT_PRETTY_LOGS: 'true'
-  HABITAT_SERVICE_NAME: habitat_local
+  HABITAT_SERVICE_NAME: atgrp_local
   # Kept bare: indigo's did:web resolver rejects hosts containing a port, so
   # HABITAT_DOMAIN (used for both https:// URLs and did:web:) must stay a
   # hostname. The browser-facing port goes in VITE_BASE_URL below.

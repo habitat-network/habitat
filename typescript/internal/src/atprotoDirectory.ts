@@ -28,7 +28,7 @@ export async function resolveHandleToDid(handle: string): Promise<string> {
 // its handle, or undefined if it cannot be resolved. It reads the handle from
 // the DID document's alsoKnownAs (the first at:// aka) rather than
 // resolveAtprotoData, so it works for Habitat's did:web identities too — those
-// expose a #habitat service instead of an atproto PDS, which resolveAtprotoData
+// expose a #atgrp service instead of an atproto PDS, which resolveAtprotoData
 // rejects.
 export async function resolveDidToHandle(
   did: string,

@@ -214,7 +214,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 			AtprotoKey(hostPublicKey.Multibase()).
 			ATProtoKEMKey(hostKEMPublicKey.Multibase()).
 			HabitatKey(hostPublicKey.Multibase()).
-			Habitat("https://"+app.Domain).
+			Atgrp("https://"+app.Domain).
 			ATProtoPDS("https://"+app.Domain).
 			Build(),
 	))

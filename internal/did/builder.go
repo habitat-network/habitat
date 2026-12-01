@@ -66,9 +66,11 @@ func (b *Builder) HabitatKey(multibase string) *Builder {
 	return b.VerificationMethod("habitat", "Multikey", multibase)
 }
 
-// Habitat adds the #habitat HabitatServer service.
-func (b *Builder) Habitat(endpoint string) *Builder {
-	return b.Service("habitat", "HabitatServer", endpoint)
+// Atgrp adds the #atgrp AtgrpGroupHost service, the one a group host
+// publishes (the id and type the reference group-host uses) and the one
+// atproto-proxy names to reach it.
+func (b *Builder) Atgrp(endpoint string) *Builder {
+	return b.Service("atgrp", "AtgrpGroupHost", endpoint)
 }
 
 // ATProtoPDS adds the #atproto_pds AtprotoPersonalDataServer service.

@@ -23,7 +23,7 @@ export interface OnboardProps {
 }
 
 export function OnboardComponent({
-  serviceKey = "habitat",
+  serviceKey = "atgrp",
   title = "Onboard",
   serverOptions,
   defaultServer,
@@ -64,7 +64,7 @@ export const Route = createFileRoute("/onboard")({
   component: () =>
     import.meta.env.DEV ? (
       <OnboardComponent
-        serviceKey="habitat_local"
+        serviceKey="atgrp_local"
         title="Onboard (Local)"
         defaultServer="https://pear.taile529e.ts.net"
       />
@@ -180,7 +180,7 @@ const Step2 = ({
         };
       }
       services[serviceKey] = {
-        type: "HabitatServer",
+        type: "AtgrpGroupHost",
         endpoint: data.server,
       };
       const signResponse = await intermediateState.agent.call(

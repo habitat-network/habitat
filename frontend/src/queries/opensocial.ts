@@ -500,7 +500,7 @@ export async function putRole(
   description?: string,
 ) {
   const response = await xrpc(
-    pearAgent(authManager, `${org}#habitat`),
+    pearAgent(authManager, `${org}#atgrp`),
     community.opensocial.putRole.main,
     {
       body: {
@@ -523,7 +523,7 @@ export async function deleteRole(
   role: string,
 ) {
   const response = await xrpc(
-    pearAgent(authManager, `${org}#habitat`),
+    pearAgent(authManager, `${org}#atgrp`),
     community.opensocial.deleteRole.main,
     { body: { org: org as DidString, role } },
   );
@@ -540,7 +540,7 @@ export async function updatePermissions(
   assignable: AssignableBinding[],
 ) {
   const response = await xrpc(
-    pearAgent(authManager, `${org}#habitat`),
+    pearAgent(authManager, `${org}#atgrp`),
     community.opensocial.updatePermissions.main,
     { body: { org: org as DidString, bindings, assignable } },
   );
@@ -556,7 +556,7 @@ export async function assignRoles(
   roles: string[],
 ) {
   const response = await xrpc(
-    pearAgent(authManager, `${org}#habitat`),
+    pearAgent(authManager, `${org}#atgrp`),
     community.opensocial.assignRoles.main,
     { body: { org: org as DidString, member: member as DidString, roles } },
   );
@@ -572,7 +572,7 @@ export async function ejectMember(
   member: string,
 ) {
   const response = await xrpc(
-    pearAgent(authManager, `${org}#habitat`),
+    pearAgent(authManager, `${org}#atgrp`),
     community.opensocial.ejectMember.main,
     { body: { org: org as DidString, member: member as DidString } },
   );

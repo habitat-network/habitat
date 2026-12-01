@@ -51,7 +51,7 @@ export async function createDocSpace(
         policy: RELATION_SPACE_POLICY,
         roles: [],
       },
-      { atprotoProxy: `${currentOrg}#habitat` },
+      { atprotoProxy: `${currentOrg}#atgrp` },
     );
     return { uri: created.uri, ownerDid: currentOrg };
   }
