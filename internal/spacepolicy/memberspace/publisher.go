@@ -82,11 +82,23 @@ func (p *Publisher) Discard(
 	return nil
 }
 
+// publishedRecords is the part of [spaces.Store] member records are published
+// through.
+type publishedRecords interface {
+	spacepolicy.RecordWriter
+	ListRecords(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+		collection *syntax.NSID,
+	) ([]spaces.Record, error)
+}
+
 // syncMemberRecords makes the member records published in the space exactly
 // want.
 func (p *Publisher) syncMemberRecords(
 	ctx context.Context,
-	store *spaces.Store,
+	store publishedRecords,
 	space habitat_syntax.SpaceURI,
 	want []Entry,
 ) error {
@@ -143,7 +155,7 @@ func (p *Publisher) PublishMember(
 
 func putMemberRecord(
 	ctx context.Context,
-	store *spaces.Store,
+	store spacepolicy.RecordWriter,
 	space habitat_syntax.SpaceURI,
 	did syntax.DID,
 	member Member,

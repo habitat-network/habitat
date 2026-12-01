@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/ipfs/go-cid"
 
 	habitat_api "github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/opensocial"
@@ -33,14 +34,46 @@ var DefaultCollections = []syntax.NSID{
 	"network.habitat.drop.file",
 }
 
-// Store reads and writes search config records in the spaces store.
-type Store struct {
-	spaces *spaces.Store
+// Records is the part of [spaces.Store] a [Store] keeps config records in.
+type Records interface {
+	PutRecord(
+		ctx context.Context,
+		space habitat_syntax.SpaceString,
+		repo syntax.DID,
+		collection syntax.NSID,
+		rkey syntax.RecordKey,
+		value spaces.MarshaledRecord,
+	) (habitat_syntax.SpaceRecordURI, *cid.Cid, error)
+	GetRecord(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+		collection syntax.NSID,
+		rkey syntax.RecordKey,
+	) (*spaces.Record, error)
+	DeleteRecord(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+		collection syntax.NSID,
+		rkey string,
+	) error
+	ListRecords(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+		collection *syntax.NSID,
+	) ([]spaces.Record, error)
 }
 
-// NewStore returns a Store over spacesStore.
-func NewStore(spacesStore *spaces.Store) *Store {
-	return &Store{spaces: spacesStore}
+// Store reads and writes search config records in the spaces store.
+type Store struct {
+	spaces Records
+}
+
+// NewStore returns a Store over records.
+func NewStore(records Records) *Store {
+	return &Store{spaces: records}
 }
 
 // Defaults returns the collections included for every org.
