@@ -107,6 +107,7 @@ func (p *PearServer) registerRoutes() {
 	p.router.HandleFunc("/xrpc/com.atproto.space.applyWrites", p.ApplyWrites)
 	p.router.HandleFunc("/xrpc/com.atproto.space.getRecord", p.GetRecord)
 	p.router.HandleFunc("/xrpc/com.atproto.space.getBlob", p.GetBlob)
+	p.router.HandleFunc("/xrpc/com.atproto.space.listBlobs", p.ListBlobs)
 	p.router.HandleFunc("/xrpc/com.atproto.space.listRecords", p.ListRecords)
 	p.router.HandleFunc("/xrpc/com.atproto.space.deleteRecord", p.DeleteRecord)
 	p.router.HandleFunc("/xrpc/com.atproto.space.listRepoOps", p.ListRepoOps)
