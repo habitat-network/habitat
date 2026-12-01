@@ -89,6 +89,9 @@ type TestServer struct {
 	// SpaceEvents wakes subscribe streams. The default SpaceStore notifies it;
 	// one given with WithSpaceStore doesn't, so its streams only poll.
 	SpaceEvents *spacestream.Broadcaster
+	// Enforcer decides space access under each space's policy. A validator
+	// built before the server can authorize through it once it exists.
+	Enforcer *spacepolicy.Enforcer
 }
 
 func WithValidator(validator authn.RequestValidator) utils.Opt[TestServer] {
@@ -241,6 +244,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	ts.OpenSocialStore = os
 	ts.MemberManager = ss
 	ts.SpaceLifecycle = lifecycle
+	ts.Enforcer = enforcer
 
 	// Over the server's own database, so servers sharing it share state.
 	kv, err := keyval.New(t.Context(), ts.DB)
