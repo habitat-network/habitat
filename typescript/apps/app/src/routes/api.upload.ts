@@ -38,7 +38,7 @@ export const Route = createFileRoute("/api/upload")({
             );
             if (bytes.byteLength > MAX_FILE_BYTES) {
               return yield* new HabitatError({
-                nsid: "network.habitat.repo.uploadBlob",
+                nsid: "com.atproto.repo.uploadBlob",
                 status: 413,
                 message: `Files can be at most ${formatBytes(MAX_FILE_BYTES)}`,
               });

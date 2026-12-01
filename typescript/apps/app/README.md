@@ -62,7 +62,7 @@ The app is a public atproto OAuth client of a Habitat instance (pear).
   then wait on the group's object (`awaitRecord`) until their event is
   indexed.
   Blobs (a doc's crdt state, uploaded files, an app's code) are read with
-  `network.habitat.space.getBlob` as the group (`src/server/blobs.ts`). The app
+  `com.atproto.space.getBlob` as the group (`src/server/blobs.ts`). The app
   talks to pear only through the stream, `createSpace`, record writes and
   `getBlob`.
 

@@ -169,13 +169,13 @@ const listInvitedInboxes = Effect.fn("listInvitedInboxes")(function* (
   org: string,
 ) {
   const habitat = yield* asManager(member, org);
-  const { spaces } = yield* habitat.call<{ spaces: { uri: string }[] }>(
+  const { spaces } = yield* habitat.call<{ spaces: { space: string }[] }>(
     org,
-    "network.habitat.space.listSpaces",
+    "com.atproto.space.listSpaces",
     "GET",
     { spaceType: atgrp.INBOX_SPACE_TYPE as NsidString },
   );
-  return spaces.map((s) => SpaceRef.parse(s.uri).spaceDid as string);
+  return spaces.map((s) => SpaceRef.parse(s.space).spaceDid as string);
 });
 
 // inviteMember invites someone, by handle or DID, to join with the given

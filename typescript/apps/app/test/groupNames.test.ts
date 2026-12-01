@@ -1,9 +1,8 @@
 import { env } from "cloudflare:test";
 import { Effect, Layer } from "effect";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb, upsertConnectedOrg } from "@/db";
 import { connectedOrgs } from "@/db/schema";
-import { HabitatError } from "@/server/effect/errors";
 import {
   Database,
   Habitat,
@@ -14,49 +13,59 @@ import { groupNames } from "@/server/groups";
 const ORG = "did:web:org.example";
 const MEMBER = "did:plc:alice";
 
-const noSpace = new HabitatError({
-  nsid: "network.habitat.space.getRecord",
-  status: 400,
-  error: "SpaceNotFound",
-  message: "space not found",
+// What the group's host holds, per test: the legacy profile's name (null for
+// a profile that can't be read) and the org.atgrp about record's name
+// (undefined for a group with no meta space).
+const held: {
+  profile: Record<string, unknown> | null;
+  atgrp?: Record<string, unknown>;
+} = {
+  profile: null,
+};
+
+// Reads of a group's records go to its host with a space credential
+// (see spaceReads.ts); here the host is a stub.
+vi.mock("@/server/spaceReads", async () => {
+  const { Effect } = await import("effect");
+  const { HabitatError } = await import("@/server/effect/errors");
+  return {
+    readRepoRecord: () => Effect.succeed(undefined),
+    readRepoRecordIfReadable: (
+      _did: string,
+      _space: string,
+      _repo: string,
+      collection: string,
+    ) => {
+      if (collection === "org.atgrp.about") {
+        return Effect.succeed(held.atgrp);
+      }
+      return held.profile === null
+        ? Effect.fail(
+            new HabitatError({
+              nsid: "com.atproto.space.getRecord",
+              status: 500,
+              message: "profile unreadable",
+            }),
+          )
+        : Effect.succeed(held.profile);
+    },
+  };
 });
 
-// A Habitat for a legacy group whose profile record holds `profileName`, or
-// for an org.atgrp group whose about record holds `atgrpName`.
-function habitatWith(
-  profileName: string | null,
-  atgrpName?: string,
-): HabitatService {
-  return {
-    call: (
-      _did: string,
-      _nsid: string,
-      _method: string,
-      params: { collection: string },
-    ) => {
-      if (params.collection === "org.atgrp.about") {
-        return atgrpName === undefined
-          ? Effect.fail(noSpace)
-          : Effect.succeed({ value: { displayName: atgrpName } });
-      }
-      return profileName === null
-        ? Effect.die("profile unreadable")
-        : Effect.succeed({ value: { name: profileName } });
-    },
-  } as unknown as HabitatService;
-}
-
-const run = (profileName: string | null, atgrpName?: string) =>
-  Effect.runPromise(
+const run = (profileName: string | null, atgrpName?: string) => {
+  held.profile = profileName === null ? null : { name: profileName };
+  held.atgrp = atgrpName === undefined ? undefined : { displayName: atgrpName };
+  return Effect.runPromise(
     groupNames(MEMBER, [ORG]).pipe(
       Effect.provide(
         Layer.mergeAll(
           Layer.succeed(Database, getDb(env)),
-          Layer.succeed(Habitat, habitatWith(profileName, atgrpName)),
+          Layer.succeed(Habitat, {} as unknown as HabitatService),
         ),
       ),
     ),
   );
+};
 
 beforeEach(async () => {
   await getDb(env).delete(connectedOrgs);
@@ -79,22 +88,14 @@ describe("groupNames", () => {
   });
 
   it("falls back to the cached name when the profile has none", async () => {
+    held.profile = {};
+    held.atgrp = undefined;
     const names = await Effect.runPromise(
       groupNames(MEMBER, [ORG]).pipe(
         Effect.provide(
           Layer.mergeAll(
             Layer.succeed(Database, getDb(env)),
-            Layer.succeed(Habitat, {
-              call: (
-                _did: string,
-                _nsid: string,
-                _method: string,
-                params: { collection: string },
-              ) =>
-                params.collection === "org.atgrp.about"
-                  ? Effect.fail(noSpace)
-                  : Effect.succeed({ value: {} }),
-            } as unknown as HabitatService),
+            Layer.succeed(Habitat, {} as unknown as HabitatService),
           ),
         ),
       ),
