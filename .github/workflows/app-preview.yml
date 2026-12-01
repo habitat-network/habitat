@@ -1,0 +1,179 @@
+name: App preview
+
+# Deploys typescript/apps/app for each pull request as its own Worker
+# (app-pr-<number>), so the deploy can be given the URL it will be served at.
+# The app needs that URL as APP_BASE_URL: it is the origin of the OAuth
+# client_id and redirect URLs, and Cloudflare's own preview deploys (Workers
+# Builds) can't set a var per preview URL.
+#
+# Each preview gets its own Worker (and so its own Durable Objects) and its
+# own D1 database, app-pr-<number>, so previews never touch production data.
+# Closing the PR deletes both.
+#
+# Required repository secrets (Settings > Secrets and variables > Actions):
+#   CLOUDFLARE_API_TOKEN          Workers Scripts:Edit, D1:Edit, and Workers
+#                                 (Account Settings:Read) for the subdomain
+#   CLOUDFLARE_ACCOUNT_ID
+#   PREVIEW_APP_SESSION_SECRET    32+ chars; not production's
+#   PREVIEW_APP_CREDENTIALS_KEY   `openssl rand -base64 32`; not production's
+# Optional repository variables:
+#   PREVIEW_APP_HABITAT_URL       the Habitat instance previews sign in to
+#                                 (default https://pear.habitat.network)
+#   PREVIEW_APP_RUN_DOMAIN        where member Apps would run. Previews have no
+#                                 wildcard route, so the default is inert and
+#                                 running Apps doesn't work in a preview.
+#
+# Pull requests from forks get no secrets, so they get no preview.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - typescript/apps/app/**
+      - typescript/api/**
+      - typescript/internal/**
+      - typescript/habitat/**
+      - typescript/jetstream/**
+      - pnpm-lock.yaml
+      - .github/workflows/app-preview.yml
+
+concurrency:
+  group: app-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  NAME: app-pr-${{ github.event.pull_request.number }}
+  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+jobs:
+  deploy:
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup moon
+        uses: moonrepo/setup-toolchain@v0.6.4
+        with:
+          auto-install: true
+
+      - run: pnpm install --frozen-lockfile
+
+      # workers.dev URLs are <worker>.<account subdomain>.workers.dev, so the
+      # URL is known before anything is deployed.
+      - name: Compute the preview URL
+        id: url
+        run: |
+          sub=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" \
+            | jq -er .result.subdomain)
+          echo "url=https://$NAME.$sub.workers.dev" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: moon run app:build
+
+      - name: Create the preview database
+        id: db
+        working-directory: typescript/apps/app
+        run: |
+          if ! pnpm exec wrangler d1 info "$NAME" --json > info.json 2>/dev/null; then
+            pnpm exec wrangler d1 create "$NAME"
+            pnpm exec wrangler d1 info "$NAME" --json > info.json
+          fi
+          echo "id=$(jq -er '.uuid // .database_id // .id' info.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Apply D1 migrations
+        working-directory: typescript/apps/app
+        run: |
+          jq -n --arg name "$NAME" --arg id "${{ steps.db.outputs.id }}" '{
+            name: $name,
+            d1_databases: [{binding: "DB", database_name: $name, database_id: $id, migrations_dir: "drizzle"}]
+          }' > wrangler.migrate.json
+          CI=1 pnpm exec wrangler d1 migrations apply DB --remote --config wrangler.migrate.json
+
+      # `vite build` writes the config to deploy (dist/app/wrangler.json) and
+      # points .wrangler/deploy/config.json at it. Swap in the preview's D1.
+      - name: Deploy
+        working-directory: typescript/apps/app
+        env:
+          URL: ${{ steps.url.outputs.url }}
+          DB_ID: ${{ steps.db.outputs.id }}
+          HABITAT_URL: ${{ vars.PREVIEW_APP_HABITAT_URL || 'https://pear.habitat.network' }}
+          RUN_DOMAIN: ${{ vars.PREVIEW_APP_RUN_DOMAIN || 'apps.invalid' }}
+        run: |
+          redirect=.wrangler/deploy/config.json
+          cfg=$(realpath "$(dirname "$redirect")/$(jq -er .configPath "$redirect")")
+          jq --arg id "$DB_ID" --arg name "$NAME" \
+            '.d1_databases |= map(.database_id = $id | .database_name = $name)' \
+            "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
+          pnpm exec wrangler deploy --config "$cfg" --name "$NAME" \
+            --var "APP_BASE_URL:$URL" \
+            --var "APP_HABITAT_URL:$HABITAT_URL" \
+            --var "APP_RUN_DOMAIN:$RUN_DOMAIN"
+          printf '%s' "${{ secrets.PREVIEW_APP_SESSION_SECRET }}" \
+            | pnpm exec wrangler secret put APP_SESSION_SECRET --name "$NAME"
+          printf '%s' "${{ secrets.PREVIEW_APP_CREDENTIALS_KEY }}" \
+            | pnpm exec wrangler secret put APP_CREDENTIALS_KEY --name "$NAME"
+
+      - name: Comment the preview URL
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ steps.url.outputs.url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          body="<!-- app-preview -->
+          **App preview:** $URL
+
+          Commit \`${SHA:0:7}\`. It has its own database, which is deleted when this PR closes."
+          repo=${{ github.repository }}
+          pr=${{ github.event.pull_request.number }}
+          id=$(gh api "repos/$repo/issues/$pr/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- app-preview -->")) | .id' | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$repo/issues/comments/$id" -f body="$body"
+          else
+            gh api -X POST "repos/$repo/issues/$pr/comments" -f body="$body"
+          fi
+
+  cleanup:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup moon
+        uses: moonrepo/setup-toolchain@v0.6.4
+        with:
+          auto-install: true
+
+      - run: pnpm install --frozen-lockfile --filter app...
+
+      # --force also deletes the Worker's Durable Object data.
+      - name: Delete the preview Worker and database
+        working-directory: typescript/apps/app
+        run: |
+          pnpm exec wrangler delete --name "$NAME" --force || true
+          pnpm exec wrangler d1 delete "$NAME" -y || true
+
+      - name: Update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=${{ github.repository }}
+          pr=${{ github.event.pull_request.number }}
+          id=$(gh api "repos/$repo/issues/$pr/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- app-preview -->")) | .id' | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$repo/issues/comments/$id" \
+              -f body="<!-- app-preview -->
+          App preview removed."
+          fi
