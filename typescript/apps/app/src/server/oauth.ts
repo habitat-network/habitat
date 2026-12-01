@@ -16,8 +16,8 @@ import { managerNamespace } from "./sessions";
 // proxies, requested per flow rather than all at sign-in. There is no
 // "transition:generic": it grants every repo write and every rpc method.
 //
-//   - MEMBER_SCOPE, at ordinary sign-in: read the group membership spaces
-//     (meta, members, inbox), not every space, plus the few records a member writes under their
+//   - MEMBER_SCOPE, at ordinary sign-in: read every space (groups, docs, the
+//     stream and blob reads), plus the few records a member writes under their
 //     own DID (confirming or leaving a group, accepting an invite, their
 //     member profile, comments) and creating their own inbox and comments
 //     spaces. No update or delete of spaces.
@@ -30,16 +30,6 @@ import { managerNamespace } from "./sessions";
 // Space types stay wildcards: the spaces alpha PDS refuses sign-in ("Unable to
 // retrieve space declarations") when a scope names space types.
 const READ_SPACES = "space:*?authority=*&action=read";
-
-// A member's own session only reads the space types that make up group
-// membership: the group's about record (meta), its members and the member's
-// inbox of invites. Naming them keeps the PDS consent screen from saying "every
-// private space you're in". Everything else is read as the group (GROUP_SCOPE).
-const MEMBER_READ_SPACES = [
-  "org.atgrp.meta",
-  "org.atgrp.members",
-  "org.atgrp.inbox",
-].map((t) => `space:${t}?authority=*&action=read`);
 
 export const MEMBER_WRITE_COLLECTIONS = [
   "org.atgrp.confirmation",
@@ -101,7 +91,7 @@ const RPC_SCOPES = RPC_METHODS.map((m) => `rpc:${m}?aud=*`);
 export const MEMBER_SCOPE = [
   "atproto",
   ...RPC_SCOPES,
-  ...MEMBER_READ_SPACES,
+  READ_SPACES,
   MEMBER_BLOB_SCOPE,
   `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
 ].join(" ");
