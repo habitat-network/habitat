@@ -4,59 +4,54 @@ slug: /quickstart
 sidebar_label: Quickstart
 sidebar_position: 1
 title: Quickstart
+description: "How these docs are laid out, where to see apps built on Habitat, and where to start building."
 ---
 
-Sashank to fill in anything?
+# Quickstart
 
-{/*
+## Try Habitat
 
-# Getting started
+The fastest way to see what Habitat does is to make an organization and use it.
+[Create an organization](https://app.habitat.network/groups/new) on the hosted
+instance. You'll be its first admin, and you can invite members, define roles,
+and connect apps from there. You will need to sign in first with an AT Protocol account. To connect it to your identity provider, reach out on [Discord](https://discord.gg/6bhj73CSrr) or [talk with us](https://calendly.com/arushi-habitat/30min) so we can help you get setup.
 
-The only integration step is **using Habitat as your identity resolver**. Habitat resolves the identity through the public network (or its own directory) and then rewrites the `#atproto_pds` service entry in the returned DID document to point at Habitat. Every downstream piece of the atproto stack — OAuth discovery, XRPC routing — follows that pointer, so your app talks to Habitat without knowing anything special.
+## Apps built on Habitat
 
-## TypeScript
+These apps run on Habitat today. Use them to see how the pieces fit together,
+or read their source as a reference for your own app.
 
-```bash
-npm install @habitat-network/habitat
-```
+| App | What it does | Source |
+| --- | --- | --- |
+| [Habitat app](https://app.habitat.network) | A workspace for a group: collaborative docs, shared files, search, and the org's members, roles, and connected apps. | [`typescript/apps/app`](https://github.com/habitat-network/habitat/tree/main/typescript/apps/app) |
+| [Brain](https://brain.habitat.network) | A chat assistant that answers questions by searching the org's data. | [`typescript/apps/brain`](https://github.com/habitat-network/habitat/tree/main/typescript/apps/brain) |
+| Drop | A shared file bucket for an org. A small, complete example of every step in [Application development](./app-development.mdx). | [`typescript/apps/drop`](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop) |
 
-```ts
-import { BrowserOAuthClient } from "@atproto/oauth-client-browser";
-import { HabitatIdentityResolver } from "@habitat-network/habitat";
+## How these docs are laid out
 
-const client = new BrowserOAuthClient({
-  clientMetadata,
-  identityResolver: new HabitatIdentityResolver(), // defaults to https://pear.habitat.network
-});
+- **[What is Habitat?](./habitat.mdx)** covers what Habitat is and who it's for.
+- **[Application development](./app-development.mdx)** gives an overview of
+  how an app built on Habitat fits together, step by step. Start here if
+  you're building.
+- **Use cases** show what to build for a particular kind of group:
+  - [Community portal](./build/communities.mdx)
+  - [Collaborative apps](./build/collaborative-apps.mdx)
+  - [Internal tools](./build/internal-tools.mdx)
+- **[Concepts](./concepts/overview.mdx)** explain the model behind Habitat:
+  identity, groups and roles, permissions, sync, the data model, and search.
+- **Guides** are how-tos for specific tasks, starting with
+  [Sign in with Habitat](./guides/sign-in.mdx).
+- **[Self-hosting](./self-hosting.mdx)** and
+  **[Architecture](./architecture.mdx)** are for running your own instance and
+  understanding how it works.
+- **[HTTP reference](/docs/api)** lists every endpoint.
 
-const session = await client.signIn("alice.bsky.social");
-```
+## Start building
 
-The resolver satisfies `@atproto-labs/identity-resolver`'s `IdentityResolver` interface, so it drops into the standard browser OAuth client. Pass a service URL to target a self-hosted instance: `new HabitatIdentityResolver("https://pear.example.com")`.
+1. [Sign members in](./guides/sign-in.mdx) with Habitat as your identity
+   resolver.
+2. Follow [Application development](./app-development.mdx) for the rest:
+   data model, org approval, permissions, and live updates.
 
-Note that the resolver performs no client-side bidirectional handle/DID verification — it trusts the Habitat instance you point it at.
-
-## Go
-
-Use indigo's API directory with Habitat as the host:
-
-```go
-import "github.com/bluesky-social/indigo/atproto/identity/apidir"
-
-dir := apidir.NewAPIDirectory("https://pear.habitat.network")
-ident, err := dir.LookupHandle(ctx, syntax.Handle("alice.bsky.social"))
-// ident.PDSEndpoint() == "https://pear.habitat.network"
-```
-
-## Direct XRPC
-
-```bash
-curl "https://pear.habitat.network/xrpc/com.atproto.identity.resolveIdentity?identifier=alice.bsky.social"
-```
-
-## Authentication
-
-Because the resolved DID document names Habitat as the PDS, a standard atproto OAuth client discovers Habitat's `/.well-known/oauth-protected-resource` and authorizes against Habitat. Habitat brokers that flow: it runs its own OAuth server for your app while acting as an OAuth client against the user's real PDS, so the user still authenticates with their own provider.
-
-Next: [Endpoints](./concepts/private-data/endpoints.mdx).
-*/}
+Developing against the hosted instance at
+[pear.habitat.network](https://pear.habitat.network) is the easiest way to get started. To run Habitat yourself follow the self-hosting guide or reach out so we can help you get set up.
