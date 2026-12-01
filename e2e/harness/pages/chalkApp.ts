@@ -158,6 +158,7 @@ export class ChalkApp {
         .getByRole("button", { name: /^(sign in|next|continue)$/i })
         .click();
     }
+    await expect(authorize).toBeVisible();
     // The official PDS asks for an extra confirmation when an app requests
     // every space ("I understand this app can access all of my private space
     // data"), and leaves Authorize disabled until it is ticked.
