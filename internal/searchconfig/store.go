@@ -35,11 +35,11 @@ var DefaultCollections = []syntax.NSID{
 
 // Store reads and writes search config records in the spaces store.
 type Store struct {
-	spaces spaces.Store
+	spaces *spaces.Store
 }
 
 // NewStore returns a Store over spacesStore.
-func NewStore(spacesStore spaces.Store) *Store {
+func NewStore(spacesStore *spaces.Store) *Store {
 	return &Store{spaces: spacesStore}
 }
 

@@ -48,7 +48,7 @@ func (f *fakeRelations) SetSpaceRoleRelation(
 
 type legacyFixture struct {
 	db        *gorm.DB
-	repo      spaces.Store
+	repo      *spaces.Store
 	relations *fakeRelations
 	files     habitat_syntax.SpaceURI
 	doc       habitat_syntax.SpaceURI
@@ -57,7 +57,7 @@ type legacyFixture struct {
 }
 
 func putLegacy(
-	t *testing.T, repo spaces.Store, space habitat_syntax.SpaceURI, author syntax.DID,
+	t *testing.T, repo *spaces.Store, space habitat_syntax.SpaceURI, author syntax.DID,
 	collection string, rkey string, value map[string]any,
 ) {
 	t.Helper()

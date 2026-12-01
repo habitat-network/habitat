@@ -253,7 +253,7 @@ func TestAuthorizeRequiresActor(t *testing.T) {
 
 // The production dependencies satisfy the policies' interfaces.
 var (
-	_ spacepolicy.PolicySource  = spaces.Store(nil)
+	_ spacepolicy.PolicySource  = (*spaces.Store)(nil)
 	_ relationspace.RoleChecker = perms.Store(nil)
 )
 

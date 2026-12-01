@@ -32,7 +32,7 @@ const reindexTimeout = 30 * time.Second
 // reindex.
 type reindexTest struct {
 	uid    string
-	store  spaces.Store
+	store  *spaces.Store
 	perms  perms.Store
 	access search.AccessSource
 	space  habitat_syntax.SpaceURI

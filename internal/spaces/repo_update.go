@@ -120,8 +120,12 @@ func enqueueRepoUpdate(
 	return nil
 }
 
-// ClaimRepoUpdates implements [Store].
-func (s *store) ClaimRepoUpdates(
+// ClaimRepoUpdates leases up to limit due notifyRepoUpdate calls: one per
+// repo written through ApplyRemoteWrites, carrying its newest state. A
+// lease lasts half a minute; the attempt is counted when it is claimed, and
+// an update that has been attempted eight times, or is a day old, is
+// dropped.
+func (s *Store) ClaimRepoUpdates(
 	ctx context.Context,
 	now time.Time,
 	limit int,
@@ -177,8 +181,10 @@ func (s *store) ClaimRepoUpdates(
 	return claimed, nil
 }
 
-// CompleteRepoUpdate implements [Store].
-func (s *store) CompleteRepoUpdate(
+// CompleteRepoUpdate settles a claimed update. It reports false, and does
+// nothing, if the lease is no longer the current one: the repo advanced, or
+// the lease expired. A retry backs off exponentially.
+func (s *Store) CompleteRepoUpdate(
 	ctx context.Context,
 	update RepoUpdate,
 	now time.Time,

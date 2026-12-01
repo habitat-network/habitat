@@ -24,7 +24,7 @@ type RoleChecker interface {
 // Deps is what the hosted policies are built over.
 type Deps struct {
 	// Spaces is where policies publish records. [managedspace]'s hooks need it.
-	Spaces spaces.Store
+	Spaces *spaces.Store
 	// Members is memberspace's member lists, and MemberHooks its lifecycle
 	// hooks ([memberspace.Publisher]).
 	Members     memberspace.Members
@@ -70,7 +70,7 @@ func NewEnforcer(
 // store, members and groups, and the enforcer for the spaces of the host whose DID is
 // host.
 func NewHosted(
-	store spaces.Store,
+	store *spaces.Store,
 	members *memberspace.Store,
 	roles RoleChecker,
 	managing managedspace.Checker,

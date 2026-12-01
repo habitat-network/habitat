@@ -258,14 +258,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		notifiers = append(notifiers, searchIndexer)
 	}
 
-	spacesStore, err := spaces.NewStore(
-		database.WithContext(ctx),
-		notifiers,
-		hive,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("setup spaces store: %w", err)
-	}
+	spacesStore := spaces.NewStore(database.WithContext(ctx), notifiers, hive)
 
 	opensocialStore, err := opensocial.NewStore(
 		database.WithContext(ctx), spacesStore, blobStore, hive,

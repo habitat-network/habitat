@@ -93,7 +93,7 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //   - opts are optional settings, e.g. WithTextOverrides.
 func New(
 	tokens authn.RawMethod,
-	spacesStore spaces.Store,
+	spacesStore *spaces.Store,
 	access SpaceAuthorizer,
 	connectedServers mcpgateway.ConnectedServers,
 	blobs spaces.BlobStore,

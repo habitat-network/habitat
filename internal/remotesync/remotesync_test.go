@@ -310,7 +310,7 @@ func (n *countingNotifier) NotifyWriterRemoved(
 }
 
 type testEnv struct {
-	store    spaces.Store
+	store    *spaces.Store
 	pds      *fakePDS
 	syncer   *Syncer
 	notifier *countingNotifier

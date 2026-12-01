@@ -22,7 +22,7 @@ import (
 // the same for every policy, and goes through [spacepolicy.Lifecycle].
 type Manager struct {
 	db      *gorm.DB
-	spaces  spaces.Store
+	spaces  *spaces.Store
 	perms   perms.Store
 	members *memberspace.Store
 	publish *memberspace.Publisher
@@ -37,7 +37,7 @@ var (
 // NewManager returns a manager over the given stores.
 func NewManager(
 	db *gorm.DB,
-	spaces spaces.Store,
+	spaces *spaces.Store,
 	perms perms.Store,
 	members *memberspace.Store,
 	publish *memberspace.Publisher,

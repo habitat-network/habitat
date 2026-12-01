@@ -34,7 +34,7 @@ type PearMigrationContext struct {
 	DB *gorm.DB
 	// Spaces is nil where no spaces store has been built, such as in tests
 	// that only need the schema, so migrations that use it must not run there.
-	Spaces spaces.Store
+	Spaces *spaces.Store
 	// Relations returns pear's relationship store scoped to a transaction. It
 	// is nil wherever Spaces is. (A function, since the perms package's tests
 	// build their databases through this package.)

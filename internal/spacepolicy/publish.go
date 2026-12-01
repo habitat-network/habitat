@@ -20,7 +20,7 @@ import (
 // set, and removes the record otherwise.
 func SyncPolicyRecord(
 	ctx context.Context,
-	store spaces.Store,
+	store *spaces.Store,
 	space habitat_syntax.SpaceURI,
 	cfg Config,
 	publish bool,
@@ -45,7 +45,7 @@ func SyncPolicyRecord(
 // DeleteRecord deletes a record, treating one that isn't there as deleted.
 func DeleteRecord(
 	ctx context.Context,
-	store spaces.Store,
+	store *spaces.Store,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	collection syntax.NSID,

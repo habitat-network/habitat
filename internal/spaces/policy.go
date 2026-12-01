@@ -169,15 +169,16 @@ func ParsePolicy(raw json.RawMessage) (Policy, error) {
 }
 
 // GetSpacePolicy returns the space's policy, or [ErrSpaceNotFound].
-func (s *store) GetSpacePolicy(
+func (s *Store) GetSpacePolicy(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 ) (Policy, error) {
 	return s.getSpacePolicy(ctx, uri, false)
 }
 
-// GetRawSpacePolicy implements [Store].
-func (s *store) GetRawSpacePolicy(
+// GetRawSpacePolicy returns the space's stored policy object unparsed,
+// which is empty for a space stored without one, or ErrSpaceNotFound.
+func (s *Store) GetRawSpacePolicy(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 ) (json.RawMessage, error) {
@@ -191,7 +192,7 @@ func (s *store) GetRawSpacePolicy(
 	return json.RawMessage(row.Policy), nil
 }
 
-func (s *store) getSpacePolicy(
+func (s *Store) getSpacePolicy(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	lock bool,
@@ -210,8 +211,10 @@ func (s *store) getSpacePolicy(
 	return ParsePolicy(json.RawMessage(row.Policy))
 }
 
-// SetSpacePolicy replaces a non-group space's policy.
-func (s *store) SetSpacePolicy(
+// SetSpacePolicy replaces a non-group space's policy wholesale, or returns
+// ErrSpaceNotFound. A group policy, or a space that has one, returns
+// ErrUnsupportedPolicy: see [SetGroupSpacePolicy].
+func (s *Store) SetSpacePolicy(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	policy Policy,
@@ -220,7 +223,7 @@ func (s *store) SetSpacePolicy(
 		return fmt.Errorf("%w: group policy requires group space management", ErrUnsupportedPolicy)
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		group := s.withTx(tx)
+		group := s.WithTx(tx)
 		current, err := group.getSpacePolicy(ctx, uri, true)
 		if err != nil {
 			return err
@@ -241,14 +244,14 @@ func (s *store) SetSpacePolicy(
 // pass a transaction-bound store to include it in a larger operation.
 func SetGroupSpacePolicy(
 	ctx context.Context,
-	store Store,
+	store *Store,
 	uri habitat_syntax.SpaceURI,
 	policy Policy,
 ) error {
 	return store.setGroupSpacePolicy(ctx, uri, policy)
 }
 
-func (s *store) setGroupSpacePolicy(
+func (s *Store) setGroupSpacePolicy(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	policy Policy,
@@ -275,7 +278,7 @@ func (s *store) setGroupSpacePolicy(
 		return fmt.Errorf("marshal group policy record: %w", err)
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		group := s.withTx(tx)
+		group := s.WithTx(tx)
 		// Lock the authority's repo before the space row, in the same order
 		// as PutRecord, to keep the record and private policy in step.
 		if err := lockRepo(tx, uri, uri.SpaceAuthority()); err != nil {
@@ -315,7 +318,7 @@ func encodeSpacePolicy(policy Policy) ([]byte, error) {
 	return json.Marshal(policy)
 }
 
-func (s *store) saveSpacePolicy(
+func (s *Store) saveSpacePolicy(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	policy Policy,
@@ -334,7 +337,7 @@ func (s *store) saveSpacePolicy(
 	return nil
 }
 
-func (s *store) spacePolicyRow(ctx context.Context, uri habitat_syntax.SpaceURI) *gorm.DB {
+func (s *Store) spacePolicyRow(ctx context.Context, uri habitat_syntax.SpaceURI) *gorm.DB {
 	return s.db.WithContext(ctx).
 		Where("owner = ? AND type = ? AND skey = ?", uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
 		Model(&space{})

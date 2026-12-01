@@ -82,7 +82,7 @@ func (h *authorityHost) received() []call {
 }
 
 type setup struct {
-	store  spaces.Store
+	store  *spaces.Store
 	sender *repoupdate.Sender
 	host   *authorityHost
 	key    atcrypto.PrivateKey

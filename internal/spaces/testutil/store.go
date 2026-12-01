@@ -76,7 +76,7 @@ func (l LocalDIDs) LookupDID(
 	return nil, identity.ErrDIDNotFound
 }
 
-func NewTestStore(t *testing.T, opts ...Option) spaces.Store {
+func NewTestStore(t *testing.T, opts ...Option) *spaces.Store {
 	t.Helper()
 
 	fga, err := fgastore.NewMemory(t.Context())
@@ -93,9 +93,7 @@ func NewTestStore(t *testing.T, opts ...Option) spaces.Store {
 		o(options)
 	}
 
-	s, err := spaces.NewStore(options.db, options.notifier, options.local)
-	require.NoError(t, err)
-	return s
+	return spaces.NewStore(options.db, options.notifier, options.local)
 }
 
 // MustMarshalRecord validates and encodes value the way a real PutRecord

@@ -1,21 +1,19 @@
 package opensocial_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/ipfs/go-cid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/opensocial"
 	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
-	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -122,42 +120,35 @@ func TestStoreProvisionMemberConcurrentFirstSignIns(t *testing.T) {
 	require.Equal(t, 1, admins)
 }
 
-// failAcceptanceStore is a spaces.Store that fails every write to the
-// acceptance collection, to exercise ProvisionMember's rollback.
-type failAcceptanceStore struct {
-	spaces.Store
-}
-
-func (f failAcceptanceStore) WithTx(tx *gorm.DB) spaces.Store {
-	return failAcceptanceStore{f.Store.WithTx(tx)}
-}
-
-func (f failAcceptanceStore) PutRecord(
-	ctx context.Context,
-	space habitat_syntax.SpaceString,
-	owner syntax.DID,
-	collection syntax.NSID,
-	rkey syntax.RecordKey,
-	value spaces.MarshaledRecord,
-) (habitat_syntax.SpaceRecordURI, *cid.Cid, error) {
-	if collection == opensocial.AcceptanceCollection {
-		return "", nil, errors.New("acceptance write failed")
+// failAcceptanceWrites makes every write to the acceptance collection through
+// db fail, to exercise ProvisionMember's rollback.
+func failAcceptanceWrites(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	fail := func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil || tx.Statement.Schema.Name != "spaceRecord" {
+			return
+		}
+		value := reflect.Indirect(tx.Statement.ReflectValue)
+		if value.Kind() != reflect.Struct {
+			return
+		}
+		field := value.FieldByName("Collection")
+		if field.IsValid() && field.String() == string(opensocial.AcceptanceCollection) {
+			_ = tx.AddError(errors.New("acceptance write failed"))
+		}
 	}
-	return f.Store.PutRecord(ctx, space, owner, collection, rkey, value)
+	const name = "fail_acceptance"
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register(name, fail))
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(name, fail))
 }
 
 func TestStoreProvisionMemberRollsBack(t *testing.T) {
 	base := opensocial_testutil.NewTestStore(t)
 	org := newOrgWithoutCreator(t, base)
-	failing := opensocial_testutil.NewTestStore(
-		t,
-		opensocial_testutil.WithDB(base.DB),
-		opensocial_testutil.WithHive(base.Hive),
-		opensocial_testutil.WithSpaceStore(failAcceptanceStore{base.SpaceStore}),
-	)
+	failAcceptanceWrites(t, base.DB)
 	member := syntax.DID("did:plc:member")
 
-	require.Error(t, failing.ProvisionMember(t.Context(), org, member))
+	require.Error(t, base.ProvisionMember(t.Context(), org, member))
 
 	// The membership write was rolled back along with the failed acceptance.
 	roles, err := base.GetUserRoles(t.Context(), org, member)

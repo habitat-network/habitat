@@ -15,7 +15,7 @@ import (
 
 const memberAdminScope = "space:org.atgrp.members?skey=self&collection=org.atgrp.membership&collection=org.atgrp.role"
 
-func canonicalMembers(t *testing.T) (*Store, spaces.Store) {
+func canonicalMembers(t *testing.T) (*Store, *spaces.Store) {
 	t.Helper()
 	s, repo := testGroupStore(t)
 	policy := spaces.Policy{Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{

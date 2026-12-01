@@ -51,7 +51,7 @@ type SpaceCleanup func(ctx context.Context, tx *gorm.DB, space habitat_syntax.Sp
 // [Hooks].
 type Lifecycle struct {
 	db       *gorm.DB
-	spaces   spaces.Store
+	spaces   *spaces.Store
 	registry *Registry
 	cleanup  SpaceCleanup
 }
@@ -60,7 +60,7 @@ type Lifecycle struct {
 // hooks of the policies in registry. cleanup runs when a space is deleted.
 func NewLifecycle(
 	db *gorm.DB,
-	store spaces.Store,
+	store *spaces.Store,
 	registry *Registry,
 	cleanup SpaceCleanup,
 ) *Lifecycle {

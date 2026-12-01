@@ -82,6 +82,27 @@ func TestCreateSpace_Duplicate(t *testing.T) {
 	require.ErrorIs(t, err, spaces.ErrSpaceAlreadyExists)
 }
 
+// TestStoreNilNotifier pins NewStore's contract that a nil notifier disables
+// delivery: every write path that notifies still succeeds.
+func TestStoreNilNotifier(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(nil))
+	uri, err := s.CreateSpace(
+		t.Context(), orgID, groupType, "quiet", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	_, _, err = s.PutRecord(
+		t.Context(),
+		uri,
+		alice,
+		"network.habitat.note",
+		"k1",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
+	)
+	require.NoError(t, err)
+	require.NoError(t, s.RemoveWriter(t.Context(), uri, alice))
+	require.NoError(t, s.DeleteSpace(t.Context(), uri))
+}
+
 func TestListSpaces(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
@@ -1174,7 +1195,7 @@ const emptyRepoDigest = "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3
 // with the empty digest, a snapshot with no records, and stays a writer.
 func requireEmptyRepo(
 	t *testing.T,
-	s spaces.Store,
+	s *spaces.Store,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	prevRev string,
@@ -1875,7 +1896,7 @@ func TestRepoSnapshot_SpaceNotFound(t *testing.T) {
 
 func TestApplyWrites(t *testing.T) {
 	coll := syntax.NSID("network.habitat.note")
-	newStore := func(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
+	newStore := func(t *testing.T) (*spaces.Store, habitat_syntax.SpaceURI) {
 		t.Helper()
 		s := spaces_testutil.NewTestStore(t)
 		uri, err := s.CreateSpace(

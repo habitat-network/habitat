@@ -46,7 +46,7 @@ type Policy struct {
 
 // New returns the managedspace policy, which asks checker for each decision
 // and publishes its policy record into store.
-func New(checker Checker, store spaces.Store) Policy {
+func New(checker Checker, store *spaces.Store) Policy {
 	return Policy{Hooks: publisher{spaces: store}, checker: checker}
 }
 

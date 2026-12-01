@@ -46,14 +46,14 @@ const (
 // invites, that has no repo record until a member accepts it.
 type Store struct {
 	db          *gorm.DB
-	spacesStore spaces.Store
+	spacesStore *spaces.Store
 	blobStore   spaces.BlobStore
 	hive        hive.Hive
 }
 
 func NewStore(
 	db *gorm.DB,
-	spacesStore spaces.Store,
+	spacesStore *spaces.Store,
 	blobStore spaces.BlobStore,
 	hve hive.Hive,
 ) (*Store, error) {
@@ -258,7 +258,7 @@ func (s *Store) createOrgShell(
 // authored by the org, into the org's members space.
 func putMembership(
 	ctx context.Context,
-	spacesStore spaces.Store,
+	spacesStore *spaces.Store,
 	orgDID, member syntax.DID,
 	roles []string,
 ) error {

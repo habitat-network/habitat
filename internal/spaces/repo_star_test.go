@@ -26,13 +26,13 @@ func testRecordBlock(
 	coll syntax.NSID,
 	rkey syntax.RecordKey,
 	value map[string]any,
-) recordBlock {
+) RecordBlock {
 	t.Helper()
 	raw, err := atdata.MarshalCBOR(value)
 	require.NoError(t, err)
 	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(raw)
 	require.NoError(t, err)
-	return recordBlock{Collection: coll, Rkey: rkey, Cid: c, Bytes: raw}
+	return RecordBlock{Collection: coll, Rkey: rkey, Cid: c, Bytes: raw}
 }
 
 func testCommit() spacecommit.Commit {
@@ -72,7 +72,7 @@ func TestSerializeRepoStar(t *testing.T) {
 		testStarSpace,
 		testStarRepo,
 		testCommit(),
-		[]recordBlock{b, a},
+		[]RecordBlock{b, a},
 	)
 	require.NoError(t, err)
 
@@ -111,7 +111,7 @@ func TestSerializeRepoStar_BytewiseOrder(t *testing.T) {
 		testStarSpace,
 		testStarRepo,
 		testCommit(),
-		[]recordBlock{short, long},
+		[]RecordBlock{short, long},
 	)
 	require.NoError(t, err)
 
@@ -123,6 +123,6 @@ func TestSerializeRepoStar_DuplicatePath(t *testing.T) {
 	t.Parallel()
 
 	rec := testRecordBlock(t, "network.habitat.a", "k", map[string]any{"n": 1})
-	_, err := SerializeRepoStar(testStarSpace, testStarRepo, testCommit(), []recordBlock{rec, rec})
+	_, err := SerializeRepoStar(testStarSpace, testStarRepo, testCommit(), []RecordBlock{rec, rec})
 	require.ErrorContains(t, err, "duplicate record path")
 }

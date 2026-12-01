@@ -49,10 +49,10 @@ var (
 // to legacy opensocial records: callers must select the group model first.
 type Store struct {
 	db     *gorm.DB
-	spaces spaces.Store
+	spaces *spaces.Store
 }
 
-func NewStore(db *gorm.DB, store spaces.Store) *Store {
+func NewStore(db *gorm.DB, store *spaces.Store) *Store {
 	return &Store{db: db, spaces: store}
 }
 

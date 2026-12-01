@@ -61,7 +61,7 @@ func parseRecordResourceURI(raw string) (string, error) {
 // as application/json resource contents with the given resource uri.
 func readRecord(
 	ctx context.Context,
-	store spaces.Store,
+	store *spaces.Store,
 	access SpaceAuthorizer,
 	caller syntax.DID,
 	recordURIStr string,
@@ -98,7 +98,7 @@ func readRecord(
 
 // recordResourceHandler serves record resources (see recordResourceTemplate)
 // as resources/read results, so MCP clients can read records by URI.
-func recordResourceHandler(store spaces.Store, access SpaceAuthorizer) mcp.ResourceHandler {
+func recordResourceHandler(store *spaces.Store, access SpaceAuthorizer) mcp.ResourceHandler {
 	return func(
 		ctx context.Context, req *mcp.ReadResourceRequest,
 	) (*mcp.ReadResourceResult, error) {
@@ -124,7 +124,7 @@ func recordResourceHandler(store spaces.Store, access SpaceAuthorizer) mcp.Resou
 // readRecord does, returning it both as structured output and as an embedded
 // resource matching what reading the record resource returns.
 func getRecordHandler(
-	store spaces.Store,
+	store *spaces.Store,
 	access SpaceAuthorizer,
 ) mcp.ToolHandlerFor[getRecordInput, getRecordOutput] {
 	return func(
