@@ -292,6 +292,55 @@ func (s *Store) createMembership(
 	}, nil
 }
 
+// Admit makes member a confirmed member of group on behalf of a trusted
+// admission that needs no invite, such as Habitat's email-domain sign-in,
+// where this host holds member's repo and authors their confirmation. The
+// group's first member gets the admin and member roles, and later members its
+// default roles. A member who already has a membership keeps its roles.
+func (s *Store) Admit(ctx context.Context, group, member syntax.DID) error {
+	return s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
+		return s.WithTx(tx).admit(ctx, group, member)
+	})
+}
+
+func (s *Store) admit(ctx context.Context, group, member syntax.DID) error {
+	members := MembersSpace(group)
+	_, err := s.GetMembership(ctx, group, member)
+	switch {
+	case errors.Is(err, spaces.ErrRecordNotFound):
+		collection := syntax.NSID(MembershipCollection)
+		existing, err := s.spaces.ListRecords(ctx, members, group, &collection)
+		if err != nil {
+			return fmt.Errorf("list memberships: %w", err)
+		}
+		roles := []string{AdminRole, MemberRole}
+		if len(existing) > 0 {
+			if roles, err = s.DefaultRoles(ctx, group); err != nil {
+				return err
+			}
+		}
+		if _, err := s.createMembership(ctx, group, member, roles); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	}
+	_, err = s.spaces.GetRecord(ctx, members, member, ConfirmationCollection, "self")
+	if err == nil || !errors.Is(err, spaces.ErrRecordNotFound) {
+		return err
+	}
+	value, err := spaces.MarshalRecord(atgrp_api.OrgAtgrpConfirmation{
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = s.spaces.ApplyWrites(ctx, members, member, []spaces.Write{{
+		Action: spaces.WriteCreate, Collection: ConfirmationCollection, Rkey: "self", Value: value,
+	}})
+	return err
+}
+
 // DeleteMembership is the trusted leave mutation. Call within WithGroupTx,
 // and reconcile writer sets before committing. An absent membership is a
 // no-op. The member owns their own confirmation, which is not changed.
