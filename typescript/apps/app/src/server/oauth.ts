@@ -69,21 +69,35 @@ export function clientMetadata(baseUrl: string) {
   });
 }
 
+// sessionStore is where the sessions of manager (or the default ones) are
+// kept.
+export function sessionStore(env: Env, manager?: string) {
+  return new DrizzleSessionStore(
+    getDb(env),
+    env.APP_CREDENTIALS_KEY,
+    manager ? managerNamespace(manager) : undefined,
+  );
+}
+
 // createOAuthClient is the app's OAuth client. With a manager, its sessions
 // are the group sessions that member authorized: an org.atgrp group signs
 // in through one of its members, and pear limits each such session to what
 // that member's roles allow, so the app keeps one per member beside the
 // group's own (the one an admin connected for background work).
-export function createOAuthClient(env: Env, manager?: string) {
+//
+// Refreshing a session is delegated to its SessionRefresher Durable Object
+// (see sessionRefresher.ts), so one refresh of it runs at a time across every
+// isolate. The refresher builds its own client with delegate: false.
+export function createOAuthClient(
+  env: Env,
+  manager?: string,
+  { delegate = true }: { delegate?: boolean } = {},
+) {
   const db = getDb(env);
   return buildOAuthClient({
     clientMetadata: clientMetadata(env.APP_BASE_URL),
     stateStore: new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY),
-    sessionStore: new DrizzleSessionStore(
-      db,
-      env.APP_CREDENTIALS_KEY,
-      manager ? managerNamespace(manager) : undefined,
-    ),
+    sessionStore: sessionStore(env, manager),
     habitatUrl: env.APP_HABITAT_URL,
     directIdentity: env.APP_HANDLE_RESOLVER
       ? {
@@ -91,7 +105,20 @@ export function createOAuthClient(env: Env, manager?: string) {
           plcDirectoryUrl: env.APP_PLC_URL || undefined,
         }
       : undefined,
+    refreshSession:
+      delegate && env.SESSION_REFRESHER
+        ? (did) => refreshSession(env, did, manager)
+        : undefined,
   });
+}
+
+// refreshSession has did's SessionRefresher refresh its session (of
+// manager's, if given) when it's about to expire.
+export function refreshSession(env: Env, did: string, manager?: string) {
+  const name = `${manager ? managerNamespace(manager) : ""}|${did}`;
+  return env.SESSION_REFRESHER.get(
+    env.SESSION_REFRESHER.idFromName(name),
+  ).refresh(did, manager ?? null);
 }
 
 // resolveIdentity looks a handle or DID up the way sign-in does (see
