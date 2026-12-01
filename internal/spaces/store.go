@@ -1559,6 +1559,30 @@ func (s *Store) BlobReferenced(
 	return true, nil
 }
 
+// ListBlobCIDs returns the distinct blob CIDs referenced by records in one
+// repo of a space, in ascending order. after is an exclusive lower bound (the
+// previous page's last CID, empty for the first page) and limit caps the page.
+func (s *Store) ListBlobCIDs(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	after string,
+	limit int,
+) ([]string, error) {
+	q := s.db.WithContext(ctx).Model(&blobRef{}).
+		Scopes(habitat_syntax.InSpace(space)).
+		Where("repo = ?", repo.String())
+	if after != "" {
+		q = q.Where("cid > ?", after)
+	}
+	var cids []string
+	if err := q.Distinct("cid").Order("cid ASC").Limit(limit).
+		Pluck("cid", &cids).Error; err != nil {
+		return nil, fmt.Errorf("list blob cids: %w", err)
+	}
+	return cids, nil
+}
+
 // ApplyWrites applies a batch of creates, updates, puts and deletes to a
 // repo atomically: either every write lands or none does. results is
 // parallel to writes. A create of an existing record fails with

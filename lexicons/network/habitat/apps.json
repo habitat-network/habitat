@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.apps",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A deployed app. Each app lives in its own space owned by the group that deployed it, holding a single app record with its bundle and metadata.",
+      "key": "any",
+      "title": "Deployed app",
+      "collections": ["network.habitat.apps.app"]
+    }
+  }
+}

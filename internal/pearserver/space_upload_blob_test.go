@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/api/habitat"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -100,4 +101,71 @@ func TestServer_UploadBlob(t *testing.T) {
 
 		require.Equal(t, http.StatusRequestEntityTooLarge, upW.Code)
 	})
+}
+
+func TestServer_ListBlobs(t *testing.T) {
+	ts := pearserver_testutil.NewTestServer(t)
+	store := ts.SpaceStore
+	uri, err := store.CreateSpace(
+		t.Context(), org, groupTp, "list-blobs", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+
+	var cids []string
+	for _, body := range []string{"one", "two", "three"} {
+		upW := httptest.NewRecorder()
+		ts.Server.UploadBlob(
+			upW,
+			httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)),
+		)
+		require.Equal(t, http.StatusOK, upW.Code)
+		var up habitat.NetworkHabitatRepoUploadBlobOutput
+		require.NoError(t, json.NewDecoder(upW.Body).Decode(&up))
+		cids = append(cids, up.Cid)
+		_, _, err = store.PutRecord(
+			t.Context(),
+			uri,
+			org,
+			groupTp,
+			"",
+			spaces_testutil.MustMarshalRecord(
+				t, map[string]any{
+					"$type": groupTp.String(),
+					"image": map[string]any{
+						"$type":    "blob",
+						"ref":      map[string]any{"$link": up.Cid},
+						"mimeType": "text/plain",
+						"size":     float64(len(body)),
+					},
+				},
+			),
+		)
+		require.NoError(t, err)
+	}
+
+	list := func(extra url.Values) comatproto.ComAtprotoSpaceListBlobsOutput {
+		q := url.Values{"space": {uri.String()}, "repo": {org.String()}}
+		for k, v := range extra {
+			q[k] = v
+		}
+		w := httptest.NewRecorder()
+		ts.Server.ListBlobs(w, httptest.NewRequest(
+			http.MethodGet, "/xrpc/com.atproto.space.listBlobs?"+q.Encode(), http.NoBody))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var out comatproto.ComAtprotoSpaceListBlobsOutput
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&out))
+		return out
+	}
+
+	all := list(nil)
+	require.ElementsMatch(t, cids, all.Cids)
+	require.Empty(t, all.Cursor)
+
+	p1 := list(url.Values{"limit": {"2"}})
+	require.Len(t, p1.Cids, 2)
+	require.NotEmpty(t, p1.Cursor)
+	p2 := list(url.Values{"limit": {"2"}, "cursor": {p1.Cursor}})
+	require.Len(t, p2.Cids, 1)
+	require.Empty(t, p2.Cursor)
+	require.ElementsMatch(t, cids, append(p1.Cids, p2.Cids...))
 }
