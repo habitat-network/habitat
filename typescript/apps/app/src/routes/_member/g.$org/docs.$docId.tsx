@@ -373,7 +373,5 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
       </div>
     );
   },
-  pendingComponent: () => (
-    <PageSkeleton />
-  ),
+  pendingComponent: () => <PageSkeleton />,
 });
