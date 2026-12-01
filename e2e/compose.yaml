@@ -154,11 +154,12 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
-  # The alpha PDS with spaces support
-  # (https://atproto.com/blog/atproto-spaces-alpha). Its data lives in a named
-  # volume, which the harness removes with the rest of the test bed.
+  # The official PDS (https://github.com/bluesky-social/pds) at a main build
+  # with spaces support (@atproto/pds 0.6.0): the tagged releases (0.4.x) are
+  # still on 0.5.x, without spaces. Its data lives in a named volume, which the
+  # harness removes with the rest of the test bed.
   pds:
-    image: ${PDS_IMAGE:-ghcr.io/bluesky-social/atproto:pds-spaces-alpha}
+    image: ${PDS_IMAGE:-ghcr.io/bluesky-social/pds:sha-f3ce8887cbcecf7cda942d482d1c536b7e725fe1}
     # The published alpha image only carries an amd64 manifest. On arm64 hosts
     # Docker must be told to pull and emulate that variant (on amd64 this is a
     # no-op).

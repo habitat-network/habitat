@@ -36,9 +36,16 @@ export class WebApp {
       .getByRole("button", { name: /^(sign in|next|continue)$/i })
       .click();
     // The PDS asks the account to let pear (its OAuth client) in.
-    await page
-      .getByRole("button", { name: /^(authorize|accept|allow)$/i })
-      .click();
+    const authorize = page.getByRole("button", {
+      name: /^(authorize|accept|allow)$/i,
+    });
+    await expect(authorize).toBeVisible();
+    // The official PDS asks for an extra confirmation when an app requests
+    // every space ("I understand this app can access all of my private space
+    // data"), and leaves Authorize disabled until it is ticked.
+    const understand = page.getByRole("checkbox", { name: /I understand/i });
+    if (await understand.count()) await understand.check();
+    await authorize.click();
     await this.landed();
   }
 
