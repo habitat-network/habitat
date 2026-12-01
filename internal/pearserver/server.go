@@ -7,6 +7,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/gorilla/mux"
 	"github.com/gorilla/schema"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
@@ -38,6 +39,9 @@ type PearServer struct {
 	router *mux.Router
 
 	domain string
+
+	// db lets a handler run several stores' writes in one transaction.
+	db *gorm.DB
 
 	validator authn.RequestValidator
 	decoder   *schema.Decoder
@@ -111,6 +115,7 @@ func New(app *pearapp.App) *PearServer {
 	ps := &PearServer{
 		router:    mux.NewRouter(),
 		domain:    app.Domain,
+		db:        app.DB,
 		validator: app.Validator,
 		decoder:   schema.NewDecoder(),
 		delegations: authn.NewDelegationTokenVerifier(

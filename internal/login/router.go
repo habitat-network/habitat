@@ -8,6 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/opensocial"
 )
@@ -30,6 +31,10 @@ type Router struct {
 	// the new member's profile from the login provider's account metadata
 	// (e.g. Google name/picture).
 	OpensocialStore *opensocial.Store
+	// Groups, if set, also admits an email-provisioned DID to its org's
+	// org.atgrp side when the org is an org.atgrp group, which is what
+	// decides access to the group's spaces.
+	Groups *atgrp.Store
 }
 
 // emailProvider returns the login provider for an email domain's login
@@ -75,8 +80,9 @@ func (r *Router) emailLogin(
 // provisionEmailMember adds did to its org now that it has verified its
 // provisioned email via sign-in, minting the org's admin membership on the
 // first such sign-in and a plain membership otherwise (see
-// opensocial.Store.ProvisionMember). It's a no-op if OpensocialStore isn't
-// set.
+// opensocial.Store.ProvisionMember). When the org is an org.atgrp group it
+// also admits did there (see atgrp.Store.Admit). It's a no-op if
+// OpensocialStore isn't set.
 func (r *Router) provisionEmailMember(ctx context.Context, did syntax.DID) error {
 	if r.OpensocialStore == nil {
 		return nil
@@ -90,6 +96,19 @@ func (r *Router) provisionEmailMember(ctx context.Context, did syntax.DID) error
 	}
 	if err := r.OpensocialStore.ProvisionMember(ctx, orgDID, did); err != nil {
 		return fmt.Errorf("provision member: %w", err)
+	}
+	if r.Groups == nil {
+		return nil
+	}
+	isGroup, err := r.Groups.IsGroup(ctx, orgDID)
+	if err != nil {
+		return fmt.Errorf("check group: %w", err)
+	}
+	if !isGroup {
+		return nil
+	}
+	if err := r.Groups.Admit(ctx, orgDID, did); err != nil {
+		return fmt.Errorf("admit group member: %w", err)
 	}
 	return nil
 }

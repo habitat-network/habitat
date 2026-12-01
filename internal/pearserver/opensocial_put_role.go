@@ -31,6 +31,9 @@ func (p *PearServer) PutRole(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !p.requireLegacyGroup(ctx, w, org) {
+		return
+	}
 	if input.Role == "" {
 		httpx.WriteInvalidRequest(ctx, w, "role is required", nil)
 		return

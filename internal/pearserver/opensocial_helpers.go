@@ -39,6 +39,37 @@ func inviteToView(invite opensocial.Invite) opensocial_api.CommunityOpensocialDe
 	}
 }
 
+// requireLegacyGroup refuses a legacy community.opensocial write to org once
+// org is an org.atgrp group, writing a GroupMigrated error and returning false.
+// The legacy migrator only adds the org.atgrp side and leaves the legacy
+// records in place, while access to the group's spaces is decided by its
+// org.atgrp records: a legacy write would change one side only, so that, for
+// example, an ejected member would keep their org.atgrp membership.
+func (p *PearServer) requireLegacyGroup(
+	ctx context.Context,
+	w http.ResponseWriter,
+	org syntax.DID,
+) bool {
+	if p.groups == nil {
+		return true
+	}
+	group, err := p.groups.IsGroup(ctx, org)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("check group: %w", err))
+		return false
+	}
+	if group {
+		httpx.WriteError(
+			ctx, w, "GroupMigrated",
+			"this group uses org.atgrp: change its members, roles, invites and spaces "+
+				"with com.atproto.space record writes and org.atgrp methods",
+			http.StatusBadRequest,
+		)
+		return false
+	}
+	return true
+}
+
 // requireAdmin validates that caller holds the community's admin role,
 // writing an appropriate error response and returning false if not.
 func (p *PearServer) requireAdmin(

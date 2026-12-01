@@ -56,12 +56,21 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
+	writes := []spaces.Write{{
+		Action: spaces.WriteDelete, Collection: collection, Rkey: syntax.RecordKey(input.Rkey),
+	}}
 	if remote {
-		if _, ok := p.applyRemoteWrites(w, r, spaceURI, repo, []spaces.Write{{
-			Action: spaces.WriteDelete, Collection: collection, Rkey: syntax.RecordKey(input.Rkey),
-		}}); !ok {
+		if _, ok := p.applyRemoteWrites(w, r, spaceURI, repo, writes); !ok {
 			return
 		}
+		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceDeleteRecordOutput{})
+		return
+	}
+	_, handled, ok := p.guardAtgrpWrites(w, r, credInfo, spaceURI, repo, writes)
+	if !ok {
+		return
+	}
+	if handled {
 		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceDeleteRecordOutput{})
 		return
 	}

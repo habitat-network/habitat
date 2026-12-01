@@ -291,6 +291,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// would see them.
 	mcpOrigin := "https://" + domain
 	groups := atgrp.NewStore(database, spacesStore)
+	loginRouter.Groups = groups
 
 	oauthServer, err := oauthserver.NewOAuthServer(
 		oauthSecret,

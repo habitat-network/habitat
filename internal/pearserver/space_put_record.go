@@ -85,17 +85,6 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 			return
 		}
 		rkey = parsedRkey
-		if create {
-			// Not atomic with the write below; a concurrent put can still win.
-			_, err := p.spacesStore.GetRecord(ctx, spaceURI, repo, collection, rkey)
-			if err == nil {
-				httpx.WriteError(ctx, w, "RecordAlreadyExists", "" /* msg */, http.StatusBadRequest)
-				return
-			} else if !errors.Is(err, spaces.ErrRecordNotFound) && !errors.Is(err, spaces.ErrSpaceNotFound) {
-				httpx.WriteServerError(ctx, w, fmt.Errorf("get record: %w", err))
-				return
-			}
-		}
 	}
 	value, ok := input.Record.(map[string]any)
 	if !ok {
@@ -117,6 +106,10 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if p.putGuardedRecord(w, r, credInfo, spaceURI, repo, collection, rkey, create, recordBytes) {
 		return
 	}
+	if create {
+		p.createLocalRecord(w, r, spaceURI, repo, collection, rkey, recordBytes)
+		return
+	}
 	recordURI, cid, err := p.spacesStore.PutRecord(
 		ctx,
 		spaceURI,
@@ -136,6 +129,38 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 		Uri: recordURI.AtSpace().String(),
 		Cid: cid.String(),
 	})
+}
+
+// createLocalRecord is createRecord for a space hosted here. The record is
+// written as a create, so the store refuses it inside the write's transaction
+// when the rkey is taken, and a concurrent create of the same rkey can't also
+// succeed.
+func (p *PearServer) createLocalRecord(
+	w http.ResponseWriter,
+	r *http.Request,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	collection syntax.NSID,
+	rkey syntax.RecordKey,
+	value spaces.MarshaledRecord,
+) {
+	ctx := r.Context()
+	results, err := p.spacesStore.ApplyWrites(ctx, space, repo, []spaces.Write{{
+		Action: spaces.WriteCreate, Collection: collection, Rkey: rkey, Value: value,
+	}})
+	switch {
+	case errors.Is(err, spaces.ErrSpaceNotFound):
+		httpx.WriteSpaceNotFound(ctx, w, err)
+	case errors.Is(err, spaces.ErrRecordAlreadyExists):
+		httpx.WriteRecordAlreadyExists(ctx, w, err)
+	case err != nil:
+		httpx.WriteServerError(ctx, w, fmt.Errorf("create record: %w", err))
+	default:
+		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpacePutRecordOutput{
+			Uri: results[0].URI.AtSpace().String(),
+			Cid: results[0].Cid.String(),
+		})
+	}
 }
 
 // putGuardedRecord writes the record through the Atmosphere Groups write

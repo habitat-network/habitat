@@ -33,6 +33,9 @@ func (p *PearServer) RequestJoin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !p.requireLegacyGroup(ctx, w, org) {
+		return
+	}
 	trace.SpanFromContext(ctx).SetAttributes(telemetry.Org(org))
 	roles, err := p.opensocialStore.RequestJoin(ctx, org, credInfo.Subject)
 	if errors.Is(err, opensocial.ErrInviteNotFound) {

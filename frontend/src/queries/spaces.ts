@@ -10,6 +10,7 @@ import {
   type NsidString,
   type SpaceRefString,
 } from "@atproto/lex";
+import { SpaceRef } from "@atproto/syntax";
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { com } from "api";
 import { spaceAgent, spaceCredentialQueryOptions } from "./spaceCredential";
@@ -163,7 +164,9 @@ export function spaceLatestCommitQueryOptions(
 // Only memberspace-policy spaces have a member list. A space under another
 // policy (e.g. the relationspace spaces the spaces page creates, whose access
 // comes from userRelation/spaceRelation records) has none to ask for, which
-// resolves to null here.
+// resolves to null here. The member list is the space authority's to see
+// (proposal 0016), so it also resolves to null for a viewer who isn't the
+// authority.
 export function spaceMembersQueryOptions(
   space: string,
   authManager: AuthManager,
@@ -171,6 +174,9 @@ export function spaceMembersQueryOptions(
   return queryOptions({
     queryKey: ["listMembers", space],
     queryFn: async (): Promise<Member[] | null> => {
+      if (SpaceRef.for(space).spaceDid !== authManager.did) {
+        return null;
+      }
       const { body: described } = await xrpc(
         authManager,
         com.atproto.space.getSpace.main,

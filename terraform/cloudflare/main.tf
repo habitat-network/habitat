@@ -4,7 +4,8 @@
 // here; Terraform owns the custom domains, routes, DNS records and D1 databases around it.
 // The proxied `100::` AAAA records are created by Workers custom domains and live with them.
 //
-// Authenticate with CLOUDFLARE_API_TOKEN and set TF_VAR_account_id; nothing secret is stored here.
+// Authenticate with CLOUDFLARE_API_TOKEN; the zone and account ids are not
+// secrets and are committed below.
 
 terraform {
   required_version = ">= 1.6"
@@ -24,6 +25,10 @@ terraform {
 
 variable "account_id" {
   type = string
+  // The account's 32-hex id, as shown in the dashboard URL and API paths. Not
+  // a secret (same as local.zone_id), so it lives here rather than in
+  // TF_VAR_account_id. Set -var to override.
+  default = "9d89c4466d31f841cc873ba3a8651df7"
 }
 
 locals {

@@ -50,8 +50,10 @@ export interface GroupProfile {
 }
 
 // readGroupProfile reads a group's name and description from its
-// org.atgrp.about record, which anyone may read. A profile that can't be read
-// comes back empty rather than failing the page around it.
+// org.atgrp.about record, which anyone may read. A profile that isn't there,
+// or that the group's host fails to answer for, comes back empty rather than
+// failing the page around it. An expired session still fails, so the member
+// is signed out.
 export const readGroupProfile = Effect.fn("readGroupProfile")(function* (
   did: string,
   org: string,
@@ -62,7 +64,13 @@ export const readGroupProfile = Effect.fn("readGroupProfile")(function* (
     org,
     atgrp.ABOUT_COLLECTION,
     "self",
-  ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+  ).pipe(
+    Effect.catchTag("HabitatError", (e) =>
+      Effect.logWarning("reading a group's profile failed", e).pipe(
+        Effect.as(undefined),
+      ),
+    ),
+  );
   if (about === undefined) {
     return { name: null, description: null } satisfies GroupProfile;
   }

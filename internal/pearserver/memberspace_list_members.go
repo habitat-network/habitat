@@ -10,7 +10,9 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 )
 
-// ListMembers implements com.atproto.memberspace.listMembers.
+// ListMembers implements com.atproto.memberspace.listMembers. The member list
+// is the authority's to see (0016, "Publishing to readers"); a space that
+// publishes its members shows them to readers as records instead.
 func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var params comatproto.ComAtprotoMemberspaceListMembersParams
@@ -24,7 +26,7 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	_, ok = p.validator.Request(
 		specAuth(r, authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
+		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r)
 	if !ok {
 		return
