@@ -491,7 +491,8 @@ func TestCreateAndDeleteSpaceAsCheckTheAuthorizer(t *testing.T) {
 		"a plain member":          {member, scopes},
 		"an admin without manage": {creator, []string{"space:*?collection=*&manage=create"}},
 	} {
-		require.ErrorIs(t, s.DeleteSpaceAs(ctx, uri, tc.authorizer, tc.scopes), ErrWriteForbidden, name)
+		err := s.DeleteSpaceAs(ctx, uri, tc.authorizer, tc.scopes)
+		require.ErrorIs(t, err, ErrWriteForbidden, name)
 	}
 	require.ErrorIs(
 		t, s.DeleteSpaceAs(ctx, MembersSpace(testGroup), creator, scopes), spaces.ErrReservedSpace,
