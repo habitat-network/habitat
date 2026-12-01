@@ -21,8 +21,7 @@ export function orgMcpServersQueryOptions(
 ) {
   return queryOptions({
     queryKey: mcpServersQueryKey(org),
-    queryFn: () =>
-      listMcpServers(pearAgent(authManager, `${org}#atgrp`), org),
+    queryFn: () => listMcpServers(pearAgent(authManager, `${org}#atgrp`), org),
   });
 }
 
@@ -122,13 +121,9 @@ const debugMcp = (
   org: DidString,
   input: McpDebugInput,
 ) =>
-  xrpc(
-    pearAgent(authManager, `${org}#atgrp`),
-    network.habitat.mcp.debug.main,
-    {
-      body: { org, ...input },
-    },
-  ).then((response) => response.body);
+  xrpc(pearAgent(authManager, `${org}#atgrp`), network.habitat.mcp.debug.main, {
+    body: { org, ...input },
+  }).then((response) => response.body);
 
 // mcpDebugQueryOptions makes one raw list request (tools/list,
 // resources/list or prompts/list) to an org's MCP server as the caller. A
