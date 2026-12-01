@@ -1252,7 +1252,11 @@ func TestEngineCatchUpListsSince(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
 			Cursor: "3l000000000e2",
 			Repos: []any{
-				comatproto.ComAtprotoSpaceDefsRepoWrite{Repo: "did:plc:missed", RepoRev: "3l000000000d2", Data: atdata.Bytes("hash")},
+				comatproto.ComAtprotoSpaceDefsRepoWrite{
+					Repo:    "did:plc:missed",
+					RepoRev: "3l000000000d2",
+					Data:    atdata.Bytes("hash"),
+				},
 			},
 		})
 	}))
@@ -1315,7 +1319,11 @@ func TestEngineCatchUpFallsBackToFullListing(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
 			Cursor: "3l000000000e2",
 			Repos: []any{
-				comatproto.ComAtprotoSpaceDefsRepoWrite{Repo: "did:plc:a", RepoRev: "aaa", Data: atdata.Bytes("hash")},
+				comatproto.ComAtprotoSpaceDefsRepoWrite{
+					Repo:    "did:plc:a",
+					RepoRev: "aaa",
+					Data:    atdata.Bytes("hash"),
+				},
 			},
 		})
 	}))

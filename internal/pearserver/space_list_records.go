@@ -45,7 +45,13 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	records, next, err := p.spacesStore.ListRecordsPage(
-		ctx, spaceURI, repo, filterCollection, int(params.Limit), params.Cursor, false, /* reverse */
+		ctx,
+		spaceURI,
+		repo,
+		filterCollection,
+		int(params.Limit),
+		params.Cursor,
+		false, /* reverse */
 	)
 	if errors.Is(err, spaces.ErrInvalidCursor) {
 		httpx.WriteError(ctx, w, "InvalidCursor", "invalid cursor", http.StatusBadRequest)

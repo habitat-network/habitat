@@ -150,8 +150,14 @@ func TestCrawlerBackfillsSession(t *testing.T) {
 		case "/xrpc/com.atproto.space.listWriters":
 			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
 				Repos: []any{
-					comatproto.ComAtprotoSpaceDefsRepoWrite{Repo: "did:plc:alice", Data: atdata.Bytes("hash")},
-					comatproto.ComAtprotoSpaceDefsRepoWrite{Repo: "did:plc:bob", Data: atdata.Bytes("hash")},
+					comatproto.ComAtprotoSpaceDefsRepoWrite{
+						Repo: "did:plc:alice",
+						Data: atdata.Bytes("hash"),
+					},
+					comatproto.ComAtprotoSpaceDefsRepoWrite{
+						Repo: "did:plc:bob",
+						Data: atdata.Bytes("hash"),
+					},
 				},
 			})
 		default:
@@ -368,7 +374,11 @@ func TestCrawlerChecksRepoRevAndHash(t *testing.T) {
 		case "/xrpc/com.atproto.space.listWriters":
 			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
 				Repos: []any{
-					comatproto.ComAtprotoSpaceDefsRepoWrite{Repo: repoDID.String(), RepoRev: "3lrev2", Data: atdata.Bytes("hash")},
+					comatproto.ComAtprotoSpaceDefsRepoWrite{
+						Repo:    repoDID.String(),
+						RepoRev: "3lrev2",
+						Data:    atdata.Bytes("hash"),
+					},
 				},
 			})
 		}
@@ -401,7 +411,11 @@ func TestCrawlerTrackSpace(t *testing.T) {
 		case "/xrpc/com.atproto.space.listWriters":
 			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
 				Repos: []any{
-					comatproto.ComAtprotoSpaceDefsRepoWrite{Repo: repoDID.String(), RepoRev: "3lrev2", Data: atdata.Bytes("hash")},
+					comatproto.ComAtprotoSpaceDefsRepoWrite{
+						Repo:    repoDID.String(),
+						RepoRev: "3lrev2",
+						Data:    atdata.Bytes("hash"),
+					},
 				},
 			})
 		default:

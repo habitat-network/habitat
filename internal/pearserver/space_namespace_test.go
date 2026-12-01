@@ -110,7 +110,12 @@ func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
 		var out struct {
 			Commit typed `json:"commit"`
 		}
-		body := query(t, ts.Server.GetLatestCommit, "com.atproto.space.getLatestCommit", spaceParams)
+		body := query(
+			t,
+			ts.Server.GetLatestCommit,
+			"com.atproto.space.getLatestCommit",
+			spaceParams,
+		)
 		require.NoError(t, json.Unmarshal(body, &out))
 		require.Equal(t, "com.atproto.space.defs#commit", out.Commit.Type)
 	})
