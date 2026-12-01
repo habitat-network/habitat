@@ -1118,7 +1118,15 @@ func TestListRecordsPage(t *testing.T) {
 	collect := func(coll *syntax.NSID, limit int, reverse bool) (keys []string, pages int) {
 		cursor := ""
 		for {
-			recs, next, err := s.ListRecordsPage(t.Context(), uri, owner, coll, limit, cursor, reverse)
+			recs, next, err := s.ListRecordsPage(
+				t.Context(),
+				uri,
+				owner,
+				coll,
+				limit,
+				cursor,
+				reverse,
+			)
 			require.NoError(t, err)
 			pages++
 			for _, r := range recs {

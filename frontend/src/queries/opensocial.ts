@@ -123,9 +123,9 @@ export function orgMembersQueryOptions(
         spaceCredentialQueryOptions(membersSpace, authManager),
       );
       const records = await listAllRecords(spaceAgent(cred), {
-            space: membersSpace as SpaceRefString,
-            repo: org,
-            collection: "community.opensocial.membership" as NsidString,
+        space: membersSpace as SpaceRefString,
+        repo: org,
+        collection: "community.opensocial.membership" as NsidString,
       });
       return records.map((record) => ({
         did: record.rkey,
@@ -177,9 +177,9 @@ export function orgAppAccessQueryOptions(
         spaceCredentialQueryOptions(membersSpace, authManager),
       );
       const records = await listAllRecords(spaceAgent(cred), {
-            space: membersSpace as SpaceRefString,
-            repo: org,
-            collection: "network.habitat.space.appAccess" as NsidString,
+        space: membersSpace as SpaceRefString,
+        repo: org,
+        collection: "network.habitat.space.appAccess" as NsidString,
       });
       return records.map((record) => ({
         clientId: decodeAppAccessRkey(record.rkey),
@@ -394,13 +394,14 @@ export function orgRolesQueryOptions(
         spaceCredentialQueryOptions(membersSpace, authManager),
       );
       const records = await listAllRecords(spaceAgent(cred), {
-            space: membersSpace as SpaceRefString,
-            repo: org,
-            collection: "community.opensocial.role" as NsidString,
+        space: membersSpace as SpaceRefString,
+        repo: org,
+        collection: "community.opensocial.role" as NsidString,
       });
       return records.map((record) => {
         const value = record.value as
-          { name?: string; description?: string } | undefined;
+          | { name?: string; description?: string }
+          | undefined;
         return {
           rkey: record.rkey,
           name: value?.name ?? record.rkey,

@@ -34,8 +34,8 @@ export type Member =
 
 type ListRecordsParams = Omit<
   com.atproto.space.listRecords.$Params,
-  "limit" | "cursor"
->;
+  "limit" | "cursor" | "excludeValues"
+> & { excludeValues?: boolean };
 
 // listAllRecords follows listRecords cursors until the repo is exhausted.
 export async function listAllRecords(

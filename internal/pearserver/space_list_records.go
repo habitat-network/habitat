@@ -70,7 +70,11 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 				views[i].Value = rec.Value
 			}
 		}
-		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListRecordsOutput{Records: views, Cursor: next})
+		httpx.WriteJSON(
+			ctx,
+			w,
+			comatproto.ComAtprotoSpaceListRecordsOutput{Records: views, Cursor: next},
+		)
 		return
 	}
 	recViews := make([]habitat.NetworkHabitatSpaceListRecordsRecord, len(records))
@@ -84,5 +88,9 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 			recViews[i].Value = rec.Value
 		}
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceListRecordsOutput{Records: recViews, Cursor: next})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		habitat.NetworkHabitatSpaceListRecordsOutput{Records: recViews, Cursor: next},
+	)
 }
