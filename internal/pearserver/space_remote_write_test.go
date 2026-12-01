@@ -116,7 +116,7 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 			t.Context(), inbox, owner, "org.atgrp.invite", "3kzzzzzzzzzzz")
 		require.NoError(t, err)
 		require.Equal(t, "hi", got.Value["message"])
-		require.Equal(t, http.StatusBadRequest, put(invite, true))
+		require.Equal(t, http.StatusConflict, put(invite, true))
 	})
 
 	t.Run("deleting a record that isn't there is not found", func(t *testing.T) {
