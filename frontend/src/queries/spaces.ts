@@ -29,9 +29,31 @@ export type SpaceRecord =
 export type Member =
   com.atproto.memberspace.listMembers.$OutputBody["members"][number];
 
-// The list lexicons declare limit/cursor, but the space host does not paginate
-// yet: it returns the complete set and never pages, so none of these pass pagination
-// params. Revisit when the server grows real pagination.
+// listRecords is paginated (default 50, max 1000 per page); the other list
+// lexicons declare limit/cursor but the space host does not paginate them yet.
+
+type ListRecordsParams = Omit<
+  com.atproto.space.listRecords.$Params,
+  "limit" | "cursor"
+>;
+
+// listAllRecords follows listRecords cursors until the repo is exhausted.
+export async function listAllRecords(
+  agent: Parameters<typeof xrpc>[0],
+  params: ListRecordsParams,
+): Promise<SpaceRecord[]> {
+  const records: SpaceRecord[] = [];
+  let cursor: string | undefined;
+  do {
+    const response = await xrpc(agent, com.atproto.space.listRecords.main, {
+      validateResponse: false,
+      params: { ...params, limit: 1000, cursor },
+    });
+    records.push(...response.body.records);
+    cursor = response.body.cursor;
+  } while (cursor);
+  return records;
+}
 
 // Mutations invalidate these queries and then call router.invalidate(). The
 // loaders read through fetchQuery, which refetches an invalidated query, so
@@ -215,19 +237,11 @@ export function spaceRecordsQueryOptions(
       const cred = await queryClient.fetchQuery(
         spaceCredentialQueryOptions(space, authManager),
       );
-      const response = await xrpc(
-        spaceAgent(cred),
-        com.atproto.space.listRecords.main,
-        {
-          validateResponse: false,
-          params: {
-            space: space as SpaceRefString,
-            repo: repo as DidString,
-            excludeValues: true,
-          },
-        },
-      );
-      return response.body.records;
+      return listAllRecords(spaceAgent(cred), {
+        space: space as SpaceRefString,
+        repo: repo as DidString,
+        excludeValues: true,
+      });
     },
   });
 }

@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1118,6 +1119,107 @@ func (s *Store) ListRecords(
 	}
 
 	return records, nil
+}
+
+// ErrInvalidCursor is returned by [Store.ListRecordsPage] for a cursor it
+// did not issue.
+var ErrInvalidCursor = errors.New("invalid cursor")
+
+// DefaultListLimit and MaxListLimit bound a page of [Store.ListRecordsPage],
+// matching the com.atproto.space.listRecords lexicon.
+const (
+	DefaultListLimit = 50
+	MaxListLimit     = 1000
+)
+
+// ListRecordsPage returns one page of a repo's records, ordered by
+// (collection, rkey), or the reverse when reverse is set. cursor is empty for
+// the first page, then the cursor of the previous page; the returned cursor is
+// empty once there are no more records. limit is clamped to
+// [1, MaxListLimit], and 0 means DefaultListLimit.
+func (s *Store) ListRecordsPage(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	collection *syntax.NSID,
+	limit int,
+	cursor string,
+	reverse bool,
+) (_ []Record, next string, err error) {
+	ctx, span := tracer.Start(ctx, "spaces.ListRecordsPage", trace.WithAttributes(
+		telemetry.Space(uri),
+		telemetry.Repo(repo),
+	))
+	defer func() { telemetry.End(span, err) }()
+	if limit <= 0 {
+		limit = DefaultListLimit
+	}
+	limit = min(limit, MaxListLimit)
+
+	query := s.db.WithContext(ctx).
+		Scopes(habitat_syntax.InSpace(uri)).
+		Where("repo = ?", repo)
+	if collection != nil {
+		span.SetAttributes(telemetry.Collection(*collection))
+		query = query.Where("collection = ?", collection)
+	}
+	cmp, dir := ">", "ASC"
+	if reverse {
+		cmp, dir = "<", "DESC"
+	}
+	if cursor != "" {
+		raw, decErr := base64.RawURLEncoding.DecodeString(cursor)
+		curColl, curRkey, ok := strings.Cut(string(raw), "\x00")
+		if decErr != nil || !ok {
+			return nil, "", ErrInvalidCursor
+		}
+		query = query.Where(
+			"(collection "+cmp+" ?) OR (collection = ? AND rkey "+cmp+" ?)",
+			curColl, curColl, curRkey,
+		)
+	}
+
+	var rows []spaceRecord
+	if err := query.
+		Order("collection " + dir).Order("rkey " + dir).
+		Limit(limit + 1).
+		Find(&rows).Error; err != nil {
+		return nil, "", err
+	}
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		next = base64.RawURLEncoding.EncodeToString(
+			[]byte(last.Collection.String() + "\x00" + last.Rkey.String()),
+		)
+	}
+	span.SetAttributes(attribute.Int("habitat.records.found", len(rows)))
+
+	records := make([]Record, 0, len(rows))
+	for _, row := range rows {
+		value, err := row.decode()
+		if err != nil {
+			slog.WarnContext(
+				ctx, "skipping undecodable record in list",
+				"space", uri,
+				"repo", repo,
+				"collection", row.Collection,
+				"rkey", row.Rkey,
+				"err", err,
+			)
+			continue
+		}
+		records = append(records, Record{
+			Owner:      row.Repo,
+			Collection: row.Collection,
+			Rkey:       row.Rkey,
+			Value:      value,
+			Rev:        string(row.Rev),
+			UpdatedAt:  row.UpdatedAt,
+			Cid:        cid.MustParse(row.Cid),
+		})
+	}
+	return records, next, nil
 }
 
 // RepoSnapshot returns a repo's head commit together with its record

@@ -1,6 +1,7 @@
 package pearserver
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +45,15 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	records, err := p.spacesStore.ListRecords(r.Context(), spaceURI, repo, filterCollection)
+	// com.atproto.space.listRecords has no reverse parameter.
+	reverse := params.Reverse && !httpx.IsComAtprotoRequest(r)
+	records, next, err := p.spacesStore.ListRecordsPage(
+		ctx, spaceURI, repo, filterCollection, int(params.Limit), params.Cursor, reverse,
+	)
+	if errors.Is(err, spaces.ErrInvalidCursor) {
+		httpx.WriteError(ctx, w, "InvalidCursor", "invalid cursor", http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list records: %w", err))
 		return
@@ -60,7 +70,7 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 				views[i].Value = rec.Value
 			}
 		}
-		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListRecordsOutput{Records: views})
+		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListRecordsOutput{Records: views, Cursor: next})
 		return
 	}
 	recViews := make([]habitat.NetworkHabitatSpaceListRecordsRecord, len(records))
@@ -74,5 +84,5 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 			recViews[i].Value = rec.Value
 		}
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceListRecordsOutput{Records: recViews})
+	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceListRecordsOutput{Records: recViews, Cursor: next})
 }
