@@ -15,6 +15,7 @@ import { Route as DotwellKnownDidDotjsonRouteImport } from './routes/[.]well-kno
 import { Route as MemberIndexRouteImport } from './routes/_member/index'
 import { Route as MemberConnectionsRouteImport } from './routes/_member/connections'
 import { Route as MemberJoinRouteImport } from './routes/_member/join'
+import { Route as MemberOrganizationsRouteImport } from './routes/_member/organizations'
 import { Route as ApiDownloadRouteImport } from './routes/api.download'
 import { Route as ApiUploadRouteImport } from './routes/api.upload'
 import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
@@ -61,6 +62,11 @@ const MemberConnectionsRoute = MemberConnectionsRouteImport.update({
 const MemberJoinRoute = MemberJoinRouteImport.update({
   id: '/join',
   path: '/join',
+  getParentRoute: () => MemberRoute,
+} as any)
+const MemberOrganizationsRoute = MemberOrganizationsRouteImport.update({
+  id: '/organizations',
+  path: '/organizations',
   getParentRoute: () => MemberRoute,
 } as any)
 const ApiDownloadRoute = ApiDownloadRouteImport.update({
@@ -161,6 +167,7 @@ export interface FileRoutesByFullPath {
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
   '/connections': typeof MemberConnectionsRoute
   '/join': typeof MemberJoinRoute
+  '/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
@@ -185,6 +192,7 @@ export interface FileRoutesByTo {
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
   '/connections': typeof MemberConnectionsRoute
   '/join': typeof MemberJoinRoute
+  '/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
@@ -211,6 +219,7 @@ export interface FileRoutesById {
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
   '/_member/connections': typeof MemberConnectionsRoute
   '/_member/join': typeof MemberJoinRoute
+  '/_member/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
@@ -239,6 +248,7 @@ export interface FileRouteTypes {
     | '/.well-known/did.json'
     | '/connections'
     | '/join'
+    | '/organizations'
     | '/api/download'
     | '/api/upload'
     | '/oauth/callback'
@@ -263,6 +273,7 @@ export interface FileRouteTypes {
     | '/.well-known/did.json'
     | '/connections'
     | '/join'
+    | '/organizations'
     | '/api/download'
     | '/api/upload'
     | '/oauth/callback'
@@ -288,6 +299,7 @@ export interface FileRouteTypes {
     | '/.well-known/did.json'
     | '/_member/connections'
     | '/_member/join'
+    | '/_member/organizations'
     | '/api/download'
     | '/api/upload'
     | '/oauth/callback'
@@ -362,6 +374,13 @@ declare module '@tanstack/react-router' {
       path: '/join'
       fullPath: '/join'
       preLoaderRoute: typeof MemberJoinRouteImport
+      parentRoute: typeof MemberRoute
+    }
+    '/_member/organizations': {
+      id: '/_member/organizations'
+      path: '/organizations'
+      fullPath: '/organizations'
+      preLoaderRoute: typeof MemberOrganizationsRouteImport
       parentRoute: typeof MemberRoute
     }
     '/api/download': {
@@ -528,6 +547,7 @@ const MemberGOrgRouteWithChildren = MemberGOrgRoute._addFileChildren(
 interface MemberRouteChildren {
   MemberConnectionsRoute: typeof MemberConnectionsRoute
   MemberJoinRoute: typeof MemberJoinRoute
+  MemberOrganizationsRoute: typeof MemberOrganizationsRoute
   MemberIndexRoute: typeof MemberIndexRoute
   MemberGOrgRoute: typeof MemberGOrgRouteWithChildren
   MemberGroupsNewRoute: typeof MemberGroupsNewRoute
@@ -536,6 +556,7 @@ interface MemberRouteChildren {
 const MemberRouteChildren: MemberRouteChildren = {
   MemberConnectionsRoute: MemberConnectionsRoute,
   MemberJoinRoute: MemberJoinRoute,
+  MemberOrganizationsRoute: MemberOrganizationsRoute,
   MemberIndexRoute: MemberIndexRoute,
   MemberGOrgRoute: MemberGOrgRouteWithChildren,
   MemberGroupsNewRoute: MemberGroupsNewRoute,

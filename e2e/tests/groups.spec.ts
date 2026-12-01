@@ -53,7 +53,7 @@ async function download(page: Page, href: string) {
 // background (pear's repoupdate sender, every 10s), so the page is reloaded
 // until it is there.
 async function expectInvite(page: Page, name: string) {
-  await page.goto(`${CHALK_ORIGIN}/join`);
+  await page.goto(`${CHALK_ORIGIN}/organizations`);
   await expect(async () => {
     await page.reload();
     await expect(page.getByText(name)).toBeVisible({ timeout: 2_000 });
@@ -187,7 +187,7 @@ test("members open the group's Home, and show as their own profiles", async ({
 test("every member can open every page of the group", async ({ accounts }) => {
   // dave is an admin and erin a plain member: both see Home, Files, Search,
   // Apps, Members, and each of the settings pages (Roles & access, MCP
-  // servers, Group settings), and the app's own Connections and Join pages.
+  // servers, Group settings), and the app's own Connections and Organizations pages.
   for (const name of ["dave", "erin"] as const) {
     const member = await accounts.as(name);
     await member.app.visitEveryPage(group.did);
@@ -354,7 +354,7 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   await frank.page
     .getByRole("button", { name: "Yes, leave the group" })
     .click();
-  await frank.page.waitForURL(`${CHALK_ORIGIN}/join`);
+  await frank.page.waitForURL(`${CHALK_ORIGIN}/organizations`);
 
   // He's out: the group's pages are closed to him again, and dave's roster
   // no longer lists him.

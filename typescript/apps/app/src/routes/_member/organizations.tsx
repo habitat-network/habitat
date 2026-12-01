@@ -1,0 +1,238 @@
+import {
+  useMutation,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { OrgAvatar } from "internal";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemMedia,
+  ItemTitle,
+  toast,
+} from "internal/components/ui";
+import { PageBody, PageHeader } from "@/components/shell/PageHeader";
+import {
+  groupLabel,
+  groupQuery,
+  myGroupsQuery,
+  myInvitesQuery,
+} from "@/lib/queries/groups";
+import { startGroupConnect } from "@/server/fns/auth";
+import { acceptInvite, disconnectOrg, leaveGroup } from "@/server/fns/groups";
+
+// Organizations: the one place to manage the groups the member is part of.
+// It lists their pending invites and every group they belong to; a group is
+// connected when the app holds its own session (so the switcher lists it and
+// docs and files work), and can be connected or disconnected here.
+
+export const Route = createFileRoute("/_member/organizations")({
+  loader: ({ context }) =>
+    Promise.all([
+      context.queryClient.ensureQueryData(myGroupsQuery),
+      context.queryClient.ensureQueryData(myInvitesQuery),
+    ]),
+  component: OrganizationsPage,
+});
+
+function OrganizationsPage() {
+  const navigate = useNavigate({ from: Route.fullPath });
+  const queryClient = useQueryClient();
+  const { data: groups } = useSuspenseQuery(myGroupsQuery);
+  const { data: invites } = useSuspenseQuery(myInvitesQuery);
+
+  const refresh = (org?: string) =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: myGroupsQuery.queryKey }),
+      queryClient.invalidateQueries({ queryKey: myInvitesQuery.queryKey }),
+      org
+        ? queryClient.invalidateQueries({ queryKey: groupQuery(org).queryKey })
+        : undefined,
+    ]);
+
+  const join = useMutation({
+    mutationFn: (i: { org: string; invite: string | null }) =>
+      acceptInvite({ data: { org: i.org, invite: i.invite } }),
+    onSuccess: async (_, { org }) => {
+      await refresh(org);
+      await navigate({ to: "/g/$org/files", params: { org } });
+    },
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't join",
+        description: e.message,
+      }),
+  });
+  const connect = useMutation({
+    mutationFn: (org: string) => startGroupConnect({ data: { org } }),
+    onSuccess: ({ redirectUrl }) => {
+      window.location.href = redirectUrl;
+    },
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't connect the group",
+        description: e.message,
+      }),
+  });
+  const disconnect = useMutation({
+    mutationFn: (org: string) => disconnectOrg({ data: { org } }),
+    onSuccess: (_, org) => refresh(org),
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't disconnect the group",
+        description: e.message,
+      }),
+  });
+  const leave = useMutation({
+    mutationFn: (org: string) => leaveGroup({ data: { org } }),
+    onSuccess: (_, org) => refresh(org),
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't leave the group",
+        description: e.message,
+      }),
+  });
+
+  return (
+    <>
+      <PageHeader
+        title="Organizations"
+        description="Your invites and the groups you belong to"
+      />
+      <PageBody className="flex max-w-3xl flex-col gap-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Your invites</CardTitle>
+            <CardDescription>Groups that have invited you.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {invites.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No pending invites.
+              </p>
+            ) : (
+              <ItemGroup className="gap-2">
+                {invites.map((i) => (
+                  <Item key={i.id} variant="outline">
+                    <ItemMedia>
+                      <OrgAvatar did={i.org} name={i.orgName ?? undefined} />
+                    </ItemMedia>
+                    <ItemContent>
+                      <ItemTitle>{i.orgName ?? i.org}</ItemTitle>
+                      <ItemDescription>
+                        {i.invite
+                          ? "Join as a member"
+                          : `Join as ${i.roles.join(", ") || "member"}`}
+                      </ItemDescription>
+                    </ItemContent>
+                    <ItemActions>
+                      <Button
+                        disabled={join.isPending}
+                        onClick={() => join.mutate(i)}
+                      >
+                        Accept
+                      </Button>
+                    </ItemActions>
+                  </Item>
+                ))}
+              </ItemGroup>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Your organizations</CardTitle>
+            <CardDescription>
+              A connected organization is listed in the switcher and can hold
+              docs and files in this app. Connecting needs an admin's approval.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ItemGroup className="gap-2">
+              {groups.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  You're not in any organizations yet.{" "}
+                  <Link to="/groups/new" className="underline">
+                    Create one
+                  </Link>
+                  .
+                </p>
+              )}
+              {groups.map((g) => (
+                <Item key={g.did} variant="outline">
+                  <ItemMedia>
+                    <OrgAvatar did={g.did} name={g.name ?? undefined} />
+                  </ItemMedia>
+                  <ItemContent>
+                    <ItemTitle>
+                      {g.connected ? (
+                        <Link
+                          to="/g/$org/files"
+                          params={{ org: g.did }}
+                          className="hover:underline"
+                        >
+                          {groupLabel(g)}
+                        </Link>
+                      ) : (
+                        groupLabel(g)
+                      )}
+                      <Badge variant={g.connected ? "default" : "outline"}>
+                        {g.connected ? "Connected" : "Not connected"}
+                      </Badge>
+                    </ItemTitle>
+                    <ItemDescription className="break-all">
+                      {g.did}
+                    </ItemDescription>
+                  </ItemContent>
+                  <ItemActions>
+                    {g.connected ? (
+                      g.connectedByMe && (
+                        <Button
+                          variant="outline"
+                          disabled={disconnect.isPending}
+                          onClick={() => disconnect.mutate(g.did)}
+                        >
+                          Disconnect
+                        </Button>
+                      )
+                    ) : (
+                      <Button
+                        disabled={connect.isPending}
+                        onClick={() => connect.mutate(g.did)}
+                      >
+                        Connect
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      disabled={leave.isPending}
+                      onClick={() => leave.mutate(g.did)}
+                    >
+                      Leave
+                    </Button>
+                  </ItemActions>
+                </Item>
+              ))}
+            </ItemGroup>
+          </CardContent>
+        </Card>
+      </PageBody>
+    </>
+  );
+}

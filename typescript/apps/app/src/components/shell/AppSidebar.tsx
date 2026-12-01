@@ -24,11 +24,11 @@ import {
 } from "internal/components/ui";
 import {
   AppWindow,
+  Building2,
   Cable,
   ChevronsUpDown,
   FolderOpen,
   Home,
-  LogIn,
   LogOut,
   Plus,
   Search,
@@ -192,12 +192,15 @@ function NavSection({
 
 // GroupSwitcher shows the current group and lists the member's others.
 function GroupSwitcher({
-  groups,
+  groups: allGroups,
   current,
 }: {
   groups: GroupSummary[];
   current: GroupSummary | null;
 }) {
+  // Only connected groups can be opened as workspaces; the Organizations
+  // page connects the rest.
+  const groups = allGroups.filter((g) => g.connected);
   return (
     <SidebarMenu>
       <SidebarMenuItem>
@@ -217,12 +220,12 @@ function GroupSwitcher({
                 )}
                 <div className="grid flex-1 text-left leading-tight">
                   <span className="truncate font-semibold">
-                    {current ? groupLabel(current) : "No group yet"}
+                    {current ? groupLabel(current) : "No organization"}
                   </span>
                   <span className="truncate text-xs text-muted-foreground">
                     {groups.length === 1
-                      ? "1 group"
-                      : `${groups.length} groups`}
+                      ? "1 organization"
+                      : `${groups.length} organizations`}
                   </span>
                 </div>
                 <ChevronsUpDown className="ml-auto" />
@@ -231,7 +234,7 @@ function GroupSwitcher({
           />
           <DropdownMenuContent align="start" className="min-w-64">
             <DropdownMenuGroup>
-              <DropdownMenuLabel>Your groups</DropdownMenuLabel>
+              <DropdownMenuLabel>Your organizations</DropdownMenuLabel>
               {groups.map((g) => (
                 <DropdownMenuItem
                   key={g.did}
@@ -243,9 +246,9 @@ function GroupSwitcher({
               ))}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem render={<Link to="/join" />}>
-              <LogIn />
-              Join a group
+            <DropdownMenuItem render={<Link to="/organizations" />}>
+              <Building2 />
+              Manage organizations
             </DropdownMenuItem>
             <DropdownMenuItem render={<Link to="/groups/new" />}>
               <Plus />

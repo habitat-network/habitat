@@ -215,7 +215,7 @@ function LeaveCard({ org, name }: { org: string; name: string }) {
     mutationFn: () => leaveGroup({ data: { org } }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: myGroupsQuery.queryKey });
-      await navigate({ to: "/" });
+      await navigate({ to: "/organizations" });
       // After leaving the page: its suspense queries would refetch (and
       // fail with NotAMember) if the group went away while it was mounted.
       queryClient.removeQueries({ queryKey: ["group", org] });
