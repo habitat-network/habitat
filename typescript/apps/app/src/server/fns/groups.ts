@@ -32,6 +32,7 @@ import {
   membersSpace,
   readGroupProfile,
   readPermissions,
+  requireConnected,
   viaGroup,
   viaInstance,
   type GroupKind,
@@ -147,6 +148,8 @@ export const getGroup = createServerFn({ method: "GET" })
       "groups.get",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
+        // Nothing about a group is shown until the app holds its credential.
+        yield* requireConnected(org);
         const db = yield* Database;
         const kind = yield* groupKind(did, org);
         const [profile, members, permissions, connected] = yield* Effect.all(
