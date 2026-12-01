@@ -4,11 +4,8 @@ import * as atgrp from "internal/atgrp";
 import { connectedOrgNames, isConnectedOrg } from "@/db";
 import { HabitatError, OrgNotConnected } from "./effect/errors";
 import { AppEnv, Database, OAuth, type CallOptions } from "./effect/services";
-import {
-  listRepoRecords,
-  readRepoRecord,
-  readRepoRecordIfReadable,
-} from "./spaceReads";
+import { groupSnapshot } from "./groupSnapshot";
+import { readRepoRecordIfReadable } from "./spaceReads";
 
 // Reads and writes of a group's records (its profile, roster and roles),
 // shared by the server functions in ./fns. Groups are Atmosphere Groups
@@ -17,18 +14,6 @@ import {
 // the signed-in member, proxied to the group's own Habitat instance, so
 // pear's permission checks decide what each member may do; the app only
 // shapes the results.
-
-// readMemberRecord reads a record from a member's own repo, at whichever host
-// holds that repo (the group's instance, or the member's own PDS).
-const readMemberRecord = Effect.fn("readMemberRecord")(function* (
-  did: string,
-  space: string,
-  repo: string,
-  collection: string,
-  rkey: string,
-) {
-  return yield* readRepoRecord(did, space, repo, collection, rkey);
-});
 
 // viaGroup proxies a call to the group's own Habitat instance.
 export function viaGroup(org: string): CallOptions {
@@ -80,93 +65,6 @@ export const readGroupProfile = Effect.fn("readGroupProfile")(function* (
   } satisfies GroupProfile;
 });
 
-// listGroupRecords lists the records of one collection in the group's own
-// repo in its members space, as the member (members may read it).
-export const listGroupRecords = Effect.fn("listGroupRecords")(function* (
-  did: string,
-  org: string,
-  collection: string,
-) {
-  const records = yield* listRepoRecords(
-    did,
-    atgrp.membersSpace(org),
-    org,
-    collection,
-  );
-  return records.map((r) => ({
-    rkey: r.rkey,
-    value: (r.value ?? {}) as Record<string, unknown>,
-  }));
-});
-
-// listAtgrpMembershipRecords reads an org.atgrp group's memberships without
-// their confirmations (every one reads as unconfirmed), for what needs only
-// who holds which roles.
-export const listAtgrpMembershipRecords = Effect.fn(
-  "listAtgrpMembershipRecords",
-)(function* (did: string, org: string) {
-  const records = yield* listGroupRecords(
-    did,
-    org,
-    atgrp.MEMBERSHIP_COLLECTION,
-  );
-  return atgrp.readMemberships(records, []);
-});
-
-// listAtgrpMemberships reads an org.atgrp group's memberships, each paired
-// with whether the member confirmed it (their own confirmation record).
-export const listAtgrpMemberships = Effect.fn("listAtgrpMemberships")(
-  function* (did: string, org: string) {
-    const records = yield* listGroupRecords(
-      did,
-      org,
-      atgrp.MEMBERSHIP_COLLECTION,
-    );
-    // Each confirmation is the member's own record, so it's read from their
-    // repo's host (their PDS), not from the group's instance.
-    const confirmations = yield* Effect.forEach(
-      records,
-      (m) =>
-        readMemberRecord(
-          did,
-          atgrp.membersSpace(org),
-          m.rkey,
-          atgrp.CONFIRMATION_COLLECTION,
-          "self",
-        ).pipe(
-          Effect.map((value) =>
-            value === undefined ? [] : [{ rkey: "self", repo: m.rkey, value }],
-          ),
-          Effect.catch((e) =>
-            Effect.logWarning("reading a confirmation failed", {
-              member: m.rkey,
-              error: String(e),
-            }).pipe(Effect.as([])),
-          ),
-        ),
-      { concurrency: 8 },
-    );
-    return atgrp.readMemberships(records, confirmations.flat());
-  },
-);
-
-// listRoster is the group's confirmed members.
-const listRoster = Effect.fn("listRoster")(function* (
-  did: string,
-  org: string,
-) {
-  const memberships = yield* listAtgrpMemberships(did, org);
-  return memberships
-    .filter((m) => m.confirmed)
-    .map((m) => ({
-      rkey: m.did,
-      value: { roles: m.roles, updatedAt: m.createdAt } as Record<
-        string,
-        unknown
-      >,
-    }));
-});
-
 export interface MemberView {
   did: string;
   roles: string[];
@@ -176,24 +74,29 @@ export interface MemberView {
   updatedAt: string | null;
 }
 
-// listMembers reads the group's roster (its memberships that the member has
-// confirmed) and each member's profile.
+// roster is the group's confirmed members.
+export const roster = Effect.fn("roster")(function* (did: string, org: string) {
+  const snapshot = yield* groupSnapshot(did, org);
+  const memberships = yield* snapshot.confirmedMemberships;
+  return memberships.filter((m) => m.confirmed);
+});
+
+// listMembers reads the group's roster and each member's profile.
 export const listMembers = Effect.fn("listMembers")(function* (
   did: string,
   org: string,
 ) {
-  const memberships = yield* listRoster(did, org);
-  const profiles = yield* getProfiles(memberships.map((m) => m.rkey));
-  return memberships.map((m): MemberView => {
-    const profile = profiles.get(m.rkey);
+  const members = yield* roster(did, org);
+  const profiles = yield* getProfiles(members.map((m) => m.did));
+  return members.map((m): MemberView => {
+    const profile = profiles.get(m.did);
     return {
-      did: m.rkey,
-      roles: Array.isArray(m.value.roles) ? (m.value.roles as string[]) : [],
+      did: m.did,
+      roles: m.roles,
       handle: profile?.handle ?? null,
       displayName: profile?.displayName ?? null,
       avatarUrl: profile?.avatarUrl ?? null,
-      updatedAt:
-        typeof m.value.updatedAt === "string" ? m.value.updatedAt : null,
+      updatedAt: m.createdAt,
     };
   });
 });
@@ -317,28 +220,15 @@ export interface RoleView {
   canAssign: string[];
 }
 
-// listAtgrpRoles reads the group's role records.
-export const listAtgrpRoles = Effect.fn("listAtgrpRoles")(function* (
-  did: string,
-  org: string,
-) {
-  const records = yield* listGroupRecords(did, org, atgrp.ROLE_COLLECTION);
-  return records.map(atgrp.readRole);
-});
-
-export const listRoles = Effect.fn("listRoles")(function* (
-  did: string,
-  org: string,
-) {
-  const roles = yield* listAtgrpRoles(did, org);
-  return roles.map((r): RoleView => ({
+export function roleView(r: atgrp.Role): RoleView {
+  return {
     id: r.id,
     name: r.displayName,
     description: r.description,
     permissions: r.permissions,
     canAssign: r.canAssign,
-  }));
-});
+  };
+}
 
 // groupActions is what the member's roles let them do in the group, named
 // as actions the pages check. pear checks every write again.
