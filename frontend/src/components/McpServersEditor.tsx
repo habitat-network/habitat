@@ -222,7 +222,7 @@ function ConnectionCell({
     error: startError,
   } = useMcpConnect({
     start: (id) =>
-      startMcpAuthorization(pearAgent(authManager, `${org}#habitat`), org, id),
+      startMcpAuthorization(pearAgent(authManager, `${org}#atgrp`), org, id),
     onSettled: () =>
       void queryClient.invalidateQueries({ queryKey: mcpServersQueryKey(org) }),
   });
@@ -264,7 +264,7 @@ function ConnectionCell({
         serverName={server.name}
         save={async (token) => {
           await startMcpAuthorization(
-            pearAgent(authManager, `${org}#habitat`),
+            pearAgent(authManager, `${org}#atgrp`),
             org,
             server.id,
             token,

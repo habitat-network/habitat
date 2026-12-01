@@ -21,7 +21,7 @@ export function orgLlmConnectionsQueryOptions(
     queryKey: llmConnectionsQueryKey(org),
     queryFn: async (): Promise<LlmConnection[]> => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.llm.listConnections.main,
         { params: { org } },
       );
@@ -46,7 +46,7 @@ export const addLlmConnectionMutationOptions = (
       { client },
     ) => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.llm.addConnection.main,
         { body: { org, ...input } },
       );
@@ -67,7 +67,7 @@ export const updateLlmConnectionMutationOptions = (
       { client },
     ) => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.llm.updateConnection.main,
         { body: { org, ...input } },
       );
@@ -85,7 +85,7 @@ export const removeLlmConnectionMutationOptions = (
   mutationOptions({
     mutationFn: async (id: string, { client }) => {
       await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.llm.removeConnection.main,
         { body: { org, id } },
       );

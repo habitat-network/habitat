@@ -22,7 +22,7 @@ export function orgMcpServersQueryOptions(
   return queryOptions({
     queryKey: mcpServersQueryKey(org),
     queryFn: () =>
-      listMcpServers(pearAgent(authManager, `${org}#habitat`), org),
+      listMcpServers(pearAgent(authManager, `${org}#atgrp`), org),
   });
 }
 
@@ -47,7 +47,7 @@ export const addMcpServerMutationOptions = (
       { client },
     ) => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.addServer.main,
         { body: { org, ...input } },
       );
@@ -69,7 +69,7 @@ export const updateMcpServerMutationOptions = (
       { client },
     ) => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.updateServer.main,
         { body: { org, ...input } },
       );
@@ -88,7 +88,7 @@ export const removeMcpServerMutationOptions = (
   mutationOptions({
     mutationFn: async (id: string, { client }) => {
       await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.removeServer.main,
         { body: { org, id } },
       );
@@ -106,7 +106,7 @@ export const disconnectMcpServerMutationOptions = (
   mutationOptions({
     mutationFn: async (id: string, { client }) => {
       await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.disconnectServer.main,
         { body: { org, id } },
       );
@@ -123,7 +123,7 @@ const debugMcp = (
   input: McpDebugInput,
 ) =>
   xrpc(
-    pearAgent(authManager, `${org}#habitat`),
+    pearAgent(authManager, `${org}#atgrp`),
     network.habitat.mcp.debug.main,
     {
       body: { org, ...input },

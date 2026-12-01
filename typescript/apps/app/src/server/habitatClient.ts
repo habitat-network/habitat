@@ -77,7 +77,7 @@ export function instanceProxy(
   if (!issuer || !env.APP_HABITAT_URL) return undefined;
   const instance = new URL(env.APP_HABITAT_URL);
   if (new URL(issuer).origin === instance.origin) return undefined;
-  return `did:web:${instance.host}#habitat`;
+  return `did:web:${instance.host}#atgrp`;
 }
 
 // HabitatClient is the Promise view of the Habitat service
@@ -89,7 +89,7 @@ export function instanceProxy(
 // error name) for anything else.
 export interface HabitatClient {
   // call makes an untyped call by NSID; GET payloads become query
-  // parameters. `proxy` is the DID whose `#habitat` service should handle it
+  // parameters. `proxy` is the DID whose `#atgrp` service should handle it
   // (Atproto-Proxy).
   call<T>(
     nsid: string,

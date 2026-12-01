@@ -27,8 +27,8 @@ import (
     "publicKeyMultibase": "zQ3sh..."
   }],
   "service": [{
-    "id": "#habitat",
-    "type": "HabitatServer",
+    "id": "#atgrp",
+    "type": "AtgrpGroupHost",
     "serviceEndpoint": "https://habitat.sf.club"
   }]
 }
@@ -50,8 +50,8 @@ import (
     "publicKeyMultibase": "zQ3sh..."
   }],
   "service": [{
-    "id": "#habitat",
-    "type": "HabitatServer",
+    "id": "#atgrp",
+    "type": "AtgrpGroupHost",
     "serviceEndpoint": "https://myorg.habitat.network"
   }]
 }

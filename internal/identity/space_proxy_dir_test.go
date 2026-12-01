@@ -31,7 +31,7 @@ func TestSpaceProxyDirectoryOverridesPDS(t *testing.T) {
 		AlsoKnownAs: []string{"at://alice.example.com"},
 		Services: map[string]identity.ServiceEndpoint{
 			"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: pds.URL},
-			"habitat":     {Type: "HabitatServer", URL: "https://other.example.com"},
+			"atgrp":       {Type: "AtgrpGroupHost", URL: "https://other.example.com"},
 		},
 	})
 
@@ -65,7 +65,7 @@ func TestSpaceProxyDirectoryKeepsRealPDS(t *testing.T) {
 		Handle: syntax.Handle("alice.example.com"),
 		Services: map[string]identity.ServiceEndpoint{
 			"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: pds.URL},
-			"habitat":     {Type: "HabitatServer", URL: "https://other.example.com"},
+			"atgrp":       {Type: "AtgrpGroupHost", URL: "https://other.example.com"},
 		},
 	})
 
@@ -75,7 +75,7 @@ func TestSpaceProxyDirectoryKeepsRealPDS(t *testing.T) {
 	ident, err := dir.LookupHandle(t.Context(), syntax.Handle("alice.example.com"))
 	require.NoError(t, err)
 	require.Equal(t, pds.URL, ident.PDSEndpoint())
-	require.Equal(t, "https://other.example.com", ident.GetServiceEndpoint("habitat"))
+	require.Equal(t, "https://other.example.com", ident.GetServiceEndpoint("atgrp"))
 }
 
 func TestSpaceProxyDirectoryLookupResolvesHandleDID(t *testing.T) {

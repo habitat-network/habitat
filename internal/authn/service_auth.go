@@ -81,15 +81,21 @@ func (p *AtprotoServiceAuthMethod) Validate(
 	}
 	if !found {
 		// A bare DID is what a PDS puts in the token when it proxies a call
-		// (Atproto-Proxy: <did>#habitat): the instance's own DID, or an org
-		// it hosts, whose #habitat service is this instance.
+		// (Atproto-Proxy: <did>#atgrp): the instance's own DID, or an org
+		// it hosts, whose #atgrp service is this instance. An identity whose
+		// DID document still names the older #habitat service (a PLC account
+		// onboarded before the rename) is accepted the same way.
 		if audienceDID != p.legacyDID {
 			audienceID, err := p.dir.LookupDID(ctx, audienceDID)
 			if err != nil {
 				httpx.WriteUnauthorized(ctx, w, "failed to lookup audience", err)
 				return nil, false
 			}
-			if p.serviceEndpoint != audienceID.GetServiceEndpoint("habitat") {
+			ep := audienceID.GetServiceEndpoint("atgrp")
+			if ep == "" {
+				ep = audienceID.GetServiceEndpoint("habitat")
+			}
+			if p.serviceEndpoint != ep {
 				httpx.WriteUnauthorized(ctx, w, "invalid aud claim", nil)
 				return nil, false
 			}
