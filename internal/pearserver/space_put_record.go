@@ -163,7 +163,8 @@ func (p *PearServer) putGuardedRecord(
 		_, err := p.spacesStore.GetRecord(ctx, space, repo, collection, rkey)
 		if err == nil {
 			write.Action = spaces.WriteUpdate
-		} else if !errors.Is(err, spaces.ErrRecordNotFound) && !errors.Is(err, spaces.ErrSpaceNotFound) {
+		} else if !errors.Is(err, spaces.ErrRecordNotFound) &&
+			!errors.Is(err, spaces.ErrSpaceNotFound) {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("get record: %w", err))
 			return true
 		}

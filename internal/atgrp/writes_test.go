@@ -394,17 +394,18 @@ func TestApplyGroupWritesChecksAppliesAndReconciles(t *testing.T) {
 	create := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})
 	create.Action = spaces.WriteCreate
 
-	_, err := s.ApplyGroupWrites(ctx, MembersSpace(testGroup), member, scopes, []spaces.Write{create})
+	members := MembersSpace(testGroup)
+	_, err := s.ApplyGroupWrites(ctx, members, member, scopes, []spaces.Write{create})
 	require.ErrorIs(t, err, ErrWriteForbidden)
 	_, err = s.getRole(ctx, testGroup, "helper")
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "a refused batch writes nothing")
 
-	results, err := s.ApplyGroupWrites(ctx, MembersSpace(testGroup), creator, scopes, []spaces.Write{create})
+	results, err := s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{create})
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 
 	assign := membershipWrite(t, s, member, MemberRole, "helper")
-	_, err = s.ApplyGroupWrites(ctx, MembersSpace(testGroup), creator, scopes, []spaces.Write{assign})
+	_, err = s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{assign})
 	require.NoError(t, err)
 	got, err := s.GetMembership(ctx, testGroup, member)
 	require.NoError(t, err)
