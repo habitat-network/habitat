@@ -1,5 +1,5 @@
 import { SpaceRef, type DidString, type NsidString } from "@atproto/syntax";
-import { network } from "api";
+import { com } from "api";
 import { Context, Effect } from "effect";
 import type { AppSessionData } from "@/server/session";
 import { NotAMember, NotSignedIn } from "./errors";
@@ -13,6 +13,7 @@ import {
   MEMBERS_SPACE_TYPES,
   membershipCollection,
 } from "@/server/members/sink";
+import { readRepoRecordIfReadable } from "@/server/spaceReads";
 import { AppEnv, Database, Habitat } from "./services";
 
 // Request-scoped services: what runEffect (./run.ts) reads off the request
@@ -47,44 +48,39 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
 ) {
   const habitat = yield* Habitat;
   const listed = yield* Effect.forEach(MEMBERS_SPACE_TYPES, (spaceType) =>
-    habitat.xrpc(did, network.habitat.space.listSpaces.main, {
+    habitat.xrpc(did, com.atproto.space.listSpaces.main, {
       params: { spaceType: spaceType as NsidString },
     }),
   );
   const candidates = listed.flatMap((body) =>
-    body.spaces.map((s) => SpaceRef.parse(s.uri)),
+    body.spaces.map((s) => SpaceRef.parse(s.space)),
   );
   const found = yield* Effect.forEach(
     candidates,
     (space) =>
-      habitat
-        .call<{ value?: { roles?: unknown } }>(
-          did,
-          "network.habitat.space.getRecord",
-          "GET",
-          {
-            space: space.toString(),
-            repo: space.spaceDid,
-            collection: membershipCollection(space.spaceType),
-            rkey: did,
-          },
-        )
-        .pipe(
-          Effect.map((r) => ({
-            orgDid: space.spaceDid as string,
-            space: space.toString(),
-            roles: Array.isArray(r.value?.roles)
-              ? r.value.roles.filter((x): x is string => typeof x === "string")
-              : [],
-          })),
-          // A 4xx means no record for them or no access: not a member.
-          // Anything else (pear down) must not read as "left every group".
-          Effect.catchTag("HabitatError", (e) =>
-            e.status >= 400 && e.status < 500
-              ? Effect.succeed(null)
-              : Effect.fail(e),
-          ),
-        ),
+      readRepoRecordIfReadable(
+        did,
+        space.toString(),
+        space.spaceDid,
+        membershipCollection(space.spaceType),
+        did,
+      ).pipe(
+        // No record for them, or no access: not a member. Any other
+        // failure (the group's host down) must not read as "left every
+        // group", so it fails.
+        Effect.map((value) => {
+          const roles = (value as { roles?: unknown } | undefined)?.roles;
+          return value === undefined
+            ? null
+            : {
+                orgDid: space.spaceDid as string,
+                space: space.toString(),
+                roles: Array.isArray(roles)
+                  ? roles.filter((x): x is string => typeof x === "string")
+                  : [],
+              };
+        }),
+      ),
     { concurrency: 8 },
   );
   return found.filter((f) => f !== null);

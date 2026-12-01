@@ -1,6 +1,6 @@
 import { type Agent, type LexValue, xrpc } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
-import { network } from "api";
+import { com } from "api";
 import { deleteRecordIndexed, putRecordIndexed } from "../stream";
 import { FILE_COLLECTION } from "./sink";
 
@@ -17,10 +17,10 @@ export async function listOrgFileSpaces(
   orgAgent: Agent,
   orgDid: DidString,
 ): Promise<SpaceRefString[]> {
-  const { body } = await xrpc(orgAgent, network.habitat.space.listSpaces.main, {
-    params: { did: orgDid, spaceType: FILE_SPACE_TYPE },
+  const { body } = await xrpc(orgAgent, com.atproto.space.listSpaces.main, {
+    params: { spaceDid: orgDid, spaceType: FILE_SPACE_TYPE },
   });
-  return body.spaces.map((s) => s.uri as SpaceRefString);
+  return body.spaces.map((s) => s.space as SpaceRefString);
 }
 
 // putFileRecord writes the network.habitat.drop.file record that names the

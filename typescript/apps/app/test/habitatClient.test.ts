@@ -84,7 +84,7 @@ describe("createHabitatClient", () => {
     let request: Request | undefined;
     server.use(
       http.get(
-        "http://pds.test/xrpc/network.habitat.space.listRecords",
+        "http://pds.test/xrpc/com.atproto.space.listRecords",
         ({ request: r }) => {
           request = r;
           return HttpResponse.json({ records: [] });
@@ -92,7 +92,7 @@ describe("createHabitatClient", () => {
       ),
     );
     const client = createHabitatClient(testEnv, "did:plc:member1");
-    await client.call("network.habitat.space.listRecords", "GET", {
+    await client.call("com.atproto.space.listRecords", "GET", {
       space: "at:space/did:plc:owner/network.habitat.docs/abc",
       cursor: undefined,
     });
@@ -170,12 +170,12 @@ describe("createHabitatClient", () => {
 
   it("rejects with SessionExpired carrying the DID on a 401", async () => {
     server.use(
-      http.get("http://pds.test/xrpc/network.habitat.space.listSpaces", () =>
+      http.get("http://pds.test/xrpc/com.atproto.space.listSpaces", () =>
         HttpResponse.json({ error: "InvalidToken" }, { status: 401 }),
       ),
     );
     const err = await createHabitatClient(testEnv, "did:plc:member1")
-      .call("network.habitat.space.listSpaces", "GET", {})
+      .call("com.atproto.space.listSpaces", "GET", {})
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SessionExpired);
     expect((err as SessionExpired).did).toBe("did:plc:member1");
@@ -184,7 +184,7 @@ describe("createHabitatClient", () => {
   it("getBlob reads a blob from the DID's own space repo as the DID", async () => {
     server.use(
       http.get(
-        "http://pds.test/xrpc/network.habitat.space.getBlob",
+        "http://pds.test/xrpc/com.atproto.space.getBlob",
         ({ request }) => {
           const params = new URL(request.url).searchParams;
           expect(params.get("space")).toBe("at:space/did:web:org/t/k");
@@ -206,7 +206,7 @@ describe("createHabitatClient", () => {
   it("uploadBlob rejects with SessionExpired on a 401", async () => {
     server.use(
       http.post(
-        "http://pds.test/xrpc/network.habitat.repo.uploadBlob",
+        "http://pds.test/xrpc/com.atproto.repo.uploadBlob",
         () => new HttpResponse(null, { status: 401 }),
       ),
     );
@@ -239,10 +239,10 @@ describe("createHabitatClient", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("uploadBlob POSTs raw bytes to network.habitat.repo.uploadBlob and returns the blob ref", async () => {
+  it("uploadBlob POSTs raw bytes to com.atproto.repo.uploadBlob and returns the blob ref", async () => {
     server.use(
       http.post(
-        "http://pds.test/xrpc/network.habitat.repo.uploadBlob",
+        "http://pds.test/xrpc/com.atproto.repo.uploadBlob",
         async ({ request }) => {
           const buf = await request.arrayBuffer();
           expect(new Uint8Array(buf)).toEqual(new Uint8Array([1, 2, 3]));
@@ -275,7 +275,7 @@ describe("instanceProxy", () => {
       instanceProxy(
         at("https://pds.example"),
         env,
-        "network.habitat.space.listSpaces",
+        "network.habitat.mcp.listServers",
       ),
     ).toBe("did:web:pear.example#habitat");
   });
@@ -285,7 +285,7 @@ describe("instanceProxy", () => {
       instanceProxy(
         at("https://pear.example/"),
         env,
-        "network.habitat.space.listSpaces",
+        "network.habitat.mcp.listServers",
       ),
     ).toBeUndefined();
   });

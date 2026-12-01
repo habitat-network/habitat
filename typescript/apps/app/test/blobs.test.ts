@@ -29,7 +29,7 @@ afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
 describe("getSpaceBlob", () => {
-  it("reads through network.habitat.space.getBlob as the space's group, with no credential exchange", async () => {
+  it("reads through com.atproto.space.getBlob as the space's group, with no credential exchange", async () => {
     const calls: { path: string; as: string | null }[] = [];
     server.use(
       http.all("http://pds.test/xrpc/*", ({ request }) => {
@@ -38,7 +38,7 @@ describe("getSpaceBlob", () => {
           path: url.pathname,
           as: request.headers.get(TEST_DID_HEADER),
         });
-        if (url.pathname !== "/xrpc/network.habitat.space.getBlob") {
+        if (url.pathname !== "/xrpc/com.atproto.space.getBlob") {
           return new HttpResponse(null, { status: 500 });
         }
         expect(url.searchParams.get("space")).toBe(SPACE);
@@ -53,13 +53,13 @@ describe("getSpaceBlob", () => {
 
     expect(bytes).toEqual(new Uint8Array([1, 2, 3]));
     expect(calls).toEqual([
-      { path: "/xrpc/network.habitat.space.getBlob", as: ORG },
+      { path: "/xrpc/com.atproto.space.getBlob", as: ORG },
     ]);
   });
 
   it("fails when pear doesn't have the blob", async () => {
     server.use(
-      http.get("http://pds.test/xrpc/network.habitat.space.getBlob", () =>
+      http.get("http://pds.test/xrpc/com.atproto.space.getBlob", () =>
         HttpResponse.json({ error: "BlobNotFound" }, { status: 404 }),
       ),
     );

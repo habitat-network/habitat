@@ -476,7 +476,7 @@ export class DocRoom extends DurableObject<Env> {
       Y.encodeStateAsUpdateV2(this.ydoc),
       "application/octet-stream",
     );
-    await client.call("network.habitat.space.putRecord", "POST", {
+    await client.call("com.atproto.space.putRecord", "POST", {
       space: this.id.spaceUri,
       repo: memberDid,
       collection: CRDT_COLLECTION,
@@ -501,14 +501,14 @@ export class DocRoom extends DurableObject<Env> {
       Y.encodeStateAsUpdateV2(this.ydoc),
       "application/octet-stream",
     );
-    await client.call("network.habitat.space.putRecord", "POST", {
+    await client.call("com.atproto.space.putRecord", "POST", {
       space: this.id.spaceUri,
       repo: ownerDid,
       collection: CRDT_COLLECTION,
       rkey: SELF,
       record: { blob: blob.blob },
     });
-    await client.call("network.habitat.space.putRecord", "POST", {
+    await client.call("com.atproto.space.putRecord", "POST", {
       space: this.id.spaceUri,
       repo: ownerDid,
       collection: MARKDOWN_COLLECTION,
