@@ -9,6 +9,7 @@ import {
   Option,
 } from "effect";
 import { useAppSession, type AppSessionData } from "@/server/session";
+import { CloudflareTracerLayer } from "./cloudflareTracer";
 import { type AppError, userMessage } from "./errors";
 import { CurrentSession } from "./member";
 import {
@@ -36,7 +37,9 @@ const LoggerLayer = Logger.layer([
 
 // One runtime per isolate for the services that are safe to share; each run
 // gets its own OAuth client and Habitat (see withRequestServices).
-const runtime = ManagedRuntime.make(Layer.mergeAll(IsolateLayer, LoggerLayer));
+const runtime = ManagedRuntime.make(
+  Layer.mergeAll(IsolateLayer, LoggerLayer, CloudflareTracerLayer),
+);
 
 export type AppServices =
   ManagedRuntime.ManagedRuntime.Services<typeof runtime> | Habitat | OAuth;
