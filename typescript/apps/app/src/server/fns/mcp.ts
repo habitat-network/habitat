@@ -6,6 +6,7 @@ import { currentMember, requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Habitat } from "@/server/effect/services";
 import { viaGroup } from "@/server/groups";
+import { orgMcpUrl } from "@/server/mcp";
 
 // MCP servers: the tools members' agents can call inside the group, served
 // through pear's MCP gateway. Adding, editing and removing a server needs
@@ -58,20 +59,11 @@ export const listMcpServers = createServerFn({ method: "GET" })
     ),
   );
 
-// getOrgMcpUrl is the org's MCP endpoint on the Habitat instance (pear's
-// mcpserver.Path + "/" + org), which MCP clients are pointed at.
+// getOrgMcpUrl is the org's MCP endpoint on the Habitat instance, which MCP
+// clients are pointed at (see orgMcpUrl).
 export const getOrgMcpUrl = createServerFn({ method: "GET" })
   .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.url",
-      Effect.gen(function* () {
-        const { did } = yield* requireOrg(data.org);
-        const env = yield* AppEnv;
-        return new URL(`/mcp/${did}`, env.APP_HABITAT_URL).toString();
-      }),
-    ),
-  );
+  .handler(({ data }) => runEffect("mcp.url", orgMcpUrl(data.org)));
 
 const AUTH_TYPES = ["oauth", "token", "manual"] as const;
 const PRESETS = [
