@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -78,6 +79,9 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if errors.Is(err, spaces.ErrUnsupportedPolicy) {
 		writePolicyError(ctx, w, err)
+		return
+	} else if errors.Is(err, atgrp.ErrMembersSpaceFixed) {
+		httpx.WriteError(ctx, w, "MembersSpaceFixed", err.Error(), http.StatusBadRequest)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update space: %w", err))

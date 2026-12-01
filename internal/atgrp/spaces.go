@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -58,6 +59,24 @@ func (s *Store) CreateSpace(
 	return uri, nil
 }
 
+// ErrMembersSpaceFixed is returned for a members space policy that doesn't let
+// every member read and write there, or that opens it to anyone.
+var ErrMembersSpaceFixed = errors.New(
+	"member must read and write in the members space, and nobody else reads it",
+)
+
+// membersPolicyFixed reports whether policy keeps what the members space
+// needs: members read the roster and write their confirmations, and the
+// roster is not public.
+func membersPolicyFixed(policy spaces.Policy) bool {
+	if policy.PublicRead {
+		return false
+	}
+	return slices.ContainsFunc(policy.Grants, func(g spaces.AtgrpGrant) bool {
+		return g.Role == MemberRole && g.Read && g.Write
+	})
+}
+
 // SetSpacePolicy replaces a group space's policy and keeps the index and the
 // writer set in step: the space is listed or unlisted as the policy says, and
 // writers whose roles no longer grant write are removed.
@@ -70,6 +89,9 @@ func (s *Store) SetSpacePolicy(
 		return fmt.Errorf("%w: expected a group policy", spaces.ErrUnsupportedPolicy)
 	}
 	group := uri.SpaceAuthority()
+	if uri == MembersSpace(group) && !membersPolicyFixed(policy) {
+		return ErrMembersSpaceFixed
+	}
 	err := s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
 		tx2 := s.WithTx(tx)
 		if err := spaces.SetGroupSpacePolicy(ctx, tx2.spaces, uri, policy); err != nil {
