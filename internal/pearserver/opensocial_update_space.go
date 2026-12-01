@@ -38,6 +38,9 @@ func (p *PearServer) UpdateOpensocialSpace(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	trace.SpanFromContext(ctx).SetAttributes(telemetry.Space(spaceURI))
+	if !p.requireLegacyGroup(ctx, w, spaceURI.SpaceAuthority()) {
+		return
+	}
 	if !p.requireMember(ctx, w, spaceURI.SpaceAuthority(), credInfo.Subject) {
 		return
 	}
