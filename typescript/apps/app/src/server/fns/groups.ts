@@ -26,9 +26,10 @@ import {
   groupKind,
   groupNames,
   isNotFound,
+  listAtgrpMembershipRecords,
   listAtgrpMemberships,
+  listGroupRecords,
   listAtgrpRoles,
-  listMembers,
   membersSpace,
   readGroupProfile,
   readPermissions,
@@ -81,16 +82,12 @@ export interface GroupView extends GroupProfile {
   // hide controls the member can't use. pear checks every action again on
   // its own.
   myActions: string[];
-  memberCount: number;
-  me: {
-    displayName: string | null;
-    handle: string | null;
-    avatarUrl: string | null;
-  };
 }
 
-// getGroup is everything the group's layout needs: its profile, whether
-// it's connected, and what the member can do in it.
+// getGroup is what the group's layout needs: its profile, whether it's
+// connected, and what the member can do in it. It reads no other member's
+// data: the roster, its profiles and the member count have their own
+// functions (listGroupMembers, getGroupMemberCount).
 export const getGroup = createServerFn({ method: "GET" })
   .validator(Schema.decodeUnknownSync(OrgInput))
   .handler(({ data }) =>
@@ -100,16 +97,9 @@ export const getGroup = createServerFn({ method: "GET" })
         const { did, org } = yield* requireOrg(data.org);
         const db = yield* Database;
         const kind = yield* groupKind(did, org);
-        const [profile, members, permissions, connected] = yield* Effect.all(
+        const [profile, permissions, connected] = yield* Effect.all(
           [
             readGroupProfile(did, org),
-            listMembers(did, org, kind).pipe(
-              Effect.catch((e) =>
-                Effect.logWarning("listing members failed", e).pipe(
-                  Effect.as([]),
-                ),
-              ),
-            ),
             kind === "legacy"
               ? readPermissions(did, org).pipe(
                   Effect.catch(() =>
@@ -125,12 +115,11 @@ export const getGroup = createServerFn({ method: "GET" })
           ],
           { concurrency: "unbounded" },
         );
-        const mine = members.find((m) => m.did === did);
         if (kind === "atgrp") {
           // What the member may do comes from their membership, confirmed
-          // or not, and the roles it names.
+          // or not, and the roles it names, so no confirmation is read.
           const [memberships, roles] = yield* Effect.all(
-            [listAtgrpMemberships(did, org), listAtgrpRoles(did, org)],
+            [listAtgrpMembershipRecords(did, org), listAtgrpRoles(did, org)],
             { concurrency: "unbounded" },
           );
           const access = atgrp.access(org, did, memberships, roles);
@@ -146,15 +135,21 @@ export const getGroup = createServerFn({ method: "GET" })
             managing,
             myRoles: access.roles,
             myActions: atgrpActions(org, access),
-            memberCount: members.length,
-            me: {
-              displayName: mine?.displayName ?? null,
-              handle: mine?.handle ?? null,
-              avatarUrl: mine?.avatarUrl ?? null,
-            },
           } satisfies GroupView;
         }
-        const myRoles = mine?.roles ?? [];
+        const records = yield* listGroupRecords(
+          did,
+          org,
+          "community.opensocial.membership",
+        ).pipe(
+          Effect.catch((e) =>
+            Effect.logWarning("listing members failed", e).pipe(Effect.as([])),
+          ),
+        );
+        const mine = records.find((r) => r.rkey === did);
+        const myRoles = Array.isArray(mine?.value.roles)
+          ? (mine.value.roles as string[])
+          : [];
         // A group with no permissions record lets admins do everything (as
         // pear's CheckAction does); otherwise the bindings decide.
         const isAdmin = !permissions.exists && myRoles.includes("admin");
@@ -171,13 +166,31 @@ export const getGroup = createServerFn({ method: "GET" })
           myActions: isAdmin
             ? [...new Set([...myActions, ...ALL_ACTIONS])]
             : myActions,
-          memberCount: members.length,
-          me: {
-            displayName: mine?.displayName ?? null,
-            handle: mine?.handle ?? null,
-            avatarUrl: mine?.avatarUrl ?? null,
-          },
         } satisfies GroupView;
+      }),
+    ),
+  );
+
+// getGroupMemberCount counts the group's members for the sidebar badge. It's
+// its own function because an org.atgrp group's count needs every member's
+// confirmation read from their PDS.
+export const getGroupMemberCount = createServerFn({ method: "GET" })
+  .validator(Schema.decodeUnknownSync(OrgInput))
+  .handler(({ data }) =>
+    runEffect(
+      "groups.memberCount",
+      Effect.gen(function* () {
+        const { did, org } = yield* requireOrg(data.org);
+        if ((yield* groupKind(did, org)) === "atgrp") {
+          const memberships = yield* listAtgrpMemberships(did, org);
+          return memberships.filter((m) => m.confirmed).length;
+        }
+        const records = yield* listGroupRecords(
+          did,
+          org,
+          "community.opensocial.membership",
+        );
+        return records.length;
       }),
     ),
   );

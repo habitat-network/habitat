@@ -186,6 +186,21 @@ export const listGroupRecords = Effect.fn("listGroupRecords")(function* (
   }));
 });
 
+// listAtgrpMembershipRecords reads an org.atgrp group's memberships without
+// their confirmations (every one reads as unconfirmed), for what needs only
+// who holds which roles.
+export const listAtgrpMembershipRecords = Effect.fn(
+  "listAtgrpMembershipRecords",
+)(function* (did: string, org: string) {
+  const records = yield* listGroupRecords(
+    did,
+    org,
+    atgrp.MEMBERSHIP_COLLECTION,
+    "atgrp",
+  );
+  return atgrp.readMemberships(records, []);
+});
+
 // listAtgrpMemberships reads an org.atgrp group's memberships, each paired
 // with whether the member confirmed it (their own confirmation record).
 export const listAtgrpMemberships = Effect.fn("listAtgrpMemberships")(

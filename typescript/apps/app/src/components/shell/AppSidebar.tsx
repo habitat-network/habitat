@@ -42,7 +42,12 @@ import {
 import type { Member } from "@/server/fns/auth";
 import { signOut } from "@/server/fns/auth";
 import type { GroupSummary } from "@/server/fns/groups";
-import { groupLabel, groupQuery } from "@/lib/queries/groups";
+import {
+  groupLabel,
+  groupMemberCountQuery,
+  groupQuery,
+  myGroupProfileQuery,
+} from "@/lib/queries/groups";
 
 // AppSidebar is the app's navigation: the group switcher, search, and the
 // two sections of the design (Workspace and Manage are about the current
@@ -60,6 +65,14 @@ export function AppSidebar({
   const current = groups.find((g) => g.did === currentOrg) ?? null;
   const { data: group } = useQuery({
     ...groupQuery(currentOrg ?? ""),
+    enabled: currentOrg !== null,
+  });
+  const { data: memberCount } = useQuery({
+    ...groupMemberCountQuery(currentOrg ?? ""),
+    enabled: currentOrg !== null,
+  });
+  const { data: myProfile } = useQuery({
+    ...myGroupProfileQuery(currentOrg ?? ""),
     enabled: currentOrg !== null,
   });
 
@@ -80,7 +93,7 @@ export function AppSidebar({
           to: "/g/$org/members",
           label: "Members",
           icon: Users,
-          badge: group?.memberCount,
+          badge: memberCount,
         },
         { to: "/g/$org/roles", label: "Roles & access", icon: Shield },
         { to: "/g/$org/mcp", label: "MCP servers", icon: Plug },
@@ -115,8 +128,8 @@ export function AppSidebar({
         <MemberCard
           member={member}
           org={currentOrg}
-          displayName={group?.me.displayName ?? null}
-          avatarUrl={group?.me.avatarUrl ?? null}
+          displayName={myProfile?.displayName || null}
+          avatarUrl={myProfile?.avatarUrl ?? null}
           roles={group?.myRoles ?? []}
         />
       </SidebarFooter>

@@ -1,5 +1,9 @@
 import { queryOptions } from "@tanstack/react-query";
 import {
+  FIVE_MINUTES_MS,
+  ONE_HOUR_MS,
+} from "@/integrations/tanstack-query/root-provider";
+import {
   getOrgMcpUrl,
   listConnectedApps,
   listMcpServers,
@@ -19,16 +23,19 @@ export const mcpServersQuery = (org: string) =>
 export const orgMcpUrlQuery = (org: string) =>
   queryOptions({
     queryKey: ["mcp", org, "url"],
+    staleTime: ONE_HOUR_MS,
     queryFn: () => getOrgMcpUrl({ data: { org } }),
   });
 
 export const connectedAppsQuery = queryOptions({
   queryKey: ["connectedApps"],
+  staleTime: FIVE_MINUTES_MS,
   queryFn: () => listConnectedApps(),
 });
 
 export const mcpToolsQuery = (org: string, id: string) =>
   queryOptions({
     queryKey: ["mcp", org, id, "tools"],
+    staleTime: FIVE_MINUTES_MS,
     queryFn: () => listMcpTools({ data: { org, id } }),
   });
