@@ -73,8 +73,8 @@ func getFlags() []cli.Flag {
 		},
 		&cli.StringFlag{
 			Name:        fServiceName,
-			Usage:       "The service name of habitat that should be looked up in users' DID doc services list",
-			DefaultText: "habitat",
+			Usage:       "The service name of the group host that should be looked up in users' DID doc services list",
+			DefaultText: "atgrp",
 			Sources:     getSources(fServiceName),
 		},
 		&cli.StringFlag{

@@ -6,35 +6,35 @@ import {
   currentMember,
   myOrgs,
   refreshMemberships,
-  requireOrg,
 } from "@/server/effect/member";
+import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { createOAuthClient } from "@/server/oauth";
-import { AppEnv, asManager, Database } from "@/server/effect/services";
+import { asManager, Database, OAuth } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
-import { readRepoRecordIfReadable, withSpaceReader } from "@/server/spaceReads";
+import {
+  listRepoRecords,
+  listSpaceWriters,
+  readRepoRecordIfReadable,
+} from "@/server/spaceReads";
 import {
   ensureInbox,
   joinAtgrp,
   leaveAtgrp,
   putGroupRecord,
 } from "@/server/groupWrites";
+import { groupSnapshot } from "@/server/groupSnapshot";
 import {
   getProfiles,
   groupActions,
   groupNames,
-  listAtgrpMembershipRecords,
-  listAtgrpMemberships,
-  listAtgrpRoles,
   readGroupProfile,
   requireConnected,
+  roster,
   type GroupProfile,
 } from "@/server/groups";
 
 // Groups as the signed-in member sees them: the ones they belong to, the
 // one they're in, creating one, and joining one they were invited to.
-
-const OrgInput = Schema.Struct({ org: Schema.String });
 
 export interface GroupSummary {
   did: string;
@@ -75,13 +75,11 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
 // the connection serves every member. Other members' manage sessions are
 // theirs to revoke and are left alone.
 export const disconnectOrg = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "groups.disconnect",
+  .validator(orgInput())
+  .handler(
+    orgFn("groups.disconnect", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
-        const env = yield* AppEnv;
+        const oauth = yield* OAuth;
         const db = yield* Database;
         const connector = yield* Effect.promise(() => orgConnectedBy(db, org));
         if (connector !== undefined && connector !== did) {
@@ -92,7 +90,7 @@ export const disconnectOrg = createServerFn({ method: "POST" })
         }
         const revoke = (manager?: string) =>
           Effect.tryPromise(() =>
-            createOAuthClient(env, manager).revoke(org),
+            (manager ? oauth.forManager(manager) : oauth).revoke(org),
           ).pipe(
             // A session that's already gone is what was asked for.
             Effect.catch((e) =>
@@ -127,15 +125,14 @@ export interface GroupView extends GroupProfile {
 // data: the roster, its profiles and the member count have their own
 // functions (listGroupMembers, getGroupMemberCount).
 export const getGroup = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "groups.get",
+  .validator(orgInput())
+  .handler(
+    orgFn("groups.get", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         // Nothing about a group is shown until the app holds its credential.
         yield* requireConnected(org);
         const db = yield* Database;
+        const snapshot = yield* groupSnapshot(did, org);
         // What the member may do comes from their membership, confirmed or
         // not, and the roles it names, so no confirmation is read.
         const [profile, connected, memberships, roles, managing] =
@@ -143,8 +140,8 @@ export const getGroup = createServerFn({ method: "GET" })
             [
               readGroupProfile(did, org),
               Effect.promise(() => isConnectedOrg(db, org)),
-              listAtgrpMembershipRecords(did, org),
-              listAtgrpRoles(did, org),
+              snapshot.memberships,
+              snapshot.roles,
               asManager(did, org).pipe(
                 Effect.as(true),
                 Effect.catchTag("NotManaging", () => Effect.succeed(false)),
@@ -169,15 +166,10 @@ export const getGroup = createServerFn({ method: "GET" })
 // its own function because the count needs every member's confirmation read
 // from their PDS.
 export const getGroupMemberCount = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "groups.memberCount",
-      Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
-        const memberships = yield* listAtgrpMemberships(did, org);
-        return memberships.filter((m) => m.confirmed).length;
-      }),
+  .validator(orgInput())
+  .handler(
+    orgFn("groups.memberCount", ({ did, org }) =>
+      roster(did, org).pipe(Effect.map((members) => members.length)),
     ),
   );
 
@@ -251,28 +243,30 @@ interface InboxInvite {
 
 // listInboxRecords lists the invites in the member's inbox: the writers from
 // the PDS, then each group's current invite records from its host.
-const listInboxRecords = (did: string, space: string) =>
-  withSpaceReader(did, async (reader) => {
-    const { repos } = await reader.listWriters(space);
-    const groups = repos.flatMap((r) =>
-      "data" in r && r.repo !== did ? [r.repo] : [],
-    );
-    const perGroup = await Promise.all(
-      groups.map(async (org) => {
-        const records = await reader.listRecords(
-          space,
-          org,
-          atgrp.INVITE_COLLECTION,
-        );
-        return records.map((r): InboxInvite => ({
-          org,
-          rkey: r.rkey,
-          value: (r.value ?? {}) as Record<string, unknown>,
-        }));
-      }),
-    );
-    return perGroup.flat();
-  });
+const listInboxRecords = Effect.fn("listInboxRecords")(function* (
+  did: string,
+  space: string,
+) {
+  const writers = yield* listSpaceWriters(did, space);
+  const groups = writers.flatMap((r) =>
+    "data" in r && r.repo !== did ? [r.repo] : [],
+  );
+  const perGroup = yield* Effect.forEach(
+    groups,
+    (org) =>
+      listRepoRecords(did, space, org, atgrp.INVITE_COLLECTION).pipe(
+        Effect.map((records) =>
+          records.map((r): InboxInvite => ({
+            org,
+            rkey: r.rkey,
+            value: (r.value ?? {}) as Record<string, unknown>,
+          })),
+        ),
+      ),
+    { concurrency: "unbounded" },
+  );
+  return perGroup.flat();
+});
 
 export const acceptInvite = createServerFn({ method: "POST" })
   .validator(
@@ -304,20 +298,10 @@ export const acceptInvite = createServerFn({ method: "POST" })
 // updateGroupProfile replaces the group's name and description: it rewrites
 // the about record as the group, keeping its other fields.
 export const updateGroupProfile = createServerFn({ method: "POST" })
-  .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({
-        org: Schema.String,
-        name: Schema.String,
-        description: Schema.String,
-      }),
-    ),
-  )
-  .handler(({ data }) =>
-    runEffect(
-      "groups.updateProfile",
+  .validator(orgInput({ name: Schema.String, description: Schema.String }))
+  .handler(
+    orgFn("groups.updateProfile", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const current =
           (yield* readRepoRecordIfReadable(
             did,
@@ -346,12 +330,10 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
 // getMyGroupProfile is how the member appears in the group: their profile
 // (display name, handle, avatar), for the sidebar and a doc's cursors.
 export const getMyGroupProfile = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "groups.getMyProfile",
+  .validator(orgInput())
+  .handler(
+    orgFn("groups.getMyProfile", ({ did }) =>
       Effect.gen(function* () {
-        const { did } = yield* requireOrg(data.org);
         const p = (yield* getProfiles([did])).get(did);
         return {
           displayName: p?.displayName ?? "",
@@ -365,12 +347,10 @@ export const getMyGroupProfile = createServerFn({ method: "GET" })
 
 // leaveGroup removes the member from the group.
 export const leaveGroup = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "groups.leave",
+  .validator(orgInput())
+  .handler(
+    orgFn("groups.leave", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         yield* leaveAtgrp(did, org).pipe(
           Effect.mapError((e) =>
             e._tag === "HabitatError" &&

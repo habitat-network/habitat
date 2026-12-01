@@ -1,9 +1,11 @@
 import { SpaceRef, type DidString } from "@atproto/syntax";
-import { createSpaceReader } from "internal/spaceSync";
-import { createHabitatClient } from "./habitatClient";
-import { createOAuthClient } from "./oauth";
+import { Effect } from "effect";
+import { HabitatError, messageOf } from "./effect/errors";
+import { provideRequestServices } from "./effect/layers";
+import { AppEnv, Habitat } from "./effect/services";
+import { readRepoBlob } from "./spaceReads";
 
-// getSpaceBlob reads a blob (a doc's crdt state, an uploaded file, an app's
+// readSpaceBlob reads a blob (a doc's crdt state, an uploaded file, an app's
 // code) out of a space as the space's authority: the group, whose OAuth
 // session the app holds once an admin has connected it. The group can read
 // every space it owns, so no member's access is needed. The app keeps no
@@ -12,35 +14,44 @@ import { createOAuthClient } from "./oauth";
 // A blob a member on another PDS wrote lives on that PDS, which serves it
 // to a space credential; pear only has the blobs of repos it hosts. So pear
 // is asked first, and when it doesn't have the blob the repo's own host is.
-export async function getSpaceBlob(
+export const readSpaceBlob = Effect.fn("readSpaceBlob")(function* (
+  space: string,
+  repo: DidString,
+  cid: string,
+) {
+  const authority = yield* Effect.try({
+    try: () => SpaceRef.parse(space).spaceDid as string,
+    catch: (cause) =>
+      new HabitatError({
+        nsid: "com.atproto.space.getBlob",
+        status: 400,
+        message: messageOf(cause),
+      }),
+  });
+  const habitat = yield* Habitat;
+  return yield* habitat
+    .getBlob(authority, space, repo, cid)
+    .pipe(
+      Effect.catchTag("HabitatError", (e) =>
+        e.status === 404 && repo !== authority
+          ? readRepoBlob(authority, space, repo, cid)
+          : Effect.fail(e),
+      ),
+    );
+});
+
+// getSpaceBlob is readSpaceBlob for code outside a request's Effect runtime
+// (the Durable Objects, the app runner), with services of its own.
+export function getSpaceBlob(
   env: Env,
   space: string,
   repo: DidString,
   cid: string,
 ): Promise<Uint8Array> {
-  const authority = SpaceRef.parse(space).spaceDid;
-  const client = createHabitatClient(env, authority);
-  try {
-    return await client.getBlob(space, repo, cid);
-  } catch (err) {
-    if ((err as { status?: unknown } | null)?.status !== 404) throw err;
-    if (repo === authority) throw err;
-    const reader = createSpaceReader({
-      identityResolver: createOAuthClient(env).identityResolver,
-      delegation: {
-        issue: (s) =>
-          client
-            .call<{
-              token: string;
-            }>("com.atproto.space.getDelegationToken", "GET", { space: s })
-            .then((r) => r.token),
-      },
-      requestRetries: 0,
-    });
-    try {
-      return await reader.getBlob(space, repo, cid);
-    } finally {
-      await reader.dispose();
-    }
-  }
+  return Effect.runPromise(
+    readSpaceBlob(space, repo, cid).pipe(
+      provideRequestServices,
+      Effect.provideService(AppEnv, env),
+    ),
+  );
 }

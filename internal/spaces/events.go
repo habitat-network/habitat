@@ -96,8 +96,15 @@ const (
 	sequenceBatchSize = 500
 )
 
-// SequenceEvents implements [Store].
-func (s *store) SequenceEvents(ctx context.Context) (head EventSeq, err error) {
+// SequenceEvents gives every committed write that has no seq yet the next
+// seqs of the event log, and returns the log's head: its latest seq, or 0
+// when it is empty. Writes leave their row pending rather than taking a
+// seq themselves, so they never contend on the log; sequencing runs on its
+// own and only ever sees committed rows, which is what keeps seqs
+// becoming visible in order. Records are sequenced in rev order, then
+// records fetched from external writers in rev order, then space
+// deletions.
+func (s *Store) SequenceEvents(ctx context.Context) (head EventSeq, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.SequenceEvents")
 	defer func() { telemetry.End(span, err) }()
 	db := s.db.WithContext(ctx)
@@ -255,8 +262,10 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 	return n, nil
 }
 
-// ListEvents implements [Store].
-func (s *store) ListEvents(
+// ListEvents returns the sequenced events at seq >= cursor that match
+// filter, in seq order, at most limit of them. Fewer than limit means the
+// caller has reached the head.
+func (s *Store) ListEvents(
 	ctx context.Context,
 	filter EventFilter,
 	cursor EventSeq,

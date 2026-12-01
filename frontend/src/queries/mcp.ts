@@ -21,8 +21,7 @@ export function orgMcpServersQueryOptions(
 ) {
   return queryOptions({
     queryKey: mcpServersQueryKey(org),
-    queryFn: () =>
-      listMcpServers(pearAgent(authManager, `${org}#habitat`), org),
+    queryFn: () => listMcpServers(pearAgent(authManager, `${org}#atgrp`), org),
   });
 }
 
@@ -47,7 +46,7 @@ export const addMcpServerMutationOptions = (
       { client },
     ) => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.addServer.main,
         { body: { org, ...input } },
       );
@@ -69,7 +68,7 @@ export const updateMcpServerMutationOptions = (
       { client },
     ) => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.updateServer.main,
         { body: { org, ...input } },
       );
@@ -88,7 +87,7 @@ export const removeMcpServerMutationOptions = (
   mutationOptions({
     mutationFn: async (id: string, { client }) => {
       await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.removeServer.main,
         { body: { org, id } },
       );
@@ -106,7 +105,7 @@ export const disconnectMcpServerMutationOptions = (
   mutationOptions({
     mutationFn: async (id: string, { client }) => {
       await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.disconnectServer.main,
         { body: { org, id } },
       );
@@ -122,13 +121,9 @@ const debugMcp = (
   org: DidString,
   input: McpDebugInput,
 ) =>
-  xrpc(
-    pearAgent(authManager, `${org}#habitat`),
-    network.habitat.mcp.debug.main,
-    {
-      body: { org, ...input },
-    },
-  ).then((response) => response.body);
+  xrpc(pearAgent(authManager, `${org}#atgrp`), network.habitat.mcp.debug.main, {
+    body: { org, ...input },
+  }).then((response) => response.body);
 
 // mcpDebugQueryOptions makes one raw list request (tools/list,
 // resources/list or prompts/list) to an org's MCP server as the caller. A

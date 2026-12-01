@@ -36,13 +36,13 @@ var ErrInvalidJoinPolicy = errors.New("invalid join policy")
 // spaces with their policies, and the records a new group starts with.
 type Provisioner struct {
 	db     *gorm.DB
-	spaces spaces.Store
+	spaces *spaces.Store
 	hive   hive.Hive
 }
 
 // NewProvisioner returns a Provisioner that creates group identities with
 // hve and stores group state in store.
-func NewProvisioner(db *gorm.DB, store spaces.Store, hve hive.Hive) *Provisioner {
+func NewProvisioner(db *gorm.DB, store *spaces.Store, hve hive.Hive) *Provisioner {
 	return &Provisioner{db: db, spaces: store, hive: hve}
 }
 
@@ -140,7 +140,7 @@ func (p *Provisioner) CreateGroup(ctx context.Context, in CreateGroupInput) (syn
 
 func createConfigurationSpace(
 	ctx context.Context,
-	store spaces.Store,
+	store *spaces.Store,
 	group syntax.DID,
 	spaceType syntax.NSID,
 	policy spaces.Policy,
@@ -161,7 +161,7 @@ func createConfigurationSpace(
 
 func putMeta(
 	ctx context.Context,
-	store spaces.Store,
+	store *spaces.Store,
 	meta habitat_syntax.SpaceURI,
 	about atgrp_api.OrgAtgrpAbout,
 	joinPolicy JoinPolicy,

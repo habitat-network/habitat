@@ -47,7 +47,7 @@ type hive struct {
 	// "members" in alice.members.sf.club and "" in alice.sf.club
 	memberDomain string
 
-	// The domain at which identity's pear is hosted at (what goes in the #habitat) service in DID doc
+	// The domain at which identity's pear is hosted at (what goes in the #atgrp) service in DID doc
 	pearDomain string
 
 	// The backing data store for hive
@@ -63,7 +63,7 @@ func idTemplateBuilder(memberDomain, pearDomain string) idTemplate {
 		b := did.Web(opaqueID + "." + memberDomain).
 			Handle(handle).
 			AtprotoKey(signingPublicKey).
-			Habitat("https://" + pearDomain).
+			Atgrp("https://" + pearDomain).
 			ATProtoPDS("https://" + pearDomain)
 		if kemPublicKey != "" {
 			b = b.ATProtoKEMKey(kemPublicKey)

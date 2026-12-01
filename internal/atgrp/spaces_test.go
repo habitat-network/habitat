@@ -15,7 +15,7 @@ import (
 const docsType = syntax.NSID("community.lexicon.docs")
 
 // indexed returns the spaces the group's members-space index lists.
-func indexed(t *testing.T, repo spaces.Store, group syntax.DID) []string {
+func indexed(t *testing.T, repo *spaces.Store, group syntax.DID) []string {
 	t.Helper()
 	collection := habitat_syntax.AtgrpSpaceCollection
 	entries, err := repo.ListRecords(t.Context(), MembersSpace(group), group, &collection)
@@ -27,7 +27,7 @@ func indexed(t *testing.T, repo spaces.Store, group syntax.DID) []string {
 	return out
 }
 
-func writers(t *testing.T, repo spaces.Store, uri habitat_syntax.SpaceURI) []syntax.DID {
+func writers(t *testing.T, repo *spaces.Store, uri habitat_syntax.SpaceURI) []syntax.DID {
 	t.Helper()
 	repos, err := repo.ListRepos(t.Context(), uri)
 	require.NoError(t, err)

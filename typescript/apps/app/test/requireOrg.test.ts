@@ -1,18 +1,14 @@
 import { env } from "cloudflare:workers";
 import { Effect, Exit } from "effect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { getDb } from "@/db";
 import { memberships } from "@/db/schema";
 import { upsertMembershipStatement } from "@/db/memberships";
 import { NotAMember } from "@/server/effect/errors";
 import { CurrentSession, myOrgs, requireOrg } from "@/server/effect/member";
-import { AppEnv, Database, Habitat } from "@/server/effect/services";
-
-// The membership record is read from the group's host with a space
-// credential; the group's host answers that the member's record is there.
-vi.mock("@/server/spaceReads", () => ({
-  readRepoRecordIfReadable: () => Effect.succeed({ roles: ["member"] }),
-}));
+import { Database, Habitat } from "@/server/effect/services";
+import { OrgStreams } from "@/server/stream";
+import { fakeSpaceReads } from "./fakeSpaceReads";
 
 const ORG = "did:web:org.example";
 const MEMBER = "did:plc:member";
@@ -24,13 +20,6 @@ function run<A>(
   effect: Effect.Effect<A, unknown, any>,
   opts: { state: "live" | "behind" | "unconnected"; pearSpaces: string[] },
 ) {
-  const fakeEnv = {
-    ...env,
-    ORG_STREAM: {
-      idFromName: (n: string) => n,
-      get: () => ({ follow: async () => opts.state }),
-    },
-  } as unknown as Env;
   const habitat = {
     xrpc: () =>
       Effect.succeed({
@@ -41,7 +30,21 @@ function run<A>(
   };
   return Effect.runPromiseExit(
     effect.pipe(
-      Effect.provideService(AppEnv, fakeEnv),
+      // The membership record is read from the group's host with a space
+      // credential; the group's host answers that the member's record is
+      // there.
+      Effect.provide(
+        fakeSpaceReads({
+          getRecord: () => Effect.succeed({ roles: ["member"] }),
+        }),
+      ),
+      Effect.provideService(
+        OrgStreams,
+        OrgStreams.of({
+          follow: () => Effect.succeed(opts.state),
+          awaitRecord: () => Effect.succeed(true),
+        }),
+      ),
       Effect.provideService(Database, getDb(env)),
       Effect.provideService(Habitat, habitat as never),
       Effect.provideService(CurrentSession, {

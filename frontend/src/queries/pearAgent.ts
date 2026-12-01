@@ -24,7 +24,7 @@ import { type Agent } from "@atproto/lex";
 // param validator.
 export function pearAgent(
   authManager: AuthManager,
-  aud: string = `did:web:${import.meta.env.VITE_HABITAT_DOMAIN}#habitat`,
+  aud: string = `did:web:${import.meta.env.VITE_HABITAT_DOMAIN}#atgrp`,
 ): Agent {
   return {
     fetchHandler: async (path, init) => {

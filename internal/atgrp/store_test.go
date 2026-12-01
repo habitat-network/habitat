@@ -24,7 +24,7 @@ const (
 	member    = syntax.DID("did:plc:member")
 )
 
-func testGroupStore(t *testing.T) (*Store, spaces.Store) {
+func testGroupStore(t *testing.T) (*Store, *spaces.Store) {
 	t.Helper()
 	return testGroupStoreWithNotifications(t, &notify_testutil.TestNotifier{})
 }
@@ -32,7 +32,7 @@ func testGroupStore(t *testing.T) (*Store, spaces.Store) {
 func testGroupStoreWithNotifications(
 	t *testing.T,
 	notifications *notify_testutil.TestNotifier,
-) (*Store, spaces.Store) {
+) (*Store, *spaces.Store) {
 	t.Helper()
 	db := db_testutil.NewDB(t, spaces.Models())
 	repo := spaces_testutil.NewTestStore(
@@ -95,7 +95,7 @@ func TestEnforcerUsesMembershipRoles(t *testing.T) {
 	check(testGroup, true)
 }
 
-func putTestRole(t *testing.T, repo spaces.Store, key string, role atgrp_api.OrgAtgrpRole) {
+func putTestRole(t *testing.T, repo *spaces.Store, key string, role atgrp_api.OrgAtgrpRole) {
 	t.Helper()
 	_, _, err := repo.PutRecord(
 		t.Context(), MembersSpace(testGroup), testGroup, RoleCollection, syntax.RecordKey(key),

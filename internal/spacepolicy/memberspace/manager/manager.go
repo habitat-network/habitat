@@ -22,10 +22,17 @@ import (
 // the same for every policy, and goes through [spacepolicy.Lifecycle].
 type Manager struct {
 	db      *gorm.DB
-	spaces  spaces.Store
+	spaces  Spaces
 	perms   perms.Store
 	members *memberspace.Store
 	publish *memberspace.Publisher
+}
+
+// Spaces is the part of [spaces.Store] a [Manager] uses: it checks a space
+// exists and takes a removed member out of its writer set.
+type Spaces interface {
+	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceString) (bool, error)
+	RemoveWriter(ctx context.Context, uri habitat_syntax.SpaceURI, repo syntax.DID) error
 }
 
 var (
@@ -37,7 +44,7 @@ var (
 // NewManager returns a manager over the given stores.
 func NewManager(
 	db *gorm.DB,
-	spaces spaces.Store,
+	spaces Spaces,
 	perms perms.Store,
 	members *memberspace.Store,
 	publish *memberspace.Publisher,

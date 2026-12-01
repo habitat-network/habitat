@@ -19,7 +19,7 @@ var (
 )
 
 // listAll sequences and returns every event in the log matching filter.
-func listAll(t *testing.T, s spaces.Store, filter spaces.EventFilter) []spaces.Event {
+func listAll(t *testing.T, s *spaces.Store, filter spaces.EventFilter) []spaces.Event {
 	t.Helper()
 	_, err := s.SequenceEvents(t.Context())
 	require.NoError(t, err)
@@ -46,7 +46,7 @@ func commitKeys(t *testing.T, events []spaces.Event) []string {
 
 func putNote(
 	t *testing.T,
-	s spaces.Store,
+	s *spaces.Store,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	collection syntax.NSID,
@@ -341,7 +341,7 @@ func TestEventsIncludeExternalWritersRecords(t *testing.T) {
 
 // testExternalWritersRecords checks that records fetched from an external
 // writer's PDS are carried by s's event log.
-func testExternalWritersRecords(t *testing.T, s spaces.Store) {
+func testExternalWritersRecords(t *testing.T, s *spaces.Store) {
 	ctx := t.Context()
 	space, err := s.CreateSpace(
 		ctx,

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { Effect, Layer } from "effect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { getDb, upsertConnectedOrg } from "@/db";
 import { connectedOrgs } from "@/db/schema";
 import {
@@ -8,7 +8,9 @@ import {
   Habitat,
   type HabitatService,
 } from "@/server/effect/services";
+import { HabitatError } from "@/server/effect/errors";
 import { groupNames } from "@/server/groups";
+import { fakeSpaceReads } from "./fakeSpaceReads";
 
 const ORG = "did:web:org.example";
 const MEMBER = "did:plc:alice";
@@ -25,31 +27,21 @@ const held: {
 
 // Reads of a group's records go to its host with a space credential
 // (see spaceReads.ts); here the host is a stub.
-vi.mock("@/server/spaceReads", async () => {
-  const { Effect } = await import("effect");
-  const { HabitatError } = await import("@/server/effect/errors");
-  return {
-    readRepoRecord: () => Effect.succeed(undefined),
-    readRepoRecordIfReadable: (
-      _did: string,
-      _space: string,
-      _repo: string,
-      collection: string,
-    ) => {
-      if (collection === "org.atgrp.about") {
-        return Effect.succeed(held.atgrp);
-      }
-      return held.profile === null
-        ? Effect.fail(
-            new HabitatError({
-              nsid: "com.atproto.space.getRecord",
-              status: 500,
-              message: "profile unreadable",
-            }),
-          )
-        : Effect.succeed(held.profile);
-    },
-  };
+const reads = fakeSpaceReads({
+  getRecord: (_did, _space, _repo, collection) => {
+    if (collection === "org.atgrp.about") {
+      return Effect.succeed(held.atgrp);
+    }
+    return held.profile === null
+      ? Effect.fail(
+          new HabitatError({
+            nsid: "com.atproto.space.getRecord",
+            status: 500,
+            message: "profile unreadable",
+          }),
+        )
+      : Effect.succeed(held.profile);
+  },
 });
 
 const run = (profileName: string | null, atgrpName?: string) => {
@@ -61,6 +53,7 @@ const run = (profileName: string | null, atgrpName?: string) => {
         Layer.mergeAll(
           Layer.succeed(Database, getDb(env)),
           Layer.succeed(Habitat, {} as unknown as HabitatService),
+          reads,
         ),
       ),
     ),
@@ -91,6 +84,7 @@ describe("groupNames", () => {
           Layer.mergeAll(
             Layer.succeed(Database, getDb(env)),
             Layer.succeed(Habitat, {} as unknown as HabitatService),
+            reads,
           ),
         ),
       ),

@@ -15,7 +15,7 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-func newProvisioner(t *testing.T) (*Provisioner, *Store, spaces.Store) {
+func newProvisioner(t *testing.T) (*Provisioner, *Store, *spaces.Store) {
 	t.Helper()
 	db := db_testutil.NewDB(t, spaces.Models(), hive.Models())
 	repo := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))

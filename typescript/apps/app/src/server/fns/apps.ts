@@ -16,8 +16,7 @@ import {
   putAppRecord,
 } from "@/server/apps/apps.server";
 import { BadRequest, NotFound } from "@/server/effect/errors";
-import { requireOrg } from "@/server/effect/member";
-import { runEffect } from "@/server/effect/run";
+import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { AppEnv, Database, Habitat } from "@/server/effect/services";
 import { createGroupSpace } from "@/server/groupSpaces";
 import { getProfiles, requireConnected } from "@/server/groups";
@@ -35,16 +34,12 @@ export interface AppView extends AppSummary {
   updatedByName: string | null;
 }
 
-const OrgInput = Schema.Struct({ org: Schema.String });
-
 // listApps returns the group's apps, most recently deployed first.
 export const listApps = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "apps.list",
+  .validator(orgInput())
+  .handler(
+    orgFn("apps.list", ({ org }) =>
       Effect.gen(function* () {
-        const { org } = yield* requireOrg(data.org);
         const db = yield* Database;
         const env = yield* AppEnv;
         const rows = yield* Effect.promise(() => appsForOrg(db, org));
@@ -64,27 +59,24 @@ export const listApps = createServerFn({ method: "GET" })
     ),
   );
 
-const DeployInput = Schema.Struct({
-  org: Schema.String,
+const DeployFields = {
   // The app to deploy a new version of; a new app when omitted.
   uri: Schema.optional(Schema.String),
   name: Schema.String,
   description: Schema.optional(Schema.String),
   entrypoint: Schema.String,
   modules: Schema.Record(Schema.String, Schema.String),
-});
+};
 
 // deployApp creates an app, or deploys a new version of one: the bundle is
 // uploaded as a blob and the app's record rewritten to reference it. Returns
 // once the group's stream has indexed the record, so the run URL serves the
 // new version as soon as this returns (unless syncError says otherwise).
 export const deployApp = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(DeployInput))
-  .handler(({ data }) =>
-    runEffect(
-      "apps.deploy",
+  .validator(orgInput(DeployFields))
+  .handler(
+    orgFn("apps.deploy", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         yield* requireConnected(org);
         const name = data.name.trim();
         if (!name) return yield* new BadRequest({ message: "Name the app" });
@@ -154,16 +146,10 @@ export const deployApp = createServerFn({ method: "POST" })
 // deleteApp deletes an app's record, which takes it offline at once: the
 // runner no longer finds it, and its code blob is collected by pear.
 export const deleteApp = createServerFn({ method: "POST" })
-  .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({ org: Schema.String, uri: Schema.String }),
-    ),
-  )
-  .handler(({ data }) =>
-    runEffect(
-      "apps.delete",
+  .validator(orgInput({ uri: Schema.String }))
+  .handler(
+    orgFn("apps.delete", ({ org }, data) =>
       Effect.gen(function* () {
-        const { org } = yield* requireOrg(data.org);
         yield* requireConnected(org);
         const db = yield* Database;
         const app = yield* Effect.promise(() => appByUri(db, data.uri));

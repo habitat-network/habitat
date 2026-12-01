@@ -19,7 +19,7 @@ const publisherAuthority = syntax.DID("did:plc:authority")
 
 type publisherFixture struct {
 	db        *gorm.DB
-	spaces    spaces.Store
+	spaces    *spaces.Store
 	members   *memberspace.Store
 	publisher *memberspace.Publisher
 }

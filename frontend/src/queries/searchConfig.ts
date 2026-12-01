@@ -22,7 +22,7 @@ export function orgSearchCollectionsQueryOptions(
     enabled,
     queryFn: async () => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.search.listCollections.main,
         { params: { org } },
       );
@@ -44,7 +44,7 @@ export const addSearchCollectionMutationOptions = (
       { client },
     ) => {
       await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.search.addCollection.main,
         { body: { org, collection } },
       );
@@ -66,7 +66,7 @@ export const removeSearchCollectionMutationOptions = (
       { client },
     ) => {
       await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.search.removeCollection.main,
         { body: { org, collection } },
       );

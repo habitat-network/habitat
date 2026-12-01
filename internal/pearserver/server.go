@@ -64,7 +64,7 @@ type PearServer struct {
 	kemKeys   *spacecommit.KEMKeys
 	blobStore spaces.BlobStore
 
-	spacesStore     spaces.Store
+	spacesStore     *spaces.Store
 	opensocialStore *opensocial.Store
 	permStore       perms.Store
 	enforcer        *spacepolicy.Enforcer

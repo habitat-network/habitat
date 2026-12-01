@@ -583,7 +583,7 @@ func TestSapRecrawl(t *testing.T) {
 // pearHost bundles the host-side pieces the test drives.
 type pearHost struct {
 	server *httptest.Server
-	store  spaces.Store
+	store  *spaces.Store
 	hive   hive.Hive
 	author *identity.Identity
 	// dir resolves the service identifiers sap registers under. A test

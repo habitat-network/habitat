@@ -33,7 +33,8 @@ import {
   type DocRole,
 } from "@/server/docs/docs.server";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
-import { currentMember, requireOrg } from "@/server/effect/member";
+import { currentMember } from "@/server/effect/member";
+import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, attempt, Database, Habitat } from "@/server/effect/services";
 import { groupMembersSpace } from "@/server/groupSpaces";
@@ -47,8 +48,7 @@ import { requireConnected } from "@/server/groups";
 
 export type { CommentReplyView, CommentView, DocRole, DocSummary, StrongRef };
 
-const OrgInput = Schema.Struct({ org: Schema.String });
-const DocInput = Schema.Struct({ org: Schema.String, docId: Schema.String });
+const DocFields = { docId: Schema.String };
 
 // The tiers a doc grantee can hold, and the relation each is stored as:
 //
@@ -120,12 +120,10 @@ const requireDocInGroup = Effect.fn("docs.requireDocInGroup")(function* (
 });
 
 export const listDocs = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.list",
+  .validator(orgInput())
+  .handler(
+    orgFn("docs.list", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         const db = yield* Database;
         return yield* Effect.promise(() => docsFor(db, did, org));
       }),
@@ -136,12 +134,10 @@ export const listDocs = createServerFn({ method: "GET" })
 // manager grant for its creator, its comments space, and the local rows
 // that make it show up in the creator's list before the syncer catches up.
 export const createDoc = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.create",
+  .validator(orgInput())
+  .handler(
+    orgFn("docs.create", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         // Sharing an org doc goes through the group's own session.
         yield* requireConnected(org);
         const habitat = yield* Habitat;
@@ -200,12 +196,10 @@ export const createDoc = createServerFn({ method: "POST" })
   );
 
 export const getDocRole = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(DocInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.role",
+  .validator(orgInput(DocFields))
+  .handler(
+    orgFn("docs.role", ({ did }, data) =>
       Effect.gen(function* () {
-        const { did } = yield* requireOrg(data.org);
         return yield* roleOn(did, data.docId);
       }),
     ),
@@ -215,12 +209,10 @@ export const getDocRole = createServerFn({ method: "GET" })
 // renders with content before its WebSocket connects. DocRoom itself has no
 // ACL, so this checks the member's tier first.
 export const getDocInitialState = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(DocInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.initialState",
+  .validator(orgInput(DocFields))
+  .handler(
+    orgFn("docs.initialState", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         yield* requireDocInGroup(org, data.docId);
         if (!(yield* roleOn(did, data.docId))) {
           return yield* new Forbidden({
@@ -236,15 +228,10 @@ export const getDocInitialState = createServerFn({ method: "GET" })
   );
 
 export const getDocSummary = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(DocInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.summary",
-      Effect.gen(function* () {
-        yield* requireOrg(data.org);
-        const doc = yield* requireDocInGroup(data.org, data.docId);
-        return doc ?? null;
-      }),
+  .validator(orgInput(DocFields))
+  .handler(
+    orgFn("docs.summary", ({ org }, { docId }) =>
+      requireDocInGroup(org, docId).pipe(Effect.map((doc) => doc ?? null)),
     ),
   );
 
@@ -252,12 +239,10 @@ export const getDocSummary = createServerFn({ method: "GET" })
 // tier it gives them, read with the group's session (the group owns the
 // doc, so it can always list them).
 export const listDocAccess = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(DocInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.listAccess",
+  .validator(orgInput(DocFields))
+  .handler(
+    orgFn("docs.listAccess", ({ org }, data) =>
       Effect.gen(function* () {
-        const { org } = yield* requireOrg(data.org);
         yield* requireDocInGroup(org, data.docId);
         const habitat = yield* Habitat;
         const perSpace = yield* Effect.forEach(
@@ -280,22 +265,19 @@ export const listDocAccess = createServerFn({ method: "GET" })
     ),
   );
 
-const ShareInput = Schema.Struct({
-  org: Schema.String,
+const ShareFields = {
   docId: Schema.String,
   subjectDid: Schema.String,
   role: Schema.Literals(["editor", "commenter", "viewer"]),
-});
+};
 
 // shareDoc grants a user a tier on the doc, replacing whatever tier they
 // held before (which may live on the other of the doc's two spaces).
 export const shareDoc = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(ShareInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.share",
+  .validator(orgInput(ShareFields))
+  .handler(
+    orgFn("docs.share", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         yield* requireDocInGroup(org, data.docId);
         const role = (yield* roleOn(did, data.docId)) ?? null;
         if (role !== "editor") {
@@ -355,20 +337,10 @@ export const shareDoc = createServerFn({ method: "POST" })
   );
 
 export const revokeDocAccess = createServerFn({ method: "POST" })
-  .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({
-        org: Schema.String,
-        docId: Schema.String,
-        subjectDid: Schema.String,
-      }),
-    ),
-  )
-  .handler(({ data }) =>
-    runEffect(
-      "docs.revoke",
+  .validator(orgInput({ docId: Schema.String, subjectDid: Schema.String }))
+  .handler(
+    orgFn("docs.revoke", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         yield* requireDocInGroup(org, data.docId);
         if ((yield* roleOn(did, data.docId)) !== "editor") {
           return yield* new Forbidden({
@@ -422,12 +394,10 @@ const groupRelation = Effect.fn("docs.groupRelation")(function* (
 });
 
 export const getDocOrgAccess = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(DocInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.groupAccess",
+  .validator(orgInput(DocFields))
+  .handler(
+    orgFn("docs.groupAccess", ({ org }, data) =>
       Effect.gen(function* () {
-        const { org } = yield* requireOrg(data.org);
         const relation = yield* groupRelation(org, data.docId);
         if (!relation) return null;
         return relation.relation === "writer"
@@ -439,19 +409,14 @@ export const getDocOrgAccess = createServerFn({ method: "GET" })
 
 export const shareDocWithOrg = createServerFn({ method: "POST" })
   .validator(
-    Schema.decodeUnknownSync(
-      Schema.Struct({
-        org: Schema.String,
-        docId: Schema.String,
-        role: Schema.Literals(["editor", "viewer"]),
-      }),
-    ),
+    orgInput({
+      docId: Schema.String,
+      role: Schema.Literals(["editor", "viewer"]),
+    }),
   )
-  .handler(({ data }) =>
-    runEffect(
-      "docs.shareWithGroup",
+  .handler(
+    orgFn("docs.shareWithGroup", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         yield* requireDocInGroup(org, data.docId);
         if ((yield* roleOn(did, data.docId)) !== "editor") {
           return yield* new Forbidden({
@@ -484,12 +449,10 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
   );
 
 export const revokeDocOrgAccess = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(DocInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.unshareWithGroup",
+  .validator(orgInput(DocFields))
+  .handler(
+    orgFn("docs.unshareWithGroup", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         if ((yield* roleOn(did, data.docId)) !== "editor") {
           return yield* new Forbidden({
             message: "Only editors can change who has access",
@@ -522,12 +485,10 @@ export interface CommentsPayload {
 // comment with its replies nested on it. A reply whose root is gone has no
 // anchor to show against and is left out.
 export const listComments = createServerFn({ method: "GET" })
-  .validator(Schema.decodeUnknownSync(DocInput))
-  .handler(({ data }) =>
-    runEffect(
-      "docs.listComments",
+  .validator(orgInput(DocFields))
+  .handler(
+    orgFn("docs.listComments", ({ did }, data) =>
       Effect.gen(function* () {
-        const { did } = yield* requireOrg(data.org);
         if (!(yield* roleOn(did, data.docId))) {
           return { comments: [] } satisfies CommentsPayload;
         }
@@ -575,11 +536,9 @@ export const createComment = createServerFn({ method: "POST" })
       quotedText?: string;
     }) => input,
   )
-  .handler(({ data }) =>
-    runEffect(
-      "docs.createComment",
+  .handler(
+    orgFn("docs.createComment", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         yield* requireCommenter(did, data.docId);
         const habitat = yield* Habitat;
         const db = yield* Database;
@@ -603,11 +562,9 @@ export const createReply = createServerFn({ method: "POST" })
     (input: { org: string; docId: string; comment: StrongRef; body: string }) =>
       input,
   )
-  .handler(({ data }) =>
-    runEffect(
-      "docs.createReply",
+  .handler(
+    orgFn("docs.createReply", ({ did }, data) =>
       Effect.gen(function* () {
-        const { did } = yield* requireOrg(data.org);
         yield* requireCommenter(did, data.docId);
         const habitat = yield* Habitat;
         const db = yield* Database;
@@ -621,16 +578,15 @@ export const createReply = createServerFn({ method: "POST" })
     ),
   );
 
-const RecordInput = Schema.Struct({
-  org: Schema.String,
+const RecordFields = {
   docId: Schema.String,
   uri: Schema.String,
-});
+};
 
 // Deleting a comment or reply: removeComment/removeReply enforce that only
 // its author can.
 export const deleteComment = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(RecordInput))
+  .validator(orgInput(RecordFields))
   .handler(({ data }) =>
     runEffect(
       "docs.deleteComment",
@@ -646,7 +602,7 @@ export const deleteComment = createServerFn({ method: "POST" })
   );
 
 export const deleteReply = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(RecordInput))
+  .validator(orgInput(RecordFields))
   .handler(({ data }) =>
     runEffect(
       "docs.deleteReply",

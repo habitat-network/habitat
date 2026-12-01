@@ -47,7 +47,7 @@ func (f fakeCommunities) GetUserRoles(
 
 // setupSearcher returns a searcher over a fresh index and spaces store, and
 // the fake that holds users' community roles.
-func setupSearcher(t *testing.T) (search.Index, spaces.Store, fakeCommunities, *search.Searcher) {
+func setupSearcher(t *testing.T) (search.Index, *spaces.Store, fakeCommunities, *search.Searcher) {
 	t.Helper()
 	idx := searchtest.NewIndex(t)
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(pear_testutil.NewPearDB(t)))
@@ -60,7 +60,7 @@ func setupSearcher(t *testing.T) (search.Index, spaces.Store, fakeCommunities, *
 func putIndexed(
 	t *testing.T,
 	idx search.Index,
-	store spaces.Store,
+	store *spaces.Store,
 	space habitat_syntax.SpaceURI,
 	rkey syntax.RecordKey,
 	text string,

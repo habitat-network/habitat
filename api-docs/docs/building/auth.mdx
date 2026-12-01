@@ -13,7 +13,7 @@ description: "How Habitat identities are structured as DIDs, and how organizatio
 
 ### Decentralized Identifiers (DIDs)
 
-Identities in Habitat are based on DIDs. Both organizations and members of an organization have a unique identity, defined by a DID document. The `did:web:` DID method is used for all identities in Habitat. Application developers should reference both organizations and users by DID. Currently, the DID docs for both organizations and users only have a single service in the services field, a `#habitat` service which points to the ODS (Organizational Data Server) on which the identity lives. Because Habitat is starting with the permissioned data usecase, the `#atproto_PDS` service would be an inaccurate service to include, though eventually we will reach parity with that and switch over.
+Identities in Habitat are based on DIDs. Both organizations and members of an organization have a unique identity, defined by a DID document. The `did:web:` DID method is used for all identities in Habitat. Application developers should reference both organizations and users by DID. Currently, the DID docs for both organizations and users only have a single service in the services field, an `#atgrp` service (type `AtgrpGroupHost`, the same service the reference group host publishes) which points to the ODS (Organizational Data Server) on which the identity lives. Because Habitat is starting with the permissioned data usecase, the `#atproto_PDS` service would be an inaccurate service to include, though eventually we will reach parity with that and switch over.
 
 ### Organization identities
 

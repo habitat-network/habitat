@@ -105,7 +105,7 @@ type SpaceRelations interface {
 // LegacyMigrator converts legacy community.opensocial groups.
 type LegacyMigrator struct {
 	db        *gorm.DB
-	spaces    spaces.Store
+	spaces    *spaces.Store
 	relations SpaceRelations
 	now       func() time.Time
 }
@@ -114,7 +114,7 @@ type LegacyMigrator struct {
 // relations, and reads the legacy invites and spaceRelations from db. relations
 // keeps its own database handle, so pass one bound to db's transaction.
 func NewLegacyMigrator(
-	db *gorm.DB, store spaces.Store, relations SpaceRelations,
+	db *gorm.DB, store *spaces.Store, relations SpaceRelations,
 ) *LegacyMigrator {
 	return &LegacyMigrator{db: db, spaces: store, relations: relations, now: time.Now}
 }

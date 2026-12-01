@@ -19,13 +19,13 @@ import (
 // member list stay the source of truth; the records are rewritten in the same
 // transaction as every change to them.
 type Publisher struct {
-	spaces  spaces.Store
+	spaces  *spaces.Store
 	members *Store
 }
 
 // NewPublisher returns the hooks for memberspaces kept in store, with member
 // lists in members.
-func NewPublisher(store spaces.Store, members *Store) *Publisher {
+func NewPublisher(store *spaces.Store, members *Store) *Publisher {
 	return &Publisher{spaces: store, members: members}
 }
 
@@ -82,11 +82,23 @@ func (p *Publisher) Discard(
 	return nil
 }
 
+// publishedRecords is the part of [spaces.Store] member records are published
+// through.
+type publishedRecords interface {
+	spacepolicy.RecordWriter
+	ListRecords(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+		collection *syntax.NSID,
+	) ([]spaces.Record, error)
+}
+
 // syncMemberRecords makes the member records published in the space exactly
 // want.
 func (p *Publisher) syncMemberRecords(
 	ctx context.Context,
-	store spaces.Store,
+	store publishedRecords,
 	space habitat_syntax.SpaceURI,
 	want []Entry,
 ) error {
@@ -143,7 +155,7 @@ func (p *Publisher) PublishMember(
 
 func putMemberRecord(
 	ctx context.Context,
-	store spaces.Store,
+	store spacepolicy.RecordWriter,
 	space habitat_syntax.SpaceURI,
 	did syntax.DID,
 	member Member,

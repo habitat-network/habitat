@@ -23,6 +23,10 @@ export class IdentityError extends Schema.TaggedError<IdentityError>()(
  * Failure to obtain or use a space credential. Only `SpaceDeleted` says anything
  * about the space itself (proposal: "A renewal that fails for any other reason
  * says nothing about the space").
+ *
+ * `cause` is what the host's `DelegationSource` failed with, when it was the
+ * delegation that failed, so a host can recover its own typed error (an
+ * expired session, say) from a read that needed one.
  */
 export class CredentialError extends Schema.TaggedError<CredentialError>()(
   "CredentialError",
@@ -36,6 +40,7 @@ export class CredentialError extends Schema.TaggedError<CredentialError>()(
       "Transport",
     ]),
     message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}
 

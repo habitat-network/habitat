@@ -59,7 +59,7 @@ func newOpenSocialServerAs(
 // admin are visible to alice.
 func newSharedOpenSocialServers(
 	t *testing.T,
-) (*pearserver_testutil.TestServer, *pearserver_testutil.TestServer, spaces.Store) {
+) (*pearserver_testutil.TestServer, *pearserver_testutil.TestServer, *spaces.Store) {
 	t.Helper()
 	db := pear_testutil.NewPearDB(t)
 	fga, err := fgastore.NewMemory(t.Context())
@@ -97,7 +97,7 @@ func newSharedOpenSocialServers(
 // bootstrapAdminMemberships creates the org's members space with `admin`
 // holding the admin role, mirroring the subset of NewOrg's setup the invite
 // flow depends on.
-func bootstrapAdminMemberships(t *testing.T, sp spaces.Store) {
+func bootstrapAdminMemberships(t *testing.T, sp *spaces.Store) {
 	t.Helper()
 	membersSpace, err := sp.CreateSpace(
 		t.Context(),
