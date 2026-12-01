@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -72,11 +73,19 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 
 	var uri habitat_syntax.SpaceURI
 	if policy.Type == spaces.PolicyAtgrp {
-		// Only a group's own account creates its spaces here. A subject that
-		// isn't a group has no members space.
-		uri, err = p.groups.CreateSpace(ctx, credInfo.Subject, spaceType, skey, policy)
+		// Only a group's own account creates its spaces here, through a
+		// session whose authorizer's live roles allow it. A subject that isn't
+		// a group has no members space.
+		uri, err = p.groups.CreateSpaceAs(
+			ctx, credInfo.Subject, credInfo.Authorizer, credInfo.Scopes,
+			spaceType, skey, policy,
+		)
 		if errors.Is(err, spaces.ErrSpaceNotFound) {
 			httpx.WriteInvalidRequest(ctx, w, "the caller is not a group", err)
+			return
+		}
+		if errors.Is(err, atgrp.ErrWriteForbidden) {
+			httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 			return
 		}
 	} else {
