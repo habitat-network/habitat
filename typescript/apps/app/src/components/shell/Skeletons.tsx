@@ -7,7 +7,6 @@ import {
   SidebarInset,
   SidebarMenu,
   SidebarMenuItem,
-  SidebarMenuSkeleton,
   SidebarProvider,
   Skeleton,
 } from "internal/components/ui";
@@ -31,6 +30,21 @@ export function PageSkeleton() {
   );
 }
 
+// Fixed widths: the skeleton is rendered on the server and hydrated, so it
+// can't be random (SidebarMenuSkeleton is).
+const NAV_WIDTHS = ["55%", "70%", "60%", "75%"];
+
+function NavRowSkeleton({ width }: { width: string }) {
+  return (
+    <SidebarMenuItem>
+      <div className="flex h-8 items-center gap-2 px-2">
+        <Skeleton className="size-4 rounded-md" />
+        <Skeleton className="h-4" style={{ width }} />
+      </div>
+    </SidebarMenuItem>
+  );
+}
+
 // ShellSkeleton is the whole signed-in layout (sidebar and page) shown
 // instantly on first load, while the session, memberships and groups are
 // still being fetched.
@@ -44,19 +58,15 @@ export function ShellSkeleton() {
         <SidebarContent>
           <SidebarGroup>
             <SidebarMenu>
-              {Array.from({ length: 4 }, (_, i) => (
-                <SidebarMenuItem key={i}>
-                  <SidebarMenuSkeleton showIcon />
-                </SidebarMenuItem>
+              {NAV_WIDTHS.map((w) => (
+                <NavRowSkeleton key={w} width={w} />
               ))}
             </SidebarMenu>
           </SidebarGroup>
           <SidebarGroup>
             <SidebarMenu>
-              {Array.from({ length: 4 }, (_, i) => (
-                <SidebarMenuItem key={i}>
-                  <SidebarMenuSkeleton showIcon />
-                </SidebarMenuItem>
+              {NAV_WIDTHS.map((w) => (
+                <NavRowSkeleton key={w} width={w} />
               ))}
             </SidebarMenu>
           </SidebarGroup>
