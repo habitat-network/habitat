@@ -21,9 +21,7 @@ Every organization in Habitat has its own identity. This is a `did:web:` that di
 
 ### Member identities
 
-Sashank to clarify the exact details
-
-Habitat uses **DIDs (Decentralized Identifiers)** as the foundation of user identity. Every user is identified by their DID, and has a handle that is tied to the organization, though linked identities through SSO can be used instead of handles. The username that is in this handle is chosen by the user when they are added as a member of the organization. So, for example, `alice.acmecorp.id.habitat.network` is the AT Protocol handle for a user Alice who is a part of the Acmecorp organization hosted by Habitat. Members can login using either this handle, or using their email if the Habitat organization is linked to SSO.
+Habitat uses **DIDs (Decentralized Identifiers)** as the foundation of user identity. Every user is identified by their DID, and has a handle that is tied to the organization which can be configured to use existing emails tied to a domain instead of handles. When a handle is used, it is chosen by the user when they are added as a member of the organization. So, for example, `alice.acmecorp.id.habitat.network` is the AT Protocol handle for a user Alice who is a part of the Acmecorp organization hosted by Habitat. Members can login using either this handle, or using their email (e.g. `alice@acmecorp.com`) if the Habitat organization is linked to SSO.
 
 ---
 
