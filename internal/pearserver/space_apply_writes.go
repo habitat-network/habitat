@@ -75,33 +75,8 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 		writes[i] = write
 	}
 
-	var results []spaces.WriteResult
-	var err error
-	if remote {
-		if results, ok = p.applyRemoteWrites(w, r, spaceURI, repo, writes); !ok {
-			return
-		}
-	} else {
-		var handled bool
-		if results, handled, ok = p.guardAtgrpWrites(w, r, credInfo, spaceURI, repo, writes); !ok {
-			return
-		}
-		if !handled {
-			results, err = p.spacesStore.ApplyWrites(ctx, spaceURI, repo, writes)
-		}
-	}
-	switch {
-	case errors.Is(err, spaces.ErrSpaceNotFound):
-		httpx.WriteSpaceNotFound(ctx, w, err)
-		return
-	case errors.Is(err, spaces.ErrRecordNotFound):
-		httpx.WriteRecordNotFound(ctx, w, err)
-		return
-	case errors.Is(err, spaces.ErrRecordAlreadyExists):
-		httpx.WriteRecordAlreadyExists(ctx, w, err)
-		return
-	case err != nil:
-		httpx.WriteServerError(ctx, w, fmt.Errorf("apply writes: %w", err))
+	results, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, remote, writes)
+	if !ok {
 		return
 	}
 

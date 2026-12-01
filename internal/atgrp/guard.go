@@ -26,6 +26,13 @@ func (s *Store) ApplyGroupWrites(
 	group := space.SpaceAuthority()
 	err = s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
 		tx2 := s.WithTx(tx)
+		// Each put is authorized, and then applied, as the create or update
+		// it is in this transaction: should the records change in between,
+		// the write fails rather than doing what wasn't authorized.
+		writes, err := tx2.resolvePuts(ctx, space, group, writes)
+		if err != nil {
+			return err
+		}
 		plan, err := tx2.AuthorizeGroupRecordWrites(ctx, space, authorizer, scopes, writes)
 		if err != nil {
 			return err
