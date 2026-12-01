@@ -56,23 +56,26 @@ func upSplitSpaceRepoHeads(ctx context.Context, tx *sql.Tx) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	where := fmt.Sprintf(
+		"space_owner = %s AND space_type = %s AND space_skey = %s AND repo = %s",
+		bind(postgres, 1), bind(postgres, 2), bind(postgres, 3), bind(postgres, 4),
+	)
+	hashWhere := fmt.Sprintf(
+		"space_owner = %s AND space_type = %s AND space_skey = %s AND repo = %s",
+		bind(postgres, 2), bind(postgres, 3), bind(postgres, 4), bind(postgres, 5),
+	)
 	for _, l := range locals {
 		key := []any{l.owner, l.typ, l.skey, l.repo}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(
-			`INSERT INTO space_repo_heads (space_owner, space_type, space_skey, repo, hash, rev, updated_at)
-			SELECT space_owner, space_type, space_skey, repo, hash, rev, updated_at FROM space_repos
-			WHERE space_owner = %s AND space_type = %s AND space_skey = %s AND repo = %s
-			ON CONFLICT DO NOTHING`,
-			bind(postgres, 1), bind(postgres, 2), bind(postgres, 3), bind(postgres, 4),
-		), key...); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO space_repo_heads
+			(space_owner, space_type, space_skey, repo, hash, rev, updated_at)
+			SELECT space_owner, space_type, space_skey, repo, hash, rev, updated_at
+			FROM space_repos WHERE `+where+` ON CONFLICT DO NOTHING`, key...); err != nil {
 			return err
 		}
 		h := spacecommit.Load(l.state)
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(
-			`UPDATE space_repos SET hash = %s
-			WHERE space_owner = %s AND space_type = %s AND space_skey = %s AND repo = %s`,
-			bind(postgres, 1), bind(postgres, 2), bind(postgres, 3), bind(postgres, 4), bind(postgres, 5),
-		), append([]any{h.Sum()}, key...)...); err != nil {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE space_repos SET hash = "+bind(postgres, 1)+" WHERE "+hashWhere,
+			append([]any{h.Sum()}, key...)...); err != nil {
 			return err
 		}
 	}

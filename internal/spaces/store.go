@@ -1813,7 +1813,15 @@ func applyWrite(
 // created by db.Migrate.
 func Models() []any {
 	return []any{
-		&space{}, &spaceRecord{}, &spaceRepo{}, &spaceRepoHead{}, &blobRef{}, &deletedSpace{}, &spaceEventSeq{},
-		&spaceRemoteRecord{}, &spaceRemoteSync{}, &repoUpdate{},
+		&space{},
+		&spaceRecord{},
+		&spaceRepo{},
+		&spaceRepoHead{},
+		&blobRef{},
+		&deletedSpace{},
+		&spaceEventSeq{},
+		&spaceRemoteRecord{},
+		&spaceRemoteSync{},
+		&repoUpdate{},
 	}
 }
