@@ -184,7 +184,7 @@ func TestClientForSpaceUsesAccessingSessionForDelegation(t *testing.T) {
 
 	require.NoError(t, store.Add(t.Context(), did, "sess1"))
 
-	space := habitat_syntax.SpaceURI("at://did:web:member.example/space/network.habitat.group/s1")
+	space := habitat_syntax.SpaceURI("at://did:web:member.example/space/org.atgrp.members/s1")
 	require.NoError(t, store.RecordSpaceAccess(t.Context(), space, did, "sess1"))
 
 	client, err := mgr.ClientForSpace(t.Context(), space)
@@ -256,7 +256,7 @@ func TestClientForSpaceUsesSpaceOwnerHostNotDelegatingSessionHost(t *testing.T) 
 	mgr := credential.NewManager(dir, http.DefaultClient, store, testAttester(t))
 
 	require.NoError(t, store.Add(t.Context(), member, "sess1"))
-	space := habitat_syntax.SpaceURI("at://" + owner.String() + "/space/network.habitat.group/s1")
+	space := habitat_syntax.SpaceURI("at://" + owner.String() + "/space/org.atgrp.members/s1")
 	require.NoError(t, store.RecordSpaceAccess(t.Context(), space, member, "sess1"))
 
 	client, err := mgr.ClientForSpace(t.Context(), space)

@@ -58,7 +58,7 @@ func TestSap(t *testing.T) {
 	author := pear.author.DID
 
 	createdURIs := make(map[string]bool)
-	groupType := syntax.NSID("network.habitat.group")
+	groupType := syntax.NSID("org.atgrp.members")
 	collection := syntax.NSID("network.habitat.test")
 
 	createSpace := func(skey string) habitat_syntax.SpaceURI {
@@ -294,7 +294,7 @@ func TestSapTrackSpace(t *testing.T) {
 	})
 	author := pear.author.DID
 
-	groupType := syntax.NSID("network.habitat.group")
+	groupType := syntax.NSID("org.atgrp.members")
 	collection := syntax.NSID("network.habitat.test")
 	space, err := pear.store.CreateSpace(
 		t.Context(),
@@ -402,7 +402,7 @@ func TestSapSpaceCredential(t *testing.T) {
 	space, err := pear.store.CreateSpace(
 		t.Context(),
 		author,
-		"network.habitat.group",
+		"org.atgrp.members",
 		habitat_syntax.SpaceKey("cred-space"),
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
@@ -481,7 +481,7 @@ func TestSapRecrawl(t *testing.T) {
 	})
 	author := pear.author.DID
 
-	groupType := syntax.NSID("network.habitat.group")
+	groupType := syntax.NSID("org.atgrp.members")
 	collection := syntax.NSID("network.habitat.test")
 	space, err := pear.store.CreateSpace(
 		t.Context(),

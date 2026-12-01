@@ -101,7 +101,7 @@ func TestManagerMintsCachesAndAuthenticates(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	owner := syntax.DID("did:web:org")
-	space := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s1")
+	space := habitat_syntax.SpaceURI("at://did:web:org/space/org.atgrp.members/s1")
 	dir := dirWithSpaceHost(owner, srv.URL)
 	m := NewManager(dir, srv.Client(), stubDelegator{}, testAttester(t, "https://sap.example.com"))
 
@@ -156,8 +156,8 @@ func TestManagerResolvesHostPerSpace(t *testing.T) {
 
 	ownerA := syntax.DID("did:web:org-a")
 	ownerB := syntax.DID("did:web:org-b")
-	spaceA := habitat_syntax.SpaceURI("at://did:web:org-a/space/network.habitat.group/s1")
-	spaceB := habitat_syntax.SpaceURI("at://did:web:org-b/space/network.habitat.group/s1")
+	spaceA := habitat_syntax.SpaceURI("at://did:web:org-a/space/org.atgrp.members/s1")
+	spaceB := habitat_syntax.SpaceURI("at://did:web:org-b/space/org.atgrp.members/s1")
 	dir := identity.NewMockDirectory()
 	dir.Insert(identity.Identity{
 		DID:      ownerA,
@@ -191,7 +191,7 @@ func TestManagerReportsDeletedSpace(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	owner := syntax.DID("did:web:org")
-	space := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s1")
+	space := habitat_syntax.SpaceURI("at://did:web:org/space/org.atgrp.members/s1")
 	m := NewManager(
 		dirWithSpaceHost(owner, srv.URL),
 		http.DefaultClient,
@@ -219,7 +219,7 @@ func TestManagerReportsDeletedSpace(t *testing.T) {
 // space authority (clientmetadata's verifier) actually accepts.
 func TestManagerAttachesClientAttestation(t *testing.T) {
 	owner := syntax.DID("did:web:org")
-	space := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s1")
+	space := habitat_syntax.SpaceURI("at://did:web:org/space/org.atgrp.members/s1")
 
 	var clientAttestation string
 	mux := http.NewServeMux()
@@ -283,7 +283,7 @@ func TestManagerRenewsShortLivedCredentials(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	space := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s1")
+	space := habitat_syntax.SpaceURI("at://did:web:org/space/org.atgrp.members/s1")
 	m := NewManager(
 		dirWithSpaceHost("did:web:org", srv.URL), srv.Client(), stubDelegator{},
 		testAttester(t, "https://sap.example.com"),
@@ -329,7 +329,7 @@ func TestManagerRefetchesRejectedCredential(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	space := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s1")
+	space := habitat_syntax.SpaceURI("at://did:web:org/space/org.atgrp.members/s1")
 	m := NewManager(
 		dirWithSpaceHost("did:web:org", srv.URL), srv.Client(), stubDelegator{},
 		testAttester(t, "https://sap.example.com"),
@@ -377,7 +377,7 @@ func TestManagerSignsRequestsWithBindingKey(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	owner := syntax.DID("did:web:org")
-	space := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s1")
+	space := habitat_syntax.SpaceURI("at://did:web:org/space/org.atgrp.members/s1")
 	m := NewManager(
 		dirWithSpaceHost(owner, srv.URL), srv.Client(), stubDelegator{},
 		testAttester(t, "https://sap.example.com"),
