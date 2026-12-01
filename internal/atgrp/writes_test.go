@@ -385,3 +385,59 @@ func TestGroupConfigStaysInviteOnlyInMeta(t *testing.T) {
 	}
 	require.ErrorIs(t, runGroupWritesInSpace(t, s, meta, creator, scopes, label), ErrWriteForbidden)
 }
+
+func TestApplyGroupWritesChecksAppliesAndReconciles(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	scopes := []string{memberAdminScope}
+	admit(t, s, member, MemberRole)
+	create := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})
+	create.Action = spaces.WriteCreate
+
+	members := MembersSpace(testGroup)
+	_, err := s.ApplyGroupWrites(ctx, members, member, scopes, []spaces.Write{create})
+	require.ErrorIs(t, err, ErrWriteForbidden)
+	_, err = s.getRole(ctx, testGroup, "helper")
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "a refused batch writes nothing")
+
+	results, err := s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{create})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+
+	assign := membershipWrite(t, s, member, MemberRole, "helper")
+	_, err = s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{assign})
+	require.NoError(t, err)
+	got, err := s.GetMembership(ctx, testGroup, member)
+	require.NoError(t, err)
+	require.Equal(t, []string{MemberRole, "helper"}, got.Roles)
+}
+
+func TestUpdateSpacePolicyAsChecksTheAuthorizer(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	admit(t, s, member, MemberRole)
+	members := MembersSpace(testGroup)
+	scopes := []string{"space:*?collection=*&manage=update"}
+	next := spaces.Policy{Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{
+		{Role: MemberRole, Read: true, Write: true},
+		{Role: AdminRole, Read: true, Write: true},
+	}}
+
+	require.ErrorIs(t, s.UpdateSpacePolicyAs(ctx, members, "", scopes, next), ErrWriteForbidden)
+	require.ErrorIs(t, s.UpdateSpacePolicyAs(ctx, members, member, scopes, next), ErrWriteForbidden)
+	require.ErrorIs(
+		t, s.UpdateSpacePolicyAs(ctx, members, creator, []string{memberAdminScope}, next),
+		ErrWriteForbidden,
+	)
+	require.ErrorIs(
+		t,
+		s.UpdateSpacePolicyAs(ctx, members, creator, scopes, spaces.Policy{
+			Type: spaces.PolicyAtgrp, PublicRead: true, Grants: next.Grants,
+		}),
+		ErrMembersSpaceFixed,
+	)
+	require.NoError(t, s.UpdateSpacePolicyAs(ctx, members, creator, scopes, next))
+	stored, err := s.spaces.GetSpacePolicy(ctx, members)
+	require.NoError(t, err)
+	require.Len(t, stored.Grants, 2)
+}

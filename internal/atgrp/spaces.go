@@ -93,22 +93,31 @@ func (s *Store) SetSpacePolicy(
 		return ErrMembersSpaceFixed
 	}
 	err := s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
-		tx2 := s.WithTx(tx)
-		if err := spaces.SetGroupSpacePolicy(ctx, tx2.spaces, uri, policy); err != nil {
-			return err
-		}
-		// Configuration spaces are never indexed, whatever their policy says.
-		if !habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) {
-			if err := tx2.syncIndex(ctx, uri, !policy.Unlisted); err != nil {
-				return err
-			}
-		}
-		return tx2.reconcileSpaceWriters(ctx, uri)
+		return s.WithTx(tx).applySpacePolicy(ctx, uri, policy)
 	})
 	if err != nil {
 		return fmt.Errorf("set group space policy: %w", err)
 	}
 	return nil
+}
+
+// applySpacePolicy stores policy and keeps the index and writers in step. Run
+// it inside WithGroupTx.
+func (s *Store) applySpacePolicy(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	policy spaces.Policy,
+) error {
+	if err := spaces.SetGroupSpacePolicy(ctx, s.spaces, uri, policy); err != nil {
+		return err
+	}
+	// Configuration spaces are never indexed, whatever their policy says.
+	if !habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) {
+		if err := s.syncIndex(ctx, uri, !policy.Unlisted); err != nil {
+			return err
+		}
+	}
+	return s.reconcileSpaceWriters(ctx, uri)
 }
 
 // DeleteSpace deletes a group's modality space and removes its index entry.

@@ -63,17 +63,18 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "policy is required", err)
 		return
 	}
-	if _, ok := p.validator.Request(
+	credInfo, ok := p.validator.Request(
 		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
-	).Validate(w, r); !ok {
+	).Validate(w, r)
+	if !ok {
 		return
 	}
 	policy, err := spaces.ParsePolicy(rawPolicy)
 	if !writePolicyError(ctx, w, err) {
 		return
 	}
-	err = p.setPolicy(ctx, spaceURI, policy)
+	err = p.setPolicy(ctx, credInfo, spaceURI, policy)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
 		return
@@ -82,6 +83,12 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if errors.Is(err, atgrp.ErrMembersSpaceFixed) {
 		httpx.WriteError(ctx, w, "MembersSpaceFixed", err.Error(), http.StatusBadRequest)
+		return
+	} else if errors.Is(err, atgrp.ErrWriteForbidden) {
+		httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
+		return
+	} else if errors.Is(err, atgrp.ErrInvalidRecord) || errors.Is(err, atgrp.ErrLastAdmin) {
+		httpx.WriteInvalidRequest(ctx, w, err.Error(), err)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update space: %w", err))
@@ -147,6 +154,7 @@ func (p *PearServer) requireMemberspace(
 // writers in step; no other space can move to or from a group policy.
 func (p *PearServer) setPolicy(
 	ctx context.Context,
+	cred *authn.CredentialInfo,
 	uri habitat_syntax.SpaceURI,
 	policy spaces.Policy,
 ) error {
@@ -162,5 +170,7 @@ func (p *PearServer) setPolicy(
 			"%w: a space cannot move to or from a group policy", spaces.ErrUnsupportedPolicy,
 		)
 	}
-	return p.groups.SetSpacePolicy(ctx, uri, policy)
+	// A group's policy is changed as the group by a session whose authorizer's
+	// live roles allow it.
+	return p.groups.UpdateSpacePolicyAs(ctx, uri, cred.Authorizer, cred.Scopes, policy)
 }
