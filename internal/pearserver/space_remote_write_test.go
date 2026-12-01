@@ -80,8 +80,12 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		var cleared comatproto.ComAtprotoSpaceClearRecordsOutput
 		require.Equal(t, http.StatusOK, client.Procedure(
 			ts.Server.ClearRecords,
-			comatproto.ComAtprotoSpaceClearRecordsInput{Space: remote.String(), Repo: owner.String()},
-			&cleared))
+			comatproto.ComAtprotoSpaceClearRecordsInput{
+				Space: remote.String(),
+				Repo:  owner.String(),
+			},
+			&cleared,
+		))
 		left, err := ts.SpaceStore.ListRecords(t.Context(), remote, owner, nil)
 		require.NoError(t, err)
 		require.Empty(t, left)
