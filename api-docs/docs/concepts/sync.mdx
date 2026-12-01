@@ -4,7 +4,7 @@ slug: /concepts/sync
 sidebar_label: Sync
 sidebar_position: 4
 title: Sync
-description: "How apps keep their own copy of space data current: AT Protocol space sync, Sap, and Habitat's space stream."
+description: "How apps keep their own copy of space data current: AT Protocol space sync and Habitat's space stream."
 ---
 
 # Sync
@@ -32,8 +32,6 @@ There are three ways to sync space data, from lower-level primitives to a more f
 - **AT Protocol space sync.** The standard `com.atproto.space.*` endpoints.
   You sync each space, and each member's repo within it, yourself. This works
   against any server that implements permissioned spaces, not only Habitat.
-- **Sap.** An open-source Go service that does AT Protocol space sync for you
-  and hands your app a single feed of changes. This works with any space host, and was developed by Habitat.
 - **The Habitat space stream.** One WebSocket for a particular Habitat organization, which
   carries every change in every space your app can read for that organization. It is still under
   active development.
@@ -65,29 +63,7 @@ longer available, fall back to `getRepo`.
 The full protocol is specified in the
 [permissioned data proposal](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data).
 
-### Sap
-
-[Sap](https://github.com/habitat-network/habitat/tree/main/pkg/sap) implements
-AT Protocol space sync so you don't have to. It is modeled on AT Protocol's
-[Tap](https://atproto.com/blog/introducing-tap), and you run it alongside your
-backend, either as a standalone binary
-([`cmd/sap`](https://github.com/habitat-network/habitat/tree/main/cmd/sap)) or
-embedded as a Go library.
-
-Give Sap an OAuth session for your app and it:
-
-- backfills every space and repo that session can read,
-- registers with each space's host for update notifications, and rediscovers
-  new spaces periodically,
-- syncs each repo incrementally as notifications arrive,
-- verifies every repo against its host's commit, and rebuilds any repo that
-  fails from a fresh snapshot.
-
-Sap delivers synced records to your app through an acknowledged outbox, either
-as HTTP POSTs to a webhook you configure or over a WebSocket. Deletes arrive as
-tombstones, so your app can remove its copy.
-
-### Habitat space stream (preview)
+### Habitat space stream (in preview)
 
 :::caution
 The space stream is under development. Its API may change, and the
