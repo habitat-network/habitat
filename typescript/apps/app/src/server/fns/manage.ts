@@ -133,7 +133,17 @@ const listAtgrpInvites = Effect.fn("listAtgrpInvites")(function* (
   org: string,
 ) {
   const [invitees, memberships] = yield* Effect.all(
-    [listInvitedInboxes(did, org), listAtgrpMemberships(did, org)],
+    [
+      // A member who isn't managing the group, or whose roles can't invite,
+      // has no group session to list with, and sees no pending invites.
+      listInvitedInboxes(did, org).pipe(
+        Effect.catchTag("NotManaging", () => Effect.succeed([] as string[])),
+        Effect.catchTag("HabitatError", (e) =>
+          e.status === 403 ? Effect.succeed([] as string[]) : Effect.fail(e),
+        ),
+      ),
+      listAtgrpMemberships(did, org),
+    ],
     { concurrency: "unbounded" },
   );
   const members = new Set(memberships.map((m) => m.did));
