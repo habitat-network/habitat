@@ -1,5 +1,5 @@
 import { tracing } from "cloudflare:workers";
-import { Cause, Exit, Layer, Option, Tracer } from "effect";
+import { Cause, Context, Exit, Layer, Option, Tracer } from "effect";
 
 // Effect's spans, as Cloudflare Workers trace spans.
 //
@@ -8,11 +8,20 @@ import { Cause, Exit, Layer, Option, Tracer } from "effect";
 // This tracer adds Effect.withSpan / Effect.fn spans to the same trace, so a
 // server function's span sits beside the D1 queries and fetches it makes.
 //
-// Limits: Cloudflare nests a span under whichever span is active in the JS
-// async context, and a span that Effect opens and closes across fibers can't
-// be made active (only enterSpan's callback can). So every Effect span is a
-// child of the invocation, not of its Effect parent; the parent's name is
-// recorded as the `effect.parent` attribute instead.
+// Nesting: Cloudflare parents a span or subrequest under the span active in
+// the JS async context. Effect runs a fiber one primitive at a time, so the
+// tracer's `context` hook wraps each step in withActiveSpan for the fiber's
+// current Effect span: a fetch or D1 call an Effect function starts, and any
+// Effect span it opens, lands under that span, and the async work it starts
+// inherits the context.
+//
+// Limits: the Effect parent's name is also recorded as `effect.parent`. Work
+// that runs outside a fiber step (a callback fired later, say) falls back to
+// whatever span is active there.
+
+// Effect's key for evaluating a primitive; the Tracer.context hook is handed
+// the primitive to evaluate itself.
+const EVALUATE = "~effect/Effect/evaluate" as const;
 
 function randomHex(bytes: number) {
   return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) =>
@@ -27,7 +36,7 @@ class CloudflareSpan implements Tracer.Span {
   status: Tracer.SpanStatus;
   readonly attributes = new Map<string, unknown>();
   readonly links: Array<Tracer.SpanLink>;
-  private readonly span: ReturnType<typeof tracing.startSpan>;
+  readonly span: ReturnType<typeof tracing.startSpan>;
 
   constructor(
     readonly name: string,
@@ -103,5 +112,18 @@ export const CloudflareTracerLayer = Layer.succeed(
         options.kind,
         options.sampled,
       ),
+    context: (primitive, fiber) => {
+      const parent = Context.getOption(fiber.context, Tracer.ParentSpan);
+      if (
+        Option.isSome(parent) &&
+        parent.value instanceof CloudflareSpan &&
+        tracing.withActiveSpan
+      ) {
+        return tracing.withActiveSpan(parent.value.span, () =>
+          primitive[EVALUATE](fiber),
+        );
+      }
+      return primitive[EVALUATE](fiber);
+    },
   }),
 );
