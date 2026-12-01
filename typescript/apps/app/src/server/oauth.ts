@@ -11,9 +11,9 @@ import { getDb } from "@/db";
 // their DID, so `client.restore(did)` is how every call made on a member's
 // behalf gets its credentials.
 
-// Space scopes per proposal 0016, requested per flow rather than all at
-// sign-in. "transition:generic" stays: dropping it broke member sign-in in the
-// e2e tests (#1627 follow-up), so only the space grants are narrowed.
+// Space scopes per proposal 0016 and rpc: scopes for the methods the PDS
+// proxies, requested per flow rather than all at sign-in. There is no
+// "transition:generic": it grants every repo write and every rpc method.
 //
 //   - MEMBER_SCOPE, at ordinary sign-in: read every space (groups, docs, the
 //     stream and blob reads), plus the few records a member writes under their
@@ -38,16 +38,65 @@ export const MEMBER_WRITE_COLLECTIONS = [
   "network.habitat.docs.commentReply",
 ];
 
+// RPC_METHODS are the XRPC methods the app calls through the member's PDS,
+// which proxies them to the Habitat instance or to a group's host
+// (Atproto-Proxy). A PDS only proxies a method the session holds an rpc:
+// scope for ("transition:generic" would grant every method at once), and the
+// spaces alpha PDS refuses a proxied call without one: `Missing required
+// scope "rpc:network.habitat.space.listSpaces?aud=..."`. The audience is any,
+// because a group's own host (a did:web that varies) serves the same methods
+// as the instance.
+const RPC_METHODS = [
+  "network.habitat.listConnectedApps",
+  "network.habitat.mcp.addServer",
+  "network.habitat.mcp.debug",
+  "network.habitat.mcp.disconnectServer",
+  "network.habitat.mcp.listServers",
+  "network.habitat.mcp.removeServer",
+  "network.habitat.mcp.search",
+  "network.habitat.mcp.startAuthorization",
+  "network.habitat.mcp.updateServer",
+  "network.habitat.opensocial.getProfiles",
+  "network.habitat.relationship.checkUserRelation",
+  "network.habitat.relationship.deleteRelation",
+  "network.habitat.relationship.listRelations",
+  "network.habitat.relationship.setSpaceRelation",
+  "network.habitat.relationship.setUserRelation",
+  "network.habitat.repo.uploadBlob",
+  "network.habitat.space.deleteRecord",
+  "network.habitat.space.getBlob",
+  "network.habitat.space.getRecord",
+  "network.habitat.space.listRecords",
+  "network.habitat.space.listSpaces",
+  "network.habitat.space.putRecord",
+  "community.opensocial.assignRoles",
+  "community.opensocial.createInvite",
+  "community.opensocial.createSpace",
+  "community.opensocial.deleteRole",
+  "community.opensocial.ejectMember",
+  "community.opensocial.listInvites",
+  "community.opensocial.listPendingInvites",
+  "community.opensocial.putRole",
+  "community.opensocial.requestJoin",
+  "community.opensocial.revokeInvite",
+  "community.opensocial.updatePermissions",
+  "community.opensocial.updateProfile",
+  "org.atgrp.leaveGroup",
+  "org.atgrp.requestJoin",
+];
+
+const RPC_SCOPES = RPC_METHODS.map((m) => `rpc:${m}?aud=*`);
+
 export const MEMBER_SCOPE = [
   "atproto",
-  "transition:generic",
+  ...RPC_SCOPES,
   READ_SPACES,
   `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
 ].join(" ");
 
 export const GROUP_SCOPE = [
   "atproto",
-  "transition:generic",
+  ...RPC_SCOPES,
   READ_SPACES,
   "space:*?authority=*&collection=*&manage=create&manage=update&manage=delete",
 ].join(" ");
