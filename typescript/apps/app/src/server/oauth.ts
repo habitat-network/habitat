@@ -11,25 +11,61 @@ import { getDb } from "@/db";
 // their DID, so `client.restore(did)` is how every call made on a member's
 // behalf gets its credentials.
 
-// Space scopes per proposal 0016: members read every space (they list their
-// groups and read their records; the stream and blob reads cover doc and file spaces), and
-// the app creates and writes the spaces it manages: docs, their comments, and
-// uploaded files. The write grant is for any space type rather than just those
-// three, the same grant as the web client's MANAGE_SPACES_SCOPE: the spaces
-// alpha PDS refuses sign-in ("Unable to retrieve space declarations") when
-// the scope names those space types.
-export const OAUTH_SCOPE = [
+// Space scopes per proposal 0016. Pear, not the app, holds the member's PDS
+// session (it asks the PDS for "atproto transition:generic" itself), so the app
+// asks pear only for the space grants it uses and never for
+// "transition:generic". Scopes are requested per flow rather than all at
+// sign-in:
+//
+//   - MEMBER_SCOPE, at ordinary sign-in: read every space (groups, docs, the
+//     stream and blob reads), plus the few records a member writes under their
+//     own DID (confirming or leaving a group, accepting an invite, their
+//     member profile, comments) and creating their own inbox and comments
+//     spaces. No update or delete of spaces.
+//   - GROUP_SCOPE, only when a member connects or manages a group, or creates
+//     one: also writes any collection and manages spaces, since the group's
+//     docs, files, apps and relations are written through that session.
+//
+// The registered client metadata lists the union (CLIENT_SCOPE): pear refuses
+// a request, or a refresh of a session, outside what the client registered.
+// Space types stay wildcards: the spaces alpha PDS refuses sign-in ("Unable to
+// retrieve space declarations") when a scope names space types.
+const READ_SPACES = "space:*?authority=*&action=read";
+
+export const MEMBER_WRITE_COLLECTIONS = [
+  "org.atgrp.confirmation",
+  "community.opensocial.acceptance",
+  "community.opensocial.memberProfile",
+  "network.habitat.docs.comment",
+  "network.habitat.docs.commentReply",
+];
+
+export const MEMBER_SCOPE = [
   "atproto",
-  "transition:generic",
-  "space:*?authority=*&action=read",
+  READ_SPACES,
+  `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
+].join(" ");
+
+export const GROUP_SCOPE = [
+  "atproto",
+  READ_SPACES,
   "space:*?authority=*&collection=*&manage=create&manage=update&manage=delete",
 ].join(" ");
+
+export const CLIENT_SCOPE = [
+  ...new Set([...MEMBER_SCOPE.split(" "), ...GROUP_SCOPE.split(" ")]),
+].join(" ");
+
+// scopeFor is the scope a sign-in flow asks for.
+export function scopeFor(kind: "member" | "org" | "manage" | "create") {
+  return kind === "member" ? MEMBER_SCOPE : GROUP_SCOPE;
+}
 
 export function clientMetadata(baseUrl: string) {
   return buildClientMetadata({
     baseUrl,
     name: "Habitat",
-    scope: OAUTH_SCOPE,
+    scope: CLIENT_SCOPE,
   });
 }
 

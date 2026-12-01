@@ -191,3 +191,25 @@ func TestScopeStrategySpaceScopes(t *testing.T) {
 	require.False(t, scopeStrategy(client[:3], "space:*?action=create&collection=%2A"))
 	require.False(t, scopeStrategy(client, "space:not an nsid"))
 }
+
+// A member's sign-in asks for less than the client registers: reads, plus
+// writes to a few named collections, and creating spaces only.
+func TestScopeStrategyMemberScopeWithinRegistered(t *testing.T) {
+	registered := []string{
+		"atproto",
+		"space:*?authority=*&action=read",
+		"space:*?authority=*&collection=org.atgrp.confirmation&collection=network.habitat.docs.comment&action=create&action=update&action=delete&manage=create",
+		"space:*?authority=*&collection=*&manage=create&manage=update&manage=delete",
+	}
+	member := []string{
+		"atproto",
+		"space:*?authority=*&action=read",
+		"space:*?authority=*&collection=org.atgrp.confirmation&collection=network.habitat.docs.comment&action=create&action=update&action=delete&manage=create",
+	}
+	for _, scope := range member {
+		require.True(t, scopeStrategy(registered, scope), scope)
+	}
+	// The member scope alone does not grant managing (updating or deleting) spaces.
+	require.False(t, scopeStrategy(member,
+		"space:*?action=create&collection=%2A&manage=create&manage=update&manage=delete"))
+}
