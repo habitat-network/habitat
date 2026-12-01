@@ -106,3 +106,33 @@ func TestServer_PutMembersRequiresMemberspacePolicy(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, code)
 	require.Equal(t, "PolicyMismatch", apiErr.Name)
 }
+
+func TestServer_RemoveMembersRefusedBatchRemovesNoOne(t *testing.T) {
+	ts := pearserver_testutil.NewTestServer(t)
+	uri, err := ts.SpaceLifecycle.Create(
+		t.Context(),
+		owner,
+		groupTp,
+		"refused-removal",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, "did:plc:alice"))
+
+	// The authority can't be removed, so the whole batch is refused, alice
+	// included.
+	var apiErr atclient.ErrorBody
+	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
+		ts.Server.RemoveMembers,
+		comatproto.ComAtprotoMemberspaceRemoveMembersInput{
+			Space: uri.String(),
+			Dids:  []string{"did:plc:alice", owner.String()},
+		},
+		&apiErr,
+	)
+	require.Equal(t, http.StatusBadRequest, code)
+	entries, err := ts.MemberManager.ListMembers(t.Context(), uri)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "alice is still a member")
+	require.Equal(t, syntax.DID("did:plc:alice"), entries[0].DID)
+}

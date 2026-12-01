@@ -2,6 +2,7 @@ package manager_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -559,4 +560,62 @@ func TestMemberLosingWriteLeavesTheWriterSet(t *testing.T) {
 	require.True(t, isWriter())
 	require.NoError(t, s.RemoveMember(ctx, uri, writer))
 	require.False(t, isWriter(), "removing the member removes the writer")
+}
+
+// failingRoles is a perms.Store that can't give fail a role.
+type failingRoles struct {
+	perms.Store
+	fail syntax.DID
+}
+
+var errRoleRefused = errors.New("role refused")
+
+func (f failingRoles) WithTx(tx *gorm.DB) perms.Store {
+	return failingRoles{Store: f.Store.WithTx(tx), fail: f.fail}
+}
+
+func (f failingRoles) SetUserRelation(
+	ctx context.Context,
+	did syntax.DID,
+	space habitat_syntax.SpaceURI,
+	role habitat_syntax.SpaceRole,
+) (habitat_syntax.SpaceRecordURI, error) {
+	if did == f.fail {
+		return "", errRoleRefused
+	}
+	return f.Store.SetUserRelation(ctx, did, space, role)
+}
+
+func TestPutMembersFailingEntryAppliesNoEntry(t *testing.T) {
+	bob := syntax.DID("did:plc:bob")
+	db := pear_testutil.NewPearDB(t)
+	fga, err := fgastore.NewMemory(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fga.Close() })
+	spacesStore := spaces_testutil.NewTestStore(
+		t, spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga),
+	)
+	os := opensocial_testutil.NewTestStore(
+		t, opensocial_testutil.WithDB(db), opensocial_testutil.WithSpaceStore(spacesStore),
+	)
+	roles := failingRoles{Store: perms.NewStore(db, spacesStore, fga, os), fail: bob}
+	s := buildManager(t, db, spacesStore, roles)
+	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "batch", spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublishMembers: true,
+	})
+	require.NoError(t, err)
+
+	err = s.PutMembers(t.Context(), uri, []memberspace.Entry{
+		{DID: alice, Member: memberspace.Member{Read: true, Write: true}},
+		{DID: bob, Member: memberspace.Member{Read: true}},
+	})
+	require.ErrorIs(t, err, errRoleRefused)
+
+	entries, err := s.ListMembers(t.Context(), uri)
+	require.NoError(t, err)
+	require.Empty(t, entries, "alice was not added")
+	collection := habitat_syntax.MemberspaceMemberCollection
+	published, err := spacesStore.ListRecords(t.Context(), uri, orgID, &collection)
+	require.NoError(t, err)
+	require.Empty(t, published, "no member record was published")
 }
