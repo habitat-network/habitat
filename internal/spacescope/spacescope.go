@@ -97,6 +97,49 @@ func matches(selector, value string) bool {
 	return selector == wildcard || selector == value
 }
 
+// Subsumes reports whether g permits everything other does: it selects every
+// space other selects, and allows each of other's actions (read includes
+// read_self), writes to each of other's collections, and space management
+// operations. Both must be parsed with the same self.
+func (g Grant) Subsumes(other Grant) bool {
+	if !matches(g.SpaceType, other.SpaceType) ||
+		!matches(g.Authority, other.Authority) ||
+		!matches(g.Skey, other.Skey) {
+		return false
+	}
+	writes := false
+	for _, action := range other.Actions {
+		switch {
+		case slices.Contains(g.Actions, action):
+		case action == ActionReadSelf && slices.Contains(g.Actions, ActionRead):
+		default:
+			return false
+		}
+		writes = writes || (action != ActionRead && action != ActionReadSelf)
+	}
+	if writes && !slices.Contains(g.Collections, wildcard) {
+		// Without a wildcard, other's writes must name collections g names; an
+		// empty list (the space type's declared collections) only matches
+		// itself, and only for the same space type.
+		if len(other.Collections) == 0 {
+			if len(g.Collections) != 0 || g.SpaceType != other.SpaceType {
+				return false
+			}
+		}
+		for _, collection := range other.Collections {
+			if !slices.Contains(g.Collections, collection) {
+				return false
+			}
+		}
+	}
+	for _, op := range other.Manage {
+		if !slices.Contains(g.Manage, op) {
+			return false
+		}
+	}
+	return true
+}
+
 // Read is how much of a space a token may read.
 type Read int
 
