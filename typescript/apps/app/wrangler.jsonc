@@ -76,7 +76,8 @@
   "observability": {
     // Traces cover the invocation, fetches, D1 and Durable Object calls
     // automatically; Effect spans join them (see
-    // src/server/effect/cloudflareTracer.ts). Stored traces are billed
+    // `@effect/platform-cloudflare` CloudflareTracer in
+    // src/server/effect/run.ts). Stored traces are billed
     // from 2026-12-01; lower head_sampling_rate if that adds up.
     "traces": {
       "enabled": true,

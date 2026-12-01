@@ -1,10 +1,5 @@
-import {
-  currentDatetimeString,
-  SpaceRef,
-  type DidString,
-  type NsidString,
-} from "@atproto/syntax";
-import { com, org as atgrpLex } from "api";
+import { SpaceRef, type DidString, type NsidString } from "@atproto/syntax";
+import { com } from "api";
 import { Context, Effect } from "effect";
 import type { AppSessionData } from "@/server/session";
 import { NotAMember, NotSignedIn } from "./errors";
@@ -17,7 +12,6 @@ import {
 import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable } from "@/server/spaceReads";
 import { OrgStreams } from "@/server/stream";
-import { spaceRepo } from "@/server/pear/spaceRepo";
 import { Database, Habitat } from "./services";
 
 // Request-scoped services: what runEffect (./run.ts) reads off the request
@@ -41,13 +35,6 @@ export const currentMember = Effect.gen(function* () {
   return session.data.did as DidString;
 });
 
-// LEGACY_MEMBERS_SPACE_TYPE is the members space of the community.opensocial
-// groups pear migrated to org.atgrp. Members on another PDS never wrote into
-// their group's new members space, so pear can only point to their groups
-// through the legacy one; confirmedMemberships confirms each such membership
-// so it is found the usual way from then on. Remove it with the legacy spaces.
-const LEGACY_MEMBERS_SPACE_TYPE = "community.opensocial.members";
-
 // confirmedMemberships asks pear which groups did belongs to, with the
 // roles it holds in each. pear's listSpaces returns every members space the
 // member ever wrote into, which includes groups they've left or been removed
@@ -57,20 +44,14 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
   did: DidString,
 ) {
   const habitat = yield* Habitat;
-  const listOrgs = (spaceType: NsidString) =>
-    habitat
-      .xrpc(did, com.atproto.space.listSpaces.main, { params: { spaceType } })
-      .pipe(
-        Effect.map((body) =>
-          body.spaces.map((s): string => SpaceRef.parse(s.space).spaceDid),
-        ),
-      );
-  const [current, legacy] = yield* Effect.all(
-    [listOrgs(atgrp.MEMBERS_SPACE_TYPE), listOrgs(LEGACY_MEMBERS_SPACE_TYPE)],
-    { concurrency: "unbounded" },
-  );
-  const confirmed = new Set(current);
-  const candidates = [...new Set([...current, ...legacy])];
+  const body = yield* habitat.xrpc(did, com.atproto.space.listSpaces.main, {
+    params: { spaceType: atgrp.MEMBERS_SPACE_TYPE as NsidString },
+  });
+  const candidates = [
+    ...new Set(
+      body.spaces.map((s) => SpaceRef.parse(s.space).spaceDid as string),
+    ),
+  ];
   const found = yield* Effect.forEach(
     candidates,
     (org) =>
@@ -96,24 +77,6 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
                   : [],
               };
         }),
-        Effect.tap((membership) =>
-          membership === null || confirmed.has(org)
-            ? Effect.void
-            : spaceRepo(habitat, did)
-                .put(
-                  atgrpLex.atgrp.confirmation.main,
-                  { space: atgrp.membersSpace(org), rkey: "self" },
-                  { createdAt: currentDatetimeString() },
-                )
-                .pipe(
-                  Effect.catch((e) =>
-                    Effect.logWarning("confirming migrated membership failed", {
-                      org,
-                      error: e,
-                    }),
-                  ),
-                ),
-        ),
       ),
     { concurrency: 8 },
   );

@@ -1,8 +1,9 @@
+import { CloudflareTracer } from "@effect/platform-cloudflare";
+import { tracing } from "cloudflare:workers";
 import { Effect, Layer, Logger, ManagedRuntime } from "effect";
 import { GroupSnapshots } from "@/server/groupSnapshot";
 import { SpaceReads } from "@/server/spaceReads";
 import { OrgStreams } from "@/server/stream";
-import { CloudflareTracerLayer } from "./cloudflareTracer";
 import { AppEnv, Database, Habitat, OAuth } from "./services";
 
 // How the app's services are wired. Two lifetimes:
@@ -52,7 +53,13 @@ export const ObservabilityLayer = Layer.mergeAll(
   Logger.layer([
     import.meta.env.DEV ? Logger.consolePretty() : Logger.consoleJson,
   ]),
-  CloudflareTracerLayer,
+  // Effect spans join the Workers trace (observability.traces in
+  // wrangler.jsonc). Local runtimes (the test pool, `vite dev`) can ship a
+  // stub `tracing` without withActiveSpan, which the tracer needs, so they
+  // run without it.
+  typeof tracing.withActiveSpan === "function"
+    ? CloudflareTracer.layer
+    : Layer.empty,
 );
 
 // objectRuntime runs Effects for code outside a request, which runEffect

@@ -48,6 +48,7 @@ func TestServer_SpecEndpointsRejectServiceAuth(t *testing.T) {
 		{"com.atproto.space.getRecord", http.MethodGet, ts.Server.GetRecord, []string{"space", "repo", "collection", "rkey"}},
 		{"com.atproto.space.listRecords", http.MethodGet, ts.Server.ListRecords, []string{"space", "repo", "collection"}},
 		{"com.atproto.space.getBlob", http.MethodGet, ts.Server.GetBlob, []string{"space", "repo", "cid"}},
+		{"com.atproto.space.listBlobs", http.MethodGet, ts.Server.ListBlobs, []string{"space", "repo"}},
 		{"com.atproto.space.getLatestCommit", http.MethodGet, ts.Server.GetLatestCommit, []string{"space", "repo"}},
 		{"com.atproto.space.getRepo", http.MethodGet, ts.Server.GetRepo, []string{"space", "repo"}},
 		{"com.atproto.space.listRepoOps", http.MethodGet, ts.Server.ListRepoOps, []string{"space", "repo"}},

@@ -22,6 +22,7 @@
     "@atproto/lex-json": "^0.1.6",
     "@atproto/oauth-client": "0.0.0-spaces-alpha-20261124235736",
     "@atproto/syntax": "catalog:",
+    "@effect/platform-cloudflare": "4.1.7",
     "@habitat-network/habitat": "workspace:*",
     "@habitat-network/jetstream": "workspace:*",
     "@posthog/react": "^1.7.0",
@@ -63,7 +64,7 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.26.0",
     "@cloudflare/vitest-pool-workers": "^0.23.0",
-    "@cloudflare/workers-types": "^5.20260823.1",
+    "@cloudflare/workers-types": "^5.20261129.1",
     "@tailwindcss/typography": "catalog:",
     "@tanstack/devtools-vite": "catalog:",
     "@types/node": "catalog:",

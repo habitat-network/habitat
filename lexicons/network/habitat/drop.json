@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.drop",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "An uploaded file. Each file lives in its own space owned by the organization that uploaded it, holding a single file record that names the file and references its blob.",
+      "key": "any",
+      "title": "Drop file",
+      "collections": ["network.habitat.drop.file"]
+    }
+  }
+}
