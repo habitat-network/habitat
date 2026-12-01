@@ -75,11 +75,11 @@ func (e *Engine) syncRepo(
 		}
 
 		if len(output.Ops) > 0 {
+			lastRev := syntax.TID(output.Ops[len(output.Ops)-1].Rev)
 			err := e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 				if err := e.applyOps(ctx, tx, space, repoDID, &lt, output.Ops); err != nil {
 					return err
 				}
-				lastRev := syntax.TID(output.Ops[len(output.Ops)-1].Rev)
 				return tx.Model(&repo{}).
 					Where("space = ? AND did = ?", space, repoDID).
 					Updates(map[string]any{"rev": lastRev, "hash": lt.State()}).Error
@@ -87,14 +87,14 @@ func (e *Engine) syncRepo(
 			if err != nil {
 				return e.scheduleRetry(ctx, space, repoDID, stateError, err)
 			}
-			if output.Cursor != "" {
-				since = syntax.TID(output.Cursor)
-			}
+			// The ops are folded through lastRev, whether or not this page
+			// is the last: the last page has no cursor but may carry ops.
+			since = lastRev
 		}
 
-		// The commit is only present once the head of the oplog is reached,
-		// already authenticated by its page's MAC; keep the latest one to
-		// check against the folded state after the loop.
+		// Every page carries the current commit (an older host sends it only
+		// at the head), already authenticated by its page's MAC; keep the last
+		// page's to check against the folded state after the loop.
 		headCommit = commit
 
 		if output.Cursor == "" || len(output.Ops) == 0 {
@@ -102,8 +102,8 @@ func (e *Engine) syncRepo(
 		}
 	}
 
-	// A nil commit means the head of the oplog was never reached (an empty
-	// repo); there is nothing to verify against.
+	// A nil commit means the host has none for the repo (an empty repo);
+	// there is nothing to verify against.
 	if headCommit != nil {
 		if err := checkData(*headCommit, &lt); err != nil {
 			e.metrics.verified(ctx, "invalid")
@@ -184,8 +184,8 @@ func (e *Engine) applyOps(
 }
 
 // listRepoOps performs one network.habitat.space.listRepoOps page request.
-// Every page requests a MAC; a page that reaches the head of the oplog
-// carries the commit, returned once its MAC verifies.
+// Every page requests a MAC; a page carrying the commit (every page, or only
+// the last on an older host) returns it once its MAC verifies.
 func (e *Engine) listRepoOps(
 	ctx context.Context,
 	client *atclient.APIClient,
