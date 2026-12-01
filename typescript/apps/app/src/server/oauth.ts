@@ -43,8 +43,6 @@ const MEMBER_READ_SPACES = [
 
 export const MEMBER_WRITE_COLLECTIONS = [
   "org.atgrp.confirmation",
-  "community.opensocial.acceptance",
-  "community.opensocial.memberProfile",
   "network.habitat.docs.comment",
   "network.habitat.docs.commentReply",
   // A doc room publishes a member's edits to their own repo as a crdt record
@@ -74,24 +72,11 @@ const RPC_METHODS = [
   "network.habitat.mcp.search",
   "network.habitat.mcp.startAuthorization",
   "network.habitat.mcp.updateServer",
-  "network.habitat.opensocial.getProfiles",
   "network.habitat.relationship.checkUserRelation",
   "network.habitat.relationship.deleteRelation",
   "network.habitat.relationship.listRelations",
   "network.habitat.relationship.setSpaceRelation",
   "network.habitat.relationship.setUserRelation",
-  "community.opensocial.assignRoles",
-  "community.opensocial.createInvite",
-  "community.opensocial.createSpace",
-  "community.opensocial.deleteRole",
-  "community.opensocial.ejectMember",
-  "community.opensocial.listInvites",
-  "community.opensocial.listPendingInvites",
-  "community.opensocial.putRole",
-  "community.opensocial.requestJoin",
-  "community.opensocial.revokeInvite",
-  "community.opensocial.updatePermissions",
-  "community.opensocial.updateProfile",
   "org.atgrp.leaveGroup",
   "org.atgrp.requestJoin",
 ];
