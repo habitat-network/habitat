@@ -217,7 +217,7 @@ func TestListSpaces_LeavesListingAfterSpaceIsDeleted(t *testing.T) {
 	require.Empty(t, spaces)
 }
 
-func TestListSpaces_LeavesListingAfterDeletingAllRecords(t *testing.T) {
+func TestListSpaces_KeepsListingAfterDeletingAllRecords(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
 	uri, err := s.CreateSpace(
@@ -244,12 +244,12 @@ func TestListSpaces_LeavesListingAfterDeletingAllRecords(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
 
-	// Deleting the only record removes the repo from the writer set, so the
-	// space drops out of the caller's listing.
+	// Deleting the only record leaves the caller an empty repo in the space,
+	// still in the writer set, so the space stays on their listing.
 	require.NoError(t, s.DeleteRecord(t.Context(), uri, owner, coll, "k1"))
 	spaces, err = s.ListSpaces(t.Context(), owner, nil, nil)
 	require.NoError(t, err)
-	require.Len(t, spaces, 0)
+	require.Len(t, spaces, 1)
 }
 
 func TestListSpaces_FilterByType(t *testing.T) {
@@ -1051,7 +1051,7 @@ func TestDeleteRecord(t *testing.T) {
 
 // TestRepoHash_IncrementalOnUpdateAndDelete verifies the cached LtHash is
 // maintained in the write path: an update folds the old cid out (not just the
-// new one in), and deleting the last record drops the repo from the writer set.
+// new one in), and deleting the last record leaves the repo empty.
 func TestRepoHash_IncrementalOnUpdateAndDelete(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 	uri, err := s.CreateSpace(
@@ -1097,15 +1097,77 @@ func TestRepoHash_IncrementalOnUpdateAndDelete(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want2.Sum(), hash, "update must not leave the old cid folded in")
 
-	// Delete the last record: the repo leaves the writer set.
-	require.NoError(t, s.DeleteRecord(t.Context(), uri, owner, coll, "k1"))
-	_, _, found, err = s.RepoHead(t.Context(), uri, owner)
+	// Delete the last record: the repo stays in the writer set, at a new rev,
+	// with the empty repo's digest.
+	rev2, _, _, err := s.RepoHead(t.Context(), uri, owner)
 	require.NoError(t, err)
-	require.False(t, found)
+	require.NoError(t, s.DeleteRecord(t.Context(), uri, owner, coll, "k1"))
+	requireEmptyRepo(t, s, uri, owner, rev2)
+}
+
+// emptyRepoDigest is the commit data of a repo holding no records: sha256 of
+// the all-zero LtHash state, as the spaces proposal gives it.
+const emptyRepoDigest = "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
+
+// requireEmptyRepo checks that repo, whose records have all been deleted
+// since prevRev, still exists in uri: it answers a head commit past prevRev
+// with the empty digest, a snapshot with no records, and stays a writer.
+func requireEmptyRepo(
+	t *testing.T,
+	s spaces.Store,
+	uri habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	prevRev string,
+) {
+	t.Helper()
+	rev, hash, found, err := s.RepoHead(t.Context(), uri, repo)
+	require.NoError(t, err)
+	require.True(t, found, "a cleared repo still has a head")
+	require.Greater(t, rev, prevRev)
+	require.Equal(t, emptyRepoDigest, fmt.Sprintf("%x", hash))
+
+	commit, blocks, err := s.RepoSnapshot(t.Context(), uri, repo)
+	require.NoError(t, err)
+	require.NotNil(t, commit, "getRepo answers a cleared repo with its commit")
+	require.Equal(t, rev, commit.Rev)
+	require.Empty(t, blocks)
+
+	_, head, err := s.ListRepoOps(t.Context(), uri, repo, prevRev, 100)
+	require.NoError(t, err)
+	require.NotNil(t, head, "the ops reaching the head carry the empty commit")
+	require.Equal(t, rev, head.Rev)
 
 	repos, err := s.ListRepos(t.Context(), uri)
 	require.NoError(t, err)
-	require.Empty(t, repos)
+	var writer *spaces.RepoInfo
+	for i := range repos {
+		if repos[i].DID == repo {
+			writer = &repos[i]
+		}
+	}
+	require.NotNil(t, writer, "a cleared repo stays in the writer set")
+	require.Equal(t, rev, writer.Rev)
+	require.Equal(t, hash, writer.Hash)
+}
+
+// TestApplyWritesDeletingEveryRecordKeepsRepo checks that a batch deleting a
+// repo's last records, as clearRecords sends, leaves the repo in place.
+func TestApplyWritesDeletingEveryRecordKeepsRepo(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "clear",
+		spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	coll := syntax.NSID("network.habitat.note")
+	for _, rkey := range []syntax.RecordKey{"k1", "k2"} {
+		_, _, err = s.PutRecord(t.Context(), uri, owner, coll, rkey,
+			spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}))
+		require.NoError(t, err)
+	}
+	rev, _, _, err := s.RepoHead(t.Context(), uri, owner)
+	require.NoError(t, err)
+
+	require.NoError(t, spaces.ClearRepo(t.Context(), s, uri, owner))
+	requireEmptyRepo(t, s, uri, owner, rev)
 }
 
 func TestDeleteRecord_Nonexistent(t *testing.T) {
@@ -1489,7 +1551,7 @@ func TestDeleteRecordTriggersNotify(t *testing.T) {
 	require.Equal(t, rev, notifier.Writes[2].Rev.String())
 	require.Equal(t, hash, notifier.Writes[2].Hash)
 
-	// Deleting the last record still notifies, though the repo has no head.
+	// Deleting the last record notifies the repo's new, empty head.
 	require.NoError(t, s.DeleteRecord(t.Context(), uri, owner, coll, "k2"))
 	require.Len(t, notifier.Writes, 4)
 	require.Greater(t, notifier.Writes[3].Rev.String(), rev)
@@ -1855,16 +1917,14 @@ func TestApplyWrites(t *testing.T) {
 		require.Equal(t, map[string]any{"text": "3"}, rec.Value)
 	})
 
-	t.Run("deleting every record removes the repo", func(t *testing.T) {
+	t.Run("deleting every record leaves the repo empty", func(t *testing.T) {
 		s, uri := newStore(t)
 		_, err := s.ApplyWrites(t.Context(), uri, alice, []spaces.Write{
 			{Action: spaces.WriteCreate, Collection: coll, Rkey: "k", Value: val(t, "1")},
 			{Action: spaces.WriteDelete, Collection: coll, Rkey: "k"},
 		})
 		require.NoError(t, err)
-		_, _, found, err := s.RepoHead(t.Context(), uri, alice)
-		require.NoError(t, err)
-		require.False(t, found)
+		requireEmptyRepo(t, s, uri, alice, "")
 	})
 
 	t.Run("space not found", func(t *testing.T) {
