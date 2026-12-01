@@ -29,6 +29,17 @@ const (
 
 const adminSpacePermissions = "space:*?collection=*&manage=create&manage=update&manage=delete"
 
+// adminPermissions are the admin role's group-wide permissions: everything in
+// every group space, member management, and Habitat's own configuration
+// methods.
+func adminPermissions() []string {
+	return []string{
+		adminSpacePermissions,
+		"include:org.atgrp.authManageMembers",
+		RPCPermission(append(append([]string{}, ConfigureMethods...), MCPConfigureMethods...)...),
+	}
+}
+
 var (
 	ErrInvalidRecord = errors.New("invalid Atmosphere Groups record")
 	ErrLastAdmin     = errors.New("last group administrator")
@@ -114,10 +125,7 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 		{AdminRole, atgrp_api.OrgAtgrpRole{
 			DisplayName: "Admin",
 			CanAssign:   []string{wildcard},
-			Permissions: []string{
-				adminSpacePermissions,
-				"include:org.atgrp.authManageMembers",
-			},
+			Permissions: adminPermissions(),
 		}},
 		{MemberRole, atgrp_api.OrgAtgrpRole{DisplayName: "Member", Default: true}},
 	}

@@ -30,7 +30,14 @@ func (p *PearServer) AddLlmConnection(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !p.requireAction(ctx, w, org, credInfo.Subject, llmConfigureAction) {
+	if !p.requireConfigure(
+		ctx,
+		w,
+		org,
+		credInfo.Subject,
+		llmConfigureAction,
+		"network.habitat.llm.addConnection",
+	) {
 		return
 	}
 

@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
@@ -34,6 +35,10 @@ type PearMigrationContext struct {
 	// Spaces is nil where no spaces store has been built, such as in tests
 	// that only need the schema, so migrations that use it must not run there.
 	Spaces spaces.Store
+	// Relations returns pear's relationship store scoped to a transaction. It
+	// is nil wherever Spaces is. (A function, since the perms package's tests
+	// build their databases through this package.)
+	Relations func(tx *gorm.DB) atgrp.SpaceRelations
 }
 
 type pearMigrationContextKey struct{}
@@ -56,6 +61,10 @@ func GetPearMigrationContext(ctx context.Context, tx *sql.Tx) (PearMigrationCont
 	scoped := PearMigrationContext{DB: gormTx}
 	if mc.Spaces != nil {
 		scoped.Spaces = mc.Spaces.WithTx(gormTx)
+	}
+	if mc.Relations != nil {
+		relations := mc.Relations(gormTx)
+		scoped.Relations = func(*gorm.DB) atgrp.SpaceRelations { return relations }
 	}
 	return scoped, nil
 }

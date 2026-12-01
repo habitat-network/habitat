@@ -36,7 +36,14 @@ func (p *PearServer) UpdateServer(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "missing required fields", nil)
 		return
 	}
-	if !p.requireAction(ctx, w, org, credInfo.Subject, opensocial.ActionMcpConfigure) {
+	if !p.requireConfigure(
+		ctx,
+		w,
+		org,
+		credInfo.Subject,
+		opensocial.ActionMcpConfigure,
+		"network.habitat.mcp.updateServer",
+	) {
 		return
 	}
 
