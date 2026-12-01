@@ -5,8 +5,7 @@ import * as atgrp from "internal/atgrp";
 import { BadRequest } from "@/server/effect/errors";
 import { requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
-import { resolveIdentity } from "@/server/oauth";
-import { asManager, AppEnv } from "@/server/effect/services";
+import { asManager, OAuth } from "@/server/effect/services";
 import {
   clearGroupRecords,
   createGroupRecord,
@@ -135,10 +134,10 @@ export const inviteMember = createServerFn({ method: "POST" })
       "members.invite",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
-        const env = yield* AppEnv;
+        const oauth = yield* OAuth;
         const who = data.invitee.trim().replace(/^@/, "");
         const identity = yield* Effect.tryPromise({
-          try: () => resolveIdentity(env, who),
+          try: () => oauth.identityResolver.resolve(who),
           catch: () => new BadRequest({ message: `Couldn't find ${who}` }),
         });
         return yield* inviteToAtgrp(did, org, identity.did);

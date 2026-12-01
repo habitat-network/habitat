@@ -3,13 +3,12 @@ import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
 import { connectedOrgNames, isConnectedOrg } from "@/db";
 import { HabitatError, OrgNotConnected } from "./effect/errors";
-import { AppEnv, Database, type CallOptions } from "./effect/services";
+import { AppEnv, Database, OAuth, type CallOptions } from "./effect/services";
 import {
   listRepoRecords,
   readRepoRecord,
   readRepoRecordIfReadable,
 } from "./spaceReads";
-import { createOAuthClient } from "./oauth";
 
 // Reads and writes of a group's records (its profile, roster and roles),
 // shared by the server functions in ./fns. Groups are Atmosphere Groups
@@ -217,8 +216,7 @@ export const getProfiles = Effect.fn("getProfiles")(function* (
   const profiles = new Map<string, ProfileView>();
   if (dids.length === 0) return profiles;
   yield* atgrpProfiles(dids, profiles);
-  const env = yield* AppEnv;
-  const resolver = createOAuthClient(env).identityResolver;
+  const resolver = (yield* OAuth).identityResolver;
   yield* Effect.forEach(
     dids,
     (d) => {
@@ -250,8 +248,7 @@ const atgrpProfiles = Effect.fn("atgrpProfiles")(function* (
   dids: readonly string[],
   profiles: Map<string, ProfileView>,
 ) {
-  const env = yield* AppEnv;
-  const resolver = createOAuthClient(env).identityResolver;
+  const resolver = (yield* OAuth).identityResolver;
   yield* Effect.forEach(
     dids,
     (d) =>

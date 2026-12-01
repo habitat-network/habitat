@@ -11,13 +11,12 @@ import {
 import { useAppSession, type AppSessionData } from "@/server/session";
 import { CloudflareTracerLayer } from "./cloudflareTracer";
 import { type AppError, userMessage } from "./errors";
-import { CurrentSession } from "./member";
 import {
-  type Habitat,
   IsolateLayer,
-  type OAuth,
-  withRequestServices,
-} from "./services";
+  provideRequestServices,
+  type RequestServices,
+} from "./layers";
+import { CurrentSession } from "./member";
 
 // The bridge between TanStack Start and Effect. Server functions and server
 // routes describe their work as Effects over the app's services; runEffect
@@ -36,13 +35,13 @@ const LoggerLayer = Logger.layer([
 ]);
 
 // One runtime per isolate for the services that are safe to share; each run
-// gets its own OAuth client and Habitat (see withRequestServices).
+// gets its own request-scoped services (see ./layers.ts).
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(IsolateLayer, LoggerLayer, CloudflareTracerLayer),
 );
 
 export type AppServices =
-  ManagedRuntime.ManagedRuntime.Services<typeof runtime> | Habitat | OAuth;
+  ManagedRuntime.ManagedRuntime.Services<typeof runtime> | RequestServices;
 
 type Program<A> = Effect.Effect<A, AppError, AppServices | CurrentSession>;
 
@@ -78,7 +77,7 @@ async function execute<A>(name: string, effect: Program<A>) {
       Effect.annotateLogs({ fn: name, member: cookie.data.did ?? "anonymous" }),
       Effect.withSpan(name),
       Effect.provideService(CurrentSession, service),
-      withRequestServices,
+      provideRequestServices,
     ),
   );
   return { exit, cookie };
@@ -168,23 +167,4 @@ export async function runHandler(
       ? 413
       : STATUS[error.value._tag];
   return Response.json({ error: userMessage(error.value) }, { status });
-}
-
-// runBackground runs an Effect with no request behind it (the cron trigger)
-// on the same runtime and logger.
-export function runBackground(
-  name: string,
-  effect: Effect.Effect<void, unknown, AppServices>,
-): Promise<void> {
-  return runtime.runPromise(
-    effect.pipe(
-      Effect.catchCause((cause) =>
-        Effect.logError("background job failed", Cause.pretty(cause)),
-      ),
-      Effect.withLogSpan(name),
-      Effect.annotateLogs({ fn: name }),
-      Effect.withSpan(name),
-      withRequestServices,
-    ),
-  );
 }
