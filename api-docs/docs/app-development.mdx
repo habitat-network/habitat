@@ -8,10 +8,10 @@ description: "How an app built on Habitat fits together: sign-in, org approval, 
 
 # Application development overview
 
-A Habitat app is an ordinary web app with its own frontend, backend, and
+An app built on Habitat is an ordinary web app with its own frontend, backend, and
 database. Habitat stores the shared data your users create together and
 decides who can see it, so your app doesn't need its own account system,
-access-control layer, or realtime backend, but these interfaces are flexible enough that your application can transform and index data in whichever way is convenient.
+access-control layer, or realtime backend. The interfaces we provide are flexible enough that your application can be built in whatever way is most convenient for you.
 
 This page covers how the pieces fit together, with links to the guide for each
 step.
@@ -34,17 +34,15 @@ step.
 
 - **Your app is an OAuth client of Habitat.** Members sign in with an account
   they already have, and you get a session you can call Habitat with.
-- **Data lives in spaces.** A space is a permission boundary around a group of records with its
-  own member list. 
-- **Records are typed JSON.** You define your own record types, and Habitat
+  - **Data records are typed JSON.** You define your own record types, and Habitat
   stores, validates, and serves them.
-- **Permissions are roles on spaces.** Habitat checks every read and write, so
-  a bug in your app can't leak data the user isn't allowed to see.
+- **Data lives in spaces.** A space is a permission boundary around a group of records with its
+  own member list. Habitat checks reads and writes on data.
 - **Your backend follows a stream.** Rather than querying Habitat on every
   page load, your backend subscribes to changes in the spaces it can read and
   keeps its own database up to date. Your UI reads from that database.
 
-## Two kinds of session
+## Two kinds of sessions
 
 Most apps hold two kinds of credential:
 
