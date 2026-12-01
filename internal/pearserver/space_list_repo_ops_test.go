@@ -49,7 +49,59 @@ func TestServer_ListRepoOps(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	t.Run("lists ops in order with cursor", func(t *testing.T) {
+	// The proposal: every listRepoOps response carries the member's current
+	// commit, and the last page is the one without a cursor.
+	t.Run("every page carries the commit and the last has no cursor", func(t *testing.T) {
+		uri := newSpace(t, "pages")
+		coll := syntax.NSID("network.habitat.note")
+		putRecord(t, uri, coll, "k1", map[string]any{"x": 1})
+		putRecord(t, uri, coll, "k2", map[string]any{"x": 2})
+		putRecord(t, uri, coll, "k3", map[string]any{"x": 3})
+		head, _, _, err := store.RepoHead(t.Context(), uri, owner)
+		require.NoError(t, err)
+
+		type page struct {
+			Ops    []map[string]any `json:"ops"`
+			Cursor string           `json:"cursor"`
+			Commit *struct {
+				Rev string `json:"rev"`
+			} `json:"commit"`
+		}
+		for _, nsid := range []string{"com.atproto.space.listRepoOps", "network.habitat.space.listRepoOps"} {
+			// Two full pages of two, then a short last page of one.
+			var cursor string
+			var pages []page
+			for {
+				params := url.Values{
+					"space": {uri.String()}, "repo": {owner.String()}, "limit": {"2"},
+				}
+				if cursor != "" {
+					params.Set("cursor", cursor)
+				}
+				req := httptest.NewRequest(http.MethodGet,
+					"/xrpc/"+nsid+"?"+params.Encode(), http.NoBody)
+				res := httpx_testutil.NewTestXRPCClient(t).Do(ts.Server.ListRepoOps, req)
+				require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+				var out page
+				require.NoError(t, json.Unmarshal(res.Body.Bytes(), &out))
+				pages = append(pages, out)
+				if out.Cursor == "" {
+					break
+				}
+				require.Less(t, len(pages), 5, nsid)
+				cursor = out.Cursor
+			}
+			require.Len(t, pages, 2, nsid)
+			require.Len(t, pages[0].Ops, 2, nsid)
+			require.Len(t, pages[1].Ops, 1, nsid)
+			for i, p := range pages {
+				require.NotNil(t, p.Commit, "%s page %d", nsid, i)
+				require.Equal(t, head, p.Commit.Rev, "%s page %d", nsid, i)
+			}
+		}
+	})
+
+	t.Run("lists ops in order", func(t *testing.T) {
 		uri := newSpace(t, "order")
 		coll := syntax.NSID("network.habitat.note")
 		putRecord(t, uri, coll, "k1", map[string]any{"x": 1})
@@ -66,8 +118,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		require.Equal(t, "k2", output.Ops[1].Rkey)
 		require.Equal(t, coll.String(), output.Ops[0].Collection)
 		require.NotEmpty(t, output.Ops[0].Rev)
-		require.NotEmpty(t, output.Cursor)
-		require.Equal(t, output.Ops[1].Rev, output.Cursor)
+		require.Empty(t, output.Cursor, "a short page is the last")
 	})
 
 	// TestServer_ListRepoOps_IncludesCommit verifies that at the head of the
@@ -135,7 +186,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		var second habitat.NetworkHabitatSpaceListRepoOpsOutput
 		client.Query(
 			ts.Server.ListRepoOps,
-			url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}, "since": {first.Cursor}},
+			url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}, "since": {first.Ops[1].Rev}},
 			&second,
 		)
 		require.Len(t, second.Ops, 0)
@@ -164,7 +215,12 @@ func TestServer_ListRepoOps(t *testing.T) {
 		second := query(first.Cursor)
 		require.Len(t, second.Ops, 1)
 		require.Equal(t, "k2", second.Ops[0].Rkey)
-		require.Empty(t, query(second.Cursor).Ops)
+		// A full page may still be the last; the next one is empty and ends
+		// the listing.
+		third := query(second.Cursor)
+		require.Empty(t, third.Ops)
+		require.Empty(t, third.Cursor)
+		require.NotNil(t, third.Commit)
 	})
 
 	t.Run("includes record values by default", func(t *testing.T) {

@@ -1310,10 +1310,15 @@ func TestListRepoOps(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		records, _, err := s.ListRepoOps(ctx, uri, owner, "", 1)
+		records, commit, err := s.ListRepoOps(ctx, uri, owner, "", 1)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, syntax.RecordKey("k1"), records[0].Rkey)
+		// A page short of the head still carries the current commit.
+		head, _, _, err := s.RepoHead(ctx, uri, owner)
+		require.NoError(t, err)
+		require.NotNil(t, commit)
+		require.Equal(t, head, commit.Rev)
 
 		records, _, err = s.ListRepoOps(ctx, uri, owner, records[0].Rev, 100)
 		require.NoError(t, err)

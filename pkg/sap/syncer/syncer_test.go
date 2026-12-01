@@ -77,10 +77,26 @@ func newTestEngine(t *testing.T, hostURL string) (*Engine, *memEmitter, *gorm.DB
 
 // TestEngineSyncRepoVerifiesAndSettles covers the incremental happy path: ops
 // fold into the LtHash, the head commit's hash matches, and the repo settles
-// active with its rev and hash state persisted.
+// active with its rev and hash state persisted. The proposal ends a listing on
+// the page without a cursor, which may still carry ops; an older host instead
+// sets a cursor on every page with ops and ends on an empty one.
 func TestEngineSyncRepoVerifiesAndSettles(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		cursorOnLast bool
+	}{
+		{"last page has no cursor", false},
+		{"last page has a cursor", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testSyncRepoVerifiesAndSettles(t, tc.cursorOnLast)
+		})
+	}
+}
 
+func testSyncRepoVerifiesAndSettles(t *testing.T, cursorOnLast bool) {
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	clock := syntax.NewTIDClock(0)
@@ -106,7 +122,9 @@ func TestEngineSyncRepoVerifiesAndSettles(t *testing.T) {
 		out := habitat.NetworkHabitatSpaceListRepoOpsOutput{Commit: &commit}
 		if r.URL.Query().Get("since") == "" {
 			out.Ops = ops
-			out.Cursor = rev2
+			if cursorOnLast {
+				out.Cursor = rev2
+			}
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}))

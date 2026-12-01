@@ -410,12 +410,13 @@ type Store interface {
 	// Oplog operations
 	//
 	// ListRepoOps returns a repo's operations within a space after a given
-	// revision, ordered by revision ascending, for incremental sync. When this
-	// page reaches the head of the oplog, commit is the commit over
-	// exactly the state these ops leave the caller at — the head is read inside
-	// the same locked transaction as the ops, so it can never describe a write
-	// that landed between the two reads. commit is nil when the page does not
-	// reach the head, or the repo has no records to commit over.
+	// revision, ordered by revision ascending, for incremental sync. commit is
+	// the repo's current commit, returned with every page as the proposal
+	// requires. The head is read inside the same locked transaction as the
+	// ops, so on the last page (fewer than limit ops) it is the commit over
+	// exactly the state these ops leave the caller at, never a write that
+	// landed between the two reads. commit is nil when the repo has no
+	// records to commit over.
 	ListRepoOps(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
@@ -1660,7 +1661,7 @@ func (s *store) ListRepoOps(
 			}
 		}
 	}
-	if len(rows) < limit && headFound {
+	if headFound {
 		commit = new(spacecommit.New(uri, repo, headRev.String(), headHash))
 	}
 	return records, commit, nil
