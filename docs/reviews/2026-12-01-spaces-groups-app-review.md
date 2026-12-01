@@ -30,6 +30,64 @@ Two reference caveats:
 - The `external/atproto` submodule is pinned to a commit with no spaces code. The spaces comparison used a separate clone of the `permissioned-data` branch (`355b733`). The pin should be moved so the reference is usable in place.
 - `external/effect` is at 4.1.4; the app depends on 4.1.7. API claims were checked against the checkout, not the installed version.
 
+## Status update (2026-12-01, after the correctness fixes)
+
+### Done
+- **Section 1 (correctness).** C1–C11 and C13 are fixed: #1647–#1659, plus #1666 (a flaky e2e test) and #1667 (a `listSpaces` follow-up to #1657). C12 needed no fix, because #1644 had already removed the code.
+- **Section 6.1 (the app's `groupKind` fork).** Done by #1644, which removed legacy group support from the app. `groups.ts` went from 592 to 405 lines, `fns/manage.ts` from 665 to 365, and `fns/groups.ts` from 609 to 389.
+- **Chalk and drop are retired.** Their hostnames redirect to the app (#1661). Their code, under `typescript/apps/chalk` and `typescript/apps/drop`, is still in the repo.
+
+### Carried over from the fix PRs (not done)
+- Group-session invites written to an inbox skip the authorizer check.
+- `getSpace` lets any reader see the policy, the same problem C13 fixed for the member list.
+- `org.atgrp.leaveGroup` leaves the legacy membership, so the LLM API, the MCP gateway and search keep granting access.
+- The app's `listMyInvites` swallows `SessionExpired`.
+- Writes in one `applyWrites` batch get separate revs. Fixing this needs the oplog change in 4.3.
+- No escalation check runs on a new group space's initial policy (#1649).
+
+### Who still holds the legacy model in place
+| Caller | Still uses | Status |
+|---|---|---|
+| `frontend/` (deployed as home.habitat.network) | All of `community.opensocial.*`, `network.habitat.opensocial.{createOrg,getProfiles}` | Fully legacy |
+| `typescript/apps/brain` (deployed as brain.habitat.network) | `community.opensocial.createSpace`, legacy members/profile records, `network.habitat.space.{getRecord,listSpaces,searchRecords}` | Partly legacy |
+| `typescript/apps/app` | Docs: `network.habitat.relationship.*` and the relationspace policy. The rest is only legacy OAuth scope strings in `oauth.ts` and the legacy members space type in `effect/member.ts` | Docs only |
+| `pkg/sap` | `network.habitat.space.*` aliases (`listRepos`, `getSpaceCredential`, `registerNotify`, `getRepo`, …) | Aliases |
+| pear's own consumers | The LLM API, MCP gateway, search indexer, email sign-in and OAuth read legacy memberships | Go |
+
+Section 2's deletion of generation 1 (about 4,000 lines of Go) is therefore blocked on three decisions: what happens to `frontend/` and `brain`, and how docs sharing works without relationspace (open decision 1).
+
+### Revised order
+Work that doesn't depend on those decisions, roughly in order of payoff:
+
+1. **pear handler layer (3.1, 3.2).**
+   - Add the typed `xrpc` adapter and one error table.
+   - Make `Authenticate` pure.
+   - Add a single write seam taking a `Session`.
+   - Migrate the space handlers first.
+
+   The seam also closes the invite-authorizer gap above, structurally.
+2. **spaces write path (4.2, plus the interface half of 4.1).**
+   - Add `WritePut` and keep one `applyWrites` implementation.
+   - Make clear and import transactional.
+   - Export concrete types and let consumers declare narrow interfaces.
+
+   The table split and the schema work in 4.1, 4.3 and 4.4 wait until legacy deletion.
+3. **atgrp (5.1–5.3).** Split into `rbac` / `records` / `service`, add one `scope` package, and type `RoleID`/`Action`.
+4. **App (6.2, 6.3, 6.5, and E1–E4 from 7).**
+   - Add `orgFn` middleware and a per-request `GroupSnapshot`.
+   - Add a typed `spaceRepo`.
+   - Add one request layer.
+   - Use the `spaceSync` Effect services directly instead of `withSpaceReader`.
+   - Port the Promise docs helpers to Effect.
+
+   This is independent of the Go work.
+5. **Move `pkg/sap` to the `com.atproto.space.*` methods (4.4, 9).** This unblocks removing the `network.habitat.space.*` aliases.
+
+Decision-dependent, afterwards:
+- Section 2's deletion: frontend and brain, relationspace and `perms`/`fgastore`, and moving pear's legacy-membership consumers onto atgrp.
+- 3.3 (`spacepolicy` owning all policy types).
+- The storage schema work: 4.1's table split, 4.3, and 4.4's single syncer.
+
 ## 1. Correctness issues to fix first
 
 These are behaviours that look wrong today, independent of any refactor. Each needs a failing test before the fix, since none was confirmed by running the code.
