@@ -30,6 +30,9 @@ func (p *PearServer) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !p.requireLegacyGroup(ctx, w, org) {
+		return
+	}
 	if !p.requireAdmin(ctx, w, org, credInfo.Subject) {
 		return
 	}

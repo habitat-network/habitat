@@ -29,6 +29,9 @@ func (p *PearServer) UpdatePermissions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !p.requireLegacyGroup(ctx, w, org) {
+		return
+	}
 	if !p.requireAction(ctx, w, org, credInfo.Subject, opensocial.ActionCommunityConfigure) {
 		return
 	}
