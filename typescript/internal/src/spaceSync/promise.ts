@@ -1,3 +1,4 @@
+import type { com } from "api";
 import type { DidString, SpaceRef, SpaceRefString } from "@atproto/syntax";
 import type { VerifiedRecord } from "@atproto/space";
 import { Effect, Layer, ManagedRuntime, Option, Stream } from "effect";
@@ -258,6 +259,23 @@ export const createSpaceReader = (options: CreateSpaceReaderOptions) => {
     /** The space's writers, from the authority's space host. */
     listWriters: (space: string) =>
       withClient(space, (c, ref) => c.listWriters(ref)),
+    /** All of a repo's current records in a collection, from the repo's host. */
+    listRecords: (space: string, repo: DidString, collection: string) =>
+      withClient(space, (c, ref) =>
+        Effect.gen(function* () {
+          const records: com.atproto.space.listRecords.$OutputBody["records"] =
+            [];
+          const seen = new Set<string>();
+          let cursor: string | undefined;
+          do {
+            const page = yield* c.listRecords(ref, repo, collection, cursor);
+            records.push(...page.records);
+            cursor = page.cursor;
+            if (cursor !== undefined && !seen.add(cursor)) break;
+          } while (cursor);
+          return records;
+        }),
+      ),
     /** A repo's retained ops in the space, values inlined. */
     listRepoOps: (space: string, repo: DidString) =>
       withClient(space, (c, ref) => c.listRepoOps(ref, repo, undefined)).then(

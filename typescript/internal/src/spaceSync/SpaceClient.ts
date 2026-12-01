@@ -156,6 +156,19 @@ export class SpaceClient extends Context.Service<
       | undefined,
       SpaceCallError
     >;
+    /**
+     * One page of a repo's current records in a collection, from the repo's
+     * own host. Unlike the oplog this is the repo's state, not a sync window.
+     */
+    readonly listRecords: (
+      space: SpaceRef,
+      repo: DidString,
+      collection: string,
+      cursor?: string,
+    ) => Effect.Effect<
+      com.atproto.space.listRecords.$OutputBody,
+      SpaceCallError
+    >;
     /** Fetches a blob and checks its bytes against `cid`. */
     readonly getBlob: (
       space: SpaceRef,
@@ -588,6 +601,30 @@ export class SpaceClient extends Context.Service<
         };
       });
 
+      const listRecords = Effect.fnUntraced(function* (
+        ref: SpaceRef,
+        repo: DidString,
+        collection: string,
+        cursor?: string,
+      ) {
+        const method = space.listRecords.main;
+        const res = yield* call(
+          { space: ref, method, audience: repo, hostOf: "repo" },
+          (agent, signal) =>
+            xrpc(agent, method, {
+              params: {
+                space: ref.toString(),
+                repo,
+                collection: collection as NsidString,
+                limit: 1000,
+                cursor,
+              },
+              signal,
+            }),
+        );
+        return res.result.body;
+      });
+
       const getBlob = Effect.fnUntraced(function* (
         ref: SpaceRef,
         repo: DidString,
@@ -632,6 +669,7 @@ export class SpaceClient extends Context.Service<
         listRepoOps,
         getRepo,
         getRecord,
+        listRecords,
         getBlob,
         refreshKem,
       });
