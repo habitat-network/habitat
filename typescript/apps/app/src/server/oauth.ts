@@ -31,15 +31,13 @@ import { managerNamespace } from "./sessions";
 // retrieve space declarations") when a scope names space types.
 const READ_SPACES = "space:*?authority=*&action=read";
 
-// A member's own session only reads the space types that make up group
-// membership: the group's about record (meta), its members and the member's
-// inbox of invites. Naming them keeps the PDS consent screen from saying "every
-// private space you're in". Everything else is read as the group (GROUP_SCOPE).
-const MEMBER_READ_SPACES = [
-  "org.atgrp.meta",
-  "org.atgrp.members",
-  "org.atgrp.inbox",
-].map((t) => `space:${t}?authority=*&action=read`);
+// A member's own session asks for org.atgrp's published permission set rather
+// than listing its parts: it reads the group's about record (meta), its members
+// and the member's inbox of invites, writes the member's own confirmation, and
+// calls requestJoin and leaveGroup. The PDS resolves the set from the
+// org.atgrp lexicon authority (lex.atgrp.org) and shows its title on the
+// consent screen. Everything else is read as the group (GROUP_SCOPE).
+const MEMBER_GROUP_SET = "include:org.atgrp.authParticipate";
 
 export const MEMBER_WRITE_COLLECTIONS = [
   "org.atgrp.confirmation",
@@ -86,7 +84,7 @@ const RPC_SCOPES = RPC_METHODS.map((m) => `rpc:${m}?aud=*`);
 export const MEMBER_SCOPE = [
   "atproto",
   ...RPC_SCOPES,
-  ...MEMBER_READ_SPACES,
+  MEMBER_GROUP_SET,
   MEMBER_BLOB_SCOPE,
   `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
 ].join(" ");
