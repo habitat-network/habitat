@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 
 	"github.com/bluesky-social/indigo/atproto/atclient"
@@ -23,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -102,7 +102,7 @@ func testSyncRepoVerifiesAndSettles(t *testing.T, cursorOnLast bool) {
 	clock := syntax.NewTIDClock(0)
 	rev1, rev2 := clock.Next().String(), clock.Next().String()
 
-	ops := []habitat.NetworkHabitatSpaceListRepoOpsOpEntry{
+	ops := []comatproto.ComAtprotoSpaceListRepoOpsOpEntry{
 		{Rev: rev1, Collection: "network.habitat.test", Rkey: "k1", Cid: new("bafyaaa"),
 			Value: map[string]any{"n": 1}},
 		{Rev: rev2, Collection: "network.habitat.test", Rkey: "k2", Cid: new("bafybbb"),
@@ -111,15 +111,15 @@ func testSyncRepoVerifiesAndSettles(t *testing.T, cursorOnLast bool) {
 	var lt spacecommit.LtHash
 	lt.Add(spacecommit.RecordElement("network.habitat.test", "k1", "bafyaaa"))
 	lt.Add(spacecommit.RecordElement("network.habitat.test", "k2", "bafybbb"))
-	commit := habitat.NetworkHabitatSpaceDefsCommit{
+	commit := comatproto.ComAtprotoSpaceDefsCommit{
 		Ver:  int64(spacecommit.Version),
 		Rev:  rev2,
 		Data: atdata.Bytes(lt.Sum()),
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/xrpc/network.habitat.space.listRepoOps", r.URL.Path)
-		out := habitat.NetworkHabitatSpaceListRepoOpsOutput{Commit: &commit}
+		require.Equal(t, "/xrpc/com.atproto.space.listRepoOps", r.URL.Path)
+		out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: &commit}
 		if r.URL.Query().Get("since") == "" {
 			out.Ops = ops
 			if cursorOnLast {
@@ -602,7 +602,7 @@ func TestEngineRunJobDispatchesToSync(t *testing.T) {
 
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListRepoOpsOutput{})
+		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListRepoOpsOutput{})
 	}))
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
@@ -627,7 +627,7 @@ func TestEngineRunProcessesPendingRepo(t *testing.T) {
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListRepoOpsOutput{})
+		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListRepoOpsOutput{})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -839,34 +839,34 @@ func TestEngineRecoverByDiffRefetchesOnlyChangedRecords(t *testing.T) {
 	var fetched sync.Map
 	var listCalls, commitCalls atomic.Int64
 	mux := http.NewServeMux()
-	mux.HandleFunc("/xrpc/network.habitat.space.getLatestCommit",
+	mux.HandleFunc("/xrpc/com.atproto.space.getLatestCommit",
 		func(w http.ResponseWriter, _ *http.Request) {
 			commitCalls.Add(1)
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceGetLatestCommitOutput{
-				Commit: &habitat.NetworkHabitatSpaceDefsCommit{
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceGetLatestCommitOutput{
+				Commit: comatproto.ComAtprotoSpaceDefsCommit{
 					Ver:  int64(spacecommit.Version),
 					Rev:  rev,
 					Data: atdata.Bytes(lt.Sum()),
 				},
 			})
 		})
-	mux.HandleFunc("/xrpc/network.habitat.space.listRecords",
+	mux.HandleFunc("/xrpc/com.atproto.space.listRecords",
 		func(w http.ResponseWriter, r *http.Request) {
 			listCalls.Add(1)
 			require.Equal(t, "true", r.URL.Query().Get("excludeValues"))
-			out := habitat.NetworkHabitatSpaceListRecordsOutput{}
+			out := comatproto.ComAtprotoSpaceListRecordsOutput{}
 			for _, rkey := range []syntax.RecordKey{"k1", "k2", "k3"} {
-				out.Records = append(out.Records, habitat.NetworkHabitatSpaceListRecordsRecord{
+				out.Records = append(out.Records, comatproto.ComAtprotoSpaceListRecordsRecord{
 					Collection: coll.String(), Rkey: rkey.String(), Cid: hostCids[rkey],
 				})
 			}
 			_ = json.NewEncoder(w).Encode(out)
 		})
-	mux.HandleFunc("/xrpc/network.habitat.space.getRecord",
+	mux.HandleFunc("/xrpc/com.atproto.space.getRecord",
 		func(w http.ResponseWriter, r *http.Request) {
 			rkey := r.URL.Query().Get("rkey")
 			fetched.Store(rkey, true)
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceGetRecordOutput{
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceGetRecordOutput{
 				Uri: habitat_syntax.ConstructSpaceRecordURI(
 					space, repoDID, coll, syntax.RecordKey(rkey)).String(),
 				Cid: hostCids[syntax.RecordKey(rkey)], Value: map[string]any{"k": rkey},
@@ -927,28 +927,28 @@ func TestEngineRecoverByDiffEmitsDeleteTombstone(t *testing.T) {
 	// The host now holds only k1; k2 was deleted since sap last saw it.
 	var lt spacecommit.LtHash
 	lt.Add(spacecommit.RecordElement(coll, "k1", "bafyaaa"))
-	commit := habitat.NetworkHabitatSpaceDefsCommit{
+	commit := comatproto.ComAtprotoSpaceDefsCommit{
 		Ver:  int64(spacecommit.Version),
 		Rev:  rev,
 		Data: atdata.Bytes(lt.Sum()),
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/xrpc/network.habitat.space.getLatestCommit",
+	mux.HandleFunc("/xrpc/com.atproto.space.getLatestCommit",
 		func(w http.ResponseWriter, _ *http.Request) {
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceGetLatestCommitOutput{
-				Commit: &commit,
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceGetLatestCommitOutput{
+				Commit: commit,
 			})
 		})
-	mux.HandleFunc("/xrpc/network.habitat.space.listRecords",
+	mux.HandleFunc("/xrpc/com.atproto.space.listRecords",
 		func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListRecordsOutput{
-				Records: []habitat.NetworkHabitatSpaceListRecordsRecord{
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListRecordsOutput{
+				Records: []comatproto.ComAtprotoSpaceListRecordsRecord{
 					{Collection: coll.String(), Rkey: "k1", Cid: "bafyaaa"},
 				},
 			})
 		})
-	mux.HandleFunc("/xrpc/network.habitat.space.getRecord",
+	mux.HandleFunc("/xrpc/com.atproto.space.getRecord",
 		func(w http.ResponseWriter, r *http.Request) {
 			t.Errorf("unchanged record must not be refetched: %s", r.URL.Query().Get("rkey"))
 		})
@@ -989,7 +989,7 @@ func TestEngineRecoverFromStarEmitsDeleteTombstone(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(
-		"/xrpc/network.habitat.space.getRepo",
+		"/xrpc/com.atproto.space.getRepo",
 		func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(archive)
@@ -1023,7 +1023,7 @@ func TestEngineRecoverFromStarEmitsDeleteTombstone(t *testing.T) {
 }
 
 // TestEngineRecoverRepoUsesHabitatNsid pins that full recovery calls the
-// host's network.habitat.space.getRepo endpoint (com.atproto.space.getRepo
+// host's com.atproto.space.getRepo endpoint (com.atproto.space.getRepo
 // does not exist on the host). The repo holds no local index, so recoverRepo
 // must take the full-STAR path rather than the narrow diff.
 func TestEngineRecoverRepoUsesHabitatNsid(t *testing.T) {
@@ -1046,7 +1046,7 @@ func TestEngineRecoverRepoUsesHabitatNsid(t *testing.T) {
 		Update("state", stateDesynced).Error)
 
 	require.NoError(t, e.recoverRepo(t.Context(), space, repoDID))
-	require.Equal(t, "/xrpc/network.habitat.space.getRepo", requestedPath)
+	require.Equal(t, "/xrpc/com.atproto.space.getRepo", requestedPath)
 }
 
 // TestEngineSyncRepoEmitsDeleteTombstone pins that a delete op (cid empty,
@@ -1062,20 +1062,20 @@ func TestEngineSyncRepoEmitsDeleteTombstone(t *testing.T) {
 	clock := syntax.NewTIDClock(0)
 	rev1, rev2 := clock.Next().String(), clock.Next().String()
 
-	ops := []habitat.NetworkHabitatSpaceListRepoOpsOpEntry{
+	ops := []comatproto.ComAtprotoSpaceListRepoOpsOpEntry{
 		{Rev: rev1, Collection: "network.habitat.test", Rkey: "k1", Cid: new("bafyaaa"),
 			Value: map[string]any{"n": 1}},
 		{Rev: rev2, Collection: "network.habitat.test", Rkey: "k1", Prev: new("bafyaaa")},
 	}
 	var lt spacecommit.LtHash
-	commit := habitat.NetworkHabitatSpaceDefsCommit{
+	commit := comatproto.ComAtprotoSpaceDefsCommit{
 		Ver:  int64(spacecommit.Version),
 		Rev:  rev2,
 		Data: atdata.Bytes(lt.Sum()),
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		out := habitat.NetworkHabitatSpaceListRepoOpsOutput{Commit: &commit}
+		out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: &commit}
 		if r.URL.Query().Get("since") == "" {
 			out.Ops = ops
 			out.Cursor = rev2
@@ -1247,12 +1247,12 @@ func TestEngineCatchUpListsSince(t *testing.T) {
 
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/xrpc/network.habitat.space.listRepos", r.URL.Path)
+		require.Equal(t, "/xrpc/com.atproto.space.listWriters", r.URL.Path)
 		require.Equal(t, "3l000000000b2", r.URL.Query().Get("cursor"))
-		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{
+		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
 			Cursor: "3l000000000e2",
-			Repos: []habitat.NetworkHabitatSpaceListReposRepo{
-				{Did: "did:plc:missed", RepoRev: "3l000000000d2", Data: atdata.Bytes("hash")},
+			Repos: []any{
+				comatproto.ComAtprotoSpaceDefsRepoWrite{Repo: "did:plc:missed", RepoRev: "3l000000000d2", Data: atdata.Bytes("hash")},
 			},
 		})
 	}))
@@ -1282,7 +1282,7 @@ func TestEngineCatchUpStaysStaleBehindSeen(t *testing.T) {
 
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{
+		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
 			Cursor: "3l000000000c2",
 		})
 	}))
@@ -1312,10 +1312,10 @@ func TestEngineCatchUpFallsBackToFullListing(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{
+		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
 			Cursor: "3l000000000e2",
-			Repos: []habitat.NetworkHabitatSpaceListReposRepo{
-				{Did: "did:plc:a", RepoRev: "aaa", Data: atdata.Bytes("hash")},
+			Repos: []any{
+				comatproto.ComAtprotoSpaceDefsRepoWrite{Repo: "did:plc:a", RepoRev: "aaa", Data: atdata.Bytes("hash")},
 			},
 		})
 	}))

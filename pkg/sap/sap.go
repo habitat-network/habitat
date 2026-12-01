@@ -1,8 +1,8 @@
 // Package sap is a syncing service for habitat permissioned spaces, usable as
 // a library. A caller adds an OAuth session after completing the auth flow;
-// sap then backfills everything the session can see (listSpaces/listRepos),
-// keeps notify registrations with the spaces' hosts fresh, and — when the
-// caller relays a host notification via NotifyWrite / NotifySpaceDeleted —
+// sap then backfills everything the session can see (listSpaces/listWriters),
+// registers for each space's notifications as it authorizes reads of it, and —
+// when the caller relays a host's notifySpaceUpdate via NotifySpaceUpdate —
 // incrementally syncs the affected repo with listRepoOps, verifying each
 // repo's LtHash against the host's MAC-authenticated commit. Repos that fail verification
 // are rebuilt from a full getRepo snapshot. Synced records are delivered
@@ -32,7 +32,6 @@ import (
 	"github.com/habitat-network/habitat/pkg/sap/credential"
 	"github.com/habitat-network/habitat/pkg/sap/migrations"
 	"github.com/habitat-network/habitat/pkg/sap/outbox"
-	"github.com/habitat-network/habitat/pkg/sap/register"
 	"github.com/habitat-network/habitat/pkg/sap/session"
 	"github.com/habitat-network/habitat/pkg/sap/syncer"
 )
@@ -55,18 +54,17 @@ type Config struct {
 	// repo-host read fails for lack of a credential.
 	Directory identity.Directory
 
-	// Endpoint is sap's public base URL. It is the origin sap publishes as its
-	// notify service endpoint in the DID document at /.well-known/did.json,
-	// which is how space hosts find sap to deliver notifyWrite /
-	// notifySpaceDeleted to. When empty, sap does not register for
-	// notifications; the caller must route them some other way.
+	// Endpoint is sap's public base URL. sap registers it with every space it
+	// authorizes reads of (com.atproto.space.authorizeSpaceSync), so space
+	// hosts deliver confirmRegistration and notifySpaceUpdate to it. When
+	// empty, sap does not register for notifications; the caller must route
+	// them some other way.
 	Endpoint string
 
-	// ServiceID is the service fragment sap publishes that endpoint under in
-	// its DID document — the second half of the service identifier space hosts
-	// are given when sap registers with them. When empty, DefaultServiceName
-	// is used. See NewServiceIdentity.
-	ServiceID string
+	// NotifySecret keys the tokens sap registers Endpoint with, which the host
+	// echoes in every notification. Required when Endpoint is set, and stable
+	// across restarts so registrations made before one still verify.
+	NotifySecret []byte
 
 	// Parallelism is the sync worker pool size (default 5).
 	Parallelism int
@@ -87,7 +85,7 @@ type Sap struct {
 	credentials   *credential.Manager
 	crawler       *crawl.Crawler
 	engine        *syncer.Engine
-	registrar     *register.Registrar // nil when Config.Endpoint is empty
+	notifyTokens  *credential.NotifyTokens // nil when Config.Endpoint is empty
 	outbox        *outbox.Store
 	tracer        trace.Tracer
 	crawlInterval time.Duration
@@ -147,20 +145,13 @@ func New(config Config) (*Sap, error) {
 		return nil, fmt.Errorf("create syncer: %w", err)
 	}
 
-	var registrar *register.Registrar
-	// crawl.Notify must stay a typed-nil-free interface value when
-	// registration is disabled.
-	var crawlNotify crawl.Notify
+	var notifyTokens *credential.NotifyTokens
 	if config.Endpoint != "" {
-		service, err := NewServiceIdentity(config.Endpoint, config.ServiceID)
-		if err != nil {
-			return nil, fmt.Errorf("service identity: %w", err)
+		if len(config.NotifySecret) == 0 {
+			return nil, fmt.Errorf("a notify secret is required with an endpoint")
 		}
-		registrar, err = register.New(config.DB, credentials, sessions, service.Ref())
-		if err != nil {
-			return nil, fmt.Errorf("create registrar: %w", err)
-		}
-		crawlNotify = registrar
+		notifyTokens = credential.NewNotifyTokens(config.NotifySecret)
+		credentials.RegisterNotifications(config.Endpoint, notifyTokens)
 	}
 
 	crawler, err := crawl.New(
@@ -169,7 +160,6 @@ func New(config Config) (*Sap, error) {
 		sessions,
 		credentials,
 		engine,
-		crawlNotify,
 		config.Meter,
 		config.Tracer,
 	)
@@ -188,13 +178,13 @@ func New(config Config) (*Sap, error) {
 		credentials:   credentials,
 		crawler:       crawler,
 		engine:        engine,
-		registrar:     registrar,
+		notifyTokens:  notifyTokens,
 		outbox:        ob,
 		crawlInterval: crawlInterval,
 		tracer:        tracer,
 	}
 	// A credential renewal answered SpaceDeleted means the space is gone even
-	// if its notifySpaceDeleted never arrived, so drop it the same way. In the
+	// if its deletion notice never arrived, so drop it the same way. In the
 	// background: the renewal may be part of a sync of that very space.
 	credentials.OnSpaceDeleted(func(ctx context.Context, space habitat_syntax.SpaceURI) {
 		go func() {
@@ -208,7 +198,7 @@ func New(config Config) (*Sap, error) {
 }
 
 // Start runs the background loops (sync engine, crawl resumption and periodic
-// re-crawls, notify registration upkeep) until ctx ends.
+// re-crawls) until ctx ends.
 func (s *Sap) Start(ctx context.Context) error {
 	eg, ctx := errgroup.WithContext(ctx)
 	eg.Go(func() error {
@@ -222,12 +212,6 @@ func (s *Sap) Start(ctx context.Context) error {
 		s.recrawlLoop(ctx)
 		return nil
 	})
-	if s.registrar != nil {
-		eg.Go(func() error {
-			s.registrar.Run(ctx)
-			return nil
-		})
-	}
 	return eg.Wait()
 }
 
@@ -235,7 +219,7 @@ func (s *Sap) Start(ctx context.Context) error {
 // the last crawl are discovered and registered for notifications. A finished
 // crawl restarts from the top, so this also re-lists every already-tracked
 // repo and, via the engine's Check, is what converges a repo whose
-// notifyWrite was dropped rather than leaving it at a stale rev forever.
+// notification was dropped rather than leaving it at a stale rev forever.
 func (s *Sap) recrawlLoop(ctx context.Context) {
 	ticker := time.NewTicker(s.crawlInterval)
 	defer ticker.Stop()
@@ -287,7 +271,7 @@ func (s *Sap) Sessions(ctx context.Context) ([]syntax.DID, error) {
 	return dids, nil
 }
 
-// NotifyWrite reacts to a host's notifyWrite: the repo advanced to rev with
+// NotifyWrite reacts to a host's repoWrite update: the repo advanced to rev with
 // commit hash (sha256 of its LtHash state; may be nil). The repo is synced
 // incrementally and re-verified. spaceRev and prevSpaceRev are the space
 // host's revision pair for the write (empty from hosts that predate them);
@@ -326,8 +310,7 @@ func (s *Sap) TrackSpace(
 	return s.crawler.TrackSpace(ctx, space, did, sessionID)
 }
 
-// NotifySpaceDeleted reacts to a host's notifySpaceDeleted: all local tracking
-// state for the space is dropped.
+// NotifySpaceDeleted drops all local tracking state for a deleted space.
 func (s *Sap) NotifySpaceDeleted(
 	ctx context.Context,
 	spaceURI syntax.URI,
@@ -343,11 +326,6 @@ func (s *Sap) NotifySpaceDeleted(
 		}
 		if err := s.sessions.WithTx(tx).DropSpace(ctx, space); err != nil {
 			return fmt.Errorf("drop space access: %w", err)
-		}
-		if s.registrar != nil {
-			if err := s.registrar.WithTx(tx).DropSpace(ctx, space); err != nil {
-				return fmt.Errorf("drop registration: %w", err)
-			}
 		}
 		return nil
 	})

@@ -9,7 +9,7 @@ import (
 
 	"github.com/ipfs/go-cid"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -18,7 +18,7 @@ import (
 
 func (p *PearServer) GetBlob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params habitat.NetworkHabitatSpaceGetBlobParams
+	var params comatproto.ComAtprotoSpaceGetBlobParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -28,7 +28,7 @@ func (p *PearServer) GetBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, ok = p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
+		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
 		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r)
 	if !ok {

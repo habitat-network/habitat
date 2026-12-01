@@ -157,9 +157,8 @@ func WithPDSForwarding(f *forwarding.PDSForwarding) utils.Opt[TestServer] {
 	}
 }
 
-// WithDirectory supplies the identity directory RegisterNotify resolves
-// service identifiers through, so a test can publish a DID document naming the
-// endpoint its syncer should be delivered to.
+// WithDirectory supplies the identity directory the server resolves members'
+// identities through.
 func WithDirectory(dir identity.Directory) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		o.Directory = dir

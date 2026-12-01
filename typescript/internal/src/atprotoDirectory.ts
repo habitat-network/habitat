@@ -43,7 +43,7 @@ export async function resolveDidToHandle(
 }
 
 // resolveSpaceHost resolves the host that serves a space's records and blobs
-// (network.habitat.space.* — see bluesky-social/proposals#0016). A space
+// (com.atproto.space.* — see bluesky-social/proposals#0016). A space
 // authority resolves like any other account, so this is the `atproto_pds`
 // service on the space owner's DID document. Throws if the DID can't be
 // resolved or declares no PDS.

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { xrpc } from "@atproto/lex";
 import type { DidString } from "@atproto/syntax";
-import { network } from "api";
+import { com } from "api";
 
 const sessionData: { did?: string } = {};
 vi.mock("../src/server/session", () => ({
@@ -37,7 +37,7 @@ const testEnv = {} as Env;
 
 const listSpaces = async () => {
   const agent = await memberSession(testEnv, MEMBER);
-  return xrpc(agent, network.habitat.space.listSpaces.main, { params: {} });
+  return xrpc(agent, com.atproto.space.listSpaces.main, { params: {} });
 };
 
 describe("memberSession", () => {

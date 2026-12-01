@@ -82,7 +82,7 @@ export async function fetchOrgName(
   ).toString();
   try {
     const { value } = await client.call<{ value: { name: string } }>(
-      "network.habitat.space.getRecord",
+      "com.atproto.space.getRecord",
       "GET",
       {
         space: aboutSpace,
@@ -117,14 +117,14 @@ export function orgMembersSpaceUri(orgDid: string): string {
 export async function listMyOrgIds(
   client: HabitatClient,
 ): Promise<DidString[]> {
-  const { spaces } = await client.call<{ spaces: { uri: string }[] }>(
-    "network.habitat.space.listSpaces",
+  const { spaces } = await client.call<{ spaces: { space: string }[] }>(
+    "com.atproto.space.listSpaces",
     "GET",
     { spaceType: "community.opensocial.members" },
   );
   const orgs: DidString[] = [];
   for (const space of spaces) {
-    orgs.push(SpaceRef.parse(space.uri).spaceDid);
+    orgs.push(SpaceRef.parse(space.space).spaceDid);
   }
   return orgs;
 }

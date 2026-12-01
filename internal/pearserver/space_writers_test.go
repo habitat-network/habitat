@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -55,16 +54,6 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		return out.Repos, out.Cursor
 	}
-	listRepos := func() []habitat.NetworkHabitatSpaceListReposRepo {
-		t.Helper()
-		var out habitat.NetworkHabitatSpaceListReposOutput
-		code := httpx_testutil.NewTestXRPCClient(t).Query(
-			ts.Server.ListRepos, url.Values{"space": {uri.String()}}, &out,
-		)
-		require.Equal(t, http.StatusOK, code)
-		return out.Repos
-	}
-
 	repos, before := list(url.Values{})
 	require.Equal(t, []writerView{{"com.atproto.space.defs#repoWrite", owner.String()}}, repos)
 
@@ -76,11 +65,9 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 	)
 	require.Equal(t, http.StatusOK, code)
 
-	// The removal is a new update after the previous space revision, and it
-	// leaves the habitat writer listing.
+	// The removal is a new update after the previous space revision.
 	repos, _ = list(url.Values{"cursor": {before}})
 	require.Equal(t, []writerView{{"com.atproto.space.defs#repoRemoved", owner.String()}}, repos)
-	require.Empty(t, listRepos())
 
 	// Removing a non-writer, or removing twice, changes nothing.
 	for _, repo := range []syntax.DID{owner, "did:plc:stranger"} {
@@ -99,5 +86,4 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 	put()
 	repos, _ = list(url.Values{})
 	require.Equal(t, []writerView{{"com.atproto.space.defs#repoWrite", owner.String()}}, repos)
-	require.Len(t, listRepos(), 1)
 }

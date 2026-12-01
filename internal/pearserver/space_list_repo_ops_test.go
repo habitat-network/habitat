@@ -12,7 +12,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spacecommit"
@@ -67,38 +67,38 @@ func TestServer_ListRepoOps(t *testing.T) {
 				Rev string `json:"rev"`
 			} `json:"commit"`
 		}
-		for _, nsid := range []string{"com.atproto.space.listRepoOps", "network.habitat.space.listRepoOps"} {
-			// Two full pages of two, then a short last page of one.
-			var cursor string
-			var pages []page
-			for {
-				params := url.Values{
-					"space": {uri.String()}, "repo": {owner.String()}, "limit": {"2"},
-				}
-				if cursor != "" {
-					params.Set("cursor", cursor)
-				}
-				req := httptest.NewRequest(http.MethodGet,
-					"/xrpc/"+nsid+"?"+params.Encode(), http.NoBody)
-				res := httpx_testutil.NewTestXRPCClient(t).Do(ts.Server.ListRepoOps, req)
-				require.Equal(t, http.StatusOK, res.Code, res.Body.String())
-				var out page
-				require.NoError(t, json.Unmarshal(res.Body.Bytes(), &out))
-				pages = append(pages, out)
-				if out.Cursor == "" {
-					break
-				}
-				require.Less(t, len(pages), 5, nsid)
-				cursor = out.Cursor
+		nsid := "com.atproto.space.listRepoOps"
+		// Two full pages of two, then a short last page of one.
+		var cursor string
+		var pages []page
+		for {
+			params := url.Values{
+				"space": {uri.String()}, "repo": {owner.String()}, "limit": {"2"},
 			}
-			require.Len(t, pages, 2, nsid)
-			require.Len(t, pages[0].Ops, 2, nsid)
-			require.Len(t, pages[1].Ops, 1, nsid)
-			for i, p := range pages {
-				require.NotNil(t, p.Commit, "%s page %d", nsid, i)
-				require.Equal(t, head, p.Commit.Rev, "%s page %d", nsid, i)
+			if cursor != "" {
+				params.Set("cursor", cursor)
 			}
+			req := httptest.NewRequest(http.MethodGet,
+				"/xrpc/"+nsid+"?"+params.Encode(), http.NoBody)
+			res := httpx_testutil.NewTestXRPCClient(t).Do(ts.Server.ListRepoOps, req)
+			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			var out page
+			require.NoError(t, json.Unmarshal(res.Body.Bytes(), &out))
+			pages = append(pages, out)
+			if out.Cursor == "" {
+				break
+			}
+			require.Less(t, len(pages), 5, nsid)
+			cursor = out.Cursor
 		}
+		require.Len(t, pages, 2, nsid)
+		require.Len(t, pages[0].Ops, 2, nsid)
+		require.Len(t, pages[1].Ops, 1, nsid)
+		for i, p := range pages {
+			require.NotNil(t, p.Commit, "%s page %d", nsid, i)
+			require.Equal(t, head, p.Commit.Rev, "%s page %d", nsid, i)
+		}
+
 	})
 
 	t.Run("lists ops in order", func(t *testing.T) {
@@ -107,7 +107,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		putRecord(t, uri, coll, "k1", map[string]any{"x": 1})
 		putRecord(t, uri, coll, "k2", map[string]any{"x": 2})
 
-		var output habitat.NetworkHabitatSpaceListRepoOpsOutput
+		var output comatproto.ComAtprotoSpaceListRepoOpsOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps, url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}}, &output,
 		)
@@ -127,7 +127,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		uri := newSpace(t, "head-commit")
 		putRecord(t, uri, groupTp, "k1", map[string]any{"x": 1})
 
-		var out habitat.NetworkHabitatSpaceListRepoOpsOutput
+		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps, url.Values{"space": {uri.String()}, "repo": {owner.String()}}, &out,
 		)
@@ -152,19 +152,19 @@ func TestServer_ListRepoOps(t *testing.T) {
 		putRecord(t, uri, coll, "k1", map[string]any{"x": 1})
 		require.NoError(t, store.DeleteRecord(t.Context(), uri, owner, coll, "k1"))
 
-		for _, nsid := range []string{"com.atproto.space.listRepoOps", "network.habitat.space.listRepoOps"} {
-			req := httptest.NewRequest(http.MethodGet, "/xrpc/"+nsid+"?"+url.Values{
-				"space": {uri.String()}, "repo": {owner.String()},
-			}.Encode(), http.NoBody)
-			res := httpx_testutil.NewTestXRPCClient(t).Do(ts.Server.ListRepoOps, req)
-			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
-			var out struct {
-				Ops []map[string]any `json:"ops"`
-			}
-			require.NoError(t, json.Unmarshal(res.Body.Bytes(), &out))
-			require.Len(t, out.Ops, 1, nsid)
-			require.NotContains(t, out.Ops[0], "value", nsid)
+		nsid := "com.atproto.space.listRepoOps"
+		req := httptest.NewRequest(http.MethodGet, "/xrpc/"+nsid+"?"+url.Values{
+			"space": {uri.String()}, "repo": {owner.String()},
+		}.Encode(), http.NoBody)
+		res := httpx_testutil.NewTestXRPCClient(t).Do(ts.Server.ListRepoOps, req)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var out struct {
+			Ops []map[string]any `json:"ops"`
 		}
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &out))
+		require.Len(t, out.Ops, 1, nsid)
+		require.NotContains(t, out.Ops[0], "value", nsid)
+
 	})
 
 	t.Run("since cursor excludes prior ops", func(t *testing.T) {
@@ -175,7 +175,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 
 		client := httpx_testutil.NewTestXRPCClient(t)
 
-		var first habitat.NetworkHabitatSpaceListRepoOpsOutput
+		var first comatproto.ComAtprotoSpaceListRepoOpsOutput
 		client.Query(
 			ts.Server.ListRepoOps,
 			url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}},
@@ -183,7 +183,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		)
 		require.Len(t, first.Ops, 2)
 
-		var second habitat.NetworkHabitatSpaceListRepoOpsOutput
+		var second comatproto.ComAtprotoSpaceListRepoOpsOutput
 		client.Query(
 			ts.Server.ListRepoOps,
 			url.Values{
@@ -203,8 +203,8 @@ func TestServer_ListRepoOps(t *testing.T) {
 		putRecord(t, uri, coll, "k2", map[string]any{"x": 2})
 
 		client := httpx_testutil.NewTestXRPCClient(t)
-		query := func(cursor string) habitat.NetworkHabitatSpaceListRepoOpsOutput {
-			var out habitat.NetworkHabitatSpaceListRepoOpsOutput
+		query := func(cursor string) comatproto.ComAtprotoSpaceListRepoOpsOutput {
+			var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 			params := url.Values{"space": {uri.String()}, "repo": {owner.String()}, "limit": {"1"}}
 			if cursor != "" {
 				params.Set("cursor", cursor)
@@ -232,7 +232,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		coll := syntax.NSID("network.habitat.note")
 		putRecord(t, uri, coll, "k1", map[string]any{"text": "hello"})
 
-		var output habitat.NetworkHabitatSpaceListRepoOpsOutput
+		var output comatproto.ComAtprotoSpaceListRepoOpsOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps, url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}}, &output,
 		)
@@ -249,7 +249,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		coll := syntax.NSID("network.habitat.note")
 		putRecord(t, uri, coll, "k1", map[string]any{"text": "hello"})
 
-		var output habitat.NetworkHabitatSpaceListRepoOpsOutput
+		var output comatproto.ComAtprotoSpaceListRepoOpsOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps,
 			url.Values{

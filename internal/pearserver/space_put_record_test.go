@@ -9,7 +9,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -39,10 +39,10 @@ func TestServer_PutRecord(t *testing.T) {
 		uri := newSpace(t, "roundtrip")
 		client := httpx_testutil.NewTestXRPCClient(t)
 
-		var putOutput habitat.NetworkHabitatSpacePutRecordOutput
+		var putOutput comatproto.ComAtprotoSpacePutRecordOutput
 		putCode := client.Procedure(
 			ts.Server.PutRecord,
-			habitat.NetworkHabitatSpacePutRecordInput{
+			comatproto.ComAtprotoSpacePutRecordInput{
 				Space: uri.String(), Repo: "did:plc:owner",
 				Collection: "network.habitat.note", Rkey: "my-note",
 				Record: map[string]any{"text": "hello"},
@@ -52,7 +52,7 @@ func TestServer_PutRecord(t *testing.T) {
 		require.Equal(t, http.StatusOK, putCode)
 		require.Contains(t, putOutput.Uri, "/network.habitat.note/my-note")
 
-		var getOutput habitat.NetworkHabitatSpaceGetRecordOutput
+		var getOutput comatproto.ComAtprotoSpaceGetRecordOutput
 		getCode := client.Query(
 			ts.Server.GetRecord,
 			url.Values{
@@ -72,11 +72,11 @@ func TestServer_PutRecord(t *testing.T) {
 	t.Run("createRecord generates an rkey and refuses to replace a record", func(t *testing.T) {
 		uri := newSpace(t, "create-record")
 		client := httpx_testutil.NewTestXRPCClient(t)
-		create := func(rkey string) (int, habitat.NetworkHabitatSpacePutRecordOutput) {
-			var out habitat.NetworkHabitatSpacePutRecordOutput
+		create := func(rkey string) (int, comatproto.ComAtprotoSpacePutRecordOutput) {
+			var out comatproto.ComAtprotoSpacePutRecordOutput
 			code := client.Procedure(
 				ts.Server.CreateRecord,
-				habitat.NetworkHabitatSpacePutRecordInput{
+				comatproto.ComAtprotoSpacePutRecordInput{
 					Space: uri.String(), Repo: "did:plc:owner",
 					Collection: "network.habitat.note", Rkey: rkey,
 					Record: map[string]any{"text": "hello"},
@@ -103,7 +103,7 @@ func TestServer_PutRecord(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.PutRecord,
-			habitat.NetworkHabitatSpacePutRecordInput{
+			comatproto.ComAtprotoSpacePutRecordInput{
 				Space: uri.String(), Repo: "did:plc:alice",
 				Collection: "network.habitat.note", Rkey: "test",
 				Record: map[string]any{"x": 1},
@@ -122,7 +122,7 @@ func TestServer_PutRecord(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.PutRecord,
-			habitat.NetworkHabitatSpacePutRecordInput{
+			comatproto.ComAtprotoSpacePutRecordInput{
 				Space: uri.String(), Repo: "did:plc:owner",
 				Collection: "network.habitat.note", Rkey: "my-note",
 				Record: map[string]any{"x": 0.15},

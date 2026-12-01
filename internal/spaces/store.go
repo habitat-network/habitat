@@ -42,7 +42,7 @@ type space struct {
 }
 
 // deletedSpace is a deleted space's tombstone. It outlives the space so that
-// getSpaceCredential keeps answering SpaceDeleted to syncers that missed the
+// authorizeSpaceSync keeps answering SpaceDeleted to syncers that missed the
 // notifySpaceDeleted, and so pending notifySpaceDeleted retries can tell a
 // space that is still deleted from one recreated since. Recreating the space
 // removes it.
@@ -1374,8 +1374,7 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 	if err != nil {
 		return err
 	}
-	// Tell registered syncers the space is gone. The notifier persists and
-	// retries the deliveries; see notify.Deliverer.
+	// Tell registered syncers the space is gone; see notify.Deliverer.
 	s.notifier.NotifySpaceDeleted(ctx, uri)
 	return nil
 }

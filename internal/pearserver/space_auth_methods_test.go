@@ -95,23 +95,3 @@ func TestServer_SpecEndpointsRejectServiceAuth(t *testing.T) {
 		})
 	}
 }
-
-// TestServer_HabitatAliasesKeepServiceAuth pins that the network.habitat.*
-// names of the same handlers still accept service auth, which is how members
-// on another PDS reach them through Atproto-Proxy.
-func TestServer_HabitatAliasesKeepServiceAuth(t *testing.T) {
-	validator := authn.NewValidator(
-		authntest.NewCantHandleMethod(),
-		authntest.NewSuccessMethod(owner),
-		nil,
-		nil,
-		nil,
-	)
-	ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithValidator(validator))
-	req := httptest.NewRequest(
-		http.MethodGet, "/xrpc/network.habitat.space.listSpaces", http.NoBody,
-	)
-	w := httptest.NewRecorder()
-	ts.Server.ListSpaces(w, req)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-}

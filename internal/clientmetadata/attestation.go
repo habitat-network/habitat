@@ -45,7 +45,7 @@ type attestationClaims struct {
 }
 
 // VerifyAttestation verifies a client attestation JWT presented to
-// getSpaceCredential and returns the verified client_id (the attestation's
+// authorizeSpaceSync and returns the verified client_id (the attestation's
 // iss) on success.
 func VerifyAttestation(
 	ctx context.Context,

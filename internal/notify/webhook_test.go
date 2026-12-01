@@ -7,8 +7,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/db/testutil"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
+
+var (
+	space = habitat_syntax.SpaceURI("at:space/did:plc:org/network.habitat.group/s1")
+	repo  = syntax.DID("did:plc:alice")
+)
+
+func newTestStore(t *testing.T) Store {
+	t.Helper()
+	s, err := NewStore(testutil.NewDB(t, Models()))
+	require.NoError(t, err)
+	return s
+}
 
 type webhookDelivery struct {
 	Space  string
@@ -37,7 +53,7 @@ func TestNotifierDeliversWriteAndRemovalToWebhooks(t *testing.T) {
 	require.NoError(t, s.RegisterWebhook(
 		t.Context(), space, srv.URL, "tok", time.Now().Add(time.Hour),
 	))
-	d := NewNotifier(s, http.DefaultClient, &fakeSigner{t: t}).WithWebhookClient(srv.Client())
+	d := NewNotifier(s).WithWebhookClient(srv.Client())
 
 	d.NotifyWrite(t.Context(), space, repo, "3lrev", []byte{1}, "3lspacerev2", "3lspacerev1")
 	w := <-got
@@ -58,7 +74,7 @@ func TestNotifierSendsRegistrationExpiredOnceAfterExpiry(t *testing.T) {
 	srv, got := webhookReceiver(t)
 	now := time.Now()
 	require.NoError(t, s.RegisterWebhook(t.Context(), space, srv.URL, "tok", now.Add(-time.Minute)))
-	d := NewNotifier(s, http.DefaultClient, &fakeSigner{t: t}).WithWebhookClient(srv.Client())
+	d := NewNotifier(s).WithWebhookClient(srv.Client())
 	d.now = func() time.Time { return now }
 
 	d.NotifyWrite(t.Context(), space, repo, "3lrev", nil, "3lspacerev2", "3lspacerev1")
@@ -80,7 +96,7 @@ func TestNotifierDeletionReachesLapsedWebhooks(t *testing.T) {
 	require.NoError(t, s.RegisterWebhook(
 		t.Context(), space, srv.URL, "tok", time.Now().Add(-time.Hour),
 	))
-	d := NewNotifier(s, http.DefaultClient, &fakeSigner{t: t}).WithWebhookClient(srv.Client())
+	d := NewNotifier(s).WithWebhookClient(srv.Client())
 
 	d.NotifySpaceDeleted(t.Context(), space)
 	require.Equal(t,

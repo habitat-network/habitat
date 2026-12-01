@@ -17,7 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/httpsig"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -75,25 +75,25 @@ func TestManagerMintsCachesAndAuthenticates(t *testing.T) {
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.getSpaceCredential":
+		case "/xrpc/com.atproto.space.authorizeSpaceSync":
 			mu.Lock()
 			credCalls++
 			mu.Unlock()
 			// The delegation token travels in the body; the request carries
 			// no auth of its own.
 			require.Empty(t, r.Header.Get("Authorization"))
-			var in habitat.NetworkHabitatSpaceGetSpaceCredentialInput
+			var in comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
 			require.Equal(t, "test-delegation", in.DelegationToken)
-			require.True(t, httpsig.IsP256DIDKey(in.CredentialKid))
+			require.True(t, httpsig.IsP256DIDKey(in.CredentialKey))
 			_ = json.NewEncoder(w).Encode(
-				habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{Credential: "space-cred"})
-		case "/xrpc/network.habitat.space.listRepos":
+				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{Credential: "space-cred"})
+		case "/xrpc/com.atproto.space.listWriters":
 			mu.Lock()
 			repoAuth = r.Header.Get("Authorization")
 			repoRevCalls++
 			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{})
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{})
 		default:
 			t.Fatalf("unexpected path %s", r.URL.Path)
 		}
@@ -116,10 +116,10 @@ func TestManagerMintsCachesAndAuthenticates(t *testing.T) {
 	// A repo-host read through the manager's client carries the credential.
 	client, err := m.ClientForSpace(t.Context(), space)
 	require.NoError(t, err)
-	var out habitat.NetworkHabitatSpaceListReposOutput
+	var out comatproto.ComAtprotoSpaceListWritersOutput
 	require.NoError(t, client.Get(
 		t.Context(),
-		"network.habitat.space.listRepos",
+		"com.atproto.space.listWriters",
 		map[string]any{"space": space.String()},
 		&out,
 	))
@@ -142,11 +142,11 @@ func TestManagerMintsCachesAndAuthenticates(t *testing.T) {
 func TestManagerResolvesHostPerSpace(t *testing.T) {
 	newServer := func(label string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/xrpc/network.habitat.space.getSpaceCredential" {
+			if r.URL.Path != "/xrpc/com.atproto.space.authorizeSpaceSync" {
 				t.Fatalf("unexpected path %s", r.URL.Path)
 			}
 			_ = json.NewEncoder(w).Encode(
-				habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{Credential: "cred-" + label})
+				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{Credential: "cred-" + label})
 		}))
 	}
 	srvA := newServer("a")
@@ -215,7 +215,7 @@ func TestManagerReportsDeletedSpace(t *testing.T) {
 }
 
 // TestManagerAttachesClientAttestation verifies mint signs a
-// getSpaceCredential request's clientAttestation with a JWT that a real
+// authorizeSpaceSync request's clientAttestation with a JWT that a real
 // space authority (clientmetadata's verifier) actually accepts.
 func TestManagerAttachesClientAttestation(t *testing.T) {
 	owner := syntax.DID("did:web:org")
@@ -234,13 +234,13 @@ func TestManagerAttachesClientAttestation(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(oauth.ClientMetadata{ClientID: clientID, JWKS: &jwks})
 	})
 	mux.HandleFunc(
-		"/xrpc/network.habitat.space.getSpaceCredential",
+		"/xrpc/com.atproto.space.authorizeSpaceSync",
 		func(w http.ResponseWriter, r *http.Request) {
-			var in habitat.NetworkHabitatSpaceGetSpaceCredentialInput
+			var in comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
 			clientAttestation = in.ClientAttestation
 			_ = json.NewEncoder(w).Encode(
-				habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{Credential: "space-cred"})
+				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{Credential: "space-cred"})
 		},
 	)
 
@@ -277,7 +277,7 @@ func TestManagerRenewsShortLivedCredentials(t *testing.T) {
 		credCalls++
 		e := exp
 		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{
+		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{
 			Credential: unsignedCred(t, e),
 		})
 	}))
@@ -310,21 +310,21 @@ func TestManagerRefetchesRejectedCredential(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.getSpaceCredential":
+		case "/xrpc/com.atproto.space.authorizeSpaceSync":
 			minted++
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{
 				Credential: unsignedCred(
 					t,
 					time.Now().Add(10*time.Minute).Add(time.Duration(minted)*time.Second),
 				),
 			})
-		case "/xrpc/network.habitat.space.listRepos":
+		case "/xrpc/com.atproto.space.listWriters":
 			// Only the second credential is accepted; the first is "revoked".
 			if minted < 2 {
 				http.Error(w, `{"error":"InvalidToken"}`, http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{})
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{})
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -336,9 +336,9 @@ func TestManagerRefetchesRejectedCredential(t *testing.T) {
 	)
 	client, err := m.ClientForSpace(t.Context(), space)
 	require.NoError(t, err)
-	var out habitat.NetworkHabitatSpaceListReposOutput
+	var out comatproto.ComAtprotoSpaceListWritersOutput
 	require.NoError(t, client.Get(
-		t.Context(), "network.habitat.space.listRepos",
+		t.Context(), "com.atproto.space.listWriters",
 		map[string]any{"space": space.String()}, &out,
 	))
 	require.Equal(t, 2, minted)
@@ -351,19 +351,19 @@ func TestManagerSignsRequestsWithBindingKey(t *testing.T) {
 	var credentialKid string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.getSpaceCredential":
-			var in habitat.NetworkHabitatSpaceGetSpaceCredentialInput
+		case "/xrpc/com.atproto.space.authorizeSpaceSync":
+			var in comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
-			credentialKid = in.CredentialKid
+			credentialKid = in.CredentialKey
 			_ = json.NewEncoder(w).Encode(
-				habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{Credential: "space-cred"})
-		case "/xrpc/network.habitat.space.listRepos":
+				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{Credential: "space-cred"})
+		case "/xrpc/com.atproto.space.listWriters":
 			require.NoError(t, httpsig.VerifyBound(
 				r, credentialKid, "authorization", "atproto-space-audience",
 			))
 			require.Equal(t, "did:web:org", r.Header.Get(httpsig.AudienceHeader))
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{})
-		case "/xrpc/network.habitat.space.getLatestCommit":
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{})
+		case "/xrpc/com.atproto.space.getLatestCommit":
 			// A repo method addresses the repo owner, not the authority.
 			require.NoError(t, httpsig.VerifyBound(
 				r, credentialKid, "authorization", "atproto-space-audience",
@@ -385,15 +385,86 @@ func TestManagerSignsRequestsWithBindingKey(t *testing.T) {
 
 	client, err := m.ClientForSpace(t.Context(), space)
 	require.NoError(t, err)
-	var out habitat.NetworkHabitatSpaceListReposOutput
+	var out comatproto.ComAtprotoSpaceListWritersOutput
 	require.NoError(t, client.Get(
-		t.Context(), "network.habitat.space.listRepos",
+		t.Context(), "com.atproto.space.listWriters",
 		map[string]any{"space": space.String()}, &out,
 	))
 	require.NotEmpty(t, credentialKid)
 	var commit map[string]any
 	require.NoError(t, client.Get(
-		t.Context(), "network.habitat.space.getLatestCommit",
+		t.Context(), "com.atproto.space.getLatestCommit",
 		map[string]any{"space": space.String(), "repo": "did:plc:alice"}, &commit,
 	))
+}
+
+// TestManagerRegistersNotifications covers the notification half of
+// authorizeSpaceSync: every mint registers sap's endpoint with the space's
+// token, Reauthorize mints (and so registers) again, and a host that can't
+// confirm the registration still hands out a credential without one.
+func TestManagerRegistersNotifications(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		notify  []*comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify
+		confirm = true
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/xrpc/com.atproto.space.authorizeSpaceSync", r.URL.Path)
+		var in comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		mu.Lock()
+		defer mu.Unlock()
+		notify = append(notify, in.Notify)
+		if in.Notify != nil && !confirm {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "RegistrationNotConfirmed"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(
+			comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{Credential: "space-cred"})
+	}))
+	t.Cleanup(srv.Close)
+
+	owner := syntax.DID("did:web:org")
+	space := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s1")
+	m := NewManager(
+		dirWithSpaceHost(owner, srv.URL), srv.Client(), stubDelegator{},
+		testAttester(t, "https://sap.example.com"),
+	)
+	tokens := NewNotifyTokens([]byte("secret"))
+	m.RegisterNotifications("https://sap.example.com", tokens)
+
+	require.Equal(t, "space-cred", credToken(t, m, space))
+	require.NoError(t, m.Reauthorize(t.Context(), space))
+	mu.Lock()
+	require.Len(t, notify, 2)
+	for _, n := range notify {
+		require.NotNil(t, n)
+		require.Equal(t, "https://sap.example.com", n.Endpoint)
+		require.Equal(t, tokens.Token(space), n.Token)
+	}
+	notify, confirm = nil, false
+	mu.Unlock()
+
+	require.NoError(t, m.Reauthorize(t.Context(), space))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, notify, 2)
+	require.NotNil(t, notify[0])
+	require.Nil(t, notify[1], "retried without notify")
+}
+
+// TestNotifyTokensAreBoundToSpace pins that a token verifies for the space it
+// was issued for, in either URI form, and for no other space or key.
+func TestNotifyTokensAreBoundToSpace(t *testing.T) {
+	space := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s1")
+	other := habitat_syntax.SpaceURI("at://did:web:org/space/network.habitat.group/s2")
+	tokens := NewNotifyTokens([]byte("secret"))
+	token := tokens.Token(space)
+
+	require.True(t, tokens.Valid(space, token))
+	require.True(t, tokens.Valid(space.AtSpace(), token))
+	require.False(t, tokens.Valid(other, token))
+	require.False(t, NewNotifyTokens([]byte("other")).Valid(space, token))
 }

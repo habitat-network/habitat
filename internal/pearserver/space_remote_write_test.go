@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -23,10 +22,10 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		"$type": "org.atgrp.invite", "createdAt": time.Now().UTC().Format(time.RFC3339),
 	}
 	create := func(space habitat_syntax.SpaceURI, collection string, rec map[string]any) (
-		int, habitat.NetworkHabitatSpacePutRecordOutput,
+		int, comatproto.ComAtprotoSpacePutRecordOutput,
 	) {
-		var out habitat.NetworkHabitatSpacePutRecordOutput
-		code := client.Procedure(ts.Server.CreateRecord, habitat.NetworkHabitatSpacePutRecordInput{
+		var out comatproto.ComAtprotoSpacePutRecordOutput
+		code := client.Procedure(ts.Server.CreateRecord, comatproto.ComAtprotoSpacePutRecordInput{
 			Space: space.String(), Repo: owner.String(), Collection: collection, Record: rec,
 		}, &out)
 		return code, out
@@ -51,10 +50,10 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		require.Equal(t, inbox, due[0].Space)
 		require.Equal(t, owner, due[0].Repo)
 
-		var del habitat.NetworkHabitatSpaceDeleteRecordOutput
+		var del comatproto.ComAtprotoSpaceDeleteRecordOutput
 		code = client.Procedure(
 			ts.Server.DeleteRecord,
-			habitat.NetworkHabitatSpaceDeleteRecordInput{
+			comatproto.ComAtprotoSpaceDeleteRecordInput{
 				Space: inbox.String(), Repo: owner.String(),
 				Collection: "org.atgrp.invite", Rkey: uri.Rkey().String(),
 			},
@@ -67,10 +66,10 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 
 	t.Run("clearRecords revokes the caller's invites", func(t *testing.T) {
 		remote := habitat_syntax.ConstructSpaceURI("did:plc:clearee", "org.atgrp.inbox", "self")
-		var out habitat.NetworkHabitatSpacePutRecordOutput
+		var out comatproto.ComAtprotoSpacePutRecordOutput
 		require.Equal(t, http.StatusOK, client.Procedure(
 			ts.Server.CreateRecord,
-			habitat.NetworkHabitatSpacePutRecordInput{
+			comatproto.ComAtprotoSpacePutRecordInput{
 				Space: remote.String(), Repo: owner.String(),
 				Collection: "org.atgrp.invite", Record: invite,
 			}, &out))
@@ -97,12 +96,12 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 
 	t.Run("putRecord replaces a record and createRecord refuses to", func(t *testing.T) {
 		put := func(rec map[string]any, create bool) int {
-			var out habitat.NetworkHabitatSpacePutRecordOutput
+			var out comatproto.ComAtprotoSpacePutRecordOutput
 			handler := ts.Server.PutRecord
 			if create {
 				handler = ts.Server.CreateRecord
 			}
-			return client.Procedure(handler, habitat.NetworkHabitatSpacePutRecordInput{
+			return client.Procedure(handler, comatproto.ComAtprotoSpacePutRecordInput{
 				Space: inbox.String(), Repo: owner.String(),
 				Collection: "org.atgrp.invite", Rkey: "3kzzzzzzzzzzz", Record: rec,
 			}, &out)
@@ -120,10 +119,10 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 	})
 
 	t.Run("deleting a record that isn't there is not found", func(t *testing.T) {
-		var del habitat.NetworkHabitatSpaceDeleteRecordOutput
+		var del comatproto.ComAtprotoSpaceDeleteRecordOutput
 		code := client.Procedure(
 			ts.Server.DeleteRecord,
-			habitat.NetworkHabitatSpaceDeleteRecordInput{
+			comatproto.ComAtprotoSpaceDeleteRecordInput{
 				Space: inbox.String(), Repo: owner.String(),
 				Collection: "org.atgrp.invite", Rkey: "3kyyyyyyyyyyy",
 			},
@@ -133,11 +132,11 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 	})
 
 	t.Run("applyWrites writes an invite too", func(t *testing.T) {
-		var out habitat.NetworkHabitatSpaceApplyWritesOutput
-		code := client.Procedure(ts.Server.ApplyWrites, habitat.NetworkHabitatSpaceApplyWritesInput{
+		var out comatproto.ComAtprotoSpaceApplyWritesOutput
+		code := client.Procedure(ts.Server.ApplyWrites, comatproto.ComAtprotoSpaceApplyWritesInput{
 			Space: inbox.String(), Repo: owner.String(),
 			Writes: []any{map[string]any{
-				"$type":      "network.habitat.space.applyWrites#create",
+				"$type":      "com.atproto.space.applyWrites#create",
 				"collection": "org.atgrp.invite", "value": invite,
 			}},
 		}, &out)

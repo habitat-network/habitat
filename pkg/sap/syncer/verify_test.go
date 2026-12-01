@@ -14,7 +14,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -137,7 +137,7 @@ func (h *macHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := h.commit.ToXRPC()
-	_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListRepoOpsOutput{Commit: &c})
+	_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: &c})
 }
 
 // rotatingDir is a directory whose Purge publishes the next KEM key, as a

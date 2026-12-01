@@ -15,11 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bluesky-social/indigo/atproto/atdata"
-	"github.com/bluesky-social/indigo/atproto/auth"
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/habitat-network/habitat/internal/did"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/pkg/sap"
@@ -39,21 +36,8 @@ var hopByHopHeaders = []string{
 }
 
 type server struct {
-	sap             *sap.Sap
-	oauthClient     *oauth.ClientApp
-	notifyValidator *auth.ServiceAuthValidator // verifies incoming notifyWrite deliveries
-
-	// endpoint is sap's public base URL, published as the serviceEndpoint of
-	// the notify service in handleDIDDoc's DID document.
-	endpoint string
-	// service is how sap names itself to space hosts: the did:web DID it
-	// serves that document under, plus the service fragment within it. Space
-	// hosts are given service.Ref() as their notifyWrite subscriber, and
-	// address the deliveries they make to it.
-	service sap.ServiceIdentity
-	// didDoc serves that document, publishing endpoint as the notify service
-	// endpoint under service's fragment.
-	didDoc http.Handler
+	sap         *sap.Sap
+	oauthClient *oauth.ClientApp
 
 	// outboxPingPeriod/PongWait/WriteWait configure handleOutboxChannel's
 	// liveness checks (see their defaults in websocket.go). Tests shrink
@@ -75,32 +59,16 @@ type server struct {
 	httpClient          *http.Client
 }
 
-// NewSapServer builds sap's HTTP surface. endpoint is sap's own public base URL
-// (the same value passed as sap.Config.Endpoint) and service is the identity it
-// publishes that URL under — endpoint is what space hosts deliver to, and
-// service.Ref() is what they address the service-auth JWT to.
+// NewSapServer builds sap's HTTP surface.
 func NewSapServer(
 	sapInstance *sap.Sap,
 	oauthClient *oauth.ClientApp,
-	endpoint string,
-	service sap.ServiceIdentity,
 	clientMetadata ConfiguredClientMetadata,
 	identityResolverURL string,
 ) *server {
 	return &server{
-		sap:         sapInstance,
-		oauthClient: oauthClient,
-		notifyValidator: &auth.ServiceAuthValidator{
-			Dir:      oauthClient.Dir,
-			Audience: service.Ref(),
-		},
-		endpoint: endpoint,
-		service:  service,
-		// A syncer publishes a service endpoint and no keys, so the document is
-		// built from the same identity the service identifier names.
-		didDoc: did.NewHandler(
-			did.New(service.DID).Syncer(service.Name, endpoint).Build(),
-		),
+		sap:              sapInstance,
+		oauthClient:      oauthClient,
 		outboxPingPeriod: defaultOutboxPingPeriod,
 		outboxPongWait:   defaultOutboxPongWait,
 		outboxWriteWait:  defaultOutboxWriteWait,
@@ -110,20 +78,6 @@ func NewSapServer(
 		identityResolverURL: strings.TrimSuffix(identityResolverURL, "/"),
 		httpClient:          httpx.NewClient(),
 	}
-}
-
-// handleDIDDoc serves sap's DID document, telling a space host where to deliver
-// this instance's notifyWrite calls.
-//
-// It declares no verification method: sap is a subscriber, never a caller — a
-// space host signs the delivery JWT with the space authority's key, and verifies
-// sap's tokens (in the other direction) against the space authority's published
-// key, so sap has nothing to sign with.
-//
-// This is served on the public listener, since space hosts resolve it over the
-// public network.
-func (s *server) handleDIDDoc(w http.ResponseWriter, r *http.Request) {
-	s.didDoc.ServeHTTP(w, r)
 }
 
 var (
@@ -313,126 +267,6 @@ func (s *server) handleRecrawl(w http.ResponseWriter, r *http.Request) {
 
 	s.sap.Recrawl(r.Context(), did, sessionID)
 	w.WriteHeader(http.StatusAccepted)
-}
-
-// handleNotifyWrite receives network.habitat.space.notifyWrite deliveries —
-// the callback a space host makes (internal/notify.Deliverer) to every
-// endpoint sap has registered via registerNotify (see pkg/sap/register) —
-// and forwards them into Sap.NotifyWrite so the corresponding repo gets
-// synced (and, for chalk's docs collection, lands in the outbox) right away
-// instead of waiting for the next full crawl.
-func (s *server) handleNotifyWrite(w http.ResponseWriter, r *http.Request) {
-	tokenStr, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		http.Error(w, "missing bearer token", http.StatusUnauthorized)
-		return
-	}
-	nsid := syntax.NSID("network.habitat.space.notifyWrite")
-	if _, err := s.notifyValidator.Validate(r.Context(), tokenStr, &nsid); err != nil {
-		http.Error(w, fmt.Sprintf("invalid service auth: %s", err), http.StatusUnauthorized)
-		return
-	}
-
-	var req struct {
-		Space   string       `json:"space"`
-		Repo    string       `json:"repo"`
-		Rev     string       `json:"rev"`
-		RepoRev string       `json:"repoRev"`
-		Data    atdata.Bytes `json:"data"`
-		// SpaceRev and PrevSpaceRev are the space host's revision sequence;
-		// absent from hosts that predate it.
-		SpaceRev     string `json:"spaceRev"`
-		PrevSpaceRev string `json:"prevSpaceRev"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return
-	}
-	spaceURI, err := syntax.ParseURI(req.Space)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("parse space: %s", err), http.StatusBadRequest)
-		return
-	}
-	repoDID, ok := httpx.ParseDIDInput(r.Context(), w, req.Repo, "repo")
-	if !ok {
-		return
-	}
-	// Prefer repoRev, the field the lexicon now requires; fall back to the
-	// deprecated rev so hosts that predate the rename still sync.
-	repoRev := req.RepoRev
-	if repoRev == "" {
-		repoRev = req.Rev
-	}
-	rev, err := syntax.ParseTID(repoRev)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("parse rev: %s", err), http.StatusBadRequest)
-		return
-	}
-
-	var spaceRev, prevSpaceRev syntax.TID
-	if req.SpaceRev != "" {
-		if spaceRev, err = syntax.ParseTID(req.SpaceRev); err != nil {
-			http.Error(w, fmt.Sprintf("parse spaceRev: %s", err), http.StatusBadRequest)
-			return
-		}
-	}
-	if req.PrevSpaceRev != "" {
-		if prevSpaceRev, err = syntax.ParseTID(req.PrevSpaceRev); err != nil {
-			http.Error(w, fmt.Sprintf("parse prevSpaceRev: %s", err), http.StatusBadRequest)
-			return
-		}
-	}
-
-	if err := s.sap.NotifyWrite(
-		r.Context(), spaceURI, repoDID, rev, req.Data, spaceRev, prevSpaceRev,
-	); err != nil {
-		http.Error(w, fmt.Sprintf("notify write: %s", err), http.StatusInternalServerError)
-		return
-	}
-	httpx.WriteJSON(r.Context(), w, map[string]string{})
-}
-
-// handleNotifySpaceDeleted receives network.habitat.space.notifySpaceDeleted
-// deliveries and drops everything sap holds for the space. The space host
-// retries a delivery until it gets a success or a permanent error, so a
-// failure to drop answers 500 to have it retried, and a space sap doesn't
-// track succeeds: deliveries can repeat.
-func (s *server) handleNotifySpaceDeleted(w http.ResponseWriter, r *http.Request) {
-	tokenStr, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		http.Error(w, "missing bearer token", http.StatusUnauthorized)
-		return
-	}
-	nsid := syntax.NSID("network.habitat.space.notifySpaceDeleted")
-	iss, err := s.notifyValidator.Validate(r.Context(), tokenStr, &nsid)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("invalid service auth: %s", err), http.StatusUnauthorized)
-		return
-	}
-
-	var req struct {
-		Space string `json:"space"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return
-	}
-	space, ok := httpx.ParseSpaceURIInput(r.Context(), w, req.Space, "space")
-	if !ok {
-		return
-	}
-	// Only the space's authority may delete it; anyone else could otherwise
-	// wipe sap's copy of a space they merely know the URI of.
-	if iss.String() != space.SpaceAuthority().String() {
-		http.Error(w, "issuer is not the space authority", http.StatusForbidden)
-		return
-	}
-
-	if err := s.sap.NotifySpaceDeleted(r.Context(), space.URI()); err != nil {
-		http.Error(w, fmt.Sprintf("notify space deleted: %s", err), http.StatusInternalServerError)
-		return
-	}
-	httpx.WriteJSON(r.Context(), w, map[string]string{})
 }
 
 func (s *server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
