@@ -22,12 +22,18 @@ export const PDS_ACCOUNTS = {
     password: "alice-e2e-password",
   },
   bob: { handle: `bob.${PDS_HANDLE_DOMAIN}`, password: "bob-e2e-password" },
-  // The Habitat app's tests (chalk-docs, apps-deploy) sign in as carol and
-  // put her in groups; the web client's tests expect alice and bob in none,
-  // since their sign-in lands on the first group they belong to.
+  // The Habitat app's tests sign in as carol (chalk-docs) and grace
+  // (apps-deploy) and put them in groups; the web client's tests expect alice
+  // and bob in none, since their sign-in lands on the first group they belong
+  // to. Each test has its own account: the two run in parallel, and a second
+  // sign-in as the same account deletes the first one's session.
   carol: {
     handle: `carol.${PDS_HANDLE_DOMAIN}`,
     password: "carol-e2e-password",
+  },
+  grace: {
+    handle: `grace.${PDS_HANDLE_DOMAIN}`,
+    password: "grace-e2e-password",
   },
   // The group tests (tests/groups.spec.ts) switch between these: dave creates
   // a group and invites erin and frank. They are their own accounts so that

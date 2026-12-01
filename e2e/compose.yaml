@@ -115,6 +115,7 @@ services:
           - alice.pds.habitat-e2e.dev
           - bob.pds.habitat-e2e.dev
           - carol.pds.habitat-e2e.dev
+          - grace.pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev
           - frank.pds.habitat-e2e.dev

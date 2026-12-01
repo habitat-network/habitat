@@ -14,14 +14,14 @@ test("a member deploys the example app and loads it", async ({
   chalk,
   pdsAccounts,
 }) => {
-  // carol, not alice or bob: the web client's tests sign in as them and
+  // grace, not alice or bob: the web client's tests sign in as them and
   // expect them to belong to no group.
-  const carol = pdsAccounts.carol;
+  const grace = pdsAccounts.grace;
   const name = `Hello ${Date.now().toString(36)}`;
 
   await test.step("sign in and create a group, linked from the start", async () => {
-    await chalk.signIn(carol);
-    await chalk.createGroup("E2E Apps", carol);
+    await chalk.signIn(grace);
+    await chalk.createGroup("E2E Apps", grace);
     await expect(
       page.getByRole("button", { name: "Connect group" }),
     ).toHaveCount(0);
