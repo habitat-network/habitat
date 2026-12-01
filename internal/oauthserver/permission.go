@@ -7,6 +7,8 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/bradenaw/juniper/xmaps"
+
+	"github.com/habitat-network/habitat/internal/spacescope"
 )
 
 type scopeResource string
@@ -119,6 +121,26 @@ func scopeMatch(granted, required permission) bool {
 	) == 0
 }
 
+// scopeStrategySelf stands in for the granting account when space: scopes are
+// compared: a scope that leaves its authority unset means "self", and both
+// sides of a comparison are about the same account, so any fixed DID works.
+const scopeStrategySelf = syntax.DID("did:web:self.invalid")
+
+// spaceScopeGranted reports whether a space: scope in haystack permits
+// everything required does. Space scopes are compared by meaning rather than
+// text: the group host narrows a session's scopes to its roles (see
+// atgrp.narrowScopes), and each narrowed scope must still read as within what
+// the client registered, or the session's refresh is refused.
+func spaceScopeGranted(haystack []string, required spacescope.Grant) bool {
+	for _, scope := range haystack {
+		granted, ok, err := spacescope.Parse(scope, scopeStrategySelf)
+		if ok && err == nil && granted.Subsumes(required) {
+			return true
+		}
+	}
+	return false
+}
+
 func scopeStrategy(haystack []string, needle string) bool {
 	// Exact match for scopes like "atproto" that don't follow the
 	// Habitat permission format (org:namespace).
@@ -126,6 +148,10 @@ func scopeStrategy(haystack []string, needle string) bool {
 		if s == needle {
 			return true
 		}
+	}
+
+	if required, ok, err := spacescope.Parse(needle, scopeStrategySelf); ok {
+		return err == nil && spaceScopeGranted(haystack, required)
 	}
 
 	requiredP, err := permissionFromScope(needle)

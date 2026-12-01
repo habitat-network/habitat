@@ -176,3 +176,18 @@ func TestScopesStrategy(t *testing.T) {
 		require.True(t, ok)
 	})
 }
+
+func TestScopeStrategySpaceScopes(t *testing.T) {
+	client := []string{
+		"atproto",
+		"transition:generic",
+		"space:*?authority=*&action=read",
+		"space:*?authority=*&collection=*&manage=create&manage=update&manage=delete",
+	}
+	require.True(t, scopeStrategy(client,
+		"space:*?action=create&collection=%2A&manage=create&manage=update&manage=delete"))
+	require.True(t, scopeStrategy(client,
+		"space:org.atgrp.inbox?action=read_self&authority=%2A&skey=self"))
+	require.False(t, scopeStrategy(client[:3], "space:*?action=create&collection=%2A"))
+	require.False(t, scopeStrategy(client, "space:not an nsid"))
+}

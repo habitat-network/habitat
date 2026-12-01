@@ -128,3 +128,48 @@ func TestReadAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestGrantSubsumes(t *testing.T) {
+	parse := func(scope string) spacescope.Grant {
+		t.Helper()
+		g, ok, err := spacescope.Parse(scope, org)
+		require.NoError(t, err)
+		require.True(t, ok)
+		return g
+	}
+	write := parse("space:*?authority=*&collection=*&manage=create&manage=update&manage=delete")
+	read := parse("space:*?authority=*&action=read")
+
+	// The narrowed scopes an org.atgrp group session is issued (see
+	// atgrp.narrowScopes) are all within the app's requested write grant.
+	for _, narrowed := range []string{
+		"space:*?action=create&collection=%2A&manage=create&manage=update&manage=delete",
+		"space:*?action=read&manage=create&manage=update&manage=delete",
+		"space:org.atgrp.inbox?action=create&authority=%2A&collection=org.atgrp.invite&skey=self",
+		"space:org.atgrp.inbox?action=read_self&authority=%2A&skey=self",
+		"space:org.atgrp.members?action=update&collection=org.atgrp.membership&manage=create&skey=self",
+	} {
+		require.True(t, write.Subsumes(parse(narrowed)), narrowed)
+	}
+	require.True(t, read.Subsumes(parse("space:org.atgrp.inbox?action=read_self&authority=%2A")))
+
+	for _, wider := range []string{
+		// read grants no writes or space management
+		"space:*?authority=*&action=create&collection=*",
+		"space:*?authority=*&action=read&manage=create",
+	} {
+		require.False(t, read.Subsumes(parse(wider)), wider)
+	}
+	// A grant on self's spaces doesn't reach another authority's.
+	require.False(t, parse("space:*?action=read").Subsumes(
+		parse("space:*?authority=did:web:other.example&action=read")))
+	// Writes are bounded by collection.
+	invites := parse("space:org.atgrp.inbox?collection=org.atgrp.invite")
+	require.False(
+		t,
+		invites.Subsumes(
+			parse("space:org.atgrp.inbox?action=create&collection=org.atgrp.membership"),
+		),
+	)
+	require.False(t, invites.Subsumes(parse("space:*?action=create&collection=org.atgrp.invite")))
+}
