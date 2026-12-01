@@ -2,10 +2,6 @@ import type { OAuthSession } from "@atproto/oauth-client";
 import type { LexValue } from "@atproto/lex";
 import type { DidString } from "@atproto/syntax";
 
-// EmailDomainNotFoundError is thrown by startLogin when a work email can't be
-// resolved to an identity, i.e. its domain isn't mapped to any org.
-export class EmailDomainNotFoundError extends Error {}
-
 // OAuthAppState rides through the OAuth round-trip in the `state` param and
 // tells /oauth/callback which flow just finished: a member signing in, or a
 // signed-in member connecting an org (see startOrgConnect in functions.ts).
@@ -19,47 +15,6 @@ export type OAuthAppState =
   | { kind: "org"; orgDid: string; memberDid: DidString }
   | { kind: "manage"; orgDid: string; memberDid: DidString }
   | { kind: "create"; memberDid: DidString };
-
-// isDidNotFound reports whether err, or anything in its cause chain, carries
-// the XRPC error DidNotFound — what the Habitat identity resolver returns for
-// a work email at an unmapped domain (same check as internal's AuthForm). The
-// OAuth client wraps resolver failures, so it's usually a cause.
-function isDidNotFound(err: unknown): boolean {
-  for (let e = err; e instanceof Error; e = e.cause) {
-    if ((e as { xrpcError?: unknown }).xrpcError === "DidNotFound") {
-      return true;
-    }
-  }
-  return false;
-}
-
-// startLogin begins an atproto OAuth flow for loginHint (a handle, DID, or
-// work email — the Habitat identity resolver accepts all three, minting an
-// identity for a work email at a mapped domain), returning the
-// authorization URL the browser should be sent to next. pear redirects back
-// to /oauth/callback once it completes.
-export async function startLogin(
-  env: Env,
-  loginHint: string,
-  state: OAuthAppState = { kind: "member" },
-): Promise<string> {
-  const { createOAuthClient, scopeFor } = await import("./oauth");
-  try {
-    const url = await createOAuthClient(env).authorize(loginHint, {
-      scope: scopeFor(state.kind),
-      state: JSON.stringify(state),
-    });
-    return url.toString();
-  } catch (err) {
-    if (loginHint.includes("@") && isDidNotFound(err)) {
-      throw new EmailDomainNotFoundError(
-        err instanceof Error ? err.message : String(err),
-        { cause: err },
-      );
-    }
-    throw err;
-  }
-}
 
 // instanceProxy returns the Atproto-Proxy target that routes a Habitat
 // method (network.habitat.*) from the session's own server to this app's

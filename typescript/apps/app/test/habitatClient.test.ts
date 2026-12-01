@@ -12,65 +12,16 @@ import { warmHabitat } from "./warmHabitat";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import {
-  EmailDomainNotFoundError,
   createHabitatClient,
   instanceProxy,
-  startLogin,
 } from "../src/server/habitatClient";
 import { SessionExpired } from "../src/server/effect/errors";
-import { authorize } from "./fakeOAuth";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
 beforeAll(warmHabitat, 60_000);
 
 const testEnv = env;
-
-describe("startLogin", () => {
-  beforeEach(() => authorize.mockClear());
-
-  it("authorizes the login hint as a member sign-in, returning the authorization URL", async () => {
-    const url = await startLogin(testEnv, "alice.test");
-    expect(url).toBe("https://pear.test/oauth/authorize");
-    expect(authorize).toHaveBeenCalledWith("alice.test", {
-      scope: "atproto",
-      state: JSON.stringify({ kind: "member" }),
-    });
-  });
-
-  it("carries an org connect's state through the round-trip", async () => {
-    const state = {
-      kind: "org" as const,
-      orgDid: "did:web:org.example",
-      memberDid: "did:plc:member1",
-    };
-    await startLogin(testEnv, "did:web:org.example", state);
-    expect(authorize).toHaveBeenCalledWith("did:web:org.example", {
-      scope: "atproto",
-      state: JSON.stringify(state),
-    });
-  });
-
-  it("throws EmailDomainNotFoundError when a work email's domain isn't mapped", async () => {
-    // The OAuth client wraps the identity resolver's error, so DidNotFound
-    // arrives as a cause.
-    const resolverError = Object.assign(new Error("not found"), {
-      xrpcError: "DidNotFound",
-    });
-    authorize.mockRejectedValueOnce(
-      new Error("resolve failed", { cause: resolverError }),
-    );
-    await expect(startLogin(testEnv, "bob@gmail.com")).rejects.toBeInstanceOf(
-      EmailDomainNotFoundError,
-    );
-  });
-
-  it("rethrows other failures as they are", async () => {
-    const boom = new Error("boom");
-    authorize.mockRejectedValueOnce(boom);
-    await expect(startLogin(testEnv, "alice.test")).rejects.toBe(boom);
-  });
-});
 
 describe("createHabitatClient", () => {
   const server = setupServer();
