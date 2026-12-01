@@ -13,7 +13,12 @@ import {
   vi,
 } from "vitest";
 import { deleteConnectedOrg, getDb, upsertConnectedOrg } from "@/db";
-import { AppEnv, Habitat, makeHabitat } from "@/server/effect/services";
+import {
+  AppEnv,
+  Database,
+  Habitat,
+  makeHabitat,
+} from "@/server/effect/services";
 import { createGroupSpace } from "@/server/groupSpaces";
 import {
   deleteGroupRecord,
@@ -68,12 +73,13 @@ function answer(respond: (path: string) => Response | undefined = () => {}) {
   );
 }
 
-const run = <A, E>(effect: Effect.Effect<A, E, AppEnv | Habitat>) =>
+const run = <A, E>(effect: Effect.Effect<A, E, AppEnv | Database | Habitat>) =>
   Effect.runPromiseExit(
     effect.pipe(
       Effect.provide(
         Layer.mergeAll(
           Layer.succeed(AppEnv, env),
+          Layer.succeed(Database, getDb(env)),
           Layer.succeed(Habitat, makeHabitat(env)),
         ),
       ),

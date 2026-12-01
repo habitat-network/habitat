@@ -154,10 +154,3 @@ export function createOAuthClient(env: Env, manager?: string) {
       : undefined,
   });
 }
-
-// resolveIdentity looks a handle or DID up the way sign-in does (see
-// createOAuthClient), so a handle the member types to invite someone resolves
-// through the same resolver that signs them in.
-export async function resolveIdentity(env: Env, identifier: string) {
-  return createOAuthClient(env).identityResolver.resolve(identifier);
-}

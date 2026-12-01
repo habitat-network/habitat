@@ -9,8 +9,7 @@ import {
   requireOrg,
 } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
-import { createOAuthClient } from "@/server/oauth";
-import { AppEnv, asManager, Database } from "@/server/effect/services";
+import { asManager, Database, OAuth } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable, withSpaceReader } from "@/server/spaceReads";
 import {
@@ -81,7 +80,7 @@ export const disconnectOrg = createServerFn({ method: "POST" })
       "groups.disconnect",
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
-        const env = yield* AppEnv;
+        const oauth = yield* OAuth;
         const db = yield* Database;
         const connector = yield* Effect.promise(() => orgConnectedBy(db, org));
         if (connector !== undefined && connector !== did) {
@@ -92,7 +91,7 @@ export const disconnectOrg = createServerFn({ method: "POST" })
         }
         const revoke = (manager?: string) =>
           Effect.tryPromise(() =>
-            createOAuthClient(env, manager).revoke(org),
+            (manager ? oauth.forManager(manager) : oauth).revoke(org),
           ).pipe(
             // A session that's already gone is what was asked for.
             Effect.catch((e) =>

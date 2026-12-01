@@ -11,7 +11,8 @@ import {
 } from "@/db";
 import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable } from "@/server/spaceReads";
-import { AppEnv, Database, Habitat } from "./services";
+import { OrgStreams } from "@/server/stream";
+import { Database, Habitat } from "./services";
 
 // Request-scoped services: what runEffect (./run.ts) reads off the request
 // before running a server function's Effect.
@@ -128,19 +129,23 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
 export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
   const did = yield* currentMember;
   const db = yield* Database;
-  const env = yield* AppEnv;
+  const streams = yield* OrgStreams;
   const found = yield* confirmedMemberships(did);
   yield* Effect.promise(() => reconcileMemberships(db, did, found));
-  // Imported lazily: the stream pulls in the sinks, which reach back into
-  // the modules that import this one.
-  yield* Effect.tryPromise(async () => {
-    const { followOrg } = await import("@/server/stream");
-    const connected = await connectedOrgNames(
+  yield* Effect.tryPromise(() =>
+    connectedOrgNames(
       db,
       found.map((f) => f.orgDid),
-    );
-    await Promise.all([...connected.keys()].map((org) => followOrg(env, org)));
-  }).pipe(Effect.catch((e) => Effect.logWarning("following groups failed", e)));
+    ),
+  ).pipe(
+    Effect.flatMap((connected) =>
+      Effect.forEach([...connected.keys()], (org) => streams.follow(org), {
+        concurrency: "unbounded",
+        discard: true,
+      }),
+    ),
+    Effect.catch((e) => Effect.logWarning("following groups failed", e)),
+  );
   return found.map((f) => f.orgDid as DidString);
 });
 
@@ -174,19 +179,16 @@ export const myOrgs = Effect.fn("myOrgs")(function* () {
 export const requireOrg = Effect.fn("requireOrg")(function* (org: string) {
   const did = yield* currentMember;
   const db = yield* Database;
-  const env = yield* AppEnv;
-  // Imported lazily: the stream pulls in the sinks, which reach back into
-  // the modules that import this one.
-  const state = yield* Effect.tryPromise(async () => {
-    const { followOrg } = await import("@/server/stream");
-    return followOrg(env, org);
-  }).pipe(
-    Effect.catch((e) =>
-      Effect.logWarning("following group failed", e).pipe(
-        Effect.as("behind" as const),
+  const streams = yield* OrgStreams;
+  const state = yield* streams
+    .follow(org)
+    .pipe(
+      Effect.catch((e) =>
+        Effect.logWarning("following group failed", e).pipe(
+          Effect.as("behind" as const),
+        ),
       ),
-    ),
-  );
+    );
   const synced =
     state === "live" && (yield* Effect.promise(() => isMemberOf(db, org, did)));
   if (!synced) {

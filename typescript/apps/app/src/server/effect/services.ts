@@ -25,10 +25,9 @@ import { HabitatError, messageOf, NotManaging, SessionExpired } from "./errors";
 export { messageOf };
 
 // The services every server-side Effect in the app can ask for. AppEnv and
-// Database are built once per isolate from the Worker's bindings (see
-// ./run.ts's runtime); OAuth and Habitat once per request (see
-// withRequestServices), as is anything else request-scoped (the session
-// cookie, the signed-in member).
+// Database are built once per isolate from the Worker's bindings; OAuth and
+// Habitat once per request, as is anything else request-scoped (the session
+// cookie, the signed-in member). ./layers.ts composes them.
 
 // AppEnv is the Worker's bindings and vars.
 export class AppEnv extends Context.Service<AppEnv, Env>()("app/AppEnv") {
@@ -46,16 +45,40 @@ export class Database extends Context.Service<Database, Db>()("app/Database") {
 }
 
 // OAuth is the app's atproto OAuth client of the Habitat instance, for
-// signing in and out. Calls made as a signed-in session go through its
-// SessionHost instead (see Habitat).
-export class OAuth extends Context.Service<
-  OAuth,
-  Pick<OAuthClient, "authorize" | "callback" | "revoke">
->()("app/OAuth") {
+// signing in and out and for resolving identities the way sign-in does.
+// Calls made as a signed-in session go through its SessionHost instead (see
+// Habitat). It is request-scoped (see RequestLayer in ./layers.ts), and its
+// client is only built when something uses it.
+export interface OAuthService {
+  readonly authorize: OAuthClient["authorize"];
+  readonly callback: OAuthClient["callback"];
+  readonly revoke: OAuthClient["revoke"];
+  // identityResolver resolves a handle or DID the way sign-in does, so the
+  // test bed's direct resolution (APP_HANDLE_RESOLVER) applies everywhere.
+  readonly identityResolver: OAuthClient["identityResolver"];
+  // forManager is the client whose sessions are the group sessions member
+  // authorized (see createOAuthClient), for finishing or revoking one.
+  readonly forManager: (
+    member: string,
+  ) => Pick<OAuthClient, "callback" | "revoke">;
+}
+
+export class OAuth extends Context.Service<OAuth, OAuthService>()("app/OAuth") {
   static readonly layer = Layer.effect(
     OAuth,
     Effect.gen(function* () {
-      return createOAuthClient(yield* AppEnv);
+      const env = yield* AppEnv;
+      let client: OAuthClient | undefined;
+      const get = () => (client ??= createOAuthClient(env));
+      return OAuth.of({
+        authorize: (...args) => get().authorize(...args),
+        callback: (...args) => get().callback(...args),
+        revoke: (...args) => get().revoke(...args),
+        get identityResolver() {
+          return get().identityResolver;
+        },
+        forManager: (member) => createOAuthClient(env, member),
+      });
     }),
   );
 }
@@ -119,6 +142,9 @@ export interface HabitatService {
   // client is the same service as a Promise-based HabitatClient for the DID,
   // for the code that isn't written as Effects (the doc helpers, comments).
   readonly client: (did: string) => HabitatClient;
+  // forManager is the same service calling through the group sessions
+  // member authorized (see asManager) instead of the app's own sessions.
+  readonly forManager: (member: string) => HabitatService;
 }
 
 export class Habitat extends Context.Service<Habitat, HabitatService>()(
@@ -142,29 +168,27 @@ export const asManager = Effect.fn("asManager")(function* (
   member: string,
   org: string,
 ) {
-  const env = yield* AppEnv;
-  const managing = makeHabitat(env, member);
+  const habitat = yield* Habitat;
+  const managing = habitat.forManager(member);
   const restored = yield* managing.status(org).pipe(
     Effect.as(true),
     Effect.orElseSucceed(() => false),
   );
   if (restored) return managing;
-  const connectedBy = yield* Effect.promise(() =>
-    orgConnectedBy(getDb(env), org),
-  );
+  const db = yield* Database;
+  const connectedBy = yield* Effect.promise(() => orgConnectedBy(db, org));
   if (connectedBy !== member) return yield* new NotManaging({ org });
-  const connected = makeHabitat(env);
-  yield* connected
+  yield* habitat
     .status(org)
     .pipe(Effect.mapError(() => new NotManaging({ org })));
-  return connected;
+  return habitat;
 });
 
 // makeHabitat builds the service from the Worker's bindings. Its calls are
 // made by the SessionHosts of the sessions they're made as (see sessions.ts):
 // the app's own sessions, or with a manager the group sessions that member
-// authorized. Habitat.layer provides the app's, and createHabitatClient (for
-// code outside an Effect runtime) builds its own.
+// authorized (forManager). Habitat.layer provides the app's, and
+// createHabitatClient (for code outside an Effect runtime) builds its own.
 export function makeHabitat(env: Env, manager?: string): HabitatService {
   const session = (did: string) => sessionAgent(env, did, manager);
 
@@ -299,6 +323,7 @@ export function makeHabitat(env: Env, manager?: string): HabitatService {
     uploadBlob,
     getBlob,
     client: (did) => promiseClient(service, did),
+    forManager: (member) => makeHabitat(env, member),
   };
   return service;
 }
@@ -411,43 +436,6 @@ export function toHabitatError(
   }
   return new HabitatError({ nsid, status: 0, message: messageOf(cause) });
 }
-
-// IsolateLayer is what runEffect's runtime builds once per isolate: the
-// services that hold no in-flight state, so sharing them across requests is
-// safe.
-export const IsolateLayer = Database.layer.pipe(
-  Layer.provideMerge(AppEnv.layer),
-);
-
-// withRequestServices gives effect its own OAuth client, for signing in and
-// out, and a Habitat, for this request alone. The client must not be shared
-// across requests: it dedupes concurrent session restores per DID through a
-// map of pending promises (CachedGetter). A Worker never settles a promise
-// once the request that created it ends, so a restore cut short by a
-// disconnect stays pending in that map forever, and every later restore of
-// that DID in the isolate spins on it, burning CPU and allocating until the
-// isolate runs out of memory. (Calls as a session don't have the problem:
-// their SessionHost's client lives in a Durable Object, which keeps running
-// after the request that started a restore has gone.)
-export const withRequestServices = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, Exclude<Exclude<R, Habitat>, OAuth> | AppEnv> =>
-  Effect.gen(function* () {
-    const env = yield* AppEnv;
-    const oauth = createOAuthClient(env);
-    return yield* effect.pipe(
-      Effect.provideService(Habitat, makeHabitat(env)),
-      Effect.provideService(OAuth, oauth),
-    );
-  });
-
-// AppLayer is every app service in one layer, for tests: it shares one
-// OAuth client among everything that uses it, which a Worker serving
-// requests must not do (see withRequestServices).
-export const AppLayer = Habitat.layer.pipe(
-  Layer.provideMerge(Layer.mergeAll(Database.layer, OAuth.layer)),
-  Layer.provideMerge(AppEnv.layer),
-);
 
 // attempt runs Promise-based code that calls the Habitat instance (the
 // helpers ported from Chalk and Drop) as an Effect, classifying what it
