@@ -186,7 +186,11 @@ func TestServer_ListRepoOps(t *testing.T) {
 		var second habitat.NetworkHabitatSpaceListRepoOpsOutput
 		client.Query(
 			ts.Server.ListRepoOps,
-			url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}, "since": {first.Ops[1].Rev}},
+			url.Values{
+				"space": {uri.String()},
+				"repo":  {"did:plc:owner"},
+				"since": {first.Ops[1].Rev},
+			},
 			&second,
 		)
 		require.Len(t, second.Ops, 0)
