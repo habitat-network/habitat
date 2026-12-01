@@ -1,7 +1,7 @@
 #### BUILD STAGE
 #### Builds the frontend static files using pnpm workspaces.
 
-FROM node:24.4.1-bookworm AS build
+FROM node:24.22.3-bookworm AS build
 
 ARG DOMAIN
 ARG HABITAT_DOMAIN
