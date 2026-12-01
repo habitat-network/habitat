@@ -59,16 +59,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Without the Cloudflare secrets (a repo that hasn't set them up yet)
+      # the job does nothing rather than fail.
+      - name: Check for Cloudflare secrets
+        id: cfg
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID aren't set; skipping the preview."
+          fi
+
       - name: Setup moon
+        if: steps.cfg.outputs.enabled == 'true'
         uses: moonrepo/setup-toolchain@v0.6.4
         with:
           auto-install: true
 
-      - run: pnpm install --frozen-lockfile
+      - if: steps.cfg.outputs.enabled == 'true'
+        run: pnpm install --frozen-lockfile
 
       # workers.dev URLs are <worker>.<account subdomain>.workers.dev, so the
       # URL is known before anything is deployed.
       - name: Compute the preview URL
+        if: steps.cfg.outputs.enabled == 'true'
         id: url
         run: |
           sub=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
@@ -77,9 +91,11 @@ jobs:
           echo "url=https://$NAME.$sub.workers.dev" >> "$GITHUB_OUTPUT"
 
       - name: Build
+        if: steps.cfg.outputs.enabled == 'true'
         run: moon run app:build
 
       - name: Create the preview database
+        if: steps.cfg.outputs.enabled == 'true'
         id: db
         working-directory: typescript/apps/app
         run: |
@@ -90,6 +106,7 @@ jobs:
           echo "id=$(jq -er '.uuid // .database_id // .id' info.json)" >> "$GITHUB_OUTPUT"
 
       - name: Apply D1 migrations
+        if: steps.cfg.outputs.enabled == 'true'
         working-directory: typescript/apps/app
         run: |
           jq -n --arg name "$NAME" --arg id "${{ steps.db.outputs.id }}" '{
@@ -101,6 +118,7 @@ jobs:
       # `vite build` writes the config to deploy (dist/app/wrangler.json) and
       # points .wrangler/deploy/config.json at it. Swap in the preview's D1.
       - name: Deploy
+        if: steps.cfg.outputs.enabled == 'true'
         working-directory: typescript/apps/app
         env:
           URL: ${{ steps.url.outputs.url }}
@@ -123,6 +141,7 @@ jobs:
             | pnpm exec wrangler secret put APP_CREDENTIALS_KEY --name "$NAME"
 
       - name: Comment the preview URL
+        if: steps.cfg.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           URL: ${{ steps.url.outputs.url }}
@@ -150,21 +169,36 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Without the Cloudflare secrets (a repo that hasn't set them up yet)
+      # the job does nothing rather than fail.
+      - name: Check for Cloudflare secrets
+        id: cfg
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID aren't set; skipping the preview."
+          fi
+
       - name: Setup moon
+        if: steps.cfg.outputs.enabled == 'true'
         uses: moonrepo/setup-toolchain@v0.6.4
         with:
           auto-install: true
 
-      - run: pnpm install --frozen-lockfile --filter app...
+      - if: steps.cfg.outputs.enabled == 'true'
+        run: pnpm install --frozen-lockfile --filter app...
 
       # --force also deletes the Worker's Durable Object data.
       - name: Delete the preview Worker and database
+        if: steps.cfg.outputs.enabled == 'true'
         working-directory: typescript/apps/app
         run: |
           pnpm exec wrangler delete --name "$NAME" --force || true
           pnpm exec wrangler d1 delete "$NAME" -y || true
 
       - name: Update the comment
+        if: steps.cfg.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
