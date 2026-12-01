@@ -362,6 +362,18 @@ export const listConnectedApps = createServerFn({ method: "GET" }).handler(() =>
     Effect.gen(function* () {
       const did = yield* currentMember;
       const habitat = yield* Habitat;
+      // Apps are authorized where the member signs in. A member on another
+      // PDS authorizes them there, so the instance has none to list (and
+      // would answer a call proxied through their PDS with a 401, which
+      // would sign them out).
+      const env = yield* AppEnv;
+      const session = yield* habitat.session(did);
+      const issuer = session.serverMetadata?.issuer;
+      if (
+        issuer &&
+        new URL(issuer).origin !== new URL(env.APP_HABITAT_URL).origin
+      )
+        return [];
       const { apps } = yield* habitat.xrpc(
         did,
         network.habitat.listConnectedApps.main,
