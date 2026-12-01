@@ -60,18 +60,15 @@ export const listMcpServers = createServerFn({ method: "GET" })
 
 // getOrgMcpUrl is the org's MCP endpoint on the Habitat instance (pear's
 // mcpserver.Path + "/" + org), which MCP clients are pointed at.
+export const orgMcpUrl = Effect.fn("orgMcpUrl")(function* (org: string) {
+  const { org: orgDid } = yield* requireOrg(org);
+  const env = yield* AppEnv;
+  return new URL(`/mcp/${orgDid}`, env.APP_HABITAT_URL).toString();
+});
+
 export const getOrgMcpUrl = createServerFn({ method: "GET" })
   .validator(Schema.decodeUnknownSync(OrgInput))
-  .handler(({ data }) =>
-    runEffect(
-      "mcp.url",
-      Effect.gen(function* () {
-        const { did } = yield* requireOrg(data.org);
-        const env = yield* AppEnv;
-        return new URL(`/mcp/${did}`, env.APP_HABITAT_URL).toString();
-      }),
-    ),
-  );
+  .handler(({ data }) => runEffect("mcp.url", orgMcpUrl(data.org)));
 
 const AUTH_TYPES = ["oauth", "token", "manual"] as const;
 const PRESETS = [
