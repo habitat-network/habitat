@@ -65,7 +65,7 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		require.ErrorIs(t, err, spaces.ErrRecordNotFound)
 	})
 
-	t.Run("clearRecords revokes every invite the caller wrote, queuing a notification", func(t *testing.T) {
+	t.Run("clearRecords revokes the caller's invites", func(t *testing.T) {
 		remote := habitat_syntax.ConstructSpaceURI("did:plc:clearee", "org.atgrp.inbox", "self")
 		var out habitat.NetworkHabitatSpacePutRecordOutput
 		require.Equal(t, http.StatusOK, client.Procedure(

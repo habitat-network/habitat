@@ -221,7 +221,9 @@ function MembersPage() {
                             />
                           </TableCell>
                           <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell">
-                            {i.createdAt ? dateFormat.format(new Date(i.createdAt)) : null}
+                            {i.createdAt
+                              ? dateFormat.format(new Date(i.createdAt))
+                              : null}
                           </TableCell>
                           <TableCell className="pr-5 text-right">
                             <RevokeButton org={org} id={i.id} />
