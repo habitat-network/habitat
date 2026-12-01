@@ -82,7 +82,13 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		results, err = p.spacesStore.ApplyWrites(ctx, spaceURI, repo, writes)
+		var handled bool
+		if results, handled, ok = p.guardAtgrpWrites(w, r, credInfo, spaceURI, repo, writes); !ok {
+			return
+		}
+		if !handled {
+			results, err = p.spacesStore.ApplyWrites(ctx, spaceURI, repo, writes)
+		}
 	}
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):

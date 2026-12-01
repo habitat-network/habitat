@@ -956,11 +956,13 @@ func (o *OAuthServer) ValidateRaw(
 		return nil, false, fmt.Errorf("DID not found in JWT")
 	}
 
+	authorizer, _ := session.JWTClaims.Extra[authorizerClaim].(string)
 	credInfo := &authn.CredentialInfo{
-		Subject:   syntax.DID(did),
-		Method:    authn.ValidatorMethodOAuth,
-		ExpiresAt: session.GetExpiresAt(fosite.AccessToken),
-		Scopes:    []string(ar.GetGrantedScopes()),
+		Subject:    syntax.DID(did),
+		Method:     authn.ValidatorMethodOAuth,
+		ExpiresAt:  session.GetExpiresAt(fosite.AccessToken),
+		Scopes:     []string(ar.GetGrantedScopes()),
+		Authorizer: syntax.DID(authorizer),
 	}
 
 	return credInfo, true, nil

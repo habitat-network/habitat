@@ -30,6 +30,9 @@ type CredentialInfo struct {
 	// Scopes are the OAuth scopes granted to the token, for OAuth
 	// credentials; nil for every other method.
 	Scopes []string
+	// Authorizer is the member who authorized a group's OAuth session, the one
+	// whose roles bound its scopes; empty for any other credential.
+	Authorizer syntax.DID
 }
 
 type Validator interface {

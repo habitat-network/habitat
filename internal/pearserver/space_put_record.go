@@ -114,6 +114,9 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 		p.putRemoteRecord(w, r, spaceURI, repo, collection, rkey, create, recordBytes)
 		return
 	}
+	if p.putGuardedRecord(w, r, credInfo, spaceURI, repo, collection, rkey, create, recordBytes) {
+		return
+	}
 	recordURI, cid, err := p.spacesStore.PutRecord(
 		ctx,
 		spaceURI,
@@ -133,4 +136,48 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 		Uri: recordURI.AtSpace().String(),
 		Cid: cid.String(),
 	})
+}
+
+// putGuardedRecord writes the record through the Atmosphere Groups write
+// rules when the space is under a group policy and the writer is the group
+// itself, and reports whether it did, answering on w. A record in a group
+// space is created at its rkey, or updated when one exists.
+func (p *PearServer) putGuardedRecord(
+	w http.ResponseWriter,
+	r *http.Request,
+	cred *authn.CredentialInfo,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	collection syntax.NSID,
+	rkey syntax.RecordKey,
+	create bool,
+	value spaces.MarshaledRecord,
+) bool {
+	ctx := r.Context()
+	write := spaces.Write{
+		Action: spaces.WriteCreate, Collection: collection, Rkey: rkey, Value: value,
+	}
+	if rkey == "" {
+		write.Rkey = syntax.RecordKey(syntax.NewTIDNow(0).String())
+	} else if !create {
+		_, err := p.spacesStore.GetRecord(ctx, space, repo, collection, rkey)
+		if err == nil {
+			write.Action = spaces.WriteUpdate
+		} else if !errors.Is(err, spaces.ErrRecordNotFound) && !errors.Is(err, spaces.ErrSpaceNotFound) {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("get record: %w", err))
+			return true
+		}
+	}
+	results, handled, ok := p.guardAtgrpWrites(w, r, cred, space, repo, []spaces.Write{write})
+	if !ok {
+		return true
+	}
+	if !handled {
+		return false
+	}
+	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpacePutRecordOutput{
+		Uri: results[0].URI.AtSpace().String(),
+		Cid: results[0].Cid.String(),
+	})
+	return true
 }

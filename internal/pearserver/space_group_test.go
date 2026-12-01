@@ -35,6 +35,8 @@ func TestServer_GroupSpaces(t *testing.T) {
 	)
 	require.NoError(t, err)
 	cred.Subject = group
+	cred.Authorizer = owner
+	cred.Scopes = []string{"space:*?collection=*&manage=create&manage=update&manage=delete"}
 
 	call := func(t *testing.T, h http.HandlerFunc, nsid string, in any) (int, string) {
 		t.Helper()
