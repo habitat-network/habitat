@@ -11,11 +11,9 @@ import { getDb } from "@/db";
 // their DID, so `client.restore(did)` is how every call made on a member's
 // behalf gets its credentials.
 
-// Space scopes per proposal 0016. Pear, not the app, holds the member's PDS
-// session (it asks the PDS for "atproto transition:generic" itself), so the app
-// asks pear only for the space grants it uses and never for
-// "transition:generic". Scopes are requested per flow rather than all at
-// sign-in:
+// Space scopes per proposal 0016, requested per flow rather than all at
+// sign-in. "transition:generic" stays: dropping it broke member sign-in in the
+// e2e tests (#1627 follow-up), so only the space grants are narrowed.
 //
 //   - MEMBER_SCOPE, at ordinary sign-in: read every space (groups, docs, the
 //     stream and blob reads), plus the few records a member writes under their
@@ -42,12 +40,14 @@ export const MEMBER_WRITE_COLLECTIONS = [
 
 export const MEMBER_SCOPE = [
   "atproto",
+  "transition:generic",
   READ_SPACES,
   `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
 ].join(" ");
 
 export const GROUP_SCOPE = [
   "atproto",
+  "transition:generic",
   READ_SPACES,
   "space:*?authority=*&collection=*&manage=create&manage=update&manage=delete",
 ].join(" ");
