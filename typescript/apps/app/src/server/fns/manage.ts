@@ -1,20 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { DidString } from "@atproto/syntax";
+import { SpaceRef, type DidString, type NsidString } from "@atproto/syntax";
 import { community } from "api";
 import { Effect, Schema } from "effect";
 import * as atgrp from "internal/atgrp";
-import {
-  forgetSentInvite,
-  recordSentInvite,
-  sentInvite,
-  sentInvitesOf,
-} from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { resolveIdentity } from "@/server/oauth";
-import { AppEnv, Database, Habitat } from "@/server/effect/services";
+import { asManager, AppEnv, Habitat } from "@/server/effect/services";
 import {
+  clearGroupRecords,
   createGroupRecord,
   deleteGroupRecord,
   putGroupRecord,
@@ -75,7 +70,9 @@ export interface PendingInviteView {
   inviteeHandle: string | null;
   inviteeName: string | null;
   roles: string[];
-  createdAt: string;
+  // The legacy invite's creation time; an org.atgrp invite has none, as the
+  // group can only list the inboxes it wrote to.
+  createdAt: string | null;
 }
 
 // listGroupInvites lists the group's outstanding invites. pear requires the
@@ -125,40 +122,50 @@ export const listGroupInvites = createServerFn({ method: "GET" })
     ),
   );
 
-// listAtgrpInvites lists the invites this app sent for an org.atgrp group
-// that haven't been redeemed: the group can't read invitees' inboxes, so the
-// app keeps its own record (sent_invites). An invitee who has since joined
-// is dropped. id is the invitee's DID, which revokeInvite takes.
+// listAtgrpInvites lists the invites an org.atgrp group has sent that
+// haven't been redeemed. The group can't read invitees' inboxes, but pear's
+// listSpaces returns every space the group holds a repo in, and the group
+// holds one in an invitee's inbox for as long as its invite is there (a
+// redeemed or revoked invite is deleted). An invitee who has since joined is
+// dropped. id is the invitee's DID, which revokeInvite takes.
 const listAtgrpInvites = Effect.fn("listAtgrpInvites")(function* (
   did: string,
   org: string,
 ) {
-  const db = yield* Database;
-  const [rows, memberships] = yield* Effect.all(
-    [
-      Effect.promise(() => sentInvitesOf(db, org)),
-      listAtgrpMemberships(did, org),
-    ],
+  const [invitees, memberships] = yield* Effect.all(
+    [listInvitedInboxes(did, org), listAtgrpMemberships(did, org)],
     { concurrency: "unbounded" },
   );
   const members = new Set(memberships.map((m) => m.did));
-  const pending = rows.filter((r) => !members.has(r.inviteeDid));
-  const profiles = yield* getProfiles(
-    did,
-    org,
-    pending.map((r) => r.inviteeDid),
-  );
-  return pending.map((r): PendingInviteView => {
-    const p = profiles.get(r.inviteeDid);
+  const pending = invitees.filter((invitee) => !members.has(invitee));
+  const profiles = yield* getProfiles(did, org, pending);
+  return pending.map((invitee): PendingInviteView => {
+    const p = profiles.get(invitee);
     return {
-      id: r.inviteeDid,
-      invitee: r.inviteeDid,
+      id: invitee,
+      invitee,
       inviteeHandle: p?.handle ?? null,
       inviteeName: p?.displayName ?? null,
       roles: [],
-      createdAt: new Date(r.createdAt).toISOString(),
+      createdAt: null,
     };
   });
+});
+
+// listInvitedInboxes returns the owners of the inbox spaces the group has
+// written an invite into, as the group.
+const listInvitedInboxes = Effect.fn("listInvitedInboxes")(function* (
+  member: string,
+  org: string,
+) {
+  const habitat = yield* asManager(member, org);
+  const { spaces } = yield* habitat.call<{ spaces: { uri: string }[] }>(
+    org,
+    "network.habitat.space.listSpaces",
+    "GET",
+    { spaceType: atgrp.INBOX_SPACE_TYPE as NsidString },
+  );
+  return spaces.map((s) => SpaceRef.parse(s.uri).spaceDid as string);
 });
 
 // inviteMember invites someone, by handle or DID, to join with the given
@@ -208,21 +215,21 @@ export const inviteMember = createServerFn({ method: "POST" })
   );
 
 // inviteToAtgrp writes an org.atgrp.invite into the invitee's inbox as the
-// group, and records it so managers can see and revoke it. Inviting someone
-// with a pending invite leaves that one as it is.
+// group. Inviting someone with a pending invite leaves that one as it is.
 const inviteToAtgrp = Effect.fn("inviteToAtgrp")(function* (
   did: string,
   org: string,
   invitee: string,
 ) {
-  const db = yield* Database;
-  const memberships = yield* listAtgrpMemberships(did, org);
+  const [memberships, invited] = yield* Effect.all(
+    [listAtgrpMemberships(did, org), listInvitedInboxes(did, org)],
+    { concurrency: "unbounded" },
+  );
   if (memberships.some((m) => m.did === invitee)) {
     return yield* new BadRequest({ message: "They're already in the group" });
   }
-  const existing = yield* Effect.promise(() => sentInvite(db, org, invitee));
-  if (existing) return { id: invitee };
-  const rkey = yield* createGroupRecord(
+  if (invited.includes(invitee)) return { id: invitee };
+  yield* createGroupRecord(
     did,
     org,
     atgrp.inboxSpace(invitee),
@@ -238,21 +245,12 @@ const inviteToAtgrp = Effect.fn("inviteToAtgrp")(function* (
         : e,
     ),
   );
-  yield* Effect.promise(() =>
-    recordSentInvite(db, {
-      orgDid: org,
-      inviteeDid: invitee,
-      rkey,
-      invitedBy: did,
-      createdAt: Date.now(),
-    }),
-  );
   yield* Effect.logInfo("invited member", { org, invitee });
   return { id: invitee };
 });
 
 // revokeInvite revokes a pending invite: for an org.atgrp group id is the
-// invitee's DID, and the invite record is deleted from their inbox.
+// invitee's DID, and the group's invite is cleared from their inbox.
 export const revokeInvite = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -265,18 +263,7 @@ export const revokeInvite = createServerFn({ method: "POST" })
       Effect.gen(function* () {
         const { did, org } = yield* requireOrg(data.org);
         if ((yield* groupKind(did, org)) === "atgrp") {
-          const db = yield* Database;
-          const row = yield* Effect.promise(() => sentInvite(db, org, data.id));
-          if (row) {
-            yield* deleteGroupRecord(
-              did,
-              org,
-              atgrp.inboxSpace(row.inviteeDid),
-              atgrp.INVITE_COLLECTION,
-              row.rkey,
-            );
-          }
-          yield* Effect.promise(() => forgetSentInvite(db, org, data.id));
+          yield* clearGroupRecords(did, org, atgrp.inboxSpace(data.id));
           return;
         }
         const habitat = yield* Habitat;

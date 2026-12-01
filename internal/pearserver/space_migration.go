@@ -29,7 +29,8 @@ const (
 )
 
 // ClearRecords implements com.atproto.space.clearRecords: it deletes every
-// record the caller's repo holds in a space. Records in reserved collections
+// record the caller's repo holds in a space, including one hosted elsewhere
+// (the repo is kept here, and its authority is told). Records in reserved collections
 // are the space's configuration, managed through their own endpoints, and
 // stay.
 func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,14 @@ func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	if credInfo.Subject != repo {
 		httpx.WriteInvalidRequest(ctx, w, "repo must match the authenticated user", nil)
+		return
+	}
+	remote, ok := p.hostedElsewhere(w, r, spaceURI)
+	if !ok {
+		return
+	}
+	if remote {
+		p.clearRemoteRepo(w, r, spaceURI, repo)
 		return
 	}
 	err := spaces.ClearRepo(ctx, p.spacesStore, spaceURI, repo)
@@ -323,4 +332,35 @@ func (p *PearServer) replaceMembers(
 		}
 	}
 	return nil
+}
+
+// clearRemoteRepo deletes the records repo holds here in a space hosted
+// elsewhere, and answers on w.
+func (p *PearServer) clearRemoteRepo(
+	w http.ResponseWriter,
+	r *http.Request,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) {
+	ctx := r.Context()
+	existing, err := p.spacesStore.ListRecords(ctx, space, repo, nil)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("list records: %w", err))
+		return
+	}
+	var writes []spaces.Write
+	for _, rec := range existing {
+		if habitat_syntax.ReservedCollections.Contains(rec.Collection) {
+			continue
+		}
+		writes = append(writes, spaces.Write{
+			Action: spaces.WriteDelete, Collection: rec.Collection, Rkey: rec.Rkey,
+		})
+	}
+	if len(writes) > 0 {
+		if _, ok := p.applyRemoteWrites(w, r, space, repo, writes); !ok {
+			return
+		}
+	}
+	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceClearRecordsOutput{})
 }

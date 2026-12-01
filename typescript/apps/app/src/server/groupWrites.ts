@@ -71,6 +71,24 @@ export const deleteGroupRecord = Effect.fn("deleteGroupRecord")(function* (
     );
 });
 
+// clearGroupRecords deletes every record the group holds in a space it can't
+// read, such as an invitee's inbox: this revokes the group's invite there
+// without knowing its key. Nothing there is already the outcome asked for.
+export const clearGroupRecords = Effect.fn("clearGroupRecords")(function* (
+  member: string,
+  org: string,
+  space: string,
+) {
+  const habitat = yield* asManager(member, org);
+  yield* habitat
+    .call(org, "com.atproto.space.clearRecords", "POST", { space, repo: org })
+    .pipe(
+      Effect.catchTag("HabitatError", (e) =>
+        e.error === "SpaceNotFound" ? Effect.void : Effect.fail(e),
+      ),
+    );
+});
+
 // ensureInbox creates the member's org.atgrp inbox, where groups write their
 // invites: anyone may write to it and only the member may read it. One that
 // already exists is left as it is.

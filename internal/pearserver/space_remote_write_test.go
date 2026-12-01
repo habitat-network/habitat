@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
@@ -62,6 +63,32 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		_, err = ts.SpaceStore.GetRecord(t.Context(), inbox, owner, uri.Collection(), uri.Rkey())
 		require.ErrorIs(t, err, spaces.ErrRecordNotFound)
+	})
+
+	t.Run("clearRecords revokes every invite the caller wrote, queuing a notification", func(t *testing.T) {
+		remote := habitat_syntax.ConstructSpaceURI("did:plc:clearee", "org.atgrp.inbox", "self")
+		var out habitat.NetworkHabitatSpacePutRecordOutput
+		require.Equal(t, http.StatusOK, client.Procedure(
+			ts.Server.CreateRecord,
+			habitat.NetworkHabitatSpacePutRecordInput{
+				Space: remote.String(), Repo: owner.String(),
+				Collection: "org.atgrp.invite", Record: invite,
+			}, &out))
+		_, err := ts.SpaceStore.ClaimRepoUpdates(t.Context(), time.Now().Add(time.Minute), 10)
+		require.NoError(t, err)
+
+		var cleared comatproto.ComAtprotoSpaceClearRecordsOutput
+		require.Equal(t, http.StatusOK, client.Procedure(
+			ts.Server.ClearRecords,
+			comatproto.ComAtprotoSpaceClearRecordsInput{Space: remote.String(), Repo: owner.String()},
+			&cleared))
+		left, err := ts.SpaceStore.ListRecords(t.Context(), remote, owner, nil)
+		require.NoError(t, err)
+		require.Empty(t, left)
+		due, err := ts.SpaceStore.ClaimRepoUpdates(t.Context(), time.Now().Add(time.Minute), 10)
+		require.NoError(t, err)
+		require.Len(t, due, 1)
+		require.Equal(t, remote, due[0].Space)
 	})
 
 	t.Run("putRecord replaces a record and createRecord refuses to", func(t *testing.T) {
