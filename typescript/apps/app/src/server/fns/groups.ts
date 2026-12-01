@@ -13,7 +13,7 @@ import {
 import { runEffect } from "@/server/effect/run";
 import { asManager, Database, Habitat } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
-import { withSpaceReader } from "@/server/spaceReads";
+import { readRepoRecordIfReadable, withSpaceReader } from "@/server/spaceReads";
 import {
   ensureInbox,
   joinAtgrp,
@@ -25,7 +25,6 @@ import {
   getProfiles,
   groupKind,
   groupNames,
-  isNotFound,
   listAtgrpMemberships,
   listAtgrpRoles,
   listMembers,
@@ -411,24 +410,14 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
         const { did, org } = yield* requireOrg(data.org);
         const habitat = yield* Habitat;
         if ((yield* groupKind(did, org)) === "atgrp") {
-          const current = yield* habitat
-            .call<{ value?: Record<string, unknown> }>(
+          const current =
+            (yield* readRepoRecordIfReadable(
               did,
-              "network.habitat.space.getRecord",
-              "GET",
-              {
-                space: atgrp.metaSpace(org),
-                repo: org,
-                collection: atgrp.ABOUT_COLLECTION,
-                rkey: "self",
-              },
-            )
-            .pipe(
-              Effect.map((r) => r.value ?? {}),
-              Effect.catchTag("HabitatError", (e) =>
-                isNotFound(e) ? Effect.succeed({}) : Effect.fail(e),
-              ),
-            );
+              atgrp.metaSpace(org),
+              org,
+              atgrp.ABOUT_COLLECTION,
+              "self",
+            )) ?? {};
           const { $type: _, ...rest } = current as Record<string, unknown>;
           yield* putGroupRecord(
             did,

@@ -1,4 +1,4 @@
-import { SpaceRef, type DidString, type NsidString } from "@atproto/syntax";
+import { SpaceRef, type DidString } from "@atproto/syntax";
 import { community, network } from "api";
 import { Effect, Option } from "effect";
 import * as atgrp from "internal/atgrp";
@@ -6,7 +6,11 @@ import { connectedOrgNames, isConnectedOrg } from "@/db";
 import { HabitatError, OrgNotConnected } from "./effect/errors";
 import { LEGACY_MEMBERS_SPACE_TYPE } from "./members/sink";
 import { AppEnv, Database, Habitat, type CallOptions } from "./effect/services";
-import { readRepoRecord } from "./spaceReads";
+import {
+  listRepoRecords,
+  readRepoRecord,
+  readRepoRecordIfReadable,
+} from "./spaceReads";
 import { createOAuthClient } from "./oauth";
 
 // Reads and writes of a group's records (its profile, roster, roles and
@@ -47,27 +51,11 @@ const getGroupRecord = Effect.fn("getGroupRecord")(function* (
   collection: string,
   rkey: string,
 ) {
-  const habitat = yield* Habitat;
-  return yield* habitat
-    .call<{ value?: Record<string, unknown> }>(
-      did,
-      "network.habitat.space.getRecord",
-      "GET",
-      { space, repo, collection, rkey },
-    )
-    .pipe(
-      Effect.map((r) => r.value),
-      Effect.catchTag("HabitatError", (e) =>
-        e.status === 404 || e.status === 400
-          ? Effect.succeed(undefined)
-          : Effect.fail(e),
-      ),
-    );
+  return yield* readRepoRecordIfReadable(did, space, repo, collection, rkey);
 });
 
-// readMemberRecord reads a record from a member's own repo: from the group's
-// Habitat instance when it hosts that member (it serves only the records it
-// holds itself), else from the member's own PDS, which holds it.
+// readMemberRecord reads a record from a member's own repo, at whichever host
+// holds that repo (the group's instance, or the member's own PDS).
 const readMemberRecord = Effect.fn("readMemberRecord")(function* (
   did: string,
   space: string,
@@ -75,8 +63,6 @@ const readMemberRecord = Effect.fn("readMemberRecord")(function* (
   collection: string,
   rkey: string,
 ) {
-  const local = yield* getGroupRecord(did, space, repo, collection, rkey);
-  if (local !== undefined) return local;
   return yield* readRepoRecord(did, space, repo, collection, rkey);
 });
 
@@ -138,23 +124,16 @@ export const readGroupProfile = Effect.fn("readGroupProfile")(function* (
       description: a.description,
     } satisfies GroupProfile;
   }
-  const habitat = yield* Habitat;
-  const record = yield* habitat
-    .call<{ value: Record<string, unknown> }>(
-      did,
-      "network.habitat.space.getRecord",
-      "GET",
-      {
-        space: aboutSpace(org),
-        repo: org,
-        collection: "community.opensocial.profile",
-        rkey: "self",
-      },
-    )
-    .pipe(Effect.option);
+  const record = yield* readRepoRecordIfReadable(
+    did,
+    aboutSpace(org),
+    org,
+    "community.opensocial.profile",
+    "self",
+  ).pipe(Effect.option);
   const value = Option.match(record, {
     onNone: () => ({}) as Record<string, unknown>,
-    onSome: (r) => r.value,
+    onSome: (r) => r ?? ({} as Record<string, unknown>),
   });
   return {
     name: typeof value.name === "string" ? value.name : null,
@@ -171,18 +150,15 @@ export const listGroupRecords = Effect.fn("listGroupRecords")(function* (
   collection: string,
   kind: GroupKind = "legacy",
 ) {
-  const habitat = yield* Habitat;
-  const body = yield* habitat.call<{
-    records: { uri: string; rkey?: string; value: Record<string, unknown> }[];
-  }>(did, "network.habitat.space.listRecords", "GET", {
-    space: kind === "atgrp" ? atgrp.membersSpace(org) : membersSpace(org),
-    repo: org,
-    collection: collection as NsidString,
-    limit: 1000,
-  });
-  return body.records.map((r) => ({
-    rkey: r.rkey ?? r.uri.split("/").pop() ?? "",
-    value: r.value ?? {},
+  const records = yield* listRepoRecords(
+    did,
+    kind === "atgrp" ? atgrp.membersSpace(org) : membersSpace(org),
+    org,
+    collection,
+  );
+  return records.map((r) => ({
+    rkey: r.rkey,
+    value: (r.value ?? {}) as Record<string, unknown>,
   }));
 });
 
@@ -523,30 +499,17 @@ export const readPermissions = Effect.fn("readPermissions")(function* (
   did: string,
   org: string,
 ) {
-  const habitat = yield* Habitat;
-  const record = yield* habitat
-    .call<{ value?: Partial<PermissionsView> }>(
-      did,
-      "network.habitat.space.getRecord",
-      "GET",
-      {
-        space: membersSpace(org),
-        repo: org,
-        collection: "community.opensocial.permissions",
-        rkey: "self",
-      },
-    )
-    .pipe(
-      Effect.catchTag("HabitatError", (e) =>
-        e.status === 404 || e.status === 400
-          ? Effect.succeed({ value: undefined })
-          : Effect.fail(e),
-      ),
-    );
+  const value = (yield* readRepoRecordIfReadable(
+    did,
+    membersSpace(org),
+    org,
+    "community.opensocial.permissions",
+    "self",
+  )) as Partial<PermissionsView> | undefined;
   return {
-    exists: record.value !== undefined,
-    bindings: record.value?.bindings ?? [],
-    assignable: record.value?.assignable ?? [],
+    exists: value !== undefined,
+    bindings: value?.bindings ?? [],
+    assignable: value?.assignable ?? [],
   } satisfies PermissionsView;
 });
 

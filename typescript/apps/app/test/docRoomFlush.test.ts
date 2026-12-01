@@ -74,7 +74,7 @@ it("uploads a blob and putRecords to the member's own repo when the alarm fires"
   // to completion, with no real waiting and no background alarm.
   await runAlarmNow(stub);
   const urls = fetchMock.mock.calls.map((c) => String(c[0]));
-  expect(urls.some((u) => u.includes("network.habitat.repo.uploadBlob"))).toBe(
+  expect(urls.some((u) => u.includes("com.atproto.repo.uploadBlob"))).toBe(
     true,
   );
   // Filter on this test's own space URI: the mock is shared across tests.

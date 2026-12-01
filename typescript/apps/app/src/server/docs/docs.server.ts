@@ -1,5 +1,4 @@
 import { HabitatError } from "@/server/effect/errors";
-import { SpaceRef, type DidString } from "@atproto/syntax";
 import type { HabitatClient } from "@/server/habitatClient";
 import type { GroupKind } from "@/server/groups";
 import { commentsSpaceUri } from "./comments.server";
@@ -64,59 +63,6 @@ export async function createDocSpace(
     { spaceType: DOCS_SPACE_TYPE, policy: RELATION_SPACE_POLICY },
   );
   return { uri: created.space, ownerDid: did };
-}
-
-// fetchOrgName reads an org's display name off its
-// community.opensocial.profile record, via the member's own session — no
-// Atproto-Proxy needed: the about space's own community.opensocial.access
-// record already admits any member/admin role (set at org creation), so
-// pear's CheckUserHasSpaceRole grants the read directly (same mechanism
-// that makes org docs readable org-wide — see the design doc). Returns
-// null if the caller isn't a member of the org, or the read otherwise
-// fails, rather than throwing — callers show the raw DID as a fallback.
-export async function fetchOrgName(
-  client: HabitatClient,
-  orgDid: DidString,
-): Promise<string | null> {
-  const aboutSpace = new SpaceRef(
-    orgDid,
-    "community.opensocial.about",
-    "self",
-  ).toString();
-  try {
-    const { value } = await client.call<{ value: { name: string } }>(
-      "network.habitat.space.getRecord",
-      "GET",
-      {
-        space: aboutSpace,
-        repo: orgDid,
-        collection: "community.opensocial.profile",
-        rkey: "self",
-      },
-    );
-    return value.name;
-  } catch {
-    return null;
-  }
-}
-
-// listMyOrgIds lists the DIDs of every opensocial org the member belongs
-// to — every community.opensocial.members space they hold a membership or
-// acceptance record in, same query frontend's Communities page uses
-// (frontend/src/queries/opensocial.ts's myOrgsQueryOptions).
-export async function listMyOrgIds(
-  client: HabitatClient,
-): Promise<DidString[]> {
-  const { spaces } = await client.call<{ spaces: { uri: string }[] }>(
-    "network.habitat.space.listSpaces",
-    "GET",
-    { spaceType: "community.opensocial.members" },
-  );
-  const orgs: DidString[] = [];
-  for (const space of spaces) {
-    orgs.push(SpaceRef.parse(space.uri).spaceDid);
-  }
-  return orgs;
 }
 
 // hasDocAccess is the one place chalk actually checks

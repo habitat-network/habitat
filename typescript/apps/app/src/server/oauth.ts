@@ -44,7 +44,7 @@ export const MEMBER_WRITE_COLLECTIONS = [
 // (Atproto-Proxy). A PDS only proxies a method the session holds an rpc:
 // scope for ("transition:generic" would grant every method at once), and the
 // spaces alpha PDS refuses a proxied call without one: `Missing required
-// scope "rpc:network.habitat.space.listSpaces?aud=..."`. The audience is any,
+// scope "rpc:network.habitat.mcp.listServers?aud=..."`. The audience is any,
 // because a group's own host (a did:web that varies) serves the same methods
 // as the instance.
 const RPC_METHODS = [
@@ -63,13 +63,6 @@ const RPC_METHODS = [
   "network.habitat.relationship.listRelations",
   "network.habitat.relationship.setSpaceRelation",
   "network.habitat.relationship.setUserRelation",
-  "network.habitat.repo.uploadBlob",
-  "network.habitat.space.deleteRecord",
-  "network.habitat.space.getBlob",
-  "network.habitat.space.getRecord",
-  "network.habitat.space.listRecords",
-  "network.habitat.space.listSpaces",
-  "network.habitat.space.putRecord",
   "community.opensocial.assignRoles",
   "community.opensocial.createInvite",
   "community.opensocial.createSpace",

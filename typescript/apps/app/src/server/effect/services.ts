@@ -270,7 +270,7 @@ export function makeHabitat(env: Env, manager?: string): HabitatService {
     Effect.gen(function* () {
       const res = yield* fetchXrpc(
         did,
-        "network.habitat.repo.uploadBlob",
+        "com.atproto.repo.uploadBlob",
         { method: "POST", body: bytes as BodyInit },
         { "content-type": mimeType },
       );
@@ -284,7 +284,7 @@ export function makeHabitat(env: Env, manager?: string): HabitatService {
     Effect.gen(function* () {
       const res = yield* fetchXrpc(
         did,
-        "network.habitat.space.getBlob",
+        "com.atproto.space.getBlob",
         { method: "GET", query: new URLSearchParams({ space, repo, cid }) },
         {},
       );

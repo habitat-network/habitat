@@ -1,12 +1,18 @@
 import { env } from "cloudflare:workers";
 import { Effect, Exit } from "effect";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "@/db";
 import { memberships } from "@/db/schema";
 import { upsertMembershipStatement } from "@/db/memberships";
 import { NotAMember } from "@/server/effect/errors";
 import { CurrentSession, myOrgs, requireOrg } from "@/server/effect/member";
 import { AppEnv, Database, Habitat } from "@/server/effect/services";
+
+// The membership record is read from the group's host with a space
+// credential; the group's host answers that the member's record is there.
+vi.mock("@/server/spaceReads", () => ({
+  readRepoRecordIfReadable: () => Effect.succeed({ roles: ["member"] }),
+}));
 
 const ORG = "did:web:org.example";
 const MEMBER = "did:plc:member";
@@ -29,10 +35,9 @@ function run<A>(
     xrpc: () =>
       Effect.succeed({
         spaces: opts.pearSpaces.map((org) => ({
-          uri: `at:space/${org}/community.opensocial.members/self`,
+          space: `at:space/${org}/community.opensocial.members/self`,
         })),
       }),
-    call: () => Effect.succeed({ value: { roles: ["member"] } }),
   };
   return Effect.runPromiseExit(
     effect.pipe(
