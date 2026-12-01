@@ -21,7 +21,6 @@ import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
 import { Route as OauthClientMetadataDotjsonRouteImport } from './routes/oauth.client-metadata[.]json'
 import { Route as WsDocIdRouteImport } from './routes/ws.$docId'
 import { Route as MemberGOrgRouteImport } from './routes/_member/g.$org'
-import { Route as MemberGroupsNewRouteImport } from './routes/_member/groups.new'
 import { Route as MemberGOrgIndexRouteImport } from './routes/_member/g.$org/index'
 import { Route as MemberGOrgAppsRouteImport } from './routes/_member/g.$org/apps'
 import { Route as MemberGOrgFilesRouteImport } from './routes/_member/g.$org/files'
@@ -94,11 +93,6 @@ const MemberGOrgRoute = MemberGOrgRouteImport.update({
   path: '/g/$org',
   getParentRoute: () => MemberRoute,
 } as any)
-const MemberGroupsNewRoute = MemberGroupsNewRouteImport.update({
-  id: '/groups/new',
-  path: '/groups/new',
-  getParentRoute: () => MemberRoute,
-} as any)
 const MemberGOrgIndexRoute = MemberGOrgIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -167,7 +161,6 @@ export interface FileRoutesByFullPath {
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/g/$org': typeof MemberGOrgRouteWithChildren
-  '/groups/new': typeof MemberGroupsNewRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
@@ -191,7 +184,6 @@ export interface FileRoutesByTo {
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/': typeof MemberIndexRoute
-  '/groups/new': typeof MemberGroupsNewRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
@@ -218,7 +210,6 @@ export interface FileRoutesById {
   '/ws/$docId': typeof WsDocIdRoute
   '/_member/': typeof MemberIndexRoute
   '/_member/g/$org': typeof MemberGOrgRouteWithChildren
-  '/_member/groups/new': typeof MemberGroupsNewRoute
   '/_member/g/$org/apps': typeof MemberGOrgAppsRoute
   '/_member/g/$org/files': typeof MemberGOrgFilesRoute
   '/_member/g/$org/members': typeof MemberGOrgMembersRoute
@@ -245,7 +236,6 @@ export interface FileRouteTypes {
     | '/oauth/client-metadata.json'
     | '/ws/$docId'
     | '/g/$org'
-    | '/groups/new'
     | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
@@ -269,7 +259,6 @@ export interface FileRouteTypes {
     | '/oauth/client-metadata.json'
     | '/ws/$docId'
     | '/'
-    | '/groups/new'
     | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
@@ -295,7 +284,6 @@ export interface FileRouteTypes {
     | '/ws/$docId'
     | '/_member/'
     | '/_member/g/$org'
-    | '/_member/groups/new'
     | '/_member/g/$org/apps'
     | '/_member/g/$org/files'
     | '/_member/g/$org/members'
@@ -404,13 +392,6 @@ declare module '@tanstack/react-router' {
       path: '/g/$org'
       fullPath: '/g/$org'
       preLoaderRoute: typeof MemberGOrgRouteImport
-      parentRoute: typeof MemberRoute
-    }
-    '/_member/groups/new': {
-      id: '/_member/groups/new'
-      path: '/groups/new'
-      fullPath: '/groups/new'
-      preLoaderRoute: typeof MemberGroupsNewRouteImport
       parentRoute: typeof MemberRoute
     }
     '/_member/g/$org/': {
@@ -530,7 +511,6 @@ interface MemberRouteChildren {
   MemberOrganizationsRoute: typeof MemberOrganizationsRoute
   MemberIndexRoute: typeof MemberIndexRoute
   MemberGOrgRoute: typeof MemberGOrgRouteWithChildren
-  MemberGroupsNewRoute: typeof MemberGroupsNewRoute
 }
 
 const MemberRouteChildren: MemberRouteChildren = {
@@ -538,7 +518,6 @@ const MemberRouteChildren: MemberRouteChildren = {
   MemberOrganizationsRoute: MemberOrganizationsRoute,
   MemberIndexRoute: MemberIndexRoute,
   MemberGOrgRoute: MemberGOrgRouteWithChildren,
-  MemberGroupsNewRoute: MemberGroupsNewRoute,
 }
 
 const MemberRouteWithChildren =

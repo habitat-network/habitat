@@ -30,7 +30,6 @@ import {
   FolderOpen,
   Home,
   LogOut,
-  Plus,
   Search,
   Settings,
   Shield,
@@ -262,10 +261,6 @@ function GroupSwitcher({
             <DropdownMenuItem render={<Link to="/organizations" />}>
               <Building2 />
               Manage organizations
-            </DropdownMenuItem>
-            <DropdownMenuItem render={<Link to="/groups/new" />}>
-              <Plus />
-              Create a group
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
