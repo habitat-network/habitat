@@ -1,5 +1,10 @@
-import { SpaceRef, type DidString, type NsidString } from "@atproto/syntax";
-import { com } from "api";
+import {
+  currentDatetimeString,
+  SpaceRef,
+  type DidString,
+  type NsidString,
+} from "@atproto/syntax";
+import { com, org as atgrpLex } from "api";
 import { Context, Effect } from "effect";
 import type { AppSessionData } from "@/server/session";
 import { NotAMember, NotSignedIn } from "./errors";
@@ -12,6 +17,7 @@ import {
 import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable } from "@/server/spaceReads";
 import { OrgStreams } from "@/server/stream";
+import { spaceRepo } from "@/server/pear/spaceRepo";
 import { Database, Habitat } from "./services";
 
 // Request-scoped services: what runEffect (./run.ts) reads off the request
@@ -48,17 +54,15 @@ const LEGACY_MEMBERS_SPACE_TYPE = "community.opensocial.members";
 // from, so each candidate is confirmed by reading the member's own
 // membership record in the group's org.atgrp members space.
 const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
-  did: string,
+  did: DidString,
 ) {
   const habitat = yield* Habitat;
-  const listOrgs = (spaceType: string) =>
+  const listOrgs = (spaceType: NsidString) =>
     habitat
-      .xrpc(did, com.atproto.space.listSpaces.main, {
-        params: { spaceType: spaceType as NsidString },
-      })
+      .xrpc(did, com.atproto.space.listSpaces.main, { params: { spaceType } })
       .pipe(
         Effect.map((body) =>
-          body.spaces.map((s) => SpaceRef.parse(s.space).spaceDid as string),
+          body.spaces.map((s): string => SpaceRef.parse(s.space).spaceDid),
         ),
       );
   const [current, legacy] = yield* Effect.all(
@@ -95,17 +99,12 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
         Effect.tap((membership) =>
           membership === null || confirmed.has(org)
             ? Effect.void
-            : habitat
-                .call(did, "com.atproto.space.putRecord", "POST", {
-                  space: atgrp.membersSpace(org),
-                  repo: did,
-                  collection: atgrp.CONFIRMATION_COLLECTION,
-                  rkey: "self",
-                  record: {
-                    $type: atgrp.CONFIRMATION_COLLECTION,
-                    createdAt: new Date().toISOString(),
-                  },
-                })
+            : spaceRepo(habitat, did)
+                .put(
+                  atgrpLex.atgrp.confirmation.main,
+                  { space: atgrp.membersSpace(org), rkey: "self" },
+                  { createdAt: currentDatetimeString() },
+                )
                 .pipe(
                   Effect.catch((e) =>
                     Effect.logWarning("confirming migrated membership failed", {

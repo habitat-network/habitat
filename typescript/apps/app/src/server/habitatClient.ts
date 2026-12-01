@@ -1,5 +1,6 @@
 import type { OAuthSession } from "@atproto/oauth-client";
 import type { LexValue } from "@atproto/lex";
+import type { DidString } from "@atproto/syntax";
 
 // EmailDomainNotFoundError is thrown by startLogin when a work email can't be
 // resolved to an identity, i.e. its domain isn't mapped to any org.
@@ -15,9 +16,9 @@ export class EmailDomainNotFoundError extends Error {}
 // session the app keeps as the group's own.
 export type OAuthAppState =
   | { kind: "member" }
-  | { kind: "org"; orgDid: string; memberDid: string }
-  | { kind: "manage"; orgDid: string; memberDid: string }
-  | { kind: "create"; memberDid: string };
+  | { kind: "org"; orgDid: string; memberDid: DidString }
+  | { kind: "manage"; orgDid: string; memberDid: DidString }
+  | { kind: "create"; memberDid: DidString };
 
 // isDidNotFound reports whether err, or anything in its cause chain, carries
 // the XRPC error DidNotFound — what the Habitat identity resolver returns for

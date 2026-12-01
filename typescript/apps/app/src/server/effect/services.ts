@@ -1,5 +1,6 @@
 import { env as workerEnv } from "cloudflare:workers";
 import {
+  LexValidationError,
   xrpc as lexXrpc,
   XrpcError,
   type Agent,
@@ -407,7 +408,9 @@ export function failure(
 
 // toHabitatError classifies whatever a call threw: the typed errors pass
 // through, an XrpcError from the typed client is classified like a raw
-// response, and anything else is a HabitatError with status 0.
+// response, a request the typed client won't send (it doesn't match the
+// method's schema) is the 400 pear would have answered, and anything else is
+// a HabitatError with status 0.
 export function toHabitatError(
   did: string,
   nsid: string,
@@ -431,6 +434,14 @@ export function toHabitatError(
       nsid,
       status: status === 401 ? 403 : status,
       error: cause.error,
+      message: messageOf(cause),
+    });
+  }
+  if (cause instanceof LexValidationError) {
+    return new HabitatError({
+      nsid,
+      status: 400,
+      error: "InvalidRequest",
       message: messageOf(cause),
     });
   }

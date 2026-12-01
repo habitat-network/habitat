@@ -1,4 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { DidString } from "@atproto/syntax";
+import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
 import { deleteConnectedOrg, isConnectedOrg, orgConnectedBy } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
@@ -7,7 +9,7 @@ import {
   myOrgs,
   refreshMemberships,
 } from "@/server/effect/member";
-import { orgFn, orgInput } from "@/server/effect/orgFn";
+import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { asManager, Database, OAuth } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
@@ -217,7 +219,9 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
 // each group's repo in it at the group's host, so this reads both directly
 // with a space credential for the inbox: the writers from the PDS, then each
 // group's ops from its host.
-const listInboxInvites = Effect.fn("listInboxInvites")(function* (did: string) {
+const listInboxInvites = Effect.fn("listInboxInvites")(function* (
+  did: DidString,
+) {
   yield* ensureInbox(did);
   const space = atgrp.inboxSpace(did);
   const now = Date.now();
@@ -271,7 +275,7 @@ const listInboxRecords = Effect.fn("listInboxRecords")(function* (
 export const acceptInvite = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
-      Schema.Struct({ org: Schema.String, invite: Schema.String }),
+      Schema.Struct({ org: Did, invite: Schema.String }),
     ),
   )
   .handler(({ data }) =>
@@ -315,7 +319,7 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
           did,
           org,
           atgrp.metaSpace(org),
-          atgrp.ABOUT_COLLECTION,
+          atgrpLex.atgrp.about.main,
           "self",
           {
             ...rest,
