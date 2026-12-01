@@ -1,22 +1,11 @@
 import { env } from "cloudflare:workers";
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { sessionAgent, SessionUnavailable } from "../src/server/sessions";
 import { TEST_DID_HEADER, TEST_MANAGER_HEADER, managers } from "./fakeOAuth";
-import { warmHabitat } from "./warmHabitat";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
-
-beforeAll(warmHabitat, 60_000);
 
 const MEMBER = "did:plc:member1";
 const ORG = "did:web:org.example";

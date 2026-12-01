@@ -1,7 +1,12 @@
-import { HabitatError } from "@/server/effect/errors";
-import { AtUri, SpaceRef, toDatetimeString } from "@atproto/syntax";
-import { lexToJson } from "@atproto/lex-json";
-import type { network } from "api";
+import {
+  AtUri,
+  currentDatetimeString,
+  SpaceRef,
+  type DidString,
+  type SpaceRefString,
+} from "@atproto/syntax";
+import { network } from "api";
+import { Effect } from "effect";
 import {
   deleteComment,
   deleteCommentReply,
@@ -11,13 +16,14 @@ import {
   type CommentRow,
   type Db,
 } from "@/db";
+import { BadRequest, Forbidden } from "@/server/effect/errors";
+import { Database, Habitat } from "@/server/effect/services";
+import { spaceRepo, unless } from "@/server/pear/spaceRepo";
 import { DOCS_SPACE_TYPE, RELATION_SPACE_POLICY } from "./docs.server";
-import type { HabitatClient } from "@/server/habitatClient";
 
-// Server-only comment helpers, kept out of functions.ts for the same reason
-// functions.server.ts is (see that file's header comment): only
-// createServerFn-wrapped exports may be statically imported from
-// client-reachable code.
+// Server-only comment helpers. Only createServerFn-wrapped exports may be
+// statically imported from client-reachable code, so these live apart from
+// ../fns/docs.ts.
 
 // COMMENTS_SPACE_TYPE is the space type of a doc's companion comments
 // space. Comments deliberately don't live in the doc space itself: a doc
@@ -26,8 +32,9 @@ import type { HabitatClient } from "@/server/habitatClient";
 // conflating them — a comment record landing in the doc space would be
 // indistinguishable, to anything reading the space, from document state.
 export const COMMENTS_SPACE_TYPE = "network.habitat.docs.comments";
-export const COMMENT_COLLECTION = "network.habitat.docs.comment";
-export const COMMENT_REPLY_COLLECTION = "network.habitat.docs.commentReply";
+const { comment, commentReply } = network.habitat.docs;
+export const COMMENT_COLLECTION = comment.$nsid;
+export const COMMENT_REPLY_COLLECTION = commentReply.$nsid;
 
 // A StrongRef is com.atproto.repo.strongRef's shape: a URI pinned to the
 // exact record version (by CID) it refers to. Replies reference a thread's
@@ -44,7 +51,7 @@ export interface StrongRef {
 // name the comments space without a lookup — the same reason docId is the
 // doc's full space URI in the first place (see createDoc). Returns
 // undefined if docId isn't a well-formed space URI.
-export function commentsSpaceUri(docId: string): string | undefined {
+export function commentsSpaceUri(docId: string): SpaceRefString | undefined {
   const parts = parseSpaceRef(docId);
   if (!parts) return undefined;
   return new SpaceRef(
@@ -100,14 +107,6 @@ const SPACE_RELATIONS: {
   { subjectRole: "manager", relation: "manager" },
 ];
 
-// isSpaceAlreadyExists reports whether err is createSpace's expected
-// "the space is already there" error rather than a real failure: a
-// HabitatError named SpaceAlreadyExists (see
-// internal/pearserver/space_create_space.go).
-function isSpaceAlreadyExists(err: unknown): boolean {
-  return err instanceof HabitatError && err.error === "SpaceAlreadyExists";
-}
-
 // ensureCommentsSpace creates a doc's comments space and its inheritance
 // from the doc space, and is safe to call repeatedly: creating a space that
 // already exists fails with SpaceAlreadyExists, and re-setting a relation
@@ -126,58 +125,59 @@ function isSpaceAlreadyExists(err: unknown): boolean {
 // with them would otherwise fail both steps and leave them unable to
 // comment at all. A group's doc is owned by the group, so its comments space
 // is created with the group's own session.
-export async function ensureCommentsSpace(
-  client: HabitatClient,
-  docId: string,
-  opts: { ownerDid: string },
-): Promise<string | undefined> {
-  const parts = parseSpaceRef(docId);
-  const spaceUri = commentsSpaceUri(docId);
-  if (!parts || !spaceUri) return undefined;
+export const ensureCommentsSpace = Effect.fn("docs.ensureCommentsSpace")(
+  function* (docId: string, ownerDid: DidString) {
+    const doc = parseSpaceRef(docId);
+    const spaceUri = commentsSpaceUri(docId);
+    if (!doc || !spaceUri) return undefined;
+    const habitat = yield* Habitat;
 
-  const ownerClient = client.asDid(opts.ownerDid);
-
-  try {
-    await ownerClient.call("com.atproto.space.createSpace", "POST", {
-      spaceType: COMMENTS_SPACE_TYPE,
-      skey: parts.skey,
-      policy: RELATION_SPACE_POLICY,
-    });
-  } catch (err) {
     // Already exists is the common case on every call after the first.
-    if (!isSpaceAlreadyExists(err)) {
-      console.error("[comments] create comments space", spaceUri, err);
-    }
-  }
-
-  for (const { subjectRole, relation, reversed } of SPACE_RELATIONS) {
-    const subject = reversed ? spaceUri : docId;
-    const space = reversed ? docId : spaceUri;
-    try {
-      await ownerClient.call(
-        "network.habitat.relationship.setSpaceRelation",
-        "POST",
-        { subject, subjectRole, relation, space },
+    yield* spaceRepo(habitat, ownerDid)
+      .createSpace(COMMENTS_SPACE_TYPE, RELATION_SPACE_POLICY, doc.skey)
+      .pipe(
+        unless("SpaceAlreadyExists"),
+        Effect.catch((error) =>
+          Effect.logError("creating comments space failed", {
+            space: spaceUri,
+            error,
+          }),
+        ),
       );
-    } catch (err) {
-      // A no-op re-set doesn't throw, so anything here is a real failure:
-      // the space wasn't created above, or the owner session is missing.
-      // The read/write that follows is still the real gate.
-      console.error(
-        "[comments] set comments space relation",
-        subject,
-        subjectRole,
-        space,
-        relation,
-        err,
-      );
-    }
-  }
 
-  // No watch needed: the group's stream carries every space the group
-  // owns, this one included, from the moment it exists.
-  return spaceUri;
-}
+    // A no-op re-set doesn't fail, so anything here is a real failure: the
+    // space wasn't created above, or the owner session is missing. The
+    // read/write that follows is still the real gate.
+    yield* Effect.forEach(
+      SPACE_RELATIONS,
+      ({ subjectRole, relation, reversed }) => {
+        const [subject, space] = reversed
+          ? [spaceUri, doc.toString()]
+          : [doc.toString(), spaceUri];
+        return habitat
+          .xrpc(ownerDid, network.habitat.relationship.setSpaceRelation.main, {
+            body: { subject, subjectRole, relation, space },
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logError("setting comments space relation failed", {
+                subject,
+                subjectRole,
+                space,
+                relation,
+                error,
+              }),
+            ),
+          );
+      },
+      { discard: true },
+    );
+
+    // No watch needed: the group's stream carries every space the group
+    // owns, this one included, from the moment it exists.
+    return spaceUri;
+  },
+);
 
 // docSpaceUriForComments is commentsSpaceUri's inverse: given a comments
 // space's URI, the doc space it belongs to. Used by the sync sink,
@@ -205,7 +205,7 @@ export function parseCommentsRecordUri(
   collection: string,
 ):
   | {
-      spaceUri: string;
+      spaceUri: SpaceRefString;
       docSpaceUri: string;
       repo: string;
       rkey: string;
@@ -300,54 +300,37 @@ export function toCommentView(
 // and mirrors it into D1 immediately rather than waiting on the syncer
 // to deliver the same record back. The sink's own upsertComment
 // is a no-op once this has landed (same uri). Caller is responsible for
-// the role check (functions.ts's createComment requires editor before
-// calling this) — pear would reject the putRecord anyway for a
+// the role check (../fns/docs.ts's createComment requires a commenter
+// before calling this) — pear would reject the write anyway for a
 // non-writer, but checking first turns that into a clear "forbidden"
 // instead of a proxied error.
-export async function writeComment(
-  client: HabitatClient,
-  db: Db,
-  did: string,
+export const writeComment = Effect.fn("docs.writeComment")(function* (
+  did: DidString,
   docId: string,
   opts: {
     body: string;
     anchorStart: Uint8Array;
     anchorEnd: Uint8Array;
     quotedText?: string;
-    ownerDid: string;
+    ownerDid: DidString;
   },
-): Promise<CommentView> {
-  const spaceUri = await ensureCommentsSpace(client, docId, {
-    ownerDid: opts.ownerDid,
-  });
-  if (!spaceUri) throw new Error("invalid docId");
+) {
+  const spaceUri = yield* ensureCommentsSpace(docId, opts.ownerDid);
+  if (!spaceUri) return yield* new BadRequest({ message: "invalid docId" });
 
-  const createdAt = new Date();
-  // satisfies checks the literal against the generated lexicon record type
-  // (so a schema change breaks the build here) while keeping the literal's
-  // own inferred type for lexToJson below.
-  const record = {
-    $type: COMMENT_COLLECTION,
-    body: opts.body,
-    anchorStart: opts.anchorStart,
-    anchorEnd: opts.anchorEnd,
-    ...(opts.quotedText ? { quotedText: opts.quotedText } : {}),
-    createdAt: toDatetimeString(createdAt),
-  } satisfies network.habitat.docs.comment.Main;
-  const { uri, cid } = await client.call<{ uri: string; cid: string }>(
-    "com.atproto.space.createRecord",
-    "POST",
+  const createdAt = currentDatetimeString();
+  // No rkey: comment records are keyed "tid" and pear mints one itself, so
+  // the returned URI carries the key. The anchors' bytes go on the wire as
+  // the lexicon bytes type's JSON form ({"$bytes": "<base64>"}).
+  const { uri, cid } = yield* spaceRepo(yield* Habitat, did).create(
+    comment.main,
+    spaceUri,
     {
-      space: spaceUri,
-      repo: did,
-      collection: COMMENT_COLLECTION,
-      // No rkey: comment records are keyed "tid" and the host mints one itself
-      // (createRecord), so the returned URI carries the key.
-      //
-      // lexToJson turns the anchors' Uint8Arrays into the lexicon bytes
-      // type's JSON form ({"$bytes": "<base64>"}), which is what pear (and
-      // indigo's atdata.Bytes behind it) expects on the wire.
-      record: lexToJson(record),
+      body: opts.body,
+      anchorStart: opts.anchorStart,
+      anchorEnd: opts.anchorEnd,
+      ...(opts.quotedText ? { quotedText: opts.quotedText } : {}),
+      createdAt,
     },
   );
 
@@ -360,41 +343,34 @@ export async function writeComment(
     anchorStart: opts.anchorStart,
     anchorEnd: opts.anchorEnd,
     quotedText: opts.quotedText ?? null,
-    createdAt: createdAt.getTime(),
+    createdAt: Date.parse(createdAt),
   };
-  await upsertComment(db, row);
+  const db = yield* Database;
+  yield* Effect.promise(() => upsertComment(db, row));
   return toCommentView(row, { replies: [] });
-}
+});
 
 // writeReply writes a network.habitat.docs.commentReply record referencing
 // the thread's root comment by strongRef (see that lexicon's comment for
 // why replies don't carry their own anchor). Mirrors eagerly into D1 for
 // the same reason writeComment does.
-export async function writeReply(
-  client: HabitatClient,
-  db: Db,
-  did: string,
+export const writeReply = Effect.fn("docs.writeReply")(function* (
+  did: DidString,
   docId: string,
   opts: { comment: StrongRef; body: string },
-): Promise<CommentReplyView> {
+) {
   const spaceUri = commentsSpaceUri(docId);
-  if (!spaceUri) throw new Error("invalid docId");
+  if (!spaceUri) return yield* new BadRequest({ message: "invalid docId" });
+  const ref = commentReply.commentRef.safeParse(opts.comment);
+  if (!ref.success) {
+    return yield* new BadRequest({ message: "invalid comment" });
+  }
 
-  const createdAt = new Date();
-  const { uri } = await client.call<{ uri: string }>(
-    "com.atproto.space.createRecord",
-    "POST",
-    {
-      space: spaceUri,
-      repo: did,
-      collection: COMMENT_REPLY_COLLECTION,
-      record: {
-        $type: COMMENT_REPLY_COLLECTION,
-        comment: opts.comment,
-        body: opts.body,
-        createdAt: createdAt.toISOString(),
-      },
-    },
+  const createdAt = currentDatetimeString();
+  const { uri } = yield* spaceRepo(yield* Habitat, did).create(
+    commentReply.main,
+    spaceUri,
+    { comment: ref.value, body: opts.body, createdAt },
   );
 
   const row: CommentReplyRow = {
@@ -403,51 +379,39 @@ export async function writeReply(
     commentUri: opts.comment.uri,
     authorDid: did,
     body: opts.body,
-    createdAt: createdAt.getTime(),
+    createdAt: Date.parse(createdAt),
   };
-  await upsertCommentReply(db, row);
+  const db = yield* Database;
+  yield* Effect.promise(() => upsertCommentReply(db, row));
   return toCommentReplyView(row);
-}
+});
 
-// removeComment deletes one root comment record and its D1 mirror row.
-// Only its own author can: the record lives in their repo, and pear
-// rejects a write to anyone else's — checked here first (via the uri
-// itself, which is self-describing: see parseCommentRecordUri) so a
-// mismatched caller gets a clear "forbidden" rather than a proxied 403.
-export async function removeComment(
-  client: HabitatClient,
-  db: Db,
-  did: string,
-  uri: string,
-): Promise<void> {
-  const parsed = parseCommentRecordUri(uri);
-  if (!parsed || parsed.repo !== did) throw new Error("forbidden");
-  await client.call("com.atproto.space.deleteRecord", "POST", {
-    space: parsed.spaceUri,
-    repo: did,
-    collection: COMMENT_COLLECTION,
-    rkey: parsed.rkey,
+// removeRecord deletes one of did's own comment or reply records and its D1
+// mirror row. Only its own author can: the record lives in their repo, and
+// pear rejects a write to anyone else's — checked here first (via the uri
+// itself, which is self-describing: see parseCommentsRecordUri) so a
+// mismatched caller gets a clear "forbidden" rather than a proxied 403. The
+// row is dropped now rather than when the synced delete arrives, for the
+// same reason writeComment mirrors eagerly.
+const removeRecord = (
+  schema: typeof comment.main | typeof commentReply.main,
+  unmirror: (db: Db, uri: string) => Promise<unknown>,
+) =>
+  Effect.fn(`docs.remove.${schema.$type}`)(function* (
+    did: DidString,
+    uri: string,
+  ) {
+    const parsed = parseCommentsRecordUri(uri, schema.$type);
+    if (!parsed || parsed.repo !== did) {
+      return yield* new Forbidden({ message: "forbidden" });
+    }
+    yield* spaceRepo(yield* Habitat, did).delete(schema, {
+      space: parsed.spaceUri,
+      rkey: parsed.rkey,
+    });
+    const db = yield* Database;
+    yield* Effect.promise(() => unmirror(db, uri));
   });
-  // Drop it locally now rather than waiting on the synced delete, for
-  // the same reason writeComment mirrors eagerly.
-  await deleteComment(db, uri);
-}
 
-// removeReply deletes one reply record and its D1 mirror row — same
-// author-only rule as removeComment.
-export async function removeReply(
-  client: HabitatClient,
-  db: Db,
-  did: string,
-  uri: string,
-): Promise<void> {
-  const parsed = parseCommentsRecordUri(uri, COMMENT_REPLY_COLLECTION);
-  if (!parsed || parsed.repo !== did) throw new Error("forbidden");
-  await client.call("com.atproto.space.deleteRecord", "POST", {
-    space: parsed.spaceUri,
-    repo: did,
-    collection: COMMENT_REPLY_COLLECTION,
-    rkey: parsed.rkey,
-  });
-  await deleteCommentReply(db, uri);
-}
+export const removeComment = removeRecord(comment.main, deleteComment);
+export const removeReply = removeRecord(commentReply.main, deleteCommentReply);

@@ -1,5 +1,4 @@
 import type { OAuthSession } from "@atproto/oauth-client";
-import type { LexValue } from "@atproto/lex";
 import type { DidString } from "@atproto/syntax";
 
 // OAuthAppState rides through the OAuth round-trip in the `state` param and
@@ -34,59 +33,4 @@ export function instanceProxy(
   const instance = new URL(env.APP_HABITAT_URL);
   if (new URL(issuer).origin === instance.origin) return undefined;
   return `did:web:${instance.host}#atgrp`;
-}
-
-// HabitatClient is the Promise view of the Habitat service
-// (src/server/effect/services.ts) for one DID, for code that isn't written as
-// Effects: the doc rooms, the sync sink, the docs and comments helpers. It
-// is the same implementation the Effect callers use, so a call fails the
-// same way: it rejects with SessionExpired when pear no longer accepts the
-// DID's session, and with HabitatError (carrying the HTTP status and XRPC
-// error name) for anything else.
-export interface HabitatClient {
-  // call makes an untyped call by NSID; GET payloads become query
-  // parameters. `proxy` is the DID whose `#atgrp` service should handle it
-  // (Atproto-Proxy).
-  call<T>(
-    nsid: string,
-    method: "GET" | "POST",
-    payload: Record<string, unknown>,
-    opts?: { proxy?: string },
-  ): Promise<T>;
-  // uploadBlob uploads raw bytes to the DID's own repo, returning the blob
-  // reference to embed in a subsequent putRecord call.
-  uploadBlob(
-    bytes: Uint8Array,
-    mimeType: string,
-  ): Promise<{ blob: LexValue; cid: string }>;
-  // getBlob reads a blob from a space repo, as the DID.
-  getBlob(space: string, repo: string, cid: string): Promise<Uint8Array>;
-  // asDid returns a client for another DID's session, for calls only that
-  // DID may make (a doc's owner creating its comments space).
-  asDid(did: string): HabitatClient;
-}
-
-// createHabitatClient builds a HabitatClient for env outside an Effect
-// runtime (Durable Objects, the sync sink).
-//
-// The services module is imported dynamically because DocRoom imports this
-// module, and so does the Worker entry the tests load before any test file
-// runs: a static import would evaluate ./oauth then, out of reach of the
-// vi.mock() the tests swap in a fake OAuth client with (test/fakeOAuth.ts).
-export function createHabitatClient(env: Env, did: string): HabitatClient {
-  const make = async (did: string) => {
-    const { makeHabitat, promiseClient } = await import("./effect/services");
-    return promiseClient(makeHabitat(env), did);
-  };
-  const lazy = (did: string): HabitatClient => {
-    let client: Promise<HabitatClient> | undefined;
-    const get = () => (client ??= make(did));
-    return {
-      call: async (...args) => (await get()).call(...args),
-      uploadBlob: async (...args) => (await get()).uploadBlob(...args),
-      getBlob: async (...args) => (await get()).getBlob(...args),
-      asDid: lazy,
-    };
-  };
-  return lazy(did);
 }

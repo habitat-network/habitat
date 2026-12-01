@@ -1,18 +1,10 @@
 import { redirect } from "@tanstack/react-router";
-import {
-  Cause,
-  Effect,
-  Exit,
-  Layer,
-  Logger,
-  ManagedRuntime,
-  Option,
-} from "effect";
+import { Cause, Effect, Exit, Layer, ManagedRuntime, Option } from "effect";
 import { useAppSession, type AppSessionData } from "@/server/session";
-import { CloudflareTracerLayer } from "./cloudflareTracer";
 import { type AppError, userMessage } from "./errors";
 import {
   IsolateLayer,
+  ObservabilityLayer,
   provideRequestServices,
   type RequestServices,
 } from "./layers";
@@ -30,14 +22,10 @@ import { CurrentSession } from "./member";
 //   else is a defect, logged with its full cause and reported to the browser
 //   only as a generic message.
 
-const LoggerLayer = Logger.layer([
-  import.meta.env.DEV ? Logger.consolePretty() : Logger.consoleJson,
-]);
-
 // One runtime per isolate for the services that are safe to share; each run
 // gets its own request-scoped services (see ./layers.ts).
 const runtime = ManagedRuntime.make(
-  Layer.mergeAll(IsolateLayer, LoggerLayer, CloudflareTracerLayer),
+  Layer.mergeAll(IsolateLayer, ObservabilityLayer),
 );
 
 export type AppServices =

@@ -1,6 +1,5 @@
 import { env } from "cloudflare:test";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { warmHabitat } from "./warmHabitat";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { jsonToLex, type LexMap } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
@@ -16,8 +15,6 @@ import {
 } from "../src/db";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
-
-beforeAll(warmHabitat, 60_000);
 
 // A well-formed empty Yjs V2 update — `applyRemote` applies the blob's bytes
 // with `Y.applyUpdateV2`, which decodes them, so an arbitrary byte sequence
@@ -116,6 +113,9 @@ it("ignores a record in a different collection", async () => {
 const UNKNOWN_URI = `at:space/${OWNER}/network.habitat.docs/zzz`;
 const UNKNOWN_RECORD = `${UNKNOWN_URI}/did:web:bob.example/network.habitat.docs.crdt/self`;
 const CAROL = "did:web:carol.example";
+// How pear types a user grant in a listRelations answer.
+const USER_RELATION_VIEW =
+  "network.habitat.relationship.listRelations#userRelationView";
 
 it("indexes a doc absent from the index under its owner relation", async () => {
   fetchMock.mockImplementation(
@@ -123,6 +123,7 @@ it("indexes a doc absent from the index under its owner relation", async () => {
       Response.json({
         relations: [
           {
+            $type: USER_RELATION_VIEW,
             uri: `${UNKNOWN_URI}/${OWNER}/network.habitat.relationship.userRelation/r1`,
             subject: CAROL,
             relation: "owner",
@@ -180,7 +181,13 @@ it("indexes a doc absent from the index under its markdown record's title", asyn
     fakePds(() =>
       Response.json({
         relations: [
-          { uri: "r1", subject: CAROL, relation: "owner", object: UNKNOWN_URI },
+          {
+            $type: USER_RELATION_VIEW,
+            uri: "r1",
+            subject: CAROL,
+            relation: "owner",
+            object: UNKNOWN_URI,
+          },
         ],
       }),
     ),

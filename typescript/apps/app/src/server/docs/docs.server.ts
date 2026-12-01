@@ -1,11 +1,18 @@
-import { HabitatError, isRefusal } from "@/server/effect/errors";
-import type { HabitatClient } from "@/server/habitatClient";
+import {
+  isSpaceRefString,
+  type DidString,
+  type SpaceRefString,
+} from "@atproto/syntax";
+import { network } from "api";
+import { Effect } from "effect";
+import { isRefusal } from "@/server/effect/errors";
+import { Habitat } from "@/server/effect/services";
+import { spaceRepo } from "@/server/pear/spaceRepo";
 import { commentsSpaceUri } from "./comments.server";
 
-// Server-only helpers for docs, ported from Chalk: creating doc spaces,
-// resolving a member's tier on a doc, and listing and deleting the grants
-// behind sharing. They're Promise-based like the rest of Chalk's code; the
-// server functions in ../fns/docs.ts wrap them as Effects.
+// Server-only helpers for docs: creating doc spaces, resolving a member's
+// tier on a doc, and listing and deleting the grants behind sharing, all
+// through network.habitat.relationship.
 
 export const DOCS_SPACE_TYPE = "network.habitat.docs";
 // Space policy for every space the app creates: access is decided by the
@@ -15,74 +22,52 @@ export const RELATION_SPACE_POLICY = {
 } as const;
 export const CRDT_COLLECTION = "network.habitat.docs.crdt";
 
-// createDocSpace creates the underlying space for a new doc: as the group,
-// with the session an admin connected, when the member is in a group
-// (currentOrg set), else as the member. Access comes from the doc's
+const relationship = network.habitat.relationship;
+
+// createDocSpace creates the underlying space for a new doc in org, as the
+// group, with the session an admin connected. Access comes from the doc's
 // relations: sharing with everyone names the group's members space
 // (groupMembersSpace).
-export async function createDocSpace(
-  client: HabitatClient,
-  did: string,
-  currentOrg: string | undefined,
-): Promise<{ uri: string; ownerDid: string }> {
-  const owner = currentOrg ?? did;
-  const created = await client
-    .asDid(owner)
-    .call<{ space: string }>("com.atproto.space.createSpace", "POST", {
-      spaceType: DOCS_SPACE_TYPE,
-      policy: RELATION_SPACE_POLICY,
-    });
-  return { uri: created.space, ownerDid: owner };
-}
+export const createDocSpace = Effect.fn("docs.createSpace")(function* (
+  org: DidString,
+) {
+  return yield* spaceRepo(yield* Habitat, org).createSpace(
+    DOCS_SPACE_TYPE,
+    RELATION_SPACE_POLICY,
+  );
+});
 
-// hasDocAccess is the one place chalk actually checks
-// network.habitat.relationship before returning a doc's content: DocRoom
-// itself has no ACL, so it would otherwise fan out to whoever asks. A
-// caller who doesn't already hold at least reader has that same check
-// endpoint reject the query itself (it requires reader to call), not
-// return { allowed: false } — both outcomes mean "no access" here. Pear
-// turning the check down is a 4xx (isRefusal); anything else (an expired
-// session, pear failing) isn't an answer, so it's thrown for the caller to
-// report rather than shown to the member as "no access".
-export async function hasDocAccess(
-  client: HabitatClient,
-  did: string,
-  docId: string,
-): Promise<boolean> {
-  try {
-    const res = await client.call<{ allowed: boolean }>(
-      "network.habitat.relationship.checkUserRelation",
-      "GET",
-      { subject: did, relation: "reader", space: docId },
-    );
-    return res.allowed;
-  } catch (err) {
-    if (isRefusal(err)) return false;
-    throw err;
-  }
-}
-
-// checkRelation asks pear whether did holds relation on space. Pear
-// turning the check down (including the check endpoint itself rejecting
-// the caller) is "no", and anything else is thrown — see hasDocAccess.
-async function checkRelation(
-  client: HabitatClient,
-  did: string,
+// checkRelation asks pear whether did holds relation on space. A caller who
+// doesn't already hold at least reader has the check endpoint reject the
+// query itself (it requires reader to call) rather than answer
+// { allowed: false }; both mean "no". Pear turning the check down is a 4xx
+// (isRefusal), and so is a space that isn't one. Anything else (an expired
+// session, pear failing) isn't an answer, so it fails the Effect for the
+// caller to report rather than being shown to the member as "no access".
+const checkRelation = Effect.fn("docs.checkRelation")(function* (
+  did: DidString,
   space: string,
   relation: "writer" | "reader",
-): Promise<boolean> {
-  try {
-    const res = await client.call<{ allowed: boolean }>(
-      "network.habitat.relationship.checkUserRelation",
-      "GET",
-      { subject: did, relation, space },
+) {
+  if (!isSpaceRefString(space)) return false;
+  const habitat = yield* Habitat;
+  return yield* habitat
+    .xrpc(did, relationship.checkUserRelation.main, {
+      params: { subject: did, relation, space },
+    })
+    .pipe(
+      Effect.map((res) => res.allowed),
+      Effect.catchTag("HabitatError", (e) =>
+        isRefusal(e) ? Effect.succeed(false) : Effect.fail(e),
+      ),
     );
-    return res.allowed;
-  } catch (err) {
-    if (isRefusal(err)) return false;
-    throw err;
-  }
-}
+});
+
+// hasDocAccess is the one place the app checks network.habitat.relationship
+// before handing out a doc's content: DocRoom itself has no ACL, so it would
+// otherwise fan out to whoever asks.
+export const hasDocAccess = (did: DidString, docId: string) =>
+  checkRelation(did, docId, "reader");
 
 // DocRole is the caller's tier on a doc: an editor can change the
 // document itself, a commenter can only add comments to it, a viewer can
@@ -110,63 +95,57 @@ export type DocRole = "editor" | "commenter" | "viewer";
 // WS route's forbidden response are what actually gate the doc, and pear
 // rejects a write from someone who only holds a lower role regardless of
 // what the client renders.
-export async function docRole(
-  client: HabitatClient,
-  did: string,
+export const docRole = Effect.fn("docs.docRole")(function* (
+  did: DidString,
   docId: string,
-): Promise<DocRole | null> {
-  const commentsSpace = commentsSpaceUri(docId);
-  const [isDocWriter, isCommentsWriter, isDocReader] = await Promise.all([
-    checkRelation(client, did, docId, "writer"),
-    commentsSpace
-      ? checkRelation(client, did, commentsSpace, "writer")
-      : Promise.resolve(false),
-    checkRelation(client, did, docId, "reader"),
-  ]);
-  if (isDocWriter) return "editor";
-  if (isCommentsWriter) return "commenter";
-  if (isDocReader) return "viewer";
-  return null;
-}
+) {
+  const [isDocWriter, isCommentsWriter, isDocReader] = yield* Effect.all(
+    [
+      checkRelation(did, docId, "writer"),
+      checkRelation(did, commentsSpaceUri(docId) ?? "", "writer"),
+      checkRelation(did, docId, "reader"),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const role: DocRole | null = isDocWriter
+    ? "editor"
+    : isCommentsWriter
+      ? "commenter"
+      : isDocReader
+        ? "viewer"
+        : null;
+  return role;
+});
 
-// A userRelation record as network.habitat.relationship.listRelations
-// returns it — only the fields the sharing paths actually read.
-export interface UserRelationView {
-  uri: string;
-  subject: string;
-  relation: string;
-}
-
-// listUserGrants lists the user grants on space — every one, or only
-// subjectDid's when given.
+// listUserGrants lists the user grants on space — every one, or only those
+// of filter's subject or relation.
 //
 // A space that doesn't exist holds no grants, rather than being an error:
 // docs created before comments spaces were introduced have none, and pear
-// rejects any relationship query against a missing space as SpaceNotFound
-// (a HabitatError named SpaceNotFound).
+// rejects any relationship query against a missing space as SpaceNotFound.
 // Without this, every sharing path that also looks at a doc's comments
 // space would fail outright for those docs.
-export async function listUserGrants(
-  client: HabitatClient,
-  space: string,
-  subjectDid?: string,
-): Promise<UserRelationView[]> {
-  try {
-    const { relations } = await client.call<{
-      relations: UserRelationView[];
-    }>("network.habitat.relationship.listRelations", "GET", {
-      space,
-      subjectType: "user",
-      ...(subjectDid ? { subjectDid } : {}),
-    });
-    return relations;
-  } catch (err) {
-    if (err instanceof HabitatError && err.error === "SpaceNotFound") {
-      return [];
-    }
-    throw err;
-  }
-}
+export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
+  org: DidString,
+  space: SpaceRefString,
+  filter: { subjectDid?: DidString; relation?: string } = {},
+) {
+  const habitat = yield* Habitat;
+  return yield* habitat
+    .xrpc(org, relationship.listRelations.main, {
+      params: { space, subjectType: "user", ...filter },
+    })
+    .pipe(
+      Effect.map(({ relations }) =>
+        relations.filter((r) =>
+          relationship.listRelations.userRelationView.isTypeOf(r),
+        ),
+      ),
+      Effect.catchTag("HabitatError", (e) =>
+        e.error === "SpaceNotFound" ? Effect.succeed([]) : Effect.fail(e),
+      ),
+    );
+});
 
 // deleteUserGrant removes subjectDid's own grant record on space, if they
 // hold one, returning the deleted record's URI so the caller can drop the
@@ -183,15 +162,16 @@ export async function listUserGrants(
 // commenter lives on the comments space while editor and viewer live on
 // the doc space, so changing across that line would otherwise leave the
 // old grant standing alongside the new one.
-export async function deleteUserGrant(
-  client: HabitatClient,
-  space: string,
-  subjectDid: string,
-): Promise<string | undefined> {
-  const [relation] = await listUserGrants(client, space, subjectDid);
+export const deleteUserGrant = Effect.fn("docs.deleteUserGrant")(function* (
+  org: DidString,
+  space: SpaceRefString,
+  subjectDid: DidString,
+) {
+  const [relation] = yield* listUserGrants(org, space, { subjectDid });
   if (!relation) return undefined;
-  await client.call("network.habitat.relationship.deleteRelation", "POST", {
-    uri: relation.uri,
+  const habitat = yield* Habitat;
+  yield* habitat.xrpc(org, relationship.deleteRelation.main, {
+    body: { uri: relation.uri },
   });
   return relation.uri;
-}
+});

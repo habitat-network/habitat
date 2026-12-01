@@ -1,7 +1,8 @@
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Logger, ManagedRuntime } from "effect";
 import { GroupSnapshots } from "@/server/groupSnapshot";
 import { SpaceReads } from "@/server/spaceReads";
 import { OrgStreams } from "@/server/stream";
+import { CloudflareTracerLayer } from "./cloudflareTracer";
 import { AppEnv, Database, Habitat, OAuth } from "./services";
 
 // How the app's services are wired. Two lifetimes:
@@ -43,3 +44,36 @@ export type RequestServices = Layer.Success<typeof RequestLayer>;
 export const provideRequestServices = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
 ) => effect.pipe(Effect.provide(Layer.fresh(RequestLayer)));
+
+// ObservabilityLayer is where every runtime's logs and spans go: one JSON
+// object per log line in production, which Workers Logs indexes field by
+// field, and Effect spans as Cloudflare trace spans.
+export const ObservabilityLayer = Layer.mergeAll(
+  Logger.layer([
+    import.meta.env.DEV ? Logger.consolePretty() : Logger.consoleJson,
+  ]),
+  CloudflareTracerLayer,
+);
+
+// objectRuntime runs Effects for code outside a request, which runEffect
+// doesn't reach: a Durable Object builds one for its lifetime. Like a
+// request's run, each run gets the request services afresh, so nothing
+// session-scoped outlives it, and logs and spans as a request's do. A run
+// rejects with the typed failure itself (SessionExpired, HabitatError).
+export function objectRuntime(env: Env) {
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(Database.layer, OrgStreams.layer, ObservabilityLayer).pipe(
+      Layer.provideMerge(Layer.succeed(AppEnv, env)),
+    ),
+  );
+  type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>;
+  return <A, E>(
+    name: string,
+    effect: Effect.Effect<A, E, Services | RequestServices>,
+  ): Promise<A> =>
+    runtime.runPromise(
+      effect.pipe(Effect.withSpan(name), provideRequestServices),
+    );
+}
+
+export type ObjectRuntime = ReturnType<typeof objectRuntime>;

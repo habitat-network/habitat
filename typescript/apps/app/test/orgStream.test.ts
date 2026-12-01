@@ -4,8 +4,7 @@ import {
   runInDurableObject,
 } from "cloudflare:test";
 import { Effect, Layer } from "effect";
-import { beforeAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { warmHabitat } from "./warmHabitat";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fileByUri, getDb, upsertConnectedOrg } from "@/db";
 import { connectedOrgs, files } from "@/db/schema";
 import { putFileRecord, deleteFileRecord } from "@/server/files/files.server";
@@ -16,8 +15,6 @@ import { TEST_DID_HEADER } from "./fakeOAuth";
 import { hostName } from "@/server/sessions";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
-
-beforeAll(warmHabitat, 60_000);
 
 // The group's stream end to end inside workerd: a request against the org
 // (followOrg, on the org's Durable Object) catches D1 up over getSnapshot, then opens pear's subscribe
