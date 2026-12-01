@@ -1226,7 +1226,7 @@ func TestApplyWritesDeletingEveryRecordKeepsRepo(t *testing.T) {
 	rev, _, _, err := s.RepoHead(t.Context(), uri, owner)
 	require.NoError(t, err)
 
-	require.NoError(t, spaces.ClearRepo(t.Context(), s, uri, owner))
+	require.NoError(t, s.ClearRepo(t.Context(), uri, owner))
 	requireEmptyRepo(t, s, uri, owner, rev)
 }
 

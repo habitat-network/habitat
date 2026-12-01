@@ -358,6 +358,27 @@ type Store interface {
 		collection syntax.NSID,
 		rkey string,
 	) error
+	// ClearRepo deletes every record repo holds in space, as
+	// com.atproto.space.clearRecords does, as one batch, in a space hosted here
+	// or elsewhere. Records in reserved collections are kept: they are the
+	// space's configuration, managed through their own endpoints, not the
+	// account's data. It does nothing if there is nothing to delete, including
+	// in a space that doesn't exist.
+	ClearRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error
+	// ImportRepo makes repo's records in space exactly those of a verified
+	// archive, as com.atproto.space.importRepo does: records the archive lacks
+	// are deleted and the rest are put, in one batch (so one new revision). The
+	// records to delete are read in the batch's own transaction. The space must
+	// exist on this host, or it is ErrSpaceNotFound. Records in reserved
+	// collections are left alone, and an archive holding any is refused with
+	// [ErrReservedCollection]. Blobs the records reference are uploaded
+	// afterwards; they are associated here without being checked.
+	ImportRepo(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+		records []ImportedRecord,
+	) error
 
 	// BlobReferenced reports whether cid is referenced by some record within
 	// space, so getBlob can authorize a request without exposing which
