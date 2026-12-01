@@ -43,6 +43,13 @@
       "when": 1796064035129,
       "tag": "0005_glamorous_norman_osborn",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796098230589,
+      "tag": "0006_conscious_supreme_intelligence",
+      "breakpoints": true
     }
   ]
 }
