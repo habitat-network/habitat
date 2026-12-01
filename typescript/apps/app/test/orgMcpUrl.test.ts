@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
-import { orgMcpUrl } from "@/server/fns/mcp";
+import { orgMcpUrl } from "@/server/mcp";
 import { AppEnv } from "@/server/effect/services";
 
 const ORG = "did:web:org.example";
