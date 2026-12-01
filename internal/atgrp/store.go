@@ -264,14 +264,14 @@ func (s *Store) createMembership(
 	if err := validateRoleIDs(roleIDs); err != nil {
 		return empty, err
 	}
+	value, err := newMembership(roleIDs)
+	if err != nil {
+		return empty, err
+	}
 	for _, role := range roleIDs {
 		if _, err := s.getRole(ctx, group, role); err != nil {
 			return empty, fmt.Errorf("get admitted role %q: %w", role, err)
 		}
-	}
-	value, err := newMembership(roleIDs)
-	if err != nil {
-		return empty, err
 	}
 	results, err := s.spaces.ApplyWrites(ctx, MembersSpace(group), group, []spaces.Write{{
 		Action: spaces.WriteCreate, Collection: MembershipCollection, Rkey: key, Value: value,
@@ -327,8 +327,8 @@ func (s *Store) deleteMembership(ctx context.Context, group, member syntax.DID) 
 	)
 }
 
-// DefaultRoles returns the role IDs declared as the invite-only admission
-// defaults. An empty list is still a valid membership record.
+// DefaultRoles returns the roles an admitted member gets: those marked default,
+// and always the member role.
 func (s *Store) DefaultRoles(ctx context.Context, group syntax.DID) ([]string, error) {
 	collection := syntax.NSID(RoleCollection)
 	records, err := s.spaces.ListRecords(ctx, MembersSpace(group), group, &collection)
@@ -344,6 +344,10 @@ func (s *Store) DefaultRoles(ctx context.Context, group syntax.DID) ([]string, e
 		if role.Default {
 			roles = append(roles, record.Rkey.String())
 		}
+	}
+	// Every member holds the member role, so admission always includes it.
+	if !slices.Contains(roles, MemberRole) {
+		roles = append(roles, MemberRole)
 	}
 	slices.Sort(roles)
 	if len(roles) > 100 {

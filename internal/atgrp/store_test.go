@@ -366,3 +366,12 @@ func TestStoreMemberSpacesListsConfirmedMemberships(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, listed, "a confirmation without a membership is not membership")
 }
+
+func TestDefaultRolesAlwaysIncludeMember(t *testing.T) {
+	s, repo := testGroupStore(t)
+	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{Default: true})
+	putTestRole(t, repo, MemberRole, atgrp_api.OrgAtgrpRole{})
+	defaults, err := s.DefaultRoles(t.Context(), testGroup)
+	require.NoError(t, err)
+	require.Equal(t, []string{"helper", MemberRole}, defaults)
+}

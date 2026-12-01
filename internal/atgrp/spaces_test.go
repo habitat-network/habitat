@@ -121,3 +121,40 @@ func TestGroupSpacesRefuseReservedAndNonGroupPolicies(t *testing.T) {
 	require.ErrorIs(t, err, spaces.ErrUnsupportedPolicy)
 	require.ErrorIs(t, store.DeleteSpace(ctx, MembersSpace(group)), spaces.ErrReservedSpace)
 }
+
+func TestMembersSpacePolicyStaysFixed(t *testing.T) {
+	p, store, _ := newProvisioner(t)
+	ctx := t.Context()
+	group, err := p.CreateGroup(ctx, CreateGroupInput{
+		Handle:  "gardeners",
+		Creator: creator,
+		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+	})
+	require.NoError(t, err)
+	members := MembersSpace(group)
+
+	for name, policy := range map[string]spaces.Policy{
+		"member loses write": {
+			Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{{Role: MemberRole, Read: true}},
+		},
+		"member grant missing": {
+			Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{{Role: AdminRole, Read: true}},
+		},
+		"public": {
+			Type: spaces.PolicyAtgrp, PublicRead: true,
+			Grants: []spaces.AtgrpGrant{{Role: MemberRole, Read: true, Write: true}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, store.SetSpacePolicy(ctx, members, policy), ErrMembersSpaceFixed)
+		})
+	}
+
+	require.NoError(t, store.SetSpacePolicy(ctx, members, spaces.Policy{
+		Type: spaces.PolicyAtgrp,
+		Grants: []spaces.AtgrpGrant{
+			{Role: MemberRole, Read: true, Write: true},
+			{Role: AdminRole, Read: true, Write: true},
+		},
+	}))
+}
