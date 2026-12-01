@@ -1,6 +1,8 @@
 import { queryOptions } from "@tanstack/react-query";
+import { FIVE_MINUTES_MS } from "@/integrations/tanstack-query/root-provider";
 import {
   getGroup,
+  getGroupMemberCount,
   getMyGroupProfile,
   listMyGroups,
   listMyInvites,
@@ -12,13 +14,22 @@ import {
 
 export const myGroupsQuery = queryOptions({
   queryKey: ["groups"],
+  staleTime: FIVE_MINUTES_MS,
   queryFn: () => listMyGroups(),
 });
 
 export const groupQuery = (org: string) =>
   queryOptions({
     queryKey: ["group", org],
+    staleTime: FIVE_MINUTES_MS,
     queryFn: () => getGroup({ data: { org } }),
+  });
+
+export const groupMemberCountQuery = (org: string) =>
+  queryOptions({
+    queryKey: ["group", org, "memberCount"],
+    staleTime: FIVE_MINUTES_MS,
+    queryFn: () => getGroupMemberCount({ data: { org } }),
   });
 
 export const myInvitesQuery = queryOptions({
@@ -29,6 +40,7 @@ export const myInvitesQuery = queryOptions({
 export const myGroupProfileQuery = (org: string) =>
   queryOptions({
     queryKey: ["myGroupProfile", org],
+    staleTime: FIVE_MINUTES_MS,
     queryFn: () => getMyGroupProfile({ data: { org } }),
   });
 

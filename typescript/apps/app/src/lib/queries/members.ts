@@ -1,4 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
+import { FIVE_MINUTES_MS } from "@/integrations/tanstack-query/root-provider";
 import {
   getRolesAndPermissions,
   listGroupInvites,
@@ -12,6 +13,7 @@ import {
 export const membersQuery = (org: string) =>
   queryOptions({
     queryKey: ["members", org],
+    staleTime: FIVE_MINUTES_MS,
     queryFn: () => listGroupMembers({ data: { org } }),
   });
 
@@ -24,5 +26,6 @@ export const groupInvitesQuery = (org: string) =>
 export const rolesQuery = (org: string) =>
   queryOptions({
     queryKey: ["roles", org],
+    staleTime: FIVE_MINUTES_MS,
     queryFn: () => getRolesAndPermissions({ data: { org } }),
   });

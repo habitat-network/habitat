@@ -40,7 +40,11 @@ import {
   docOrgAccessQuery,
   docSummaryQuery,
 } from "@/lib/queries/docs";
-import { groupLabel, groupQuery } from "@/lib/queries/groups";
+import {
+  groupLabel,
+  groupQuery,
+  myGroupProfileQuery,
+} from "@/lib/queries/groups";
 import {
   getDocInitialState,
   getDocRole,
@@ -86,6 +90,7 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
       // Read with useSuspenseQuery by the page, the share dialog and the
       // comments sidebar.
       queryClient.ensureQueryData(groupQuery(org)),
+      queryClient.ensureQueryData(myGroupProfileQuery(org)),
       queryClient.ensureQueryData(docSummaryQuery(org, docId)),
       queryClient.ensureQueryData(docAccessQuery(org, docId)),
       queryClient.ensureQueryData(docOrgAccessQuery(org, docId)),
@@ -99,9 +104,10 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
     const currentUserDid = member.did;
     const { role, initialState } = Route.useLoaderData();
     const { data: group } = useSuspenseQuery(groupQuery(org));
+    const { data: myProfile } = useSuspenseQuery(myGroupProfileQuery(org));
     const { data: summary } = useSuspenseQuery(docSummaryQuery(org, uri));
     const self = {
-      displayName: group.me.displayName,
+      displayName: myProfile.displayName || null,
       handle: member.handle,
     };
     const { ydoc, awareness } = useYDoc(uri, initialState);
