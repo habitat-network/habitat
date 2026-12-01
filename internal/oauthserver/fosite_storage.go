@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -601,7 +602,7 @@ func (s *store) GetRefreshTokenSession(
 
 	scopes := fosite.Arguments{}
 	if oauthSession.Scopes != "" {
-		scopes = strings.Split(oauthSession.Scopes, " ")
+		scopes = dropRetiredScopes(client, strings.Split(oauthSession.Scopes, " "))
 	}
 
 	return &fosite.Request{
@@ -642,4 +643,26 @@ func (s *store) RevokeRefreshToken(_ context.Context, _ string) error {
 // created by db.Migrate.
 func Models() []any {
 	return []any{&ConnectedApp{}, &RegisteredClient{}}
+}
+
+// retiredScopes are scopes clients used to request and have since stopped
+// registering. Sessions granted before that still carry them, and fosite
+// refuses a refresh whose scopes the client's current metadata no longer
+// allows (invalid_scope), which would strand every such session.
+var retiredScopes = []string{"transition:generic"}
+
+// dropRetiredScopes removes retired scopes from a stored session's scopes when
+// the client no longer registers them, so the refresh proceeds with the
+// narrower grant. It only ever narrows: a client that still registers a scope
+// keeps it, and new grants are checked by the scope strategy as before.
+func dropRetiredScopes(client fosite.Client, scopes []string) []string {
+	registered := client.GetScopes()
+	kept := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		if slices.Contains(retiredScopes, scope) && !registered.Has(scope) {
+			continue
+		}
+		kept = append(kept, scope)
+	}
+	return kept
 }

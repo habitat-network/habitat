@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/db/testutil"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -186,4 +187,18 @@ func TestStoreRefreshTokenSessionExpired(t *testing.T) {
 
 	_, err = store.GetRefreshTokenSession(ctx, "rt-sig", nil)
 	require.ErrorIs(t, err, fosite.ErrNotFound)
+}
+
+// A stored session granted a scope its client has since stopped registering
+// refreshes with that scope dropped; a scope the client still registers stays.
+func TestDropRetiredScopes(t *testing.T) {
+	scopes := []string{"atproto", "transition:generic", "space:*?authority=*&action=read"}
+
+	narrowed := &dynamicClient{RegisteredClient: &RegisteredClient{}}
+	require.Equal(t,
+		[]string{"atproto", "space:*?authority=*&action=read"},
+		dropRetiredScopes(narrowed, scopes))
+
+	still := &client{ClientMetadata: &oauth.ClientMetadata{Scope: "atproto transition:generic"}}
+	require.Equal(t, scopes, dropRetiredScopes(still, scopes))
 }
