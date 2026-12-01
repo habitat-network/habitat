@@ -77,11 +77,6 @@ beforeEach(async () => {
 });
 
 describe("groupNames", () => {
-  it("shows a renamed connected group's current profile name, not the name cached at connect time", async () => {
-    const names = await run("New name");
-    expect(names.get(ORG)).toEqual({ name: "New name", connected: true });
-  });
-
   it("reads an org.atgrp group's name from its about record", async () => {
     const names = await run("Legacy name", "Atgrp name");
     expect(names.get(ORG)).toEqual({ name: "Atgrp name", connected: true });

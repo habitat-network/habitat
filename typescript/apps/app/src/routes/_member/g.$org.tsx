@@ -38,8 +38,7 @@ function GroupLayout() {
   const { data: group } = useSuspenseQuery(groupQuery(org));
   return (
     <>
-      {group.kind === "atgrp" &&
-        !group.managing &&
+      {!group.managing &&
         group.myActions.some((a) => MANAGE_ACTIONS.includes(a)) && (
           <ManageBanner org={org} name={groupLabel(group)} />
         )}

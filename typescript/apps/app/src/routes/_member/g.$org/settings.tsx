@@ -21,27 +21,15 @@ import {
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
-import {
-  groupLabel,
-  groupQuery,
-  myGroupProfileQuery,
-  myGroupsQuery,
-} from "@/lib/queries/groups";
-import {
-  leaveGroup,
-  putMyGroupProfile,
-  updateGroupProfile,
-} from "@/server/fns/groups";
+import { groupLabel, groupQuery, myGroupsQuery } from "@/lib/queries/groups";
+import { leaveGroup, updateGroupProfile } from "@/server/fns/groups";
 
-// Group settings: the group's public profile (for community.configure),
-// the member's own profile within the group, and leaving it.
+// Group settings: the group's public profile (for community.configure) and
+// leaving it.
 
 export const Route = createFileRoute("/_member/g/$org/settings")({
   loader: ({ context, params }) =>
-    Promise.all([
-      context.queryClient.ensureQueryData(groupQuery(params.org)),
-      context.queryClient.ensureQueryData(myGroupProfileQuery(params.org)),
-    ]),
+    context.queryClient.ensureQueryData(groupQuery(params.org)),
   component: SettingsPage,
 });
 
@@ -60,7 +48,6 @@ function SettingsPage() {
           }}
           canEdit={group.myActions.includes("community.configure")}
         />
-        <MyProfileCard org={org} />
         <LeaveCard org={org} name={groupLabel(group)} />
       </PageBody>
     </>
@@ -135,73 +122,6 @@ function GroupProfileCard({
             </Button>
           </CardFooter>
         )}
-      </Card>
-    </form>
-  );
-}
-
-function MyProfileCard({ org }: { org: string }) {
-  const { data } = useSuspenseQuery(myGroupProfileQuery(org));
-  return <MyProfileForm key={org} org={org} initial={data} />;
-}
-
-type MyProfileValues = { displayName: string; bio: string };
-
-function MyProfileForm({
-  org,
-  initial,
-}: {
-  org: string;
-  initial: { displayName: string; bio: string; handle: string | null };
-}) {
-  const queryClient = useQueryClient();
-  const { register, handleSubmit, reset } = useForm<MyProfileValues>({
-    defaultValues: { displayName: initial.displayName, bio: initial.bio },
-  });
-  const save = useMutation({
-    mutationFn: (v: MyProfileValues) =>
-      putMyGroupProfile({ data: { org, ...v } }),
-    onSuccess: async (_, v) => {
-      reset(v);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["myGroupProfile", org] }),
-        queryClient.invalidateQueries({ queryKey: ["group", org] }),
-        queryClient.invalidateQueries({ queryKey: ["members", org] }),
-      ]);
-      toast.add({ type: "success", title: "Saved your profile" });
-    },
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't save",
-        description: e.message,
-      }),
-  });
-  return (
-    <form onSubmit={handleSubmit((v) => save.mutate(v))}>
-      <Card id="profile">
-        <CardHeader>
-          <CardTitle>Your profile in this group</CardTitle>
-          <CardDescription>
-            Other members see this instead of your public profile.
-            {initial.handle && ` You're @${initial.handle}.`}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <Field>
-            <FieldLabel htmlFor="my-name">Display name</FieldLabel>
-            <Input id="my-name" {...register("displayName")} />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="my-bio">Bio</FieldLabel>
-            <Textarea id="my-bio" {...register("bio")} />
-          </Field>
-        </CardContent>
-        <CardFooter className="justify-end">
-          <Button type="submit" disabled={save.isPending}>
-            Save
-          </Button>
-        </CardFooter>
       </Card>
     </form>
   );

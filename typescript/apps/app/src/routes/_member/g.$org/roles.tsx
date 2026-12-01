@@ -7,7 +7,6 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { PERMISSION_SET_SCOPES } from "internal/atgrp";
 import { z } from "zod";
 import {
-  Badge,
   Button,
   Card,
   CardContent,
@@ -36,20 +35,11 @@ import { EmptyState, PageHeader } from "@/components/shell/PageHeader";
 import { cn } from "@/lib/cn";
 import { groupQuery } from "@/lib/queries/groups";
 import { rolesQuery } from "@/lib/queries/members";
-import { ACTIONS } from "@/lib/roles";
-import {
-  deleteRole,
-  putRole,
-  updatePermissions,
-  type PermissionsView,
-  type RolesPayload,
-} from "@/server/fns/manage";
+import { deleteRole, putRole, type RolesPayload } from "@/server/fns/manage";
 
 // Roles & access: the group's roles, what each may do and which roles it
-// may hand out. A legacy group keeps all of it in one
-// community.opensocial.permissions record, so a save replaces the whole
-// thing. An org.atgrp group keeps it on each role record (its permissions
-// and canAssign), so a save rewrites the roles that changed.
+// may hand out. Each role record keeps its permissions and canAssign, so a
+// save rewrites the roles that changed.
 
 export const Route = createFileRoute("/_member/g/$org/roles")({
   validateSearch: z.object({ role: z.string().optional() }),
@@ -62,8 +52,7 @@ export const Route = createFileRoute("/_member/g/$org/roles")({
 });
 
 interface Draft {
-  // Action (or, for an org.atgrp group, permission) to the roles that hold
-  // it.
+  // Permission to the roles that hold it.
   actions: Map<string, Set<string>>;
   // Role to the roles it may assign.
   assignable: Map<string, Set<string>>;
@@ -109,22 +98,6 @@ function atgrpRoleUpdates(roles: RolesPayload["roles"], d: Draft) {
   });
 }
 
-// toDraft turns the permissions record into editable sets. A group without
-// one lets admins do (and assign) everything, so that's where editing
-// starts; saving then writes it down.
-function toDraft(roles: RolesPayload["roles"], p: PermissionsView): Draft {
-  const actions = new Map<string, Set<string>>();
-  const assignable = new Map<string, Set<string>>();
-  if (!p.exists) {
-    for (const a of ACTIONS) actions.set(a.id, new Set(["admin"]));
-    assignable.set("admin", new Set(roles.map((r) => r.id)));
-  } else {
-    for (const b of p.bindings) actions.set(b.action, new Set(b.roles));
-    for (const a of p.assignable) assignable.set(a.role, new Set(a.roles));
-  }
-  return { actions, assignable };
-}
-
 function RolesPage() {
   const { org } = Route.useParams();
   const search = Route.useSearch();
@@ -141,52 +114,29 @@ function RolesPage() {
   const [edit, setEdit] = useState<{ from: RolesPayload; draft: Draft } | null>(
     null,
   );
-  const atgrp = data.kind === "atgrp";
-  const draft =
-    edit?.from === data
-      ? edit.draft
-      : atgrp
-        ? atgrpDraft(data.roles)
-        : toDraft(data.roles, data.permissions);
-  const permissionRows = atgrp
-    ? PERMISSION_SET_SCOPES.map((p) => ({
-        id: p.scope as string,
-        label: p.title as string,
-        description: p.detail as string,
-      }))
-    : ACTIONS;
+  const draft = edit?.from === data ? edit.draft : atgrpDraft(data.roles);
+  const permissionRows = PERMISSION_SET_SCOPES.map((p) => ({
+    id: p.scope as string,
+    label: p.title as string,
+    description: p.detail as string,
+  }));
   const setDraft = (f: (d: Draft) => Draft) =>
     setEdit({ from: data, draft: f(draft) });
 
   const save = useMutation({
     mutationFn: async (d: Draft) => {
-      if (atgrp) {
-        for (const u of atgrpRoleUpdates(data.roles, d)) {
-          await putRole({
-            data: {
-              org,
-              role: u.role.id,
-              name: u.role.name,
-              description: u.role.description ?? undefined,
-              permissions: u.permissions,
-              canAssign: u.canAssign,
-            },
-          });
-        }
-        return;
+      for (const u of atgrpRoleUpdates(data.roles, d)) {
+        await putRole({
+          data: {
+            org,
+            role: u.role.id,
+            name: u.role.name,
+            description: u.role.description ?? undefined,
+            permissions: u.permissions,
+            canAssign: u.canAssign,
+          },
+        });
       }
-      await updatePermissions({
-        data: {
-          org,
-          bindings: [...d.actions].map(([action, rs]) => ({
-            action,
-            roles: [...rs],
-          })),
-          assignable: [...d.assignable]
-            .filter(([, rs]) => rs.size > 0)
-            .map(([role, rs]) => ({ role, roles: [...rs] })),
-        },
-      });
     },
     onSuccess: async () => {
       await Promise.all([
@@ -292,14 +242,6 @@ function RolesPage() {
                 )}
               </div>
 
-              {!atgrp && !data.permissions.exists && (
-                <p className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground">
-                  This group hasn't set up permissions yet, so admins can do
-                  everything and nobody else can do anything. Saving writes the
-                  settings below down.
-                </p>
-              )}
-
               <Card>
                 <CardHeader>
                   <CardTitle>Permissions</CardTitle>
@@ -349,24 +291,6 @@ function RolesPage() {
                   })}
                 </CardContent>
               </Card>
-
-              {!atgrp && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle>Space access</CardTitle>
-                    <CardDescription>
-                      Every member can read the group's members and about
-                      spaces. Docs are shared from the doc itself; uploads are
-                      readable by every member.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="flex flex-wrap gap-2">
-                    <Badge variant="secondary">Members space · read</Badge>
-                    <Badge variant="secondary">About space · read</Badge>
-                    <Badge variant="secondary">Uploads · read</Badge>
-                  </CardContent>
-                </Card>
-              )}
 
               {canConfigure && (
                 <div className="flex justify-end gap-2">
@@ -505,7 +429,7 @@ function RoleDialog({
                       "id",
                       e.target.value
                         .toLowerCase()
-                        .replace(/[^a-z0-9]+/g, "-")
+                        .replace(/[^a-z]+/g, "-")
                         .replace(/^-+|-+$/g, ""),
                       { shouldValidate: true },
                     );
@@ -518,7 +442,7 @@ function RoleDialog({
               <FieldLabel htmlFor="role-id">Id</FieldLabel>
               <Input id="role-id" {...register("id", { required: true })} />
               <FieldDescription>
-                Lowercase letters, digits and dashes. It can't change later.
+                At least 3 lowercase letters or dashes. It can't change later.
               </FieldDescription>
             </Field>
           )}

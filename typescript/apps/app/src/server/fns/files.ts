@@ -30,13 +30,13 @@ export const listFiles = createServerFn({ method: "GET" })
     runEffect(
       "files.list",
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
+        const { org } = yield* requireOrg(data.org);
         const db = yield* Database;
         const rows = yield* Effect.promise(() => filesForOrg(db, org));
         const uploaders = [
           ...new Set(rows.flatMap((r) => (r.uploadedBy ? [r.uploadedBy] : []))),
         ];
-        const profiles = yield* getProfiles(did, org, uploaders);
+        const profiles = yield* getProfiles(uploaders);
         return rows.map((r): FileView => {
           const p = r.uploadedBy ? profiles.get(r.uploadedBy) : undefined;
           return { ...r, uploaderName: p?.displayName || p?.handle || null };

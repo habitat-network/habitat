@@ -4,7 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Controller, useForm } from "react-hook-form";
+import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { UserAvatar } from "internal";
 import {
@@ -23,12 +23,9 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
-  DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   Field,
-  FieldDescription,
   FieldError,
   FieldLabel,
   Input,
@@ -44,7 +41,7 @@ import {
   TabsTrigger,
   toast,
 } from "internal/components/ui";
-import { MailPlus, MoreVertical, UserMinus } from "lucide-react";
+import { MailPlus, MoreVertical } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   EmptyState,
@@ -61,15 +58,14 @@ import {
 import {
   assignRoles,
   inviteMember,
-  removeMember,
   revokeInvite,
   type MemberView,
   type RoleView,
 } from "@/server/fns/manage";
 
 // Members: the group's roster and its outstanding invites. pear checks
-// every change (invite, eject, role.assign); the page only hides controls
-// the member's roles don't grant.
+// every change (invite, role.assign); the page only hides controls the
+// member's roles don't grant.
 
 export const Route = createFileRoute("/_member/g/$org/members")({
   validateSearch: z.object({ tab: z.enum(["members", "invites"]).optional() }),
@@ -110,13 +106,7 @@ function MembersPage() {
         title="Members"
         description={`${members.length} in ${groupLabel(group)}`}
       >
-        {can("invite") && (
-          <InviteDialog
-            org={org}
-            roles={roles.roles}
-            pickRoles={group.kind === "legacy"}
-          />
-        )}
+        {can("invite") && <InviteDialog org={org} />}
       </PageHeader>
       <PageBody>
         <Tabs
@@ -159,7 +149,6 @@ function MembersPage() {
                       isMe={m.did === member.did}
                       roles={roles?.roles ?? []}
                       canAssign={can("role.assign")}
-                      canEject={can("eject")}
                     />
                   ))}
                 </TableBody>
@@ -179,10 +168,6 @@ function MembersPage() {
                   <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
                       <TableHead className="w-full pl-5">Invitee</TableHead>
-                      <TableHead>Roles</TableHead>
-                      <TableHead className="hidden md:table-cell">
-                        Sent
-                      </TableHead>
                       <TableHead className="pr-5" />
                     </TableRow>
                   </TableHeader>
@@ -213,17 +198,6 @@ function MembersPage() {
                                 )}
                               </div>
                             </div>
-                          </TableCell>
-                          <TableCell>
-                            <RoleBadges
-                              ids={i.roles}
-                              roles={roles?.roles ?? []}
-                            />
-                          </TableCell>
-                          <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell">
-                            {i.createdAt
-                              ? dateFormat.format(new Date(i.createdAt))
-                              : null}
                           </TableCell>
                           <TableCell className="pr-5 text-right">
                             <RevokeButton org={org} id={i.id} />
@@ -260,14 +234,12 @@ function MemberRow({
   isMe,
   roles,
   canAssign,
-  canEject,
 }: {
   org: string;
   member: MemberView;
   isMe: boolean;
   roles: RoleView[];
   canAssign: boolean;
-  canEject: boolean;
 }) {
   const queryClient = useQueryClient();
   const invalidate = () =>
@@ -284,16 +256,6 @@ function MemberRow({
       toast.add({
         type: "error",
         title: "Couldn't change roles",
-        description: e.message,
-      }),
-  });
-  const remove = useMutation({
-    mutationFn: () => removeMember({ data: { org, member: member.did } }),
-    onSuccess: invalidate,
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't remove member",
         description: e.message,
       }),
   });
@@ -337,7 +299,7 @@ function MemberRow({
         {member.updatedAt ? dateFormat.format(new Date(member.updatedAt)) : "—"}
       </TableCell>
       <TableCell className="pr-5 text-right">
-        {(canAssign || (canEject && !isMe)) && (
+        {canAssign && (
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -351,30 +313,18 @@ function MemberRow({
               <MoreVertical />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-48">
-              {canAssign && (
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>Roles</DropdownMenuLabel>
-                  {roles.map((r) => (
-                    <DropdownMenuCheckboxItem
-                      key={r.id}
-                      checked={member.roles.includes(r.id)}
-                      onCheckedChange={() => toggle(r.id)}
-                    >
-                      {r.name}
-                    </DropdownMenuCheckboxItem>
-                  ))}
-                </DropdownMenuGroup>
-              )}
-              {canAssign && canEject && !isMe && <DropdownMenuSeparator />}
-              {canEject && !isMe && (
-                <DropdownMenuItem
-                  variant="destructive"
-                  onClick={() => remove.mutate()}
-                >
-                  <UserMinus />
-                  Remove from group
-                </DropdownMenuItem>
-              )}
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Roles</DropdownMenuLabel>
+                {roles.map((r) => (
+                  <DropdownMenuCheckboxItem
+                    key={r.id}
+                    checked={member.roles.includes(r.id)}
+                    onCheckedChange={() => toggle(r.id)}
+                  >
+                    {r.name}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -408,24 +358,15 @@ function RevokeButton({ org, id }: { org: string; id: string }) {
   );
 }
 
-type InviteFormValues = { invitee: string; roles: string[] };
+type InviteFormValues = { invitee: string };
 
-// InviteDialog invites someone. An org.atgrp invite carries no roles (they
-// join with the group's default roles), so pickRoles is off for one.
-function InviteDialog({
-  org,
-  roles,
-  pickRoles,
-}: {
-  org: string;
-  roles: RoleView[];
-  pickRoles: boolean;
-}) {
+// InviteDialog invites someone. An invite carries no roles: they join with
+// the group's default roles.
+function InviteDialog({ org }: { org: string }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const {
     register,
-    control,
     handleSubmit,
     reset,
     setError,
@@ -433,12 +374,12 @@ function InviteDialog({
     formState: { errors, isSubmitting, isValid },
   } = useForm<InviteFormValues>({
     mode: "onChange",
-    defaultValues: { invitee: "", roles: ["member"] },
+    defaultValues: { invitee: "" },
   });
   const invite = useMutation({
     mutationFn: (v: InviteFormValues) =>
       inviteMember({
-        data: { org, invitee: v.invitee.trim(), roles: v.roles },
+        data: { org, invitee: v.invitee.trim() },
       }),
     onSuccess: async (_, v) => {
       await queryClient.invalidateQueries({ queryKey: ["groupInvites", org] });
@@ -477,9 +418,8 @@ function InviteDialog({
           <DialogHeader>
             <DialogTitle>Invite someone</DialogTitle>
             <DialogDescription>
-              {pickRoles
-                ? "They'll join with the roles you pick once they accept."
-                : "They'll join as a member once they accept. You can give them other roles after."}
+              They'll join as a member once they accept. You can give them other
+              roles after.
             </DialogDescription>
           </DialogHeader>
           <Field>
@@ -499,53 +439,6 @@ function InviteDialog({
               <FieldError>{errors.invitee.message}</FieldError>
             )}
           </Field>
-          {pickRoles && (
-            <Field>
-              <FieldLabel>Roles</FieldLabel>
-              <Controller
-                control={control}
-                name="roles"
-                render={({ field }) => (
-                  <div className="flex flex-wrap gap-2">
-                    {(roles.length > 0
-                      ? roles
-                      : [
-                          {
-                            id: "member",
-                            name: "Member",
-                            description: null,
-                            permissions: [],
-                            canAssign: [],
-                          },
-                        ]
-                    ).map((r) => {
-                      const on = field.value.includes(r.id);
-                      return (
-                        <Button
-                          key={r.id}
-                          type="button"
-                          size="sm"
-                          variant={on ? "default" : "outline"}
-                          onClick={() =>
-                            field.onChange(
-                              on
-                                ? field.value.filter((x) => x !== r.id)
-                                : [...field.value, r.id],
-                            )
-                          }
-                        >
-                          {r.name}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                )}
-              />
-              <FieldDescription>
-                With no roles picked, they join as a member.
-              </FieldDescription>
-            </Field>
-          )}
           <DialogFooter>
             <DialogClose render={<Button type="button" variant="outline" />}>
               Cancel
