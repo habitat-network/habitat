@@ -99,111 +99,20 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("marshal record: %w", err))
 		return
 	}
-	if remote {
-		p.putRemoteRecord(w, r, spaceURI, repo, collection, rkey, create, recordBytes)
-		return
-	}
-	if p.putGuardedRecord(w, r, credInfo, spaceURI, repo, collection, rkey, create, recordBytes) {
-		return
-	}
+	// A put is resolved to a create or an update inside the write itself, so
+	// it never races another writer the way reading first would.
+	action := spaces.WritePut
 	if create {
-		p.createLocalRecord(w, r, spaceURI, repo, collection, rkey, recordBytes)
-		return
+		action = spaces.WriteCreate
 	}
-	recordURI, cid, err := p.spacesStore.PutRecord(
-		ctx,
-		spaceURI,
-		repo,
-		collection,
-		rkey,
-		recordBytes,
-	)
-	if errors.Is(err, spaces.ErrSpaceNotFound) {
-		httpx.WriteSpaceNotFound(ctx, w, err)
-		return
-	} else if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("put record: %w", err))
-		return
-	}
-	httpx.WriteJSON(r.Context(), w, habitat.NetworkHabitatSpacePutRecordOutput{
-		Uri: recordURI.AtSpace().String(),
-		Cid: cid.String(),
-	})
-}
-
-// createLocalRecord is createRecord for a space hosted here. The record is
-// written as a create, so the store refuses it inside the write's transaction
-// when the rkey is taken, and a concurrent create of the same rkey can't also
-// succeed.
-func (p *PearServer) createLocalRecord(
-	w http.ResponseWriter,
-	r *http.Request,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	collection syntax.NSID,
-	rkey syntax.RecordKey,
-	value spaces.MarshaledRecord,
-) {
-	ctx := r.Context()
-	results, err := p.spacesStore.ApplyWrites(ctx, space, repo, []spaces.Write{{
-		Action: spaces.WriteCreate, Collection: collection, Rkey: rkey, Value: value,
+	results, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, remote, []spaces.Write{{
+		Action: action, Collection: collection, Rkey: rkey, Value: recordBytes,
 	}})
-	switch {
-	case errors.Is(err, spaces.ErrSpaceNotFound):
-		httpx.WriteSpaceNotFound(ctx, w, err)
-	case errors.Is(err, spaces.ErrRecordAlreadyExists):
-		httpx.WriteRecordAlreadyExists(ctx, w, err)
-	case err != nil:
-		httpx.WriteServerError(ctx, w, fmt.Errorf("create record: %w", err))
-	default:
-		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpacePutRecordOutput{
-			Uri: results[0].URI.AtSpace().String(),
-			Cid: results[0].Cid.String(),
-		})
-	}
-}
-
-// putGuardedRecord writes the record through the Atmosphere Groups write
-// rules when the space is under a group policy and the writer is the group
-// itself, and reports whether it did, answering on w. A record in a group
-// space is created at its rkey, or updated when one exists.
-func (p *PearServer) putGuardedRecord(
-	w http.ResponseWriter,
-	r *http.Request,
-	cred *authn.CredentialInfo,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	collection syntax.NSID,
-	rkey syntax.RecordKey,
-	create bool,
-	value spaces.MarshaledRecord,
-) bool {
-	ctx := r.Context()
-	write := spaces.Write{
-		Action: spaces.WriteCreate, Collection: collection, Rkey: rkey, Value: value,
-	}
-	if rkey == "" {
-		write.Rkey = syntax.RecordKey(syntax.NewTIDNow(0).String())
-	} else if !create {
-		_, err := p.spacesStore.GetRecord(ctx, space, repo, collection, rkey)
-		if err == nil {
-			write.Action = spaces.WriteUpdate
-		} else if !errors.Is(err, spaces.ErrRecordNotFound) &&
-			!errors.Is(err, spaces.ErrSpaceNotFound) {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("get record: %w", err))
-			return true
-		}
-	}
-	results, handled, ok := p.guardAtgrpWrites(w, r, cred, space, repo, []spaces.Write{write})
 	if !ok {
-		return true
-	}
-	if !handled {
-		return false
+		return
 	}
 	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpacePutRecordOutput{
 		Uri: results[0].URI.AtSpace().String(),
 		Cid: results[0].Cid.String(),
 	})
-	return true
 }

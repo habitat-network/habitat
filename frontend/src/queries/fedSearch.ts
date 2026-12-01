@@ -34,7 +34,7 @@ export function fedSearchQueryOptions(
     queryKey: ["fedSearch", org, q, source],
     queryFn: async ({ pageParam }): Promise<SearchPage> => {
       const response = await xrpc(
-        pearAgent(authManager, `${org}#habitat`),
+        pearAgent(authManager, `${org}#atgrp`),
         network.habitat.mcp.search.main,
         {
           validateResponse: false,

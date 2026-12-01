@@ -13,7 +13,7 @@ import (
 // publisher is managedspace's [spacepolicy.Hooks]: with publishPolicy set, the
 // policy is published to readers as a record in the authority's repo.
 type publisher struct {
-	spaces spaces.Store
+	spaces *spaces.Store
 }
 
 // Apply implements [spacepolicy.Hooks].

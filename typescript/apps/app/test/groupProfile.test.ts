@@ -1,37 +1,29 @@
 import { env } from "cloudflare:test";
 import { Cause, Effect, Exit, Option } from "effect";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { HabitatError, SessionExpired } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
 import { readGroupProfile } from "@/server/groups";
+import { fakeSpaceReads } from "./fakeSpaceReads";
 
 const ORG = "did:web:org.example";
 const MEMBER = "did:plc:alice";
 
-// What reading the group's about record fails with, per test.
-const held: { failure?: HabitatError | SessionExpired } = {};
-
-vi.mock("@/server/spaceReads", async () => {
-  const { Effect } = await import("effect");
-  return {
-    readRepoRecord: () => Effect.succeed(undefined),
-    // readRepoRecordIfReadable itself turns a 4xx into undefined.
-    readRepoRecordIfReadable: () =>
-      held.failure
-        ? Effect.fail(held.failure)
-        : Effect.succeed({ displayName: "Org" }),
-    listRepoRecords: () => Effect.succeed([]),
-  };
-});
-
-const run = (failure?: HabitatError | SessionExpired) => {
-  held.failure = failure;
-  return Effect.runPromiseExit(
+// The group's host answers its about record, or fails with failure.
+const run = (failure?: HabitatError | SessionExpired) =>
+  Effect.runPromiseExit(
     readGroupProfile(MEMBER, ORG).pipe(
+      Effect.provide(
+        fakeSpaceReads({
+          getRecord: () =>
+            failure
+              ? Effect.fail(failure)
+              : Effect.succeed({ displayName: "Org" }),
+        }),
+      ),
       Effect.provideService(AppEnv, env as Env),
     ),
   );
-};
 
 describe("readGroupProfile", () => {
   it("reads the group's name", async () => {
@@ -54,6 +46,21 @@ describe("readGroupProfile", () => {
         nsid: "com.atproto.space.getRecord",
         status: 500,
         message: "internal error",
+      }),
+    );
+    expect(Exit.isSuccess(exit) && exit.value).toEqual({
+      name: null,
+      description: null,
+    });
+  });
+
+  it("shows no name when the member may not read the profile", async () => {
+    const exit = await run(
+      new HabitatError({
+        nsid: "com.atproto.space.authorizeSpaceSync",
+        status: 403,
+        error: "NotAuthorized",
+        message: "not a reader",
       }),
     );
     expect(Exit.isSuccess(exit) && exit.value).toEqual({

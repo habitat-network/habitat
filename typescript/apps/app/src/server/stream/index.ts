@@ -1,6 +1,6 @@
 import type { DidString, NsidString, SpaceRefString } from "@atproto/syntax";
 import { com } from "api";
-import { Effect } from "effect";
+import { type Cause, Context, Effect, Layer } from "effect";
 import { AppEnv, Habitat } from "../effect/services";
 import type { FollowState } from "./orgStream";
 
@@ -20,6 +20,38 @@ export async function followOrg(env: Env, org: string): Promise<FollowState> {
   return stub(env, org).follow(org);
 }
 
+// OrgStreams is the org streams as a service, for Effects: what requireOrg
+// and the indexed writes below reach them through, and what a test fakes.
+export class OrgStreams extends Context.Service<
+  OrgStreams,
+  {
+    // follow is followOrg: it fails only when the Durable Object can't be
+    // reached.
+    readonly follow: (
+      org: string,
+    ) => Effect.Effect<FollowState, Cause.UnknownError>;
+    // awaitRecord waits for uri to be indexed at cid (or deleted when cid
+    // is null), answering false when it wasn't in time.
+    readonly awaitRecord: (
+      org: string,
+      uri: string,
+      cid: string | null,
+    ) => Effect.Effect<boolean, Cause.UnknownError>;
+  }
+>()("app/OrgStreams") {
+  static readonly layer = Layer.effect(
+    OrgStreams,
+    Effect.gen(function* () {
+      const env = yield* AppEnv;
+      return OrgStreams.of({
+        follow: (org) => Effect.tryPromise(() => followOrg(env, org)),
+        awaitRecord: (org, uri, cid) =>
+          Effect.tryPromise(() => stub(env, org).awaitRecord(org, uri, cid)),
+      });
+    }),
+  );
+}
+
 // awaitIndexed waits for a write to reach D1 through org's stream: uri at
 // cid, or deleted when cid is null. False when it wasn't indexed in time
 // (the stream is behind or reconnecting): D1 catches up shortly.
@@ -28,14 +60,16 @@ export const awaitIndexed = Effect.fn("stream.awaitIndexed")(function* (
   uri: string,
   cid: string | null,
 ) {
-  const env = yield* AppEnv;
-  return yield* Effect.tryPromise(() =>
-    stub(env, org).awaitRecord(org, uri, cid),
-  ).pipe(
-    Effect.catch((err) =>
-      Effect.logWarning("awaiting indexing failed", err).pipe(Effect.as(false)),
-    ),
-  );
+  const streams = yield* OrgStreams;
+  return yield* streams
+    .awaitRecord(org, uri, cid)
+    .pipe(
+      Effect.catch((err) =>
+        Effect.logWarning("awaiting indexing failed", err).pipe(
+          Effect.as(false),
+        ),
+      ),
+    );
 });
 
 // What identifies the record a write is made to.

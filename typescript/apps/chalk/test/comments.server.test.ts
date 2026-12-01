@@ -222,7 +222,7 @@ describe("ensureCommentsSpace", () => {
       policy: { $type: "network.habitat.relationspace.policy" },
       roles: [],
     });
-    expect(proxyHeader).toBe("did:web:org.example#habitat");
+    expect(proxyHeader).toBe("did:web:org.example#atgrp");
     // Created as the member, but wired up as the org, which owns the space.
     expect(createCaller).toBe(ALICE);
     expect(relationCallers).toEqual(Array(4).fill("did:web:org.example"));

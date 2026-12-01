@@ -110,8 +110,9 @@ type RemoteSync struct {
 	Rebuild bool
 }
 
-// GetRemoteRepo implements [Store].
-func (s *store) GetRemoteRepo(
+// GetRemoteRepo returns how far an external writer has been fetched, or
+// ErrRepoNotRemote if repo isn't one.
+func (s *Store) GetRemoteRepo(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
@@ -139,8 +140,9 @@ func (s *store) GetRemoteRepo(
 	return remote, nil
 }
 
-// ListRemoteReposBehind implements [Store].
-func (s *store) ListRemoteReposBehind(ctx context.Context) ([]RemoteRepo, error) {
+// ListRemoteReposBehind lists the external writers whose PDS reported a
+// rev past what has been fetched.
+func (s *Store) ListRemoteReposBehind(ctx context.Context) ([]RemoteRepo, error) {
 	var rows []struct {
 		habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
 		Repo                         syntax.DID
@@ -174,8 +176,10 @@ func (s *store) ListRemoteReposBehind(ctx context.Context) ([]RemoteRepo, error)
 	return repos, nil
 }
 
-// ApplyRemoteSync implements [Store].
-func (s *store) ApplyRemoteSync(
+// ApplyRemoteSync stores a batch of ops fetched from an external writer
+// and the fetch position after it, in one transaction. Each op becomes
+// its record's latest write in the event log.
+func (s *Store) ApplyRemoteSync(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,

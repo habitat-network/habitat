@@ -39,24 +39,36 @@ func (s *Store) CreateSpace(
 		return "", fmt.Errorf("%w: expected a group policy", spaces.ErrUnsupportedPolicy)
 	}
 	err = s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
-		tx2 := s.WithTx(tx)
-		// Storage needs a baseline policy on insert. The seed never leaves this
-		// transaction: SetGroupSpacePolicy replaces and publishes it.
-		uri, err = tx2.spaces.CreateSpace(
-			ctx, group, spaceType, skey, spaces.Policy{Type: spaces.PolicyMemberSpace},
-		)
-		if err != nil {
-			return err
-		}
-		if err := spaces.SetGroupSpacePolicy(ctx, tx2.spaces, uri, policy); err != nil {
-			return err
-		}
-		return tx2.syncIndex(ctx, uri, !policy.Unlisted)
+		uri, err = s.WithTx(tx).createSpace(ctx, group, spaceType, skey, policy)
+		return err
 	})
 	if err != nil {
 		return "", fmt.Errorf("create group space: %w", err)
 	}
 	return uri, nil
+}
+
+// createSpace creates the space and its index entry. Run it inside
+// WithGroupTx.
+func (s *Store) createSpace(
+	ctx context.Context,
+	group syntax.DID,
+	spaceType syntax.NSID,
+	skey habitat_syntax.SpaceKey,
+	policy spaces.Policy,
+) (habitat_syntax.SpaceURI, error) {
+	// Storage needs a baseline policy on insert. The seed never leaves this
+	// transaction: SetGroupSpacePolicy replaces and publishes it.
+	uri, err := s.spaces.CreateSpace(
+		ctx, group, spaceType, skey, spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	if err != nil {
+		return "", err
+	}
+	if err := spaces.SetGroupSpacePolicy(ctx, s.spaces, uri, policy); err != nil {
+		return "", err
+	}
+	return uri, s.syncIndex(ctx, uri, !policy.Unlisted)
 }
 
 // ErrMembersSpaceFixed is returned for a members space policy that doesn't let
@@ -126,16 +138,21 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) er
 		return spaces.ErrReservedSpace
 	}
 	err := s.WithGroupTx(ctx, uri.SpaceAuthority(), func(tx *gorm.DB) error {
-		tx2 := s.WithTx(tx)
-		if err := tx2.spaces.DeleteSpace(ctx, uri); err != nil {
-			return err
-		}
-		return tx2.syncIndex(ctx, uri, false)
+		return s.WithTx(tx).deleteSpace(ctx, uri)
 	})
 	if err != nil {
 		return fmt.Errorf("delete group space: %w", err)
 	}
 	return nil
+}
+
+// deleteSpace deletes the space and its index entry. Run it inside
+// WithGroupTx.
+func (s *Store) deleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error {
+	if err := s.spaces.DeleteSpace(ctx, uri); err != nil {
+		return err
+	}
+	return s.syncIndex(ctx, uri, false)
 }
 
 // ReconcileMemberWriters removes member from the writer set of every space in

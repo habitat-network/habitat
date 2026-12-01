@@ -10,6 +10,10 @@
  * seeds them on every run; see harness/seed.ts for why there is no data snapshot.
  */
 
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 export const PDS_HANDLE_DOMAIN = "pds.habitat-e2e.dev";
 
 /**
@@ -51,6 +55,45 @@ export const PDS_ACCOUNTS = {
     password: "frank-e2e-password",
   },
 } as const;
+
+/**
+ * The DID that publishes the org.atgrp lexicons (lex.atgrp.org, found through
+ * `_lexicon.atgrp.org`). The PDS resolves a space type named in an OAuth scope
+ * by fetching its lexicon from this DID's repo, and it resolves the DID in the
+ * test bed's local PLC directory, which has never heard of it. Replaying its
+ * operation log (a copy of https://plc.directory/<did>/log, signed by its own
+ * keys) into the local directory makes it resolve there: the DID is the hash of
+ * the first operation, so the same DID comes out. Idempotent: an operation the
+ * directory already has is skipped.
+ */
+export const LEXICON_AUTHORITY_DID = "did:plc:4pt2cnpyvfgn5b7uxwn2shwv";
+
+export async function seedLexiconAuthority(plcAddress: string) {
+  const base = `http://${plcAddress}`;
+  const log = JSON.parse(
+    await readFile(
+      path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "../pds/lexicon-authority-plc-log.json",
+      ),
+      "utf8",
+    ),
+  ) as unknown[];
+  // Only the operations the directory is missing, in order.
+  const have = await fetch(`${base}/${LEXICON_AUTHORITY_DID}/log`);
+  const known = have.ok ? ((await have.json()) as unknown[]).length : 0;
+  for (const op of log.slice(known)) {
+    const res = await fetch(`${base}/${LEXICON_AUTHORITY_DID}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(op),
+    });
+    if (!res.ok)
+      throw new Error(
+        `seeding ${LEXICON_AUTHORITY_DID} in the PLC directory ${res.status}: ${await res.text()}`,
+      );
+  }
+}
 
 export type PdsAccountName = keyof typeof PDS_ACCOUNTS;
 

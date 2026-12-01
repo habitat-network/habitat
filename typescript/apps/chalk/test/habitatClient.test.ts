@@ -128,11 +128,11 @@ describe("HabitatClient", () => {
       "community.opensocial.createSpace",
       "POST",
       { org: "did:web:org.example" },
-      { atprotoProxy: "did:web:org.example#habitat" },
+      { atprotoProxy: "did:web:org.example#atgrp" },
     );
     expect(out).toEqual({ uri: "at://x" });
     expect(body).toEqual({ org: "did:web:org.example" });
-    expect(proxy).toBe("did:web:org.example#habitat");
+    expect(proxy).toBe("did:web:org.example#atgrp");
   });
 
   it("throws with the response body on a non-2xx response", async () => {

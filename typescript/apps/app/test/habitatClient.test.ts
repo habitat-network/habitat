@@ -144,7 +144,7 @@ describe("createHabitatClient", () => {
     );
     expect(out).toEqual({ uri: "at://x" });
     expect(body).toEqual({ org: "did:web:org.example" });
-    expect(proxy).toBe("did:web:org.example#habitat");
+    expect(proxy).toBe("did:web:org.example#atgrp");
   });
 
   it("throws with the response body on a non-2xx response", async () => {
@@ -277,7 +277,7 @@ describe("instanceProxy", () => {
         env,
         "network.habitat.mcp.listServers",
       ),
-    ).toBe("did:web:pear.example#habitat");
+    ).toBe("did:web:pear.example#atgrp");
   });
 
   it("leaves a session with the instance itself alone", () => {

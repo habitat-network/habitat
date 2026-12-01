@@ -47,7 +47,7 @@ func (s stateful) Discard(ctx context.Context, tx *gorm.DB, uri habitat_syntax.S
 	return s.recorder.Discard(ctx, tx, uri)
 }
 
-func newLifecycle(t *testing.T, calls *[]string) (*spacepolicy.Lifecycle, spaces.Store) {
+func newLifecycle(t *testing.T, calls *[]string) (*spacepolicy.Lifecycle, *spaces.Store) {
 	t.Helper()
 	db := pear_testutil.NewPearDB(t)
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))

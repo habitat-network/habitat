@@ -6,8 +6,8 @@ import {
   CurrentSession,
   currentMember,
   refreshMemberships,
-  requireOrg,
 } from "@/server/effect/member";
+import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
 import { confirm, ensureInbox } from "@/server/groupWrites";
@@ -15,8 +15,8 @@ import { readGroupProfile } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
 import { DrizzleStateStore } from "internal/oauthClient";
-import { scopeFor, createOAuthClient, resolveIdentity } from "@/server/oauth";
-import { followOrg } from "@/server/stream";
+import { scopeFor } from "@/server/oauth";
+import { OrgStreams } from "@/server/stream";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
 // OAuth client of the Habitat instance: members sign in with their handle
@@ -72,12 +72,10 @@ export const startLogin = createServerFn({ method: "POST" })
 // pear shows its admin-approval page (only an admin can complete it), then
 // redirects back to /oauth/callback.
 export const startGroupConnect = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(Schema.Struct({ org: Schema.String })))
-  .handler(({ data }) =>
-    runEffect(
-      "auth.startGroupConnect",
+  .validator(orgInput())
+  .handler(
+    orgFn("auth.startGroupConnect", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         return yield* authorize(org, {
           kind: "org",
           orgDid: org,
@@ -92,12 +90,10 @@ export const startGroupConnect = createServerFn({ method: "POST" })
 // on their behalf. pear asks them to approve it and limits it to what their
 // roles allow.
 export const startManageConnect = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(Schema.Struct({ org: Schema.String })))
-  .handler(({ data }) =>
-    runEffect(
-      "auth.startManageConnect",
+  .validator(orgInput())
+  .handler(
+    orgFn("auth.startManageConnect", ({ did, org }) =>
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
         return yield* authorize(org, {
           kind: "manage",
           orgDid: org,
@@ -168,13 +164,11 @@ export const completeOAuth = createServerFn({ method: "POST" })
     runEffect(
       "auth.completeOAuth",
       Effect.gen(function* () {
-        const env = yield* AppEnv;
         const session = yield* CurrentSession;
         const pending = yield* pendingAppState(data.params);
+        const app = yield* OAuth;
         const oauth =
-          pending?.kind === "manage"
-            ? createOAuthClient(env, pending.memberDid)
-            : yield* OAuth;
+          pending?.kind === "manage" ? app.forManager(pending.memberDid) : app;
         const { session: oauthSession, state } = yield* Effect.tryPromise({
           try: () => oauth.callback(new URLSearchParams(data.params)),
           catch: (cause) =>
@@ -252,8 +246,8 @@ const connectOrg = Effect.fn("connectOrg")(function* (
   org: string,
   member: string,
 ) {
-  const env = yield* AppEnv;
   const db = yield* Database;
+  const streams = yield* OrgStreams;
   const profile = yield* readGroupProfile(org, org);
   yield* Effect.promise(() =>
     upsertConnectedOrg(db, {
@@ -262,9 +256,9 @@ const connectOrg = Effect.fn("connectOrg")(function* (
       connectedBy: member,
     }),
   );
-  yield* Effect.tryPromise(() => followOrg(env, org)).pipe(
-    Effect.catch((e) => Effect.logWarning("following group failed", e)),
-  );
+  yield* streams
+    .follow(org)
+    .pipe(Effect.catch((e) => Effect.logWarning("following group failed", e)));
 });
 
 export interface Member {
@@ -278,8 +272,7 @@ export const getMember = createServerFn({ method: "GET" }).handler(() =>
     "auth.getMember",
     Effect.gen(function* () {
       const did = yield* currentMember;
-      const env = yield* AppEnv;
-      const handle = yield* Effect.promise(() => resolveHandle(env, did));
+      const handle = yield* resolveHandle(did);
       return { did, handle } satisfies Member;
     }),
   ),
@@ -306,12 +299,15 @@ export const signOut = createServerFn({ method: "POST" }).handler(() =>
 );
 
 // resolveHandle looks up a DID's handle for display, with the resolver sign-in
-// uses (createOAuthClient). Null if it can't be resolved.
-async function resolveHandle(env: Env, did: string): Promise<string | null> {
-  try {
-    const info = await resolveIdentity(env, did);
-    return info.handle === "handle.invalid" ? null : info.handle;
-  } catch {
-    return null;
-  }
-}
+// uses (OAuth's). Null if it can't be resolved.
+const resolveHandle = Effect.fn("resolveHandle")(function* (did: string) {
+  const oauth = yield* OAuth;
+  return yield* Effect.tryPromise(() =>
+    oauth.identityResolver.resolve(did),
+  ).pipe(
+    Effect.map((info) =>
+      info.handle === "handle.invalid" ? null : info.handle,
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+});

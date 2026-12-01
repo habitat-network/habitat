@@ -30,7 +30,7 @@ func newTestStore(t *testing.T) *opensocial_testutil.TestStore {
 // of Store.NewOrg's setup the invite flow depends on.
 func bootstrapMembersSpace(
 	t *testing.T,
-	spacesStore spaces.Store,
+	spacesStore *spaces.Store,
 	org syntax.DID,
 ) {
 	t.Helper()

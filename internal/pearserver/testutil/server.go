@@ -58,7 +58,7 @@ type TestServer struct {
 	PermStore perms.Store
 	// CredentialRevocations is where notifyCredentialRevoked stores jtis.
 	CredentialRevocations *authn.CredentialRevocations
-	SpaceStore            spaces.Store
+	SpaceStore            *spaces.Store
 	OpenSocialStore       *opensocial.Store
 	MemberManager         *manager.Manager
 	SpaceLifecycle        *spacepolicy.Lifecycle
@@ -118,7 +118,7 @@ func WithDB(db *gorm.DB) utils.Opt[TestServer] {
 	}
 }
 
-func WithSpaceStore(store spaces.Store) utils.Opt[TestServer] {
+func WithSpaceStore(store *spaces.Store) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		o.SpaceStore = store
 	}

@@ -90,7 +90,7 @@ func readInviteTime(value map[string]any, key string) (time.Time, bool) {
 // that creates the membership, so a failure doesn't lose the invite. A revoke
 // or another redemption that wins the race makes the swap fail.
 func consumeInvite(
-	ctx context.Context, store spaces.Store, uri habitat_syntax.SpaceRecordURI, now time.Time,
+	ctx context.Context, store *spaces.Store, uri habitat_syntax.SpaceRecordURI, now time.Time,
 ) error {
 	// A member on another host keeps their inbox there, and this host holds
 	// only the group's repo in it: its policy is the member's host's to

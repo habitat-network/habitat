@@ -188,7 +188,7 @@ func (f *fakeIndex) access(t *testing.T, uri habitat_syntax.SpaceRecordURI) Acce
 type indexerTest struct {
 	x      *Indexer
 	idx    *fakeIndex
-	store  spaces.Store
+	store  *spaces.Store
 	perms  perms.Store
 	access AccessSource
 	db     *gorm.DB
@@ -226,7 +226,7 @@ func setupIndexer(t *testing.T) *indexerTest {
 // roles from permStore.
 func testEnforcer(
 	t *testing.T,
-	store spaces.Store,
+	store *spaces.Store,
 	gdb *gorm.DB,
 	permStore perms.Store,
 ) *spacepolicy.Enforcer {
@@ -242,7 +242,7 @@ func (it *indexerTest) drain(ctx context.Context) {
 	it.x.drain(ctx, it.store, it.access)
 }
 
-func put(t *testing.T, store spaces.Store, space habitat_syntax.SpaceURI, rkey, text string) {
+func put(t *testing.T, store *spaces.Store, space habitat_syntax.SpaceURI, rkey, text string) {
 	t.Helper()
 	_, _, err := store.PutRecord(t.Context(), space, testRepo, testColl, syntax.RecordKey(rkey),
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": text}))

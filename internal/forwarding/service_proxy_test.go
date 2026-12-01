@@ -223,7 +223,7 @@ func TestServiceProxyIntegration_DoesNotDuplicateCORSHeaders(t *testing.T) {
 	dir := identity.NewMockDirectory()
 	dir.Insert(identity.Identity{
 		DID:      syntax.DID(targetDID),
-		Services: map[string]identity.ServiceEndpoint{"habitat": {URL: target.URL}},
+		Services: map[string]identity.ServiceEndpoint{"atgrp": {URL: target.URL}},
 	})
 
 	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, nil)
@@ -234,7 +234,7 @@ func TestServiceProxyIntegration_DoesNotDuplicateCORSHeaders(t *testing.T) {
 		"/xrpc/community.opensocial.updatePermissions",
 		http.NoBody,
 	)
-	r.Header.Set("Atproto-Proxy", targetDID+"#habitat")
+	r.Header.Set("Atproto-Proxy", targetDID+"#atgrp")
 	// Simulate the outer CORS middleware having already set these headers
 	// on the same ResponseWriter before this middleware runs.
 	w.Header().Set("Access-Control-Allow-Origin", "*")

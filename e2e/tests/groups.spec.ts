@@ -37,6 +37,11 @@ const doc = {
 };
 const file = { name: `dave-${suffix}.txt`, body: "uploaded by dave" };
 const erinFile = { name: `erin-${suffix}.txt`, body: "uploaded by erin" };
+// A file of dave's of its own, so the files list holds one link by its name.
+const privateFile = {
+  name: `dave-private-${suffix}.txt`,
+  body: "uploaded by dave, not for outsiders",
+};
 
 // download reads a file the way a link in the page does, from inside that
 // account's browser (the browser resolves the test domains, Playwright's
@@ -187,7 +192,7 @@ test("members open the group's Home, and show as their own profiles", async ({
 test("every member can open every page of the group", async ({ accounts }) => {
   // dave is an admin and erin a plain member: both see Home, Files, Search,
   // Apps, Members, and each of the settings pages (Roles & access, MCP
-  // servers, Group settings), and the app's own Connections and Organizations pages.
+  // servers, Group settings), and the app's own Organizations page.
   for (const name of ["dave", "erin"] as const) {
     const member = await accounts.as(name);
     await member.app.visitEveryPage(group.did);
@@ -309,17 +314,17 @@ test("frank, outside the group, can't open it or read its files", async ({
 
   // dave's file, and the link to it as a member sees it.
   await dave.app.openGroup(group.did, "files");
-  await upload(dave.page, file);
-  const link = dave.page.getByRole("link", { name: file.name });
+  await upload(dave.page, privateFile);
+  const link = dave.page.getByRole("link", { name: privateFile.name });
   await expect(link).toBeVisible();
   const href = (await link.getAttribute("href"))!;
-  expect((await download(dave.page, href)).body).toBe(file.body);
+  expect((await download(dave.page, href)).body).toBe(privateFile.body);
 
   await frank.app.openGroup(group.did, "files");
   await expect(frank.page.getByText("Couldn't open this group")).toBeVisible();
   const read = await download(frank.page, href);
   expect(read.status).toBeGreaterThanOrEqual(400);
-  expect(read.body).not.toContain(file.body);
+  expect(read.body).not.toContain(privateFile.body);
   await frank.app.forgetErrors();
 });
 
@@ -340,10 +345,7 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   await expectInvite(frank.page, group.name);
   await frank.page.getByRole("button", { name: "Accept" }).click();
   await frank.page.waitForURL(/\/g\/[^/]+\/files/);
-  // dave uploaded this file twice (here and in the outsider test).
-  await expect(
-    frank.page.getByRole("link", { name: file.name }).first(),
-  ).toBeVisible({
+  await expect(frank.page.getByRole("link", { name: file.name })).toBeVisible({
     timeout: 15_000,
   });
   await frank.app.expectClean();

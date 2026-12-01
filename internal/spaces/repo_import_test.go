@@ -2,11 +2,16 @@ package spaces_test
 
 import (
 	"bytes"
+	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -22,7 +27,7 @@ const (
 	postColl        = syntax.NSID("network.habitat.post")
 )
 
-func newImportSpace(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
+func newImportSpace(t *testing.T) (*spaces.Store, habitat_syntax.SpaceURI) {
 	t.Helper()
 	store := spaces_testutil.NewTestStore(t)
 	uri, err := store.CreateSpace(
@@ -38,7 +43,7 @@ func newImportSpace(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
 
 func putImport(
 	t *testing.T,
-	store spaces.Store,
+	store *spaces.Store,
 	uri habitat_syntax.SpaceURI,
 	coll syntax.NSID,
 	rkey syntax.RecordKey,
@@ -52,7 +57,7 @@ func putImport(
 }
 
 // archiveOf is the getRepo archive of importAuthor's repo in uri.
-func archiveOf(t *testing.T, store spaces.Store, uri habitat_syntax.SpaceURI) []byte {
+func archiveOf(t *testing.T, store *spaces.Store, uri habitat_syntax.SpaceURI) []byte {
 	t.Helper()
 	commit, blocks, err := store.RepoSnapshot(t.Context(), uri, importAuthor)
 	require.NoError(t, err)
@@ -157,7 +162,7 @@ func TestClearRepo(t *testing.T) {
 	putImport(t, store, uri, habitat_syntax.SpaceRelationCollection, "rel",
 		map[string]any{"role": "reader"})
 
-	require.NoError(t, spaces.ClearRepo(t.Context(), store, uri, importAuthor))
+	require.NoError(t, store.ClearRepo(t.Context(), uri, importAuthor))
 
 	left, err := store.ListRecords(t.Context(), uri, importAuthor, nil)
 	require.NoError(t, err)
@@ -165,20 +170,20 @@ func TestClearRepo(t *testing.T) {
 	require.Equal(t, habitat_syntax.SpaceRelationCollection, left[0].Collection)
 
 	t.Run("is a no-op when nothing is left", func(t *testing.T) {
-		require.NoError(t, spaces.ClearRepo(t.Context(), store, uri, importAuthor))
+		require.NoError(t, store.ClearRepo(t.Context(), uri, importAuthor))
 	})
 	t.Run("leaves another repo alone", func(t *testing.T) {
 		_, _, err := store.PutRecord(t.Context(), uri, "did:plc:other", noteColl, "x",
 			spaces_testutil.MustMarshalRecord(t, map[string]any{"n": 1}))
 		require.NoError(t, err)
-		require.NoError(t, spaces.ClearRepo(t.Context(), store, uri, importAuthor))
+		require.NoError(t, store.ClearRepo(t.Context(), uri, importAuthor))
 		others, err := store.ListRecords(t.Context(), uri, "did:plc:other", nil)
 		require.NoError(t, err)
 		require.Len(t, others, 1)
 	})
 	t.Run("a missing space has nothing to clear", func(t *testing.T) {
 		missing := habitat_syntax.SpaceURI("at://did:plc:authority/space/network.habitat.test/gone")
-		err := spaces.ClearRepo(t.Context(), store, missing, importAuthor)
+		err := store.ClearRepo(t.Context(), missing, importAuthor)
 		require.NoError(t, err)
 	})
 }
@@ -197,9 +202,7 @@ func TestImportRepo(t *testing.T) {
 	putImport(t, target, targetURI, noteColl, "keep", map[string]any{"text": "old value"})
 	putImport(t, target, targetURI, postColl, "stale", map[string]any{"text": "gone"})
 
-	require.NoError(t, spaces.ImportRepo(
-		t.Context(), target, targetURI, importAuthor, archive.Records,
-	))
+	require.NoError(t, target.ImportRepo(t.Context(), targetURI, importAuthor, archive.Records))
 
 	records, err := target.ListRecords(t.Context(), targetURI, importAuthor, nil)
 	require.NoError(t, err)
@@ -218,18 +221,16 @@ func TestImportRepo(t *testing.T) {
 	require.Equal(t, archive.Commit.Data, commit.Data)
 
 	t.Run("importing again changes nothing", func(t *testing.T) {
-		require.NoError(t, spaces.ImportRepo(
-			t.Context(), target, targetURI, importAuthor, archive.Records,
-		))
+		require.NoError(t, target.ImportRepo(t.Context(), targetURI, importAuthor, archive.Records))
 		again, _, err := target.RepoSnapshot(t.Context(), targetURI, importAuthor)
 		require.NoError(t, err)
 		require.Equal(t, commit.Rev, again.Rev)
 	})
 	t.Run("a missing space must be imported first", func(t *testing.T) {
 		missing := habitat_syntax.SpaceURI("at://did:plc:authority/space/network.habitat.test/gone")
-		err := spaces.ImportRepo(t.Context(), target, missing, importAuthor, archive.Records)
+		err := target.ImportRepo(t.Context(), missing, importAuthor, archive.Records)
 		require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
-		err = spaces.ImportRepo(t.Context(), target, missing, importAuthor, nil)
+		err = target.ImportRepo(t.Context(), missing, importAuthor, nil)
 		require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
 	})
 	t.Run("refuses reserved collections", func(t *testing.T) {
@@ -237,9 +238,71 @@ func TestImportRepo(t *testing.T) {
 			Collection: habitat_syntax.UserRelationCollection, Rkey: "r",
 			Value: spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
 		}}
-		err := spaces.ImportRepo(t.Context(), target, targetURI, importAuthor, reserved)
+		err := target.ImportRepo(t.Context(), targetURI, importAuthor, reserved)
 		require.ErrorIs(t, err, spaces.ErrReservedCollection)
 	})
+}
+
+// TestImportRepoIsOneTransaction pins that an import whose writes fail part of
+// the way through leaves the repo exactly as it was: no record is deleted,
+// updated or created, and the repo stays at its revision.
+func TestImportRepoIsOneTransaction(t *testing.T) {
+	t.Parallel()
+	source, sourceURI := newImportSpace(t)
+	putImport(t, source, sourceURI, noteColl, "keep", map[string]any{"text": "new value"})
+	putImport(t, source, sourceURI, noteColl, "boom", map[string]any{"text": "fails"})
+	archive, err := spaces.ReadRepoStar(bytes.NewReader(archiveOf(t, source, sourceURI)))
+	require.NoError(t, err)
+
+	db := db_testutil.NewDB(t, spaces.Models())
+	failOnRkey(t, db, "boom")
+	target := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	targetURI, err := target.CreateSpace(t.Context(), importAuthority, importType, "main",
+		spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	putImport(t, target, targetURI, noteColl, "keep", map[string]any{"text": "old value"})
+	putImport(t, target, targetURI, postColl, "stale", map[string]any{"text": "kept"})
+	before, _, err := target.RepoSnapshot(t.Context(), targetURI, importAuthor)
+	require.NoError(t, err)
+
+	err = target.ImportRepo(t.Context(), targetURI, importAuthor, archive.Records)
+	require.ErrorIs(t, err, errInjected)
+
+	records, err := target.ListRecords(t.Context(), targetURI, importAuthor, nil)
+	require.NoError(t, err)
+	got := map[string]any{}
+	for _, rec := range records {
+		got[rec.Collection.String()+"/"+rec.Rkey.String()] = rec.Value["text"]
+	}
+	require.Equal(t, map[string]any{
+		"network.habitat.note/keep":  "old value",
+		"network.habitat.post/stale": "kept",
+	}, got)
+	after, _, err := target.RepoSnapshot(t.Context(), targetURI, importAuthor)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+var errInjected = errors.New("injected write failure")
+
+// failOnRkey makes every write of a record at rkey through db fail, as a
+// database error part of the way through a batch would.
+func failOnRkey(t *testing.T, db *gorm.DB, rkey syntax.RecordKey) {
+	t.Helper()
+	fail := func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil || tx.Statement.Schema.Name != "spaceRecord" {
+			return
+		}
+		value := reflect.Indirect(tx.Statement.ReflectValue)
+		if value.Kind() != reflect.Struct {
+			return
+		}
+		if field := value.FieldByName("Rkey"); field.IsValid() && field.String() == rkey.String() {
+			_ = tx.AddError(errInjected)
+		}
+	}
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("fail_rkey", fail))
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("fail_rkey", fail))
 }
 
 func TestImportWriters(t *testing.T) {

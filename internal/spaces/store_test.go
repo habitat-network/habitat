@@ -82,6 +82,27 @@ func TestCreateSpace_Duplicate(t *testing.T) {
 	require.ErrorIs(t, err, spaces.ErrSpaceAlreadyExists)
 }
 
+// TestStoreNilNotifier pins NewStore's contract that a nil notifier disables
+// delivery: every write path that notifies still succeeds.
+func TestStoreNilNotifier(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(nil))
+	uri, err := s.CreateSpace(
+		t.Context(), orgID, groupType, "quiet", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	_, _, err = s.PutRecord(
+		t.Context(),
+		uri,
+		alice,
+		"network.habitat.note",
+		"k1",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
+	)
+	require.NoError(t, err)
+	require.NoError(t, s.RemoveWriter(t.Context(), uri, alice))
+	require.NoError(t, s.DeleteSpace(t.Context(), uri))
+}
+
 func TestListSpaces(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
@@ -217,7 +238,7 @@ func TestListSpaces_LeavesListingAfterSpaceIsDeleted(t *testing.T) {
 	require.Empty(t, spaces)
 }
 
-func TestListSpaces_KeepsListingAfterDeletingAllRecords(t *testing.T) {
+func TestListSpaces_LeavesListingAfterDeletingAllRecords(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
 	uri, err := s.CreateSpace(
@@ -244,9 +265,27 @@ func TestListSpaces_KeepsListingAfterDeletingAllRecords(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
 
-	// Deleting the only record leaves the caller an empty repo in the space,
-	// still in the writer set, so the space stays on their listing.
+	// Deleting the only record leaves the caller an empty repo in the space.
+	// It stays in the writer set, but an empty repo is no repo, so the space
+	// leaves their listing.
 	require.NoError(t, s.DeleteRecord(t.Context(), uri, owner, coll, "k1"))
+	spaces, err = s.ListSpaces(t.Context(), owner, nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, spaces)
+	writers, err := s.ListRepos(t.Context(), uri)
+	require.NoError(t, err)
+	require.Len(t, writers, 1)
+
+	// Writing again lists it again.
+	_, _, err = s.PutRecord(
+		t.Context(),
+		uri,
+		owner,
+		coll,
+		"k2",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 2}),
+	)
+	require.NoError(t, err)
 	spaces, err = s.ListSpaces(t.Context(), owner, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
@@ -561,6 +600,12 @@ func TestListRepos_RemoteWrite(t *testing.T) {
 	require.Equal(t, "3lrev", byDID[alice].Rev)
 	require.Equal(t, digest, byDID[alice].Hash)
 	require.NotEqual(t, digest, byDID[owner].Hash)
+
+	// The remote writer's records live on its own host, so the space is on
+	// its listing although this host holds none of them.
+	listed, err := s.ListSpaces(t.Context(), alice, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
 }
 
 // TestRegisterRemoteWrite_IgnoresStaleRev verifies a notification at or
@@ -1150,7 +1195,7 @@ const emptyRepoDigest = "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3
 // with the empty digest, a snapshot with no records, and stays a writer.
 func requireEmptyRepo(
 	t *testing.T,
-	s spaces.Store,
+	s *spaces.Store,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	prevRev string,
@@ -1202,7 +1247,7 @@ func TestApplyWritesDeletingEveryRecordKeepsRepo(t *testing.T) {
 	rev, _, _, err := s.RepoHead(t.Context(), uri, owner)
 	require.NoError(t, err)
 
-	require.NoError(t, spaces.ClearRepo(t.Context(), s, uri, owner))
+	require.NoError(t, s.ClearRepo(t.Context(), uri, owner))
 	requireEmptyRepo(t, s, uri, owner, rev)
 }
 
@@ -1408,10 +1453,15 @@ func TestListRepoOps(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		records, _, err := s.ListRepoOps(ctx, uri, owner, "", 1)
+		records, commit, err := s.ListRepoOps(ctx, uri, owner, "", 1)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, syntax.RecordKey("k1"), records[0].Rkey)
+		// A page short of the head still carries the current commit.
+		head, _, _, err := s.RepoHead(ctx, uri, owner)
+		require.NoError(t, err)
+		require.NotNil(t, commit)
+		require.Equal(t, head, commit.Rev)
 
 		records, _, err = s.ListRepoOps(ctx, uri, owner, records[0].Rev, 100)
 		require.NoError(t, err)
@@ -1846,7 +1896,7 @@ func TestRepoSnapshot_SpaceNotFound(t *testing.T) {
 
 func TestApplyWrites(t *testing.T) {
 	coll := syntax.NSID("network.habitat.note")
-	newStore := func(t *testing.T) (spaces.Store, habitat_syntax.SpaceURI) {
+	newStore := func(t *testing.T) (*spaces.Store, habitat_syntax.SpaceURI) {
 		t.Helper()
 		s := spaces_testutil.NewTestStore(t)
 		uri, err := s.CreateSpace(
@@ -1890,6 +1940,66 @@ func TestApplyWrites(t *testing.T) {
 		recs, err := s.ListRecords(t.Context(), uri, alice, &coll)
 		require.NoError(t, err)
 		require.Len(t, recs, 3)
+	})
+
+	t.Run("put creates a missing record and updates an existing one", func(t *testing.T) {
+		s, uri := newStore(t)
+		_, oldCid, err := s.PutRecord(t.Context(), uri, alice, coll, "upd", val(t, "old"))
+		require.NoError(t, err)
+
+		results, err := s.ApplyWrites(t.Context(), uri, alice, []spaces.Write{
+			{Action: spaces.WritePut, Collection: coll, Rkey: "upd", Value: val(t, "new")},
+			{Action: spaces.WritePut, Collection: coll, Rkey: "fresh", Value: val(t, "fresh")},
+			{Action: spaces.WritePut, Collection: coll, Value: val(t, "auto")},
+		})
+		require.NoError(t, err)
+		require.Len(t, results, 3)
+		require.NotEmpty(t, results[2].URI, "a put without rkey gets one")
+		require.NotNil(t, results[2].Cid)
+
+		ops, _, err := s.ListRepoOps(t.Context(), uri, alice, "", 100)
+		require.NoError(t, err)
+		require.Len(t, ops, 3)
+		prevs := map[syntax.RecordKey]string{}
+		for _, op := range ops {
+			prevs[op.Rkey] = op.Prev
+		}
+		require.Equal(t, oldCid.String(), prevs["upd"], "an existing record is updated")
+		require.Empty(t, prevs["fresh"], "a missing record is created")
+		rec, err := s.GetRecord(t.Context(), uri, alice, coll, "upd")
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"text": "new"}, rec.Value)
+	})
+
+	t.Run("put sees earlier writes in the batch", func(t *testing.T) {
+		s, uri := newStore(t)
+		_, err := s.ApplyWrites(t.Context(), uri, alice, []spaces.Write{
+			{Action: spaces.WriteCreate, Collection: coll, Rkey: "k", Value: val(t, "1")},
+			{Action: spaces.WritePut, Collection: coll, Rkey: "k", Value: val(t, "2")},
+			{Action: spaces.WriteDelete, Collection: coll, Rkey: "k"},
+			{Action: spaces.WritePut, Collection: coll, Rkey: "k", Value: val(t, "3")},
+		})
+		require.NoError(t, err)
+		rec, err := s.GetRecord(t.Context(), uri, alice, coll, "k")
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"text": "3"}, rec.Value)
+	})
+
+	t.Run("put of an unchanged record writes nothing", func(t *testing.T) {
+		s, uri := newStore(t)
+		_, written, err := s.PutRecord(t.Context(), uri, alice, coll, "k", val(t, "same"))
+		require.NoError(t, err)
+		rev, _, _, err := s.RepoHead(t.Context(), uri, alice)
+		require.NoError(t, err)
+
+		results, err := s.ApplyWrites(t.Context(), uri, alice, []spaces.Write{
+			{Action: spaces.WritePut, Collection: coll, Rkey: "k", Value: val(t, "same")},
+		})
+		require.NoError(t, err)
+		require.Equal(t, written, results[0].Cid)
+		again, _, _, err := s.RepoHead(t.Context(), uri, alice)
+		require.NoError(t, err)
+		require.Equal(t, rev, again)
 	})
 
 	t.Run("keeps the repo hash consistent with individual writes", func(t *testing.T) {

@@ -38,13 +38,13 @@ func TestBuilder_HabitatKey(t *testing.T) {
 
 func TestBuilder_Services(t *testing.T) {
 	ident := New(syntax.DID("did:web:alice.example.com")).
-		Habitat("https://pear.example.com").
+		Atgrp("https://pear.example.com").
 		ATProtoPDS("https://pear.example.com").
 		Build()
 
 	require.Equal(t, map[string]identity.ServiceEndpoint{
-		"habitat": {
-			Type: "HabitatServer",
+		"atgrp": {
+			Type: "AtgrpGroupHost",
 			URL:  "https://pear.example.com",
 		},
 		"atproto_pds": {

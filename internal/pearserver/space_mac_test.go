@@ -142,16 +142,17 @@ func TestServer_SpaceMACs(t *testing.T) {
 		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
 	})
 
-	t.Run("listRepoOps pages without a commit carry no MAC", func(t *testing.T) {
-		header, _, _ := encapsulate(t, ts.HostKEMKey, spacecommit.CommitMACType)
+	// Every page carries the current commit, so every page is MACed.
+	t.Run("listRepoOps MACs the commit on a page with more to come", func(t *testing.T) {
+		header, keyShare, secret := encapsulate(t, ts.HostKEMKey, spacecommit.CommitMACType)
 		params := repoParams(owner)
 		params.Set("limit", "1")
 		w := macCall(t, credTS.Server.ListRepoOps, params, header)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var out habitat.NetworkHabitatSpaceListRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
-		require.Nil(t, out.Commit)
-		require.Empty(t, w.Header().Get("Atproto-Space-Commit"))
+		require.NotEmpty(t, out.Cursor)
+		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
 	})
 
 	t.Run("getRepo MACs the archive's commit", func(t *testing.T) {

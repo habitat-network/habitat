@@ -2,7 +2,6 @@ package spaces
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,7 +19,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -81,8 +79,8 @@ type spaceRecord struct {
 // blobRef tracks which record within a space references a blob CID.
 // getBlob uses it to authorize a request: a cid is readable if it is
 // referenced by some record in the space the caller can already read.
-// PutRecord keeps it in sync by clearing a record's prior refs and
-// re-inserting the ones extracted from its new value on every write.
+// The write path (applyWrites) keeps it in sync by clearing a record's prior
+// refs and re-inserting the ones extracted from its new value on every write.
 type blobRef struct {
 	Cid string `gorm:"primaryKey"`
 	// SpaceRef holds the parts of Space and is the key
@@ -100,8 +98,8 @@ type blobRef struct {
 // writer set and answers with the empty (all-zero) state at its new rev.
 //
 // Remote marks a row registered from an inbound notifyWrite rather than a
-// local PutRecord/DeleteRecord: the repo's records live on its own PDS, not in
-// this space's spaceRecord table, so Hash holds the reported commit digest
+// local write: the repo's records live on its own PDS, not in this space's
+// spaceRecord table, so Hash holds the reported commit digest
 // directly rather than the raw LtHash state a local write can fold into. Every
 // call site that reads local record state (RepoSnapshot, ListRepoOps,
 // RepoHead, RepoHeadCommit) must treat a Remote row as holding no local
@@ -169,315 +167,6 @@ type LocalIdentities interface {
 	LookupDID(ctx context.Context, did syntax.DID) (*identity.Identity, error)
 }
 
-// Store defines the persistence interface for spaces
-type Store interface {
-	// Space operations
-
-	// CreateSpace creates a space governed by policy, which every space must
-	// have. A policy that doesn't validate returns ErrInvalidPolicy, and a
-	// group policy, which must be published as well, ErrUnsupportedPolicy.
-	CreateSpace(
-		ctx context.Context,
-		authority syntax.DID,
-		spaceType syntax.NSID,
-		skey habitat_syntax.SpaceKey,
-		policy Policy,
-	) (habitat_syntax.SpaceURI, error)
-	// Delete a space and all of its corresponding records
-	DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error
-	// ListSpaces returns the URIs of the spaces `member` holds a permissioned
-	// repo in — the spaces it has written at least one record to — most
-	// recently written first. A space `member` owns but has never written to is
-	// not listed, and neither is one whose records it has since deleted.
-	ListSpaces(
-		ctx context.Context,
-		member syntax.DID,
-		filterOwner *syntax.DID,
-		filterType *syntax.NSID,
-	) ([]habitat_syntax.SpaceURI, error)
-	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceString) (bool, error)
-	// GetSpacePolicy returns the space's policy, or ErrSpaceNotFound.
-	GetSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (Policy, error)
-	// GetRawSpacePolicy returns the space's stored policy object unparsed,
-	// which is empty for a space stored without one, or ErrSpaceNotFound.
-	GetRawSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI) (json.RawMessage, error)
-	// SetSpacePolicy replaces the space's policy wholesale, or returns
-	// ErrSpaceNotFound.
-	SetSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI, policy Policy) error
-	setGroupSpacePolicy(ctx context.Context, uri habitat_syntax.SpaceURI, policy Policy) error
-	// IsSpaceDeleted reports whether the space was deleted and hasn't been
-	// recreated since. A space that never existed is not deleted.
-	IsSpaceDeleted(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error)
-	// SpaceRev returns the space's current revision, or ErrSpaceNotFound.
-	SpaceRev(ctx context.Context, uri habitat_syntax.SpaceURI) (syntax.TID, error)
-
-	// Member operations
-	ListRepos(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-	) ([]RepoInfo, error)
-	// ListReposSince returns the space's current revision and the repos that
-	// were written at a space revision after since; an empty since lists every
-	// repo. The space revision is read before the repos, so it never runs ahead
-	// of the returned data.
-	ListReposSince(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		since syntax.TID,
-	) (syntax.TID, []RepoInfo, error)
-
-	// ListWritersSince is like ListReposSince but also returns repos removed
-	// from the writer set (with Removed set), so a syncer learns of removals.
-	ListWritersSince(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		since syntax.TID,
-	) (syntax.TID, []RepoInfo, error)
-	// RemoveWriter takes repo out of the space's writer set at a fresh space
-	// revision. It does nothing if repo is not a writer. The repo is added
-	// back by its next write. Records the repo holds are untouched.
-	RemoveWriter(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-	) error
-
-	// ImportWriters records the writers a space meta archive carries, for a
-	// space migrated here: each is tracked as a repo at the revision and
-	// commit data the archive reports, as for a repo registered by
-	// RegisterRemoteWrite, since its records are not held here until the
-	// repo's own account imports them. A repo this host already tracks is left
-	// as it is. The space's revision moves up to the newest of the writers', so
-	// revisions stay monotonic across the migration. Returns ErrSpaceNotFound
-	// if the space does not exist.
-	ImportWriters(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		writers []MetaWriter,
-	) error
-
-	// RegisterRemoteWrite records that repo advanced to rev/hash on its own
-	// PDS, without this space host holding the record data locally. It is the
-	// space-host side of an inbound notifyWrite: a repo host whose PDS
-	// implements the spaces protocol natively calls notifyWrite directly
-	// rather than writing through PutRecord, so ListRepos would otherwise
-	// never learn about it. hash is the repo's reported commit digest (not a
-	// raw LtHash state, since this host never computed it). Forwards the
-	// notification to any syncers registered for repo, same as a local write.
-	// A rev at or behind the repo's tracked rev is ignored: nothing is saved
-	// or forwarded.
-	RegisterRemoteWrite(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		rev syntax.TID,
-		hash []byte,
-	) error
-
-	// External repos' records
-	//
-	// The space host fetches the records of its external writers (Remote
-	// repos, see RegisterRemoteWrite) from their own PDSes so its event log
-	// carries them; see package remotesync. They are kept apart from the
-	// records written through this host and served only by the event log.
-	//
-	// GetRemoteRepo returns how far an external writer has been fetched, or
-	// ErrRepoNotRemote if repo isn't one.
-	GetRemoteRepo(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-	) (RemoteRepo, error)
-	// ListRemoteReposBehind lists the external writers whose PDS reported a
-	// rev past what has been fetched.
-	ListRemoteReposBehind(ctx context.Context) ([]RemoteRepo, error)
-	// ApplyRemoteSync stores a batch of ops fetched from an external writer
-	// and the fetch position after it, in one transaction. Each op becomes
-	// its record's latest write in the event log.
-	ApplyRemoteSync(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		sync RemoteSync,
-	) error
-
-	// Record operations
-	//
-	// PutRecord takes the record value as a [MarshaledRecord] — callers must
-	// validate and marshal user input via [MarshalRecord] before calling
-	// PutRecord.
-	PutRecord(
-		ctx context.Context,
-		space habitat_syntax.SpaceString,
-		owner syntax.DID,
-		collection syntax.NSID,
-		rkey syntax.RecordKey,
-		value MarshaledRecord,
-	) (habitat_syntax.SpaceRecordURI, *cid.Cid, error)
-	GetRecord(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		owner syntax.DID,
-		collection syntax.NSID,
-		rkey syntax.RecordKey,
-	) (*Record, error)
-	// GetRecords batch-fetches the records identified by uris, in one query.
-	// A uri with no matching record is simply absent from the result (not an
-	// error); the result order is not guaranteed to match uris. uris may span
-	// different spaces and collections, so each returned Record carries its
-	// Space.
-	GetRecords(
-		ctx context.Context,
-		uris []habitat_syntax.SpaceRecordURI,
-	) ([]Record, error)
-	ListRecords(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		collection *syntax.NSID,
-	) ([]Record, error)
-	// RepoSnapshot returns a repo's head commit together with its record
-	// blocks, read as of the same point: on Postgres both reads happen inside
-	// the same advisory-locked transaction PutRecord/DeleteRecord use, so a
-	// concurrent write cannot land between them, and the commit is built from
-	// that same frozen rev/hash. commit is nil when the repo has never been
-	// written in the space; a cleared repo has a commit and no blocks.
-	RepoSnapshot(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-	) (commit *spacecommit.Commit, blocks []recordBlock, err error)
-	DeleteRecord(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		collection syntax.NSID,
-		rkey string,
-	) error
-
-	// BlobReferenced reports whether cid is referenced by some record within
-	// space, so getBlob can authorize a request without exposing which
-	// record does the referencing.
-	BlobReferenced(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		c cid.Cid,
-	) (bool, error)
-
-	// ApplyWrites applies a batch of creates, updates, and deletes to a repo
-	// atomically: either every write lands or none does. results is parallel to
-	// writes. A create of an existing record fails with
-	// [ErrRecordAlreadyExists]; an update or delete of a missing one fails with
-	// [ErrRecordNotFound]. Each write is assigned its own revision, and the
-	// repo's syncers are notified once, with the final head.
-	ApplyWrites(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		writes []Write,
-	) ([]WriteResult, error)
-	// ApplyRemoteWrites is ApplyWrites for a repo in a space whose authority is
-	// another host. This store keeps the repo, its commit and its operation
-	// log as it does for any repo, but holds no row for the space itself: the
-	// space's revision, writer set and syncers belong to its authority, which
-	// the caller notifies of the repo's new state. It returns ErrSpaceHostedHere
-	// if the space exists here.
-	ApplyRemoteWrites(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		writes []Write,
-	) ([]WriteResult, error)
-	// HostedElsewhere reports whether space is one this store holds no row for
-	// and whose authority is another host, so its repos are written with
-	// ApplyRemoteWrites. A space whose authority is hosted here and that
-	// doesn't exist is ErrSpaceNotFound.
-	HostedElsewhere(ctx context.Context, space habitat_syntax.SpaceURI) (bool, error)
-	// ClaimRepoUpdates leases up to limit due notifyRepoUpdate calls: one per
-	// repo written through ApplyRemoteWrites, carrying its newest state. A
-	// lease lasts half a minute; the attempt is counted when it is claimed, and
-	// an update that has been attempted eight times, or is a day old, is
-	// dropped.
-	ClaimRepoUpdates(ctx context.Context, now time.Time, limit int) ([]RepoUpdate, error)
-	// CompleteRepoUpdate settles a claimed update. It reports false, and does
-	// nothing, if the lease is no longer the current one: the repo advanced, or
-	// the lease expired. A retry backs off exponentially.
-	CompleteRepoUpdate(
-		ctx context.Context,
-		update RepoUpdate,
-		now time.Time,
-		outcome UpdateOutcome,
-	) (bool, error)
-
-	// Oplog operations
-	//
-	// ListRepoOps returns a repo's operations within a space after a given
-	// revision, ordered by revision ascending, for incremental sync. When this
-	// page reaches the head of the oplog, commit is the commit over
-	// exactly the state these ops leave the caller at — the head is read inside
-	// the same locked transaction as the ops, so it can never describe a write
-	// that landed between the two reads. commit is nil when the page does not
-	// reach the head, or the repo has never been written.
-	ListRepoOps(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		since string,
-		limit int,
-	) (ops []Record, commit *spacecommit.Commit, err error)
-
-	// RepoHead returns a repo's current head revision and LtHash commit hash.
-	// found is false when the repo has never been written in the space; a
-	// repo whose records were all deleted is found, with the empty digest.
-	RepoHead(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-	) (rev string, hash []byte, found bool, err error)
-
-	// ListRepoHeads returns the latest oplog revision of every repo with local
-	// records, across all spaces, read from the oplog: a deletion counts as
-	// a revision, so a repo whose records were all deleted is still listed at
-	// the revision of its last deletion. Consumers of [Store.ListRepoOps]
-	// compare it with their own cursor to find repos they are behind on.
-	ListRepoHeads(ctx context.Context) ([]RepoHead, error)
-
-	// RepoHeadCommit returns the commit over a repo's current head
-	// state. commit is nil when the repo has never been written in the space.
-	RepoHeadCommit(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-	) (commit *spacecommit.Commit, err error)
-
-	// Event log
-	//
-	// SequenceEvents gives every committed write that has no seq yet the next
-	// seqs of the event log, and returns the log's head: its latest seq, or 0
-	// when it is empty. Writes leave their row pending rather than taking a
-	// seq themselves, so they never contend on the log; sequencing runs on its
-	// own and only ever sees committed rows, which is what keeps seqs
-	// becoming visible in order. Records are sequenced in rev order, then
-	// records fetched from external writers in rev order, then space
-	// deletions.
-	SequenceEvents(ctx context.Context) (EventSeq, error)
-	// ListEvents returns the sequenced events at seq >= cursor that match
-	// filter, in seq order, at most limit of them. Fewer than limit means the
-	// caller has reached the head.
-	ListEvents(
-		ctx context.Context,
-		filter EventFilter,
-		cursor EventSeq,
-		limit int,
-	) ([]Event, error)
-
-	// WithTx returns a copy of the store scoped to the given transaction, so its
-	// DB writes participate in a caller-managed transaction. FGA writes are not
-	// transactional with the DB, but callers run them inside the same closure so
-	// a DB rollback follows an FGA failure.
-	db.Store[Store]
-}
-
 // WriteAction is the kind of operation a [Write] performs.
 type WriteAction string
 
@@ -485,11 +174,16 @@ const (
 	WriteCreate WriteAction = "create"
 	WriteUpdate WriteAction = "update"
 	WriteDelete WriteAction = "delete"
+	// WritePut creates the record, or updates it if it exists. Which one is
+	// decided inside the batch's transaction, against the record as the
+	// writes before it in the batch left it, so a put never races another
+	// writer the way reading first and then choosing would.
+	WritePut WriteAction = "put"
 )
 
 // Write is a single operation in an [Store.ApplyWrites] batch. Rkey may be
-// empty only for WriteCreate, in which case one is generated. Value is unused
-// by WriteDelete.
+// empty only for WriteCreate and WritePut, in which case one is generated (and
+// a put creates). Value is unused by WriteDelete.
 type Write struct {
 	Action     WriteAction
 	Collection syntax.NSID
@@ -592,14 +286,15 @@ var (
 
 // ---- Store implementation ----
 
-type store struct {
+// Store persists spaces, their repos and records, and the event log over
+// them. Consumers depend on the few methods they call through interfaces
+// they declare themselves.
+type Store struct {
 	db       *gorm.DB
 	clock    *syntax.TIDClock
 	notifier Notifier
 	local    LocalIdentities
 }
-
-var _ Store = &store{}
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
 // delivery. local says which accounts this server hosts, for
@@ -608,22 +303,22 @@ func NewStore(
 	db *gorm.DB,
 	notifier Notifier,
 	local LocalIdentities,
-) (*store, error) {
-	return &store{
+) *Store {
+	if notifier == nil {
+		notifier = Notifiers(nil)
+	}
+	return &Store{
 		db:       db,
 		clock:    syntax.NewTIDClock(0),
 		notifier: notifier,
 		local:    local,
-	}, nil
+	}
 }
 
-// WithTx implements [Store], returning a store whose DB operations run on tx.
-func (s *store) WithTx(tx *gorm.DB) Store {
-	return s.withTx(tx)
-}
-
-func (s *store) withTx(tx *gorm.DB) *store {
-	return &store{
+// WithTx returns a copy of the store scoped to the given transaction, so its
+// DB writes participate in a caller-managed transaction.
+func (s *Store) WithTx(tx *gorm.DB) *Store {
+	return &Store{
 		db:       tx,
 		clock:    s.clock,
 		notifier: s.notifier,
@@ -631,7 +326,10 @@ func (s *store) withTx(tx *gorm.DB) *store {
 	}
 }
 
-func (s *store) CreateSpace(
+// CreateSpace creates a space governed by policy, which every space must
+// have. A policy that doesn't validate returns ErrInvalidPolicy, and a
+// group policy, which must be published as well, ErrUnsupportedPolicy.
+func (s *Store) CreateSpace(
 	ctx context.Context,
 	authority syntax.DID,
 	spaceType syntax.NSID,
@@ -679,7 +377,11 @@ func (s *store) CreateSpace(
 	return uri, nil
 }
 
-func (s *store) ListSpaces(
+// ListSpaces returns the URIs of the spaces `member` holds a permissioned
+// repo in — the spaces it has written at least one record to — most
+// recently written first. A space `member` owns but has never written to is
+// not listed, and neither is one whose records it has since deleted.
+func (s *Store) ListSpaces(
 	ctx context.Context,
 	member syntax.DID,
 	filterOwner *syntax.DID,
@@ -689,9 +391,23 @@ func (s *store) ListSpaces(
 	// member has written into a space, keyed by the space URI, so the URIs are
 	// read straight out of it. The spaces table is not consulted, which means a
 	// space nobody has written to is not listed at all.
+	//
+	// An emptied repo keeps its row, so it stays in the writer set and answers
+	// sync with the empty commit, but an empty repo and a nonexistent one are
+	// equivalent (0016, "Repo lifecycle"): a member holds a repo in a space
+	// only while it has records there. A Remote row's records live on the
+	// repo's own host, so it is listed as written.
 	query := s.db.WithContext(ctx).
 		Model(&spaceRepo{}).
-		Where("repo = ?", member)
+		Where("repo = ?", member).
+		Where(`remote = ? OR EXISTS (
+			SELECT 1 FROM space_records r
+			WHERE r.space_owner = space_repos.space_owner
+				AND r.space_type = space_repos.space_type
+				AND r.space_skey = space_repos.space_skey
+				AND r.repo = space_repos.repo
+				AND r.deleted_at IS NULL
+		)`, true)
 	if filterOwner != nil || filterType != nil {
 		if filterOwner != nil {
 			query = query.Where("space_owner = ?", *filterOwner)
@@ -714,7 +430,7 @@ func (s *store) ListSpaces(
 }
 
 // CheckSpaceExists implements [Store].
-func (s *store) CheckSpaceExists(
+func (s *Store) CheckSpaceExists(
 	ctx context.Context,
 	uri habitat_syntax.SpaceString,
 ) (bool, error) {
@@ -738,7 +454,7 @@ func (s *store) CheckSpaceExists(
 // one whose authority is another host, so that repos in it can be kept and
 // read here. A space whose authority is hosted here must exist: it is
 // ErrSpaceNotFound otherwise.
-func (s *store) spaceHostedElsewhere(
+func (s *Store) spaceHostedElsewhere(
 	ctx context.Context,
 	uri habitat_syntax.SpaceString,
 ) (bool, error) {
@@ -750,8 +466,11 @@ func (s *store) spaceHostedElsewhere(
 	return true, nil
 }
 
-// HostedElsewhere implements [Store].
-func (s *store) HostedElsewhere(
+// HostedElsewhere reports whether space is one this store holds no row for
+// and whose authority is another host, so its repos are written with
+// ApplyRemoteWrites. A space whose authority is hosted here and that
+// doesn't exist is ErrSpaceNotFound.
+func (s *Store) HostedElsewhere(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 ) (bool, error) {
@@ -765,8 +484,8 @@ func (s *store) HostedElsewhere(
 	return s.spaceHostedElsewhere(ctx, uri)
 }
 
-// SpaceRev implements [Store].
-func (s *store) SpaceRev(
+// SpaceRev returns the space's current revision, or ErrSpaceNotFound.
+func (s *Store) SpaceRev(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 ) (syntax.TID, error) {
@@ -782,8 +501,9 @@ func (s *store) SpaceRev(
 	return sp.Rev, nil
 }
 
-// IsSpaceDeleted implements [Store].
-func (s *store) IsSpaceDeleted(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error) {
+// IsSpaceDeleted reports whether the space was deleted and hasn't been
+// recreated since. A space that never existed is not deleted.
+func (s *Store) IsSpaceDeleted(ctx context.Context, uri habitat_syntax.SpaceURI) (bool, error) {
 	var count int64
 	err := s.db.WithContext(ctx).
 		Model(&deletedSpace{}).
@@ -907,7 +627,7 @@ func saveRemoteRepoHash(
 // returns the previous and new revisions. The space row is locked for the
 // update so concurrent writes to different repos in the space are sequenced:
 // each sees the revision the one before it produced as its previous revision.
-func (s *store) advanceSpaceRev(
+func (s *Store) advanceSpaceRev(
 	tx *gorm.DB,
 	uri habitat_syntax.SpaceString,
 ) (syntax.TID, syntax.TID, error) {
@@ -928,8 +648,8 @@ func (s *store) advanceSpaceRev(
 	return sp.Rev, cur, nil
 }
 
-// lockRepo acquires the per-repo advisory lock PutRecord/DeleteRecord hold for
-// their whole write, so a read inside the same transaction cannot race a
+// lockRepo acquires the per-repo advisory lock applyWrites holds for a whole
+// write, so a read inside the same transaction cannot race a
 // concurrent writer: it blocks until an in-flight write finishes and holds the
 // lock until the read commits. It is a no-op outside Postgres, where SQLite
 // serializes whole transactions already.
@@ -950,7 +670,7 @@ func lockRepo(tx *gorm.DB, space habitat_syntax.SpaceString, repo syntax.DID) er
 	return nil
 }
 
-func (s *store) ListRepos(
+func (s *Store) ListRepos(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 ) ([]RepoInfo, error) {
@@ -958,8 +678,11 @@ func (s *store) ListRepos(
 	return repos, err
 }
 
-// ListReposSince implements [Store].
-func (s *store) ListReposSince(
+// ListReposSince returns the space's current revision and the repos that
+// were written at a space revision after since; an empty since lists every
+// repo. The space revision is read before the repos, so it never runs ahead
+// of the returned data.
+func (s *Store) ListReposSince(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	since syntax.TID,
@@ -967,8 +690,9 @@ func (s *store) ListReposSince(
 	return s.listRepos(ctx, uri, since, false)
 }
 
-// ListWritersSince implements [Store].
-func (s *store) ListWritersSince(
+// ListWritersSince is like ListReposSince but also returns repos removed
+// from the writer set (with Removed set), so a syncer learns of removals.
+func (s *Store) ListWritersSince(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	since syntax.TID,
@@ -976,8 +700,10 @@ func (s *store) ListWritersSince(
 	return s.listRepos(ctx, uri, since, true)
 }
 
-// RemoveWriter implements [Store].
-func (s *store) RemoveWriter(
+// RemoveWriter takes repo out of the space's writer set at a fresh space
+// revision. It does nothing if repo is not a writer. The repo is added
+// back by its next write. Records the repo holds are untouched.
+func (s *Store) RemoveWriter(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
@@ -1027,7 +753,7 @@ func (s *store) RemoveWriter(
 
 // listRepos lists repos written after since, in ascending space revision.
 // Removed repos are included only when includeRemoved is set.
-func (s *store) listRepos(
+func (s *Store) listRepos(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	since syntax.TID,
@@ -1078,8 +804,17 @@ func (s *store) listRepos(
 	return sp.Rev, repos, nil
 }
 
-// RegisterRemoteWrite implements [Store].
-func (s *store) RegisterRemoteWrite(
+// RegisterRemoteWrite records that repo advanced to rev/hash on its own
+// PDS, without this space host holding the record data locally. It is the
+// space-host side of an inbound notifyWrite: a repo host whose PDS
+// implements the spaces protocol natively calls notifyWrite directly
+// rather than writing through PutRecord, so ListRepos would otherwise
+// never learn about it. hash is the repo's reported commit digest (not a
+// raw LtHash state, since this host never computed it). Forwards the
+// notification to any syncers registered for repo, same as a local write.
+// A rev at or behind the repo's tracked rev is ignored: nothing is saved
+// or forwarded.
+func (s *Store) RegisterRemoteWrite(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
@@ -1134,8 +869,15 @@ func (s *store) RegisterRemoteWrite(
 	return nil
 }
 
-// ImportWriters implements [Store].
-func (s *store) ImportWriters(
+// ImportWriters records the writers a space meta archive carries, for a
+// space migrated here: each is tracked as a repo at the revision and
+// commit data the archive reports, as for a repo registered by
+// RegisterRemoteWrite, since its records are not held here until the
+// repo's own account imports them. A repo this host already tracks is left
+// as it is. The space's revision moves up to the newest of the writers', so
+// revisions stay monotonic across the migration. Returns ErrSpaceNotFound
+// if the space does not exist.
+func (s *Store) ImportWriters(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	writers []MetaWriter,
@@ -1187,117 +929,30 @@ func (s *store) ImportWriters(
 
 // ---- Record operations ----
 
-func (s *store) PutRecord(
+// PutRecord creates or replaces one record, as a [WritePut] batch of
+// [Store.ApplyWrites]; an empty rkey gets a generated TID. It takes the
+// record value as a [MarshaledRecord] — callers must validate and marshal
+// user input via [MarshalRecord] before calling PutRecord.
+func (s *Store) PutRecord(
 	ctx context.Context,
 	spaceRef habitat_syntax.SpaceString,
 	repo syntax.DID,
 	collection syntax.NSID,
 	rkey syntax.RecordKey,
 	value MarshaledRecord,
-) (_ habitat_syntax.SpaceRecordURI, _ *cid.Cid, err error) {
-	spaceURI := habitat_syntax.ConstructSpaceURI(
+) (habitat_syntax.SpaceRecordURI, *cid.Cid, error) {
+	space := habitat_syntax.ConstructSpaceURI(
 		spaceRef.SpaceAuthority(), spaceRef.SpaceType(), spaceRef.SpaceKey())
-	ctx, span := tracer.Start(ctx, "spaces.PutRecord", trace.WithAttributes(
-		telemetry.Space(spaceURI),
-		telemetry.Repo(repo),
-		telemetry.Collection(collection),
-	))
-	defer func() { telemetry.End(span, err) }()
-	ok, err := s.CheckSpaceExists(ctx, spaceRef)
+	results, err := s.applyWrites(ctx, "spaces.PutRecord", space, repo, false, batch(Write{
+		Action: WritePut, Collection: collection, Rkey: rkey, Value: value,
+	}))
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to get space: %w", err)
-	} else if !ok {
-		return "", nil, ErrSpaceNotFound
+		return "", nil, err
 	}
-	span.SetAttributes(attribute.Int("habitat.record.cbor_bytes", len(value.cbor)))
-	// value carries everything derived from the record bytes, computed once by
-	// [MarshalRecord]: its CID, JSON form, and blob references.
-	newCid := value.cid
-	newCidStr := newCid.String()
-
-	var recordURI habitat_syntax.SpaceRecordURI
-	var newRev syntax.TID
-	var repoHash []byte
-	var prevSpaceRev, spaceRev syntax.TID
-	var skipped bool
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockRepo(tx, spaceRef, repo); err != nil {
-			return err
-		}
-		tid := s.clock.Next()
-		newRev = tid
-		if rkey == "" {
-			rkey = syntax.RecordKey(tid)
-		}
-		recordURI = habitat_syntax.ConstructSpaceRecordURI(spaceRef, repo, collection, rkey)
-
-		h, err := loadRepoHashForWrite(tx, spaceRef, repo)
-		if err != nil {
-			return fmt.Errorf("failed to load repo hash: %w", err)
-		}
-		// Maintain the cached LtHash: fold out this record's previous element (if
-		// it already existed) and fold in the new one, then advance the rev.
-		var existing spaceRecord
-		err = tx.
-			Scopes(
-				habitat_syntax.InSpace(spaceRef),
-			).Where("repo = ? AND collection = ? AND rkey = ?", repo, collection, rkey).
-			First(&existing).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return fmt.Errorf("failed to get existing record: %w", err)
-		} else if err == nil {
-			// previous record exists
-			if newCidStr == existing.Cid {
-				// if the new cid is the same as the previous one, we don't update the rev
-				skipped = true
-				return nil
-			}
-			// otherwise, remove the prev element from hash
-			h.Remove(spacecommit.RecordElement(collection, rkey, existing.Cid))
-		}
-		h.Add(spacecommit.RecordElement(collection, rkey, newCidStr))
-		prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, spaceRef)
-		if err != nil {
-			return err
-		}
-		if err := saveRepoHash(tx, spaceRef, repo, h, tid, spaceRev); err != nil {
-			return fmt.Errorf("failed to save repo hash: %w", err)
-		}
-		repoHash = h.Sum()
-
-		// Clear this record's prior blob references and set them to exactly
-		// what its new value references.
-		if err := setBlobRefs(tx, spaceRef, repo, collection, rkey, value.blobs); err != nil {
-			return err
-		}
-
-		return tx.Save(&spaceRecord{
-			Repo:       repo,
-			SpaceRef:   habitat_syntax.ToModel(spaceRef),
-			Collection: collection,
-			Rkey:       rkey,
-			ValueJSON:  value.json,
-			Rev:        tid,
-			PrevCid:    existing.Cid,
-			Cid:        newCidStr,
-		}).Error
-	})
-	if err != nil {
-		return "", nil, fmt.Errorf("failed to create record: %w", err)
-	}
-	// The rkey is only known here when the caller left it to the store.
-	span.SetAttributes(append(telemetry.Record(recordURI),
-		telemetry.Rev(newRev.String()),
-		attribute.Bool("habitat.record.unchanged", skipped),
-	)...)
-	if !skipped {
-		// Best-effort: notify registered syncers that this repo advanced.
-		s.notifier.NotifyWrite(ctx, spaceURI, repo, newRev, repoHash, spaceRev, prevSpaceRev)
-	}
-	return recordURI, &newCid, nil
+	return results[0].URI, results[0].Cid, nil
 }
 
-func (s *store) GetRecord(
+func (s *Store) GetRecord(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
@@ -1343,7 +998,12 @@ func (s *store) GetRecord(
 	}, nil
 }
 
-func (s *store) GetRecords(
+// GetRecords batch-fetches the records identified by uris, in one query.
+// A uri with no matching record is simply absent from the result (not an
+// error); the result order is not guaranteed to match uris. uris may span
+// different spaces and collections, so each returned Record carries its
+// Space.
+func (s *Store) GetRecords(
 	ctx context.Context,
 	uris []habitat_syntax.SpaceRecordURI,
 ) (_ []Record, err error) {
@@ -1401,7 +1061,7 @@ func (s *store) GetRecords(
 	return records, nil
 }
 
-func (s *store) ListRecords(
+func (s *Store) ListRecords(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
@@ -1460,11 +1120,17 @@ func (s *store) ListRecords(
 	return records, nil
 }
 
-func (s *store) RepoSnapshot(
+// RepoSnapshot returns a repo's head commit together with its record
+// blocks, read as of the same point: on Postgres both reads happen inside
+// the same advisory-locked transaction every write uses, so a
+// concurrent write cannot land between them, and the commit is built from
+// that same frozen rev/hash. commit is nil when the repo has never been
+// written in the space; a cleared repo has a commit and no blocks.
+func (s *Store) RepoSnapshot(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
-) (commit *spacecommit.Commit, blocks []recordBlock, err error) {
+) (commit *spacecommit.Commit, blocks []RecordBlock, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.RepoSnapshot", trace.WithAttributes(
 		telemetry.Space(uri),
 		telemetry.Repo(repo),
@@ -1503,13 +1169,13 @@ func (s *store) RepoSnapshot(
 			Find(&rows).Error; err != nil {
 			return err
 		}
-		blocks = make([]recordBlock, len(rows))
+		blocks = make([]RecordBlock, len(rows))
 		for i, row := range rows {
 			raw, err := row.cbor()
 			if err != nil {
 				return fmt.Errorf("record %s/%s: %w", row.Collection, row.Rkey, err)
 			}
-			blocks[i] = recordBlock{
+			blocks[i] = RecordBlock{
 				Collection: row.Collection,
 				Rkey:       row.Rkey,
 				Cid:        cid.MustParse(row.Cid),
@@ -1528,7 +1194,7 @@ func (s *store) RepoSnapshot(
 	return commit, blocks, nil
 }
 
-func (s *store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (err error) {
+func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (err error) {
 	if habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) {
 		return ErrReservedSpace
 	}
@@ -1612,7 +1278,15 @@ func (s *store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 	return nil
 }
 
-func (s *store) ListRepoOps(
+// ListRepoOps returns a repo's operations within a space after a given
+// revision, ordered by revision ascending, for incremental sync. commit is
+// the repo's current commit, returned with every page as the proposal
+// requires. The head is read inside the same locked transaction as the
+// ops, so on the last page (fewer than limit ops) it is the commit over
+// exactly the state these ops leave the caller at, never a write that
+// landed between the two reads. commit is nil when the repo has never
+// been written.
+func (s *Store) ListRepoOps(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
@@ -1693,13 +1367,16 @@ func (s *store) ListRepoOps(
 			}
 		}
 	}
-	if len(rows) < limit && headFound {
+	if headFound {
 		commit = new(spacecommit.New(uri, repo, headRev.String(), headHash))
 	}
 	return records, commit, nil
 }
 
-func (s *store) RepoHead(
+// RepoHead returns a repo's current head revision and LtHash commit hash.
+// found is false when the repo has never been written in the space; a
+// repo whose records were all deleted is found, with the empty digest.
+func (s *Store) RepoHead(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
@@ -1714,8 +1391,12 @@ func (s *store) RepoHead(
 	return rev.String(), h.Sum(), true, nil
 }
 
-// ListRepoHeads implements [Store].
-func (s *store) ListRepoHeads(ctx context.Context) (_ []RepoHead, err error) {
+// ListRepoHeads returns the latest oplog revision of every repo with local
+// records, across all spaces, read from the oplog: a deletion counts as
+// a revision, so a repo whose records were all deleted is still listed at
+// the revision of its last deletion. Consumers of [Store.ListRepoOps]
+// compare it with their own cursor to find repos they are behind on.
+func (s *Store) ListRepoHeads(ctx context.Context) (_ []RepoHead, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.ListRepoHeads")
 	defer func() { telemetry.End(span, err) }()
 	var rows []struct {
@@ -1738,8 +1419,9 @@ func (s *store) ListRepoHeads(ctx context.Context) (_ []RepoHead, err error) {
 	return heads, nil
 }
 
-// RepoHeadCommit implements [Store].
-func (s *store) RepoHeadCommit(
+// RepoHeadCommit returns the commit over a repo's current head
+// state. commit is nil when the repo has never been written in the space.
+func (s *Store) RepoHeadCommit(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
@@ -1754,79 +1436,23 @@ func (s *store) RepoHeadCommit(
 	return new(spacecommit.New(uri, repo, rev, hash)), nil
 }
 
-func (s *store) DeleteRecord(
+// DeleteRecord deletes one record, as a [WriteDelete] batch of
+// [Store.ApplyWrites], except that a record or space that doesn't exist is
+// not an error: there is nothing to delete.
+func (s *Store) DeleteRecord(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	collection syntax.NSID,
 	rkey string,
-) (err error) {
-	ctx, span := tracer.Start(ctx, "spaces.DeleteRecord", trace.WithAttributes(
-		telemetry.Record(habitat_syntax.ConstructSpaceRecordURI(
-			uri, repo, collection, syntax.RecordKey(rkey)))...,
-	))
-	defer func() { telemetry.End(span, err) }()
-	var rev syntax.TID
-	var hash []byte
-	var prevSpaceRev, spaceRev syntax.TID
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockRepo(tx, uri, repo); err != nil {
-			return err
-		}
-		var rows []spaceRecord
-		if err := tx.
-			Scopes(habitat_syntax.InSpace(uri)).
-			Where("repo = ? AND collection = ? AND rkey = ?", repo, collection, rkey).
-			Find(&rows).Error; err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			return nil
-		}
-		// Read before the delete below, which a rebuilt state would miss.
-		h, err := loadRepoHashForWrite(tx, uri, repo)
-		if err != nil {
-			return err
-		}
-		rev = s.clock.Next()
-		if err := tx.Model(&spaceRecord{}).
-			Scopes(habitat_syntax.InSpace(uri)).
-			Where("repo = ? AND collection = ? AND rkey = ?", repo, collection, rkey).
-			Updates(map[string]any{
-				"deleted_at": time.Now(),
-				"rev":        rev,
-				"prev_cid":   rows[0].Cid,
-				"seq":        0,
-			}).Error; err != nil {
-			return fmt.Errorf("delete record: %w", err)
-		}
-		// A deleted record no longer authorizes reads of the blobs it referenced.
-		if err := setBlobRefs(tx, uri, repo, collection, syntax.RecordKey(rkey), nil); err != nil {
-			return err
-		}
-		// Fold the deleted records out of the cached LtHash.
-		for _, row := range rows {
-			h.Remove(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
-		}
-		hash = h.Sum()
-		prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, uri)
-		if err != nil {
-			return err
-		}
-		// The row is kept when the last record goes: an empty repo stays in
-		// the writer set and answers with the empty digest at its new rev.
-		return saveRepoHash(tx, uri, repo, h, rev, spaceRev)
-	})
-	if err != nil {
-		return err
+) error {
+	_, err := s.applyWrites(ctx, "spaces.DeleteRecord", uri, repo, false, batch(Write{
+		Action: WriteDelete, Collection: collection, Rkey: syntax.RecordKey(rkey),
+	}))
+	if errors.Is(err, ErrRecordNotFound) || errors.Is(err, ErrSpaceNotFound) {
+		return nil
 	}
-	span.SetAttributes(attribute.Bool("habitat.record.found", rev != ""))
-	if rev != "" {
-		span.SetAttributes(telemetry.Rev(rev.String()))
-		// Best-effort: notify registered syncers that this repo advanced.
-		s.notifier.NotifyWrite(ctx, uri, repo, rev, hash, spaceRev, prevSpaceRev)
-	}
-	return nil
+	return err
 }
 
 // setBlobRefs replaces the blob references held by one record with blobs; nil
@@ -1898,8 +1524,10 @@ func BackfillBlobRefs(tx *gorm.DB) error {
 	}
 }
 
-// BlobReferenced implements [Store].
-func (s *store) BlobReferenced(
+// BlobReferenced reports whether cid is referenced by some record within
+// space, so getBlob can authorize a request without exposing which
+// record does the referencing.
+func (s *Store) BlobReferenced(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	c cid.Cid,
@@ -1916,40 +1544,67 @@ func (s *store) BlobReferenced(
 	return true, nil
 }
 
-// ApplyWrites implements [Store].
-func (s *store) ApplyWrites(
+// ApplyWrites applies a batch of creates, updates, puts and deletes to a
+// repo atomically: either every write lands or none does. results is
+// parallel to writes. A create of an existing record fails with
+// [ErrRecordAlreadyExists]; an update or delete of a missing one fails with
+// [ErrRecordNotFound]; a put creates or updates, whichever applies. Each
+// write is assigned its own revision, except one that leaves its record
+// unchanged, and the repo's syncers are notified once, with the final head.
+func (s *Store) ApplyWrites(
 	ctx context.Context,
 	spaceURI habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	writes []Write,
 ) ([]WriteResult, error) {
-	return s.applyWrites(ctx, spaceURI, repo, writes, false)
+	return s.applyWrites(ctx, "spaces.ApplyWrites", spaceURI, repo, false, batch(writes...))
 }
 
-// ApplyRemoteWrites implements [Store].
-func (s *store) ApplyRemoteWrites(
+// ApplyRemoteWrites is ApplyWrites for a repo in a space whose authority is
+// another host. This store keeps the repo, its commit and its operation
+// log as it does for any repo, but holds no row for the space itself: the
+// space's revision, writer set and syncers belong to its authority, which
+// the caller notifies of the repo's new state. It returns ErrSpaceHostedHere
+// if the space exists here.
+func (s *Store) ApplyRemoteWrites(
 	ctx context.Context,
 	spaceURI habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	writes []Write,
 ) ([]WriteResult, error) {
-	return s.applyWrites(ctx, spaceURI, repo, writes, true)
+	return s.applyWrites(ctx, "spaces.ApplyWrites", spaceURI, repo, true, batch(writes...))
 }
 
-// applyWrites applies a batch to a repo. A remote batch is one for a space
-// this store holds no row for: it neither advances the space's revision nor
-// tells local syncers, which only exist for spaces hosted here.
-func (s *store) applyWrites(
+// planWrites returns the writes of a batch. applyWrites calls it inside the
+// batch's transaction, holding the repo's lock, so a batch worked out from
+// the repo's records (see [Store.ClearRepo]) is worked out from exactly the
+// records it then writes.
+type planWrites func(tx *gorm.DB) ([]Write, error)
+
+// batch is the plan of a batch whose writes are known in advance.
+func batch(writes ...Write) planWrites {
+	return func(*gorm.DB) ([]Write, error) { return writes, nil }
+}
+
+// applyWrites is the store's one write path: every record write, from a
+// single put to a repo import, is a batch applied here, under the repo's lock
+// and in one transaction, as one revision of the repo and of its space.
+//
+// A remote batch is one for a space this store holds no row for: it neither
+// advances the space's revision nor tells local syncers, which only exist for
+// spaces hosted here; its authority is told through the repo-update outbox
+// instead. spanName names the trace span after the store method called.
+func (s *Store) applyWrites(
 	ctx context.Context,
+	spanName string,
 	spaceURI habitat_syntax.SpaceURI,
 	repo syntax.DID,
-	writes []Write,
 	remote bool,
+	plan planWrites,
 ) (_ []WriteResult, err error) {
-	ctx, span := tracer.Start(ctx, "spaces.ApplyWrites", trace.WithAttributes(
+	ctx, span := tracer.Start(ctx, spanName, trace.WithAttributes(
 		telemetry.Space(spaceURI),
 		telemetry.Repo(repo),
-		attribute.Int("habitat.writes", len(writes)),
 		attribute.Bool("habitat.space.remote", remote),
 	))
 	defer func() { telemetry.End(span, err) }()
@@ -1968,7 +1623,7 @@ func (s *store) applyWrites(
 		}
 	}
 
-	results := make([]WriteResult, len(writes))
+	var results []WriteResult
 	var headRev syntax.TID
 	var headHash []byte
 	var prevSpaceRev, spaceRev syntax.TID
@@ -1976,93 +1631,28 @@ func (s *store) applyWrites(
 		if err := lockRepo(tx, spaceURI, repo); err != nil {
 			return err
 		}
+		writes, err := plan(tx)
+		if err != nil {
+			return err
+		}
+		span.SetAttributes(attribute.Int("habitat.writes", len(writes)))
 		h, err := loadRepoHashForWrite(tx, spaceURI, repo)
 		if err != nil {
 			return fmt.Errorf("failed to load repo hash: %w", err)
 		}
-		var changed bool
+		results = make([]WriteResult, len(writes))
 		for i, w := range writes {
 			rev := s.clock.Next()
-			rkey := w.Rkey
-			if rkey == "" && w.Action == WriteCreate {
-				rkey = syntax.RecordKey(rev)
+			var changed bool
+			results[i], changed, err = applyWrite(tx, spaceURI, repo, rev, w, &h)
+			if err != nil {
+				return err
 			}
-			uri := habitat_syntax.ConstructSpaceRecordURI(spaceURI, repo, w.Collection, rkey)
-			var existing spaceRecord
-			err := tx.
-				Scopes(
-					habitat_syntax.InSpace(spaceURI),
-				).Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
-				First(&existing).Error
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return fmt.Errorf("failed to get existing record: %w", err)
+			if changed {
+				headRev = rev
 			}
-			exists := err == nil
-			if w.SwapCID != "" && (!exists || existing.Cid != w.SwapCID) {
-				return fmt.Errorf("%s: %w", uri, ErrRecordChanged)
-			}
-
-			switch w.Action {
-			case WriteCreate, WriteUpdate:
-				if w.Action == WriteCreate && exists {
-					return fmt.Errorf("%s: %w", uri, ErrRecordAlreadyExists)
-				}
-				if w.Action == WriteUpdate && !exists {
-					return fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
-				}
-				newCid := w.Value.cid
-				results[i] = WriteResult{URI: uri, Cid: &newCid}
-				if exists {
-					if existing.Cid == newCid.String() {
-						// Unchanged update: no new rev, same as PutRecord.
-						continue
-					}
-					h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
-				}
-				h.Add(spacecommit.RecordElement(w.Collection, rkey, newCid.String()))
-				if err := tx.Save(&spaceRecord{
-					Repo:       repo,
-					SpaceRef:   habitat_syntax.ToModel(spaceURI),
-					Collection: w.Collection,
-					Rkey:       rkey,
-					ValueJSON:  w.Value.json,
-					Rev:        rev,
-					PrevCid:    existing.Cid,
-					Cid:        newCid.String(),
-				}).Error; err != nil {
-					return fmt.Errorf("failed to save record: %w", err)
-				}
-				if err := setBlobRefs(tx, spaceURI, repo, w.Collection, rkey,
-					w.Value.blobs); err != nil {
-					return err
-				}
-			case WriteDelete:
-				if !exists {
-					return fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
-				}
-				if err := tx.Model(&spaceRecord{}).
-					Scopes(habitat_syntax.InSpace(spaceURI)).
-					Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
-					Updates(map[string]any{
-						"deleted_at": time.Now(),
-						"rev":        rev,
-						"prev_cid":   existing.Cid,
-						"seq":        0,
-					}).Error; err != nil {
-					return fmt.Errorf("delete record: %w", err)
-				}
-				h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
-				if err := setBlobRefs(tx, spaceURI, repo, w.Collection, rkey, nil); err != nil {
-					return err
-				}
-				results[i] = WriteResult{URI: uri}
-			default:
-				return fmt.Errorf("unknown write action %q", w.Action)
-			}
-			changed = true
-			headRev = rev
 		}
-		if !changed {
+		if headRev == "" {
 			return nil
 		}
 		headHash = h.Sum()
@@ -2107,6 +1697,101 @@ func (s *store) applyWrites(
 		}
 	}
 	return results, nil
+}
+
+// applyWrite applies one write of a batch at rev and folds it into the repo's
+// LtHash h. A put is resolved here, against the record as the batch has left
+// it so far: it creates the record if there is none and updates it otherwise.
+// changed is false for a write that leaves the record as it was, an update or
+// put of the value it already holds, which takes no revision.
+func applyWrite(
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	rev syntax.TID,
+	w Write,
+	h *spacecommit.LtHash,
+) (_ WriteResult, changed bool, _ error) {
+	rkey := w.Rkey
+	if rkey == "" && (w.Action == WriteCreate || w.Action == WritePut) {
+		rkey = syntax.RecordKey(rev)
+	}
+	uri := habitat_syntax.ConstructSpaceRecordURI(space, repo, w.Collection, rkey)
+	var existing spaceRecord
+	err := tx.
+		Scopes(habitat_syntax.InSpace(space)).
+		Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
+		First(&existing).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return WriteResult{}, false, fmt.Errorf("failed to get existing record: %w", err)
+	}
+	exists := err == nil
+	if w.SwapCID != "" && (!exists || existing.Cid != w.SwapCID) {
+		return WriteResult{}, false, fmt.Errorf("%s: %w", uri, ErrRecordChanged)
+	}
+
+	switch w.Action {
+	case WriteCreate:
+		if exists {
+			return WriteResult{}, false, fmt.Errorf("%s: %w", uri, ErrRecordAlreadyExists)
+		}
+	case WriteUpdate:
+		if !exists {
+			return WriteResult{}, false, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
+		}
+	case WritePut:
+	case WriteDelete:
+		if !exists {
+			return WriteResult{}, false, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
+		}
+		if err := tx.Model(&spaceRecord{}).
+			Scopes(habitat_syntax.InSpace(space)).
+			Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
+			Updates(map[string]any{
+				"deleted_at": time.Now(),
+				"rev":        rev,
+				"prev_cid":   existing.Cid,
+				"seq":        0,
+			}).Error; err != nil {
+			return WriteResult{}, false, fmt.Errorf("delete record: %w", err)
+		}
+		h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
+		// A deleted record no longer authorizes reads of the blobs it referenced.
+		if err := setBlobRefs(tx, space, repo, w.Collection, rkey, nil); err != nil {
+			return WriteResult{}, false, err
+		}
+		return WriteResult{URI: uri}, true, nil
+	default:
+		return WriteResult{}, false, fmt.Errorf("unknown write action %q", w.Action)
+	}
+
+	newCid := w.Value.cid
+	result := WriteResult{URI: uri, Cid: &newCid}
+	if exists {
+		if existing.Cid == newCid.String() {
+			return result, false, nil
+		}
+		h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
+	}
+	h.Add(spacecommit.RecordElement(w.Collection, rkey, newCid.String()))
+	if err := tx.Save(&spaceRecord{
+		Repo:       repo,
+		SpaceRef:   habitat_syntax.ToModel(space),
+		Collection: w.Collection,
+		Rkey:       rkey,
+		ValueJSON:  w.Value.json,
+		Rev:        rev,
+		PrevCid:    existing.Cid,
+		Cid:        newCid.String(),
+	}).Error; err != nil {
+		return WriteResult{}, false, fmt.Errorf("failed to save record: %w", err)
+	}
+	// Clear this record's prior blob references and set them to exactly what
+	// its new value references.
+	if err := setBlobRefs(tx, space, repo, w.Collection, rkey, w.Value.blobs); err != nil {
+		return WriteResult{}, false, err
+	}
+	return result, true, nil
 }
 
 // Models returns the GORM models this package persists. Their tables are

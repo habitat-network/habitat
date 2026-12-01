@@ -94,7 +94,7 @@ func (d *DummyDirectory) getIdentity(handle syntax.Handle, did syntax.DID) *iden
 		},
 	}
 	if d.options.withHabitatService != "" {
-		id.Services["habitat"] = identity.ServiceEndpoint{
+		id.Services["atgrp"] = identity.ServiceEndpoint{
 			URL: d.options.withHabitatService,
 		}
 	}

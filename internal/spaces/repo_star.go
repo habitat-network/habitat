@@ -18,7 +18,8 @@ import (
 // RepoStarType is the STAR profile of a com.atproto.space.getRepo archive.
 const RepoStarType = "atproto-space-repo"
 
-type recordBlock struct {
+// RecordBlock is one record of a repo snapshot: its path and DAG-CBOR block.
+type RecordBlock struct {
 	Collection syntax.NSID
 	Rkey       syntax.RecordKey
 	Cid        cid.Cid
@@ -56,10 +57,10 @@ func SerializeRepoStar(
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	commit spacecommit.Commit,
-	blocks []recordBlock,
+	blocks []RecordBlock,
 ) ([]byte, error) {
 	sorted := slices.Clone(blocks)
-	slices.SortFunc(sorted, func(a, b recordBlock) int {
+	slices.SortFunc(sorted, func(a, b RecordBlock) int {
 		return strings.Compare(
 			recordPath(a.Collection, a.Rkey),
 			recordPath(b.Collection, b.Rkey),

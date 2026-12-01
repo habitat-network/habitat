@@ -15,7 +15,7 @@ import (
 
 const memberAdminScope = "space:org.atgrp.members?skey=self&collection=org.atgrp.membership&collection=org.atgrp.role"
 
-func canonicalMembers(t *testing.T) (*Store, spaces.Store) {
+func canonicalMembers(t *testing.T) (*Store, *spaces.Store) {
 	t.Helper()
 	s, repo := testGroupStore(t)
 	policy := spaces.Policy{Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{
@@ -412,6 +412,51 @@ func TestApplyGroupWritesChecksAppliesAndReconciles(t *testing.T) {
 	require.Equal(t, []string{MemberRole, "helper"}, got.Roles)
 }
 
+// TestApplyGroupWritesAuthorizesPutsAsWhatTheyDo pins that a put is checked as
+// the create or update it turns out to be: a membership can only be updated,
+// so a put of an existing one is allowed and a put of a new one is refused.
+func TestApplyGroupWritesAuthorizesPutsAsWhatTheyDo(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	scopes := []string{memberAdminScope}
+	members := MembersSpace(testGroup)
+	admit(t, s, member, MemberRole)
+
+	role := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})
+	role.Action = spaces.WritePut
+	assign := membershipWrite(t, s, member, MemberRole, "helper")
+	assign.Action = spaces.WritePut
+	_, err := s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{role, assign})
+	require.NoError(t, err, "a put of a new role creates it, a put of a membership updates it")
+	got, err := s.GetMembership(ctx, testGroup, member)
+	require.NoError(t, err)
+	require.Equal(t, []string{MemberRole, "helper"}, got.Roles)
+
+	stranger := spaces.Write{
+		Action: spaces.WritePut, Collection: MembershipCollection, Rkey: "did:plc:stranger",
+		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpMembership{
+			CreatedAt: got.CreatedAt, Roles: []string{MemberRole},
+		}),
+	}
+	_, err = s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{stranger})
+	require.ErrorIs(t, err, ErrWriteForbidden, "a put of a new membership is a create")
+}
+
+func TestAuthorizePersonalRecordWritesResolvesPuts(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	admit(t, s, member, MemberRole)
+	write := spaces.Write{
+		Action: spaces.WritePut, Collection: ConfirmationCollection, Rkey: "self",
+		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+			CreatedAt: "2026-11-27T00:00:00Z",
+		}),
+	}
+	token := []string{"include:org.atgrp.authParticipate"}
+	require.NoError(t, s.AuthorizePersonalRecordWrites(
+		ctx, MembersSpace(testGroup), member, token, []spaces.Write{write}))
+}
+
 func TestUpdateSpacePolicyAsChecksTheAuthorizer(t *testing.T) {
 	s, _ := canonicalMembers(t)
 	ctx := t.Context()
@@ -440,4 +485,67 @@ func TestUpdateSpacePolicyAsChecksTheAuthorizer(t *testing.T) {
 	stored, err := s.spaces.GetSpacePolicy(ctx, members)
 	require.NoError(t, err)
 	require.Len(t, stored.Grants, 2)
+}
+
+func TestCreateAndDeleteSpaceAsCheckTheAuthorizer(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	admit(t, s, member, MemberRole)
+	scopes := []string{"space:*?collection=*&manage=create&manage=delete"}
+	policy := spaces.Policy{Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{
+		{Role: MemberRole, Read: true, Write: true},
+	}}
+
+	// Creating needs an authorizer whose token and live roles both allow it.
+	for name, tc := range map[string]struct {
+		authorizer syntax.DID
+		scopes     []string
+	}{
+		"no authorizer":           {"", scopes},
+		"the group itself":        {testGroup, scopes},
+		"a plain member":          {member, scopes},
+		"an admin without manage": {creator, []string{memberAdminScope}},
+	} {
+		_, err := s.CreateSpaceAs(
+			ctx, testGroup, tc.authorizer, tc.scopes, docsType, "docs", policy,
+		)
+		require.ErrorIs(t, err, ErrWriteForbidden, name)
+	}
+	_, err := s.CreateSpaceAs(
+		ctx, testGroup, creator, scopes, habitat_syntax.AtgrpMetaSpaceType, "self", policy,
+	)
+	require.ErrorIs(t, err, spaces.ErrReservedSpace)
+	_, err = s.CreateSpaceAs(
+		ctx, testGroup, creator, scopes, docsType, "docs",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.ErrorIs(t, err, spaces.ErrUnsupportedPolicy)
+	_, err = s.CreateSpaceAs(ctx, creator, member, scopes, docsType, "docs", policy)
+	require.ErrorIs(t, err, spaces.ErrSpaceNotFound, "a caller that isn't a group is told so first")
+
+	uri, err := s.CreateSpaceAs(ctx, testGroup, creator, scopes, docsType, "docs", policy)
+	require.NoError(t, err)
+
+	// Deleting likewise.
+	for name, tc := range map[string]struct {
+		authorizer syntax.DID
+		scopes     []string
+	}{
+		"no authorizer":           {"", scopes},
+		"the group itself":        {testGroup, scopes},
+		"a plain member":          {member, scopes},
+		"an admin without manage": {creator, []string{"space:*?collection=*&manage=create"}},
+	} {
+		err := s.DeleteSpaceAs(ctx, uri, tc.authorizer, tc.scopes)
+		require.ErrorIs(t, err, ErrWriteForbidden, name)
+	}
+	require.ErrorIs(
+		t, s.DeleteSpaceAs(ctx, MembersSpace(testGroup), creator, scopes), spaces.ErrReservedSpace,
+	)
+	_, err = s.spaces.GetSpacePolicy(ctx, uri)
+	require.NoError(t, err, "a refused delete leaves the space")
+
+	require.NoError(t, s.DeleteSpaceAs(ctx, uri, creator, scopes))
+	_, err = s.spaces.GetSpacePolicy(ctx, uri)
+	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
 }

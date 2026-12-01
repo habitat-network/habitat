@@ -158,7 +158,7 @@ export async function ensureCommentsSpace(
           policy: RELATION_SPACE_POLICY,
           roles: [],
         },
-        { atprotoProxy: `${opts.ownerDid}#habitat` },
+        { atprotoProxy: `${opts.ownerDid}#atgrp` },
       );
     } else {
       await ownerClient.call("com.atproto.space.createSpace", "POST", {

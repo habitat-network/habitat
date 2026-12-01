@@ -135,7 +135,7 @@ describe("createDocSpace", () => {
       policy: { $type: "network.habitat.relationspace.policy" },
       roles: [],
     });
-    expect(proxyHeader).toBe("did:web:org.example#habitat");
+    expect(proxyHeader).toBe("did:web:org.example#atgrp");
     expect(result).toEqual({
       uri: "at:space/did:web:org.example/x",
       ownerDid: "did:web:org.example",

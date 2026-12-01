@@ -3,13 +3,13 @@ import {
   runDurableObjectAlarm,
   runInDurableObject,
 } from "cloudflare:test";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { beforeAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { warmHabitat } from "./warmHabitat";
 import { fileByUri, getDb, upsertConnectedOrg } from "@/db";
 import { connectedOrgs, files } from "@/db/schema";
 import { putFileRecord, deleteFileRecord } from "@/server/files/files.server";
-import { AppLayer } from "@/server/effect/services";
+import { IsolateLayer, RequestLayer } from "@/server/effect/layers";
 import { followOrg } from "@/server/stream";
 import type { OrgStream } from "@/server/stream/orgStream";
 import { TEST_DID_HEADER } from "./fakeOAuth";
@@ -161,8 +161,10 @@ beforeEach(async () => {
   );
 });
 
-const run = <A, E>(effect: Effect.Effect<A, E, never | typeof AppLayer.Type>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(AppLayer)));
+const TestLayer = RequestLayer.pipe(Layer.provideMerge(IsolateLayer));
+const run = <A, E>(
+  effect: Effect.Effect<A, E, Layer.Success<typeof TestLayer>>,
+) => Effect.runPromise(effect.pipe(Effect.provide(TestLayer)));
 
 // pear's socket half belongs to the I/O context of the org's session host
 // (the object that made the subscribe call), so events are sent from inside

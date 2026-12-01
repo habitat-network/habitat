@@ -32,7 +32,7 @@ func newTestRequest(t *testing.T, token string) *http.Request {
 func TestServiceAuth(t *testing.T) {
 	// Shared setup: a MockDirectory with two identities -- a user with an
 	// atproto repo signing key (the token issuer), and a service exposing a
-	// #habitat service endpoint (a possible token audience) -- plus a legacy
+	// #atgrp service endpoint (a possible token audience) -- plus a legacy
 	// DID the method is configured with directly (no directory lookup).
 	dir := identity.NewMockDirectory()
 
@@ -44,7 +44,11 @@ func TestServiceAuth(t *testing.T) {
 	dir.Insert(*did.New(userDID).AtprotoKey(userPub.Multibase()).Build())
 
 	serviceDID := syntax.DID("did:web:" + testServiceHost)
-	dir.Insert(*did.Web(testServiceHost).Habitat(testHabitatEndpoint).Build())
+	dir.Insert(*did.Web(testServiceHost).Atgrp(testHabitatEndpoint).Build())
+
+	// An identity onboarded before the #habitat -> #atgrp rename.
+	dir.Insert(*did.Web("old.example.com").
+		Service("habitat", "HabitatServer", testHabitatEndpoint).Build())
 
 	legacyDID := syntax.DID("did:plc:legacy")
 
@@ -68,16 +72,22 @@ func TestServiceAuth(t *testing.T) {
 			{
 				// What a PDS mints when it proxies a call with Atproto-Proxy:
 				// the target's bare DID, e.g. an org this instance hosts.
-				name:            "bare DID audience whose #habitat endpoint is this instance",
+				name:            "bare DID audience whose #atgrp endpoint is this instance",
 				aud:             serviceDID.String(),
 				serviceEndpoint: testHabitatEndpoint,
 				wantOK:          true,
 			},
 			{
-				name:            "bare DID audience whose #habitat endpoint is elsewhere",
+				name:            "bare DID audience whose #atgrp endpoint is elsewhere",
 				aud:             serviceDID.String(),
 				serviceEndpoint: "https://not-the-habitat.com",
 				wantOK:          false,
+			},
+			{
+				name:            "bare DID audience still advertising the pre-rename #habitat service",
+				aud:             "did:web:old.example.com",
+				serviceEndpoint: testHabitatEndpoint,
+				wantOK:          true,
 			},
 			{
 				name:            "bare DID audience that does not resolve",
@@ -87,13 +97,13 @@ func TestServiceAuth(t *testing.T) {
 			},
 			{
 				name:            "aud with service fragment resolves via serviceEndpoint lookup",
-				aud:             serviceDID.String() + "#habitat",
+				aud:             serviceDID.String() + "#atgrp",
 				serviceEndpoint: testHabitatEndpoint,
 				wantOK:          true,
 			},
 			{
 				name:            "aud with service fragment whose endpoint does not match",
-				aud:             serviceDID.String() + "#habitat",
+				aud:             serviceDID.String() + "#atgrp",
 				serviceEndpoint: "https://not-the-habitat.com",
 				wantOK:          false,
 			},
