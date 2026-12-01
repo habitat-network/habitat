@@ -281,6 +281,9 @@ export const createSpaceReader = (options: CreateSpaceReaderOptions) => {
       withClient(space, (c, ref) => c.listRepoOps(ref, repo, undefined)).then(
         (r) => r.body,
       ),
+    /** A blob from the repo's host, its bytes checked against `cid`. */
+    getBlob: (space: string, repo: DidString, cid: string) =>
+      withClient(space, (c, ref) => c.getBlob(ref, repo, cid)),
     dispose: () => runtime.dispose(),
   };
 };

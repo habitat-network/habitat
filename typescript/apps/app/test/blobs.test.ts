@@ -57,14 +57,23 @@ describe("getSpaceBlob", () => {
     ]);
   });
 
-  it("fails when pear doesn't have the blob", async () => {
+  it("falls back to the repo's host when pear lacks the blob, and fails if that fails too", async () => {
     server.use(
+      http.get(
+        "http://pds.test/xrpc/com.atproto.space.getDelegationToken",
+        () => HttpResponse.json({ error: "NotFound" }, { status: 404 }),
+      ),
       http.get("http://pds.test/xrpc/com.atproto.space.getBlob", () =>
         HttpResponse.json({ error: "BlobNotFound" }, { status: 404 }),
       ),
     );
-    await expect(getSpaceBlob(env, SPACE, MEMBER, "bafkgone")).rejects.toThrow(
-      /404/,
-    );
+    await expect(
+      getSpaceBlob(
+        env,
+        SPACE,
+        MEMBER,
+        "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+      ),
+    ).rejects.toThrow();
   });
 });
