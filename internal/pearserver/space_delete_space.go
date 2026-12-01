@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -27,15 +28,15 @@ func (p *PearServer) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, ok = p.validator.Request(
+	cred, ok := p.validator.Request(
 		specAuth(r, authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r)
 	if !ok {
 		return
 	}
-	err := p.deleteSpace(ctx, spaceURI)
-	if errors.Is(err, spaces.ErrReservedSpace) {
+	err := p.deleteSpace(ctx, cred, spaceURI)
+	if errors.Is(err, spaces.ErrReservedSpace) || errors.Is(err, atgrp.ErrWriteForbidden) {
 		httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 		return
 	}
@@ -48,15 +49,20 @@ func (p *PearServer) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// deleteSpace deletes a space. A group space goes through the group store,
+// deleteSpace deletes a space. A group space is deleted as the group by a
+// session whose authorizer's live roles allow it, through the group store,
 // which also removes its index entry.
-func (p *PearServer) deleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) error {
+func (p *PearServer) deleteSpace(
+	ctx context.Context,
+	cred *authn.CredentialInfo,
+	uri habitat_syntax.SpaceURI,
+) error {
 	current, err := p.spacesStore.GetSpacePolicy(ctx, uri)
 	if err != nil {
 		return err
 	}
 	if current.Type == spaces.PolicyAtgrp {
-		return p.groups.DeleteSpace(ctx, uri)
+		return p.groups.DeleteSpaceAs(ctx, uri, cred.Authorizer, cred.Scopes)
 	}
 	return p.lifecycle.Delete(ctx, uri)
 }

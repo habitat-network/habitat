@@ -5,7 +5,7 @@ import { hasDocAccess } from "@/server/docs/docs.server";
 import { Forbidden } from "@/server/effect/errors";
 import { currentMember, requireOrg } from "@/server/effect/member";
 import { runHandler } from "@/server/effect/run";
-import { AppEnv, Habitat } from "@/server/effect/services";
+import { AppEnv, attempt, Habitat } from "@/server/effect/services";
 
 // Upgrades a browser's WebSocket request into DocRoom's own Hibernation-API
 // socket (src/server/docs/rooms/docRoom.ts's fetch()). This route only does
@@ -30,7 +30,9 @@ export const Route = createFileRoute("/ws/$docId")({
             });
             yield* requireOrg(org);
             const habitat = yield* Habitat;
-            const allowed = yield* Effect.promise(() =>
+            // An expired session or pear failing is reported as such, not
+            // as "no access" (and not as a defect).
+            const allowed = yield* attempt(did, "docs.hasDocAccess", () =>
               hasDocAccess(habitat.client(did), did, params.docId),
             );
             if (!allowed) {

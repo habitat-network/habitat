@@ -32,6 +32,9 @@ func (p *PearServer) EjectMember(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !p.requireLegacyGroup(ctx, w, org) {
+		return
+	}
 	member, ok := httpx.ParseDIDInput(ctx, w, input.Member, "member")
 	if !ok {
 		return

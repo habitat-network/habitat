@@ -148,7 +148,6 @@ describe("ensureCommentsSpace", () => {
     const client = createHabitatClient(testEnv, ALICE);
     const result = await ensureCommentsSpace(client, DOC, {
       ownerDid: ALICE,
-      isOrg: false,
     });
     expect(result).toBe(COMMENTS_SPACE);
     expect(createBody).toEqual({
@@ -189,48 +188,6 @@ describe("ensureCommentsSpace", () => {
     ]);
   });
 
-  it("creates an org comments space via community.opensocial.createSpace, proxied to the org", async () => {
-    let proxyHeader: string | null = null;
-    let createCaller: string | null = null;
-    const relationCallers: (string | null)[] = [];
-    let createBody: unknown;
-    server.use(
-      http.post(
-        "http://pds.test/xrpc/community.opensocial.createSpace",
-        async ({ request }) => {
-          createBody = await request.json();
-          proxyHeader = request.headers.get("Atproto-Proxy");
-          createCaller = request.headers.get("X-Test-Did");
-          return HttpResponse.json({ uri: COMMENTS_SPACE });
-        },
-      ),
-      http.post(
-        "http://pds.test/xrpc/network.habitat.relationship.setSpaceRelation",
-        ({ request }) => {
-          relationCallers.push(request.headers.get("X-Test-Did"));
-          return HttpResponse.json({ uri: `${COMMENTS_SPACE}/rel` });
-        },
-      ),
-    );
-    const client = createHabitatClient(testEnv, ALICE);
-    const result = await ensureCommentsSpace(client, DOC, {
-      ownerDid: "did:web:org.example",
-      isOrg: true,
-    });
-    expect(result).toBe(COMMENTS_SPACE);
-    expect(createBody).toEqual({
-      org: "did:web:org.example",
-      type: "network.habitat.docs.comments",
-      skey: "abc",
-      policy: { $type: "network.habitat.relationspace.policy" },
-      roles: [],
-    });
-    expect(proxyHeader).toBe("did:web:org.example#habitat");
-    // Created as the member, but wired up as the org, which owns the space.
-    expect(createCaller).toBe(ALICE);
-    expect(relationCallers).toEqual(Array(4).fill("did:web:org.example"));
-  });
-
   it("is safe to call again once the space and relations already exist", async () => {
     server.use(
       http.post("http://pds.test/xrpc/com.atproto.space.createSpace", () =>
@@ -244,7 +201,6 @@ describe("ensureCommentsSpace", () => {
     const client = createHabitatClient(testEnv, ALICE);
     const result = await ensureCommentsSpace(client, DOC, {
       ownerDid: ALICE,
-      isOrg: false,
     });
     expect(result).toBe(COMMENTS_SPACE);
   });
@@ -259,7 +215,6 @@ describe("ensureCommentsSpace", () => {
     expect(
       await ensureCommentsSpace(client, "not-a-uri", {
         ownerDid: ALICE,
-        isOrg: false,
       }),
     ).toBeUndefined();
   });
@@ -311,7 +266,6 @@ describe("writeComment / writeReply / removeComment / removeReply", () => {
       anchorStart: ANCHOR_START,
       anchorEnd: ANCHOR_END,
       ownerDid: ALICE,
-      isOrg: false,
     });
     expect(view).toMatchObject({
       authorDid: ALICE,

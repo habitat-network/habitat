@@ -20,7 +20,7 @@ import { requireOrg } from "@/server/effect/member";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, Habitat } from "@/server/effect/services";
 import { createGroupSpace } from "@/server/groupSpaces";
-import { getProfiles, groupKind, requireConnected } from "@/server/groups";
+import { getProfiles, requireConnected } from "@/server/groups";
 
 // Apps: code a member uploads, which the app runs in a sandboxed Dynamic
 // Worker at its own URL (src/server/apps/runner.ts). Each app is its own
@@ -44,14 +44,14 @@ export const listApps = createServerFn({ method: "GET" })
     runEffect(
       "apps.list",
       Effect.gen(function* () {
-        const { did, org } = yield* requireOrg(data.org);
+        const { org } = yield* requireOrg(data.org);
         const db = yield* Database;
         const env = yield* AppEnv;
         const rows = yield* Effect.promise(() => appsForOrg(db, org));
         const deployers = [
           ...new Set(rows.flatMap((r) => (r.updatedBy ? [r.updatedBy] : []))),
         ];
-        const profiles = yield* getProfiles(did, org, deployers);
+        const profiles = yield* getProfiles(deployers);
         return rows.map((r): AppView => {
           const p = r.updatedBy ? profiles.get(r.updatedBy) : undefined;
           return {
@@ -112,11 +112,7 @@ export const deployApp = createServerFn({ method: "POST" })
         }
         const space = existing
           ? (existing.space as SpaceRefString)
-          : yield* createGroupSpace(
-              org,
-              yield* groupKind(did, org),
-              APP_SPACE_TYPE,
-            );
+          : yield* createGroupSpace(org, APP_SPACE_TYPE);
         // Like a file's blob, it must be referenced by a record soon or pear
         // collects it.
         const { blob } = yield* habitat.uploadBlob(

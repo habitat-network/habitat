@@ -41,26 +41,22 @@ func (p *PearServer) PutMembers(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "too many members", nil)
 		return
 	}
-	dids := make([]syntax.DID, len(input.Members))
+	entries := make([]memberspace.Entry, len(input.Members))
 	for i, m := range input.Members {
 		if m.Write && !m.Read {
 			httpx.WriteInvalidRequest(ctx, w, "write access requires read access", nil)
 			return
 		}
-		if dids[i], ok = httpx.ParseDIDInput(ctx, w, m.Did, "did"); !ok {
+		if entries[i].DID, ok = httpx.ParseDIDInput(ctx, w, m.Did, "did"); !ok {
 			return
 		}
+		entries[i].Member = memberspace.Member{Read: m.Read, Write: m.Write}
 	}
-	for i, did := range dids {
-		member := memberspace.Member{Read: input.Members[i].Read, Write: input.Members[i].Write}
-		err := p.memberManager.PutMember(ctx, spaceURI, did, member)
-		if errors.Is(err, spaces.ErrSpaceNotFound) {
-			httpx.WriteSpaceNotFound(ctx, w, err)
-			return
-		} else if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("add member: %w", err))
-			return
-		}
+	err := p.memberManager.PutMembers(ctx, spaceURI, entries)
+	if errors.Is(err, spaces.ErrSpaceNotFound) {
+		httpx.WriteSpaceNotFound(ctx, w, err)
+	} else if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("add members: %w", err))
 	}
 }
 
@@ -87,20 +83,13 @@ func (p *PearServer) RemoveMembers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for _, did := range dids {
-		err := p.memberManager.RemoveMember(ctx, spaceURI, did)
-		if errors.Is(err, spaces.ErrNotAMember) {
-			continue
-		} else if errors.Is(err, spaces.ErrSpaceNotFound) {
-			httpx.WriteSpaceNotFound(ctx, w, err)
-			return
-		} else if errors.Is(err, manager.ErrCannotRemoveAuthority) {
-			httpx.WriteInvalidRequest(ctx, w, "cannot remove org", err)
-			return
-		} else if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("remove member: %w", err))
-			return
-		}
+	err := p.memberManager.RemoveMembers(ctx, spaceURI, dids)
+	if errors.Is(err, spaces.ErrSpaceNotFound) {
+		httpx.WriteSpaceNotFound(ctx, w, err)
+	} else if errors.Is(err, manager.ErrCannotRemoveAuthority) {
+		httpx.WriteInvalidRequest(ctx, w, "cannot remove org", err)
+	} else if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("remove members: %w", err))
 	}
 }
 

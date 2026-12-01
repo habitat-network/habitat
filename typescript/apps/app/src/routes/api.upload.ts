@@ -7,7 +7,7 @@ import { runHandler } from "@/server/effect/run";
 import { Habitat } from "@/server/effect/services";
 import { FILE_SPACE_TYPE, putFileRecord } from "@/server/files/files.server";
 import { createGroupSpace } from "@/server/groupSpaces";
-import { groupKind, requireConnected } from "@/server/groups";
+import { requireConnected } from "@/server/groups";
 import { MAX_FILE_BYTES, formatBytes } from "@/lib/files";
 
 // POST /api/upload?org=<group DID>&name=<file name> with the file's bytes as
@@ -47,11 +47,7 @@ export const Route = createFileRoute("/api/upload")({
               request.headers.get("content-type") || "application/octet-stream";
 
             const habitat = yield* Habitat;
-            const space = yield* createGroupSpace(
-              org,
-              yield* groupKind(did, org),
-              FILE_SPACE_TYPE,
-            );
+            const space = yield* createGroupSpace(org, FILE_SPACE_TYPE);
             const { blob } = yield* habitat
               .uploadBlob(org, bytes, mimeType)
               .pipe(

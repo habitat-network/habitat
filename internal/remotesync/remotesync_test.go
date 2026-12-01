@@ -3,8 +3,10 @@ package remotesync
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +28,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	"github.com/habitat-network/habitat/internal/star"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -46,9 +49,10 @@ type fakeOp struct {
 	badValue bool
 }
 
-// fakePDS is a member's PDS serving com.atproto.space.listRepoOps for one
-// space repo, checking the space credential and request signature the way a
-// repo host does and authenticating its commit with a MAC.
+// fakePDS is a member's PDS serving com.atproto.space.listRepoOps and
+// com.atproto.space.getRepo for one space repo, checking the space credential
+// and request signature the way a repo host does and authenticating its
+// commit with a MAC.
 type fakePDS struct {
 	t        *testing.T
 	space    habitat_syntax.SpaceURI
@@ -62,6 +66,9 @@ type fakePDS struct {
 	current map[syntax.RecordKey]string
 	// badMAC serves a commit MAC under the wrong secret.
 	badMAC bool
+	// compact serves only each record's latest op, as pear's oplog keeps
+	// it: an op's prev may name a version that was never served.
+	compact bool
 }
 
 func newFakePDS(t *testing.T, space habitat_syntax.SpaceURI, orgKey atcrypto.PublicKey) *fakePDS {
@@ -78,7 +85,7 @@ func newFakePDS(t *testing.T, space habitat_syntax.SpaceURI, orgKey atcrypto.Pub
 	}
 }
 
-func recordCID(t *testing.T, value map[string]any) string {
+func recordCBOR(t *testing.T, value map[string]any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(value)
 	require.NoError(t, err)
@@ -86,7 +93,12 @@ func recordCID(t *testing.T, value map[string]any) string {
 	require.NoError(t, err)
 	encoded, err := atdata.MarshalCBOR(data)
 	require.NoError(t, err)
-	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(encoded)
+	return encoded
+}
+
+func recordCID(t *testing.T, value map[string]any) string {
+	t.Helper()
+	c, err := cid.NewPrefixV1(cid.DagCBOR, multihash.SHA2_256).Sum(recordCBOR(t, value))
 	require.NoError(t, err)
 	return c.String()
 }
@@ -117,7 +129,6 @@ func (p *fakePDS) head() (syntax.TID, []byte) {
 
 func (p *fakePDS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	t := p.t
-	require.Equal(t, "/xrpc/com.atproto.space.listRepoOps", r.URL.Path)
 	// The credential must be the org's, for this space, bound to the key
 	// that signed the request.
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), httpsig.CredentialScheme+" ")
@@ -144,13 +155,40 @@ func (p *fakePDS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	secret, err := spacecommit.Decapsulate(p.kem, macReq.KeyShare)
 	require.NoError(t, err)
 
+	macSecret := secret
+	if p.badMAC {
+		macSecret = []byte("not the secret")
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	switch r.URL.Path {
+	case "/xrpc/com.atproto.space.listRepoOps":
+		p.listRepoOps(w, r, *macReq, macSecret)
+	case "/xrpc/com.atproto.space.getRepo":
+		p.getRepo(w, *macReq, macSecret)
+	default:
+		t.Errorf("unexpected request %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (p *fakePDS) listRepoOps(
+	w http.ResponseWriter,
+	r *http.Request,
+	macReq spacecommit.MACRequest,
+	macSecret []byte,
+) {
+	t := p.t
 	since := syntax.TID(r.URL.Query().Get("since"))
+	latest := map[syntax.RecordKey]syntax.TID{}
+	for _, op := range p.ops {
+		latest[op.rkey] = op.rev
+	}
 	var page []comatproto.ComAtprotoSpaceListRepoOpsOpEntry
 	rest := 0
 	for _, op := range p.ops {
-		if op.rev <= since {
+		if op.rev <= since || (p.compact && latest[op.rkey] != op.rev) {
 			continue
 		}
 		if len(page) == p.pageSize {
@@ -183,15 +221,50 @@ func (p *fakePDS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rest == 0 && len(p.ops) > 0 {
 		rev, data := p.head()
 		commit := spacecommit.New(p.space, member, rev.String(), data)
-		macSecret := secret
-		if p.badMAC {
-			macSecret = []byte("not the secret")
-		}
-		require.NoError(t, spacecommit.SetCommitMAC(w.Header(), commit, *macReq, macSecret))
+		require.NoError(t, spacecommit.SetCommitMAC(w.Header(), commit, macReq, macSecret))
 		out.Commit = new(commit.ToComAtprotoXRPC())
 	}
 	w.Header().Set("Content-Type", "application/json")
 	require.NoError(t, json.NewEncoder(w).Encode(out))
+}
+
+// getRepo serves the repo's current records as a STAR archive.
+func (p *fakePDS) getRepo(
+	w http.ResponseWriter,
+	macReq spacecommit.MACRequest,
+	macSecret []byte,
+) {
+	t := p.t
+	paths := map[string][]byte{}
+	for _, op := range p.ops {
+		path := noteNSID.String() + "/" + op.rkey.String()
+		value := op.value
+		if op.badValue {
+			value = map[string]any{"$type": noteNSID.String(), "text": "forged"}
+		}
+		if value == nil {
+			delete(paths, path)
+		} else {
+			paths[path] = recordCBOR(t, value)
+		}
+	}
+	rev, data := p.head()
+	commit := spacecommit.New(p.space, member, rev.String(), data)
+	w.Header().Set("Content-Type", "application/vnd.dasl.star")
+	require.NoError(t, spacecommit.SetCommitMAC(w.Header(), commit, macReq, macSecret))
+	sw, err := star.NewWriter(w, map[string]any{
+		"$type": spaces.RepoStarType,
+		"ver":   int64(commit.Ver),
+		"repo":  member.String(),
+		"space": p.space.AtSpace().String(),
+		"rev":   commit.Rev,
+		"data":  atdata.Bytes(commit.Data),
+	})
+	require.NoError(t, err)
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		require.NoError(t, sw.WritePair([]byte(path), paths[path]))
+	}
+	require.NoError(t, sw.Close())
 }
 
 // ownerKeys is the org's key, the only space owner hosted here.
@@ -360,31 +433,71 @@ func TestSyncerRebuildsWhenOpsDontAddUp(t *testing.T) {
 	ctx := t.Context()
 
 	env.pds.put("a", "one")
+	env.pds.put("b", "two")
+	env.pds.put("c", "three")
 	env.notifyWrite(t)
 	// A stored position that doesn't lead to the repo's head: a record the
-	// repo doesn't hold, folded into the stored state.
-	ghost := map[string]any{"$type": noteNSID.String(), "text": "ghost"}
-	var lt spacecommit.LtHash
-	lt.Add(spacecommit.RecordElement(noteNSID, "ghost", recordCID(t, ghost)))
-	raw, err := json.Marshal(ghost)
-	require.NoError(t, err)
-	data, err := atdata.UnmarshalJSON(raw)
-	require.NoError(t, err)
-	encoded, err := atdata.MarshalCBOR(data)
-	require.NoError(t, err)
-	require.NoError(t, env.store.ApplyRemoteSync(ctx, env.space, member, spaces.RemoteSync{
-		Ops: []spaces.RemoteOp{{
-			Rev: "2222222222222", Collection: noteNSID, Rkey: "ghost",
-			Cid: recordCID(t, ghost), Value: encoded,
-		}},
-		Rev:   "2222222222222",
-		State: lt,
-	}))
+	// repo doesn't hold, a stale version of b, and c as the repo holds it,
+	// folded into the stored state.
+	stored := spaces.RemoteSync{Rev: "2222222222222"}
+	for rkey, text := range map[syntax.RecordKey]string{"ghost": "ghost", "b": "zero", "c": "three"} {
+		value := map[string]any{"$type": noteNSID.String(), "text": text}
+		stored.State.Add(spacecommit.RecordElement(noteNSID, rkey, recordCID(t, value)))
+		stored.Ops = append(stored.Ops, spaces.RemoteOp{
+			Rev: stored.Rev, Collection: noteNSID, Rkey: rkey,
+			Cid: recordCID(t, value), Value: recordCBOR(t, value),
+		})
+	}
+	require.NoError(t, env.store.ApplyRemoteSync(ctx, env.space, member, stored))
+	require.Len(t, env.commits(t), 3)
 
 	// The incremental fetch doesn't match the commit, so the repo is read
-	// again from the start, and the record it doesn't hold is deleted.
+	// whole: the record it doesn't hold is deleted, b is updated, and c,
+	// unchanged, isn't written again.
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
-	require.ElementsMatch(t, []string{"a create one", "ghost delete "}, env.commits(t))
+	commits := env.commits(t)
+	require.ElementsMatch(t,
+		[]string{"c create three", "a create one", "b update two", "ghost delete "}, commits)
+	require.Equal(t, "c create three", commits[0], "c keeps its place in the log")
+	remote, err := env.store.GetRemoteRepo(ctx, env.space, member)
+	require.NoError(t, err)
+	require.False(t, remote.Behind())
+}
+
+func TestSyncerRecoversFromCompactedOplog(t *testing.T) {
+	env, teardown := setupSyncer(t)
+	defer teardown()
+	ctx := t.Context()
+	env.pds.compact = true
+
+	// Ops the oplog no longer holds: a's create, b's create.
+	env.pds.put("a", "one")
+	env.pds.put("b", "two")
+	env.pds.put("a", "one, edited")
+	env.pds.put("b", "")
+	env.pds.put("c", "three")
+	env.notifyWrite(t)
+
+	// A syncer starting from scratch can't replay the oplog: it reads the
+	// whole repo.
+	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
+	require.ElementsMatch(t, []string{"a create one, edited", "c create three"}, env.commits(t))
+	remote, err := env.store.GetRemoteRepo(ctx, env.space, member)
+	require.NoError(t, err)
+	require.False(t, remote.Behind())
+	_, head := env.pds.head()
+	require.Equal(t, head, remote.State.Sum())
+
+	// From there, it follows the oplog.
+	env.pds.put("c", "three, edited")
+	env.pds.put("a", "")
+	env.notifyWrite(t)
+	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
+	require.Equal(t, []string{"c update three, edited", "a delete "}, env.commits(t))
+	remote, err = env.store.GetRemoteRepo(ctx, env.space, member)
+	require.NoError(t, err)
+	_, head = env.pds.head()
+	require.Equal(t, head, remote.State.Sum())
 }
 
 func TestSyncerRejectsUnverifiedOps(t *testing.T) {

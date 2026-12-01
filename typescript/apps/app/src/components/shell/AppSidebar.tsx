@@ -25,12 +25,10 @@ import {
 import {
   AppWindow,
   Building2,
-  Cable,
   ChevronsUpDown,
   FolderOpen,
   Home,
   LogOut,
-  Plus,
   Search,
   Settings,
   Shield,
@@ -263,10 +261,6 @@ function GroupSwitcher({
               <Building2 />
               Manage organizations
             </DropdownMenuItem>
-            <DropdownMenuItem render={<Link to="/groups/new" />}>
-              <Plus />
-              Create a group
-            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
@@ -331,10 +325,6 @@ function MemberCard({
                 Your profile in this group
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem render={<Link to="/connections" />}>
-              <Cable />
-              Connections
-            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={async () => {

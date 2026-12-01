@@ -39,6 +39,16 @@ export class HabitatError extends Schema.TaggedError<HabitatError>()(
   },
 ) {}
 
+// isRefusal reports whether a call to the Habitat instance failed because
+// pear turned the request down (a 4xx: no access, no such space or record,
+// a bad request), which a caller may read as "no" or "absent". An expired
+// session or pear itself failing is not a refusal.
+export function isRefusal(error: unknown): error is HabitatError {
+  return (
+    error instanceof HabitatError && error.status >= 400 && error.status < 500
+  );
+}
+
 // NotAMember: the member asked for a group they don't belong to. A group
 // they can't see looks the same as one that doesn't exist.
 export class NotAMember extends Schema.TaggedError<NotAMember>()("NotAMember", {

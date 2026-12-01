@@ -6,6 +6,7 @@ import { routeTree } from "./routeTree.gen";
 
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 
+import { PageSkeleton } from "./components/shell/Skeletons";
 import { getContext } from "./integrations/tanstack-query/root-provider";
 
 export function getRouter() {
@@ -17,6 +18,11 @@ export function getRouter() {
     scrollRestoration: true,
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
+    // Show a skeleton as soon as a route's data is slow to load, and keep it
+    // up briefly so it doesn't flash.
+    defaultPendingComponent: PageSkeleton,
+    defaultPendingMs: 100,
+    defaultPendingMinMs: 250,
     defaultNotFoundComponent: () => (
       <div className="mx-auto max-w-sm p-8 text-center">
         <h1 className="text-lg font-semibold">Page not found</h1>

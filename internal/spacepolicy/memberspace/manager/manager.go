@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
@@ -80,6 +81,18 @@ func (m *Manager) PutMember(
 	did syntax.DID,
 	member memberspace.Member,
 ) error {
+	return m.PutMembers(ctx, uri, []memberspace.Entry{{DID: did, Member: member}})
+}
+
+// PutMembers adds each entry's DID to the space with its access, or changes
+// the access of one that is a member already. The member list, its published
+// records and the relationship roles change in one transaction, so either
+// every entry is applied or none is. A DID listed twice takes its last access.
+func (m *Manager) PutMembers(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	entries []memberspace.Entry,
+) error {
 	ok, err := m.spaces.CheckSpaceExists(ctx, uri)
 	if err != nil {
 		return fmt.Errorf("err checking space existence: %w", err)
@@ -90,40 +103,74 @@ func (m *Manager) PutMember(
 	// TODO: there could be a race here between TOCTOU -- the space could get deleted by another process here.
 	// We need a way to detect this after the fact and clean it up.
 
-	previous, wasMember, err := m.members.GetMember(ctx, uri, did)
-	if err != nil {
-		return fmt.Errorf("err reading member: %w", err)
-	}
+	// Writers who lose write access, taken out of the writer set once the
+	// change has committed.
+	var demoted []syntax.DID
 	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := m.members.WithTx(tx).PutMember(ctx, uri, did, member); err != nil {
-			return err
+		members := m.members.WithTx(tx)
+		wasWriter := make(map[syntax.DID]bool, len(entries))
+		final := make(map[syntax.DID]memberspace.Member, len(entries))
+		for _, entry := range entries {
+			if _, seen := final[entry.DID]; !seen {
+				previous, wasMember, err := members.GetMember(ctx, uri, entry.DID)
+				if err != nil {
+					return fmt.Errorf("err reading member: %w", err)
+				}
+				wasWriter[entry.DID] = wasMember && previous.Write
+			}
+			final[entry.DID] = entry.Member
+			if err := m.putMember(ctx, tx, uri, entry.DID, entry.Member); err != nil {
+				return err
+			}
 		}
-		if err := m.publish.PublishMember(ctx, tx, uri, did, &member); err != nil {
-			return err
-		}
-		roles := m.perms.WithTx(tx)
-		// A member that lost write keeps read only, so drop the writer role
-		// first: setting reader doesn't take it away.
-		if err := roles.RevokeUser(ctx, did, uri); err != nil {
-			return fmt.Errorf("err resetting roles: %w", err)
-		}
-		if !member.Read && !member.Write {
-			return nil // listed without access, which holds no role
-		}
-		role := habitat_syntax.SpaceRoleReader
-		if member.Write {
-			role = habitat_syntax.SpaceRoleWriter
-		}
-		if _, err := roles.SetUserRelation(ctx, did, uri, role); err != nil {
-			return fmt.Errorf("err adding member: %w", err)
+		for did, member := range final {
+			if wasWriter[did] && !member.Write {
+				demoted = append(demoted, did)
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("err adding member: %w", err)
 	}
-	if wasMember && previous.Write && !member.Write {
-		return m.revokeWriter(ctx, uri, did)
+	for _, did := range demoted {
+		if err := m.revokeWriter(ctx, uri, did); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// putMember sets did's member-list entry, its published record and its
+// relationship role within tx.
+func (m *Manager) putMember(
+	ctx context.Context,
+	tx *gorm.DB,
+	uri habitat_syntax.SpaceURI,
+	did syntax.DID,
+	member memberspace.Member,
+) error {
+	if err := m.members.WithTx(tx).PutMember(ctx, uri, did, member); err != nil {
+		return err
+	}
+	if err := m.publish.PublishMember(ctx, tx, uri, did, &member); err != nil {
+		return err
+	}
+	roles := m.perms.WithTx(tx)
+	// A member that lost write keeps read only, so drop the writer role
+	// first: setting reader doesn't take it away.
+	if err := roles.RevokeUser(ctx, did, uri); err != nil {
+		return fmt.Errorf("err resetting roles: %w", err)
+	}
+	if !member.Read && !member.Write {
+		return nil // listed without access, which holds no role
+	}
+	role := habitat_syntax.SpaceRoleReader
+	if member.Write {
+		role = habitat_syntax.SpaceRoleWriter
+	}
+	if _, err := roles.SetUserRelation(ctx, did, uri, role); err != nil {
+		return fmt.Errorf("err adding member: %w", err)
 	}
 	return nil
 }
@@ -147,7 +194,19 @@ func (m *Manager) RemoveMember(
 	uri habitat_syntax.SpaceURI,
 	did syntax.DID,
 ) error {
-	if did == uri.SpaceAuthority() {
+	return m.RemoveMembers(ctx, uri, []syntax.DID{did})
+}
+
+// RemoveMembers takes each DID out of the space, in every role, in one
+// transaction: either every DID is removed or none is. A DID that isn't a
+// member is ignored. The space's authority can't be removed, and listing it
+// refuses the whole batch.
+func (m *Manager) RemoveMembers(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	dids []syntax.DID,
+) error {
+	if slices.Contains(dids, uri.SpaceAuthority()) {
 		return ErrCannotRemoveAuthority
 	}
 
@@ -159,18 +218,30 @@ func (m *Manager) RemoveMember(
 	}
 
 	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := m.members.WithTx(tx).DeleteMember(ctx, uri, did); err != nil {
-			return err
+		members := m.members.WithTx(tx)
+		roles := m.perms.WithTx(tx)
+		for _, did := range dids {
+			if err := members.DeleteMember(ctx, uri, did); err != nil {
+				return err
+			}
+			if err := m.publish.PublishMember(ctx, tx, uri, did, nil); err != nil {
+				return err
+			}
+			if err := roles.RevokeUser(ctx, did, uri); err != nil {
+				return err
+			}
 		}
-		if err := m.publish.PublishMember(ctx, tx, uri, did, nil); err != nil {
-			return err
-		}
-		return m.perms.WithTx(tx).RevokeUser(ctx, did, uri)
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("err removing member: %w", err)
 	}
-	return m.revokeWriter(ctx, uri, did)
+	for _, did := range dids {
+		if err := m.revokeWriter(ctx, uri, did); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // IsMember reports whether did holds at least the reader role in the space.

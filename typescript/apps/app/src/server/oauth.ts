@@ -16,8 +16,8 @@ import { managerNamespace } from "./sessions";
 // proxies, requested per flow rather than all at sign-in. There is no
 // "transition:generic": it grants every repo write and every rpc method.
 //
-//   - MEMBER_SCOPE, at ordinary sign-in: read every space (groups, docs, the
-//     stream and blob reads), plus the few records a member writes under their
+//   - MEMBER_SCOPE, at ordinary sign-in: read the group membership spaces
+//     (meta, members, inbox), not every space, plus the few records a member writes under their
 //     own DID (confirming or leaving a group, accepting an invite, their
 //     member profile, comments) and creating their own inbox and comments
 //     spaces. No update or delete of spaces.
@@ -31,13 +31,30 @@ import { managerNamespace } from "./sessions";
 // retrieve space declarations") when a scope names space types.
 const READ_SPACES = "space:*?authority=*&action=read";
 
+// A member's own session only reads the space types that make up group
+// membership: the group's about record (meta), its members and the member's
+// inbox of invites. Naming them keeps the PDS consent screen from saying "every
+// private space you're in". Everything else is read as the group (GROUP_SCOPE).
+const MEMBER_READ_SPACES = [
+  "org.atgrp.meta",
+  "org.atgrp.members",
+  "org.atgrp.inbox",
+].map((t) => `space:${t}?authority=*&action=read`);
+
 export const MEMBER_WRITE_COLLECTIONS = [
   "org.atgrp.confirmation",
   "community.opensocial.acceptance",
   "community.opensocial.memberProfile",
   "network.habitat.docs.comment",
   "network.habitat.docs.commentReply",
+  // A doc room publishes a member's edits to their own repo as a crdt record
+  // whose state is a blob (see DocRoom.flushMember).
+  "network.habitat.docs.crdt",
 ];
+
+// The CRDT state a member uploads to their own PDS. A PDS serves
+// com.atproto.repo.uploadBlob itself, so it needs a blob: scope for it.
+const MEMBER_BLOB_SCOPE = "blob:application/octet-stream";
 
 // RPC_METHODS are the XRPC methods the app calls through the member's PDS,
 // which proxies them to the Habitat instance or to a group's host
@@ -84,7 +101,8 @@ const RPC_SCOPES = RPC_METHODS.map((m) => `rpc:${m}?aud=*`);
 export const MEMBER_SCOPE = [
   "atproto",
   ...RPC_SCOPES,
-  READ_SPACES,
+  ...MEMBER_READ_SPACES,
+  MEMBER_BLOB_SCOPE,
   `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
 ].join(" ");
 

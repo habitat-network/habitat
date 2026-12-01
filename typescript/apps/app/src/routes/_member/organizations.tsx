@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { OrgAvatar } from "internal";
+import { Plus } from "lucide-react";
 import {
   Badge,
   Button,
@@ -29,7 +30,7 @@ import {
   myGroupsQuery,
   myInvitesQuery,
 } from "@/lib/queries/groups";
-import { startGroupConnect } from "@/server/fns/auth";
+import { startCreateGroup, startGroupConnect } from "@/server/fns/auth";
 import { acceptInvite, disconnectOrg, leaveGroup } from "@/server/fns/groups";
 
 // Organizations: the one place to manage the groups the member is part of.
@@ -62,7 +63,7 @@ function OrganizationsPage() {
     ]);
 
   const join = useMutation({
-    mutationFn: (i: { org: string; invite: string | null }) =>
+    mutationFn: (i: { org: string; invite: string }) =>
       acceptInvite({ data: { org: i.org, invite: i.invite } }),
     onSuccess: async (_, { org }) => {
       await refresh(org);
@@ -84,6 +85,20 @@ function OrganizationsPage() {
       toast.add({
         type: "error",
         title: "Couldn't connect the group",
+        description: e.message,
+      }),
+  });
+  // Creating a group has the member sign in as its admin, so the app ends up
+  // holding the new group's own session: it comes back already connected.
+  const create = useMutation({
+    mutationFn: () => startCreateGroup(),
+    onSuccess: ({ redirectUrl }) => {
+      window.location.href = redirectUrl;
+    },
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't create the organization",
         description: e.message,
       }),
   });
@@ -113,7 +128,12 @@ function OrganizationsPage() {
       <PageHeader
         title="Organizations"
         description="Your invites and the groups you belong to"
-      />
+      >
+        <Button onClick={() => create.mutate()} disabled={create.isPending}>
+          <Plus />
+          Create
+        </Button>
+      </PageHeader>
       <PageBody className="flex max-w-3xl flex-col gap-6">
         <Card>
           <CardHeader>
@@ -134,11 +154,7 @@ function OrganizationsPage() {
                     </ItemMedia>
                     <ItemContent>
                       <ItemTitle>{i.orgName ?? i.org}</ItemTitle>
-                      <ItemDescription>
-                        {i.invite
-                          ? "Join as a member"
-                          : `Join as ${i.roles.join(", ") || "member"}`}
-                      </ItemDescription>
+                      <ItemDescription>Join as a member</ItemDescription>
                     </ItemContent>
                     <ItemActions>
                       <Button
@@ -167,11 +183,7 @@ function OrganizationsPage() {
             <ItemGroup className="gap-2">
               {groups.length === 0 && (
                 <p className="text-sm text-muted-foreground">
-                  You're not in any organizations yet.{" "}
-                  <Link to="/groups/new" className="underline">
-                    Create one
-                  </Link>
-                  .
+                  You're not in any organizations yet. Use Create to start one.
                 </p>
               )}
               {groups.map((g) => (

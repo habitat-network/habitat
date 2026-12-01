@@ -157,9 +157,7 @@ describe("createGroupSpace", () => {
     answer(() =>
       HttpResponse.json({ space: `at:space/${ORG}/network.habitat.drop/x` }),
     );
-    const exit = await run(
-      createGroupSpace(ORG, "atgrp", "network.habitat.drop"),
-    );
+    const exit = await run(createGroupSpace(ORG, "network.habitat.drop"));
     expect(exit).toMatchObject({
       _tag: "Success",
       value: `at:space/${ORG}/network.habitat.drop/x`,

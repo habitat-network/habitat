@@ -27,6 +27,7 @@ import {
   type PendingAnchor,
 } from "@/components/docs/CommentSidebar";
 import { PageHeader } from "@/components/shell/PageHeader";
+import { PageSkeleton } from "@/components/shell/Skeletons";
 import {
   CommentHighlight,
   encodeAnchor,
@@ -372,7 +373,5 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
       </div>
     );
   },
-  pendingComponent: () => (
-    <p className="p-8 text-sm text-muted-foreground">Loading…</p>
-  ),
+  pendingComponent: () => <PageSkeleton />,
 });

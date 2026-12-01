@@ -35,7 +35,7 @@ function run<A>(
     xrpc: () =>
       Effect.succeed({
         spaces: opts.pearSpaces.map((org) => ({
-          space: `at:space/${org}/community.opensocial.members/self`,
+          space: `at:space/${org}/org.atgrp.members/self`,
         })),
       }),
   };

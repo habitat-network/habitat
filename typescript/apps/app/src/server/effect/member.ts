@@ -9,10 +9,7 @@ import {
   orgsOf,
   reconcileMemberships,
 } from "@/db";
-import {
-  MEMBERS_SPACE_TYPES,
-  membershipCollection,
-} from "@/server/members/sink";
+import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable } from "@/server/spaceReads";
 import { AppEnv, Database, Habitat } from "./services";
 
@@ -37,32 +34,46 @@ export const currentMember = Effect.gen(function* () {
   return session.data.did as DidString;
 });
 
+// LEGACY_MEMBERS_SPACE_TYPE is the members space of the community.opensocial
+// groups pear migrated to org.atgrp. Members on another PDS never wrote into
+// their group's new members space, so pear can only point to their groups
+// through the legacy one; confirmedMemberships confirms each such membership
+// so it is found the usual way from then on. Remove it with the legacy spaces.
+const LEGACY_MEMBERS_SPACE_TYPE = "community.opensocial.members";
+
 // confirmedMemberships asks pear which groups did belongs to, with the
 // roles it holds in each. pear's listSpaces returns every members space the
 // member ever wrote into, which includes groups they've left or been removed
 // from, so each candidate is confirmed by reading the member's own
-// membership record in it. Both org.atgrp and legacy opensocial members
-// spaces count, until every group is migrated.
+// membership record in the group's org.atgrp members space.
 const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
   did: string,
 ) {
   const habitat = yield* Habitat;
-  const listed = yield* Effect.forEach(MEMBERS_SPACE_TYPES, (spaceType) =>
-    habitat.xrpc(did, com.atproto.space.listSpaces.main, {
-      params: { spaceType: spaceType as NsidString },
-    }),
+  const listOrgs = (spaceType: string) =>
+    habitat
+      .xrpc(did, com.atproto.space.listSpaces.main, {
+        params: { spaceType: spaceType as NsidString },
+      })
+      .pipe(
+        Effect.map((body) =>
+          body.spaces.map((s) => SpaceRef.parse(s.space).spaceDid as string),
+        ),
+      );
+  const [current, legacy] = yield* Effect.all(
+    [listOrgs(atgrp.MEMBERS_SPACE_TYPE), listOrgs(LEGACY_MEMBERS_SPACE_TYPE)],
+    { concurrency: "unbounded" },
   );
-  const candidates = listed.flatMap((body) =>
-    body.spaces.map((s) => SpaceRef.parse(s.space)),
-  );
+  const confirmed = new Set(current);
+  const candidates = [...new Set([...current, ...legacy])];
   const found = yield* Effect.forEach(
     candidates,
-    (space) =>
+    (org) =>
       readRepoRecordIfReadable(
         did,
-        space.toString(),
-        space.spaceDid,
-        membershipCollection(space.spaceType),
+        atgrp.membersSpace(org),
+        org,
+        atgrp.MEMBERSHIP_COLLECTION,
         did,
       ).pipe(
         // No record for them, or no access: not a member. Any other
@@ -73,13 +84,36 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
           return value === undefined
             ? null
             : {
-                orgDid: space.spaceDid as string,
-                space: space.toString(),
+                orgDid: org,
+                space: atgrp.membersSpace(org),
                 roles: Array.isArray(roles)
                   ? roles.filter((x): x is string => typeof x === "string")
                   : [],
               };
         }),
+        Effect.tap((membership) =>
+          membership === null || confirmed.has(org)
+            ? Effect.void
+            : habitat
+                .call(did, "com.atproto.space.putRecord", "POST", {
+                  space: atgrp.membersSpace(org),
+                  repo: did,
+                  collection: atgrp.CONFIRMATION_COLLECTION,
+                  rkey: "self",
+                  record: {
+                    $type: atgrp.CONFIRMATION_COLLECTION,
+                    createdAt: new Date().toISOString(),
+                  },
+                })
+                .pipe(
+                  Effect.catch((e) =>
+                    Effect.logWarning("confirming migrated membership failed", {
+                      org,
+                      error: e,
+                    }),
+                  ),
+                ),
+        ),
       ),
     { concurrency: 8 },
   );

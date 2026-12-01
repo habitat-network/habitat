@@ -36,8 +36,8 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Required on every page with a space credential, including pages that
-	// turn out to have no commit (and so carry no MAC).
+	// Required on every page with a space credential, including for a repo
+	// that turns out to have no commit (whose pages carry no MAC).
 	mac, ok := p.requestMAC(w, r, cred, repoDID, spacecommit.CommitMACType)
 	if !ok {
 		return
@@ -64,11 +64,19 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list repo ops: %w", err))
 		return
 	}
+	// Every page carries the current commit, so every page carries its MAC.
 	if commit != nil {
 		if err := mac.setCommit(w, *commit); err != nil {
 			httpx.WriteServerError(ctx, w, err)
 			return
 		}
+	}
+	// The last page is the one without a cursor. A short page is the last; a
+	// full one may not be, and if it happens to end on the head the next,
+	// empty page ends the listing.
+	var cursor string
+	if len(records) == limit {
+		cursor = records[len(records)-1].Rev
 	}
 
 	if httpx.IsComAtprotoRequest(r) {
@@ -86,10 +94,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 				ops[i].Value = rec.Value
 			}
 		}
-		output := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: ops}
-		if len(records) > 0 {
-			output.Cursor = records[len(records)-1].Rev
-		}
+		output := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: ops, Cursor: cursor}
 		if commit != nil {
 			output.Commit = new(commit.ToComAtprotoXRPC())
 		}
@@ -110,11 +115,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	output := habitat.NetworkHabitatSpaceListRepoOpsOutput{Ops: ops}
-	if len(records) > 0 {
-		output.Cursor = records[len(records)-1].Rev
-	}
-
+	output := habitat.NetworkHabitatSpaceListRepoOpsOutput{Ops: ops, Cursor: cursor}
 	if commit != nil {
 		output.Commit = new(commit.ToXRPC())
 	}

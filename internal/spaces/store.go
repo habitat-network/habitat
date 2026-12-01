@@ -95,7 +95,9 @@ type blobRef struct {
 // spaceRepo caches a permissioned repo's LtHash so reads (listRepos,
 // listRepoOps commit) don't rescan every record. State is the 2048-byte LtHash
 // buffer, maintained incrementally in the write path (folded in on put, out on
-// delete). Rev tracks the repo's latest write revision.
+// delete). Rev tracks the repo's latest write revision. The row outlives the
+// repo's last record: per the spaces proposal a cleared repo stays in the
+// writer set and answers with the empty (all-zero) state at its new rev.
 //
 // Remote marks a row registered from an inbound notifyWrite rather than a
 // local PutRecord/DeleteRecord: the repo's records live on its own PDS, not in
@@ -338,8 +340,8 @@ type Store interface {
 	// blocks, read as of the same point: on Postgres both reads happen inside
 	// the same advisory-locked transaction PutRecord/DeleteRecord use, so a
 	// concurrent write cannot land between them, and the commit is built from
-	// that same frozen rev/hash. commit is nil when the repo holds no records
-	// in the space.
+	// that same frozen rev/hash. commit is nil when the repo has never been
+	// written in the space; a cleared repo has a commit and no blocks.
 	RepoSnapshot(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
@@ -410,12 +412,13 @@ type Store interface {
 	// Oplog operations
 	//
 	// ListRepoOps returns a repo's operations within a space after a given
-	// revision, ordered by revision ascending, for incremental sync. When this
-	// page reaches the head of the oplog, commit is the commit over
-	// exactly the state these ops leave the caller at — the head is read inside
-	// the same locked transaction as the ops, so it can never describe a write
-	// that landed between the two reads. commit is nil when the page does not
-	// reach the head, or the repo has no records to commit over.
+	// revision, ordered by revision ascending, for incremental sync. commit is
+	// the repo's current commit, returned with every page as the proposal
+	// requires. The head is read inside the same locked transaction as the
+	// ops, so on the last page (fewer than limit ops) it is the commit over
+	// exactly the state these ops leave the caller at, never a write that
+	// landed between the two reads. commit is nil when the repo has never
+	// been written.
 	ListRepoOps(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
@@ -425,7 +428,8 @@ type Store interface {
 	) (ops []Record, commit *spacecommit.Commit, err error)
 
 	// RepoHead returns a repo's current head revision and LtHash commit hash.
-	// found is false when the repo holds no records in the space.
+	// found is false when the repo has never been written in the space; a
+	// repo whose records were all deleted is found, with the empty digest.
 	RepoHead(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
@@ -433,14 +437,14 @@ type Store interface {
 	) (rev string, hash []byte, found bool, err error)
 
 	// ListRepoHeads returns the latest oplog revision of every repo with local
-	// records, across all spaces. Unlike [Store.RepoHead], a deletion counts as
+	// records, across all spaces, read from the oplog: a deletion counts as
 	// a revision, so a repo whose records were all deleted is still listed at
 	// the revision of its last deletion. Consumers of [Store.ListRepoOps]
 	// compare it with their own cursor to find repos they are behind on.
 	ListRepoHeads(ctx context.Context) ([]RepoHead, error)
 
 	// RepoHeadCommit returns the commit over a repo's current head
-	// state. commit is nil when the repo holds no records in the space.
+	// state. commit is nil when the repo has never been written in the space.
 	RepoHeadCommit(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
@@ -686,9 +690,23 @@ func (s *store) ListSpaces(
 	// member has written into a space, keyed by the space URI, so the URIs are
 	// read straight out of it. The spaces table is not consulted, which means a
 	// space nobody has written to is not listed at all.
+	//
+	// An emptied repo keeps its row, so it stays in the writer set and answers
+	// sync with the empty commit, but an empty repo and a nonexistent one are
+	// equivalent (0016, "Repo lifecycle"): a member holds a repo in a space
+	// only while it has records there. A Remote row's records live on the
+	// repo's own host, so it is listed as written.
 	query := s.db.WithContext(ctx).
 		Model(&spaceRepo{}).
-		Where("repo = ?", member)
+		Where("repo = ?", member).
+		Where(`remote = ? OR EXISTS (
+			SELECT 1 FROM space_records r
+			WHERE r.space_owner = space_repos.space_owner
+				AND r.space_type = space_repos.space_type
+				AND r.space_skey = space_repos.space_skey
+				AND r.repo = space_repos.repo
+				AND r.deleted_at IS NULL
+		)`, true)
 	if filterOwner != nil || filterType != nil {
 		if filterOwner != nil {
 			query = query.Where("space_owner = ?", *filterOwner)
@@ -824,10 +842,40 @@ func loadRepoHash(
 	if row.Remote {
 		// Remote rows hold a reported digest, not a raw LtHash state this
 		// host can fold or serve records against — treat as "holds no local
-		// records" for every local-data read/write path.
+		// records" for every local-data read path. Writes rebuild the state
+		// instead; see loadRepoHashForWrite.
 		return spacecommit.LtHash{}, "", false, nil
 	}
 	return spacecommit.Load(row.Hash), row.Rev, true, nil
+}
+
+// loadRepoHashForWrite reads the LtHash state a local write folds into. With
+// no local state cached (no row, or a Remote row, which holds only a digest
+// the repo's own PDS reported), the state is rebuilt from the records this
+// host holds for the repo. That is the empty state for a repo never written
+// here, but a repo written here before its PDS reported it still has those
+// records, and the commit must cover every record the repo serves.
+func loadRepoHashForWrite(
+	tx *gorm.DB,
+	space habitat_syntax.SpaceString,
+	repo syntax.DID,
+) (spacecommit.LtHash, error) {
+	h, _, found, err := loadRepoHash(tx, space, repo)
+	if err != nil || found {
+		return h, err
+	}
+	var rows []spaceRecord
+	if err := tx.
+		Scopes(habitat_syntax.InSpace(space)).
+		Where("repo = ?", repo).
+		Select("collection", "rkey", "cid").
+		Find(&rows).Error; err != nil {
+		return spacecommit.LtHash{}, fmt.Errorf("rebuild repo hash: %w", err)
+	}
+	for _, row := range rows {
+		h.Add(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
+	}
+	return h, nil
 }
 
 // saveRepoHash persists a repo's LtHash state and rev for a locally-written
@@ -1198,7 +1246,7 @@ func (s *store) PutRecord(
 		}
 		recordURI = habitat_syntax.ConstructSpaceRecordURI(spaceRef, repo, collection, rkey)
 
-		h, _, _, err := loadRepoHash(tx, spaceRef, repo)
+		h, err := loadRepoHashForWrite(tx, spaceRef, repo)
 		if err != nil {
 			return fmt.Errorf("failed to load repo hash: %w", err)
 		}
@@ -1660,7 +1708,7 @@ func (s *store) ListRepoOps(
 			}
 		}
 	}
-	if len(rows) < limit && headFound {
+	if headFound {
 		commit = new(spacecommit.New(uri, repo, headRev.String(), headHash))
 	}
 	return records, commit, nil
@@ -1750,6 +1798,11 @@ func (s *store) DeleteRecord(
 		if len(rows) == 0 {
 			return nil
 		}
+		// Read before the delete below, which a rebuilt state would miss.
+		h, err := loadRepoHashForWrite(tx, uri, repo)
+		if err != nil {
+			return err
+		}
 		rev = s.clock.Next()
 		if err := tx.Model(&spaceRecord{}).
 			Scopes(habitat_syntax.InSpace(uri)).
@@ -1767,10 +1820,6 @@ func (s *store) DeleteRecord(
 			return err
 		}
 		// Fold the deleted records out of the cached LtHash.
-		h, _, _, err := loadRepoHash(tx, uri, repo)
-		if err != nil {
-			return err
-		}
 		for _, row := range rows {
 			h.Remove(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
 		}
@@ -1779,19 +1828,8 @@ func (s *store) DeleteRecord(
 		if err != nil {
 			return err
 		}
-		// Drop the hash row entirely once the repo holds no more records
-		var remaining int64
-		if err := tx.Model(&spaceRecord{}).
-			Scopes(habitat_syntax.InSpace(uri)).Where("repo = ?", repo).
-			Count(&remaining).Error; err != nil {
-			return err
-		}
-		if remaining == 0 {
-			return tx.Scopes(habitat_syntax.InSpace(uri)).
-				Where("repo = ?", repo).
-				Delete(&spaceRepo{}).
-				Error
-		}
+		// The row is kept when the last record goes: an empty repo stays in
+		// the writer set and answers with the empty digest at its new rev.
 		return saveRepoHash(tx, uri, repo, h, rev, spaceRev)
 	})
 	if err != nil {
@@ -1953,7 +1991,7 @@ func (s *store) applyWrites(
 		if err := lockRepo(tx, spaceURI, repo); err != nil {
 			return err
 		}
-		h, _, _, err := loadRepoHash(tx, spaceURI, repo)
+		h, err := loadRepoHashForWrite(tx, spaceURI, repo)
 		if err != nil {
 			return fmt.Errorf("failed to load repo hash: %w", err)
 		}
@@ -2058,19 +2096,8 @@ func (s *store) applyWrites(
 				return err
 			}
 		}
-		// Drop the hash row entirely once the repo holds no more records.
-		var remaining int64
-		if err := tx.Model(&spaceRecord{}).
-			Scopes(habitat_syntax.InSpace(spaceURI)).Where("repo = ?", repo).
-			Count(&remaining).Error; err != nil {
-			return err
-		}
-		if remaining == 0 {
-			return tx.Scopes(habitat_syntax.InSpace(spaceURI)).
-				Where("repo = ?", repo).
-				Delete(&spaceRepo{}).
-				Error
-		}
+		// The row is kept when the last record goes: an empty repo stays in
+		// the writer set and answers with the empty digest at its new rev.
 		return saveRepoHash(tx, spaceURI, repo, h, headRev, spaceRev)
 	})
 	if err != nil {
