@@ -217,7 +217,7 @@ func TestListSpaces_LeavesListingAfterSpaceIsDeleted(t *testing.T) {
 	require.Empty(t, spaces)
 }
 
-func TestListSpaces_KeepsListingAfterDeletingAllRecords(t *testing.T) {
+func TestListSpaces_LeavesListingAfterDeletingAllRecords(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 
 	uri, err := s.CreateSpace(
@@ -244,9 +244,27 @@ func TestListSpaces_KeepsListingAfterDeletingAllRecords(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
 
-	// Deleting the only record leaves the caller an empty repo in the space,
-	// still in the writer set, so the space stays on their listing.
+	// Deleting the only record leaves the caller an empty repo in the space.
+	// It stays in the writer set, but an empty repo is no repo, so the space
+	// leaves their listing.
 	require.NoError(t, s.DeleteRecord(t.Context(), uri, owner, coll, "k1"))
+	spaces, err = s.ListSpaces(t.Context(), owner, nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, spaces)
+	writers, err := s.ListRepos(t.Context(), uri)
+	require.NoError(t, err)
+	require.Len(t, writers, 1)
+
+	// Writing again lists it again.
+	_, _, err = s.PutRecord(
+		t.Context(),
+		uri,
+		owner,
+		coll,
+		"k2",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 2}),
+	)
+	require.NoError(t, err)
 	spaces, err = s.ListSpaces(t.Context(), owner, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
@@ -561,6 +579,12 @@ func TestListRepos_RemoteWrite(t *testing.T) {
 	require.Equal(t, "3lrev", byDID[alice].Rev)
 	require.Equal(t, digest, byDID[alice].Hash)
 	require.NotEqual(t, digest, byDID[owner].Hash)
+
+	// The remote writer's records live on its own host, so the space is on
+	// its listing although this host holds none of them.
+	listed, err := s.ListSpaces(t.Context(), alice, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
 }
 
 // TestRegisterRemoteWrite_IgnoresStaleRev verifies a notification at or

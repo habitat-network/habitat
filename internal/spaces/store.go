@@ -689,9 +689,23 @@ func (s *store) ListSpaces(
 	// member has written into a space, keyed by the space URI, so the URIs are
 	// read straight out of it. The spaces table is not consulted, which means a
 	// space nobody has written to is not listed at all.
+	//
+	// An emptied repo keeps its row, so it stays in the writer set and answers
+	// sync with the empty commit, but an empty repo and a nonexistent one are
+	// equivalent (0016, "Repo lifecycle"): a member holds a repo in a space
+	// only while it has records there. A Remote row's records live on the
+	// repo's own host, so it is listed as written.
 	query := s.db.WithContext(ctx).
 		Model(&spaceRepo{}).
-		Where("repo = ?", member)
+		Where("repo = ?", member).
+		Where(`remote = ? OR EXISTS (
+			SELECT 1 FROM space_records r
+			WHERE r.space_owner = space_repos.space_owner
+				AND r.space_type = space_repos.space_type
+				AND r.space_skey = space_repos.space_skey
+				AND r.repo = space_repos.repo
+				AND r.deleted_at IS NULL
+		)`, true)
 	if filterOwner != nil || filterType != nil {
 		if filterOwner != nil {
 			query = query.Where("space_owner = ?", *filterOwner)
