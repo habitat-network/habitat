@@ -114,22 +114,32 @@ func TestServer_ListBlobs(t *testing.T) {
 	var cids []string
 	for _, body := range []string{"one", "two", "three"} {
 		upW := httptest.NewRecorder()
-		ts.Server.UploadBlob(upW, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		ts.Server.UploadBlob(
+			upW,
+			httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)),
+		)
 		require.Equal(t, http.StatusOK, upW.Code)
 		var up habitat.NetworkHabitatRepoUploadBlobOutput
 		require.NoError(t, json.NewDecoder(upW.Body).Decode(&up))
 		cids = append(cids, up.Cid)
-		_, _, err = store.PutRecord(t.Context(), uri, org, groupTp, "", spaces_testutil.MustMarshalRecord(
-			t, map[string]any{
-				"$type": groupTp.String(),
-				"image": map[string]any{
-					"$type":    "blob",
-					"ref":      map[string]any{"$link": up.Cid},
-					"mimeType": "text/plain",
-					"size":     float64(len(body)),
+		_, _, err = store.PutRecord(
+			t.Context(),
+			uri,
+			org,
+			groupTp,
+			"",
+			spaces_testutil.MustMarshalRecord(
+				t, map[string]any{
+					"$type": groupTp.String(),
+					"image": map[string]any{
+						"$type":    "blob",
+						"ref":      map[string]any{"$link": up.Cid},
+						"mimeType": "text/plain",
+						"size":     float64(len(body)),
+					},
 				},
-			},
-		))
+			),
+		)
 		require.NoError(t, err)
 	}
 
