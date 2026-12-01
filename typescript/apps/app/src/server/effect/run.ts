@@ -43,7 +43,12 @@ const runtime = ManagedRuntime.make(
 export type AppServices =
   ManagedRuntime.ManagedRuntime.Services<typeof runtime> | RequestServices;
 
-type Program<A> = Effect.Effect<A, AppError, AppServices | CurrentSession>;
+// Program is what a server function or route describes its work as.
+export type Program<A> = Effect.Effect<
+  A,
+  AppError,
+  AppServices | CurrentSession
+>;
 
 const GENERIC_FAILURE = "Something went wrong on our side. Try again.";
 
