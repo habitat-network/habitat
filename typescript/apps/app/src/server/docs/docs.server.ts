@@ -1,6 +1,5 @@
 import { HabitatError } from "@/server/effect/errors";
 import type { HabitatClient } from "@/server/habitatClient";
-import type { GroupKind } from "@/server/groups";
 import { commentsSpaceUri } from "./comments.server";
 
 // Server-only helpers for docs, ported from Chalk: creating doc spaces,
@@ -16,53 +15,24 @@ export const RELATION_SPACE_POLICY = {
 } as const;
 export const CRDT_COLLECTION = "network.habitat.docs.crdt";
 
-// createDocSpace creates the underlying space for a new doc, branching on
-// whether the member is in org mode (currentOrg set) or personal mode.
-// client is the member's own. A legacy group's doc space is created through
-// the group's own createSpace endpoint via Atproto-Proxy; an org.atgrp
-// group's is created as the group, with the session an admin connected.
+// createDocSpace creates the underlying space for a new doc: as the group,
+// with the session an admin connected, when the member is in a group
+// (currentOrg set), else as the member. Access comes from the doc's
+// relations: sharing with everyone names the group's members space
+// (groupMembersSpace).
 export async function createDocSpace(
   client: HabitatClient,
   did: string,
   currentOrg: string | undefined,
-  kind: GroupKind = "legacy",
 ): Promise<{ uri: string; ownerDid: string }> {
-  if (currentOrg && kind === "atgrp") {
-    // Access comes from the doc's relations, as in a legacy group: sharing
-    // with everyone names the group's members space (groupMembersSpace).
-    const created = await client
-      .asDid(currentOrg)
-      .call<{ space: string }>("com.atproto.space.createSpace", "POST", {
-        spaceType: DOCS_SPACE_TYPE,
-        policy: RELATION_SPACE_POLICY,
-      });
-    return { uri: created.space, ownerDid: currentOrg };
-  }
-  if (currentOrg) {
-    // roles is empty: access is granted via explicit spaceRelation/
-    // userRelation records (the share dialog) instead of being baked in at
-    // creation time — sharing with "the whole org" means a spaceRelation
-    // naming the org's own members space as its subject (see
-    // groupMembersSpace/OrgShareControl).
-    const created = await client.call<{ uri: string }>(
-      "community.opensocial.createSpace",
-      "POST",
-      {
-        org: currentOrg,
-        type: DOCS_SPACE_TYPE,
-        policy: RELATION_SPACE_POLICY,
-        roles: [],
-      },
-      { proxy: currentOrg },
-    );
-    return { uri: created.uri, ownerDid: currentOrg };
-  }
-  const created = await client.call<{ space: string }>(
-    "com.atproto.space.createSpace",
-    "POST",
-    { spaceType: DOCS_SPACE_TYPE, policy: RELATION_SPACE_POLICY },
-  );
-  return { uri: created.space, ownerDid: did };
+  const owner = currentOrg ?? did;
+  const created = await client
+    .asDid(owner)
+    .call<{ space: string }>("com.atproto.space.createSpace", "POST", {
+      spaceType: DOCS_SPACE_TYPE,
+      policy: RELATION_SPACE_POLICY,
+    });
+  return { uri: created.space, ownerDid: owner };
 }
 
 // hasDocAccess is the one place chalk actually checks

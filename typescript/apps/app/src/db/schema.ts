@@ -220,7 +220,7 @@ export { oauthSessions, oauthStates } from "internal/oauthClient/schema";
 
 // --- Group membership (the syncer's MembershipSink, src/server/members/sink.ts)
 
-// memberships mirrors each group's community.opensocial.membership records,
+// memberships mirrors each group's org.atgrp.membership records,
 // synced from its members space: one row per (group, member), with the
 // roles the record names. It's what decides whether a member may open a
 // group's pages, so a member who leaves or is removed loses access as soon

@@ -8,7 +8,7 @@ import {
 import { network } from "api";
 import type { DelEvent, PutEvent } from "@habitat-network/jetstream";
 import { Effect } from "effect";
-import { MEMBERS_SPACE_TYPES } from "../members/sink";
+import { ATGRP_MEMBERS_SPACE_TYPE } from "../members/sink";
 import type { Domain } from "../stream/domain";
 import {
   deleteComment,
@@ -442,7 +442,7 @@ async function handleSpaceRelation(
   } catch {
     return; // subject isn't a space ref at all
   }
-  if (!MEMBERS_SPACE_TYPES.includes(subject.spaceType)) return;
+  if (subject.spaceType !== ATGRP_MEMBERS_SPACE_TYPE) return;
   await upsertDocOrgAccess(db, {
     uri,
     spaceUri,

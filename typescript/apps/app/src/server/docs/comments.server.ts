@@ -124,21 +124,12 @@ function isSpaceAlreadyExists(err: unknown): boolean {
 // setSpaceRelation requires manager on the comments space, which only its
 // owner has — so a non-owner being the first to comment on a doc shared
 // with them would otherwise fail both steps and leave them unable to
-// comment at all.
-//
-// Legacy group docs (isOrg) differ only in how the space is created: they
-// reach community.opensocial.createSpace through Atproto-Proxy as the member,
-// exactly as createDocSpace does for the doc space itself, with no roles —
-// access comes from the doc space's relations, not org membership. The
-// relations are still set as the owner, which for an org doc is the org's
-// own session (see functions.ts's managementClient): the member who
-// created the space holds nothing on it.
-// An org.atgrp group's doc creates it as the owner like a personal doc, so
-// its callers pass isOrg false.
+// comment at all. A group's doc is owned by the group, so its comments space
+// is created with the group's own session.
 export async function ensureCommentsSpace(
   client: HabitatClient,
   docId: string,
-  opts: { ownerDid: string; isOrg: boolean },
+  opts: { ownerDid: string },
 ): Promise<string | undefined> {
   const parts = parseSpaceRef(docId);
   const spaceUri = commentsSpaceUri(docId);
@@ -147,26 +138,11 @@ export async function ensureCommentsSpace(
   const ownerClient = client.asDid(opts.ownerDid);
 
   try {
-    if (opts.isOrg) {
-      await client.call(
-        "community.opensocial.createSpace",
-        "POST",
-        {
-          org: opts.ownerDid,
-          type: COMMENTS_SPACE_TYPE,
-          skey: parts.skey,
-          policy: RELATION_SPACE_POLICY,
-          roles: [],
-        },
-        { proxy: opts.ownerDid },
-      );
-    } else {
-      await ownerClient.call("com.atproto.space.createSpace", "POST", {
-        spaceType: COMMENTS_SPACE_TYPE,
-        skey: parts.skey,
-        policy: RELATION_SPACE_POLICY,
-      });
-    }
+    await ownerClient.call("com.atproto.space.createSpace", "POST", {
+      spaceType: COMMENTS_SPACE_TYPE,
+      skey: parts.skey,
+      policy: RELATION_SPACE_POLICY,
+    });
   } catch (err) {
     // Already exists is the common case on every call after the first.
     if (!isSpaceAlreadyExists(err)) {
@@ -339,12 +315,10 @@ export async function writeComment(
     anchorEnd: Uint8Array;
     quotedText?: string;
     ownerDid: string;
-    isOrg: boolean;
   },
 ): Promise<CommentView> {
   const spaceUri = await ensureCommentsSpace(client, docId, {
     ownerDid: opts.ownerDid,
-    isOrg: opts.isOrg,
   });
   if (!spaceUri) throw new Error("invalid docId");
 

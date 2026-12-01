@@ -62,7 +62,7 @@ function OrganizationsPage() {
     ]);
 
   const join = useMutation({
-    mutationFn: (i: { org: string; invite: string | null }) =>
+    mutationFn: (i: { org: string; invite: string }) =>
       acceptInvite({ data: { org: i.org, invite: i.invite } }),
     onSuccess: async (_, { org }) => {
       await refresh(org);
@@ -134,11 +134,7 @@ function OrganizationsPage() {
                     </ItemMedia>
                     <ItemContent>
                       <ItemTitle>{i.orgName ?? i.org}</ItemTitle>
-                      <ItemDescription>
-                        {i.invite
-                          ? "Join as a member"
-                          : `Join as ${i.roles.join(", ") || "member"}`}
-                      </ItemDescription>
+                      <ItemDescription>Join as a member</ItemDescription>
                     </ItemContent>
                     <ItemActions>
                       <Button
