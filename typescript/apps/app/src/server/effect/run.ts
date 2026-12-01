@@ -8,8 +8,9 @@ import {
   ManagedRuntime,
   Option,
 } from "effect";
+import { CloudflareTracer } from "@effect/platform-cloudflare";
+import { tracing } from "cloudflare:workers";
 import { useAppSession, type AppSessionData } from "@/server/session";
-import { CloudflareTracerLayer } from "./cloudflareTracer";
 import { type AppError, userMessage } from "./errors";
 import {
   IsolateLayer,
@@ -34,10 +35,18 @@ const LoggerLayer = Logger.layer([
   import.meta.env.DEV ? Logger.consolePretty() : Logger.consoleJson,
 ]);
 
+// Effect spans join the Workers trace (observability.traces in wrangler.jsonc).
+// Local runtimes (the test pool, `vite dev`) can ship a stub `tracing` without
+// withActiveSpan, which the tracer needs, so they run without it.
+const TracerLayer =
+  typeof tracing.withActiveSpan === "function"
+    ? CloudflareTracer.layer
+    : Layer.empty;
+
 // One runtime per isolate for the services that are safe to share; each run
 // gets its own request-scoped services (see ./layers.ts).
 const runtime = ManagedRuntime.make(
-  Layer.mergeAll(IsolateLayer, LoggerLayer, CloudflareTracerLayer),
+  Layer.mergeAll(IsolateLayer, LoggerLayer, TracerLayer),
 );
 
 export type AppServices =

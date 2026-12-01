@@ -112,7 +112,6 @@ None of these depend on an open decision. Items 1 and 2 are the highest payoff.
    - E5: a `Database` query helper with `DatabaseError` (40 `Effect.promise` call sites remain).
    - E8: decode `habitat.call` responses with a schema.
    - E9: retries and timeouts on idempotent reads.
-   - E6: `@effect/platform-cloudflare`'s `CloudflareTracer` (check it ships in the installed version).
 6. **`pkg/sap` onto `com.atproto.space.*` (§4.4, §9).**
    - Then remove the `network.habitat.space.*` aliases and the `IsComAtprotoRequest` output forks in pearserver.
    - Fold `remotesync` and sap's syncer into one protocol package (§4.4).
@@ -491,7 +490,6 @@ Ranked by payoff:
 | E3 | Catch-alls swallow `SessionExpired` (C11). | Narrow to `Effect.catchTag("HabitatError", …)`. Add a `PayloadTooLarge` error in place of a `HabitatError` with a fabricated 413. |
 | E4 | Request-scoped DI is hand-rolled (`withRequestServices` with manual `Exclude` typing, `services.ts:432-442`) and bypassed: `createOAuthClient(env)` and `makeHabitat(env, member)` are called directly in eight places, which is why tests need `vi.mock`. | One `RequestLayer = Layer.mergeAll(Habitat.layer, OAuth.layer)` provided per run. Add `identityResolver` and `forManager(member)` to the services. An `OrgStreams` service removes the lazy-import cycle. |
 | E5 | About 30 `Effect.promise(() => query(db))` call sites; D1 failures become untraced defects. | Keep drizzle. There is no drizzle integration in Effect v4, and `@effect/sql-d1` is marked unstable with no transactions. Add one `query(name, f)` helper over `Database` with `tryPromise`, a span and a `DatabaseError`. |
-| E6 | `cloudflareTracer.ts` (107 lines) documents its own limit: every span is a child of the invocation. | Upstream `@effect/platform-cloudflare` ships `CloudflareTracer.layer` (since 4.1.5, experimental) that fixes this. Needs a newer `@cloudflare/workers-types` than the app has, and confirmation that 4.1.7 includes it. |
 | E7 | `run.ts` passes no `AbortSignal`, logs an interrupt as an unexpected failure, and repeats the error-tag switch in `runEffect` and `runHandler`. | Pass `{ signal }` to `runPromiseExit`; check `Cause.hasInterruptsOnly`; one `AppError → {status, message, redirect?}` table. |
 | E8 | Schema covers server-fn inputs (about 50 validators) but not outputs: `habitat.call<T>` casts JSON to `T`; OAuth state is `JSON.parse(…) as`; record values are probed with `typeof` at 17 sites. | `call` takes a schema and decodes with `Schema.decodeUnknownEffect`; `Schema.fromJsonString` for OAuth state. Keep `@atproto/lex` `$safeParse` for lexicon records. |
 | E9 | No retry or timeout on Habitat calls. `groupKind` is a remote read repeated within a request. | `Effect.retry` with a `Schedule` on idempotent GETs for status 0 and 5xx; `Effect.timeout`; memoise per request with `Cache` or `Effect.cached`. |
