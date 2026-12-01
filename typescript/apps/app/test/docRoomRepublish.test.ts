@@ -50,7 +50,7 @@ it("republishes crdt and markdown under the owner's repo", async () => {
     .filter((c) => String(c[0]).includes("space.putRecord"))
     .map(
       (c) =>
-        JSON.parse(String(c[1].body)) as {
+        JSON.parse(bodyText(c[1].body)) as {
           space: string;
           repo: string;
           collection: string;
@@ -75,7 +75,7 @@ it("skips republish when the owner is unknown", async () => {
   const repos = fetchMock.mock.calls
     .filter((c) => String(c[0]).includes("space.putRecord"))
     .map(
-      (c) => JSON.parse(String(c[1].body)) as { space: string; repo: string },
+      (c) => JSON.parse(bodyText(c[1].body)) as { space: string; repo: string },
     )
     .filter((body) => body.space === uri)
     .map((body) => body.repo);
@@ -101,3 +101,11 @@ it("writes the rendered title back to the D1 index", async () => {
   await runAlarmNow(stub);
   expect((await docByUri(getDb(env), uri))?.title).toBe("Hello");
 });
+
+// bodyText reads a stubbed fetch's body, which the session host sends as
+// bytes.
+function bodyText(body: unknown): string {
+  return typeof body === "string"
+    ? body
+    : new TextDecoder().decode(body as Uint8Array);
+}

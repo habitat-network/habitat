@@ -7,16 +7,21 @@
   // One DocRoom per document: it owns the doc's Yjs state and its editors'
   // WebSockets (see src/server/docs/rooms/docRoom.ts). One OrgStream per
   // connected group: it follows the group's spaces over pear's subscribe
-  // stream and indexes them into D1 (see src/server/stream/orgStream.ts).
+  // stream and indexes them into D1 (see src/server/stream/orgStream.ts). One
+  // SessionHost per OAuth session: it holds the session's client, and every
+  // call the app makes as that session goes through it, so refresh tokens
+  // (which rotate) are only ever used from one place (src/server/sessionHost.ts).
   "durable_objects": {
     "bindings": [
       { "name": "DOC", "class_name": "DocRoom" },
       { "name": "ORG_STREAM", "class_name": "OrgStream" },
+      { "name": "SESSIONS", "class_name": "SessionHost" },
     ],
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DocRoom"] },
     { "tag": "v2", "new_sqlite_classes": ["OrgStream"] },
+    { "tag": "v3", "new_sqlite_classes": ["SessionHost"] },
   ],
   "d1_databases": [
     {

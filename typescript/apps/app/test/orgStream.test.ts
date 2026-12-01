@@ -13,6 +13,7 @@ import { AppLayer } from "@/server/effect/services";
 import { followOrg } from "@/server/stream";
 import type { OrgStream } from "@/server/stream/orgStream";
 import { TEST_DID_HEADER } from "./fakeOAuth";
+import { hostName } from "@/server/sessions";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -163,15 +164,17 @@ beforeEach(async () => {
 const run = <A, E>(effect: Effect.Effect<A, E, never | typeof AppLayer.Type>) =>
   Effect.runPromise(effect.pipe(Effect.provide(AppLayer)));
 
-// pear's socket half belongs to the stream object's I/O context, so events
-// are sent from inside it, a moment after the write's response.
+// pear's socket half belongs to the I/O context of the org's session host
+// (the object that made the subscribe call), so events are sent from inside
+// it, a moment after the write's response.
 function sendFromStream(frame: string) {
   setTimeout(
-    () => void runInDurableObject(stub(), () => socket?.send(frame)),
+    () => void runInDurableObject(host(), () => socket?.send(frame)),
     20,
   );
 }
 
+const host = () => env.SESSIONS.get(env.SESSIONS.idFromName(hostName(ORG)));
 const stub = () => env.ORG_STREAM.get(env.ORG_STREAM.idFromName(ORG));
 
 afterEach(() => stub().stopStream());

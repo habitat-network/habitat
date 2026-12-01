@@ -5,6 +5,7 @@ import {
   createOAuthClient as buildOAuthClient,
 } from "internal/oauthClient";
 import { getDb } from "@/db";
+import { managerNamespace } from "./sessions";
 
 // The app is a plain atproto OAuth client of the Habitat instance. Members
 // sign in with their own handle, and the resulting session is stored under
@@ -148,9 +149,4 @@ export function createOAuthClient(env: Env, manager?: string) {
 // through the same resolver that signs them in.
 export async function resolveIdentity(env: Env, identifier: string) {
   return createOAuthClient(env).identityResolver.resolve(identifier);
-}
-
-// managerNamespace is where the group sessions a member authorized are kept.
-export function managerNamespace(member: string): string {
-  return `manage:${member}`;
 }

@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import {
   afterAll,
   afterEach,
@@ -48,7 +49,7 @@ describe("getSpaceBlob", () => {
     );
 
     // MEMBER wrote the blob, but the group reads it.
-    const bytes = await getSpaceBlob({} as Env, SPACE, MEMBER, "bafkblob");
+    const bytes = await getSpaceBlob(env, SPACE, MEMBER, "bafkblob");
 
     expect(bytes).toEqual(new Uint8Array([1, 2, 3]));
     expect(calls).toEqual([
@@ -62,8 +63,8 @@ describe("getSpaceBlob", () => {
         HttpResponse.json({ error: "BlobNotFound" }, { status: 404 }),
       ),
     );
-    await expect(
-      getSpaceBlob({} as Env, SPACE, MEMBER, "bafkgone"),
-    ).rejects.toThrow(/404/);
+    await expect(getSpaceBlob(env, SPACE, MEMBER, "bafkgone")).rejects.toThrow(
+      /404/,
+    );
   });
 });

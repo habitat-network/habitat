@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 
 // The app's expected failures. Every server function runs as an Effect (see
 // runEffect in ./run.ts), and these are the errors it can fail with: the
@@ -117,4 +117,20 @@ export function userMessage(error: AppError): string {
     case "Redirect":
       return `Redirecting to ${error.to}`;
   }
+}
+
+// messageOf is an error's message followed by those of its causes, since
+// the OAuth client wraps what actually went wrong (a resolver failing, a
+// refused request) in a generic message of its own.
+export function messageOf(cause: unknown): string {
+  const messages: string[] = [];
+  for (let e = cause, depth = 0; e != null && depth < 5; depth++) {
+    const message =
+      Predicate.hasProperty(e, "message") && Predicate.isString(e.message)
+        ? e.message
+        : String(e);
+    if (messages.at(-1) !== message) messages.push(message);
+    e = Predicate.hasProperty(e, "cause") ? e.cause : undefined;
+  }
+  return messages.join(": ");
 }

@@ -367,8 +367,7 @@ export const listConnectedApps = createServerFn({ method: "GET" }).handler(() =>
       // would answer a call proxied through their PDS with a 401, which
       // would sign them out).
       const env = yield* AppEnv;
-      const session = yield* habitat.session(did);
-      const issuer = session.serverMetadata?.issuer;
+      const { issuer } = yield* habitat.status(did);
       if (
         issuer &&
         new URL(issuer).origin !== new URL(env.APP_HABITAT_URL).origin
