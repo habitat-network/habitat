@@ -26,33 +26,20 @@ type Groups interface {
 	AuthorizeGroupScopes(
 		ctx context.Context, group, actor syntax.DID, requested []string,
 	) ([]string, error)
+	// RecordAppAccess notes that clientID was approved to act as group with
+	// scopes, for display.
+	RecordAppAccess(
+		ctx context.Context, group syntax.DID, clientID string, scopes []string,
+	) error
 }
 
-// isGroupAccount reports whether did is a group of either kind, so signs in
-// through one of its members rather than directly.
+// isGroupAccount reports whether did is a group, so signs in through one of
+// its members rather than directly.
 func (o *OAuthServer) isGroupAccount(ctx context.Context, did syntax.DID) (bool, error) {
-	if o.groups != nil {
-		isGroup, err := o.groups.IsGroup(ctx, did)
-		if err != nil || isGroup {
-			return isGroup, err
-		}
+	if o.groups == nil {
+		return false, nil
 	}
-	return o.opensocialStore.IsOrg(ctx, did)
-}
-
-// groupProfile returns the profile of a group of either kind for the sign-in
-// page.
-func (o *OAuthServer) groupProfile(ctx context.Context, group syntax.DID) (any, error) {
-	if o.groups != nil {
-		isGroup, err := o.groups.IsGroup(ctx, group)
-		if err != nil {
-			return nil, err
-		}
-		if isGroup {
-			return o.groups.About(ctx, group)
-		}
-	}
-	return o.opensocialStore.GetProfile(ctx, group)
+	return o.groups.IsGroup(ctx, did)
 }
 
 // grantableScopes returns the scopes a session for subject may carry. A group

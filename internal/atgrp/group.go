@@ -46,11 +46,20 @@ func NewProvisioner(db *gorm.DB, store *spaces.Store, hve hive.Hive) *Provisione
 	return &Provisioner{db: db, spaces: store, hive: hve}
 }
 
+// WithTx returns a Provisioner that creates groups within tx, so a caller can
+// commit a new group together with its own writes.
+func (p *Provisioner) WithTx(tx *gorm.DB) *Provisioner {
+	return &Provisioner{db: tx, spaces: p.spaces.WithTx(tx), hive: p.hive}
+}
+
 // CreateGroupInput describes a new group. The caller has already
 // authenticated Creator and decided that they may create a group.
 type CreateGroupInput struct {
 	// Handle is the group's subdomain handle: lowercase, with no dots.
-	Handle  string
+	Handle string
+	// Creator becomes the group's admin. It is empty for a group whose first
+	// admitted member becomes its admin instead (see Store.Admit), as with an
+	// email-domain org.
 	Creator syntax.DID
 	About   atgrp_api.OrgAtgrpAbout
 	// JoinPolicy defaults to [JoinPolicyInvite].
@@ -60,8 +69,8 @@ type CreateGroupInput struct {
 // CreateGroup creates a group in one transaction, as the spec's "Creating a
 // group" describes: a DID and handle, the meta and members spaces each with a
 // policy, about and config records, an admin role that grants every
-// permission, a default member role, and a membership giving the creator the
-// admin and member roles.
+// permission, a default member role, and a membership giving the creator (if
+// any) the admin and member roles.
 //
 // The meta space is publicly readable. Both spaces are readable by every role,
 // and members may write to the members space (their confirmation lives there).
@@ -72,8 +81,10 @@ func (p *Provisioner) CreateGroup(ctx context.Context, in CreateGroupInput) (syn
 	if _, err := syntax.ParseHandle(in.Handle + ".example"); err != nil {
 		return "", identity.ErrInvalidHandle
 	}
-	if _, err := syntax.ParseDID(in.Creator.String()); err != nil {
-		return "", fmt.Errorf("invalid creator DID: %w", err)
+	if in.Creator != "" {
+		if _, err := syntax.ParseDID(in.Creator.String()); err != nil {
+			return "", fmt.Errorf("invalid creator DID: %w", err)
+		}
 	}
 	if in.About.DisplayName == "" {
 		return "", fmt.Errorf("%w: about needs a displayName", ErrInvalidRecord)

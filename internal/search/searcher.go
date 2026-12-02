@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	atgrp_policy "github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
+
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -17,14 +19,14 @@ import (
 	"github.com/habitat-network/habitat/internal/telemetry"
 )
 
-// CommunitySource lists a user's opensocial community roles.
-// [opensocial.Store] implements it.
+// CommunitySource lists the org.atgrp groups a user belongs to and their
+// roles in each. [atgrp.Store] implements it.
 type CommunitySource interface {
-	// ListMemberSpaces returns the members space of every community user
+	// MemberSpaces returns the members space of every org.atgrp group user
 	// belongs to.
-	ListMemberSpaces(ctx context.Context, user syntax.DID) ([]habitat_syntax.SpaceURI, error)
-	// GetUserRoles returns the role record keys user holds in a community.
-	GetUserRoles(ctx context.Context, orgDID syntax.DID, user syntax.DID) ([]string, error)
+	MemberSpaces(ctx context.Context, user syntax.DID) ([]habitat_syntax.SpaceURI, error)
+	// MemberRoles returns the roles user holds in group.
+	MemberRoles(ctx context.Context, group, user syntax.DID) ([]atgrp_policy.RoleID, error)
 }
 
 // RecordGetter batch-fetches records. [spaces.Store] implements it.
@@ -228,23 +230,23 @@ func (s *Searcher) allowedCollections(
 }
 
 // reader returns caller's principals: themselves, and their roles in each
-// community they belong to. Readers granted through spaceRelations are
+// group they belong to. Readers granted through spaceRelations are
 // already flattened to users in the index.
 func (s *Searcher) reader(ctx context.Context, caller syntax.DID) (Reader, error) {
 	reader := Reader{Users: []syntax.DID{caller}}
-	memberSpaces, err := s.communities.ListMemberSpaces(ctx, caller)
+	memberSpaces, err := s.communities.MemberSpaces(ctx, caller)
 	if err != nil {
-		return Reader{}, fmt.Errorf("list communities: %w", err)
+		return Reader{}, fmt.Errorf("list groups: %w", err)
 	}
 	for _, members := range memberSpaces {
-		community := members.SpaceAuthority()
-		roles, err := s.communities.GetUserRoles(ctx, community, caller)
+		group := members.SpaceAuthority()
+		roles, err := s.communities.MemberRoles(ctx, group, caller)
 		if err != nil {
-			return Reader{}, fmt.Errorf("get community roles: %w", err)
+			return Reader{}, fmt.Errorf("get group roles: %w", err)
 		}
 		for _, role := range roles {
 			reader.CommunityRoles = append(reader.CommunityRoles,
-				CommunityRole{Community: community, Role: role})
+				CommunityRole{Community: group, Role: string(role)})
 		}
 	}
 	return reader, nil

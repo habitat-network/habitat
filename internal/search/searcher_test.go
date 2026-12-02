@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	atgrp_policy "github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
+
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
@@ -22,27 +24,31 @@ const (
 	searchColl = syntax.NSID("network.habitat.note")
 )
 
-// fakeCommunities holds each user's roles in each community.
+// fakeCommunities holds each user's roles in each group.
 type fakeCommunities map[syntax.DID]map[syntax.DID][]string
 
-func (f fakeCommunities) ListMemberSpaces(
+func (f fakeCommunities) MemberSpaces(
 	_ context.Context,
 	user syntax.DID,
 ) ([]habitat_syntax.SpaceURI, error) {
 	var out []habitat_syntax.SpaceURI
-	for community := range f[user] {
+	for group := range f[user] {
 		out = append(out, habitat_syntax.ConstructSpaceURI(
-			community, "community.opensocial.members", "self"))
+			group, habitat_syntax.AtgrpMembersSpaceType, "self"))
 	}
 	return out, nil
 }
 
-func (f fakeCommunities) GetUserRoles(
+func (f fakeCommunities) MemberRoles(
 	_ context.Context,
-	community syntax.DID,
+	group syntax.DID,
 	user syntax.DID,
-) ([]string, error) {
-	return f[user][community], nil
+) ([]atgrp_policy.RoleID, error) {
+	var out []atgrp_policy.RoleID
+	for _, role := range f[user][group] {
+		out = append(out, atgrp_policy.RoleID(role))
+	}
+	return out, nil
 }
 
 // setupSearcher returns a searcher over a fresh index and spaces store, and

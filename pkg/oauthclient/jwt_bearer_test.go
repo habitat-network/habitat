@@ -18,7 +18,6 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/oauthserver"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -112,7 +111,6 @@ func setupJWTBearerTestServer(
 		noop.Meter{},
 		jwtBearerIssuer,
 		oauthserver.NewJWTBearerStore(approvedClientIDs...),
-		opensocial_testutil.NewTestStore(t).Store,
 		nil,
 		nil,
 		nil,

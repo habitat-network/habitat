@@ -14,11 +14,8 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway/mcpgatewaytest"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/pearserver"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
-	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // mcpOAuthCallback plays the authorization server redirecting the member's
@@ -39,8 +36,7 @@ func mcpOAuthCallback(
 func TestServer_AddServerRejectionSaysWhy(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 	body, err := json.Marshal(habitat.NetworkHabitatMcpAddServerInput{
 		Org: orgDID, Name: "docs", Url: "not-a-url", AuthType: "manual",
 	})
@@ -60,8 +56,7 @@ func TestServer_AddServer(t *testing.T) {
 
 	t.Run("requires mcp.configure", func(t *testing.T) {
 		ts := newOpenSocialServer(t, alice)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 		var out habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
 			ts.Server.AddServer,
@@ -75,8 +70,7 @@ func TestServer_AddServer(t *testing.T) {
 
 	t.Run("rejects an invalid url", func(t *testing.T) {
 		ts := newOpenSocialServer(t, admin)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 		var out habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
 			ts.Server.AddServer,
@@ -90,8 +84,7 @@ func TestServer_AddServer(t *testing.T) {
 
 	t.Run("rejects an oauth server pear can't register with", func(t *testing.T) {
 		ts := newOpenSocialServer(t, admin)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 		noDCR := mcpgatewaytest.New(t, mcpgatewaytest.WithoutDCR())
 		var out habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
@@ -117,8 +110,7 @@ func TestServer_AddServer(t *testing.T) {
 
 	t.Run("admin adds an oauth server", func(t *testing.T) {
 		ts := newOpenSocialServer(t, admin)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 		var addOut habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
 			ts.Server.AddServer,
@@ -141,8 +133,7 @@ func TestServer_AddServer(t *testing.T) {
 
 	t.Run("admin adds a manual server", func(t *testing.T) {
 		ts := newOpenSocialServer(t, admin)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 		var addOut habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
 			ts.Server.AddServer,
@@ -166,13 +157,8 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 
 	t.Run("member lists servers, authorizes and disconnects", func(t *testing.T) {
 		adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
-		orgDID, err := adminTS.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
-		require.NoError(
-			t, adminTS.OpenSocialStore.AssignRoles(
-				t.Context(), syntax.DID(orgDID), alice, []string{"member"},
-			),
-		)
+		orgDID := newTestGroup(t, adminTS, "acme", admin)
+		admitToGroup(t, adminTS, orgDID, alice)
 
 		var addOut habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
@@ -237,8 +223,7 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 
 	t.Run("non-member cannot list", func(t *testing.T) {
 		ts := newOpenSocialServer(t, alice)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 		var out habitat.NetworkHabitatMcpListServersOutput
 		code := client.Query(
 			ts.Server.ListServers, url.Values{"org": []string{orgDID}}, &out,
@@ -263,8 +248,7 @@ func TestServer_McpOAuthCallback(t *testing.T) {
 func TestServer_StartAuthorization_NotFound(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	var startOut habitat.NetworkHabitatMcpStartAuthorizationOutput
 	code := client.Procedure(
@@ -281,8 +265,7 @@ func TestServer_RemoveServer(t *testing.T) {
 
 	t.Run("admin removes a server", func(t *testing.T) {
 		ts := newOpenSocialServer(t, admin)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 		var addOut habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
 			ts.Server.AddServer,
@@ -314,8 +297,7 @@ func TestServer_RemoveServer(t *testing.T) {
 
 	t.Run("non-admin cannot remove", func(t *testing.T) {
 		ts := newOpenSocialServer(t, alice)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 		var out struct{}
 		code := client.Procedure(
 			ts.Server.RemoveServer,
@@ -331,13 +313,8 @@ func TestServer_ManualServer(t *testing.T) {
 
 	t.Run("members see it connected, with nothing to authorize", func(t *testing.T) {
 		adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
-		orgDID, err := adminTS.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
-		require.NoError(
-			t, adminTS.OpenSocialStore.AssignRoles(
-				t.Context(), syntax.DID(orgDID), alice, []string{"member"},
-			),
-		)
+		orgDID := newTestGroup(t, adminTS, "acme", admin)
+		admitToGroup(t, adminTS, orgDID, alice)
 
 		var addOut habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
@@ -400,13 +377,8 @@ func TestServer_ManualServer(t *testing.T) {
 func TestServer_TokenServer(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
-	orgDID, err := adminTS.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
-	require.NoError(
-		t, adminTS.OpenSocialStore.AssignRoles(
-			t.Context(), syntax.DID(orgDID), alice, []string{"member"},
-		),
-	)
+	orgDID := newTestGroup(t, adminTS, "acme", admin)
+	admitToGroup(t, adminTS, orgDID, alice)
 
 	// The GitHub preset needs no OAuth client, since members bring tokens.
 	var addOut habitat.NetworkHabitatMcpAddServerOutput
@@ -461,21 +433,10 @@ func TestServer_TokenServer(t *testing.T) {
 func TestServer_McpSearch(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	fake := mcpgatewaytest.New(t)
-	adminTS, aliceTS, sp := newSharedOpenSocialServers(t)
-	orgDID, err := adminTS.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
-	require.NoError(t, adminTS.OpenSocialStore.AssignRoles(
-		t.Context(), syntax.DID(orgDID), alice, []string{"member"},
-	))
-	// alice's servers are only listed once she has joined: written her own
-	// record into the org's members space, as accepting an invite does.
-	_, _, err = sp.PutRecord(
-		t.Context(),
-		habitat_syntax.ConstructSpaceURI(syntax.DID(orgDID), opensocial.MembersSpaceType, "self"),
-		alice, "community.opensocial.acceptance", "self",
-		spaces_testutil.MustMarshalRecord(t, map[string]any{"updatedAt": "2024-01-01T00:00:00Z"}),
-	)
-	require.NoError(t, err)
+	adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
+	orgDID := newTestGroup(t, adminTS, "acme", admin)
+	// alice has joined the group, as accepting an invite does.
+	admitToGroup(t, adminTS, orgDID, alice)
 	for _, server := range []habitat.NetworkHabitatMcpAddServerInput{
 		{Org: orgDID, Name: "Linear", Url: fake.URL, AuthType: "oauth"},
 		{Org: orgDID, Name: "docs", Url: "https://mcp.example.com/mcp", AuthType: "manual"},
@@ -547,20 +508,10 @@ func TestServer_McpSearch(t *testing.T) {
 func TestServer_McpDebug(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	fake := mcpgatewaytest.New(t)
-	adminTS, aliceTS, sp := newSharedOpenSocialServers(t)
-	orgDID, err := adminTS.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
-	require.NoError(t, adminTS.OpenSocialStore.AssignRoles(
-		t.Context(), syntax.DID(orgDID), alice, []string{"member"},
-	))
-	// alice has joined the org, as accepting an invite does.
-	_, _, err = sp.PutRecord(
-		t.Context(),
-		habitat_syntax.ConstructSpaceURI(syntax.DID(orgDID), opensocial.MembersSpaceType, "self"),
-		alice, "community.opensocial.acceptance", "self",
-		spaces_testutil.MustMarshalRecord(t, map[string]any{"updatedAt": "2024-01-01T00:00:00Z"}),
-	)
-	require.NoError(t, err)
+	adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
+	orgDID := newTestGroup(t, adminTS, "acme", admin)
+	// alice has joined the group, as accepting an invite does.
+	admitToGroup(t, adminTS, orgDID, alice)
 	var addOut habitat.NetworkHabitatMcpAddServerOutput
 	require.Equal(t, http.StatusOK, client.Procedure(
 		adminTS.Server.AddServer,

@@ -22,7 +22,7 @@ import (
 
 type noOrgs struct{}
 
-func (noOrgs) ListMemberSpaces(
+func (noOrgs) MemberSpaces(
 	context.Context,
 	syntax.DID,
 ) ([]habitat_syntax.SpaceURI, error) {

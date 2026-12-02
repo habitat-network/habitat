@@ -10,7 +10,6 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/opensocial"
 )
 
 // ListSearchCollections implements network.habitat.search.listCollections.
@@ -36,7 +35,6 @@ func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Reques
 		w,
 		org,
 		credInfo.Subject,
-		searchConfigureAction,
 		"network.habitat.search.listCollections",
 	) {
 		return
@@ -81,7 +79,6 @@ func (p *PearServer) AddSearchCollection(w http.ResponseWriter, r *http.Request)
 		w,
 		org,
 		credInfo.Subject,
-		searchConfigureAction,
 		"network.habitat.search.addCollection",
 	) {
 		return
@@ -119,7 +116,6 @@ func (p *PearServer) RemoveSearchCollection(w http.ResponseWriter, r *http.Reque
 		w,
 		org,
 		credInfo.Subject,
-		searchConfigureAction,
 		"network.habitat.search.removeCollection",
 	) {
 		return
@@ -129,11 +125,6 @@ func (p *PearServer) RemoveSearchCollection(w http.ResponseWriter, r *http.Reque
 		return
 	}
 }
-
-// searchConfigureAction is the action required to configure an org's search.
-// Search configuration has no action of its own; it is part of configuring
-// the community.
-const searchConfigureAction = opensocial.ActionCommunityConfigure
 
 func nsidStrings(nsids []syntax.NSID) []string {
 	out := make([]string, len(nsids))

@@ -16,7 +16,6 @@ import (
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/fgastore"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/search/searchtest"
@@ -46,8 +45,6 @@ func setupReindex(t *testing.T) *reindexTest {
 	t.Cleanup(func() { _ = fga.Close() })
 	store := spaces_testutil.NewTestStore(t,
 		spaces_testutil.WithDB(gdb), spaces_testutil.WithFGA(fga))
-	social := opensocial_testutil.NewTestStore(t,
-		opensocial_testutil.WithDB(gdb), opensocial_testutil.WithSpaceStore(store))
 	space, err := store.CreateSpace(
 		t.Context(),
 		searchOrg,
@@ -56,7 +53,7 @@ func setupReindex(t *testing.T) *reindexTest {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	permStore := perms.NewStore(gdb, store, fga, social)
+	permStore := perms.NewStore(gdb, store, fga, atgrp.NewStore(gdb, store))
 	_, enforcer, err := policies.NewHosted(
 		store, memberspace.NewStore(gdb), permStore, managedspace.Disabled{},
 		atgrp.NewStore(gdb, store), "did:plc:host")

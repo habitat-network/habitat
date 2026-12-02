@@ -6,9 +6,10 @@ import (
 )
 
 // Profile carries account metadata a login provider learned while completing
-// Exchange (e.g. Google's account name/picture). Used to seed a first-time
-// member's community.opensocial.memberProfile record. The zero value means
-// the provider has nothing to offer.
+// Exchange (e.g. Google's account name/picture). The zero value means the
+// provider has nothing to offer. Nothing stores it yet: org.atgrp keeps no
+// per-group member profile, and pear hosts no public repo to hold an
+// app.bsky.actor.profile for an email-provisioned member.
 type Profile struct {
 	Name    string
 	Picture string

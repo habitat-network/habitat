@@ -1,5 +1,5 @@
 // Package searchconfig stores how each org's collections are searched, as
-// network.habitat.search.config records in the org's opensocial members
+// network.habitat.search.config records in the org's org.atgrp members
 // space, keyed by collection NSID. A collection with a record is surfaced in
 // search results for the spaces the org owns; [DefaultCollections] are
 // surfaced for every org without one.
@@ -16,7 +16,6 @@ import (
 	"github.com/ipfs/go-cid"
 
 	habitat_api "github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -82,7 +81,7 @@ func (s *Store) Defaults() []syntax.NSID {
 }
 
 func space(org syntax.DID) habitat_syntax.SpaceURI {
-	return habitat_syntax.ConstructSpaceURI(org, opensocial.MembersSpaceType, "self")
+	return habitat_syntax.ConstructSpaceURI(org, habitat_syntax.AtgrpMembersSpaceType, "self")
 }
 
 // Add surfaces collection in org's search results by writing its config

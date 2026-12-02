@@ -20,7 +20,6 @@ import (
 	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/oauthserver"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
@@ -44,11 +43,6 @@ func TestValidator(t *testing.T) {
 	t.Cleanup(func() { _ = fga.Close() })
 
 	sp := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga))
-	os := opensocial_testutil.NewTestStore(
-		t,
-		opensocial_testutil.WithDB(db),
-		opensocial_testutil.WithSpaceStore(sp),
-	)
 
 	oauth, err := oauthserver.NewOAuthServer(
 		encrypt.TestKey,
@@ -59,7 +53,6 @@ func TestValidator(t *testing.T) {
 		noop.Meter{},
 		"https://issuer.com",
 		nil,
-		os.Store,
 		nil,
 		nil,
 		nil,
@@ -67,7 +60,7 @@ func TestValidator(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	ps := perms.NewStore(db, sp, fga, os)
+	ps := perms.NewStore(db, sp, fga, nil)
 
 	_, enforcer, err := policies.NewHosted(
 		sp, memberspace.NewStore(db), ps, managedspace.Disabled{},
