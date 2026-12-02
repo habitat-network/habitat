@@ -3,7 +3,7 @@
 // subscriber may read, so apps follow permissioned data without each running
 // their own sync of every space and repo.
 //
-// It is modeled on Jetstream (external/jetstream, internal/subscribe), adapted
+// It is modeled on Jetstream (external/jetstream-spaces), adapted
 // to spaces' permissioned data:
 //
 //   - The log is the spaces store's event log ([spaces.Store.ListEvents]):

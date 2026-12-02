@@ -1,5 +1,5 @@
-[submodule "external/opensocial-proposal"]
-	path = external/opensocial-proposal
+[submodule "external/atgrp-spec"]
+	path = external/atgrp-spec
 	url = https://tangled.org/atmospheregroups.org/spec
 [submodule "external/atproto-proposals"]
 	path = external/atproto-proposals
@@ -7,13 +7,13 @@
 [submodule "external/effect"]
 	path = external/effect
 	url = https://github.com/Effect-TS/effect.git
-[submodule "external/jetstream"]
-	path = external/jetstream
-	url = https://github.com/bluesky-social/jetstream
 [submodule "external/atproto"]
 	path = external/atproto
 	url = https://github.com/bluesky-social/atproto
-	branch = permissioned-data
+	branch = main
 [submodule "external/group-host"]
 	path = external/group-host
 	url = https://github.com/bluesky-social/group-host
+[submodule "external/jetstream-spaces"]
+	path = external/jetstream-spaces
+	url = https://github.com/bluesky-social/jetstream-spaces
