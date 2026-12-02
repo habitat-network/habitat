@@ -3,8 +3,8 @@
 // Each indexed document carries its space's [Access]: who its permission
 // records let read it. That is the readers the space's policy lists (for
 // relationspace, flattening network.habitat.relationship.userRelation and
-// spaceRelation records), and the community roles in
-// community.opensocial.access. A query runs as a [Reader] and
+// spaceRelation records), and the org.atgrp group roles its policy grants
+// read. A query runs as a [Reader] and
 // only matches documents whose Access includes one of the reader's
 // principals, so the index enforces read permission itself. Callers still
 // hydrate hits from the spaces store, which is the source of truth for the
@@ -51,8 +51,8 @@ type BlobText struct {
 	Text string
 }
 
-// CommunityRole names the members of an opensocial community holding the
-// community.opensocial.role with record key Role.
+// CommunityRole names the members of an org.atgrp group holding the role
+// with ID Role.
 type CommunityRole struct {
 	Community syntax.DID
 	Role      string
@@ -68,10 +68,9 @@ type Principals struct {
 // Access is who may read a space's documents.
 type Access struct {
 	// Principals granted read: the readers the space's policy lists, and the
-	// community roles in its
-	// community.opensocial.access record.
+	// group roles it grants read.
 	Principals
-	// Public is set when anyone may read, as with an opensocial about space.
+	// Public is set when anyone may read, as with a public-read space.
 	Public bool
 }
 

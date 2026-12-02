@@ -92,9 +92,11 @@ func (p *PearServer) requireAdmin(
 	return true
 }
 
-// isMember reports whether did is a member of org: it holds a role in a legacy
-// opensocial community, or is a member of an org.atgrp group.
-func (p *PearServer) isMember(ctx context.Context, org, did syntax.DID) (bool, error) {
+// isLegacyMember reports whether did is a member of org: it holds a role in
+// the legacy opensocial community, or is a member of the org.atgrp group. Only
+// the legacy community.opensocial endpoints use it; they go with the legacy
+// model.
+func (p *PearServer) isLegacyMember(ctx context.Context, org, did syntax.DID) (bool, error) {
 	roles, err := p.opensocialStore.GetUserRoles(ctx, org, did)
 	if err != nil {
 		return false, fmt.Errorf("get user roles: %w", err)
@@ -102,26 +104,18 @@ func (p *PearServer) isMember(ctx context.Context, org, did syntax.DID) (bool, e
 	if len(roles) > 0 {
 		return true, nil
 	}
-	if p.groups == nil {
-		return false, nil
-	}
-	member, err := p.groups.IsMember(ctx, org, did)
-	if err != nil {
-		return false, fmt.Errorf("check group member: %w", err)
-	}
-	return member, nil
+	return p.isMember(ctx, org, did)
 }
 
-// requireMember validates that caller is a member of the community or
-// org.atgrp group, writing an appropriate error response and returning false
-// if not.
-func (p *PearServer) requireMember(
+// requireLegacyMember is requireMember for the legacy community.opensocial
+// endpoints, accepting a legacy community member too (see isLegacyMember).
+func (p *PearServer) requireLegacyMember(
 	ctx context.Context,
 	w http.ResponseWriter,
 	org syntax.DID,
 	caller syntax.DID,
 ) bool {
-	member, err := p.isMember(ctx, org, caller)
+	member, err := p.isLegacyMember(ctx, org, caller)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, err)
 		return false
@@ -157,7 +151,7 @@ func (p *PearServer) requireSpaceAuthority(
 		}
 		return true
 	}
-	return p.requireMember(ctx, w, org, credInfo.Subject)
+	return p.requireLegacyMember(ctx, w, org, credInfo.Subject)
 }
 
 // requireAction validates that caller is authorized to perform action in
@@ -181,47 +175,6 @@ func (p *PearServer) requireAction(
 		httpx.WriteUnauthorized(
 			ctx, w,
 			fmt.Sprintf("caller is not authorized to perform the %q action", action),
-			nil,
-		)
-		return false
-	}
-	return true
-}
-
-// requireConfigure validates that caller may call method, one of Habitat's
-// group configuration methods, for org: in an org.atgrp group their roles must
-// grant method's rpc: permission, and in a legacy group they must hold a role
-// bound to action. It writes an appropriate error response and returns false
-// if not.
-func (p *PearServer) requireConfigure(
-	ctx context.Context,
-	w http.ResponseWriter,
-	org syntax.DID,
-	caller syntax.DID,
-	action opensocial.Action,
-	method syntax.NSID,
-) bool {
-	if p.groups == nil {
-		return p.requireAction(ctx, w, org, caller, action)
-	}
-	group, err := p.groups.IsGroup(ctx, org)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("check group: %w", err))
-		return false
-	}
-	if !group {
-		return p.requireAction(ctx, w, org, caller, action)
-	}
-	ok, err := p.groups.AllowsMethod(ctx, org, caller, method)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("check group permission: %w", err))
-		return false
-	}
-	annotateAuthz(ctx, org, "rpc:"+method.String(), ok)
-	if !ok {
-		httpx.WriteUnauthorized(
-			ctx, w,
-			fmt.Sprintf("caller's roles do not grant %s", method),
 			nil,
 		)
 		return false

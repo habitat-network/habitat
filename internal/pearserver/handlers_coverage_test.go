@@ -390,8 +390,7 @@ func TestServer_HandlerValidationErrors(t *testing.T) {
 
 func TestServer_LlmAuthenticationErrors(t *testing.T) {
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	do := func(server *pearserver_testutil.TestServer, method, path, body string) int {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -422,8 +421,7 @@ func TestServer_LlmAuthenticationErrors(t *testing.T) {
 func TestServer_LlmUpdateConnectionNotFound(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	var out struct{}
 	code := client.Procedure(

@@ -57,7 +57,6 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		noop.Meter{},
 		mcpTestOrigin,
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,

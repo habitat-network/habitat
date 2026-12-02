@@ -78,10 +78,10 @@ type flow struct {
 	Verifier   string
 }
 
-// OrgMemberships lists the orgs a user belongs to, by their members spaces.
-// See opensocial.Store for the concrete implementation.
+// OrgMemberships lists the org.atgrp groups a user belongs to, by their
+// members spaces. [atgrp.Store] implements it.
 type OrgMemberships interface {
-	ListMemberSpaces(ctx context.Context, user syntax.DID) ([]habitat_syntax.SpaceURI, error)
+	MemberSpaces(ctx context.Context, user syntax.DID) ([]habitat_syntax.SpaceURI, error)
 }
 
 // Store manages org MCP server configuration and members' connections to
@@ -519,7 +519,7 @@ func (s *store) ListConnectedServers(
 	did syntax.DID,
 	orgID syntax.DID,
 ) ([]*Server, error) {
-	memberSpaces, err := s.orgs.ListMemberSpaces(ctx, did)
+	memberSpaces, err := s.orgs.MemberSpaces(ctx, did)
 	if err != nil {
 		return nil, fmt.Errorf("list member spaces: %w", err)
 	}

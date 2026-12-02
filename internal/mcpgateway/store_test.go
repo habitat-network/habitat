@@ -31,7 +31,7 @@ var (
 // fakeOrgs makes every user but nobody a member of org.
 type fakeOrgs struct{}
 
-func (fakeOrgs) ListMemberSpaces(
+func (fakeOrgs) MemberSpaces(
 	_ context.Context,
 	user syntax.DID,
 ) ([]habitat_syntax.SpaceURI, error) {

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -26,7 +25,6 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -141,8 +139,7 @@ type OAuthServer struct {
 	sessionStore sessions.Store
 
 	// issuer origin (https URL, no path) the discovery metadata is built from.
-	issuer          string
-	opensocialStore *opensocial.Store
+	issuer string
 	// groups serves Atmosphere Groups; nil when a server has none.
 	groups Groups
 	// groupCreator creates groups for prompt=create; nil turns it off.
@@ -194,7 +191,6 @@ func NewOAuthServer(
 	meter metric.Meter,
 	issuer string,
 	approvedJwtBearerClients ApprovedClientStore,
-	opensocialStore *opensocial.Store,
 	groups Groups,
 	groupCreator GroupCreator,
 	emailResolver EmailIdentityResolver,
@@ -261,16 +257,15 @@ func NewOAuthServer(
 			compose.RFC7523AssertionGrantFactory,
 			compose.PushedAuthorizeHandlerFactory,
 		),
-		loginRouter:     loginRouter,
-		sessionStore:    cookieStore,
-		directory:       directory,
-		storage:         storage,
-		issuer:          issuer,
-		opensocialStore: opensocialStore,
-		groups:          groups,
-		groupCreator:    groupCreator,
-		emailResolver:   emailResolver,
-		loginHint:       loginHint,
+		loginRouter:   loginRouter,
+		sessionStore:  cookieStore,
+		directory:     directory,
+		storage:       storage,
+		issuer:        issuer,
+		groups:        groups,
+		groupCreator:  groupCreator,
+		emailResolver: emailResolver,
+		loginHint:     loginHint,
 	}, nil
 }
 
@@ -720,16 +715,16 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.GetGrantTypes().ExactOne("authorization_code") {
 		subjectDID := syntax.DID(req.GetSession().GetSubject())
-		isOpensocialOrg, err := o.opensocialStore.IsOrg(ctx, subjectDID)
+		isGroup, err := o.isGroupAccount(ctx, subjectDID)
 		if err != nil {
 			logError(ctx, err)
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check opensocial org: %w", err))
+			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group: %w", err))
 			return
 		}
-		if isOpensocialOrg {
+		if isGroup {
 			clientID := req.GetClient().GetID()
 			grantedScopes := []string(req.GetGrantedScopes())
-			if err := o.opensocialStore.GrantAppAccess(
+			if err := o.groups.RecordAppAccess(
 				ctx, subjectDID, clientID, grantedScopes,
 			); err != nil {
 				logError(ctx, err)
@@ -1040,7 +1035,7 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 	}
 	orgDID := syntax.DID(requester.GetSession().GetSubject())
 	if r.Method == http.MethodGet {
-		profile, err := o.groupProfile(ctx, orgDID)
+		profile, err := o.groups.About(ctx, orgDID)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get profile: %w", err))
 			return
@@ -1095,32 +1090,17 @@ func (o *OAuthServer) requireGroupAuthorizer(
 		httpx.WriteUnauthorized(ctx, w, "sign in with an admin account", nil)
 		return false
 	}
-	if o.groups != nil {
-		isGroup, err := o.groups.IsGroup(ctx, group)
-		if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group: %w", err))
-			return false
-		}
-		if isGroup {
-			member, err := o.groups.IsMember(ctx, group, authorizer)
-			if err != nil {
-				httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check membership: %w", err))
-				return false
-			}
-			if !member {
-				httpx.WriteUnauthorized(ctx, w, "not a member of this group", nil)
-			}
-			return member
-		}
+	if o.groups == nil {
+		httpx.WriteUnauthorized(ctx, w, "not a group", nil)
+		return false
 	}
-	roles, err := o.opensocialStore.GetUserRoles(ctx, group, authorizer)
+	member, err := o.groups.IsMember(ctx, group, authorizer)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get user roles: %w", err))
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check membership: %w", err))
 		return false
 	}
-	if !slices.Contains(roles, opensocial.AdminRoleRkey) {
-		httpx.WriteUnauthorized(ctx, w, "not an admin of this org", nil)
-		return false
+	if !member {
+		httpx.WriteUnauthorized(ctx, w, "not a member of this group", nil)
 	}
-	return true
+	return member
 }

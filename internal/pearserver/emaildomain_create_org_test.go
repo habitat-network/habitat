@@ -37,11 +37,6 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		org := syntax.DID(out.Org)
 
-		isOrg, err := ts.OpenSocialStore.IsOrg(t.Context(), org)
-		require.NoError(t, err)
-		require.True(t, isOrg)
-		// It is an org.atgrp group from the start: the legacy migration has
-		// already run, so it wouldn't convert an org created after it.
 		groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
 		isGroup, err := groups.IsGroup(t.Context(), org)
 		require.NoError(t, err)
@@ -50,10 +45,14 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{atgrp.MemberRole}, defaults)
 
-		// The caller is not made a member; the first email sign-in will be admin.
-		roles, err := ts.OpenSocialStore.GetUserRoles(t.Context(), org, alice)
+		// Nobody is a member yet, not even the caller: the first email sign-in
+		// will be admin.
+		member, err := groups.IsMember(t.Context(), org, alice)
 		require.NoError(t, err)
-		require.Empty(t, roles)
+		require.False(t, member)
+		about, err := groups.About(t.Context(), org)
+		require.NoError(t, err)
+		require.Equal(t, "acme", about.DisplayName)
 
 		mapped, method, ok, err := ts.EmailDomainStore.LookupDomain(t.Context(), "acme.com")
 		require.NoError(t, err)
