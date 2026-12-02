@@ -39,9 +39,11 @@ import { acceptInvite, disconnectOrg, leaveGroup } from "@/server/fns/groups";
 // docs and files work), and can be connected or disconnected here.
 
 export const Route = createFileRoute("/_member/organizations")({
+  // The groups are read fresh: a group page that found its credential gone
+  // sends the member here, and the cached list still calls it connected.
   loader: ({ context }) =>
     Promise.all([
-      context.queryClient.ensureQueryData(myGroupsQuery),
+      context.queryClient.fetchQuery({ ...myGroupsQuery, staleTime: 0 }),
       context.queryClient.ensureQueryData(myInvitesQuery),
     ]),
   component: OrganizationsPage,
