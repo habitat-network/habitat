@@ -17,12 +17,12 @@ import (
 
 var (
 	// ErrInvalidDelegationToken means a delegation token is malformed, badly
-	// signed, expired, or for another space. getSpaceCredential answers it
+	// signed, expired, or for another space. authorizeSpaceSync answers it
 	// with InvalidDelegationToken.
 	ErrInvalidDelegationToken = errors.New("invalid delegation token")
 )
 
-// DelegationTokenVerifier verifies the delegation tokens getSpaceCredential
+// DelegationTokenVerifier verifies the delegation tokens authorizeSpaceSync
 // takes in its request body: a user's (or this host's, for #habitat) signed
 // statement that it is acting for the space's credential request.
 type DelegationTokenVerifier struct {

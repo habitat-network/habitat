@@ -147,7 +147,7 @@ func (e *Engine) Track(
 // spaceRev and prevSpaceRev are the space host's revision sequence for the
 // write (empty from a host that predates it); a prevSpaceRev we don't hold
 // means we missed a notification, and the space is caught up with
-// listRepos?since.
+// listWriters?cursor.
 func (e *Engine) NotifyWrite(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
@@ -230,7 +230,7 @@ func (e *Engine) observeHead(
 // Check is the backfill-crawl counterpart of NotifyWrite: crawl re-lists every
 // tracked space's repos on each pass (a finished crawl restarts from the top),
 // so this is called for every repo on every recrawl with the rev/hash
-// listRepos already reported — no extra request. It is the periodic sweep the
+// listWriters already reported — no extra request. It is the periodic sweep the
 // permissioned-data protocol names as the counterpart to best-effort
 // notifications: a notifyWrite that never arrives leaves a repo settled at a
 // stale rev with nothing else scheduled to advance it, and Check is what

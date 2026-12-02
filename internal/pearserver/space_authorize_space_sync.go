@@ -20,7 +20,7 @@ import (
 const maxNotifyTokenLen = 512
 
 // AuthorizeSpaceSync handles com.atproto.space.authorizeSpaceSync: it issues a
-// space credential, as getSpaceCredential does, and optionally registers a
+// space credential and optionally registers a
 // webhook to be told about changes to the space for as long as the credential
 // is valid. Before registering, the host calls the endpoint's
 // confirmRegistration, so a caller can't point notifications at a service that
@@ -50,7 +50,6 @@ func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) 
 		credentialKey:     input.CredentialKey,
 		delegationToken:   input.DelegationToken,
 		clientAttestation: input.ClientAttestation,
-		userNotAuthorized: "AccountNotAuthorized",
 	})
 	if !ok {
 		return

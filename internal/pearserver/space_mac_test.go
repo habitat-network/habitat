@@ -13,7 +13,7 @@ import (
 	"github.com/ipfs/go-cid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
@@ -109,7 +109,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		repo syntax.DID,
 		keyShare string,
 		secret []byte,
-		commit *habitat.NetworkHabitatSpaceDefsCommit,
+		commit *comatproto.ComAtprotoSpaceDefsCommit,
 	) {
 		t.Helper()
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -128,16 +128,16 @@ func TestServer_SpaceMACs(t *testing.T) {
 		t.Run("getLatestCommit MACs the commit for "+name, func(t *testing.T) {
 			header, keyShare, secret := encapsulate(t, tc.kem, spacecommit.CommitMACType)
 			w := macCall(t, credTS.Server.GetLatestCommit, repoParams(tc.repo), header)
-			var out habitat.NetworkHabitatSpaceGetLatestCommitOutput
+			var out comatproto.ComAtprotoSpaceGetLatestCommitOutput
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
-			verifyCommit(t, w, tc.repo, keyShare, secret, out.Commit)
+			verifyCommit(t, w, tc.repo, keyShare, secret, &out.Commit)
 		})
 	}
 
 	t.Run("listRepoOps MACs the head commit", func(t *testing.T) {
 		header, keyShare, secret := encapsulate(t, ts.HostKEMKey, spacecommit.CommitMACType)
 		w := macCall(t, credTS.Server.ListRepoOps, repoParams(owner), header)
-		var out habitat.NetworkHabitatSpaceListRepoOpsOutput
+		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
 	})
@@ -149,7 +149,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		params.Set("limit", "1")
 		w := macCall(t, credTS.Server.ListRepoOps, params, header)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out habitat.NetworkHabitatSpaceListRepoOpsOutput
+		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		require.NotEmpty(t, out.Cursor)
 		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
@@ -172,7 +172,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		params.Set("rkey", "k1")
 		w := macCall(t, credTS.Server.GetRecord, params, header)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out habitat.NetworkHabitatSpaceGetRecordOutput
+		var out comatproto.ComAtprotoSpaceGetRecordOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		require.Equal(t, recordCID.String(), out.Cid)
 		require.NoError(t, spacecommit.VerifyRecordMAC(
@@ -211,8 +211,8 @@ func TestServer_SpaceMACs(t *testing.T) {
 
 		header, keyShare, secret := encapsulate(t, ts.HostKEMKey, spacecommit.CommitMACType)
 		w = macCall(t, ts.Server.GetLatestCommit, repoParams(owner), header)
-		var out habitat.NetworkHabitatSpaceGetLatestCommitOutput
+		var out comatproto.ComAtprotoSpaceGetLatestCommitOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
-		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
+		verifyCommit(t, w, owner, keyShare, secret, &out.Commit)
 	})
 }

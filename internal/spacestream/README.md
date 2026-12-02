@@ -186,7 +186,7 @@ past them.
 ### External writers
 
 Members whose repos live on their own PDS only report writes through
-`notifyWrite`. That handler queues the writer on `internal/remotesync`, which
+`com.atproto.space.notifyRepoUpdate`. That handler queues the writer on `internal/remotesync`, which
 (as the space authority, with a self-minted space credential) pulls the ops
 with `listRepoOps`, verifies them against the writer's MAC-authenticated commit
 (LtHash), stores them in `space_remote_records`, and notifies the broadcaster.

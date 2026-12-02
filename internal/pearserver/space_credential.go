@@ -2,14 +2,12 @@ package pearserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 
-	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/httpsig"
@@ -20,38 +18,12 @@ import (
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
-func (p *PearServer) GetSpaceCredential(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	var input habitat.NetworkHabitatSpaceGetSpaceCredentialInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
-		return
-	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, input.Space, "space uri")
-	if !ok {
-		return
-	}
-	token, ok := p.issueCredential(ctx, w, spaceURI, credentialRequest{
-		credentialKey:     input.CredentialKid,
-		delegationToken:   input.DelegationToken,
-		clientAttestation: input.ClientAttestation,
-		userNotAuthorized: "UserNotAuthorized",
-	})
-	if !ok {
-		return
-	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{Credential: token})
-}
-
-// credentialRequest is what getSpaceCredential and authorizeSpaceSync share.
+// credentialRequest is the credential half of an authorizeSpaceSync request.
 type credentialRequest struct {
 	// credentialKey is the did:key the credential is bound to.
 	credentialKey     string
 	delegationToken   string
 	clientAttestation string
-	// userNotAuthorized is the error name answered when the delegation token's
-	// user may not read the space, which the two endpoints spell differently.
-	userNotAuthorized string
 }
 
 // issueCredential authorizes req under the space's policy and mints the
@@ -134,7 +106,7 @@ func (p *PearServer) issueCredential(
 				http.StatusBadRequest,
 			)
 		case identified:
-			httpx.WriteError(ctx, w, req.userNotAuthorized, "", http.StatusBadRequest)
+			httpx.WriteError(ctx, w, "AccountNotAuthorized", "", http.StatusBadRequest)
 		default:
 			// Answering SpaceNotFound doesn't reveal whether the space exists.
 			httpx.WriteSpaceNotFound(ctx, w, errors.New("delegation token required"))

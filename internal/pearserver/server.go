@@ -46,15 +46,14 @@ type PearServer struct {
 	validator authn.RequestValidator
 	decoder   *schema.Decoder
 
-	// delegations verifies the delegation tokens getSpaceCredential takes in
+	// delegations verifies the delegation tokens authorizeSpaceSync takes in
 	// its request body.
 	delegations *authn.DelegationTokenVerifier
 	// credentialRevocations stores the credential jtis space authorities
 	// revoke through notifyCredentialsRevoked.
 	credentialRevocations *authn.CredentialRevocations
 
-	// dir resolves identities named by the service identifiers
-	// registerNotify accepts, to find the endpoint to deliver to.
+	// dir resolves members' identities, e.g. their handles for getProfiles.
 	dir identity.Directory
 
 	hive    hive.Hive
@@ -88,7 +87,7 @@ type PearServer struct {
 	llmStore *llmgateway.Store
 
 	// clientMeta resolves OAuth client metadata/JWKS for verifying client
-	// attestations on getSpaceCredential.
+	// attestations on authorizeSpaceSync.
 	clientMeta *clientmetadata.Resolver
 
 	// pdsForwarding proxies requests for remote identities to their real PDS.

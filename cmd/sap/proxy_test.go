@@ -73,11 +73,7 @@ func openProxyTestServer(t *testing.T, pearHost string) *httptest.Server {
 		DPoPPrivateKeyMultibase: testDPoPKey(t),
 	}))
 
-	service, err := sap.NewServiceIdentity("https://example.com", "")
-	require.NoError(t, err)
-	server := NewSapServer(
-		s, oauthApp, "https://example.com", service, ConfiguredClientMetadata{}, "",
-	)
+	server := NewSapServer(s, oauthApp, ConfiguredClientMetadata{}, "")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/proxy/", server.handleProxy)
 	httpServer := httptest.NewServer(mux)
@@ -104,7 +100,7 @@ func TestServerProxyForwardsRequestToPear(t *testing.T) {
 
 	req, err := http.NewRequest(
 		http.MethodPost,
-		httpServer.URL+"/proxy/network.habitat.space.createRecord?collection=note",
+		httpServer.URL+"/proxy/com.atproto.space.createRecord?collection=note",
 		strings.NewReader(`{"text":"hi"}`),
 	)
 	require.NoError(t, err)
@@ -125,7 +121,7 @@ func TestServerProxyForwardsRequestToPear(t *testing.T) {
 	// The request reached pear as an /xrpc/ call with method, query, and body intact.
 	require.NotNil(t, gotReq)
 	require.Equal(t, http.MethodPost, gotReq.Method)
-	require.Equal(t, "/xrpc/network.habitat.space.createRecord", gotReq.URL.Path)
+	require.Equal(t, "/xrpc/com.atproto.space.createRecord", gotReq.URL.Path)
 	require.Equal(t, "note", gotReq.URL.Query().Get("collection"))
 	require.Equal(t, `{"text":"hi"}`, gotBody)
 	require.Equal(t, "application/json", gotReq.Header.Get("Content-Type"))
@@ -141,7 +137,7 @@ func TestServerProxyRejectsMissingDIDHeader(t *testing.T) {
 
 	httpServer := openProxyTestServer(t, "http://unused.example")
 
-	resp, err := http.Get(httpServer.URL + "/proxy/network.habitat.space.listSpaces")
+	resp, err := http.Get(httpServer.URL + "/proxy/com.atproto.space.listSpaces")
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
@@ -154,7 +150,7 @@ func TestServerProxyUnknownDIDReturnsBadGateway(t *testing.T) {
 
 	req, err := http.NewRequest(
 		http.MethodGet,
-		httpServer.URL+"/proxy/network.habitat.space.listSpaces",
+		httpServer.URL+"/proxy/com.atproto.space.listSpaces",
 		http.NoBody,
 	)
 	require.NoError(t, err)

@@ -47,11 +47,7 @@ func openOutboxTestServer(
 	})
 	require.NoError(t, err)
 
-	service, err := sap.NewServiceIdentity("https://example.com", "")
-	require.NoError(t, err)
-	server := NewSapServer(
-		s, oauthApp, "https://example.com", service, ConfiguredClientMetadata{}, "",
-	)
+	server := NewSapServer(s, oauthApp, ConfiguredClientMetadata{}, "")
 	if configure != nil {
 		configure(server)
 	}

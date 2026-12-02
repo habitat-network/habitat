@@ -76,7 +76,7 @@ type App struct {
 	// through notifyCredentialsRevoked; the validator refuses them.
 	CredentialRevocations *authn.CredentialRevocations
 	// DelegationTokensSpent records used delegation token jtis, so each is
-	// accepted by getSpaceCredential only once.
+	// accepted by authorizeSpaceSync only once.
 	DelegationTokensSpent keyval.Store
 	MemberManager         *manager.Manager
 	// SpaceLifecycle creates, re-policies and deletes spaces under any policy.

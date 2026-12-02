@@ -1,9 +1,11 @@
 // Package crawl backfills sap's view of what a session can see: for each
 // session it pages through listSpaces (authenticated as the session),
-// records space access, and enumerates each space's repos via listRepos
-// (authenticated with a space credential, since listRepos spans every
-// member's repos in the space) into the sync engine. Crawls are resumable
-// via a stored cursor and re-run from where they left off after a restart.
+// records space access, and enumerates each space's repos via listWriters
+// (authenticated with a space credential, since listWriters spans every
+// member's repos in the space) into the sync engine. Minting that credential
+// also registers sap for the space's notifications; see credential.Manager.
+// Crawls are resumable via a stored cursor and re-run from where they left off
+// after a restart.
 package crawl
 
 import (
@@ -23,8 +25,9 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/pkg/sap/writers"
 )
 
 type crawlState string
@@ -58,7 +61,7 @@ type Access interface {
 }
 
 // SpaceClients supplies a client authorized to read a space (a space
-// credential). listRepos spans every member's repos in the space, so per the
+// credential). listWriters spans every member's repos in the space, so per the
 // permissioned-data proposal it requires space-level authorization rather
 // than the crawling session's own access token. Satisfied by
 // credential.Manager, which resolves a delegating session itself from
@@ -87,13 +90,6 @@ type Tracker interface {
 	RecordSpaceRev(ctx context.Context, space habitat_syntax.SpaceURI, rev syntax.TID) error
 }
 
-// Notify subscribes sap to a discovered space's push notifications. Satisfied
-// by register.Registrar; may be nil when notification registration is
-// disabled.
-type Notify interface {
-	EnsureRegistered(ctx context.Context, space habitat_syntax.SpaceURI) error
-}
-
 // Crawler runs backfill crawls.
 type Crawler struct {
 	db           *gorm.DB
@@ -101,7 +97,6 @@ type Crawler struct {
 	access       Access
 	spaceClients SpaceClients
 	tracker      Tracker
-	notify       Notify // may be nil
 
 	// inFlight dedupes concurrent Runs for the same session within this
 	// process (e.g. a periodic re-crawl overlapping a still-running crawl).
@@ -119,7 +114,6 @@ func New(
 	access Access,
 	spaceClients SpaceClients,
 	tracker Tracker,
-	notify Notify,
 	meter metric.Meter,
 	tracer trace.Tracer,
 ) (*Crawler, error) {
@@ -151,7 +145,6 @@ func New(
 		access:          access,
 		spaceClients:    spaceClients,
 		tracker:         tracker,
-		notify:          notify,
 		inFlight:        make(map[syntax.DID]struct{}),
 		tracer:          tracer,
 		crawlsCompleted: crawlsCompleted,
@@ -292,8 +285,8 @@ func (c *Crawler) crawlSession(
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		var output habitat.NetworkHabitatSpaceListSpacesOutput
-		if err := client.Get(ctx, "network.habitat.space.listSpaces", params, &output); err != nil {
+		var output comatproto.ComAtprotoSpaceListSpacesOutput
+		if err := client.Get(ctx, "com.atproto.space.listSpaces", params, &output); err != nil {
 			return fmt.Errorf("list spaces: %w", err)
 		}
 
@@ -301,7 +294,7 @@ func (c *Crawler) crawlSession(
 			return nil
 		}
 		for _, sp := range output.Spaces {
-			space, err := habitat_syntax.ParseSpaceURI(sp.Uri)
+			space, err := habitat_syntax.ParseSpaceURI(sp.Space)
 			if err != nil {
 				return fmt.Errorf("list spaces: %w", err)
 			}
@@ -336,14 +329,6 @@ func (c *Crawler) TrackSpace(
 	if err := c.access.RecordSpaceAccess(ctx, space, did, sessionID); err != nil {
 		return fmt.Errorf("record space access %s: %w", space, err)
 	}
-	// Subscribe to the space's push notifications as soon as we know about
-	// it. Best-effort: the registrar's sweep retries misses.
-	if c.notify != nil {
-		if err := c.notify.EnsureRegistered(ctx, space); err != nil {
-			slog.WarnContext(ctx, "register notify for space",
-				"space", space, "err", err)
-		}
-	}
 	if err := c.enumerateRepos(ctx, space); err != nil {
 		return fmt.Errorf("enumerate repos for %s: %w", space, err)
 	}
@@ -358,25 +343,20 @@ func (c *Crawler) enumerateRepos(
 	if err != nil {
 		return fmt.Errorf("client for space %s: %w", space, err)
 	}
-	var output habitat.NetworkHabitatSpaceListReposOutput
-	if err := client.Get(ctx, "network.habitat.space.listRepos",
-		map[string]any{"space": space.String()}, &output); err != nil {
-		return fmt.Errorf("list repos: %w", err)
+	updates, spaceRev, err := writers.List(ctx, client, space, "")
+	if err != nil {
+		return err
 	}
-
-	for _, r := range output.Repos {
-		did := syntax.DID(r.Did)
-		// Prefer repoRev, the field the lexicon now requires; fall back to the
-		// deprecated rev so hosts that predate the rename still sync.
-		rev := r.RepoRev
-		if rev == "" {
-			rev = r.Rev
+	for _, u := range updates {
+		if u.Removed() {
+			continue
 		}
-		if err := c.tracker.Check(ctx, space, did, syntax.TID(rev), r.Data); err != nil {
+		err := c.tracker.Check(ctx, space, syntax.DID(u.Repo), syntax.TID(u.RepoRev), u.Data)
+		if err != nil {
 			return err
 		}
 	}
-	return c.tracker.RecordSpaceRev(ctx, space, syntax.TID(output.Cursor))
+	return c.tracker.RecordSpaceRev(ctx, space, spaceRev)
 }
 
 // detachCancel returns a context that keeps ctx's cancellation but starts a

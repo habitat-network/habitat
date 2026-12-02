@@ -8,7 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -17,8 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
-// PutRecord implements com.atproto.space.putRecord (and
-// network.habitat.space.putRecord): it creates or replaces a record. An
+// PutRecord implements com.atproto.space.putRecord: it creates or replaces a record. An
 // omitted rkey gets a generated TID.
 func (p *PearServer) PutRecord(w http.ResponseWriter, r *http.Request) {
 	p.writeRecord(w, r, false /* create */)
@@ -35,7 +34,7 @@ func (p *PearServer) CreateRecord(w http.ResponseWriter, r *http.Request) {
 // without swapRecord, so one decoder serves both.
 func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create bool) {
 	ctx := r.Context()
-	var input habitat.NetworkHabitatSpacePutRecordInput
+	var input comatproto.ComAtprotoSpacePutRecordInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -52,7 +51,7 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if !ok {
 		return
 	}
-	opts := []utils.Opt[authn.EndpointOptions]{specAuth(r, authn.ValidatorMethodOAuth)}
+	opts := []utils.Opt[authn.EndpointOptions]{authn.WithMethods(authn.ValidatorMethodOAuth)}
 	if !remote {
 		opts = append(opts, authn.WithSpace(spaceURI, spacepolicy.ActionWrite))
 	}
@@ -111,7 +110,7 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if !ok {
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpacePutRecordOutput{
+	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpacePutRecordOutput{
 		Uri: results[0].URI.AtSpace().String(),
 		Cid: results[0].Cid.String(),
 	})

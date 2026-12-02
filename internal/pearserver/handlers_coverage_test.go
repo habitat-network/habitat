@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/api/habitat"
 	opensocial_api "github.com/habitat-network/habitat/api/opensocial"
 	"github.com/habitat-network/habitat/internal/authn"
@@ -73,7 +74,7 @@ func TestServer_GetDelegationToken(t *testing.T) {
 	ts := newRelationshipServer(t, owner)
 	space := newSpace(t, ts, docsTp, "delegation")
 
-	var out habitat.NetworkHabitatSpaceGetDelegationTokenOutput
+	var out comatproto.ComAtprotoSpaceGetDelegationTokenOutput
 	code := client.Query(
 		ts.Server.GetDelegationToken,
 		url.Values{"space": {space.String()}},

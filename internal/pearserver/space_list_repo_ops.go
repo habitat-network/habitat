@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacecommit"
@@ -16,7 +15,7 @@ import (
 
 func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params habitat.NetworkHabitatSpaceListRepoOpsParams
+	var params comatproto.ComAtprotoSpaceListRepoOpsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "invalid query params", err)
 		return
@@ -26,7 +25,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cred, ok := p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
+		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
 		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r)
 	if !ok {
@@ -79,43 +78,21 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		cursor = records[len(records)-1].Rev
 	}
 
-	if httpx.IsComAtprotoRequest(r) {
-		ops := make([]comatproto.ComAtprotoSpaceListRepoOpsOpEntry, len(records))
-		for i, rec := range records {
-			ops[i] = comatproto.ComAtprotoSpaceListRepoOpsOpEntry{
-				Rev:        rec.Rev,
-				Collection: rec.Collection.String(),
-				Rkey:       rec.Rkey.String(),
-				Prev:       opPrev(rec),
-				Cid:        opCid(rec),
-			}
-			// A delete has no value, which is left out rather than null.
-			if !params.ExcludeValues && rec.Value != nil {
-				ops[i].Value = rec.Value
-			}
-		}
-		output := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: ops, Cursor: cursor}
-		if commit != nil {
-			output.Commit = new(commit.ToComAtprotoXRPC())
-		}
-		httpx.WriteJSON(r.Context(), w, output)
-		return
-	}
-	ops := make([]habitat.NetworkHabitatSpaceListRepoOpsOpEntry, len(records))
+	ops := make([]comatproto.ComAtprotoSpaceListRepoOpsOpEntry, len(records))
 	for i, rec := range records {
-		ops[i] = habitat.NetworkHabitatSpaceListRepoOpsOpEntry{
+		ops[i] = comatproto.ComAtprotoSpaceListRepoOpsOpEntry{
 			Rev:        rec.Rev,
 			Collection: rec.Collection.String(),
 			Rkey:       rec.Rkey.String(),
 			Prev:       opPrev(rec),
 			Cid:        opCid(rec),
 		}
+		// A delete has no value, which is left out rather than null.
 		if !params.ExcludeValues && rec.Value != nil {
 			ops[i].Value = rec.Value
 		}
 	}
-
-	output := habitat.NetworkHabitatSpaceListRepoOpsOutput{Ops: ops, Cursor: cursor}
+	output := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: ops, Cursor: cursor}
 	if commit != nil {
 		output.Commit = new(commit.ToXRPC())
 	}

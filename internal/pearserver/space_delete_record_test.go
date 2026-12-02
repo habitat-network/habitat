@@ -7,7 +7,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -43,10 +43,10 @@ func TestServer_DeleteRecord(t *testing.T) {
 	t.Run("deletes an owned record", func(t *testing.T) {
 		populate(t, "del-me")
 
-		var out habitat.NetworkHabitatSpaceDeleteRecordOutput
+		var out comatproto.ComAtprotoSpaceDeleteRecordOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.DeleteRecord,
-			habitat.NetworkHabitatSpaceDeleteRecordInput{
+			comatproto.ComAtprotoSpaceDeleteRecordInput{
 				Space: uri.String(), Repo: "did:plc:owner",
 				Collection: "network.habitat.note", Rkey: "del-me",
 			},
@@ -70,7 +70,7 @@ func TestServer_DeleteRecord(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.DeleteRecord,
-			habitat.NetworkHabitatSpaceDeleteRecordInput{
+			comatproto.ComAtprotoSpaceDeleteRecordInput{
 				Space: uri.String(), Repo: "did:plc:alice",
 				Collection: "network.habitat.note", Rkey: "test",
 			},

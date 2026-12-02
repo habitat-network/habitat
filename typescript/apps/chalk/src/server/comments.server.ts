@@ -373,15 +373,14 @@ export async function writeComment(
     createdAt: toDatetimeString(createdAt),
   } satisfies network.habitat.docs.comment.Main;
   const { uri, cid } = await client.call<{ uri: string; cid: string }>(
-    "network.habitat.space.putRecord",
+    "com.atproto.space.createRecord",
     "POST",
     {
       space: spaceUri,
       repo: did,
       collection: COMMENT_COLLECTION,
-      // No rkey: comment records are keyed "tid" and pear mints one itself
-      // when putRecord is called without it (internal/spaces/store.go's
-      // PutRecord), so the returned URI carries the key.
+      // No rkey: comment records are keyed "tid" and createRecord mints
+      // one, so the returned URI carries the key.
       //
       // lexToJson turns the anchors' Uint8Arrays into the lexicon bytes
       // type's JSON form ({"$bytes": "<base64>"}), which is what pear (and
@@ -421,7 +420,7 @@ export async function writeReply(
 
   const createdAt = new Date();
   const { uri } = await client.call<{ uri: string }>(
-    "network.habitat.space.putRecord",
+    "com.atproto.space.createRecord",
     "POST",
     {
       space: spaceUri,
@@ -461,7 +460,7 @@ export async function removeComment(
 ): Promise<void> {
   const parsed = parseCommentRecordUri(uri);
   if (!parsed || parsed.repo !== did) throw new Error("forbidden");
-  await client.call("network.habitat.space.deleteRecord", "POST", {
+  await client.call("com.atproto.space.deleteRecord", "POST", {
     space: parsed.spaceUri,
     repo: did,
     collection: COMMENT_COLLECTION,
@@ -482,7 +481,7 @@ export async function removeReply(
 ): Promise<void> {
   const parsed = parseCommentsRecordUri(uri, COMMENT_REPLY_COLLECTION);
   if (!parsed || parsed.repo !== did) throw new Error("forbidden");
-  await client.call("network.habitat.space.deleteRecord", "POST", {
+  await client.call("com.atproto.space.deleteRecord", "POST", {
     space: parsed.spaceUri,
     repo: did,
     collection: COMMENT_REPLY_COLLECTION,

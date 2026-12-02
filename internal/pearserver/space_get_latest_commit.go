@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacecommit"
@@ -15,7 +14,7 @@ import (
 
 func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params habitat.NetworkHabitatSpaceGetLatestCommitParams
+	var params comatproto.ComAtprotoSpaceGetLatestCommitParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "invalid query params", err)
 		return
@@ -25,7 +24,7 @@ func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cred, ok := p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
+		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
 		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r)
 	if !ok {
@@ -54,13 +53,7 @@ func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	if httpx.IsComAtprotoRequest(r) {
-		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceGetLatestCommitOutput{
-			Commit: commit.ToComAtprotoXRPC(),
-		})
-		return
-	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceGetLatestCommitOutput{
-		Commit: new(commit.ToXRPC()),
+	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceGetLatestCommitOutput{
+		Commit: commit.ToXRPC(),
 	})
 }

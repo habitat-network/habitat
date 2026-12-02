@@ -35,7 +35,7 @@ on AT Protocol primitives.
 
 - Habitat's hosted instance is `https://pear.habitat.network`. XRPC
   endpoints live under `/xrpc/<nsid>`, e.g.
-  `https://pear.habitat.network/xrpc/network.habitat.space.getRecord`.
+  `https://pear.habitat.network/xrpc/com.atproto.space.getRecord`.
 - Authentication is standard AT Protocol OAuth. The app OAuths with
   Habitat; Habitat brokers to user's identity provider.
 - For use-cases where users bring their own AT Protocol account,
@@ -52,7 +52,7 @@ on AT Protocol primitives.
 
 For permissioned data, use only these namespaces:
 
-- `network.habitat.space.*` — records, blobs, and repo operations within a
+- `com.atproto.space.*` — records, blobs, and repo operations within a
   space. This is the primary surface.
 - `community.opensocial.*` — community membership, invites, profiles, and
   spaces.

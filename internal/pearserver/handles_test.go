@@ -14,7 +14,7 @@ import (
 func TestHandlesSetsPattern(t *testing.T) {
 	ps := &PearServer{router: mux.NewRouter()}
 	ps.router.HandleFunc(
-		"/xrpc/network.habitat.space.listSpaces",
+		"/xrpc/com.atproto.space.listSpaces",
 		func(http.ResponseWriter, *http.Request) {},
 	)
 
@@ -29,8 +29,8 @@ func TestHandlesSetsPattern(t *testing.T) {
 	parent.MatcherFunc(ps.Handles).Handler(ps)
 
 	req := httptest.NewRequest(
-		http.MethodGet, "/xrpc/network.habitat.space.listSpaces", http.NoBody,
+		http.MethodGet, "/xrpc/com.atproto.space.listSpaces", http.NoBody,
 	)
 	parent.ServeHTTP(httptest.NewRecorder(), req)
-	require.Equal(t, "/xrpc/network.habitat.space.listSpaces", got)
+	require.Equal(t, "/xrpc/com.atproto.space.listSpaces", got)
 }

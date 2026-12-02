@@ -29,7 +29,7 @@ func (p *PearServer) ListBlobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, ok = p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
+		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
 		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
 	).Validate(w, r)
 	if !ok {

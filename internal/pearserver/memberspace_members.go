@@ -106,7 +106,7 @@ func (p *PearServer) authorizeMemberChange(
 		return "", false
 	}
 	if _, ok = p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth),
+		authn.WithMethods(authn.ValidatorMethodOAuth),
 		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
 	).Validate(w, r); !ok {
 		return "", false

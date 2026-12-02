@@ -29,7 +29,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -176,8 +176,8 @@ func fetchDelegationToken(
 	client *atclient.APIClient,
 	space habitat_syntax.SpaceURI,
 ) (string, error) {
-	var out habitat.NetworkHabitatSpaceGetDelegationTokenOutput
-	if err := client.Get(ctx, "network.habitat.space.getDelegationToken",
+	var out comatproto.ComAtprotoSpaceGetDelegationTokenOutput
+	if err := client.Get(ctx, "com.atproto.space.getDelegationToken",
 		map[string]any{"space": space.String()}, &out); err != nil {
 		return "", fmt.Errorf("get delegation token: %w", err)
 	}
