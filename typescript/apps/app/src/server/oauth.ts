@@ -16,19 +16,24 @@ import { managerNamespace } from "./sessions";
 // proxies, requested per flow rather than all at sign-in. There is no
 // "transition:generic": it grants every repo write and every rpc method.
 //
-//   - MEMBER_SCOPE, at ordinary sign-in: read the group membership spaces
-//     (meta, members, inbox), not every space, plus the few records a member writes under their
-//     own DID (confirming or leaving a group, accepting an invite, their
-//     member profile, comments) and creating their own inbox and comments
-//     spaces. No update or delete of spaces.
+//   - MEMBER_SCOPE, at ordinary sign-in: org.atgrp's participation set (read
+//     the group's meta and members, write the member's own confirmation,
+//     read and create their inbox), plus the few records a member writes in a
+//     group's doc spaces (comments, and their CRDT edits). No other space
+//     writes and no space management.
 //   - GROUP_SCOPE, only when a member connects or manages a group, or creates
-//     one: also writes any collection and manages spaces, since the group's
-//     docs, files, apps and relations are written through that session.
+//     one: also writes and manages the group's spaces, since the group's
+//     docs, files, apps and membership are written through that session.
+//
+// Every write names its space type (GROUP_SPACE_TYPES), so the consent screen
+// lists the kinds of space the app writes rather than "every space". The PDS
+// resolves each type as a lexicon through its NSID authority
+// (`_lexicon.atgrp.org`, `_lexicon.habitat.network`,
+// `_lexicon.docs.habitat.network`) and refuses sign-in ("Unable to retrieve
+// space declarations") when one of them doesn't resolve.
 //
 // The registered client metadata lists the union (CLIENT_SCOPE): pear refuses
 // a request, or a refresh of a session, outside what the client registered.
-// Space types stay wildcards: the spaces alpha PDS refuses sign-in ("Unable to
-// retrieve space declarations") when a scope names space types.
 const READ_SPACES = "space:*?authority=*&action=read";
 
 // A member's own session asks for org.atgrp's published permission set rather
@@ -46,14 +51,46 @@ const MEMBER_GROUP_SET = "include:org.atgrp.authParticipate";
 const MEMBER_MEMBERS_READ_SELF =
   "space:org.atgrp.members?authority=*&action=read_self";
 
-export const MEMBER_WRITE_COLLECTIONS = [
-  "org.atgrp.confirmation",
-  "network.habitat.docs.comment",
-  "network.habitat.docs.commentReply",
+const DOCS_SPACE_TYPE = "network.habitat.docs";
+const COMMENTS_SPACE_TYPE = "network.habitat.docs.comments";
+
+// MEMBER_WRITES are the records a member writes under their own DID in a
+// group's spaces, by space type. Confirming or leaving a group and accepting
+// an invite are covered by MEMBER_GROUP_SET.
+export const MEMBER_WRITES: Record<string, string[]> = {
+  [COMMENTS_SPACE_TYPE]: [
+    "network.habitat.docs.comment",
+    "network.habitat.docs.commentReply",
+  ],
   // A doc room publishes a member's edits to their own repo as a crdt record
   // whose state is a blob (see DocRoom.flushMember).
-  "network.habitat.docs.crdt",
+  [DOCS_SPACE_TYPE]: ["network.habitat.docs.crdt"],
+};
+
+const WRITE_ACTIONS = "action=create&action=update&action=delete";
+
+const MEMBER_WRITE_SCOPES = Object.entries(MEMBER_WRITES).map(
+  ([spaceType, collections]) =>
+    `space:${spaceType}?authority=*&${collections.map((c) => `collection=${c}`).join("&")}&${WRITE_ACTIONS}`,
+);
+
+// GROUP_SPACE_TYPES are the types of the spaces a group session creates and
+// writes: org.atgrp's membership spaces, and the app's docs (with their
+// comments), files (drop) and deployed apps.
+export const GROUP_SPACE_TYPES = [
+  "org.atgrp.meta",
+  "org.atgrp.members",
+  "org.atgrp.inbox",
+  DOCS_SPACE_TYPE,
+  COMMENTS_SPACE_TYPE,
+  "network.habitat.drop",
+  "network.habitat.apps",
 ];
+
+const GROUP_WRITE_SCOPES = GROUP_SPACE_TYPES.map(
+  (t) =>
+    `space:${t}?authority=*&collection=*&${WRITE_ACTIONS}&manage=create&manage=update&manage=delete`,
+);
 
 // The CRDT state a member uploads to their own PDS. A PDS serves
 // com.atproto.repo.uploadBlob itself, so it needs a blob: scope for it.
@@ -94,14 +131,14 @@ export const MEMBER_SCOPE = [
   MEMBER_GROUP_SET,
   MEMBER_MEMBERS_READ_SELF,
   MEMBER_BLOB_SCOPE,
-  `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
+  ...MEMBER_WRITE_SCOPES,
 ].join(" ");
 
 export const GROUP_SCOPE = [
   "atproto",
   ...RPC_SCOPES,
   READ_SPACES,
-  "space:*?authority=*&collection=*&manage=create&manage=update&manage=delete",
+  ...GROUP_WRITE_SCOPES,
 ].join(" ");
 
 export const CLIENT_SCOPE = [

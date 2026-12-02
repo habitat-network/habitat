@@ -1,7 +1,7 @@
 import { PearApi } from "./api";
 import { startPear } from "./pear";
 import { seed } from "./seed";
-import { seedLexiconAuthority, seedPdsAccounts } from "./pds";
+import { seedLexiconAuthorities, seedPdsAccounts } from "./pds";
 
 /**
  * Starts pear and seeds it once for the whole run. The details are handed to
@@ -13,7 +13,7 @@ export default async function globalSetup() {
   try {
     const seeded = await seed(new PearApi(pear.address));
     process.env.E2E_SEED = JSON.stringify(seeded);
-    if (pear.plcAddress) await seedLexiconAuthority(pear.plcAddress);
+    if (pear.plcAddress) await seedLexiconAuthorities(pear.plcAddress);
     if (pear.pdsAddress)
       process.env.E2E_PDS_ACCOUNTS = JSON.stringify(
         await seedPdsAccounts(pear.pdsAddress),

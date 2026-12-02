@@ -194,6 +194,16 @@ resource "cloudflare_dns_record" "txt_lexicon" {
   proxied = false
 }
 
+# network.habitat.docs.comments has the NSID authority docs.habitat.network.
+resource "cloudflare_dns_record" "txt_lexicon_docs" {
+  zone_id = local.zone_id
+  name    = "_lexicon.docs.habitat.network"
+  type    = "TXT"
+  content = "\"did=did:plc:v3amhno5wvyfams6aioqqj66\""
+  ttl     = 1
+  proxied = false
+}
+
 import {
   to = cloudflare_dns_record.txt_cf2024_1_domainkey_4572dc
   id = "${local.zone_id}/4572dc7dfda3f2b22d428e3c13269aa3"
