@@ -225,7 +225,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
             org,
             by: appState.memberDid,
           });
-          return { to: `/g/${encodeURIComponent(org)}/files` };
+          return { to: `/g/${encodeURIComponent(org)}` };
         }
         if (appState.kind === "manage") {
           if (oauthSession.did !== appState.orgDid) {
