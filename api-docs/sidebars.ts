@@ -21,20 +21,9 @@ const hiddenGroups = new Set([
 
 type ApiSidebarItem = { label?: string; items?: ApiSidebarItem[] };
 
-const httpReferenceItems = (apiSidebar as ApiSidebarItem[])
-  .filter((item) => item.label === undefined || !hiddenGroups.has(item.label))
-  .map((item) =>
-    item.items === undefined
-      ? item
-      : {
-        ...item,
-        items: item.items.filter(
-          (endpoint) =>
-            endpoint.label === undefined ||
-            !hiddenEndpoints.has(endpoint.label),
-        ),
-      },
-  ) as SidebarsConfig[string];
+const httpReferenceItems = (apiSidebar as ApiSidebarItem[]).filter(
+  (item) => item.label === undefined || !hiddenGroups.has(item.label),
+) as SidebarsConfig[string];
 
 // A single sidebar for the whole site: prose sections first, with the
 // generated HTTP reference nested at the bottom.

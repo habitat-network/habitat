@@ -108,6 +108,9 @@ for (const lexiconPath of lexiconPaths) {
       case "subscription":
         // No way to represent this in OpenAPI
         break;
+      case "space":
+        // Space-type declarations aren't endpoints or schemas
+        break;
       case "token":
         components.schemas![identifier] = convertToken(id, name, def);
         break;

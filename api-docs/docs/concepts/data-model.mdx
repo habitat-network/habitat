@@ -96,10 +96,10 @@ And the stored record carries the reference from the upload alongside the file's
 }
 ```
 
-The blob now belongs to the record's repo and space, and has the same permissions as the record. Anyone who can read the space can fetch it with [`network.habitat.space.getBlob`](/docs/api/network-habitat-space-get-blob), passing the space URI, the repo DID and the CID:
+The blob now belongs to the record's repo and space, and has the same permissions as the record. Anyone who can read the space can fetch it with [`com.atproto.space.getBlob`](/docs/api/com-atproto-space-get-blob), passing the space URI, the repo DID and the CID:
 
 ```
-GET /xrpc/network.habitat.space.getBlob
+GET /xrpc/com.atproto.space.getBlob
   ?space=at://did:plc:acme123/space/network.habitat.drop/3lbf2kqhx7c2n
   &repo=did:plc:acme123
   &cid=bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
