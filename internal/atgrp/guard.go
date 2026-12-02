@@ -7,6 +7,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -98,8 +99,8 @@ func (s *Store) UpdateSpacePolicyAs(
 		if err != nil {
 			return err
 		}
-		if !actor.SpacePermissions(uri, before).AllowsManage(uri, "update") ||
-			!ParsePermissions(group, scopes).AllowsManage(uri, "update") {
+		if !actor.SpacePermissions(uri, before).AllowsManage(uri, scope.ActionUpdate) ||
+			!groupPermissions(group, scopes).AllowsManage(uri, scope.ActionUpdate) {
 			return fmt.Errorf("%w: insufficient scope to update the space", ErrWriteForbidden)
 		}
 		if err := tx2.ValidatePolicyChange(ctx, uri, actor, before, policy); err != nil {
@@ -151,7 +152,7 @@ func (s *Store) CreateSpaceAs(
 		if authorizer == "" || authorizer == group {
 			return fmt.Errorf("%w: missing group session authorizer", ErrWriteForbidden)
 		}
-		if !ParsePermissions(group, scopes).AllowsManage(asked, "create") {
+		if !groupPermissions(group, scopes).AllowsManage(asked, scope.ActionCreate) {
 			return fmt.Errorf("%w: insufficient scope to create the space", ErrWriteForbidden)
 		}
 		tx2 := s.WithTx(tx)
@@ -159,7 +160,7 @@ func (s *Store) CreateSpaceAs(
 		if err != nil {
 			return err
 		}
-		if !actor.Member || !actor.Permissions.AllowsManage(asked, "create") {
+		if !actor.Member || !actor.Permissions.AllowsManage(asked, scope.ActionCreate) {
 			return fmt.Errorf("%w: authorizer may not create the space", ErrWriteForbidden)
 		}
 		uri, err = tx2.createSpace(ctx, group, spaceType, skey, policy)
@@ -188,7 +189,7 @@ func (s *Store) DeleteSpaceAs(
 	if authorizer == "" || authorizer == group {
 		return fmt.Errorf("%w: missing group session authorizer", ErrWriteForbidden)
 	}
-	if !ParsePermissions(group, scopes).AllowsManage(uri, "delete") {
+	if !groupPermissions(group, scopes).AllowsManage(uri, scope.ActionDelete) {
 		return fmt.Errorf("%w: insufficient scope to delete the space", ErrWriteForbidden)
 	}
 	err := s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
@@ -201,7 +202,8 @@ func (s *Store) DeleteSpaceAs(
 		if err != nil {
 			return err
 		}
-		if !actor.Member || !actor.SpacePermissions(uri, policy).AllowsManage(uri, "delete") {
+		if !actor.Member ||
+			!actor.SpacePermissions(uri, policy).AllowsManage(uri, scope.ActionDelete) {
 			return fmt.Errorf("%w: authorizer may not delete the space", ErrWriteForbidden)
 		}
 		return tx2.deleteSpace(ctx, uri)

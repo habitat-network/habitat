@@ -5,6 +5,8 @@ import (
 	"net/url"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 // Habitat's own group configuration methods. A group grants them to a role
@@ -29,7 +31,7 @@ var (
 
 // RPCPermission is the rpc: permission granting methods at any audience.
 func RPCPermission(methods ...string) string {
-	query := url.Values{"lxm": methods, "aud": {wildcard}}
+	query := url.Values{"lxm": methods, "aud": {string(scope.Any)}}
 	return "rpc?" + query.Encode()
 }
 
@@ -45,5 +47,5 @@ func (s *Store) AllowsMethod(
 	if !access.Member {
 		return false, nil
 	}
-	return access.Permissions.Covers(group, RPCPermission(method.String())), nil
+	return access.Permissions.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}), nil
 }

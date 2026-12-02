@@ -6,151 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPermissionFromScope(t *testing.T) {
-	tests := []struct {
-		name    string
-		scope   string
-		want    permission
-		wantErr bool
-	}{
-		{
-			name:  "all spaces types wildcard",
-			scope: "org:*",
-			want:  permission{Resource: "org"},
-		},
-		{
-			name:  "single space type",
-			scope: "org:com.example.type",
-			want:  permission{Resource: "org", Namespace: "com.example.type"},
-		},
-		{
-			name:  "single space with actions",
-			scope: "org:com.example.type?action=create&action=update",
-			want: permission{
-				Resource:  "org",
-				Namespace: "com.example.type",
-				Actions:   []scopeAction{ActionCreate, ActionUpdate},
-			},
-		},
-		{
-			name:    "unknown resource",
-			scope:   "invalid:*",
-			wantErr: true,
-		},
-		{
-			name:    "empty scope",
-			scope:   "",
-			wantErr: true,
-		},
-		{
-			name:    "no positional value",
-			scope:   "org",
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := permissionFromScope(tt.scope)
-			if tt.wantErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestScopeMatch(t *testing.T) {
-	tests := []struct {
-		name     string
-		granted  permission
-		required permission
-		want     bool
-	}{
-		{
-			name:     "wildcard matches any space type",
-			granted:  permission{Resource: "org"},
-			required: permission{Resource: "org", Namespace: "com.example.type"},
-			want:     true,
-		},
-		{
-			name:     "exact match",
-			granted:  permission{Resource: "org", Namespace: "com.example.type"},
-			required: permission{Resource: "org", Namespace: "com.example.type"},
-			want:     true,
-		},
-		{
-			name:     "different collection no match",
-			granted:  permission{Resource: "org", Namespace: "com.example.type"},
-			required: permission{Resource: "org", Namespace: "com.example.like"},
-			want:     false,
-		},
-		{
-			name:    "wildcard matches with action constraint",
-			granted: permission{Resource: "org"},
-			required: permission{
-				Resource:  "org",
-				Namespace: "com.example.type",
-				Actions:   []scopeAction{ActionCreate},
-			},
-			want: true,
-		},
-		{
-			name: "granted nil actions satisfies any action requirement",
-			granted: permission{
-				Resource:  "org",
-				Namespace: "com.example.type",
-			},
-			required: permission{
-				Resource:  "org",
-				Namespace: "com.example.type",
-				Actions:   []scopeAction{ActionCreate},
-			},
-			want: true,
-		},
-		{
-			name: "granted specific action satisfies actionless required",
-			granted: permission{
-				Resource:  "org",
-				Namespace: "com.example.type",
-				Actions:   []scopeAction{ActionCreate},
-			},
-			required: permission{
-				Resource:  "org",
-				Namespace: "com.example.type",
-			},
-			want: true,
-		},
-		{
-			name: "missing action in granted fails",
-			granted: permission{
-				Resource:  "org",
-				Namespace: "com.example.type",
-				Actions:   []scopeAction{ActionCreate},
-			},
-			required: permission{
-				Resource:  "org",
-				Namespace: "com.example.type",
-				Actions:   []scopeAction{ActionUpdate},
-			},
-			want: false,
-		},
-		{
-			name:     "different resource no match",
-			granted:  permission{Resource: "repo", Namespace: "com.example.type"},
-			required: permission{Resource: "org", Namespace: "com.example.type"},
-			want:     false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := scopeMatch(tt.granted, tt.required)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestScopesStrategy(t *testing.T) {
 	t.Run("wildcard satisfies single", func(t *testing.T) {
 		ok := scopeStrategy([]string{"org:*"}, "org:com.example.type")
@@ -167,6 +22,21 @@ func TestScopesStrategy(t *testing.T) {
 	t.Run("empty granted not satisfied", func(t *testing.T) {
 		ok := scopeStrategy([]string{}, "org:com.example.type")
 		require.False(t, ok)
+	})
+	t.Run("actionless grant covers an action", func(t *testing.T) {
+		require.True(t, scopeStrategy(
+			[]string{"org:com.example.type"}, "org:com.example.type?action=create"))
+	})
+	t.Run("missing action", func(t *testing.T) {
+		require.False(t, scopeStrategy(
+			[]string{"org:com.example.type?action=create"}, "org:com.example.type?action=update"))
+	})
+	t.Run("org grants no space access", func(t *testing.T) {
+		require.False(t, scopeStrategy([]string{"org:*"}, "space:*?action=read"))
+	})
+	t.Run("unsupported scopes match exactly", func(t *testing.T) {
+		require.True(t, scopeStrategy([]string{"atproto"}, "atproto"))
+		require.False(t, scopeStrategy([]string{"transition:generic"}, "atproto"))
 	})
 	t.Run("needle in multi-item haystack", func(t *testing.T) {
 		ok := scopeStrategy(

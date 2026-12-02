@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -21,7 +22,7 @@ func (s *Store) ValidatePolicyChange(
 	before, after spaces.Policy,
 ) error {
 	group := space.SpaceAuthority()
-	if !actor.Member || actor.group != group || actor.Permissions.all {
+	if !actor.Member || actor.group != group || actor.Permissions.IsAll() {
 		return fmt.Errorf("%w: actor is not a member of the space's group", ErrWriteForbidden)
 	}
 	if before.Type != spaces.PolicyAtgrp || after.Type != spaces.PolicyAtgrp {
@@ -94,22 +95,22 @@ func (s *Store) ValidatePolicyChange(
 func validatePolicyPermissions(
 	space habitat_syntax.SpaceURI,
 	actor Access,
-	held PermissionSet,
+	held scope.Set,
 	before, after []string,
 ) error {
-	var old PermissionSet
-	for _, perm := range ParsePermissions(actor.group, before).grants {
+	var old scope.Set
+	for _, perm := range groupPermissions(actor.group, before).Scopes() {
 		if bound, ok := bindPolicyPermission(space, perm); ok {
-			old.grants = append(old.grants, bound)
+			old = old.With(bound)
 		}
 	}
-	for _, scope := range after {
-		if slices.Contains(before, scope) {
+	for _, raw := range after {
+		if slices.Contains(before, raw) {
 			continue
 		}
-		grants, err := parseScope(actor.group, scope)
+		grants, err := parseGroupScope(actor.group, raw)
 		if err != nil {
-			return fmt.Errorf("%w: invalid policy permission %q", ErrInvalidRecord, scope)
+			return fmt.Errorf("%w: invalid policy permission %q", ErrInvalidRecord, raw)
 		}
 		found := false
 		for _, perm := range grants {
@@ -118,7 +119,7 @@ func validatePolicyPermissions(
 				continue
 			}
 			found = true
-			if !old.allows(grant) && !held.allows(grant) {
+			if !old.Allows(grant) && !held.Allows(grant) {
 				return fmt.Errorf(
 					"%w: policy adds a permission the authorizer lacks",
 					ErrWriteForbidden,

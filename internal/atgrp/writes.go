@@ -11,6 +11,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -59,15 +60,16 @@ func (s *Store) AuthorizeGroupRecordWrites(
 	if !actor.Member {
 		return plan, fmt.Errorf("%w: authorizer is no longer a member", ErrWriteForbidden)
 	}
-	live, token := actor.SpacePermissions(space, policy), ParsePermissions(group, scopes)
+	live, token := actor.SpacePermissions(space, policy), groupPermissions(group, scopes)
 	check := recordWriteCheck{
 		store: s, group: group, space: space, policy: policy, actor: actor,
 		createdRoles: make(map[string]bool),
 	}
 	seen := make(map[[2]string]bool)
 	for _, write := range writes {
-		if !live.AllowsRecord(space, write.Collection, string(write.Action)) ||
-			!token.AllowsRecord(space, write.Collection, string(write.Action)) {
+		action := scope.Action(write.Action)
+		if !live.AllowsRecord(space, write.Collection, action) ||
+			!token.AllowsRecord(space, write.Collection, action) {
 			return plan, fmt.Errorf(
 				"%w: insufficient scope for %s",
 				ErrWriteForbidden,
@@ -161,9 +163,9 @@ func (s *Store) AuthorizePersonalRecordWrites(
 	if err != nil {
 		return err
 	}
-	token := ParsePermissions(member, scopes)
+	token := groupPermissions(member, scopes)
 	for _, write := range writes {
-		if !token.AllowsRecord(space, write.Collection, string(write.Action)) {
+		if !token.AllowsRecord(space, write.Collection, scope.Action(write.Action)) {
 			return fmt.Errorf("%w: missing personal write scope", ErrWriteForbidden)
 		}
 		switch {
@@ -330,24 +332,24 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 		len(after.CanAssign) > 100 || len(after.Permissions) > 100 {
 		return fmt.Errorf("%w: role exceeds size limits", ErrInvalidRecord)
 	}
-	oldOwn := ParsePermissions(c.group, before.Permissions)
+	oldOwn := groupPermissions(c.group, before.Permissions)
 	held := c.actor.Permissions
-	for _, scope := range after.Permissions {
-		if len(scope) > 2000 {
+	for _, raw := range after.Permissions {
+		if len(raw) > 2000 {
 			return fmt.Errorf("%w: role permission exceeds size limit", ErrInvalidRecord)
 		}
-		if slices.Contains(before.Permissions, scope) && (before.Default || !after.Default) {
+		if slices.Contains(before.Permissions, raw) && (before.Default || !after.Default) {
 			continue
 		}
-		requested, err := parseScope(c.group, scope)
+		requested, err := parseGroupScope(c.group, raw)
 		if err != nil || len(requested) == 0 {
-			return fmt.Errorf("%w: unsupported role permission %q", ErrInvalidRecord, scope)
+			return fmt.Errorf("%w: unsupported role permission %q", ErrInvalidRecord, raw)
 		}
 		for _, want := range requested {
 			// Making a role a default delegates it to every invitee, even
 			// when its permission strings themselves were not edited.
-			heldBefore := (before.Default || !after.Default) && oldOwn.allows(want)
-			if heldBefore || held.allows(want) {
+			heldBefore := (before.Default || !after.Default) && oldOwn.Allows(want)
+			if heldBefore || held.Allows(want) {
 				continue
 			}
 			canDelegate, err := c.canDelegatePermission(ctx, want)
@@ -380,20 +382,21 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 
 func (c recordWriteCheck) canDelegatePermission(
 	ctx context.Context,
-	want permission,
+	want scope.Scope,
 ) (bool, error) {
 	// A local policy can never cover a wildcard or other group authority.
-	if want.resource != "space" || want.primary == wildcard || want.secondary != c.group.String() ||
-		want.key == wildcard {
+	s, ok := want.(scope.Space)
+	if !ok || s.Type == scope.Any || s.Authority != scope.Selector(c.group.String()) ||
+		s.Key == scope.Any {
 		return false, nil
 	}
 	space := habitat_syntax.ConstructSpaceURI(
 		c.group,
-		syntax.NSID(want.primary),
-		habitat_syntax.SpaceKey(want.key),
+		syntax.NSID(s.Type),
+		habitat_syntax.SpaceKey(s.Key),
 	)
 	if space == c.space {
-		return c.actor.SpacePermissions(space, c.policy).allows(want), nil
+		return c.actor.SpacePermissions(space, c.policy).Allows(want), nil
 	}
 	policy, err := c.store.spaces.GetSpacePolicy(ctx, space)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
@@ -402,7 +405,7 @@ func (c recordWriteCheck) canDelegatePermission(
 	if err != nil {
 		return false, err
 	}
-	return c.actor.SpacePermissions(space, policy).allows(want), nil
+	return c.actor.SpacePermissions(space, policy).Allows(want), nil
 }
 
 func (c recordWriteCheck) canDefaultPolicyGrants(ctx context.Context, id string) error {
@@ -424,7 +427,7 @@ func (c recordWriteCheck) canDefaultPolicyGrants(ctx context.Context, id string)
 				held := c.actor.SpacePermissions(space, policy)
 				roleOnly := Access{Member: true, group: c.group, Roles: []string{id}}
 				for _, want := range roleOnly.spacePermissions(space, policy) {
-					if !held.allows(want) {
+					if !held.Allows(want) {
 						return fmt.Errorf(
 							"%w: default role would grant a space permission the authorizer lacks",
 							ErrWriteForbidden,
