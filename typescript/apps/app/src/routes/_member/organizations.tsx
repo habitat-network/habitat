@@ -176,7 +176,8 @@ function OrganizationsPage() {
             <CardTitle>Your organizations</CardTitle>
             <CardDescription>
               A connected organization is listed in the switcher and can hold
-              docs and files in this app. Connecting needs an admin's approval.
+              docs and files in this app. Only the organization's admins can
+              connect or disconnect it.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -213,16 +214,20 @@ function OrganizationsPage() {
                     </ItemDescription>
                   </ItemContent>
                   <ItemActions>
-                    {g.connected ? (
-                      g.connectedByMe && (
-                        <Button
-                          variant="outline"
-                          disabled={disconnect.isPending}
-                          onClick={() => disconnect.mutate(g.did)}
-                        >
-                          Disconnect
-                        </Button>
+                    {!g.admin ? (
+                      !g.connected && (
+                        <span className="text-sm text-muted-foreground">
+                          An admin needs to connect it
+                        </span>
                       )
+                    ) : g.connected ? (
+                      <Button
+                        variant="outline"
+                        disabled={disconnect.isPending}
+                        onClick={() => disconnect.mutate(g.did)}
+                      >
+                        Disconnect
+                      </Button>
                     ) : (
                       <Button
                         disabled={connect.isPending}
