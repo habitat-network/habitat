@@ -381,3 +381,45 @@ func TestScopeCoversLikeGroupHost(t *testing.T) {
 	// on the group's own spaces, and creating them.
 	require.True(t, covers("space:com.example.thing?action=read&manage=create"))
 }
+
+func TestScopeWritesIn(t *testing.T) {
+	forum := spaceURI(org, "com.example.forum", "main")
+	mine := spaceURI(alice, "com.example.forum", "main")
+	cases := []struct {
+		name   string
+		scopes []string
+		space  habitat_syntax.SpaceURI
+		want   bool
+	}{
+		{"no space scopes", []string{"atproto"}, forum, false},
+		{"read only", []string{"space:*?authority=*&action=read"}, forum, false},
+		{"manage only", []string{"space:*?authority=*&action=read&manage=update"}, forum, false},
+		{"one collection", []string{
+			"space:com.example.forum?authority=*&collection=com.example.post&action=create",
+		}, forum, true},
+		{"any collection", []string{"space:*?authority=*&collection=*&action=delete"}, forum, true},
+		{
+			"declared collections of the type",
+			[]string{"space:com.example.forum?authority=*"},
+			forum,
+			true,
+		},
+		{"wildcard type without collections", []string{"space:*?authority=*"}, forum, false},
+		{
+			"another type",
+			[]string{"space:com.example.notes?authority=*&collection=*"},
+			forum,
+			false,
+		},
+		{"another authority", []string{"space:com.example.forum?collection=*"}, forum, false},
+		{"own authority", []string{"space:com.example.forum?collection=*"}, mine, true},
+		{"another key", []string{"space:*?authority=*&skey=other&collection=*"}, forum, false},
+		{"rpc", []string{"rpc:com.example.post?aud=*"}, forum, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			require.Equal(t, c.want, Granted(c.scopes, alice).WritesIn(c.space))
+		})
+	}
+	require.True(t, All().WritesIn(forum))
+}

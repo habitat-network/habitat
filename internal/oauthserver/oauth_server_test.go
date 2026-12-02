@@ -768,6 +768,25 @@ func TestValidate(t *testing.T) {
 		require.Equal(t, syntax.DID("did:web:example.did.com"), credInfo.Subject)
 	})
 
+	t.Run("Authenticate names a personal session's account and writes nothing", func(t *testing.T) {
+		srv, _ := newSrv()
+		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		r.Header.Set("Authorization", "DPoP "+validToken)
+		require.True(t, srv.CanHandle(r))
+		caller, err := srv.Authenticate(r)
+		require.NoError(t, err)
+		subject, ok := caller.Subject()
+		require.True(t, ok)
+		require.Equal(t, syntax.DID("did:web:example.did.com"), subject)
+		_, ok = caller.AsGroupSession()
+		require.False(t, ok)
+
+		r.Header.Set("Authorization", "Bearer not.a.valid.jwt")
+		caller, err = srv.Authenticate(r)
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
+		require.Nil(t, caller)
+	})
+
 	t.Run("invalid token 401 sets WWW-Authenticate for client-side refresh", func(t *testing.T) {
 		// indigo's oauth.ClientSession.DoWithAuth only triggers a token
 		// refresh when it sees this exact header (RFC 6750 error="invalid_token")

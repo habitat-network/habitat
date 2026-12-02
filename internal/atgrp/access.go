@@ -242,3 +242,44 @@ func (s *Store) AuthorizeGroupScopes(
 	}
 	return scopes, nil
 }
+
+// SessionPermissions returns what a group session may do right now: the
+// operations both its token and the current roles of authorizer, the member
+// who authorized it, permit. For one of group's own spaces under a group
+// policy, the roles include that policy's grants in space; pass an empty
+// space for what holds group-wide.
+//
+// A session without an authorizer, authorized by the group account itself, or
+// whose authorizer is no longer a member holds nothing. Record-level rules
+// that need the write itself (last admin, role in use, a put resolving to a
+// create) stay with [Store.ApplyGroupWrites].
+func (s *Store) SessionPermissions(
+	ctx context.Context,
+	group, authorizer syntax.DID,
+	token scope.Set,
+	space habitat_syntax.SpaceURI,
+) (scope.Set, error) {
+	if authorizer == "" || authorizer == group {
+		return scope.Set{}, nil
+	}
+	actor, err := s.LoadAccess(ctx, group, authorizer)
+	if err != nil {
+		return scope.Set{}, fmt.Errorf("load authorizer access: %w", err)
+	}
+	if !actor.Member {
+		return scope.Set{}, nil
+	}
+	live := actor.Permissions
+	if space != "" && space.SpaceAuthority() == group {
+		policy, err := s.spaces.GetSpacePolicy(ctx, space)
+		switch {
+		case errors.Is(err, spaces.ErrSpaceNotFound):
+			// A space not made yet has no grants of its own.
+		case err != nil:
+			return scope.Set{}, fmt.Errorf("get space policy: %w", err)
+		default:
+			live = actor.SpacePermissions(space, policy)
+		}
+	}
+	return scope.NewSet(scope.Intersect(token.Scopes(), live.Scopes())...), nil
+}
