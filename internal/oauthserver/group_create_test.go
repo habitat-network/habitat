@@ -234,8 +234,8 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 
 		// The token is the group's, and names the member who authorized it.
 		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
-		r.Header.Set("Authorization", "Bearer "+token)
-		caller, err := oauthServer.Authenticate(r)
+		r.Header.Set("Authorization", "Bearer "+run.token)
+		caller, err := run.server.Authenticate(r)
 		require.NoError(t, err)
 		session, ok := caller.AsGroupSession()
 		require.True(t, ok)
