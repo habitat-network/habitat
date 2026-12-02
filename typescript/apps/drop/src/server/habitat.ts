@@ -1,6 +1,6 @@
 import { type Agent, type LexValue, xrpc } from "@atproto/lex";
 import { type DidString, SpaceRef, type SpaceRefString } from "@atproto/syntax";
-import { com, community, network } from "api";
+import { com, community } from "api";
 import { FILE_COLLECTION } from "./sink";
 
 // Calls Drop makes against the Habitat instance, each as a specific OAuth
@@ -18,10 +18,10 @@ const MEMBER_ROLE = "member";
 // every community.opensocial.members space it holds a membership in (same
 // query as chalk's listMyOrgIds and the frontend's Communities page).
 export async function listMyOrgIds(agent: Agent): Promise<DidString[]> {
-  const { body } = await xrpc(agent, network.habitat.space.listSpaces.main, {
+  const { body } = await xrpc(agent, com.atproto.space.listSpaces.main, {
     params: { spaceType: "community.opensocial.members" },
   });
-  return body.spaces.map((s) => SpaceRef.parse(s.uri).spaceDid);
+  return body.spaces.map((s) => SpaceRef.parse(s.space).spaceDid);
 }
 
 // fetchOrgName reads an org's display name off its community.opensocial
@@ -33,7 +33,7 @@ export async function fetchOrgName(
   orgDid: DidString,
 ): Promise<string | null> {
   try {
-    const { body } = await xrpc(agent, network.habitat.space.getRecord.main, {
+    const { body } = await xrpc(agent, com.atproto.space.getRecord.main, {
       params: {
         space: new SpaceRef(
           orgDid,
@@ -59,10 +59,10 @@ export async function listOrgFileSpaces(
   orgAgent: Agent,
   orgDid: DidString,
 ): Promise<SpaceRefString[]> {
-  const { body } = await xrpc(orgAgent, network.habitat.space.listSpaces.main, {
-    params: { did: orgDid, spaceType: FILE_SPACE_TYPE },
+  const { body } = await xrpc(orgAgent, com.atproto.space.listSpaces.main, {
+    params: { spaceDid: orgDid, spaceType: FILE_SPACE_TYPE },
   });
-  return body.spaces.map((s) => s.uri as SpaceRefString);
+  return body.spaces.map((s) => s.space as SpaceRefString);
 }
 
 // createFileSpace creates a new space for one file under the org, readable

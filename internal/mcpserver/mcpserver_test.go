@@ -21,7 +21,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/fgastore"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
@@ -73,14 +72,9 @@ func setupStores(t *testing.T) (*spaces.Store, perms.Store) {
 	t.Helper()
 	db := pear_testutil.NewPearDB(t)
 	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	osTestStore := opensocial_testutil.NewTestStore(
-		t,
-		opensocial_testutil.WithDB(db),
-		opensocial_testutil.WithSpaceStore(spacesStore),
-	)
 	fga, err := fgastore.NewMemory(t.Context())
 	require.NoError(t, err)
-	permStore := perms.NewStore(db, spacesStore, fga, osTestStore.Store)
+	permStore := perms.NewStore(db, spacesStore, fga, atgrp.NewStore(db, spacesStore))
 	return spacesStore, permStore
 }
 

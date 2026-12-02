@@ -70,6 +70,10 @@ func (f *fakeCreator) AuthorizeGroupScopes(
 	return requested, nil
 }
 
+func (*fakeCreator) RecordAppAccess(context.Context, syntax.DID, string, []string) error {
+	return nil
+}
+
 // runCreateGroup drives an authorization request with prompt=create through
 // the create-group page, which submits form, and returns the final status
 // and body, and the access token the client got, if any.
@@ -91,7 +95,6 @@ func runCreateGroup(
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		creator,
 		creator,
 		nil,

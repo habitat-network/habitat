@@ -10,7 +10,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -31,7 +30,7 @@ type applyWritesOp struct {
 
 func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input habitat.NetworkHabitatSpaceApplyWritesInput
+	var input comatproto.ComAtprotoSpaceApplyWritesInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -48,7 +47,7 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	opts := []utils.Opt[authn.EndpointOptions]{specAuth(r, authn.ValidatorMethodOAuth)}
+	opts := []utils.Opt[authn.EndpointOptions]{authn.WithMethods(authn.ValidatorMethodOAuth)}
 	if !remote {
 		opts = append(opts, authn.WithSpace(spaceURI, spacepolicy.ActionWrite))
 	}
@@ -80,42 +79,21 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if httpx.IsComAtprotoRequest(r) {
-		out := comatproto.ComAtprotoSpaceApplyWritesOutput{
-			Results: make([]interface{}, len(results)),
-		}
-		for i, res := range results {
-			switch writes[i].Action {
-			case spaces.WriteCreate:
-				out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesCreateResult{
-					Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
-				}
-			case spaces.WriteUpdate:
-				out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesUpdateResult{
-					Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
-				}
-			default:
-				out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesDeleteResult{}
-			}
-		}
-		httpx.WriteJSON(ctx, w, out)
-		return
-	}
-	out := habitat.NetworkHabitatSpaceApplyWritesOutput{
+	out := comatproto.ComAtprotoSpaceApplyWritesOutput{
 		Results: make([]interface{}, len(results)),
 	}
 	for i, res := range results {
 		switch writes[i].Action {
 		case spaces.WriteCreate:
-			out.Results[i] = habitat.NetworkHabitatSpaceApplyWritesCreateResult{
+			out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesCreateResult{
 				Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
 			}
 		case spaces.WriteUpdate:
-			out.Results[i] = habitat.NetworkHabitatSpaceApplyWritesUpdateResult{
+			out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesUpdateResult{
 				Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
 			}
 		default:
-			out.Results[i] = habitat.NetworkHabitatSpaceApplyWritesDeleteResult{}
+			out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesDeleteResult{}
 		}
 	}
 	httpx.WriteJSON(ctx, w, out)

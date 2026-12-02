@@ -131,7 +131,7 @@ func WithSweepInterval(d time.Duration) Option {
 
 // New returns a Syncer storing into store. It resolves writers' PDSes and
 // keys with dir, signs space credentials with the owner's key from keys, or
-// with hostKey for spaces the host itself owns (as getSpaceCredential does),
+// with hostKey for spaces the host itself owns (as authorizeSpaceSync does),
 // and tells notifier of every write it stores, so subscribe streams wake.
 func New(
 	store Store,
@@ -435,7 +435,7 @@ func (r *repoReader) listRepoOps(
 	if out.Commit == nil {
 		return out, nil, nil
 	}
-	commit := spacecommit.FromComAtprotoXRPC(*out.Commit)
+	commit := spacecommit.FromXRPC(*out.Commit)
 	if err := commit.Verify(r.space, r.repo, resp.Header, keyShare, secret); err != nil {
 		return out, nil, err
 	}

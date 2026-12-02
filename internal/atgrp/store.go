@@ -107,7 +107,9 @@ func ValidRoleID(role string) bool {
 
 // Bootstrap writes the default role records and initial group-authored
 // membership. Provisioning calls this after creating the members space, on
-// the transaction that creates the group. Only the creator can confirm.
+// the transaction that creates the group. Only the creator can confirm. An
+// empty creator writes no membership: the group's first admitted member
+// becomes its admin (see Admit).
 func (s *Store) Bootstrap(ctx context.Context, group, creator syntax.DID) error {
 	return s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
 		return s.WithTx(tx).bootstrap(ctx, group, creator)
@@ -115,8 +117,10 @@ func (s *Store) Bootstrap(ctx context.Context, group, creator syntax.DID) error 
 }
 
 func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error {
-	if _, err := memberKey(group, creator); err != nil {
-		return err
+	if creator != "" {
+		if _, err := memberKey(group, creator); err != nil {
+			return err
+		}
 	}
 	builtins := []struct {
 		id   string
@@ -140,15 +144,17 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 			Rkey: syntax.RecordKey(builtin.id), Value: value,
 		})
 	}
-	membership, err := newMembership([]string{AdminRole, MemberRole})
-	if err != nil {
-		return err
+	if creator != "" {
+		membership, err := newMembership([]string{AdminRole, MemberRole})
+		if err != nil {
+			return err
+		}
+		writes = append(writes, spaces.Write{
+			Action: spaces.WriteCreate, Collection: MembershipCollection,
+			Rkey: syntax.RecordKey(creator), Value: membership,
+		})
 	}
-	writes = append(writes, spaces.Write{
-		Action: spaces.WriteCreate, Collection: MembershipCollection,
-		Rkey: syntax.RecordKey(creator), Value: membership,
-	})
-	_, err = s.spaces.ApplyWrites(ctx, MembersSpace(group), group, writes)
+	_, err := s.spaces.ApplyWrites(ctx, MembersSpace(group), group, writes)
 	return err
 }
 

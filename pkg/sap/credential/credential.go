@@ -1,5 +1,7 @@
 // Package credential mints, caches, and renews space credentials for sap's
-// repo-host reads. A credential authorizes reads at a space's own host — the
+// repo-host reads, through com.atproto.space.authorizeSpaceSync. Each mint can
+// also register sap's notification endpoint, so a space sap reads keeps
+// notifying it for as long as the credential is valid. A credential authorizes reads at a space's own host — the
 // habitat instance its owner's repo lives on, resolved fresh per space —
 // rather than an individual member's access token or home instance, so a
 // syncer talks to the space's host as the space itself (authorized by the
@@ -10,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -23,7 +26,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpsig"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -110,25 +113,41 @@ type Manager struct {
 	// onSpaceDeleted, when set, is told of a space whose host answered
 	// SpaceDeleted; see OnSpaceDeleted.
 	onSpaceDeleted func(ctx context.Context, space habitat_syntax.SpaceURI)
+
+	// notifyEndpoint and notifyTokens, when set, register sap for each
+	// space's notifications with every credential minted; see
+	// RegisterNotifications.
+	notifyEndpoint string
+	notifyTokens   *NotifyTokens
 }
 
 // ErrSpaceDeleted is returned for a space whose host answered SpaceDeleted
 // when asked for a credential: the space was deleted, and sap may have missed
-// the notifySpaceDeleted that said so.
+// the notification that said so.
 var ErrSpaceDeleted = errors.New("space deleted")
 
 // OnSpaceDeleted sets f to be called whenever a credential request finds a
-// space deleted, so the caller can drop its copy as it would on a
-// notifySpaceDeleted. f runs on the minting goroutine and must not block on
+// space deleted, so the caller can drop its copy as it would on a deletion
+// notice. f runs on the minting goroutine and must not block on
 // credentials for the same space. Set it before the manager is used.
 func (m *Manager) OnSpaceDeleted(f func(ctx context.Context, space habitat_syntax.SpaceURI)) {
 	m.onSpaceDeleted = f
 }
 
+// RegisterNotifications has every credential the manager mints also register
+// endpoint, sap's public base URL, for the space's notifySpaceUpdate, with a
+// token from tokens. A registration lasts as long as its credential, and the
+// host prompts a lapsed one with registrationExpired, which sap answers with
+// [Manager.Reauthorize]. Set it before the manager is used.
+func (m *Manager) RegisterNotifications(endpoint string, tokens *NotifyTokens) {
+	m.notifyEndpoint = endpoint
+	m.notifyTokens = tokens
+}
+
 // NewManager builds a manager. httpc must not attach any auth of its own —
-// the manager sends the delegation token in getSpaceCredential's body and
-// sets each later request's Authorization header to the minted credential. attester signs
-// getSpaceCredential's client attestation with the same confidential-client
+// the manager sends the delegation token in authorizeSpaceSync's body and
+// sets each later request's Authorization header to the minted credential.
+// attester signs authorizeSpaceSync's client attestation with the same confidential-client
 // key it already publishes at its own client-metadata.json; it must be
 // confidential (a configured client secret) — sap always runs as one.
 func NewManager(
@@ -192,53 +211,81 @@ func (m *Manager) mint(
 	if err != nil {
 		return spaceCred{}, fmt.Errorf("resolve space host: %w", err)
 	}
-	delegation, err := m.deleg.DelegationToken(ctx, space)
-	if err != nil {
-		return spaceCred{}, fmt.Errorf("get delegation token: %w", err)
+	var notify *comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify
+	if m.notifyTokens != nil {
+		notify = &comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify{
+			Endpoint: m.notifyEndpoint,
+			Token:    m.notifyTokens.Token(space),
+		}
 	}
-	attestation, err := m.attester.NewClientAssertion(
-		space.SpaceAuthority().String() + "#atproto_pds",
-	)
-	if err != nil {
-		return spaceCred{}, fmt.Errorf("sign client attestation: %w", err)
+	out, err := m.authorize(ctx, host, space, notify)
+	var apiErr *atclient.APIError
+	if notify != nil && errors.As(err, &apiErr) && apiErr.Name == "RegistrationNotConfirmed" {
+		// The host couldn't reach sap's endpoint to confirm the registration.
+		// Reading the space doesn't depend on it, so take the credential
+		// without notifications; the recrawl still converges the space.
+		slog.WarnContext(ctx, "notification registration not confirmed",
+			"space", space, "endpoint", m.notifyEndpoint, "err", err)
+		out, err = m.authorize(ctx, host, space, nil)
 	}
-	key, err := m.signingKey()
 	if err != nil {
-		return spaceCred{}, err
-	}
-	pub, err := key.PublicKey()
-	if err != nil {
-		return spaceCred{}, fmt.Errorf("get credential binding key: %w", err)
-	}
-	// The request carries no auth of its own: the delegation token and the
-	// key to bind the credential to (credentialKid) travel in the body.
-	client := &atclient.APIClient{Client: m.httpc, Host: host}
-	var out habitat.NetworkHabitatSpaceGetSpaceCredentialOutput
-	if err := client.Post(
-		ctx, "network.habitat.space.getSpaceCredential",
-		habitat.NetworkHabitatSpaceGetSpaceCredentialInput{
-			Space:             space.String(),
-			CredentialKid:     pub.DIDKey(),
-			DelegationToken:   delegation,
-			ClientAttestation: attestation,
-		}, &out,
-	); err != nil {
 		// Only the space's own host answers for the space, so its SpaceDeleted
 		// is authoritative. Any other failure says nothing about the space.
-		var apiErr *atclient.APIError
 		if errors.As(err, &apiErr) && apiErr.Name == "SpaceDeleted" {
 			if m.onSpaceDeleted != nil {
 				m.onSpaceDeleted(ctx, space)
 			}
-			return spaceCred{}, fmt.Errorf("get space credential: %w: %w", ErrSpaceDeleted, err)
+			return spaceCred{}, fmt.Errorf("authorize space sync: %w: %w", ErrSpaceDeleted, err)
 		}
-		return spaceCred{}, fmt.Errorf("get space credential: %w", err)
+		return spaceCred{}, fmt.Errorf("authorize space sync: %w", err)
 	}
 	c := spaceCred{token: out.Credential, host: host, expire: credentialExpiry(out.Credential)}
 	m.mu.Lock()
 	m.creds[space] = c
 	m.mu.Unlock()
 	return c, nil
+}
+
+// authorize calls authorizeSpaceSync at host for a credential bound to the
+// manager's key, registering notify when it is set. Each call presents a fresh
+// delegation token and client attestation, since a host accepts each only once.
+func (m *Manager) authorize(
+	ctx context.Context,
+	host string,
+	space habitat_syntax.SpaceURI,
+	notify *comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify,
+) (comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput, error) {
+	var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
+	delegation, err := m.deleg.DelegationToken(ctx, space)
+	if err != nil {
+		return out, fmt.Errorf("get delegation token: %w", err)
+	}
+	attestation, err := m.attester.NewClientAssertion(
+		space.SpaceAuthority().String() + "#atproto_pds",
+	)
+	if err != nil {
+		return out, fmt.Errorf("sign client attestation: %w", err)
+	}
+	key, err := m.signingKey()
+	if err != nil {
+		return out, err
+	}
+	pub, err := key.PublicKey()
+	if err != nil {
+		return out, fmt.Errorf("get credential binding key: %w", err)
+	}
+	// The request carries no auth of its own: the delegation token and the
+	// key to bind the credential to (credentialKey) travel in the body.
+	client := &atclient.APIClient{Client: m.httpc, Host: host}
+	err = client.Post(ctx, "com.atproto.space.authorizeSpaceSync",
+		comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+			Space:             space.String(),
+			CredentialKey:     pub.DIDKey(),
+			DelegationToken:   delegation,
+			ClientAttestation: attestation,
+			Notify:            notify,
+		}, &out)
+	return out, err
 }
 
 // credentialExpiry reads a credential's exp claim without verifying it (the
@@ -315,6 +362,16 @@ func (m *Manager) hostForSpace(ctx context.Context, space habitat_syntax.SpaceUR
 		return "", fmt.Errorf("space owner %s has no atproto_pds service", owner)
 	}
 	return host, nil
+}
+
+// Reauthorize mints a fresh credential for space, registering sap's
+// notification endpoint again, as a registrationExpired notice asks. It
+// returns ErrSpaceDeleted, after calling OnSpaceDeleted's function, when the
+// host reports the space deleted, which is how a deletion notice is confirmed.
+func (m *Manager) Reauthorize(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	m.DropSpace(space)
+	_, err := m.credential(ctx, space)
+	return err
 }
 
 // DropSpace evicts the cached credential for a deleted space.

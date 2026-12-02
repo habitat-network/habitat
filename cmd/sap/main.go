@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -100,16 +102,8 @@ func runSap(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	endpoint := "https://" + domain
-
-	// sap names itself to space hosts by a service identifier — a did:web DID
-	// plus the service fragment it publishes that endpoint under in the DID
-	// document handleDIDDoc serves. Space hosts resolve the identifier to
-	// endpoint, and address the service-auth JWT they deliver with to it.
-	service, err := sap.NewServiceIdentity(endpoint, cmd.String(fServiceName))
-	if err != nil {
-		return fmt.Errorf("derive service identity: %w", err)
-	}
-	slog.InfoContext(ctx, "notify service", "service", service.Ref(), "endpoint", endpoint)
+	notifySecret := deriveNotifySecret(secret)
+	slog.InfoContext(ctx, "notification endpoint", "endpoint", endpoint)
 
 	s, err := sap.New(sap.Config{
 		DB:          database,
@@ -119,10 +113,10 @@ func runSap(ctx context.Context, cmd *cli.Command) error {
 		// endpoint, and ServiceID the service name it publishes it under, so
 		// space hosts can find sap to push writes to tracked spaces live
 		// instead of only on the next crawl.
-		Endpoint:  endpoint,
-		ServiceID: cmd.String(fServiceName),
-		Meter:     otel.Meter("sap"),
-		Tracer:    otel.Tracer("sap"),
+		Endpoint:     endpoint,
+		NotifySecret: notifySecret,
+		Meter:        otel.Meter("sap"),
+		Tracer:       otel.Tracer("sap"),
 	})
 	if err != nil {
 		return fmt.Errorf("create sap: %w", err)
@@ -136,9 +130,7 @@ func runSap(ctx context.Context, cmd *cli.Command) error {
 		clientMetadata.URI = endpoint
 	}
 
-	server := NewSapServer(
-		s, oauthApp, endpoint, service, clientMetadata, cmd.String(fIdentityResolver),
-	)
+	server := NewSapServer(s, oauthApp, clientMetadata, cmd.String(fIdentityResolver))
 
 	// The OAuth endpoints (callback and client metadata) must be publicly
 	// reachable since the user's PDS redirects to them, so they are served on
@@ -149,11 +141,8 @@ func runSap(ctx context.Context, cmd *cli.Command) error {
 	oauthMux := http.NewServeMux()
 	oauthMux.HandleFunc("/oauth-callback", server.handleOAuthCallback)
 	oauthMux.HandleFunc("/client-metadata.json", server.handleClientMetadata)
-	oauthMux.HandleFunc("/.well-known/did.json", server.handleDIDDoc)
-	oauthMux.HandleFunc("/xrpc/network.habitat.space.notifyWrite", server.handleNotifyWrite)
-	oauthMux.HandleFunc(
-		"/xrpc/network.habitat.space.notifySpaceDeleted", server.handleNotifySpaceDeleted,
-	)
+	// A space host's notifications, to the endpoint sap registers.
+	s.HandleNotifications(oauthMux)
 
 	webhookURL := cmd.String(fWebhookURL)
 
@@ -208,11 +197,8 @@ func runSap(ctx context.Context, cmd *cli.Command) error {
 		combinedMux.Handle("/", internalHandler)
 		combinedMux.HandleFunc("/oauth-callback", server.handleOAuthCallback)
 		combinedMux.HandleFunc("/client-metadata.json", server.handleClientMetadata)
-		combinedMux.HandleFunc("/.well-known/did.json", server.handleDIDDoc)
-		combinedMux.HandleFunc("/xrpc/network.habitat.space.notifyWrite", server.handleNotifyWrite)
-		combinedMux.HandleFunc(
-			"/xrpc/network.habitat.space.notifySpaceDeleted", server.handleNotifySpaceDeleted,
-		)
+		// A space host's notifications, to the endpoint sap registers.
+		s.HandleNotifications(combinedMux)
 		eg.Go(func() error {
 			return serve(ctx, fmt.Sprintf(":%s", port), combinedMux)
 		})
@@ -242,4 +228,13 @@ func serve(ctx context.Context, addr string, handler http.Handler) error {
 type ConfiguredClientMetadata struct {
 	Name string
 	URI  string
+}
+
+// deriveNotifySecret derives the key sap's notification tokens are made with
+// from its client secret, so the tokens survive restarts without a secret of
+// their own, yet with a dedicated key.
+func deriveNotifySecret(secret atcrypto.PrivateKeyExportable) []byte {
+	mac := hmac.New(sha256.New, secret.Bytes())
+	mac.Write([]byte("sap notify token key"))
+	return mac.Sum(nil)
 }

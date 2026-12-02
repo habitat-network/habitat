@@ -137,7 +137,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.Use(forwarding.NewServiceProxy(app.Validator, app.Hive, app.HiveDir, app.PDSClientFactory))
 
 	// Consolidated server owning the opensocial, memberspace, relationship,
-	// spaces, and registerNotify handler routes.
+	// and spaces handler routes.
 	pearApp := pearserver.New(app)
 
 	// PearServer owns a large slice of the XRPC surface. Mounting it as a
@@ -291,10 +291,6 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	eg, egCtx := errgroup.WithContext(startupCtx)
-	// Retries the notifySpaceDeleted deliveries that haven't succeeded yet.
-	eg.Go(func() error {
-		return app.Notifier.Run(egCtx, app.SpacesStore)
-	})
 	// Fetches external writers' records for the space event log.
 	eg.Go(func() error {
 		return app.RemoteSync.Run(egCtx)

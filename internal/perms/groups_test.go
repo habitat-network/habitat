@@ -22,13 +22,13 @@ func (f fakeGroups) MemberSpaces(
 // A spaceRelation naming an org.atgrp group's members space as its subject
 // shares the space with every member of that group.
 func TestStoreCheckUserHasSpaceRoleGrantsAccessViaGroupMembersSpaceRelation(t *testing.T) {
-	s, os := newTestStoreWithOpensocial(t)
+	s := newTestStore(t)
 	ctx := t.Context()
 	group := syntax.DID("did:plc:group")
 	membersSpace := habitat_syntax.ConstructSpaceURI(
 		group, habitat_syntax.AtgrpMembersSpaceType, "self",
 	)
-	s.opensocial = WithGroups(os, fakeGroups{alice: {membersSpace}})
+	s.groups = fakeGroups{alice: {membersSpace}}
 
 	space := newSpace(t, s.spaces, docsType, "doc1")
 	_, err := s.SetSpaceRoleRelation(

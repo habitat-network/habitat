@@ -74,16 +74,16 @@ func (p *PearServer) authenticateLLM(w http.ResponseWriter, r *http.Request) (sy
 	if !ok {
 		return "", false
 	}
-	roles, err := p.opensocialStore.GetUserRoles(ctx, org, credInfo.Subject)
+	member, err := p.isMember(ctx, org, credInfo.Subject)
 	if err != nil {
-		slog.ErrorContext(ctx, "get user roles", "err", err)
+		slog.ErrorContext(ctx, "check group member", "err", err)
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "", "internal error")
 		return "", false
 	}
-	annotateAuthz(ctx, org, "member", len(roles) > 0)
-	if len(roles) == 0 {
+	annotateAuthz(ctx, org, "member", member)
+	if !member {
 		writeOpenAIError(w, http.StatusForbidden, "invalid_request_error", "not_a_member",
-			"caller is not a member of this community")
+			"caller is not a member of this group")
 		return "", false
 	}
 	return org, true

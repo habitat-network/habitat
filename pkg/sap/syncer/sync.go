@@ -12,7 +12,7 @@ import (
 	"github.com/ipfs/go-cid"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -126,7 +126,7 @@ func (e *Engine) applyOps(
 	space habitat_syntax.SpaceURI,
 	repoDID syntax.DID,
 	lt *spacecommit.LtHash,
-	ops []habitat.NetworkHabitatSpaceListRepoOpsOpEntry,
+	ops []comatproto.ComAtprotoSpaceListRepoOpsOpEntry,
 ) error {
 	emitter := e.emitter.InTx(tx)
 	for _, op := range ops {
@@ -183,7 +183,7 @@ func (e *Engine) applyOps(
 	return nil
 }
 
-// listRepoOps performs one network.habitat.space.listRepoOps page request.
+// listRepoOps performs one com.atproto.space.listRepoOps page request.
 // Every page requests a MAC; a page carrying the commit (every page, or only
 // the last on an older host) returns it once its MAC verifies.
 func (e *Engine) listRepoOps(
@@ -192,8 +192,8 @@ func (e *Engine) listRepoOps(
 	space habitat_syntax.SpaceURI,
 	repoDID syntax.DID,
 	since syntax.TID,
-) (habitat.NetworkHabitatSpaceListRepoOpsOutput, *spacecommit.Commit, error) {
-	var output habitat.NetworkHabitatSpaceListRepoOpsOutput
+) (comatproto.ComAtprotoSpaceListRepoOpsOutput, *spacecommit.Commit, error) {
+	var output comatproto.ComAtprotoSpaceListRepoOpsOutput
 	var commit *spacecommit.Commit
 
 	params := map[string]any{
@@ -207,8 +207,8 @@ func (e *Engine) listRepoOps(
 
 	err := e.verifier.withMAC(ctx, client.Host, repoDID, spacecommit.CommitMACType,
 		func(x *macExchange) error {
-			output, commit = habitat.NetworkHabitatSpaceListRepoOpsOutput{}, nil
-			h, err := getXRPC(ctx, client, "network.habitat.space.listRepoOps",
+			output, commit = comatproto.ComAtprotoSpaceListRepoOpsOutput{}, nil
+			h, err := getXRPC(ctx, client, "com.atproto.space.listRepoOps",
 				params, x.wantMAC(), &output)
 			if err != nil {
 				return err
@@ -246,18 +246,15 @@ func (e *Engine) getLatestCommit(
 	var commit *spacecommit.Commit
 	err := e.verifier.withMAC(ctx, client.Host, repoDID, spacecommit.CommitMACType,
 		func(x *macExchange) error {
-			var output habitat.NetworkHabitatSpaceGetLatestCommitOutput
-			h, err := getXRPC(ctx, client, "network.habitat.space.getLatestCommit",
+			var output comatproto.ComAtprotoSpaceGetLatestCommitOutput
+			h, err := getXRPC(ctx, client, "com.atproto.space.getLatestCommit",
 				map[string]any{"space": space.String(), "repo": repoDID.String()},
 				x.wantMAC(), &output,
 			)
 			if err != nil {
 				return err
 			}
-			if output.Commit == nil {
-				return nil
-			}
-			c := spacecommit.FromXRPC(*output.Commit)
+			c := spacecommit.FromXRPC(output.Commit)
 			if err := x.verifyCommit(h, c, space, repoDID); err != nil {
 				return err
 			}
@@ -274,7 +271,7 @@ func (e *Engine) getLatestCommit(
 	return commit, nil
 }
 
-// listRepoPaths pages through network.habitat.space.listRecords with values
+// listRepoPaths pages through com.atproto.space.listRecords with values
 // excluded, returning the repo's full path → CID listing. This is the cheap
 // enumeration the permissioned-data protocol's narrow recovery is built on:
 // it identifies the host's exact record set without transferring any values.
@@ -283,8 +280,8 @@ func listRepoPaths(
 	client *atclient.APIClient,
 	space habitat_syntax.SpaceURI,
 	repoDID syntax.DID,
-) ([]habitat.NetworkHabitatSpaceListRecordsRecord, error) {
-	var all []habitat.NetworkHabitatSpaceListRecordsRecord
+) ([]comatproto.ComAtprotoSpaceListRecordsRecord, error) {
+	var all []comatproto.ComAtprotoSpaceListRecordsRecord
 	cursor := ""
 	for {
 		params := map[string]any{
@@ -296,10 +293,10 @@ func listRepoPaths(
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		var output habitat.NetworkHabitatSpaceListRecordsOutput
+		var output comatproto.ComAtprotoSpaceListRecordsOutput
 		if err := client.Get(
 			ctx,
-			"network.habitat.space.listRecords",
+			"com.atproto.space.listRecords",
 			params,
 			&output,
 		); err != nil {
@@ -325,13 +322,13 @@ func (e *Engine) getRecord(
 	collection syntax.NSID,
 	rkey syntax.RecordKey,
 	want string,
-) (habitat.NetworkHabitatSpaceGetRecordOutput, error) {
-	var output habitat.NetworkHabitatSpaceGetRecordOutput
+) (comatproto.ComAtprotoSpaceGetRecordOutput, error) {
+	var output comatproto.ComAtprotoSpaceGetRecordOutput
 	uri := habitat_syntax.ConstructSpaceRecordURI(space, repoDID, collection, rkey).String()
 	err := e.verifier.withMAC(ctx, client.Host, repoDID, spacecommit.RecordMACType,
 		func(x *macExchange) error {
-			output = habitat.NetworkHabitatSpaceGetRecordOutput{}
-			h, err := getXRPC(ctx, client, "network.habitat.space.getRecord",
+			output = comatproto.ComAtprotoSpaceGetRecordOutput{}
+			h, err := getXRPC(ctx, client, "com.atproto.space.getRecord",
 				map[string]any{
 					"space": space.String(), "repo": repoDID.String(),
 					"collection": collection.String(), "rkey": rkey.String(),

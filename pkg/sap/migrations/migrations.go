@@ -7,7 +7,6 @@ package migrations
 import (
 	"github.com/habitat-network/habitat/pkg/sap/crawl"
 	"github.com/habitat-network/habitat/pkg/sap/outbox"
-	"github.com/habitat-network/habitat/pkg/sap/register"
 	"github.com/habitat-network/habitat/pkg/sap/session"
 	"github.com/habitat-network/habitat/pkg/sap/syncer"
 )
@@ -28,7 +27,6 @@ func Models() []any {
 	for _, set := range [][]any{
 		crawl.Models(),
 		outbox.Models(),
-		register.Models(),
 		session.Models(),
 		syncer.Models(),
 	} {

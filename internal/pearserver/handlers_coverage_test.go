@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/api/habitat"
 	opensocial_api "github.com/habitat-network/habitat/api/opensocial"
 	"github.com/habitat-network/habitat/internal/authn"
@@ -73,7 +74,7 @@ func TestServer_GetDelegationToken(t *testing.T) {
 	ts := newRelationshipServer(t, owner)
 	space := newSpace(t, ts, docsTp, "delegation")
 
-	var out habitat.NetworkHabitatSpaceGetDelegationTokenOutput
+	var out comatproto.ComAtprotoSpaceGetDelegationTokenOutput
 	code := client.Query(
 		ts.Server.GetDelegationToken,
 		url.Values{"space": {space.String()}},
@@ -390,8 +391,7 @@ func TestServer_HandlerValidationErrors(t *testing.T) {
 
 func TestServer_LlmAuthenticationErrors(t *testing.T) {
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	do := func(server *pearserver_testutil.TestServer, method, path, body string) int {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -422,8 +422,7 @@ func TestServer_LlmAuthenticationErrors(t *testing.T) {
 func TestServer_LlmUpdateConnectionNotFound(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	var out struct{}
 	code := client.Procedure(

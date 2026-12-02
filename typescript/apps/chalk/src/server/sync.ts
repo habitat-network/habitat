@@ -170,16 +170,16 @@ export async function watchDocSpacesOf(
   const client = new HabitatClient(env, did);
   const lists = await Promise.all(
     [DOCS_SPACE_TYPE, COMMENTS_SPACE_TYPE].map((spaceType) =>
-      client.call<{ spaces: { uri: string }[] }>(
-        "network.habitat.space.listSpaces",
+      client.call<{ spaces: { space: string }[] }>(
+        "com.atproto.space.listSpaces",
         "GET",
-        { spaceType, ...(owner ? { did: owner } : {}) },
+        { spaceType, ...(owner ? { spaceDid: owner } : {}) },
       ),
     ),
   );
   await watchSpaces(
     env,
-    lists.flatMap(({ spaces }) => spaces.map((s) => s.uri)),
+    lists.flatMap(({ spaces }) => spaces.map((s) => s.space)),
   );
 }
 

@@ -5,25 +5,9 @@ import "net/http"
 // registerRoutes wires all handlers onto the internal router.
 func (p *PearServer) registerRoutes() {
 	// Spaces
-	p.router.HandleFunc("/xrpc/network.habitat.space.listSpaces", p.ListSpaces)
-	p.router.HandleFunc("/xrpc/network.habitat.space.listRepos", p.ListRepos)
-	p.router.HandleFunc("/xrpc/network.habitat.space.putRecord", p.PutRecord)
-	p.router.HandleFunc("/xrpc/network.habitat.space.applyWrites", p.ApplyWrites)
-	p.router.HandleFunc("/xrpc/network.habitat.space.getRecord", p.GetRecord)
-	p.router.HandleFunc("/xrpc/network.habitat.space.getBlob", p.GetBlob)
-	p.router.HandleFunc("/xrpc/network.habitat.space.listRecords", p.ListRecords)
+	// Habitat extensions with no com.atproto.space equivalent: full-text search
+	// and the org-wide event stream (the proposal has no cross-space stream).
 	p.router.HandleFunc("/xrpc/network.habitat.space.searchRecords", p.SearchRecords)
-	p.router.HandleFunc("/xrpc/network.habitat.space.deleteRecord", p.DeleteRecord)
-	p.router.HandleFunc("/xrpc/network.habitat.space.listRepoOps", p.ListRepoOps)
-	p.router.HandleFunc("/xrpc/network.habitat.space.getLatestCommit", p.GetLatestCommit)
-	p.router.HandleFunc("/xrpc/network.habitat.space.getRepo", p.GetRepo)
-	p.router.HandleFunc("/xrpc/network.habitat.space.getDelegationToken", p.GetDelegationToken)
-	p.router.HandleFunc("/xrpc/network.habitat.space.getSpaceCredential", p.GetSpaceCredential)
-	p.router.HandleFunc("/xrpc/network.habitat.space.notifyWrite", p.NotifyWrite)
-	p.router.HandleFunc("/xrpc/network.habitat.space.registerNotify", p.RegisterNotify)
-	p.router.HandleFunc(
-		"/xrpc/network.habitat.space.notifyCredentialRevoked", p.NotifyCredentialRevoked,
-	)
 	p.router.HandleFunc("/xrpc/network.habitat.space.getSnapshot", p.GetSnapshot).
 		Methods(http.MethodGet)
 	p.router.HandleFunc("/xrpc/network.habitat.space.subscribe", p.Subscribe).
@@ -96,9 +80,7 @@ func (p *PearServer) registerRoutes() {
 		p.ResolveSpaces,
 	)
 
-	// com.atproto aliases for the permissioned-data proposal's official NSIDs
-	// (proposal 0016). Same handlers as the network.habitat registrations
-	// above; the memberspace batch methods are separate handlers.
+	// The permissioned-data proposal's methods (proposal 0016).
 	p.router.HandleFunc("/xrpc/com.atproto.space.listSpaces", p.ListSpaces)
 	p.router.HandleFunc("/xrpc/com.atproto.space.listWriters", p.ListWriters)
 	p.router.HandleFunc("/xrpc/com.atproto.space.removeWriter", p.RemoveWriter)

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -29,10 +29,10 @@ func TestServerCreateRecordConcurrentCreatesOneWins(t *testing.T) {
 	var wg sync.WaitGroup
 	for i, text := range texts {
 		wg.Go(func() {
-			var out habitat.NetworkHabitatSpacePutRecordOutput
+			var out comatproto.ComAtprotoSpacePutRecordOutput
 			codes[i] = httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.CreateRecord,
-				habitat.NetworkHabitatSpacePutRecordInput{
+				comatproto.ComAtprotoSpacePutRecordInput{
 					Space: uri.String(), Repo: owner.String(),
 					Collection: "network.habitat.note", Rkey: "contested",
 					Record: map[string]any{"text": text},

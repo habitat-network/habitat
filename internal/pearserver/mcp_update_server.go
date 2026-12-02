@@ -10,7 +10,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
-	"github.com/habitat-network/habitat/internal/opensocial"
 )
 
 // UpdateServer implements network.habitat.mcp.updateServer.
@@ -41,7 +40,6 @@ func (p *PearServer) UpdateServer(w http.ResponseWriter, r *http.Request) {
 		w,
 		org,
 		credInfo.Subject,
-		opensocial.ActionMcpConfigure,
 		"network.habitat.mcp.updateServer",
 	) {
 		return

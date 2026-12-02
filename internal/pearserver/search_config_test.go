@@ -22,8 +22,7 @@ func TestServer_SearchCollections(t *testing.T) {
 
 	t.Run("requires community.configure", func(t *testing.T) {
 		ts := newOpenSocialServer(t, alice)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 
 		var out habitat.NetworkHabitatSearchListCollectionsOutput
 		require.Equal(t, http.StatusUnauthorized, client.Query(
@@ -47,8 +46,7 @@ func TestServer_SearchCollections(t *testing.T) {
 
 	t.Run("rejects an invalid collection", func(t *testing.T) {
 		ts := newOpenSocialServer(t, admin)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 
 		require.Equal(t, http.StatusBadRequest, client.Procedure(
 			ts.Server.AddSearchCollection,
@@ -59,8 +57,7 @@ func TestServer_SearchCollections(t *testing.T) {
 
 	t.Run("admin adds, lists and removes collections", func(t *testing.T) {
 		ts := newOpenSocialServer(t, admin)
-		orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-		require.NoError(t, err)
+		orgDID := newTestGroup(t, ts, "acme", admin)
 
 		list := func() habitat.NetworkHabitatSearchListCollectionsOutput {
 			var out habitat.NetworkHabitatSearchListCollectionsOutput

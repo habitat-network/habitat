@@ -1,6 +1,6 @@
 import { type Agent, xrpc } from "@atproto/lex";
 import { type DidString, type NsidString, SpaceRef } from "@atproto/syntax";
-import { network } from "api";
+import { com, network } from "api";
 
 // Calls Brain makes against the Habitat instance, each as the signed-in
 // member (an OAuthSession is an @atproto/lex Agent).
@@ -9,10 +9,10 @@ import { network } from "api";
 // every community.opensocial.members space it holds a membership in (same
 // query as chalk's and drop's listMyOrgIds).
 export async function listMyOrgIds(agent: Agent): Promise<DidString[]> {
-  const { body } = await xrpc(agent, network.habitat.space.listSpaces.main, {
+  const { body } = await xrpc(agent, com.atproto.space.listSpaces.main, {
     params: { spaceType: "community.opensocial.members" },
   });
-  return body.spaces.map((s) => SpaceRef.parse(s.uri).spaceDid);
+  return body.spaces.map((s) => SpaceRef.parse(s.space).spaceDid);
 }
 
 // fetchOrgName reads an org's display name off its community.opensocial
@@ -24,7 +24,7 @@ export async function fetchOrgName(
   orgDid: DidString,
 ): Promise<string | null> {
   try {
-    const { body } = await xrpc(agent, network.habitat.space.getRecord.main, {
+    const { body } = await xrpc(agent, com.atproto.space.getRecord.main, {
       params: {
         space: new SpaceRef(
           orgDid,
@@ -151,7 +151,7 @@ export async function getConfigAccess(
   ).toString();
   const read = async (collection: NsidString, rkey: string) => {
     try {
-      const { body } = await xrpc(agent, network.habitat.space.getRecord.main, {
+      const { body } = await xrpc(agent, com.atproto.space.getRecord.main, {
         params: { space, repo: org, collection, rkey },
       });
       return body.value as Record<string, unknown>;

@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -22,7 +22,7 @@ func TestServer_NotifyCredentialRevoked(t *testing.T) {
 		var out struct{}
 		return httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.NotifyCredentialRevoked,
-			habitat.NetworkHabitatSpaceNotifyCredentialRevokedInput{
+			comatproto.ComAtprotoSpaceNotifyCredentialsRevokedInput{
 				Space: space.String(), Credentials: jtis,
 			},
 			&out,

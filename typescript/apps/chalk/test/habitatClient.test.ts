@@ -72,7 +72,7 @@ describe("HabitatClient", () => {
     let request: Request | undefined;
     server.use(
       http.get(
-        "http://pds.test/xrpc/network.habitat.space.listRecords",
+        "http://pds.test/xrpc/com.atproto.space.listRecords",
         ({ request: r }) => {
           request = r;
           return HttpResponse.json({ records: [] });
@@ -80,7 +80,7 @@ describe("HabitatClient", () => {
       ),
     );
     const client = new HabitatClient(testEnv, "did:plc:member1");
-    await client.call("network.habitat.space.listRecords", "GET", {
+    await client.call("com.atproto.space.listRecords", "GET", {
       space: "at:space/did:plc:owner/network.habitat.docs/abc",
       cursor: undefined,
     });
@@ -154,12 +154,12 @@ describe("HabitatClient", () => {
 
   it("throws UnauthorizedError carrying the DID on a 401", async () => {
     server.use(
-      http.get("http://pds.test/xrpc/network.habitat.space.listSpaces", () =>
+      http.get("http://pds.test/xrpc/com.atproto.space.listSpaces", () =>
         HttpResponse.json({ error: "InvalidToken" }, { status: 401 }),
       ),
     );
     const err = await new HabitatClient(testEnv, "did:plc:member1")
-      .call("network.habitat.space.listSpaces", "GET", {})
+      .call("com.atproto.space.listSpaces", "GET", {})
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedError);
     expect((err as UnauthorizedError).did).toBe("did:plc:member1");

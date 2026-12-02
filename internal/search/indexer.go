@@ -2,7 +2,6 @@ package search
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,8 +13,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
-	opensocial_api "github.com/habitat-network/habitat/api/opensocial"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -87,8 +84,6 @@ const (
 	sweepInterval = 5 * time.Minute
 	// opsPageSize is how many ops the indexer pulls per ListRepoOps call.
 	opsPageSize = 100
-	// accessCollection holds a space's community.opensocial.access record.
-	accessCollection = syntax.NSID("community.opensocial.access")
 	// maxJobLinks caps how many queueing spans one job links to, when many
 	// notifications collapse into it.
 	maxJobLinks = 32
@@ -99,7 +94,6 @@ const (
 var accessCollections = map[syntax.NSID]bool{
 	habitat_syntax.UserRelationCollection:  true,
 	habitat_syntax.SpaceRelationCollection: true,
-	accessCollection:                       true,
 }
 
 // Indexer keeps an [Index] in step with the records in the spaces store, as
@@ -551,7 +545,7 @@ func (x *Indexer) indexRepo(
 			}
 		}
 		if access == nil && hasDocuments(ops) {
-			a, err := spaceAccess(ctx, source, perms, space)
+			a, err := spaceAccess(ctx, perms, space)
 			if err != nil {
 				return err
 			}
@@ -599,25 +593,20 @@ func (x *Indexer) refreshAccess(
 	perms AccessSource,
 	space habitat_syntax.SpaceURI,
 ) error {
-	access, err := spaceAccess(ctx, source, perms, space)
+	access, err := spaceAccess(ctx, perms, space)
 	if err != nil {
 		return err
 	}
 	return x.index.SetSpaceAccess(ctx, space, access)
 }
 
-// spaceAccess resolves who may read space: anyone for an opensocial about
-// space; otherwise the readers the space's policy lists, and the
-// community roles its community.opensocial.access record names.
+// spaceAccess resolves who may read space: the readers its policy lists,
+// and the holders of the group roles it grants read.
 func spaceAccess(
 	ctx context.Context,
-	source RepoSource,
 	perms AccessSource,
 	space habitat_syntax.SpaceURI,
 ) (Access, error) {
-	if space.SpaceType() == opensocial.AboutSpaceType {
-		return Access{Public: true}, nil
-	}
 	audience, err := perms.Readers(ctx, space)
 	if errors.Is(err, spacepolicy.ErrSpaceDeleted) || errors.Is(err, spaces.ErrSpaceNotFound) {
 		return Access{}, nil
@@ -629,23 +618,7 @@ func spaceAccess(
 		return Access{Public: true}, nil
 	}
 	access := Access{Principals: Principals{Users: audience.Users}}
-	rec, err := source.GetRecord(ctx, space, space.SpaceAuthority(), accessCollection, "self")
-	if errors.Is(err, spaces.ErrRecordNotFound) {
-		return access, nil
-	}
-	if err != nil {
-		return Access{}, fmt.Errorf("get access record: %w", err)
-	}
-	// Decoded through JSON, as the opensocial store does.
-	raw, err := json.Marshal(rec.Value)
-	if err != nil {
-		return Access{}, fmt.Errorf("encode access record: %w", err)
-	}
-	var record opensocial_api.CommunityOpensocialAccess
-	if err := json.Unmarshal(raw, &record); err != nil {
-		return Access{}, fmt.Errorf("decode access record: %w", err)
-	}
-	for _, role := range record.Roles {
+	for _, role := range audience.Roles {
 		access.CommunityRoles = append(access.CommunityRoles,
 			CommunityRole{Community: space.SpaceAuthority(), Role: role})
 	}

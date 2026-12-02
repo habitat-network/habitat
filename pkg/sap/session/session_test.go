@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -19,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/api/habitat"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/pkg/oauthclient"
 	"github.com/habitat-network/habitat/pkg/sap/credential"
@@ -144,19 +144,19 @@ func TestClientForSpaceUsesAccessingSessionForDelegation(t *testing.T) {
 	var delegationAuth, credentialDelegation, repoAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.getDelegationToken":
+		case "/xrpc/com.atproto.space.getDelegationToken":
 			delegationAuth = r.Header.Get("Authorization")
 			_ = json.NewEncoder(w).Encode(
-				habitat.NetworkHabitatSpaceGetDelegationTokenOutput{Token: "deleg-tok"})
-		case "/xrpc/network.habitat.space.getSpaceCredential":
-			var in habitat.NetworkHabitatSpaceGetSpaceCredentialInput
+				comatproto.ComAtprotoSpaceGetDelegationTokenOutput{Token: "deleg-tok"})
+		case "/xrpc/com.atproto.space.authorizeSpaceSync":
+			var in comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput
 			_ = json.NewDecoder(r.Body).Decode(&in)
 			credentialDelegation = in.DelegationToken
 			_ = json.NewEncoder(w).Encode(
-				habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{Credential: "space-cred"})
-		case "/xrpc/network.habitat.space.listRepos":
+				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{Credential: "space-cred"})
+		case "/xrpc/com.atproto.space.listWriters":
 			repoAuth = r.Header.Get("Authorization")
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{})
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{})
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
@@ -190,8 +190,8 @@ func TestClientForSpaceUsesAccessingSessionForDelegation(t *testing.T) {
 	client, err := mgr.ClientForSpace(t.Context(), space)
 	require.NoError(t, err)
 
-	var out habitat.NetworkHabitatSpaceListReposOutput
-	require.NoError(t, client.Get(t.Context(), "network.habitat.space.listRepos", nil, &out))
+	var out comatproto.ComAtprotoSpaceListWritersOutput
+	require.NoError(t, client.Get(t.Context(), "com.atproto.space.listWriters", nil, &out))
 
 	// The member-auth leg uses DPoP, not a predictable literal token, so we
 	// only assert something was sent; the credential exchange legs use fixed
@@ -212,27 +212,27 @@ func TestClientForSpaceUsesSpaceOwnerHostNotDelegatingSessionHost(t *testing.T) 
 	var delegationAuth, credentialDelegation, repoAuth string
 
 	memberSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/xrpc/network.habitat.space.getDelegationToken" {
+		if r.URL.Path != "/xrpc/com.atproto.space.getDelegationToken" {
 			t.Errorf("unexpected path on member host: %s", r.URL.Path)
 			return
 		}
 		delegationAuth = r.Header.Get("Authorization")
 		_ = json.NewEncoder(w).Encode(
-			habitat.NetworkHabitatSpaceGetDelegationTokenOutput{Token: "deleg-tok"})
+			comatproto.ComAtprotoSpaceGetDelegationTokenOutput{Token: "deleg-tok"})
 	}))
 	t.Cleanup(memberSrv.Close)
 
 	ownerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.getSpaceCredential":
-			var in habitat.NetworkHabitatSpaceGetSpaceCredentialInput
+		case "/xrpc/com.atproto.space.authorizeSpaceSync":
+			var in comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput
 			_ = json.NewDecoder(r.Body).Decode(&in)
 			credentialDelegation = in.DelegationToken
 			_ = json.NewEncoder(w).Encode(
-				habitat.NetworkHabitatSpaceGetSpaceCredentialOutput{Credential: "space-cred"})
-		case "/xrpc/network.habitat.space.listRepos":
+				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{Credential: "space-cred"})
+		case "/xrpc/com.atproto.space.listWriters":
 			repoAuth = r.Header.Get("Authorization")
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{})
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{})
 		default:
 			t.Errorf("unexpected path on owner host: %s", r.URL.Path)
 		}
@@ -262,8 +262,8 @@ func TestClientForSpaceUsesSpaceOwnerHostNotDelegatingSessionHost(t *testing.T) 
 	client, err := mgr.ClientForSpace(t.Context(), space)
 	require.NoError(t, err)
 
-	var out habitat.NetworkHabitatSpaceListReposOutput
-	require.NoError(t, client.Get(t.Context(), "network.habitat.space.listRepos", nil, &out))
+	var out comatproto.ComAtprotoSpaceListWritersOutput
+	require.NoError(t, client.Get(t.Context(), "com.atproto.space.listWriters", nil, &out))
 
 	require.NotEmpty(t, delegationAuth)
 	require.Equal(t, "deleg-tok", credentialDelegation)

@@ -9,7 +9,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
-	"github.com/habitat-network/habitat/internal/opensocial"
 )
 
 // AddServer implements network.habitat.mcp.addServer.
@@ -40,7 +39,6 @@ func (p *PearServer) AddServer(w http.ResponseWriter, r *http.Request) {
 		w,
 		org,
 		credInfo.Subject,
-		opensocial.ActionMcpConfigure,
 		"network.habitat.mcp.addServer",
 	) {
 		return

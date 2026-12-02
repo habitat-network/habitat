@@ -157,9 +157,8 @@ func WithPDSForwarding(f *forwarding.PDSForwarding) utils.Opt[TestServer] {
 	}
 }
 
-// WithDirectory supplies the identity directory RegisterNotify resolves
-// service identifiers through, so a test can publish a DID document naming the
-// endpoint its syncer should be delivered to.
+// WithDirectory supplies the identity directory the server resolves members'
+// identities through.
 func WithDirectory(dir identity.Directory) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		o.Directory = dir
@@ -221,10 +220,8 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 
 	os, err := opensocial.NewStore(ts.DB, ts.SpaceStore, blobStore, ts.Hive)
 	require.NoError(t, err)
-	ps := perms.NewStore(
-		ts.DB, ts.SpaceStore, ts.FGA,
-		perms.WithGroups(os, atgrp.NewStore(ts.DB, ts.SpaceStore)),
-	)
+	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, atgrp.NewStore(ts.DB, ts.SpaceStore)).
+		WithLegacy(os)
 	memberStore := memberspace.NewStore(ts.DB)
 	ss := manager.NewManager(
 		ts.DB, ts.SpaceStore, ps, memberStore, memberspace.NewPublisher(ts.SpaceStore, memberStore),
@@ -252,7 +249,12 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
 	require.NoError(t, err)
 	mcpGatewayStore, err := mcpgateway.NewStore(
-		ts.DB, encKV, encrypt.TestKey, os, http.DefaultClient, MCPOAuthCallbackURL,
+		ts.DB,
+		encKV,
+		encrypt.TestKey,
+		atgrp.NewStore(ts.DB, ts.SpaceStore),
+		http.DefaultClient,
+		MCPOAuthCallbackURL,
 	)
 	require.NoError(t, err)
 	ts.McpGatewayStore = mcpGatewayStore
@@ -292,7 +294,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	var searcher *search.Searcher
 	if ts.SearchIndex != nil {
 		searcher = search.NewSearcher(
-			ts.SearchIndex, os, ts.SpaceStore, search.WithCollections(ts.SearchConfig),
+			ts.SearchIndex, groups, ts.SpaceStore, search.WithCollections(ts.SearchConfig),
 		)
 	}
 

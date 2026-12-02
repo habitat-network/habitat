@@ -288,7 +288,7 @@ describe("writeComment / writeReply / removeComment / removeReply", () => {
         () => HttpResponse.json({ uri: `${COMMENTS_SPACE}/rel` }),
       ),
       http.post(
-        "http://pds.test/xrpc/network.habitat.space.putRecord",
+        "http://pds.test/xrpc/com.atproto.space.createRecord",
         async ({ request }) => {
           const body = (await request.json()) as { record: unknown };
           expect(body.record).toMatchObject({
@@ -332,7 +332,7 @@ describe("writeComment / writeReply / removeComment / removeReply", () => {
     let putBody: unknown;
     server.use(
       http.post(
-        "http://pds.test/xrpc/network.habitat.space.putRecord",
+        "http://pds.test/xrpc/com.atproto.space.createRecord",
         async ({ request }) => {
           putBody = await request.json();
           return HttpResponse.json({
@@ -379,7 +379,7 @@ describe("writeComment / writeReply / removeComment / removeReply", () => {
     let deleteBody: unknown;
     server.use(
       http.post(
-        "http://pds.test/xrpc/network.habitat.space.deleteRecord",
+        "http://pds.test/xrpc/com.atproto.space.deleteRecord",
         async ({ request }) => {
           deleteBody = await request.json();
           return new HttpResponse(null, { status: 200 });

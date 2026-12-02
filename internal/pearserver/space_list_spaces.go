@@ -7,7 +7,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 )
@@ -15,29 +14,17 @@ import (
 func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth),
+		authn.WithMethods(authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return
 	}
-	// com.atproto.space.listSpaces names the authority filter spaceDid;
-	// network.habitat.space.listSpaces names it did.
-	var owner, spaceType string
-	if httpx.IsComAtprotoRequest(r) {
-		var params comatproto.ComAtprotoSpaceListSpacesParams
-		if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-			httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
-			return
-		}
-		owner, spaceType = params.SpaceDid, params.SpaceType
-	} else {
-		var params habitat.NetworkHabitatSpaceListSpacesParams
-		if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-			httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
-			return
-		}
-		owner, spaceType = params.Did, params.SpaceType
+	var params comatproto.ComAtprotoSpaceListSpacesParams
+	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
+		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
+		return
 	}
+	owner, spaceType := params.SpaceDid, params.SpaceType
 	var filterOwner *syntax.DID
 	if owner != "" {
 		ownerDid, ok := httpx.ParseDIDInput(ctx, w, owner, "spaceDid")
@@ -64,21 +51,9 @@ func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list spaces: %w", err))
 		return
 	}
-	if httpx.IsComAtprotoRequest(r) {
-		views := make([]comatproto.ComAtprotoSpaceListSpacesSpaceView, len(spaces))
-		for i, uri := range spaces {
-			views[i] = comatproto.ComAtprotoSpaceListSpacesSpaceView{Space: uri.AtSpace().String()}
-		}
-		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListSpacesOutput{Spaces: views})
-		return
-	}
-	views := make([]habitat.NetworkHabitatSpaceListSpacesSpaceView, len(spaces))
+	views := make([]comatproto.ComAtprotoSpaceListSpacesSpaceView, len(spaces))
 	for i, uri := range spaces {
-		views[i] = habitat.NetworkHabitatSpaceListSpacesSpaceView{
-			Uri: uri.AtSpace().String(),
-		}
+		views[i] = comatproto.ComAtprotoSpaceListSpacesSpaceView{Space: uri.AtSpace().String()}
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceListSpacesOutput{
-		Spaces: views,
-	})
+	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListSpacesOutput{Spaces: views})
 }
