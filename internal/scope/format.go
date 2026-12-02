@@ -10,8 +10,7 @@ import (
 // Format writes scopes, granted by self, as wire scopes that parse back to
 // no more than them. Every wire space: scope carries a record operation, so
 // a space management operation is written only alongside a record operation
-// on the same spaces, and never adds a read to express it. Org scopes are
-// not written.
+// on the same spaces, and never adds a read to express it.
 func Format(scopes []Scope, self syntax.DID) []string {
 	manage := make(map[Space]bool)
 	for _, s := range scopes {

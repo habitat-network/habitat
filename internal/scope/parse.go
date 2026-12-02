@@ -25,8 +25,7 @@ var (
 
 // Parse parses raw into the operations it grants. self is the account
 // granting it: a space: scope without an authority, or with "self", means
-// self's spaces. Syntax is checked by indigo's [auth.ParsePermissionString],
-// except for the legacy org: scopes.
+// self's spaces. Syntax is checked by indigo's [auth.ParsePermissionString].
 func Parse(raw string, self syntax.DID) ([]Scope, error) {
 	out, err := parse(raw, self)
 	if err != nil && !errors.Is(err, ErrUnsupported) {
@@ -51,8 +50,6 @@ func parse(raw string, self syntax.DID) ([]Scope, error) {
 		}
 	}
 	switch generic.Resource {
-	case "org":
-		return parseOrg(generic)
 	case "space", "rpc", "include":
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupported, generic.Resource)
@@ -148,38 +145,6 @@ func expandSpace(perm auth.Permission, self syntax.DID) []Scope {
 		out = append(out, grant)
 	}
 	return out
-}
-
-// parseOrg parses Habitat's legacy org:<nsid-or-*>[?action=create|update].
-func parseOrg(generic *auth.GenericPermission) ([]Scope, error) {
-	for key := range generic.Params {
-		if key != "action" {
-			return nil, fmt.Errorf("unsupported org param %q", key)
-		}
-	}
-	namespace := Selector(generic.Positional)
-	switch namespace {
-	case "":
-		return nil, fmt.Errorf("missing org namespace")
-	case Any:
-	default:
-		if _, err := syntax.ParseNSID(generic.Positional); err != nil {
-			return nil, err
-		}
-	}
-	actions := generic.Params["action"]
-	if len(actions) == 0 {
-		return []Scope{Org{Namespace: namespace}}, nil
-	}
-	var out []Scope
-	for _, raw := range actions {
-		action := Action(raw)
-		if action != ActionCreate && action != ActionUpdate {
-			return nil, fmt.Errorf("invalid org action %q", raw)
-		}
-		out = append(out, Org{Namespace: namespace, Action: action})
-	}
-	return out, nil
 }
 
 // permissionSets and declaredCollections come from the org.atgrp lexicons

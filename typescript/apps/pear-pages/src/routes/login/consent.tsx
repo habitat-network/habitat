@@ -45,7 +45,7 @@ function hostname(uri: string): string | undefined {
 // humanizeScope turns a Habitat OAuth scope string into a short human
 // readable label and, when useful, a longer description — the same role the
 // atproto PDS OAuth consent screen's scope descriptions play, translating
-// wire-format scopes (e.g. "org:network.habitat.space?action=create") into
+// wire-format scopes (e.g. "space:org.atgrp.space?action=create") into
 // something a person can decide about.
 function humanizeScope(scope: string): { title: string; description: string } {
   if (scope === "atproto") {
@@ -62,8 +62,7 @@ function humanizeScope(scope: string): { title: string; description: string } {
       ? Array.from(new URLSearchParams(query).getAll("action"))
       : [];
 
-    const resourceLabel =
-      resource === "org" ? "your organization's data" : resource;
+    const resourceLabel = resource === "space" ? "your spaces" : resource;
     const namespaceLabel =
       !namespace || namespace === "*"
         ? undefined

@@ -29,7 +29,7 @@ func TestServer_GetClientMetadata(t *testing.T) {
 			LogoURI:                 new("https://example.com/logo.png"),
 			PolicyURI:               new("https://example.com/privacy"),
 			TosURI:                  new("https://example.com/terms"),
-			Scope:                   "atproto org:network.habitat.note",
+			Scope:                   "atproto space:network.habitat.note?action=read",
 			RedirectURIs:            []string{"https://example.com/callback"},
 			GrantTypes:              []string{"authorization_code", "refresh_token"},
 			ResponseTypes:           []string{"code"},

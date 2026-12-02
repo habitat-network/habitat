@@ -51,15 +51,11 @@ func TestScopeParse(t *testing.T) {
 		"rpc?lxm=org.atgrp.leaveGroup&lxm=org.atgrp.requestJoin&aud=did:web:example.com%23svc",
 		alice))
 
-	require.ElementsMatch(t, []Scope{
-		Org{Namespace: "com.example.type", Action: ActionCreate},
-		Org{Namespace: "com.example.type", Action: ActionUpdate},
-	}, mustParse(t, "org:com.example.type?action=create&action=update", alice))
-	require.Equal(t, []Scope{Org{Namespace: Any}}, mustParse(t, "org:*", alice))
+	_, err = Parse("org:*", alice)
+	require.ErrorIs(t, err, ErrUnsupported)
 
 	for _, bad := range []string{
 		"",
-		"org",
 		"space:not an nsid",
 		"space:*?authority=nope",
 		"space:*?action=write",
@@ -72,7 +68,6 @@ func TestScopeParse(t *testing.T) {
 		"include:org.atgrp.unknown",
 		"rpc:*?aud=*",
 		"rpc:org.atgrp.leaveGroup?aud=did:web:example.com",
-		"org:com.example.type?action=delete",
 	} {
 		_, err := Parse(bad, alice)
 		require.ErrorIs(t, err, ErrMalformed, bad)
@@ -203,22 +198,6 @@ func TestScopeSetAllows(t *testing.T) {
 					})
 			},
 			true,
-		},
-		{
-			"org wildcard covers a namespace with actions",
-			[]string{"org:*"},
-			func(s Set) bool {
-				return s.AllowsAll(mustParse(t, "org:com.example.type?action=create", group))
-			},
-			true,
-		},
-		{
-			"org actions bound what is covered",
-			[]string{"org:com.example.type?action=create"},
-			func(s Set) bool {
-				return s.AllowsAll(mustParse(t, "org:com.example.type?action=update", group))
-			},
-			false,
 		},
 		{
 			"malformed scopes never expand to defaults",

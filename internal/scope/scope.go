@@ -6,7 +6,6 @@
 //   - rpc: scopes, rpc:<method>?aud=<did#service> or rpc?lxm=<method>...&aud=...
 //   - include: scopes naming an org.atgrp permission set published with the
 //     lexicons, expanded to the space: and rpc: scopes it declares
-//   - org: scopes, Habitat's legacy org:<nsid>[?action=create|update]
 //
 // A raw scope parses into one [Scope] per operation it grants. Splitting
 // compound grants lets two grants together cover the actions or collections
@@ -17,7 +16,7 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// Scope is one operation a permission grants: a [Space], [RPC] or [Org].
+// Scope is one operation a permission grants: a [Space] or an [RPC].
 type Scope interface{ isScope() }
 
 // Selector is one selector of a scope: a concrete value, or [Any].
@@ -81,16 +80,8 @@ type RPC struct {
 	Method, Aud Selector
 }
 
-// Org is one of Habitat's legacy org: scopes. Its Action is empty when the
-// scope names none, which covers, and is covered by, any action.
-type Org struct {
-	Namespace Selector
-	Action    Action
-}
-
 func (Space) isScope() {}
 func (RPC) isScope()   {}
-func (Org) isScope()   {}
 
 // InSpace is the operation action on records in space, or with manage on
 // space itself. Set Collection for a record write.
@@ -113,10 +104,6 @@ func Covers(granted, wanted Scope) bool {
 	case RPC:
 		w, ok := wanted.(RPC)
 		return ok && g.Method.covers(w.Method) && g.Aud.covers(w.Aud)
-	case Org:
-		w, ok := wanted.(Org)
-		return ok && g.Namespace.covers(w.Namespace) &&
-			(g.Action == "" || w.Action == "" || g.Action == w.Action)
 	default:
 		return false
 	}

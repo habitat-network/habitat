@@ -601,112 +601,6 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, "resource request failed: %s", respBytes)
 }
 
-func TestHandleCallbackRejectsOrgScopeForNonAdmin(t *testing.T) {
-	db := dbtestutil.NewDB(t, Models())
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
-
-	pds := login_testutil.NewPassthroughProvider(t)
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
-	oauthServer, err := NewOAuthServer(
-		bytes,
-		&login.Router{
-			Pds: pds,
-		},
-		dummyDir,
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		nil,
-		nil,
-		nil,
-		"",
-	)
-	require.NoError(t, err)
-
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-		case "/token":
-			oauthServer.HandleToken(w, r)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	server.Client().Jar = jar
-	pds.RedirectURI = server.URL + "/oauth-callback"
-
-	verifier := oauth2.GenerateVerifier()
-	config := &oauth2.Config{
-		Endpoint: oauth2.Endpoint{
-			AuthURL:  server.URL + "/authorize",
-			TokenURL: server.URL + "/token",
-		},
-	}
-
-	clientApp := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/client-metadata.json":
-				w.Header().Set("Content-Type", "application/json")
-				require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-					ClientID:      "http://" + r.Host + "/client-metadata.json",
-					RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-					ResponseTypes: []string{"code"},
-					GrantTypes:    []string{"authorization_code", "refresh_token"},
-					Scope:         "org:*",
-				}))
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}),
-	)
-	defer clientApp.Close()
-
-	config.ClientID = clientApp.URL + "/client-metadata.json"
-	config.RedirectURL = clientApp.URL + "/oauth-callback"
-
-	authRequest, err := http.NewRequest(http.MethodGet, config.AuthCodeURL(
-		"test-state",
-		oauth2.S256ChallengeOption(verifier),
-	)+"&handle=did:web:example.did.com&scope=org:*", http.NoBody)
-	require.NoError(t, err)
-
-	server.Client().CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
-	httpClient := server.Client()
-	resp, err := httpClient.Do(authRequest)
-	require.NoError(t, err)
-	_ = resp.Body.Close()
-
-	for resp.StatusCode == http.StatusSeeOther {
-		loc := resp.Header.Get("Location")
-		nextReq, reqErr := http.NewRequest(http.MethodGet, loc, http.NoBody)
-		require.NoError(t, reqErr)
-		resp, err = httpClient.Do(nextReq)
-		require.NoError(t, err)
-		_ = resp.Body.Close()
-		if nextReq.URL.Path == "/oauth-callback" {
-			break
-		}
-	}
-
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-}
-
 // acquireAccessToken drives the full authorization code flow and returns the
 // resulting bearer access token issued by srv.
 func acquireAccessToken(
@@ -916,10 +810,10 @@ func TestValidateWithScopeChecking(t *testing.T) {
 		return s, p
 	}
 
-	t.Run("token without org scope fails org scope requirement", func(t *testing.T) {
+	t.Run("token without a space scope fails a space scope requirement", func(t *testing.T) {
 		srv, pds := newSrv()
 		token := acquireAccessToken(t, srv, pds)
-		_, _, err := srv.ValidateRaw(t.Context(), token, "org:*")
+		_, _, err := srv.ValidateRaw(t.Context(), token, "space:*?action=read")
 		require.Error(t, err)
 	})
 

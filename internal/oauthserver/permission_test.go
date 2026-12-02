@@ -8,42 +8,34 @@ import (
 
 func TestScopesStrategy(t *testing.T) {
 	t.Run("wildcard satisfies single", func(t *testing.T) {
-		ok := scopeStrategy([]string{"org:*"}, "org:com.example.type")
-		require.True(t, ok)
-	})
-	t.Run("exact match", func(t *testing.T) {
-		ok := scopeStrategy([]string{"org:com.example.type"}, "org:com.example.type")
-		require.True(t, ok)
+		require.True(t, scopeStrategy(
+			[]string{"space:*?action=read"}, "space:com.example.type?action=read"))
 	})
 	t.Run("missing scope", func(t *testing.T) {
-		ok := scopeStrategy([]string{"org:com.example.otherType"}, "org:com.example.type")
-		require.False(t, ok)
+		require.False(t, scopeStrategy(
+			[]string{"space:com.example.otherType?action=read"},
+			"space:com.example.type?action=read"))
 	})
 	t.Run("empty granted not satisfied", func(t *testing.T) {
-		ok := scopeStrategy([]string{}, "org:com.example.type")
-		require.False(t, ok)
-	})
-	t.Run("actionless grant covers an action", func(t *testing.T) {
-		require.True(t, scopeStrategy(
-			[]string{"org:com.example.type"}, "org:com.example.type?action=create"))
+		require.False(t, scopeStrategy([]string{}, "space:com.example.type?action=read"))
 	})
 	t.Run("missing action", func(t *testing.T) {
 		require.False(t, scopeStrategy(
-			[]string{"org:com.example.type?action=create"}, "org:com.example.type?action=update"))
+			[]string{"space:com.example.type?action=read"},
+			"space:com.example.type?action=read&action=create"))
 	})
-	t.Run("org grants no space access", func(t *testing.T) {
-		require.False(t, scopeStrategy([]string{"org:*"}, "space:*?action=read"))
+	t.Run("org scopes are no longer understood", func(t *testing.T) {
+		require.False(t, scopeStrategy([]string{"org:*"}, "org:com.example.type"))
 	})
 	t.Run("unsupported scopes match exactly", func(t *testing.T) {
 		require.True(t, scopeStrategy([]string{"atproto"}, "atproto"))
 		require.False(t, scopeStrategy([]string{"transition:generic"}, "atproto"))
 	})
-	t.Run("needle in multi-item haystack", func(t *testing.T) {
-		ok := scopeStrategy(
-			[]string{"org:com.example.otherType", "org:com.example.type"},
-			"org:com.example.type",
-		)
-		require.True(t, ok)
+	t.Run("needle covered across a multi-item haystack", func(t *testing.T) {
+		require.True(t, scopeStrategy(
+			[]string{"space:com.example.type?action=read", "space:com.example.type?action=create"},
+			"space:com.example.type?action=read&action=create",
+		))
 	})
 }
 
