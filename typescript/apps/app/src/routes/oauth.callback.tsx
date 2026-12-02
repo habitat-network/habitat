@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { z } from "zod";
-import { completeOAuth } from "@/server/fns/auth";
+import { completeOAuth, type OAuthRedirect } from "@/server/fns/auth";
 
 // pear redirects here at the end of the OAuth flow with the usual
 // code/state/iss query, for a member signing in and for an admin connecting
@@ -17,9 +17,9 @@ export const Route = createFileRoute("/oauth/callback")({
         search: { error: search.error_description ?? search.error },
       });
     }
-    let to: string;
+    let next: OAuthRedirect;
     try {
-      ({ to } = await completeOAuth({ data: { params: search } }));
+      next = await completeOAuth({ data: { params: search } });
     } catch (err) {
       throw redirect({
         to: "/login",
@@ -28,6 +28,6 @@ export const Route = createFileRoute("/oauth/callback")({
         },
       });
     }
-    throw redirect({ href: to });
+    throw redirect(next);
   },
 });
