@@ -31,7 +31,7 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	remote, ok := p.hostedElsewhere(w, r, spaceURI)
+	hosted, ok := p.hostedHere(w, r, spaceURI)
 	if !ok {
 		return
 	}
@@ -59,8 +59,8 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 	writes := []spaces.Write{{
 		Action: spaces.WriteDelete, Collection: collection, Rkey: syntax.RecordKey(input.Rkey),
 	}}
-	if remote {
-		if _, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, remote, writes); !ok {
+	if !hosted {
+		if _, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, writes); !ok {
 			return
 		}
 		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceDeleteRecordOutput{})

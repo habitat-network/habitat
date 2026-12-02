@@ -114,7 +114,7 @@ func newSetup(t *testing.T, status int, hosted bool) *setup {
 
 func (s *setup) write(t *testing.T) {
 	t.Helper()
-	_, err := s.store.ApplyRemoteWrites(t.Context(), inbox, group, []spaces.Write{{
+	_, err := s.store.ApplyWrites(t.Context(), inbox, group, []spaces.Write{{
 		Action:     spaces.WriteCreate,
 		Collection: "org.atgrp.invite",
 		Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),

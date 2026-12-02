@@ -13,7 +13,7 @@ import (
 
 func remoteWrite(t *testing.T, s *spaces.Store, rkey syntax.RecordKey, x int) {
 	t.Helper()
-	_, err := s.ApplyRemoteWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
+	_, err := s.ApplyWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
 		Action:     spaces.WriteCreate,
 		Collection: "network.habitat.note",
 		Rkey:       rkey,

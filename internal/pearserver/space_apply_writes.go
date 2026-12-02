@@ -43,12 +43,12 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	remote, ok := p.hostedElsewhere(w, r, spaceURI)
+	hosted, ok := p.hostedHere(w, r, spaceURI)
 	if !ok {
 		return
 	}
 	opts := []utils.Opt[authn.EndpointOptions]{authn.WithMethods(authn.ValidatorMethodOAuth)}
-	if !remote {
+	if hosted {
 		opts = append(opts, authn.WithSpace(spaceURI, spacepolicy.ActionWrite))
 	}
 	credInfo, ok := p.validator.Request(opts...).Validate(w, r)
@@ -74,7 +74,7 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 		writes[i] = write
 	}
 
-	results, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, remote, writes)
+	results, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, writes)
 	if !ok {
 		return
 	}

@@ -19,11 +19,11 @@ var remoteSpace = habitat_syntax.ConstructSpaceURI(
 	"did:plc:elsewhere", "org.atgrp.inbox", "self",
 )
 
-func TestStoreApplyRemoteWritesHoldsRepoWithoutSpace(t *testing.T) {
+func TestStoreApplyWritesHoldsRemoteRepoWithoutSpace(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 	coll := syntax.NSID("network.habitat.note")
 
-	results, err := s.ApplyRemoteWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
+	results, err := s.ApplyWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
 		Action:     spaces.WriteCreate,
 		Collection: coll,
 		Rkey:       "k1",
@@ -50,41 +50,34 @@ func TestStoreApplyRemoteWritesHoldsRepoWithoutSpace(t *testing.T) {
 	require.Equal(t, []habitat_syntax.SpaceURI{remoteSpace}, spacesHeld)
 }
 
-func TestStoreApplyRemoteWritesRefusesHostedSpace(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	uri, err := s.CreateSpace(
+func TestStoreApplyWritesNotifiesOnlyHostedSpaces(t *testing.T) {
+	notifier := &notify_testutil.TestNotifier{}
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	write := []spaces.Write{{
+		Action:     spaces.WriteCreate,
+		Collection: "network.habitat.note",
+		Rkey:       "k1",
+		Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
+	}}
+
+	_, err := s.ApplyWrites(t.Context(), remoteSpace, alice, write)
+	require.NoError(t, err)
+	require.Empty(t, notifier.Writes, "a space hosted elsewhere has no syncers registered here")
+
+	hosted, err := s.CreateSpace(
 		t.Context(), orgID, groupType, "test", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-
-	_, err = s.ApplyRemoteWrites(t.Context(), uri, alice, []spaces.Write{{
-		Action:     spaces.WriteCreate,
-		Collection: "network.habitat.note",
-		Rkey:       "k1",
-		Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
-	}})
-	require.ErrorIs(t, err, spaces.ErrSpaceHostedHere)
-}
-
-func TestStoreApplyRemoteWritesSkipsLocalSyncers(t *testing.T) {
-	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
-
-	_, err := s.ApplyRemoteWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
-		Action:     spaces.WriteCreate,
-		Collection: "network.habitat.note",
-		Rkey:       "k1",
-		Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
-	}})
+	_, err = s.ApplyWrites(t.Context(), hosted, alice, write)
 	require.NoError(t, err)
-	require.Empty(t, notifier.Writes, "a space hosted elsewhere has no syncers registered here")
+	require.Len(t, notifier.Writes, 1, "the same call notifies a hosted space's syncers")
 }
 
-func TestStoreApplyRemoteWritesRefusesMissingLocalSpace(t *testing.T) {
+func TestStoreApplyWritesRefusesMissingLocalSpace(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t,
 		spaces_testutil.WithLocalIdentities(spaces_testutil.LocalDIDs{"did:plc:elsewhere"}))
 
-	_, err := s.ApplyRemoteWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
+	_, err := s.ApplyWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
 		Action:     spaces.WriteCreate,
 		Collection: "network.habitat.note",
 		Rkey:       "k1",

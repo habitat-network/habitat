@@ -288,10 +288,7 @@ func (n Notifiers) NotifySpaceDeleted(ctx context.Context, space habitat_syntax.
 }
 
 var (
-	ErrSpaceNotFound = errors.New("space not found")
-	// ErrSpaceHostedHere is returned by ApplyRemoteWrites for a space this
-	// store hosts, whose repos are written through the ordinary paths.
-	ErrSpaceHostedHere     = errors.New("space is hosted here")
+	ErrSpaceNotFound       = errors.New("space not found")
 	ErrSpaceAlreadyExists  = errors.New("space already exists")
 	ErrRecordNotFound      = errors.New("record not found")
 	ErrRecordAlreadyExists = errors.New("record already exists")
@@ -318,8 +315,9 @@ type Store struct {
 }
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
-// delivery. local says which accounts this server hosts, for
-// [Store.ApplyRemoteWrites].
+// delivery. local says which accounts this server hosts: a write to a space
+// this store holds no row for is kept here only when the space's authority is
+// hosted elsewhere.
 func NewStore(
 	db *gorm.DB,
 	notifier Notifier,
@@ -485,24 +483,6 @@ func (s *Store) spaceHostedElsewhere(
 		return false, fmt.Errorf("look up space authority: %w", err)
 	}
 	return true, nil
-}
-
-// HostedElsewhere reports whether space is one this store holds no row for
-// and whose authority is another host, so its repos are written with
-// ApplyRemoteWrites. A space whose authority is hosted here and that
-// doesn't exist is ErrSpaceNotFound.
-func (s *Store) HostedElsewhere(
-	ctx context.Context,
-	uri habitat_syntax.SpaceURI,
-) (bool, error) {
-	exists, err := s.CheckSpaceExists(ctx, uri)
-	if err != nil {
-		return false, fmt.Errorf("check space exists: %w", err)
-	}
-	if exists {
-		return false, nil
-	}
-	return s.spaceHostedElsewhere(ctx, uri)
 }
 
 // SpaceRev returns the space's current revision, or ErrSpaceNotFound.
@@ -954,7 +934,7 @@ func (s *Store) PutRecord(
 ) (habitat_syntax.SpaceRecordURI, *cid.Cid, error) {
 	space := habitat_syntax.ConstructSpaceURI(
 		spaceRef.SpaceAuthority(), spaceRef.SpaceType(), spaceRef.SpaceKey())
-	results, err := s.applyWrites(ctx, "spaces.PutRecord", space, repo, false, batch(Write{
+	results, err := s.applyWrites(ctx, "spaces.PutRecord", space, repo, batch(Write{
 		Action: WritePut, Collection: collection, Rkey: rkey, Value: value,
 	}))
 	if err != nil {
@@ -1562,7 +1542,7 @@ func (s *Store) DeleteRecord(
 	collection syntax.NSID,
 	rkey string,
 ) error {
-	_, err := s.applyWrites(ctx, "spaces.DeleteRecord", uri, repo, false, batch(Write{
+	_, err := s.applyWrites(ctx, "spaces.DeleteRecord", uri, repo, batch(Write{
 		Action: WriteDelete, Collection: collection, Rkey: syntax.RecordKey(rkey),
 	}))
 	if errors.Is(err, ErrRecordNotFound) || errors.Is(err, ErrSpaceNotFound) {
@@ -1691,28 +1671,20 @@ func (s *Store) ListBlobCIDs(
 // [ErrRecordNotFound]; a put creates or updates, whichever applies. Each
 // write is assigned its own revision, except one that leaves its record
 // unchanged, and the repo's syncers are notified once, with the final head.
+//
+// The same call writes a repo in a space whose authority is another host.
+// This store then keeps the repo, its commit and its operation log as it
+// does for any repo, but holds no row for the space itself: the space's
+// revision, writer set and syncers belong to its authority, which is told of
+// the repo's new state through the repo-update outbox. A space whose
+// authority is hosted here and that doesn't exist is [ErrSpaceNotFound].
 func (s *Store) ApplyWrites(
 	ctx context.Context,
 	spaceURI habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	writes []Write,
 ) ([]WriteResult, error) {
-	return s.applyWrites(ctx, "spaces.ApplyWrites", spaceURI, repo, false, batch(writes...))
-}
-
-// ApplyRemoteWrites is ApplyWrites for a repo in a space whose authority is
-// another host. This store keeps the repo, its commit and its operation
-// log as it does for any repo, but holds no row for the space itself: the
-// space's revision, writer set and syncers belong to its authority, which
-// the caller notifies of the repo's new state. It returns ErrSpaceHostedHere
-// if the space exists here.
-func (s *Store) ApplyRemoteWrites(
-	ctx context.Context,
-	spaceURI habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	writes []Write,
-) ([]WriteResult, error) {
-	return s.applyWrites(ctx, "spaces.ApplyWrites", spaceURI, repo, true, batch(writes...))
+	return s.applyWrites(ctx, "spaces.ApplyWrites", spaceURI, repo, batch(writes...))
 }
 
 // planWrites returns the writes of a batch. applyWrites calls it inside the
@@ -1730,38 +1702,36 @@ func batch(writes ...Write) planWrites {
 // single put to a repo import, is a batch applied here, under the repo's lock
 // and in one transaction, as one revision of the repo and of its space.
 //
-// A remote batch is one for a space this store holds no row for: it neither
-// advances the space's revision nor tells local syncers, which only exist for
-// spaces hosted here; its authority is told through the repo-update outbox
-// instead. spanName names the trace span after the store method called.
+// A batch for a space this store holds no row for, whose authority is another
+// host, is remote: it neither advances the space's revision nor tells local
+// syncers, which only exist for spaces hosted here; its authority is told
+// through the repo-update outbox instead. spanName names the trace span after
+// the store method called.
 func (s *Store) applyWrites(
 	ctx context.Context,
 	spanName string,
 	spaceURI habitat_syntax.SpaceURI,
 	repo syntax.DID,
-	remote bool,
 	plan planWrites,
 ) (_ []WriteResult, err error) {
 	ctx, span := tracer.Start(ctx, spanName, trace.WithAttributes(
 		telemetry.Space(spaceURI),
 		telemetry.Repo(repo),
-		attribute.Bool("habitat.space.remote", remote),
 	))
 	defer func() { telemetry.End(span, err) }()
-	ok, err := s.CheckSpaceExists(ctx, spaceURI)
+	hosted, err := s.CheckSpaceExists(ctx, spaceURI)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get space: %w", err)
-	} else if remote && ok {
-		return nil, ErrSpaceHostedHere
-	} else if !remote && !ok {
-		return nil, ErrSpaceNotFound
-	} else if remote {
+	}
+	remote := false
+	if !hosted {
 		// A space whose authority is hosted here is ours to hold, so one that
 		// doesn't exist is not found rather than remote.
-		if _, err := s.spaceHostedElsewhere(ctx, spaceURI); err != nil {
+		if remote, err = s.spaceHostedElsewhere(ctx, spaceURI); err != nil {
 			return nil, err
 		}
 	}
+	span.SetAttributes(attribute.Bool("habitat.space.remote", remote))
 
 	var results []WriteResult
 	var headRev syntax.TID
