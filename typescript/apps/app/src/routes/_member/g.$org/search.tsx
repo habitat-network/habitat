@@ -1,14 +1,7 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
-import {
-  Badge,
-  Button,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-  Spinner,
-} from "internal/components/ui";
+import { Badge, Button, Spinner } from "internal/components/ui";
 import {
   CircleAlert,
   ExternalLink,
@@ -16,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
-import { useForm } from "react-hook-form";
+import { SearchBar } from "@/components/search/SearchBar";
 import { EmptyState, PageHeader } from "@/components/shell/PageHeader";
 import { cn } from "@/lib/cn";
 import { resultLink } from "@/lib/searchLinks";
@@ -65,15 +58,19 @@ function SearchPage() {
         title="Search"
         description="Your group's records and your connected tools"
       />
-      <SearchForm
-        key={q}
-        q={q}
-        busy={search.isFetching}
-        onSearch={(next) => {
-          setSelected(null);
-          void navigate({ search: { q: next || undefined } });
-        }}
-      />
+      <div className="border-b p-4">
+        <SearchBar
+          key={q}
+          q={q}
+          busy={search.isFetching}
+          autoFocus
+          className="mx-auto max-w-3xl"
+          onSearch={(next) => {
+            setSelected(null);
+            void navigate({ search: { q: next || undefined } });
+          }}
+        />
+      </div>
 
       <div className="flex min-h-0 flex-1">
         <aside className="hidden w-60 shrink-0 flex-col gap-1 border-r p-3 md:flex">
@@ -218,44 +215,6 @@ function SearchPage() {
         )}
       </div>
     </div>
-  );
-}
-
-// SearchForm is the query box. It's keyed by the query in the URL, so
-// navigating to another search resets what's typed.
-function SearchForm({
-  q,
-  busy,
-  onSearch,
-}: {
-  q: string;
-  busy: boolean;
-  onSearch: (q: string) => void;
-}) {
-  const { register, handleSubmit } = useForm<{ q: string }>({
-    defaultValues: { q },
-  });
-  return (
-    <form
-      className="border-b p-4"
-      onSubmit={handleSubmit((v) => onSearch(v.q.trim()))}
-    >
-      <InputGroup className="mx-auto max-w-3xl">
-        <InputGroupAddon>
-          <SearchIcon />
-        </InputGroupAddon>
-        <InputGroupInput
-          autoFocus
-          placeholder="Search everything"
-          {...register("q")}
-        />
-        {busy && (
-          <InputGroupAddon align="inline-end">
-            <Spinner />
-          </InputGroupAddon>
-        )}
-      </InputGroup>
-    </form>
   );
 }
 

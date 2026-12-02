@@ -29,7 +29,6 @@ import {
   FolderOpen,
   Home,
   LogOut,
-  Search,
   Settings,
   Shield,
   Plug,
@@ -47,7 +46,7 @@ import {
   myGroupProfileQuery,
 } from "@/lib/queries/groups";
 
-// AppSidebar is the app's navigation: the group switcher, search, and the
+// AppSidebar is the app's navigation: the group switcher and the
 // two sections of the design (Workspace and Manage are about the current
 // group).
 export function AppSidebar({
@@ -78,7 +77,6 @@ export function AppSidebar({
     ? [
         { to: "/g/$org", label: "Home", icon: Home },
         { to: "/g/$org/files", label: "Files", icon: FolderOpen },
-        { to: "/g/$org/search", label: "Search", icon: Search },
         // Apps is a dev-only section while it's being built.
         ...(import.meta.env.DEV
           ? [{ to: "/g/$org/apps" as const, label: "Apps", icon: AppWindow }]
@@ -139,7 +137,6 @@ export function AppSidebar({
 type GroupPath =
   | "/g/$org"
   | "/g/$org/files"
-  | "/g/$org/search"
   | "/g/$org/apps"
   | "/g/$org/members"
   | "/g/$org/roles"
@@ -173,10 +170,13 @@ function NavSection({
           {items.map((item) => {
             const href = item.to.replace("/g/$org", base);
             // The org's index route is Home; every other page starts with
-            // its path, so Home is active only on the index itself.
+            // its path, so Home is active only on the index itself and on
+            // search results, which open from Home's search bar.
             const active =
               (item.to === "/g/$org"
-                ? pathname === base || pathname === `${base}/`
+                ? pathname === base ||
+                  pathname === `${base}/` ||
+                  pathname.startsWith(`${base}/search`)
                 : pathname.startsWith(href)) ||
               (item.to === "/g/$org/files" &&
                 pathname.startsWith(`${base}/docs/`));
