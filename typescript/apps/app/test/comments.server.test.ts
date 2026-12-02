@@ -1,14 +1,5 @@
 import { env } from "cloudflare:workers";
-import {
-  beforeAll,
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
-import { warmHabitat } from "./warmHabitat";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import {
@@ -23,11 +14,11 @@ import {
   writeReply,
   COMMENT_REPLY_COLLECTION,
 } from "../src/server/docs/comments.server";
-import { createHabitatClient } from "../src/server/habitatClient";
+import { Effect, Layer } from "effect";
+import { Database, Habitat, makeHabitat } from "../src/server/effect/services";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
-beforeAll(warmHabitat, 60_000);
 import { env as cfEnv } from "cloudflare:test";
 import { commentsForDoc, getDb, repliesForDoc, upsertComment } from "../src/db";
 
@@ -39,6 +30,20 @@ const ALICE = "did:web:alice.example";
 const ANCHOR_START = new TextEncoder().encode("start-rel-pos");
 const ANCHOR_END = new TextEncoder().encode("end-rel-pos");
 const BOB = "did:web:bob.example";
+const CID = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
+
+// run runs a comment helper against the fake pear, with the test database.
+const run = <A, E>(effect: Effect.Effect<A, E, Habitat | Database>) =>
+  Effect.runPromise(
+    effect.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(Habitat, makeHabitat(env)),
+          Layer.succeed(Database, getDb(cfEnv)),
+        ),
+      ),
+    ),
+  );
 
 describe("commentsSpaceUri", () => {
   it("derives the comments space from the doc space: same owner and key, different type", () => {
@@ -116,8 +121,6 @@ describe("parseCommentRecordUri / parseCommentsRecordUri", () => {
   });
 });
 
-const testEnv = env;
-
 describe("ensureCommentsSpace", () => {
   const server = setupServer();
   beforeEach(() => server.listen({ onUnhandledRequest: "error" }));
@@ -145,10 +148,7 @@ describe("ensureCommentsSpace", () => {
         },
       ),
     );
-    const client = createHabitatClient(testEnv, ALICE);
-    const result = await ensureCommentsSpace(client, DOC, {
-      ownerDid: ALICE,
-    });
+    const result = await run(ensureCommentsSpace(DOC, ALICE));
     expect(result).toBe(COMMENTS_SPACE);
     expect(createBody).toEqual({
       spaceType: "network.habitat.docs.comments",
@@ -198,10 +198,7 @@ describe("ensureCommentsSpace", () => {
         () => HttpResponse.json({ uri: `${COMMENTS_SPACE}/rel` }),
       ),
     );
-    const client = createHabitatClient(testEnv, ALICE);
-    const result = await ensureCommentsSpace(client, DOC, {
-      ownerDid: ALICE,
-    });
+    const result = await run(ensureCommentsSpace(DOC, ALICE));
     expect(result).toBe(COMMENTS_SPACE);
   });
 
@@ -211,12 +208,7 @@ describe("ensureCommentsSpace", () => {
         throw new Error("should not be called");
       }),
     );
-    const client = createHabitatClient(testEnv, ALICE);
-    expect(
-      await ensureCommentsSpace(client, "not-a-uri", {
-        ownerDid: ALICE,
-      }),
-    ).toBeUndefined();
+    expect(await run(ensureCommentsSpace("not-a-uri", ALICE))).toBeUndefined();
   });
 });
 
@@ -255,31 +247,32 @@ describe("writeComment / writeReply / removeComment / removeReply", () => {
           });
           return HttpResponse.json({
             uri: `${COMMENTS_SPACE}/${ALICE}/network.habitat.docs.comment/1`,
-            cid: "bafycomment1",
+            cid: CID,
           });
         },
       ),
     );
-    const client = createHabitatClient(testEnv, ALICE);
-    const view = await writeComment(client, db(), ALICE, DOC, {
-      body: "great point",
-      anchorStart: ANCHOR_START,
-      anchorEnd: ANCHOR_END,
-      ownerDid: ALICE,
-    });
+    const view = await run(
+      writeComment(ALICE, DOC, {
+        body: "great point",
+        anchorStart: ANCHOR_START,
+        anchorEnd: ANCHOR_END,
+        ownerDid: ALICE,
+      }),
+    );
     expect(view).toMatchObject({
       authorDid: ALICE,
       body: "great point",
       anchorStart: ANCHOR_START,
       anchorEnd: ANCHOR_END,
-      cid: "bafycomment1",
+      cid: CID,
     });
     const rows = await commentsForDoc(db(), DOC);
     expect(rows).toHaveLength(1);
     // Read back out of the blob columns as the same bytes.
     expect(rows[0]).toMatchObject({
       uri: view.uri,
-      cid: "bafycomment1",
+      cid: CID,
       anchorStart: ANCHOR_START,
       anchorEnd: ANCHOR_END,
     });
@@ -294,19 +287,18 @@ describe("writeComment / writeReply / removeComment / removeReply", () => {
           putBody = await request.json();
           return HttpResponse.json({
             uri: `${COMMENTS_SPACE}/${BOB}/network.habitat.docs.commentReply/1`,
+            cid: CID,
           });
         },
       ),
     );
-    const client = createHabitatClient(testEnv, BOB);
     const root = {
       uri: `${COMMENTS_SPACE}/${ALICE}/network.habitat.docs.comment/1`,
-      cid: "bafycomment1",
+      cid: CID,
     };
-    const reply = await writeReply(client, db(), BOB, DOC, {
-      comment: root,
-      body: "I agree",
-    });
+    const reply = await run(
+      writeReply(BOB, DOC, { comment: root, body: "I agree" }),
+    );
     expect(putBody).toMatchObject({
       space: COMMENTS_SPACE,
       collection: "network.habitat.docs.commentReply",
@@ -339,12 +331,11 @@ describe("writeComment / writeReply / removeComment / removeReply", () => {
         "http://pds.test/xrpc/com.atproto.space.deleteRecord",
         async ({ request }) => {
           deleteBody = await request.json();
-          return new HttpResponse(null, { status: 200 });
+          return HttpResponse.json({});
         },
       ),
     );
-    const client = createHabitatClient(testEnv, ALICE);
-    await removeComment(client, db(), ALICE, uri);
+    await run(removeComment(ALICE, uri));
     expect(deleteBody).toEqual({
       space: COMMENTS_SPACE,
       repo: ALICE,
@@ -356,17 +347,11 @@ describe("writeComment / writeReply / removeComment / removeReply", () => {
 
   it("removeComment refuses to delete another author's comment", async () => {
     const uri = `${COMMENTS_SPACE}/${BOB}/network.habitat.docs.comment/1`;
-    const client = createHabitatClient(testEnv, ALICE);
-    await expect(removeComment(client, db(), ALICE, uri)).rejects.toThrow(
-      "forbidden",
-    );
+    await expect(run(removeComment(ALICE, uri))).rejects.toThrow("forbidden");
   });
 
   it("removeReply refuses to delete another author's reply", async () => {
     const uri = `${COMMENTS_SPACE}/${BOB}/${COMMENT_REPLY_COLLECTION}/1`;
-    const client = createHabitatClient(testEnv, ALICE);
-    await expect(removeReply(client, db(), ALICE, uri)).rejects.toThrow(
-      "forbidden",
-    );
+    await expect(run(removeReply(ALICE, uri))).rejects.toThrow("forbidden");
   });
 });

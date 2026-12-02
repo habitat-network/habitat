@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	sap_testutil "github.com/habitat-network/habitat/pkg/sap/testutil"
 
@@ -23,7 +23,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	authn_testutil "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/hive"
@@ -61,6 +60,7 @@ func TestSap(t *testing.T) {
 	groupType := syntax.NSID("network.habitat.group")
 	collection := syntax.NSID("network.habitat.test")
 
+	var createdSpaces []habitat_syntax.SpaceURI
 	createSpace := func(skey string) habitat_syntax.SpaceURI {
 		uri, err := pear.store.CreateSpace(
 			t.Context(),
@@ -70,6 +70,7 @@ func TestSap(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		createdSpaces = append(createdSpaces, uri)
 		return uri
 	}
 	putRecord := func(space habitat_syntax.SpaceURI, rkey string, data string) {
@@ -100,7 +101,6 @@ func TestSap(t *testing.T) {
 	mux := http.NewServeMux()
 	sapServer := httptest.NewTLSServer(mux)
 	t.Cleanup(sapServer.Close)
-	publishSapService(t, pear, sapServer.URL)
 
 	db := sap_testutil.NewSapDB(t)
 	store, err := oauthclient.NewGormStore(db)
@@ -118,42 +118,17 @@ func TestSap(t *testing.T) {
 	oauthApp.Client = &http.Client{}
 
 	s, err := New(Config{
-		DB:          db,
-		OAuthClient: oauthApp,
-		Directory:   pear.hive,
-		Endpoint:    sapServer.URL,
+		DB:           db,
+		OAuthClient:  oauthApp,
+		Directory:    pear.hive,
+		Endpoint:     sapServer.URL,
+		NotifySecret: []byte("notify-secret"),
 		// Fast re-crawls so spaces created mid-test are discovered promptly.
 		CrawlInterval: 200 * time.Millisecond,
 	})
 	require.NoError(t, err)
 
-	// The notify entry points, as cmd/sap mounts them (sans service auth).
-	mux.HandleFunc("/xrpc/network.habitat.space.notifyWrite",
-		func(w http.ResponseWriter, r *http.Request) {
-			var input habitat.NetworkHabitatSpaceNotifyWriteInput
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&input))
-			require.NoError(t, s.NotifyWrite(
-				r.Context(),
-				habitat_syntax.SpaceURI(input.Space).URI(),
-				syntax.DID(input.Repo),
-				syntax.TID(input.RepoRev),
-				input.Data,
-				syntax.TID(input.SpaceRev),
-				syntax.TID(input.PrevSpaceRev),
-			))
-			w.WriteHeader(http.StatusOK)
-		})
-	mux.HandleFunc("/xrpc/network.habitat.space.notifySpaceDeleted",
-		func(w http.ResponseWriter, r *http.Request) {
-			var input struct {
-				Space string `json:"space"`
-			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&input))
-			require.NoError(t, s.NotifySpaceDeleted(
-				r.Context(), habitat_syntax.SpaceURI(input.Space).URI(),
-			))
-			w.WriteHeader(http.StatusOK)
-		})
+	s.HandleNotifications(mux)
 
 	// 4. Start sap and add the session directly (the caller completed the
 	// OAuth flow; sap only needs the session data).
@@ -172,19 +147,15 @@ func TestSap(t *testing.T) {
 	}))
 	require.NoError(t, s.AddSession(t.Context(), author, "sess1"))
 
-	// 5. The crawl registers every discovered space for notifications.
+	// 5. Reading each discovered space registers sap for its notifications.
 	require.Eventually(t, func() bool {
-		var count int64
-		if err := db.Table("registrations").Count(&count).Error; err != nil {
-			return false
-		}
-		return count >= 3
+		return pear.registeredSpaces(t, createdSpaces...) >= 3
 	}, 10*time.Second, 50*time.Millisecond, "backfill spaces never registered")
 
 	// 6. Live writes, racing the crawl and re-crawls. Nothing is relayed by
-	// hand: writes to registered spaces arrive via the host's notifyWrite
-	// push; new spaces are found by the periodic re-crawl, registered, and
-	// synced.
+	// hand: writes to registered spaces arrive via the host's
+	// notifySpaceUpdate push; new spaces are found by the periodic re-crawl,
+	// registered, and synced.
 	for i := range 2 {
 		uri := createSpace(fmt.Sprintf("live-space-%d", i))
 		for j := range 5 {
@@ -220,9 +191,7 @@ func TestSap(t *testing.T) {
 	// landing mid-flight marks it dirty unconditionally (engine.observeHead),
 	// forcing one more (usually no-op) pass before it resettles — so this
 	// polls rather than asserting once.
-	var regCount int64
-	require.NoError(t, db.Table("registrations").Count(&regCount).Error)
-	require.Equal(t, int64(5), regCount)
+	require.Equal(t, 5, pear.registeredSpaces(t, createdSpaces...))
 
 	type repoRow struct {
 		Space string
@@ -261,14 +230,16 @@ func TestSap(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, remaining)
 
-	// 11. NotifySpaceDeleted drops all local tracking state for a space: its
-	// registration and repo row disappear, and the space is no longer synced.
-	require.NoError(t, s.NotifySpaceDeleted(t.Context(), backfillSpace.URI()))
-
-	require.NoError(t, db.Table("registrations").Count(&regCount).Error)
-	require.Equal(t, int64(4), regCount)
-
-	require.NoError(t, db.Table("repos").Find(&repos).Error)
+	// 11. Deleting a space on the host reaches sap as a spaceDeleted update,
+	// which sap confirms with authorizeSpaceSync and then drops all local
+	// tracking state for the space.
+	require.NoError(t, pear.store.DeleteSpace(t.Context(), backfillSpace))
+	require.Eventually(t, func() bool {
+		if err := db.Table("repos").Find(&repos).Error; err != nil {
+			return false
+		}
+		return len(repos) == 4
+	}, 5*time.Second, 50*time.Millisecond, "deleted space never dropped")
 	require.Len(t, repos, 4)
 	for _, r := range repos {
 		require.NotEqual(t, backfillSpace.String(), r.Space)
@@ -319,7 +290,6 @@ func TestSapTrackSpace(t *testing.T) {
 	mux := http.NewServeMux()
 	sapServer := httptest.NewTLSServer(mux)
 	t.Cleanup(sapServer.Close)
-	publishSapService(t, pear, sapServer.URL)
 
 	db := sap_testutil.NewSapDB(t)
 	store, err := oauthclient.NewGormStore(db)
@@ -337,12 +307,14 @@ func TestSapTrackSpace(t *testing.T) {
 	oauthApp.Client = &http.Client{}
 
 	s, err := New(Config{
-		DB:          db,
-		OAuthClient: oauthApp,
-		Directory:   pear.hive,
-		Endpoint:    sapServer.URL,
+		DB:           db,
+		OAuthClient:  oauthApp,
+		Directory:    pear.hive,
+		Endpoint:     sapServer.URL,
+		NotifySecret: []byte("notify-secret"),
 	})
 	require.NoError(t, err)
+	s.HandleNotifications(mux)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -375,9 +347,7 @@ func TestSapTrackSpace(t *testing.T) {
 	}
 
 	// The space is registered for notifications and its repo is tracked.
-	var regCount int64
-	require.NoError(t, db.Table("registrations").Count(&regCount).Error)
-	require.Equal(t, int64(1), regCount)
+	require.Equal(t, 1, pear.registeredSpaces(t, space))
 
 	var repoCount int64
 	require.NoError(t, db.Table("repos").Count(&repoCount).Error)
@@ -417,9 +387,9 @@ func TestSapSpaceCredential(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	sapServer := httptest.NewTLSServer(http.NewServeMux())
+	mux := http.NewServeMux()
+	sapServer := httptest.NewTLSServer(mux)
 	t.Cleanup(sapServer.Close)
-	publishSapService(t, pear, sapServer.URL)
 
 	db := sap_testutil.NewSapDB(t)
 	store, err := oauthclient.NewGormStore(db)
@@ -437,12 +407,14 @@ func TestSapSpaceCredential(t *testing.T) {
 	oauthApp.Client = &http.Client{}
 
 	s, err := New(Config{
-		DB:          db,
-		OAuthClient: oauthApp,
-		Directory:   pear.hive,
-		Endpoint:    sapServer.URL,
+		DB:           db,
+		OAuthClient:  oauthApp,
+		Directory:    pear.hive,
+		Endpoint:     sapServer.URL,
+		NotifySecret: []byte("notify-secret"),
 	})
 	require.NoError(t, err)
+	s.HandleNotifications(mux)
 
 	require.NoError(t, store.SaveSession(t.Context(), oauth.ClientSessionData{
 		AccountDID:              author,
@@ -457,8 +429,8 @@ func TestSapSpaceCredential(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, pear.server.URL, client.Host)
 
-	var out habitat.NetworkHabitatSpaceGetRecordOutput
-	require.NoError(t, client.Get(t.Context(), "network.habitat.space.getRecord", map[string]any{
+	var out comatproto.ComAtprotoSpaceGetRecordOutput
+	require.NoError(t, client.Get(t.Context(), "com.atproto.space.getRecord", map[string]any{
 		"space":      space.URI().String(),
 		"repo":       author.String(),
 		"collection": "network.habitat.test",
@@ -506,7 +478,6 @@ func TestSapRecrawl(t *testing.T) {
 	mux := http.NewServeMux()
 	sapServer := httptest.NewTLSServer(mux)
 	t.Cleanup(sapServer.Close)
-	publishSapService(t, pear, sapServer.URL)
 
 	db := sap_testutil.NewSapDB(t)
 	store, err := oauthclient.NewGormStore(db)
@@ -524,12 +495,14 @@ func TestSapRecrawl(t *testing.T) {
 	oauthApp.Client = &http.Client{}
 
 	s, err := New(Config{
-		DB:          db,
-		OAuthClient: oauthApp,
-		Directory:   pear.hive,
-		Endpoint:    sapServer.URL,
+		DB:           db,
+		OAuthClient:  oauthApp,
+		Directory:    pear.hive,
+		Endpoint:     sapServer.URL,
+		NotifySecret: []byte("notify-secret"),
 	})
 	require.NoError(t, err)
+	s.HandleNotifications(mux)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -586,23 +559,35 @@ type pearHost struct {
 	store  *spaces.Store
 	hive   hive.Hive
 	author *identity.Identity
-	// dir resolves the service identifiers sap registers under. A test
-	// publishes sap's own service here via publishSapService.
-	dir *identity.MockDirectory
+	// notify holds the notification endpoints sap registers.
+	notify notify.Store
+}
+
+// registeredSpaces counts how many of spaces have a notification endpoint
+// registered.
+func (p *pearHost) registeredSpaces(t *testing.T, spaces ...habitat_syntax.SpaceURI) int {
+	t.Helper()
+	n := 0
+	for _, space := range spaces {
+		hooks, err := p.notify.ListWebhooks(t.Context(), space)
+		require.NoError(t, err)
+		if len(hooks) > 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // setupPear wires a minimal pear host: a spaces store whose notifier really
-// delivers to registered endpoints, the read/sync XRPC surface, and
-// registerNotify. Auth is a stub that authenticates every request as the
+// delivers notifySpaceUpdate to registered endpoints, and the read/sync XRPC
+// surface with authorizeSpaceSync. Auth is a stub that authenticates every request as the
 // author under the EveryoneOrg — no org store or OAuth server involved.
 func setupPear(t *testing.T) *pearHost {
 	t.Helper()
 	mux := http.NewServeMux()
 	server := httptest.NewTLSServer(mux)
 
-	// The pear host gets its own database, separate from sap's: pkg/sap's
-	// `registrations` table and internal/notify's claim the same name with
-	// different primary keys, so they cannot coexist on one database.
+	// The pear host gets its own database, separate from sap's.
 	db := pear_testutil.NewPearDB(t)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
@@ -616,18 +601,13 @@ func setupPear(t *testing.T) *pearHost {
 	notifyStore, err := notify.NewStore(db)
 	require.NoError(t, err)
 
-	spacesStore := spaces_testutil.NewTestStore(t)
-
-	require.NoError(t, err)
+	// Deliveries go to the test's loopback TLS servers.
+	notifier := notify.NewNotifier(notifyStore).WithWebhookClient(http.DefaultClient)
+	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
 
 	validator := authn_testutil.NewSuccessValidator(
 		&authn.CredentialInfo{Subject: author.DID},
 	)
-	// sap registers itself by service identifier, which the host resolves
-	// through a DID document. The test server's host:port URL is not something
-	// a real did:web resolver would fetch, so the directory is a mock that
-	// tests publish sap's service into.
-	dir := identity.NewMockDirectory()
 	// The pear host serves its spaces surface through the consolidated
 	// PearServer (via its test util), sharing orgHive so managed authors'
 	// commit MACs are keyed by their own hive KEM keys.
@@ -637,34 +617,18 @@ func setupPear(t *testing.T) *pearHost {
 		pearserver_testutil.WithValidator(validator),
 		pearserver_testutil.WithHive(orgHive),
 		pearserver_testutil.WithNotifyStore(notifyStore),
-		pearserver_testutil.WithDirectory(dir),
 	)
 	pearApp := ts.Server
 
 	// pearApp serves the full spaces read/sync surface including
-	// registerNotify. Its gorilla router must be mounted at root — a ServeMux
+	// authorizeSpaceSync. Its gorilla router must be mounted at root — a ServeMux
 	// subtree prefix would hide the full path from it and 404 every route.
 	mux.Handle("/", pearApp)
 
 	return &pearHost{
 		server: server, store: spacesStore,
-		hive: orgHive, author: author, dir: dir,
+		hive: orgHive, author: author, notify: notifyStore,
 	}
-}
-
-// publishSapService points the host's directory at sap's notify service, the
-// way sap's own DID document at /.well-known/did.json would in production. Must
-// be called before the sap instance under test starts registering.
-func publishSapService(t *testing.T, pear *pearHost, sapEndpoint string) {
-	t.Helper()
-	service, err := NewServiceIdentity(sapEndpoint, "")
-	require.NoError(t, err)
-	pear.dir.Insert(identity.Identity{
-		DID: service.DID,
-		Services: map[string]identity.ServiceEndpoint{
-			service.Name: {Type: "HabitatSpaceSyncer", URL: sapEndpoint},
-		},
-	})
 }
 
 // testDPoPKey returns a valid DPoP private key multibase so ResumeSession can

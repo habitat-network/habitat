@@ -24,18 +24,10 @@ var fgaRelationFromRole = map[habitat_syntax.SpaceRole]string{
 	habitat_syntax.SpaceRoleReader:  fgastore.RelationSpaceReader,
 }
 
-type OpenSocialStore interface {
-	CheckPermission(
-		ctx context.Context,
-		did syntax.DID,
-		space habitat_syntax.SpaceURI,
-	) (bool, error)
-	// ListMemberSpaces returns the community.opensocial.members spaces did
-	// belongs to (every org it holds a permissioned repo in).
-	ListMemberSpaces(
-		ctx context.Context,
-		did syntax.DID,
-	) ([]habitat_syntax.SpaceURI, error)
+// GroupMemberSpaces lists the org.atgrp members spaces of the groups a DID
+// belongs to.
+type GroupMemberSpaces interface {
+	MemberSpaces(ctx context.Context, member syntax.DID) ([]habitat_syntax.SpaceURI, error)
 }
 
 type Store interface {
@@ -128,19 +120,23 @@ type Store interface {
 }
 
 type store struct {
-	db         *gorm.DB
-	fga        fgastore.Store
-	spaces     *spaces.Store
-	opensocial OpenSocialStore
+	db     *gorm.DB
+	fga    fgastore.Store
+	spaces *spaces.Store
+	// groups, if set, lists the groups a DID belongs to, so a spaceRelation
+	// naming a group's members space grants every member.
+	groups GroupMemberSpaces
+	// legacy, if set, also accepts legacy community.opensocial grants.
+	legacy LegacyAccess
 }
 
 func NewStore(
 	db *gorm.DB,
 	spaces *spaces.Store,
 	fga fgastore.Store,
-	opensocialStore OpenSocialStore,
+	groups GroupMemberSpaces,
 ) *store {
-	return &store{db: db, spaces: spaces, fga: fga, opensocial: opensocialStore}
+	return &store{db: db, spaces: spaces, fga: fga, groups: groups}
 }
 
 var ErrRelationNotFound = errors.New("relation not found")
@@ -149,7 +145,7 @@ var _ Store = &store{}
 
 // WithTx implements [Store], returning a store whose DB operations run on tx.
 func (s *store) WithTx(tx *gorm.DB) Store {
-	return &store{db: tx, spaces: s.spaces, fga: s.fga, opensocial: s.opensocial}
+	return &store{db: tx, spaces: s.spaces, fga: s.fga, groups: s.groups, legacy: s.legacy}
 }
 
 // AddUserRelation implements [Store].
@@ -424,13 +420,12 @@ func (s *store) UnsafeRevokeAllSpaceRoles(
 // an implicit habitat_syntax.SpaceRoleOwner, and members of belongsToOrg (the caller's own
 // org) as implicit habitat_syntax.SpaceRoleReaders, without either needing a stored tuple.
 //
-// For a reader or writer check, an opensocial community.opensocial.access
-// grant is also accepted: opensocial spaces are never given FGA tuples
-// (their access is governed entirely by their own access/role records), so
-// without this an opensocial member could never pass an FGA-backed check at
-// all — including writing their own community.opensocial.acceptance record
-// into the org's members space, which is a member's own responsibility
-// (see community.opensocial.acceptance's lexicon description).
+// For a reader or writer check, a spaceRelation can grant the role to every
+// member of a group by naming the group's members space as its subject, with
+// subjectRole reader (see network.habitat.relationship.spaceRelation). Group
+// members spaces get no real FGA tuples, so OpenFGA's userset expansion for
+// such a tuple has nothing to expand: a contextual tuple per group did belongs
+// to asserts it holds reader on that group's members space instead.
 func (s *store) CheckUserHasSpaceRole(
 	ctx context.Context,
 	did syntax.DID,
@@ -439,24 +434,19 @@ func (s *store) CheckUserHasSpaceRole(
 ) (bool, error) {
 	contextualTuples := []fgastore.Tuple{fgastore.OwnerContextualTuple(space)}
 	if role == habitat_syntax.SpaceRoleReader || role == habitat_syntax.SpaceRoleWriter {
-		allowed, err := s.opensocial.CheckPermission(ctx, did, space)
+		allowed, memberSpaces, err := s.legacyAccess(ctx, did, space)
 		if err != nil {
-			return false, fmt.Errorf("check opensocial permission: %w", err)
+			return false, fmt.Errorf("check legacy access: %w", err)
 		}
 		if allowed {
 			return true, nil
 		}
-		// A spaceRelation can grant this role to every member of an org by
-		// naming that org's members space as its subject, with subjectRole
-		// reader (see network.habitat.relationship.spaceRelation). Since
-		// opensocial spaces are never given real FGA tuples, OpenFGA's own
-		// userset expansion for such a tuple has nothing to expand — inject
-		// a contextual tuple per org did actually belongs to, asserting it
-		// holds reader on that org's members space, so the expansion
-		// resolves instead of silently matching nobody.
-		memberSpaces, err := s.opensocial.ListMemberSpaces(ctx, did)
-		if err != nil {
-			return false, fmt.Errorf("list opensocial member spaces: %w", err)
+		if s.groups != nil {
+			groupSpaces, err := s.groups.MemberSpaces(ctx, did)
+			if err != nil {
+				return false, fmt.Errorf("list group member spaces: %w", err)
+			}
+			memberSpaces = append(memberSpaces, groupSpaces...)
 		}
 		for _, memberSpace := range memberSpaces {
 			contextualTuples = append(contextualTuples, fgastore.Tuple{

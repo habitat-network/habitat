@@ -222,7 +222,7 @@ func (p *fakePDS) listRepoOps(
 		rev, data := p.head()
 		commit := spacecommit.New(p.space, member, rev.String(), data)
 		require.NoError(t, spacecommit.SetCommitMAC(w.Header(), commit, macReq, macSecret))
-		out.Commit = new(commit.ToComAtprotoXRPC())
+		out.Commit = new(commit.ToXRPC())
 	}
 	w.Header().Set("Content-Type", "application/json")
 	require.NoError(t, json.NewEncoder(w).Encode(out))

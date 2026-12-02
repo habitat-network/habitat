@@ -42,7 +42,6 @@ func TestNormalizeLoopbackRedirect(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,

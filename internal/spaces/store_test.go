@@ -1095,6 +1095,71 @@ func TestListRecords(t *testing.T) {
 	}
 }
 
+func TestListRecordsPage(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	uri, err := s.CreateSpace(
+		t.Context(), orgID, groupType, "test", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+
+	collA := syntax.NSID("network.habitat.alpha")
+	collB := syntax.NSID("network.habitat.beta")
+	for _, w := range []struct {
+		coll syntax.NSID
+		key  syntax.RecordKey
+	}{{collA, "k1"}, {collA, "k2"}, {collA, "k3"}, {collB, "k1"}, {collB, "k2"}} {
+		_, _, err = s.PutRecord(
+			t.Context(), uri, owner, w.coll, w.key,
+			spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
+		)
+		require.NoError(t, err)
+	}
+
+	collect := func(coll *syntax.NSID, limit int, reverse bool) (keys []string, pages int) {
+		cursor := ""
+		for {
+			recs, next, err := s.ListRecordsPage(
+				t.Context(),
+				uri,
+				owner,
+				coll,
+				limit,
+				cursor,
+				reverse,
+			)
+			require.NoError(t, err)
+			pages++
+			for _, r := range recs {
+				keys = append(keys, r.Collection.String()+"/"+r.Rkey.String())
+			}
+			if next == "" {
+				return keys, pages
+			}
+			cursor = next
+		}
+	}
+
+	keys, pages := collect(nil, 2, false)
+	require.Equal(t, []string{
+		"network.habitat.alpha/k1", "network.habitat.alpha/k2", "network.habitat.alpha/k3",
+		"network.habitat.beta/k1", "network.habitat.beta/k2",
+	}, keys)
+	require.Equal(t, 3, pages)
+
+	// An exact multiple of the limit ends without a trailing empty page.
+	_, pages = collect(&collA, 3, false)
+	require.Equal(t, 1, pages)
+
+	rev, _ := collect(nil, 2, true)
+	require.Equal(t, []string{
+		"network.habitat.beta/k2", "network.habitat.beta/k1", "network.habitat.alpha/k3",
+		"network.habitat.alpha/k2", "network.habitat.alpha/k1",
+	}, rev)
+
+	_, _, err = s.ListRecordsPage(t.Context(), uri, owner, nil, 2, "!!notacursor", false)
+	require.ErrorIs(t, err, spaces.ErrInvalidCursor)
+}
+
 func TestDeleteRecord(t *testing.T) {
 	s := spaces_testutil.NewTestStore(t)
 

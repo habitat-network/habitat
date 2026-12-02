@@ -9,7 +9,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -40,9 +40,9 @@ func TestServer_NotifyWrite(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.NotifyWrite,
-			habitat.NetworkHabitatSpaceNotifyWriteInput{
+			comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
 				Space: uri.String(), Repo: "did:plc:owner",
-				Rev: rev, Data: atdata.Bytes("some-digest-bytes-xx"),
+				RepoRev: rev, Data: atdata.Bytes("some-digest-bytes-xx"),
 			},
 			&out,
 		)
@@ -61,9 +61,9 @@ func TestServer_NotifyWrite(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.NotifyWrite,
-			habitat.NetworkHabitatSpaceNotifyWriteInput{
+			comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
 				Space: uri.String(), Repo: "did:plc:alice",
-				Rev: rev, Data: atdata.Bytes("digest"),
+				RepoRev: rev, Data: atdata.Bytes("digest"),
 			},
 			&out,
 		)
@@ -78,9 +78,9 @@ func TestServer_NotifyWrite(t *testing.T) {
 			var out struct{}
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.NotifyWrite,
-				habitat.NetworkHabitatSpaceNotifyWriteInput{
+				comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
 					Space: uri.String(), Repo: "did:plc:owner",
-					Rev: bad, Data: atdata.Bytes("digest"),
+					RepoRev: bad, Data: atdata.Bytes("digest"),
 				},
 				&out,
 			)
@@ -97,9 +97,9 @@ func TestServer_NotifyWrite(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.NotifyWrite,
-			habitat.NetworkHabitatSpaceNotifyWriteInput{
+			comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
 				Space: missing.String(), Repo: "did:plc:owner",
-				Rev: rev, Data: atdata.Bytes("digest"),
+				RepoRev: rev, Data: atdata.Bytes("digest"),
 			},
 			&out,
 		)

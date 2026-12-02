@@ -10,7 +10,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
-	"github.com/habitat-network/habitat/internal/opensocial"
 )
 
 // RemoveServer implements network.habitat.mcp.removeServer.
@@ -41,7 +40,6 @@ func (p *PearServer) RemoveServer(w http.ResponseWriter, r *http.Request) {
 		w,
 		org,
 		credInfo.Subject,
-		opensocial.ActionMcpConfigure,
 		"network.habitat.mcp.removeServer",
 	) {
 		return

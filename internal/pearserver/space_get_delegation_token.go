@@ -7,7 +7,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/utils"
@@ -39,7 +39,7 @@ func (p *PearServer) GetDelegationToken(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("sign token: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceGetDelegationTokenOutput{
+	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceGetDelegationTokenOutput{
 		Token: token,
 	})
 }

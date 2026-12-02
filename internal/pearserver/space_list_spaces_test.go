@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -42,12 +41,12 @@ func TestServer_ListSpaces(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	var output habitat.NetworkHabitatSpaceListSpacesOutput
+	var output comatproto.ComAtprotoSpaceListSpacesOutput
 	code := httpx_testutil.NewTestXRPCClient(t).Query(ts.Server.ListSpaces, url.Values{}, &output)
 
 	require.Equal(t, http.StatusOK, code)
 	require.Len(t, output.Spaces, 1)
-	require.Equal(t, uri.AtSpace().String(), output.Spaces[0].Uri)
+	require.Equal(t, uri.AtSpace().String(), output.Spaces[0].Space)
 
 	// com.atproto.space.listSpaces filters by spaceDid and names each space
 	// `space`.

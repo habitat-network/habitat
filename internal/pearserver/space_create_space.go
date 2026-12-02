@@ -39,7 +39,7 @@ func parseSkeyInput(
 func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth),
+		authn.WithMethods(authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return

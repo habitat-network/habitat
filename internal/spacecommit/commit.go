@@ -20,8 +20,7 @@ const Version = 1
 // its data does not match the locally recomputed state.
 var ErrInvalidCommit = errors.New("invalid commit")
 
-// Commit is the in-memory form of com.atproto.space.defs#commit (and its
-// network.habitat.space.defs mirror): a repo's current state digest in one
+// Commit is the in-memory form of com.atproto.space.defs#commit: a repo's current state digest in one
 // space. It carries no signature. The repo host authenticates it to each
 // syncer with a MAC over its Atproto-Space-Commit response header, keyed by a
 // secret the two negotiate for that one request (see [Decapsulate]), so a

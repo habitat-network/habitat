@@ -108,8 +108,7 @@ func fakeModels(context.Context, llmgateway.ModelConfig) (llmgateway.Model, erro
 func TestServerLlmConnectionsRequireConfigureAction(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	ts := newOpenSocialServer(t, alice)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	var none struct{}
 	require.Equal(t, http.StatusUnauthorized, client.Procedure(
@@ -124,8 +123,7 @@ func TestServerLlmConnectionsRequireConfigureAction(t *testing.T) {
 func TestServerLlmConnectionsAdminFlow(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	var added habitat.NetworkHabitatLlmAddConnectionOutput
 	require.Equal(t, http.StatusOK, client.Procedure(
@@ -179,8 +177,7 @@ func TestServerLlmConnectionsAdminFlow(t *testing.T) {
 
 func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
+	orgDID := newTestGroup(t, ts, "acme", admin)
 	// Rebuild with fake models over the same stores.
 	ts = pearserver_testutil.NewTestServer(t,
 		pearserver_testutil.WithDB(ts.DB),
@@ -189,7 +186,7 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 		pearserver_testutil.WithValidator(ts.Validator),
 		pearserver_testutil.WithLLMModelFactory(fakeModels),
 	)
-	_, err = ts.LLMStore.Add(t.Context(), syntax.DID(orgDID), llmgateway.NewConnection{
+	_, err := ts.LLMStore.Add(t.Context(), syntax.DID(orgDID), llmgateway.NewConnection{
 		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "k",
 	})
 	require.NoError(t, err)
@@ -373,9 +370,8 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 // reports refusals in OpenAI's error format.
 func TestServerLlmOpenAICompatibleAPIAuth(t *testing.T) {
 	ts := newOpenSocialServer(t, admin)
-	orgDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "acme", admin)
-	require.NoError(t, err)
-	_, err = ts.LLMStore.Add(t.Context(), syntax.DID(orgDID), llmgateway.NewConnection{
+	orgDID := newTestGroup(t, ts, "acme", admin)
+	_, err := ts.LLMStore.Add(t.Context(), syntax.DID(orgDID), llmgateway.NewConnection{
 		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "k",
 	})
 	require.NoError(t, err)
@@ -394,8 +390,7 @@ func TestServerLlmOpenAICompatibleAPIAuth(t *testing.T) {
 	})
 
 	t.Run("another org's models aren't listed", func(t *testing.T) {
-		otherDID, err := ts.OpenSocialStore.NewOrg(t.Context(), "other", bob)
-		require.NoError(t, err)
+		otherDID := newTestGroup(t, ts, "other", bob)
 		w := get(newOpenSocialServerAs(t, ts, bob, authn.ValidatorMethodOAuth), otherDID)
 		require.Equal(t, http.StatusOK, w.Code)
 		var list llmgateway.ModelList

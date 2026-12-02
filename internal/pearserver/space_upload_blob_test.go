@@ -76,7 +76,7 @@ func TestServer_UploadBlob(t *testing.T) {
 		getW := httptest.NewRecorder()
 		ts.Server.GetBlob(
 			getW,
-			httptest.NewRequest(http.MethodGet, "/xrpc/network.habitat.space.getBlob?space="+
+			httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.space.getBlob?space="+
 				url.QueryEscape(uri.String())+"&cid="+out.Cid, http.NoBody),
 		)
 

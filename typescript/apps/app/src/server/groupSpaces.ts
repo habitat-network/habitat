@@ -1,7 +1,8 @@
-import type { NsidString, SpaceRefString } from "@atproto/syntax";
+import type { DidString, NsidString, SpaceRefString } from "@atproto/syntax";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
 import { Habitat } from "./effect/services";
+import { spaceRepo } from "./pear/spaceRepo";
 
 // The spaces the app creates for a group: one per uploaded file and one per
 // deployed app, owned by the group and readable by all its members, and the
@@ -11,28 +12,18 @@ import { Habitat } from "./effect/services";
 // createGroupSpace creates a space of spaceType owned by org, with the
 // group's own session. Its policy grants the group's member role read.
 export const createGroupSpace = Effect.fn("createGroupSpace")(function* (
-  org: string,
+  org: DidString,
   spaceType: NsidString,
 ) {
-  const habitat = yield* Habitat;
-  const { space } = yield* habitat.call<{ space: string }>(
-    org,
-    "com.atproto.space.createSpace",
-    "POST",
-    {
-      spaceType,
-      policy: {
-        $type: "org.atgrp.policy",
-        grants: [{ role: atgrp.MEMBER_ROLE, read: true }],
-      },
-    },
-  );
-  return space as SpaceRefString;
+  return yield* spaceRepo(yield* Habitat, org).createSpace(spaceType, {
+    $type: "org.atgrp.policy",
+    grants: [{ role: atgrp.MEMBER_ROLE, read: true }],
+  });
 });
 
 // groupMembersSpace is the space whose readers are everyone in the group:
 // naming it as a spaceRelation's subject, with subjectRole reader, shares a
 // space with the whole group (see internal/perms CheckUserHasSpaceRole).
-export function groupMembersSpace(org: string): string {
+export function groupMembersSpace(org: string): SpaceRefString {
   return atgrp.membersSpace(org);
 }

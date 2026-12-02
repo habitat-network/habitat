@@ -10,7 +10,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/emaildomain"
-	"github.com/habitat-network/habitat/internal/opensocial"
 )
 
 type Router struct {
@@ -24,16 +23,10 @@ type Router struct {
 	// EmailStore, if set, routes DIDs provisioned via email-domain sign-in
 	// (see identity.EmailResolver) through their domain's login method.
 	EmailStore *emaildomain.Store
-	// OpensocialStore, if set, is used to add an email-provisioned DID to
-	// its org once it completes sign-in (see Exchange). identity.
-	// EmailResolver mints such a DID without joining it to the org, so a
-	// mistyped or unowned email never becomes a ghost member. It also seeds
-	// the new member's profile from the login provider's account metadata
-	// (e.g. Google name/picture).
-	OpensocialStore *opensocial.Store
-	// Groups, if set, also admits an email-provisioned DID to its org's
-	// org.atgrp side when the org is an org.atgrp group, which is what
-	// decides access to the group's spaces.
+	// Groups, if set, admits an email-provisioned DID to its org once it
+	// completes sign-in (see Exchange). identity.EmailResolver mints such a
+	// DID without joining it to the org, so a mistyped or unowned email never
+	// becomes a ghost member.
 	Groups *atgrp.Store
 }
 
@@ -77,14 +70,12 @@ func (r *Router) emailLogin(
 	return provider, email, true, nil
 }
 
-// provisionEmailMember adds did to its org now that it has verified its
-// provisioned email via sign-in, minting the org's admin membership on the
-// first such sign-in and a plain membership otherwise (see
-// opensocial.Store.ProvisionMember). When the org is an org.atgrp group it
-// also admits did there (see atgrp.Store.Admit). It's a no-op if
-// OpensocialStore isn't set.
+// provisionEmailMember admits did to its org now that it has verified its
+// provisioned email via sign-in: the org's first member becomes its admin,
+// later ones get its default roles (see atgrp.Store.Admit). It's a no-op if
+// Groups isn't set.
 func (r *Router) provisionEmailMember(ctx context.Context, did syntax.DID) error {
-	if r.OpensocialStore == nil {
+	if r.Groups == nil {
 		return nil
 	}
 	orgDID, ok, err := r.EmailStore.GetOrgDID(ctx, did)
@@ -93,19 +84,6 @@ func (r *Router) provisionEmailMember(ctx context.Context, did syntax.DID) error
 	}
 	if !ok {
 		return fmt.Errorf("no org provisioned for %s", did)
-	}
-	if err := r.OpensocialStore.ProvisionMember(ctx, orgDID, did); err != nil {
-		return fmt.Errorf("provision member: %w", err)
-	}
-	if r.Groups == nil {
-		return nil
-	}
-	isGroup, err := r.Groups.IsGroup(ctx, orgDID)
-	if err != nil {
-		return fmt.Errorf("check group: %w", err)
-	}
-	if !isGroup {
-		return nil
 	}
 	if err := r.Groups.Admit(ctx, orgDID, did); err != nil {
 		return fmt.Errorf("admit group member: %w", err)
@@ -166,53 +144,18 @@ func (r *Router) Exchange(
 	if provider, email, ok, err := r.emailLogin(ctx, did); err != nil {
 		return err
 	} else if ok {
-		loginID, profile, err := provider.Exchange(ctx, query, providerStateKey)
+		loginID, _, err := provider.Exchange(ctx, query, providerStateKey)
 		if err != nil {
 			return fmt.Errorf("failed to exchange code: %w", err)
 		}
 		if !strings.EqualFold(loginID, string(email)) {
 			return fmt.Errorf("login id mismatch: %s != %s", email, loginID)
 		}
-		if err := r.provisionEmailMember(ctx, did); err != nil {
-			return err
-		}
-		if err := r.seedMemberProfile(ctx, did, email, profile); err != nil {
-			return fmt.Errorf("failed to seed member profile: %w", err)
-		}
-		return nil
+		return r.provisionEmailMember(ctx, did)
 	}
 	// Everything else signs in through its PDS.
 	if _, _, err := r.Pds.Exchange(ctx, query, providerStateKey); err != nil {
 		return fmt.Errorf("failed to exchange code: %w", err)
-	}
-	return nil
-}
-
-// seedMemberProfile best-effort seeds did's community.opensocial.memberProfile
-// record from profile once its email-domain sign-in has been verified by
-// Exchange, if the org has such a store configured and profile carries
-// anything usable. It never overwrites a profile the member has since
-// customized (see opensocial.Store.SeedMemberProfile).
-func (r *Router) seedMemberProfile(
-	ctx context.Context,
-	did syntax.DID,
-	email emaildomain.Email,
-	profile Profile,
-) error {
-	if r.OpensocialStore == nil || (profile.Name == "" && profile.Picture == "") {
-		return nil
-	}
-	orgDID, _, ok, err := r.EmailStore.LookupDomain(ctx, email.Domain())
-	if err != nil {
-		return fmt.Errorf("lookup email domain: %w", err)
-	}
-	if !ok {
-		return nil
-	}
-	if err := r.OpensocialStore.SeedMemberProfile(
-		ctx, orgDID, did, profile.Name, profile.Picture,
-	); err != nil {
-		return fmt.Errorf("seed member profile: %w", err)
 	}
 	return nil
 }

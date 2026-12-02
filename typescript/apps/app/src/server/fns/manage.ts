@@ -1,5 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
-import { SpaceRef, type NsidString } from "@atproto/syntax";
+import {
+  currentDatetimeString,
+  ifDatetimeString,
+  SpaceRef,
+} from "@atproto/syntax";
+import { com, org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
 import * as atgrp from "internal/atgrp";
 import { BadRequest } from "@/server/effect/errors";
@@ -7,9 +12,9 @@ import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { asManager, OAuth } from "@/server/effect/services";
 import {
   clearGroupRecords,
-  createGroupRecord,
   deleteGroupRecord,
   putGroupRecord,
+  writeInvite,
 } from "@/server/groupWrites";
 import { groupSnapshot } from "@/server/groupSnapshot";
 import {
@@ -94,13 +99,14 @@ const listInvitedInboxes = Effect.fn("listInvitedInboxes")(function* (
   org: string,
 ) {
   const habitat = yield* asManager(member, org);
-  const { spaces } = yield* habitat.call<{ spaces: { space: string }[] }>(
+  const { spaces } = yield* habitat.xrpc(
     org,
-    "com.atproto.space.listSpaces",
-    "GET",
-    { spaceType: atgrp.INBOX_SPACE_TYPE as NsidString },
+    com.atproto.space.listSpaces.main,
+    {
+      params: { spaceType: atgrp.INBOX_SPACE_TYPE },
+    },
   );
-  return spaces.map((s) => SpaceRef.parse(s.space).spaceDid as string);
+  return spaces.map((s): string => SpaceRef.parse(s.space).spaceDid);
 });
 
 // inviteMember invites someone, by handle or DID: it writes an
@@ -130,13 +136,7 @@ export const inviteMember = createServerFn({ method: "POST" })
           });
         }
         if (invited.includes(invitee)) return { id: invitee };
-        yield* createGroupRecord(
-          did,
-          org,
-          atgrp.inboxSpace(invitee),
-          atgrp.INVITE_COLLECTION,
-          { createdAt: new Date().toISOString() },
-        ).pipe(
+        yield* writeInvite(did, org, invitee).pipe(
           Effect.mapError((e) =>
             e._tag === "HabitatError" && e.error === "SpaceNotFound"
               ? new BadRequest({
@@ -188,11 +188,12 @@ export const assignRoles = createServerFn({ method: "POST" })
           did,
           org,
           atgrp.membersSpace(org),
-          atgrp.MEMBERSHIP_COLLECTION,
+          atgrpLex.atgrp.membership.main,
           member,
           {
             roles: [...roles],
-            createdAt: current.createdAt ?? new Date().toISOString(),
+            createdAt:
+              ifDatetimeString(current.createdAt) ?? currentDatetimeString(),
           },
         );
         yield* Effect.logInfo("assigned roles", { org, member, roles });
@@ -258,7 +259,7 @@ export const putRole = createServerFn({ method: "POST" })
           did,
           org,
           atgrp.membersSpace(org),
-          atgrp.ROLE_COLLECTION,
+          atgrpLex.atgrp.role.main,
           role,
           {
             displayName: input.name.trim() || role,
@@ -282,7 +283,7 @@ export const deleteRole = createServerFn({ method: "POST" })
         did,
         org,
         atgrp.membersSpace(org),
-        atgrp.ROLE_COLLECTION,
+        atgrpLex.atgrp.role.main,
         role,
       ),
     ),

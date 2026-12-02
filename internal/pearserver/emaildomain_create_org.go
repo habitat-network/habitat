@@ -11,6 +11,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/emaildomain"
@@ -64,28 +65,21 @@ func (p *PearServer) CreateEmailDomainOrg(w http.ResponseWriter, r *http.Request
 	}
 }
 
-// createEmailDomainOrg creates an org with no members and maps domain to it,
-// in one transaction so a failed mapping leaves no org behind.
-//
-// The org is created in the legacy model and converted to org.atgrp at once
-// with the legacy migrator, so it has both sides like every org that existed
-// when the migration ran: email sign-in, the LLM and MCP gateways and search
-// still read its legacy memberships, while the app and its group spaces read
-// the org.atgrp ones.
+// createEmailDomainOrg creates an org.atgrp group with no members and maps
+// domain to it, in one transaction so a failed mapping leaves no group behind.
+// Its first member to sign in becomes its admin (see atgrp.Store.Admit).
 func (p *PearServer) createEmailDomainOrg(
 	ctx context.Context, handle, domain string,
 ) (syntax.DID, error) {
 	var org syntax.DID
 	err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		created, err := p.opensocialStore.WithTx(tx).NewOrgWithoutCreator(ctx, handle)
+		var err error
+		org, err = p.provisioner.WithTx(tx).CreateGroup(ctx, atgrp.CreateGroupInput{
+			Handle: handle,
+			About:  atgrp_api.OrgAtgrpAbout{DisplayName: handle},
+		})
 		if err != nil {
 			return err
-		}
-		org = syntax.DID(created)
-		if _, err := atgrp.NewLegacyMigrator(
-			tx, p.spacesStore.WithTx(tx), p.permStore.WithTx(tx),
-		).Migrate(ctx, org); err != nil {
-			return fmt.Errorf("convert to org.atgrp: %w", err)
 		}
 		return p.emailDomainStore.WithTx(tx).CreateDomainMapping(
 			ctx, domain, org, emaildomain.LoginMethodGoogle,

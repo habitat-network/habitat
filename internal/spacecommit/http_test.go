@@ -17,7 +17,7 @@ func TestCommitXRPCRoundTrip(t *testing.T) {
 	require.Equal(t, refData, []byte(api.Data))
 	require.Equal(t, c, FromXRPC(api))
 
-	com := c.ToComAtprotoXRPC()
+	com := c.ToXRPC()
 	require.Equal(t, api.Repo, com.Repo)
 	require.Equal(t, api.Space, com.Space)
 	require.Equal(t, []byte(api.Data), []byte(com.Data))

@@ -11,6 +11,7 @@ import { SpaceRef, ensureValidDid } from "@atproto/syntax";
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { com, community, network } from "api";
 import { fetchClientMetadata } from "@/lib/oauthScopes";
+import { listAllRecords } from "./spaces";
 import { pearAgent } from "./pearAgent";
 import {
   spaceAgent,
@@ -121,19 +122,12 @@ export function orgMembersQueryOptions(
       const cred = await queryClient.fetchQuery(
         spaceCredentialQueryOptions(membersSpace, authManager),
       );
-      const response = await xrpc(
-        spaceAgent(cred),
-        com.atproto.space.listRecords.main,
-        {
-          validateResponse: false,
-          params: {
-            space: membersSpace as SpaceRefString,
-            repo: org,
-            collection: "community.opensocial.membership" as NsidString,
-          },
-        },
-      );
-      return response.body.records.map((record) => ({
+      const records = await listAllRecords(spaceAgent(cred), {
+        space: membersSpace as SpaceRefString,
+        repo: org,
+        collection: "community.opensocial.membership" as NsidString,
+      });
+      return records.map((record) => ({
         did: record.rkey,
         roles: (record.value as { roles?: string[] } | undefined)?.roles ?? [],
       }));
@@ -182,19 +176,12 @@ export function orgAppAccessQueryOptions(
       const cred = await queryClient.fetchQuery(
         spaceCredentialQueryOptions(membersSpace, authManager),
       );
-      const response = await xrpc(
-        spaceAgent(cred),
-        com.atproto.space.listRecords.main,
-        {
-          validateResponse: false,
-          params: {
-            space: membersSpace as SpaceRefString,
-            repo: org,
-            collection: "network.habitat.space.appAccess" as NsidString,
-          },
-        },
-      );
-      return response.body.records.map((record) => ({
+      const records = await listAllRecords(spaceAgent(cred), {
+        space: membersSpace as SpaceRefString,
+        repo: org,
+        collection: "network.habitat.space.appAccess" as NsidString,
+      });
+      return records.map((record) => ({
         clientId: decodeAppAccessRkey(record.rkey),
         rkey: record.rkey,
         scopes:
@@ -406,19 +393,12 @@ export function orgRolesQueryOptions(
       const cred = await queryClient.fetchQuery(
         spaceCredentialQueryOptions(membersSpace, authManager),
       );
-      const response = await xrpc(
-        spaceAgent(cred),
-        com.atproto.space.listRecords.main,
-        {
-          validateResponse: false,
-          params: {
-            space: membersSpace as SpaceRefString,
-            repo: org,
-            collection: "community.opensocial.role" as NsidString,
-          },
-        },
-      );
-      return response.body.records.map((record) => {
+      const records = await listAllRecords(spaceAgent(cred), {
+        space: membersSpace as SpaceRefString,
+        repo: org,
+        collection: "community.opensocial.role" as NsidString,
+      });
+      return records.map((record) => {
         const value = record.value as
           { name?: string; description?: string } | undefined;
         return {

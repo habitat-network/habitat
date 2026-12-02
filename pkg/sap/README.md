@@ -19,14 +19,15 @@ sap.New(sap.Config{
     DB:          db,
     OAuthClient: oauthApp, // indigo's *oauth.ClientApp
     Directory:   apidir.NewAPIDirectory("https://pear.habitat.network"), // to use Habitat's Space proxy
-    Endpoint:    "https://your.app.com", // registered with space hosts to receive space notification XRPC calls
+    Endpoint:     "https://your.app.com", // registered with space hosts to receive space notification XRPC calls
+    NotifySecret: notifySecret,           // keys the per-space tokens hosts send back with each notification
     Meter:       otel.Meter("sap"),
     Tracer:      otel.Tracer("sap"),
 })
 
 go func() {
-  // Runs the sync engine, crawl resumption/recrawl loop, and notify-registration
-  // upkeep until ctx is cancelled.
+  // Runs the sync engine and crawl resumption/recrawl loop until ctx is
+  // cancelled.
   if err := s.Start(ctx); err != nil {
       log.Fatal(err)
   }
@@ -42,11 +43,12 @@ if err := s.AddSession(ctx, did, sessionID); err != nil {
 
 ```
 
-When a space host calls back with `com.atproto.space.notifyWrite` or `com.atproto.space.notifySpaceDeleted`, relay the notifications to Sap:
+Space hosts register sap for notifications when it calls `com.atproto.space.authorizeSpaceSync`, and then call
+`com.atproto.space.confirmRegistration` and `com.atproto.space.notifySpaceUpdate` on `Endpoint`. Mount sap's
+handlers for them on the mux that serves `Endpoint`:
 
 ```go
-s.NotifyWrite(ctx, space, repo, rev, hash)   // repo advanced; sync it
-s.NotifySpaceDeleted(ctx, space)             // drop all tracking state for it
+s.HandleNotifications(mux)
 ```
 
 ## Consuming the outbox
@@ -80,6 +82,7 @@ for {
 | `OAuthClient` | `*oauth.ClientApp` whose `Store` `AddSession` resumes sessions from |
 | `Directory` | AT Protocol DID directory for commit-signature verification; nil verifies by hash only |
 | `Endpoint` | sap's public base URL registered with hosts for notifications; empty disables registration |
+| `NotifySecret` | Key for the per-space notification tokens; required when `Endpoint` is set |
 | `Parallelism` | Sync worker pool size (default 5) |
 | `CrawlInterval` | How often every session is re-crawled (default 1h) |
 | `Meter` / `Tracer` | OpenTelemetry instrumentation (nil = no-op) |

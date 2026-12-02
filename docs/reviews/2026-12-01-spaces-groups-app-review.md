@@ -325,7 +325,7 @@ Add `WritePut`, resolved inside the transaction as group-host does. `PutRecord` 
 
 Separately, the subscribe event log is spread across three tables. `sequenceBatch` repeats one block three times (`events.go:181-239`), `ListEvents` runs three queries and merge-sorts (`271-345`), and `spaceRemoteRecord` is a shadow of `spaceRecord` that stores CBOR where the other stores JSON. One append-only `space_events` table, written in the same transaction, plus one records table with a `hosted` discriminator storing CBOR, takes `events.go` from 431 lines to about 150. Keep the pending-seq sequencer design; it is good.
 
-Also register `com.atproto.space.listBlobs` (lexicon present, no route) and add a limit and cursor to `listRecords`.
+Also register `com.atproto.space.listBlobs` (lexicon present, no route) and add a limit and cursor to `listRecords` (done: `listRecords` now pages by `(collection, rkey)`, honours `limit`/`cursor`, and `reverse` on the habitat route).
 
 ### 4.4 One protocol package, one syncer
 

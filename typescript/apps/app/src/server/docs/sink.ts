@@ -32,7 +32,8 @@ import {
   COMMENT_REPLY_COLLECTION,
   docSpaceUriForComments,
 } from "./comments.server";
-import { createHabitatClient } from "@/server/habitatClient";
+import { objectRuntime, type ObjectRuntime } from "@/server/effect/layers";
+import { listUserGrants } from "./docs.server";
 
 // Records written before the spaces alpha moved space URIs to the at:space/
 // form still embed the older at://{did}/space/... form, which only lenient
@@ -85,10 +86,14 @@ export interface RecordChange {
 // which no D1 statement can cover — so a failed apply can leave a part of
 // it applied; the replay that follows converges on the same state.
 export class DocSink {
+  private readonly run: ObjectRuntime;
+
   constructor(
     private env: Env,
     private deps: SinkDeps,
-  ) {}
+  ) {
+    this.run = objectRuntime(env);
+  }
 
   // domain is the sink's handlers for the indexer: every collection it
   // mirrors, and a deleted space dropping what was mirrored from it.
@@ -157,7 +162,7 @@ export class DocSink {
       return;
     }
     if (collection === MARKDOWN_COLLECTION) {
-      await handleMarkdown(env, spaceRef, value);
+      await handleMarkdown(env, this.run, spaceRef, value);
       return;
     }
     if (collection !== CRDT_COLLECTION) return;
@@ -165,7 +170,7 @@ export class DocSink {
     if (!isBlobRef(blob)) return;
     const doc =
       (await docByUri(getDb(env), spaceUri)) ??
-      (await indexUnknownDoc(env, spaceRef));
+      (await indexUnknownDoc(env, this.run, spaceRef));
     let bytes: Uint8Array;
     try {
       bytes = await this.deps.getBlob(
@@ -208,30 +213,29 @@ function isNotFound(err: unknown): boolean {
 // until the doc's markdown record arrives (see handleMarkdown).
 async function indexUnknownDoc(
   env: Env,
+  run: ObjectRuntime,
   spaceRef: SpaceRef,
   title = "Untitled",
 ): Promise<DocSummary> {
   const spaceUri = spaceRef.toString();
-  let ownerDid: string = spaceRef.spaceDid;
-  try {
-    const { relations } = await createHabitatClient(
-      env,
-      spaceRef.spaceDid,
-    ).call<{
-      relations: { subject: string }[];
-    }>("network.habitat.relationship.listRelations", "GET", {
-      space: spaceUri,
-      subjectType: "user",
-      relation: "owner",
-    });
-    ownerDid = relations[0]?.subject ?? ownerDid;
-  } catch (err) {
-    console.warn("[sink] look up owner of unknown doc", spaceUri, err);
-  }
+  const ownerDid = await run("docs.sink.docOwner", docOwner(spaceRef));
   const doc = { spaceUri, docId: spaceUri, ownerDid, title };
   await upsertDoc(getDb(env), doc);
   return { docId: doc.docId, uri: spaceUri, ownerDid, title: doc.title };
 }
+
+const docOwner = (spaceRef: SpaceRef) =>
+  listUserGrants(spaceRef.spaceDid, spaceRef.toString(), {
+    relation: "owner",
+  }).pipe(
+    Effect.map(([owner]): string => owner?.subject ?? spaceRef.spaceDid),
+    Effect.catch((error) =>
+      Effect.logWarning("looking up the owner of an unknown doc failed", {
+        space: spaceRef.toString(),
+        error,
+      }).pipe(Effect.as(spaceRef.spaceDid)),
+    ),
+  );
 
 // handleMarkdown takes a doc's title from its network.habitat.docs.markdown
 // record — the rendered title/content the owner republish writes (see
@@ -242,6 +246,7 @@ async function indexUnknownDoc(
 // A delete (null) or a record without a title changes nothing.
 async function handleMarkdown(
   env: Env,
+  run: ObjectRuntime,
   spaceRef: SpaceRef,
   value: LexMap | null,
 ): Promise<void> {
@@ -250,7 +255,7 @@ async function handleMarkdown(
   const db = getDb(env);
   const doc = await docByUri(db, spaceRef.toString());
   if (!doc) {
-    await indexUnknownDoc(env, spaceRef, title);
+    await indexUnknownDoc(env, run, spaceRef, title);
     return;
   }
   await upsertDoc(db, {

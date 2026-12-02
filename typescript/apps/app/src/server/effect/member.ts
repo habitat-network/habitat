@@ -41,7 +41,7 @@ export const currentMember = Effect.gen(function* () {
 // from, so each candidate is confirmed by reading the member's own
 // membership record in the group's org.atgrp members space.
 const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
-  did: string,
+  did: DidString,
 ) {
   const habitat = yield* Habitat;
   const body = yield* habitat.xrpc(did, com.atproto.space.listSpaces.main, {

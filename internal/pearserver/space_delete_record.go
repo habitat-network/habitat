@@ -7,7 +7,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -17,12 +17,12 @@ import (
 func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	credInfo, ok := p.validator.Request(
-		specAuth(r, authn.ValidatorMethodOAuth),
+		authn.WithMethods(authn.ValidatorMethodOAuth),
 	).Validate(w, r)
 	if !ok {
 		return
 	}
-	var input habitat.NetworkHabitatSpaceDeleteRecordInput
+	var input comatproto.ComAtprotoSpaceDeleteRecordInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -63,7 +63,7 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		if _, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, remote, writes); !ok {
 			return
 		}
-		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceDeleteRecordOutput{})
+		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
 		return
 	}
 	_, handled, ok := p.guardAtgrpWrites(w, r, credInfo, spaceURI, repo, writes)
@@ -71,12 +71,12 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handled {
-		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceDeleteRecordOutput{})
+		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
 		return
 	}
 	if err := p.spacesStore.DeleteRecord(ctx, spaceURI, repo, collection, input.Rkey); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("delete record: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSpaceDeleteRecordOutput{})
+	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
 }

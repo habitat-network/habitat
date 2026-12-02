@@ -8,7 +8,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -48,7 +48,7 @@ func TestServer_ListRecords(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	var output habitat.NetworkHabitatSpaceListRecordsOutput
+	var output comatproto.ComAtprotoSpaceListRecordsOutput
 	code := httpx_testutil.NewTestXRPCClient(t).Query(
 		ts.Server.ListRecords,
 		url.Values{

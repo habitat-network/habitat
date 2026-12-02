@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/habitat-network/habitat/api/comatproto"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 
 	"github.com/bluesky-social/indigo/atproto/atclient"
@@ -23,7 +24,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/habitat"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -141,17 +141,23 @@ func TestCrawlerBackfillsSession(t *testing.T) {
 	space := "at:space/did:plc:owner/network.habitat.space/s1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.listSpaces":
-			out := habitat.NetworkHabitatSpaceListSpacesOutput{}
+		case "/xrpc/com.atproto.space.listSpaces":
+			out := comatproto.ComAtprotoSpaceListSpacesOutput{}
 			if r.URL.Query().Get("cursor") == "" {
-				out.Spaces = []habitat.NetworkHabitatSpaceListSpacesSpaceView{{Uri: space}}
+				out.Spaces = []comatproto.ComAtprotoSpaceListSpacesSpaceView{{Space: space}}
 			}
 			_ = json.NewEncoder(w).Encode(out)
-		case "/xrpc/network.habitat.space.listRepos":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{
-				Repos: []habitat.NetworkHabitatSpaceListReposRepo{
-					{Did: "did:plc:alice", Data: atdata.Bytes("hash")},
-					{Did: "did:plc:bob", Data: atdata.Bytes("hash")},
+		case "/xrpc/com.atproto.space.listWriters":
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
+				Repos: []any{
+					comatproto.ComAtprotoSpaceDefsRepoWrite{
+						Repo: "did:plc:alice",
+						Data: atdata.Bytes("hash"),
+					},
+					comatproto.ComAtprotoSpaceDefsRepoWrite{
+						Repo: "did:plc:bob",
+						Data: atdata.Bytes("hash"),
+					},
 				},
 			})
 		default:
@@ -165,7 +171,7 @@ func TestCrawlerBackfillsSession(t *testing.T) {
 	db := db_testutil.NewDB(t, Models())
 	rec := &recorder{}
 	app := newOAuthApp(t, base, "did:plc:sessiondid", "sess1")
-	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil, nil)
+	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil)
 	require.NoError(t, err)
 
 	c.Run(t.Context(), "did:plc:sessiondid", "sess1")
@@ -193,7 +199,7 @@ func TestCrawlerDeduplicatesConcurrentRuns(t *testing.T) {
 			close(entered)
 			<-release
 		}
-		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListSpacesOutput{})
+		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListSpacesOutput{})
 	}))
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
@@ -201,7 +207,7 @@ func TestCrawlerDeduplicatesConcurrentRuns(t *testing.T) {
 	db := db_testutil.NewDB(t, Models())
 	rec := &recorder{}
 	app := newOAuthApp(t, base, "did:plc:sessiondid", "sess1")
-	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil, nil)
+	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil)
 	require.NoError(t, err)
 
 	done := make(chan struct{})
@@ -225,11 +231,11 @@ func TestCrawlerRunCompleteThenRestart(t *testing.T) {
 	callCount := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
-		if r.URL.Path == "/xrpc/network.habitat.space.listSpaces" {
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListSpacesOutput{})
+		if r.URL.Path == "/xrpc/com.atproto.space.listSpaces" {
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListSpacesOutput{})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{})
+		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{})
 	}))
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
@@ -237,7 +243,7 @@ func TestCrawlerRunCompleteThenRestart(t *testing.T) {
 	db := db_testutil.NewDB(t, Models())
 	rec := &recorder{}
 	app := newOAuthApp(t, base, "did:plc:alice", "sess1")
-	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil, nil)
+	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil)
 	require.NoError(t, err)
 
 	c.Run(t.Context(), "did:plc:alice", "sess1")
@@ -259,14 +265,14 @@ func TestCrawlerRestartResetsErroredCrawl(t *testing.T) {
 	space := "at:space/did:plc:owner/network.habitat.space/s1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.listSpaces":
+		case "/xrpc/com.atproto.space.listSpaces":
 			require.Empty(t, r.URL.Query().Get("cursor"),
 				"Restart must not resume from the stale cursor")
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListSpacesOutput{
-				Spaces: []habitat.NetworkHabitatSpaceListSpacesSpaceView{{Uri: space}},
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListSpacesOutput{
+				Spaces: []comatproto.ComAtprotoSpaceListSpacesSpaceView{{Space: space}},
 			})
-		case "/xrpc/network.habitat.space.listRepos":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{})
+		case "/xrpc/com.atproto.space.listWriters":
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{})
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -275,7 +281,7 @@ func TestCrawlerRestartResetsErroredCrawl(t *testing.T) {
 	db := db_testutil.NewDB(t, Models())
 	rec := &recorder{}
 	app := newOAuthApp(t, base, "did:plc:alice", "sess1")
-	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil, nil)
+	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil)
 	require.NoError(t, err)
 
 	// Seed a prior crawl left errored with a stale cursor pointing well past
@@ -312,7 +318,7 @@ func TestDetachCancel(t *testing.T) {
 	}
 }
 
-// TestCrawlerEnumerateReposError verifies that an error from the listRepos
+// TestCrawlerEnumerateReposError verifies that an error from the listWriters
 // endpoint is propagated.
 func TestCrawlerEnumerateReposError(t *testing.T) {
 	t.Parallel()
@@ -320,9 +326,9 @@ func TestCrawlerEnumerateReposError(t *testing.T) {
 	space := "at:space/did:plc:owner/network.habitat.space/s1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.listSpaces":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListSpacesOutput{
-				Spaces: []habitat.NetworkHabitatSpaceListSpacesSpaceView{{Uri: space}},
+		case "/xrpc/com.atproto.space.listSpaces":
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListSpacesOutput{
+				Spaces: []comatproto.ComAtprotoSpaceListSpacesSpaceView{{Space: space}},
 			})
 		default:
 			w.WriteHeader(http.StatusInternalServerError)
@@ -334,7 +340,7 @@ func TestCrawlerEnumerateReposError(t *testing.T) {
 	db := db_testutil.NewDB(t, Models())
 	rec := &recorder{}
 	app := newOAuthApp(t, base, "did:plc:alice", "sess1")
-	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil, nil)
+	c, err := New(db, app, rec, fakeClients{base: base}, rec, nil, nil)
 	require.NoError(t, err)
 
 	c.Run(t.Context(), "did:plc:alice", "sess1")
@@ -345,44 +351,6 @@ func TestCrawlerEnumerateReposError(t *testing.T) {
 	require.NotEmpty(t, cr.ErrorMsg)
 }
 
-// TestCrawlerNotifyRegistration covers the path where c.notify is non-nil.
-func TestCrawlerNotifyRegistration(t *testing.T) {
-	t.Parallel()
-
-	space := "at:space/did:plc:owner/network.habitat.space/s1"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.listSpaces":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListSpacesOutput{
-				Spaces: []habitat.NetworkHabitatSpaceListSpacesSpaceView{{Uri: space}},
-			})
-		case "/xrpc/network.habitat.space.listRepos":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{})
-		}
-	}))
-	t.Cleanup(srv.Close)
-	base, _ := url.Parse(srv.URL)
-
-	db := db_testutil.NewDB(t, Models())
-	rec := &recorder{}
-	nr := &fakeNotifyRegistrar{}
-	app := newOAuthApp(t, base, "did:plc:alice", "sess1")
-	c, err := New(db, app, rec, fakeClients{base: base}, rec, nr, nil, nil)
-	require.NoError(t, err)
-
-	c.Run(t.Context(), "did:plc:alice", "sess1")
-	require.True(t, nr.called)
-}
-
-type fakeNotifyRegistrar struct {
-	called bool
-}
-
-func (f *fakeNotifyRegistrar) EnsureRegistered(_ context.Context, _ habitat_syntax.SpaceURI) error {
-	f.called = true
-	return nil
-}
-
 func mustParseURL(t *testing.T, raw string) *url.URL {
 	t.Helper()
 	u, err := url.Parse(raw)
@@ -391,7 +359,7 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 }
 
 // TestCrawlerChecksRepoRevAndHash pins that the crawl compares the host's
-// listRepos rev/hash against the tracker (so drift requeues) instead of only
+// listWriters rev/hash against the tracker (so drift requeues) instead of only
 // tracking newly-seen repos.
 func TestCrawlerChecksRepoRevAndHash(t *testing.T) {
 	space := habitat_syntax.SpaceURI("at:space/did:web:owner/network.habitat.space/s1")
@@ -399,14 +367,18 @@ func TestCrawlerChecksRepoRevAndHash(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.listSpaces":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListSpacesOutput{
-				Spaces: []habitat.NetworkHabitatSpaceListSpacesSpaceView{{Uri: space.String()}},
+		case "/xrpc/com.atproto.space.listSpaces":
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListSpacesOutput{
+				Spaces: []comatproto.ComAtprotoSpaceListSpacesSpaceView{{Space: space.String()}},
 			})
-		case "/xrpc/network.habitat.space.listRepos":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{
-				Repos: []habitat.NetworkHabitatSpaceListReposRepo{
-					{Did: repoDID.String(), RepoRev: "3lrev2", Data: atdata.Bytes("hash")},
+		case "/xrpc/com.atproto.space.listWriters":
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
+				Repos: []any{
+					comatproto.ComAtprotoSpaceDefsRepoWrite{
+						Repo:    repoDID.String(),
+						RepoRev: "3lrev2",
+						Data:    atdata.Bytes("hash"),
+					},
 				},
 			})
 		}
@@ -417,44 +389,7 @@ func TestCrawlerChecksRepoRevAndHash(t *testing.T) {
 	base := mustParseURL(t, srv.URL)
 	fc := fakeClients{base: base}
 	app := newOAuthApp(t, base, "did:plc:alice", "sess1")
-	c, err := New(db_testutil.NewDB(t, Models()), app, rec, fc, rec, nil, nil, nil)
-	require.NoError(t, err)
-
-	require.NoError(t, c.enumerateRepos(t.Context(), space))
-
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	require.Contains(t, rec.checks, repoDID)
-}
-
-// TestCrawlerChecksDeprecatedRev pins the backwards-compatibility path: a host
-// that predates repoRev reports only the deprecated rev, and the crawl still
-// checks it rather than treating the repo as having no revision.
-func TestCrawlerChecksDeprecatedRev(t *testing.T) {
-	space := habitat_syntax.SpaceURI("at:space/did:web:owner/network.habitat.space/s1")
-	repoDID := syntax.DID("did:web:alice")
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.listSpaces":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListSpacesOutput{
-				Spaces: []habitat.NetworkHabitatSpaceListSpacesSpaceView{{Uri: space.String()}},
-			})
-		case "/xrpc/network.habitat.space.listRepos":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{
-				Repos: []habitat.NetworkHabitatSpaceListReposRepo{
-					{Did: repoDID.String(), Rev: "3loldrev", Data: atdata.Bytes("hash")},
-				},
-			})
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	rec := &recorder{}
-	base := mustParseURL(t, srv.URL)
-	c, err := New(
-		db_testutil.NewDB(t, Models()), nil, rec, fakeClients{base: base}, rec, nil, nil, nil,
-	)
+	c, err := New(db_testutil.NewDB(t, Models()), app, rec, fc, rec, nil, nil)
 	require.NoError(t, err)
 
 	require.NoError(t, c.enumerateRepos(t.Context(), space))
@@ -465,8 +400,7 @@ func TestCrawlerChecksDeprecatedRev(t *testing.T) {
 }
 
 // TestCrawlerTrackSpace verifies that TrackSpace records access for the
-// (did, sessionID) pair, registers the space for notifications, and
-// enumerates/checks its repos — the same steps a listSpaces discovery takes.
+// (did, sessionID) pair and enumerates/checks its repos — the same steps a listSpaces discovery takes.
 func TestCrawlerTrackSpace(t *testing.T) {
 	t.Parallel()
 
@@ -474,10 +408,14 @@ func TestCrawlerTrackSpace(t *testing.T) {
 	repoDID := syntax.DID("did:web:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/xrpc/network.habitat.space.listRepos":
-			_ = json.NewEncoder(w).Encode(habitat.NetworkHabitatSpaceListReposOutput{
-				Repos: []habitat.NetworkHabitatSpaceListReposRepo{
-					{Did: repoDID.String(), RepoRev: "3lrev2", Data: atdata.Bytes("hash")},
+		case "/xrpc/com.atproto.space.listWriters":
+			_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListWritersOutput{
+				Repos: []any{
+					comatproto.ComAtprotoSpaceDefsRepoWrite{
+						Repo:    repoDID.String(),
+						RepoRev: "3lrev2",
+						Data:    atdata.Bytes("hash"),
+					},
 				},
 			})
 		default:
@@ -487,10 +425,9 @@ func TestCrawlerTrackSpace(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	rec := &recorder{}
-	nr := &fakeNotifyRegistrar{}
 	base := mustParseURL(t, srv.URL)
 	c, err := New(
-		db_testutil.NewDB(t, Models()), nil, rec, fakeClients{base: base}, rec, nr, nil, nil,
+		db_testutil.NewDB(t, Models()), nil, rec, fakeClients{base: base}, rec, nil, nil,
 	)
 	require.NoError(t, err)
 
@@ -502,5 +439,4 @@ func TestCrawlerTrackSpace(t *testing.T) {
 	require.Equal(t, []syntax.DID{"did:web:bob"}, rec.accessDIDs)
 	require.Equal(t, []string{"sess1"}, rec.accessSessions)
 	require.Contains(t, rec.checks, repoDID)
-	require.True(t, nr.called)
 }

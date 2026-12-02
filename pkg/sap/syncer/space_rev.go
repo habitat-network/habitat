@@ -11,19 +11,19 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/habitat-network/habitat/api/habitat"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/pkg/sap/writers"
 )
 
 // catchUpInterval is how often stale spaces are retried when no notification
-// wakes the catch-up loop, e.g. after a failed listRepos.
+// wakes the catch-up loop, e.g. after a failed listWriters.
 const catchUpInterval = time.Minute
 
 // spaceSync is how far sap has followed one space's revision sequence. The
 // space host stamps every write with a space revision and tells us the one it
 // replaced, so a notification whose previous revision isn't Rev means we
 // missed one; the space is then marked Stale and caught up with
-// listRepos with Rev as the cursor.
+// listWriters with Rev as the cursor.
 type spaceSync struct {
 	Space habitat_syntax.SpaceURI `gorm:"primaryKey"`
 	// Rev is the newest space revision whose writes we have applied. Empty
@@ -97,8 +97,21 @@ func (e *Engine) observeSpaceRev(
 	return nil
 }
 
+// ObserveSpaceRev applies a space revision announced without a write to sync:
+// a writer's removal, which follows prevSpaceRev, or a registrationExpired
+// notice, which carries no previous revision and so marks the space for a
+// catch-up unless it is already current.
+func (e *Engine) ObserveSpaceRev(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	spaceRev syntax.TID,
+	prevSpaceRev syntax.TID,
+) error {
+	return e.observeSpaceRev(ctx, space, spaceRev, prevSpaceRev)
+}
+
 // RecordSpaceRev notes that every repo in the space has been listed as of
-// rev, which comes from a full listRepos. It clears a pending catch-up the
+// rev, which comes from a full listWriters. It clears a pending catch-up the
 // listing already covers, and never moves the revision backwards.
 func (e *Engine) RecordSpaceRev(
 	ctx context.Context,
@@ -159,7 +172,7 @@ func (e *Engine) catchUpStale(ctx context.Context) {
 }
 
 // CatchUp lists the repos written since the last space revision we applied
-// (all of them if we hold none), passing it as the listRepos cursor and queues every one that is behind, then
+// (all of them if we hold none), passing it as the listWriters cursor, queues every one that is behind, then
 // advances the space revision to the one the listing was taken at. If the host
 // rejects the since cursor, it falls back to a full listing.
 func (e *Engine) CatchUp(ctx context.Context, space habitat_syntax.SpaceURI) error {
@@ -189,7 +202,7 @@ func (e *Engine) CatchUp(ctx context.Context, space habitat_syntax.SpaceURI) err
 }
 
 // listSince lists the repos written after since (every repo when empty) and
-// observes each one's head. It returns the space revision the listing was
+// observes each writer's head. It returns the space revision the listing was
 // taken at, which the host reports in the response cursor and reads before any
 // repo data, so recording it never skips a write.
 func (e *Engine) listSince(
@@ -201,26 +214,21 @@ func (e *Engine) listSince(
 	if err != nil {
 		return "", fmt.Errorf("client for space: %w", err)
 	}
-	params := map[string]any{"space": space.String()}
-	if since != "" {
-		params["cursor"] = since.String()
+	updates, spaceRev, err := writers.List(ctx, client, space, since)
+	if err != nil {
+		return "", err
 	}
-	var out habitat.NetworkHabitatSpaceListReposOutput
-	if err := client.Get(ctx, "network.habitat.space.listRepos", params, &out); err != nil {
-		return "", fmt.Errorf("list repos: %w", err)
-	}
-	for _, r := range out.Repos {
-		// Prefer repoRev, the field the lexicon now requires; fall back to the
-		// deprecated rev so hosts that predate the rename still sync.
-		rev := r.RepoRev
-		if rev == "" {
-			rev = r.Rev
+	for _, u := range updates {
+		// sap doesn't act on a writer leaving the space: its records stay as
+		// last synced.
+		if u.Removed() {
+			continue
 		}
 		if _, err := e.observeHead(
-			ctx, space, syntax.DID(r.Did), syntax.TID(rev), r.Data,
+			ctx, space, syntax.DID(u.Repo), syntax.TID(u.RepoRev), u.Data,
 		); err != nil {
 			return "", err
 		}
 	}
-	return syntax.TID(out.Cursor), nil
+	return spaceRev, nil
 }

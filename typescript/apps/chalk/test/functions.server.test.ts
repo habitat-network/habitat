@@ -156,7 +156,7 @@ describe("fetchOrgName", () => {
     let proxyHeader: string | null = null;
     server.use(
       http.get(
-        "http://pds.test/xrpc/network.habitat.space.getRecord",
+        "http://pds.test/xrpc/com.atproto.space.getRecord",
         ({ request }) => {
           params = new URL(request.url).searchParams;
           proxyHeader = request.headers.get("Atproto-Proxy");
@@ -184,7 +184,7 @@ describe("fetchOrgName", () => {
   it("returns null when the read fails (not a member, org gone, etc.)", async () => {
     server.use(
       http.get(
-        "http://pds.test/xrpc/network.habitat.space.getRecord",
+        "http://pds.test/xrpc/com.atproto.space.getRecord",
         () => new HttpResponse("nope", { status: 400 }),
       ),
     );
@@ -206,7 +206,7 @@ describe("listMyOrgIds", () => {
   it("returns the owner DID of every community.opensocial.members space", async () => {
     server.use(
       http.get(
-        "http://pds.test/xrpc/network.habitat.space.listSpaces",
+        "http://pds.test/xrpc/com.atproto.space.listSpaces",
         ({ request }) => {
           expect(new URL(request.url).searchParams.get("spaceType")).toBe(
             "community.opensocial.members",
@@ -214,10 +214,12 @@ describe("listMyOrgIds", () => {
           return HttpResponse.json({
             spaces: [
               {
-                uri: "at:space/did:web:org1.example/community.opensocial.members/self",
+                space:
+                  "at:space/did:web:org1.example/community.opensocial.members/self",
               },
               {
-                uri: "at:space/did:web:org2.example/community.opensocial.members/self",
+                space:
+                  "at:space/did:web:org2.example/community.opensocial.members/self",
               },
             ],
           });

@@ -7,10 +7,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 func TestStore(t *testing.T) {
@@ -24,7 +24,7 @@ func TestStore(t *testing.T) {
 		_, err := spacesStore.CreateSpace(
 			t.Context(),
 			org,
-			opensocial.MembersSpaceType,
+			habitat_syntax.AtgrpMembersSpaceType,
 			"self",
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
