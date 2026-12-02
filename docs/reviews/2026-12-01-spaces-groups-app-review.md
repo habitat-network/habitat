@@ -1,6 +1,6 @@
 # Spaces, groups and app: review and simplification plan
 
-Date: 2026-12-01. Scope: pear's implementation of atproto spaces (proposal 0016) and Atmosphere Groups (`org.atgrp`, the opensocial proposal), and `typescript/apps/app`, reviewed against `external/atproto-proposals`, `external/opensocial-proposal`, `external/group-host`, `external/atproto` and `external/effect`.
+Date: 2026-12-01. Scope: pear's implementation of atproto spaces (proposal 0016) and Atmosphere Groups (`org.atgrp`, the opensocial proposal), and `typescript/apps/app`, reviewed against `external/atproto-proposals`, `external/atgrp-spec`, `external/group-host`, `external/atproto` and `external/effect`.
 
 ## Summary
 

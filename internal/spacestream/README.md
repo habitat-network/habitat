@@ -5,7 +5,7 @@ record write and space deletion this host holds, across every space a
 subscriber may read. Apps follow permissioned data from a single WebSocket with
 a single cursor, instead of each syncing every space and repo themselves.
 
-It is Habitat's counterpart to [Jetstream](../../external/jetstream) and is
+It is Habitat's counterpart to [Jetstream](../../external/jetstream-spaces) and is
 modeled on it (pull-based streams, an inclusive cursor, `xrpc.v1.json`
 framing), adapted for permissioned data: every event is **authorized for its
 subscriber as it is delivered**.

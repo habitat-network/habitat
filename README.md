@@ -3,7 +3,7 @@
 > [!WARNING]
 This repository is under active development and may introduce breaking changes. Please reach out on Bluesky @habitat.network for up-to-date information and any usage questions.
 
-Habitat is a central hub for an organization to manage its data and connected applications. It is built on [AT Protocol](./external/atproto) and the new [permissioned data (Atproto spaces)](./external/proposals/atproto-proposals/). It implements the [interoperable groups standard](./external/opensocial-proposal) so applications can parse the organization and its members, permissions, and records.
+Habitat is a central hub for an organization to manage its data and connected applications. It is built on [AT Protocol](./external/atproto) and the new [permissioned data (Atproto spaces)](./external/proposals/atproto-proposals/). It implements the [interoperable groups standard](./external/atgrp-spec) so applications can parse the organization and its members, permissions, and records.
 
 ## Environment Setup
 

@@ -1,7 +1,7 @@
 // Package atgrp implements org.atgrp.policy, the Atmosphere Groups space
 // policy: each of the group's roles is granted read and write access to the
 // space, and a member's access is the union of their roles' grants
-// (external/opensocial-proposal/spec.md, "Roles & access").
+// (external/atgrp-spec/spec.md, "Roles & access").
 package atgrp
 
 import (
