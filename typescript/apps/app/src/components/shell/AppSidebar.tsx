@@ -313,16 +313,22 @@ function MemberCard({
           />
           <DropdownMenuContent side="top" align="start" className="min-w-56">
             {org && (
-              <DropdownMenuItem
-                render={
-                  <Link to="/g/$org/settings" params={{ org }} hash="profile" />
-                }
-              >
-                <UserRound />
-                Your profile in this group
-              </DropdownMenuItem>
+              <>
+                <DropdownMenuItem
+                  render={
+                    <Link
+                      to="/g/$org/settings"
+                      params={{ org }}
+                      hash="profile"
+                    />
+                  }
+                >
+                  <UserRound />
+                  Your profile in this group
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
             )}
-            <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={async () => {
                 await signOut();
