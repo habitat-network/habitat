@@ -126,6 +126,8 @@ type store struct {
 	// groups, if set, lists the groups a DID belongs to, so a spaceRelation
 	// naming a group's members space grants every member.
 	groups GroupMemberSpaces
+	// legacy, if set, also accepts legacy community.opensocial grants.
+	legacy LegacyAccess
 }
 
 func NewStore(
@@ -143,7 +145,7 @@ var _ Store = &store{}
 
 // WithTx implements [Store], returning a store whose DB operations run on tx.
 func (s *store) WithTx(tx *gorm.DB) Store {
-	return &store{db: tx, spaces: s.spaces, fga: s.fga, groups: s.groups}
+	return &store{db: tx, spaces: s.spaces, fga: s.fga, groups: s.groups, legacy: s.legacy}
 }
 
 // AddUserRelation implements [Store].
@@ -432,13 +434,19 @@ func (s *store) CheckUserHasSpaceRole(
 ) (bool, error) {
 	contextualTuples := []fgastore.Tuple{fgastore.OwnerContextualTuple(space)}
 	if role == habitat_syntax.SpaceRoleReader || role == habitat_syntax.SpaceRoleWriter {
-		var memberSpaces []habitat_syntax.SpaceURI
+		allowed, memberSpaces, err := s.legacyAccess(ctx, did, space)
+		if err != nil {
+			return false, fmt.Errorf("check legacy access: %w", err)
+		}
+		if allowed {
+			return true, nil
+		}
 		if s.groups != nil {
-			var err error
-			memberSpaces, err = s.groups.MemberSpaces(ctx, did)
+			groupSpaces, err := s.groups.MemberSpaces(ctx, did)
 			if err != nil {
 				return false, fmt.Errorf("list group member spaces: %w", err)
 			}
+			memberSpaces = append(memberSpaces, groupSpaces...)
 		}
 		for _, memberSpace := range memberSpaces {
 			contextualTuples = append(contextualTuples, fgastore.Tuple{

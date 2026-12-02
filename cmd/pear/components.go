@@ -315,9 +315,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		"https://"+domain,
 	)
 
+	// Pear's admin frontend still reads legacy community.opensocial spaces.
 	permStore := perms.NewStore(
 		database, spacesStore, fgaStore, groups,
-	)
+	).WithLegacy(opensocialStore)
 	credentialRevocations := authn.NewCredentialRevocations(
 		kv.Namespace("space_credential_revoked"),
 	)
