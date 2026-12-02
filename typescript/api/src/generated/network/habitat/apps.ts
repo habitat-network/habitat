@@ -3,3 +3,6 @@
  */
 
 export * as app from "./apps/app.js";
+export * from "./apps.defs.js";
+export * as $defs from "./apps.defs.js";
+export { main as default } from "./apps.defs.js";
