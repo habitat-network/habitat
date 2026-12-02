@@ -76,7 +76,7 @@ const orgSession = await oauthClient.restore(orgDid);
 
 At the same time, Habitat records the approval as a
 `network.habitat.space.appAccess` record in the org's
-`community.opensocial.members/self` space. The record key is your client ID,
+`org.atgrp.members/self` space. The record key is your client ID,
 base64url-encoded without padding, and it lists the scopes the admin
 approved. See [Groups & roles](../concepts/groups-and-roles.mdx#authorizing-apps).
 

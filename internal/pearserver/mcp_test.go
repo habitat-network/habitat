@@ -35,7 +35,7 @@ func mcpOAuthCallback(
 // A rejected add tells the admin why, so the app can show it.
 func TestServer_AddServerRejectionSaysWhy(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	ts := newOpenSocialServer(t, admin)
+	ts := newTestServer(t, admin)
 	orgDID := newTestGroup(t, ts, "acme", admin)
 	body, err := json.Marshal(habitat.NetworkHabitatMcpAddServerInput{
 		Org: orgDID, Name: "docs", Url: "not-a-url", AuthType: "manual",
@@ -55,7 +55,7 @@ func TestServer_AddServer(t *testing.T) {
 	fake := mcpgatewaytest.New(t)
 
 	t.Run("requires mcp.configure", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		var out habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
@@ -69,7 +69,7 @@ func TestServer_AddServer(t *testing.T) {
 	})
 
 	t.Run("rejects an invalid url", func(t *testing.T) {
-		ts := newOpenSocialServer(t, admin)
+		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		var out habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
@@ -83,7 +83,7 @@ func TestServer_AddServer(t *testing.T) {
 	})
 
 	t.Run("rejects an oauth server pear can't register with", func(t *testing.T) {
-		ts := newOpenSocialServer(t, admin)
+		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		noDCR := mcpgatewaytest.New(t, mcpgatewaytest.WithoutDCR())
 		var out habitat.NetworkHabitatMcpAddServerOutput
@@ -109,7 +109,7 @@ func TestServer_AddServer(t *testing.T) {
 	})
 
 	t.Run("admin adds an oauth server", func(t *testing.T) {
-		ts := newOpenSocialServer(t, admin)
+		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		var addOut habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
@@ -132,7 +132,7 @@ func TestServer_AddServer(t *testing.T) {
 	})
 
 	t.Run("admin adds a manual server", func(t *testing.T) {
-		ts := newOpenSocialServer(t, admin)
+		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		var addOut habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
@@ -156,7 +156,7 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 	fake := mcpgatewaytest.New(t)
 
 	t.Run("member lists servers, authorizes and disconnects", func(t *testing.T) {
-		adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
+		adminTS, aliceTS := newSharedTestServers(t)
 		orgDID := newTestGroup(t, adminTS, "acme", admin)
 		admitToGroup(t, adminTS, orgDID, alice)
 
@@ -222,7 +222,7 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 	})
 
 	t.Run("non-member cannot list", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		var out habitat.NetworkHabitatMcpListServersOutput
 		code := client.Query(
@@ -233,7 +233,7 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 }
 
 func TestServer_McpOAuthCallback(t *testing.T) {
-	ts := newOpenSocialServer(t, admin)
+	ts := newTestServer(t, admin)
 
 	rec := mcpOAuthCallback(ts, url.Values{"error": {"access_denied"}, "state": {"s"}})
 	require.Equal(t, http.StatusBadRequest, rec.Code)
@@ -247,7 +247,7 @@ func TestServer_McpOAuthCallback(t *testing.T) {
 
 func TestServer_StartAuthorization_NotFound(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	ts := newOpenSocialServer(t, admin)
+	ts := newTestServer(t, admin)
 	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	var startOut habitat.NetworkHabitatMcpStartAuthorizationOutput
@@ -264,7 +264,7 @@ func TestServer_RemoveServer(t *testing.T) {
 	fake := mcpgatewaytest.New(t)
 
 	t.Run("admin removes a server", func(t *testing.T) {
-		ts := newOpenSocialServer(t, admin)
+		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		var addOut habitat.NetworkHabitatMcpAddServerOutput
 		code := client.Procedure(
@@ -296,7 +296,7 @@ func TestServer_RemoveServer(t *testing.T) {
 	})
 
 	t.Run("non-admin cannot remove", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		var out struct{}
 		code := client.Procedure(
@@ -312,7 +312,7 @@ func TestServer_ManualServer(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 
 	t.Run("members see it connected, with nothing to authorize", func(t *testing.T) {
-		adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
+		adminTS, aliceTS := newSharedTestServers(t)
 		orgDID := newTestGroup(t, adminTS, "acme", admin)
 		admitToGroup(t, adminTS, orgDID, alice)
 
@@ -376,7 +376,7 @@ func TestServer_ManualServer(t *testing.T) {
 
 func TestServer_TokenServer(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
+	adminTS, aliceTS := newSharedTestServers(t)
 	orgDID := newTestGroup(t, adminTS, "acme", admin)
 	admitToGroup(t, adminTS, orgDID, alice)
 
@@ -433,7 +433,7 @@ func TestServer_TokenServer(t *testing.T) {
 func TestServer_McpSearch(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	fake := mcpgatewaytest.New(t)
-	adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
+	adminTS, aliceTS := newSharedTestServers(t)
 	orgDID := newTestGroup(t, adminTS, "acme", admin)
 	// alice has joined the group, as accepting an invite does.
 	admitToGroup(t, adminTS, orgDID, alice)
@@ -494,7 +494,7 @@ func TestServer_McpSearch(t *testing.T) {
 	})
 
 	t.Run("requires membership", func(t *testing.T) {
-		outsider := newOpenSocialServer(t, syntax.DID("did:plc:outsider"))
+		outsider := newTestServer(t, syntax.DID("did:plc:outsider"))
 		var out habitat.NetworkHabitatMcpSearchOutput
 		code := client.Procedure(
 			outsider.Server.McpSearch,
@@ -508,7 +508,7 @@ func TestServer_McpSearch(t *testing.T) {
 func TestServer_McpDebug(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	fake := mcpgatewaytest.New(t)
-	adminTS, aliceTS, _ := newSharedOpenSocialServers(t)
+	adminTS, aliceTS := newSharedTestServers(t)
 	orgDID := newTestGroup(t, adminTS, "acme", admin)
 	// alice has joined the group, as accepting an invite does.
 	admitToGroup(t, adminTS, orgDID, alice)
@@ -567,7 +567,7 @@ func TestServer_McpDebug(t *testing.T) {
 	})
 
 	t.Run("requires membership", func(t *testing.T) {
-		outsider := newOpenSocialServer(t, syntax.DID("did:plc:outsider"))
+		outsider := newTestServer(t, syntax.DID("did:plc:outsider"))
 		var out habitat.NetworkHabitatMcpDebugOutput
 		code := client.Procedure(
 			outsider.Server.McpDebug,

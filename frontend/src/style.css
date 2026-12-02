@@ -1,6 +1,0 @@
-@import "tailwindcss";
-
-@source "./**/*.{ts,tsx}";
-@source "../../typescript/internal/src/**/*.{ts,tsx}";
-
-@import "internal/styles.css";

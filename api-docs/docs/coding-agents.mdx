@@ -57,15 +57,17 @@ to its URL.
   plus `subscribe` and `getSnapshot` for change streams.
 - `network.habitat.repo.uploadBlob` uploads a file before you reference it
   from a record.
-- `community.opensocial.createSpace` creates a space for an org, readable by
-  the org roles you pass. `com.atproto.space.createSpace` with the
-  `network.habitat.relationspace.policy` policy creates a space whose access
-  comes from relations.
+- `com.atproto.space.createSpace` creates a space. With an `org.atgrp.policy`
+  policy, called with the org's own session, it creates an org space readable
+  by the roles the policy grants. With the
+  `network.habitat.relationspace.policy` policy it creates a space whose
+  access comes from relations.
 - `network.habitat.relationship.*` grants, revokes and queries roles:
   `setUserRelation`, `setSpaceRelation`, `deleteRelation`,
   `resolveRelations` (who can access a space), and `listRelatedSpaces`
   (which spaces a DID can access).
-- `network.habitat.opensocial.createOrg` creates an organization.
+- `network.habitat.group.createGroup` creates an organization (an
+  `org.atgrp` group).
 - The permissioned-data proposal's official NSIDs are also served as
   aliases with the same handlers: `com.atproto.space.*` (e.g.
   `com.atproto.space.putRecord` = `network.habitat.space.putRecord`) and

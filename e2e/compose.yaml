@@ -32,7 +32,7 @@ services:
       HABITAT_OAUTH_CLIENT_SECRET: ${HABITAT_OAUTH_CLIENT_SECRET:?}
       HABITAT_GOOGLE_CLIENT_ID: ${HABITAT_GOOGLE_CLIENT_ID:?}
       HABITAT_GOOGLE_CLIENT_SECRET: ${HABITAT_GOOGLE_CLIENT_SECRET:?}
-      # Pear fetches the web client's OAuth metadata from https://app.habitat-e2e.dev.
+      # Pear fetches the app's OAuth metadata from https://chalk.habitat-e2e.dev.
       SSL_CERT_FILE: /certs/cert.pem
       # Resolves the PDS accounts' did:plc DIDs against the local directory.
       HABITAT_PLC_URL: http://plc:2582
@@ -48,15 +48,6 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       dns: { condition: service_started }
-
-  frontend:
-    build:
-      context: ..
-      dockerfile: e2e/frontend.Dockerfile
-      args:
-        APP_ORIGIN: https://app.habitat-e2e.dev
-        HABITAT_DOMAIN: habitat-e2e.dev
-        PLC_URL: https://plc.habitat-e2e.dev
 
   # The Habitat app (typescript/apps/app), which combines chalk (docs), drop
   # (files) and the group management plane. A Cloudflare Worker, run by
@@ -109,7 +100,6 @@ services:
         # resolves over HTTPS at its own host, and pear does that from here.
         aliases:
           - habitat-e2e.dev
-          - app.habitat-e2e.dev
           - chalk.habitat-e2e.dev
           - pds.habitat-e2e.dev
           - alice.pds.habitat-e2e.dev
@@ -121,7 +111,6 @@ services:
           - frank.pds.habitat-e2e.dev
     depends_on:
       pear: { condition: service_started }
-      frontend: { condition: service_started }
       chalk: { condition: service_started }
       pds: { condition: service_started }
 
