@@ -23,7 +23,9 @@ export function UserAvatar({
     <Avatar size={size} className={className}>
       <AvatarImage src={actor.avatar} alt={alt} />
       <AvatarFallback>
-        <BoringAvatar name={did} variant="beam" />
+        {/* size-full! beats parents that resize every descendant svg, such
+            as SidebarMenuButton's [&_svg]:size-4. */}
+        <BoringAvatar name={did} variant="beam" className="size-full!" />
       </AvatarFallback>
     </Avatar>
   );
