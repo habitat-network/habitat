@@ -1,0 +1,102 @@
+---
+id: get-app-approved
+slug: /guides/get-app-approved
+sidebar_label: Get your app approved by an org
+sidebar_position: 3
+title: Get your app approved by an org
+description: "Have an org admin approve your app so it can act with the organization's own credential."
+---
+
+# Get your app approved by an org
+
+Signing a member in gives your app that member's credential. To read and write
+shared org data as the organization itself (for example, creating spaces on
+the org's behalf or writing records into the org's own repo), your app needs a
+credential for the **org's DID**. Habitat only issues that credential after an
+org admin approves your app.
+
+You don't need a separate API for this. It's the same OAuth flow you use to
+sign members in, started with the org's DID instead of a member's handle.
+
+Before you start
+- Your app is already an OAuth client of Habitat and can sign members in. See
+  [Identities & authentication](../concepts/identity.mdx#oauth).
+- You know the DID of the org you want to connect, and someone with the
+  **admin** role in that org can sign in.
+
+
+## 1. Start OAuth with the org's DID
+
+Call your OAuth client's `authorize` with the org's DID as the identifier,
+and request the scopes your app needs across the org:
+
+```ts
+const url = await oauthClient.authorize(orgDid, {
+  scope: [
+    "atproto",
+    "transition:generic",
+    "space:*?authority=*&action=read",
+    "space:com.example.myapp?authority=*&action=create&action=read&action=update&action=delete",
+  ].join(" "),
+});
+
+// Redirect the admin's browser to `url`.
+```
+
+Request only the scopes you need. The admin approves exactly this list for
+the whole org.
+
+## 2. The admin approves your app
+
+Habitat sees that the identifier is an org rather than a person and routes the
+request through its org approval flow:
+
+1. **Org approval screen.** Habitat shows the org's name and avatar alongside
+   your app's name and logo, taken from your client metadata, and asks for an
+   admin's handle.
+2. **Admin sign-in.** The admin signs in with their own account.
+3. **Admin check.** Habitat confirms the account holds the org's `admin` role.
+4. **Consent.** The admin reviews and approves the scopes you requested.
+
+Habitat then redirects back to your app's callback URL as usual.
+
+## 3. Finish the flow and store the org session
+
+Exchange the code in your callback exactly as you would for a member sign-in.
+The resulting session's subject is the **org's DID**, not the admin's, so
+store it under the org's DID and restore it whenever you act for the org:
+
+```ts
+const { session } = await oauthClient.callback(params);
+// session.did === orgDid
+
+// Later, for any org-scoped call:
+const orgSession = await oauthClient.restore(orgDid);
+```
+
+At the same time, Habitat records the approval as a
+`network.habitat.space.appAccess` record in the org's
+`community.opensocial.members/self` space. The record key is your client ID,
+base64url-encoded without padding, and it lists the scopes the admin
+approved. See [Groups & roles](../concepts/groups-and-roles.mdx#authorizing-apps).
+
+## Changing scopes later
+
+To ask for different scopes, run the flow again with the new scope list. An
+admin has to approve again, and the `appAccess` record is overwritten with the
+newly approved scopes.
+
+## Troubleshooting
+
+| Error | Cause |
+| --- | --- |
+| `not an admin of this org` | The account that signed in doesn't hold the org's `admin` role. |
+| `sign in with an admin account` | No admin account was provided on the approval screen. |
+| `PDS authenticated a different account` | The admin signed in to their PDS as a different account than the handle they entered. |
+
+## Example
+
+[Drop](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
+uses this flow to let an admin "connect" an org. See
+`src/server/oauth.ts` for its scopes and client setup, and `startOrgConnect` in
+`src/server/functions.ts` for the `authorize` call.

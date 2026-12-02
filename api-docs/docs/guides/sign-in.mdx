@@ -1,0 +1,145 @@
+---
+id: sign-in
+slug: /guides/sign-in
+sidebar_label: Sign in with Habitat
+sidebar_position: 0
+title: Sign in with Habitat
+description: "Let members sign in to your app with their Habitat account by using Habitat as your identity resolver."
+---
+
+# Sign in with Habitat
+
+Members sign in to your app with an account they already have. Your app is a
+standard [AT Protocol OAuth](https://atproto.com/specs/oauth) client, and the
+only Habitat-specific step is using Habitat as your identity resolver, which powers both AT Protocol identities as well as identities synced from SSO, like an email tied to domain.
+
+
+## TypeScript
+
+Install the Habitat SDK alongside the atproto OAuth client:
+
+```bash
+npm install @habitat-network/habitat @atproto/oauth-client-browser
+```
+
+### 1. Publish your client metadata
+
+Your `client_id` is the URL of a JSON document that describes your app.
+Habitat treats every OAuth client as public, so set
+`token_endpoint_auth_method` to `"none"`. You don't need a client secret or
+keyset.
+
+```ts
+export const clientMetadata = {
+  client_id: "https://app.example.com/oauth/client-metadata.json",
+  client_name: "My app",
+  client_uri: "https://app.example.com",
+  redirect_uris: ["https://app.example.com/oauth/callback"],
+  scope: "atproto transition:generic",
+  grant_types: ["authorization_code", "refresh_token"],
+  response_types: ["code"],
+  token_endpoint_auth_method: "none",
+  application_type: "web",
+  dpop_bound_access_tokens: true,
+} as const;
+```
+
+Serve this object as JSON at the `client_id` URL. Habitat uses `client_name`
+and `client_uri` on its consent screen.
+
+Most apps also request `space:` scopes so they can read and write spaces. See
+[Get your app approved by an org](./get-app-approved.mdx) for examples.
+
+### 2. Create the client with Habitat's resolver
+
+```ts
+import { BrowserOAuthClient } from "@atproto/oauth-client-browser";
+import { HabitatIdentityResolver } from "@habitat-network/habitat";
+
+const client = new BrowserOAuthClient({
+  clientMetadata,
+  identityResolver: new HabitatIdentityResolver(), // defaults to https://pear.habitat.network
+});
+```
+
+`HabitatIdentityResolver` implements the `IdentityResolver` interface from
+`@atproto-labs/identity-resolver`, so it works with any atproto OAuth client.
+To use a [self-hosted](../self-hosting.mdx) instance, pass its URL:
+
+```ts
+new HabitatIdentityResolver("https://pear.example.com");
+```
+
+### 3. Sign the member in
+
+Call `init()` on every page load. It finishes a sign-in when the browser comes
+back from the OAuth redirect, and restores an existing session otherwise.
+
+```ts
+const result = await client.init();
+let session = result?.session; // undefined until the member signs in
+
+if (!session) {
+  // Redirects to Habitat's consent screen, then back to your redirect_uri.
+  await client.signIn("alice.acme.id.habitat.network");
+}
+```
+
+### 4. Call Habitat as the member
+
+`session.fetchHandler` sends requests to Habitat with the member's
+credentials and refreshes tokens when needed:
+
+```ts
+const res = await session.fetchHandler("/xrpc/com.atproto.space.listSpaces");
+const { spaces } = await res.json();
+```
+
+The [HTTP reference](/docs/api) lists every endpoint.
+
+### Signing in from a backend
+
+To run the OAuth flow on your server instead, use `NodeOAuthClient` from
+`@atproto/oauth-client-node` with the same `HabitatIdentityResolver`. See
+[Manage auth](./managing-auth.mdx#option-2-credentials-on-the-frontend-and-backend)
+for a full example, including where to store sessions.
+
+## Go
+
+Use indigo's API directory with Habitat as the host:
+
+```go
+import (
+	"github.com/bluesky-social/indigo/atproto/identity/apidir"
+	"github.com/bluesky-social/indigo/atproto/syntax"
+)
+
+dir := apidir.NewAPIDirectory("https://pear.habitat.network")
+ident, err := dir.LookupHandle(ctx, syntax.Handle("alice.bsky.social"))
+// ident.PDSEndpoint() == "https://pear.habitat.network"
+```
+
+## Any language
+
+Habitat serves the standard `com.atproto.identity.resolveIdentity` endpoint:
+
+```bash
+curl "https://pear.habitat.network/xrpc/com.atproto.identity.resolveIdentity?identifier=alice.bsky.social"
+```
+
+The response contains the `did`, `handle`, and `didDoc`, with
+`#atproto_pds` pointing at Habitat.
+
+## Trust
+
+The resolver doesn't check on the client that the handle and DID point at
+each other. It leaves that to the Habitat instance, so only point it at an
+instance you trust.
+
+## Next steps
+
+- [Get your app approved by an org](./get-app-approved.mdx) so your app can
+  act as the org as well as the member.
+- [Manage auth](./managing-auth.mdx) if your app has a backend.
+- [Identities & authentication](../concepts/identity.mdx) for how member and
+  org identities work.

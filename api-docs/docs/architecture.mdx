@@ -1,0 +1,48 @@
+---
+id: architecture
+slug: /architecture
+sidebar_label: Architecture
+title: Architecture
+description: "How Habitat's Organizational Data Server is put together, how organizations share data with each other, and why Habitat is built this way."
+---
+
+# Architecture
+
+Habitat's core primitive is an Organizational Data Server (ODS): a data server that operates on behalf of an organization. The ODS issues identities to the organization's members, signs them in, keeps track of groups and roles, and permissions the organization's data. It checks reads/writes against those permissions, then hands records to the event stream, the search index, and any registered webhooks. Spaces can include members from other organizations, so two ODSes can share a space while each one keeps its own members' data. Anyone can run an ODS, either self-hosted or through Habitat's managed hosting.
+
+## Diagram
+
+```
+┌───────────── Org A · ODS ─────────────┐                  ┌───────────── Org B · ODS ─────────────┐
+│                                       │                  │                                       │
+│  ┌──────────┐      ┌────────────────┐ │                  │  ┌──────────┐      ┌────────────────┐ │
+│  │ Identity │      │ Groups & roles │ │                  │  │ Identity │      │ Groups & roles │ │
+│  └────┬─────┘      └───────┬────────┘ │                  │  └────┬─────┘      └───────┬────────┘ │
+│       └─────────┬─────────┘           │                  │       └─────────┬─────────┘           │
+│                 ▼                     │                  │                 ▼                     │
+│       ┌───────────────────┐           │                  │       ┌───────────────────┐           │
+│       │    Permissions    │           │                  │       │    Permissions    │           │
+│       └─────────┬─────────┘           │                  │       └─────────┬─────────┘           │
+│                 ▼                     │                  │                 ▼                     │
+│       ┌───────────────────┐           │   shared spaces  │       ┌───────────────────┐           │
+│       │ Spaces & records  │◄──────────┼──────────────────┼──────►│ Spaces & records  │           │
+│       └─────────┬─────────┘           │   (members       │       └─────────┬─────────┘           │
+│          ┌──────┴──────────┐          │   across orgs)   │          ┌──────┴──────────┐          │
+│          ▼                 ▼          │                  │          ▼                 ▼          │
+│   ┌──────────────┐  ┌──────────────┐  │                  │   ┌──────────────┐  ┌──────────────┐  │
+│   │ Event stream │  │ Search & AI  │  │                  │   │ Event stream │  │ Search & AI  │  │
+│   └──────────────┘  └──────────────┘  │                  │   └──────────────┘  └──────────────┘  │
+│                                       │                  │                                       │
+└───────────────────────────────────────┘                  └───────────────────────────────────────┘
+```
+
+## Why Habitat is built this way
+
+Habitat aims to enable organizations to build more custom software, and use applications that don't hold their data hostage and charge a premium to access it back. For this reason, we've built an organizational data server as the core primitive, and it has the following properties:
+
+- **The organization outlives its members.** People join and leave, but an organization's data should stay when they leave. Habitat instead puts data on a server that belongs to the organization and keeps data tied to identities so historical context is preserved.
+- **Roles and groups should work across apps.** A team, a role, or an admin should mean the same thing in every tool an organization uses. Habitat keeps groups and roles on the ODS, so every connected app sees the same structure and the same permissions.
+- **Organizations should be able to work with other organizations outside platform boundaries.** Today, collaboration across organizations requires that both uses the same application or regress to emailing raw files to collaborate. Habitat enables organizations to share application data directly with each other in open formats, bypassing platform lock-in completely.
+- **Data should be usable wherever it's needed.** Because every app writes to the same server, the organization can search across all of its tools and give that context to its own agents without building a separate pipeline for each app.
+
+We wrote more about why Habitat built the Organizational Data Server, and how it is situated within the AT Protocol ecosystem [in this post](https://habitat.leaflet.pub/3mo3v5xzvtc2y).

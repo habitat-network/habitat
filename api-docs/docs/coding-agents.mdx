@@ -1,0 +1,118 @@
+---
+id: coding-agents
+slug: /coding-agents
+sidebar_label: Coding agents
+sidebar_position: 6
+---
+# Machine-readable documentation
+
+Point an agent at these directly:
+
+- [`llms.txt`](pathname:///llms.txt) — an index of this documentation.
+- [`llms-full.txt`](pathname:///llms-full.txt) — the full prose in one file.
+- [`openapi.json`](pathname:///openapi.json) — the OpenAPI specification
+  for every XRPC endpoint.
+- Any single page as markdown — append `.md` to its URL, e.g.
+  `https://api.habitat.network/docs/concepts/permissions.md`.
+
+## Working with coding agents
+
+If you build an app that reads or writes data stored in Habitat, using a
+coding agent — Claude Code, Cursor, or similar — give it this context up
+front. Copy the block below into your
+project's `CLAUDE.md`, `AGENTS.md`, or equivalent.
+
+## Template
+
+````md
+# Building on Habitat
+
+This app reads and writes data stored in Habitat, an Organizational Data
+Server built on AT Protocol and permissioned spaces. Docs:
+https://api.habitat.network/docs. Read a page as markdown by appending `.md`
+to its URL.
+
+## Key facts
+
+- Habitat's hosted instance is `https://pear.habitat.network`. XRPC
+  endpoints live under `/xrpc/<nsid>`, e.g.
+  `https://pear.habitat.network/xrpc/com.atproto.space.getRecord`.
+- Authentication is standard AT Protocol OAuth. The app OAuths with
+  Habitat; Habitat brokers to user's identity provider.
+- For use-cases where users bring their own AT Protocol account,
+  Habitat acts as the [identity resolver](https://atproto.com/specs/did)
+  (see also the [atproto identity guide](https://atproto.com/guides/identity)).
+  It rewrites the `#atproto_pds` entry in a resolved DID document to point at itself, 
+  so standard atproto clients route through it without Habitat-specific code.
+- Data is AT Protocol records and blobs, stored in per-identity
+  repositories and addressed by collection NSID plus record key.
+- A space groups records across repositories and is the unit that
+  permissions are granted against.
+
+## Which APIs to use
+
+- `network.habitat.space.*` covers records and blobs within spaces. This is
+  the primary surface: `putRecord`, `getRecord`, `listRecords`,
+  `deleteRecord`, `applyWrites`, `getBlob`, `listSpaces`, `searchRecords`,
+  plus `subscribe` and `getSnapshot` for change streams.
+- `network.habitat.repo.uploadBlob` uploads a file before you reference it
+  from a record.
+- `community.opensocial.createSpace` creates a space for an org, readable by
+  the org roles you pass. `com.atproto.space.createSpace` with the
+  `network.habitat.relationspace.policy` policy creates a space whose access
+  comes from relations.
+- `network.habitat.relationship.*` grants, revokes and queries roles:
+  `setUserRelation`, `setSpaceRelation`, `deleteRelation`,
+  `resolveRelations` (who can access a space), and `listRelatedSpaces`
+  (which spaces a DID can access).
+- `network.habitat.opensocial.createOrg` creates an organization.
+- The permissioned-data proposal's official NSIDs are also served as
+  aliases with the same handlers: `com.atproto.space.*` (e.g.
+  `com.atproto.space.putRecord` = `network.habitat.space.putRecord`) and
+  `com.atproto.repo.uploadBlob` = `network.habitat.repo.uploadBlob`. Either
+  works, so code using one is not a bug.
+- `network.habitat.mcp.search` searches Habitat records and the org's
+  connected apps together.
+
+## Patterns
+
+- **Live updates.** The backend opens a WebSocket to
+  `network.habitat.space.subscribe` with the org session. Pass a `cursor`
+  and optional `spaces`, `dids` and `collections` filters (e.g.
+  `com.example.app.*`). Upsert or delete idempotently by record `uri`, and
+  store `seq + 1` as the cursor in the same transaction. Delivery is at
+  least once, history is compacted, and gaps in `seq` are normal. On an
+  `ExpiredToken` error frame, refresh the session and reconnect with the
+  saved cursor. To backfill a large history, page through
+  `network.habitat.space.getSnapshot` first, then subscribe from
+  `tipSeq + 1`.
+- **UI reads from the app's own database**, kept current by the stream.
+  Don't query Habitat on every page load.
+- **Reference app.** Drop
+  (https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
+  is a complete example of sign-in, org approval, one space per file, blob
+  upload, and the event stream.
+
+## Documentation
+
+- Index for agents: https://api.habitat.network/llms.txt
+- Full prose: https://api.habitat.network/llms-full.txt
+- OpenAPI spec: https://api.habitat.network/openapi.json
+- HTTP reference: https://api.habitat.network/docs/api
+
+## Conventions
+
+- Never invent Habitat lexicon names. Every valid Habitat NSID appears in
+  the OpenAPI spec, so check there before calling an endpoint. Define the
+  app's own record and space types under a domain it controls (e.g.
+  `com.example.app.note`).
+- Use a standard atproto OAuth client and XRPC client rather than
+  hand-rolled auth. When users sign in with an existing AT Protocol
+  account, use `HabitatIdentityResolver` from `@habitat-network/habitat` as
+  the OAuth client's identity resolver, so requests route through Habitat.
+- Don't use `network.habitat.space.createSpace`, `addMember`,
+  `removeMember` or `deleteSpace`. They are deprecated aliases of the
+  `com.atproto.space.*` methods.
+- **Don't use anything that references cliques.** Cliques are a deprecated
+  permissioning primitive.
+````

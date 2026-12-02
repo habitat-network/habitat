@@ -1,0 +1,57 @@
+---
+id: quickstart
+slug: /quickstart
+sidebar_label: Quickstart
+sidebar_position: 1
+title: Quickstart
+description: "How these docs are laid out, where to see apps built on Habitat, and where to start building."
+---
+
+# Quickstart
+
+## Try Habitat
+
+The fastest way to see what Habitat does is to make an organization and use it.
+[Create an organization](https://app.habitat.network/groups/new) on the hosted
+instance. You'll be its first admin, and you can invite members, define roles,
+and connect apps from there. You will need to sign in first with an AT Protocol account. To connect it to your identity provider, reach out on [Discord](https://discord.gg/6bhj73CSrr) or [talk with us](https://calendly.com/arushi-habitat/30min) so we can help you get setup.
+
+## Apps built on Habitat
+
+These apps run on Habitat today. Use them to see how the pieces fit together,
+or read their source as a reference for your own app.
+
+| App | What it does | Source |
+| --- | --- | --- |
+| [Habitat app](https://app.habitat.network) | A workspace for a group: collaborative docs, shared files, search, and the org's members, roles, and connected apps. | [`typescript/apps/app`](https://github.com/habitat-network/habitat/tree/main/typescript/apps/app) |
+| [Brain](https://brain.habitat.network) | A chat assistant that answers questions by searching the org's data. | [`typescript/apps/brain`](https://github.com/habitat-network/habitat/tree/main/typescript/apps/brain) |
+| Drop | A shared file bucket for an org. A small, complete example of every step in [Application development](./app-development.mdx). | [`typescript/apps/drop`](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop) |
+
+## How these docs are laid out
+
+- **[What is Habitat?](./habitat.mdx)** covers what Habitat is and who it's for.
+- **[Application development](./app-development.mdx)** gives an overview of
+  how an app built on Habitat fits together, step by step. Start here if
+  you're building.
+- **Use cases** show what to build for a particular kind of group:
+  - [Community portal](./build/communities.mdx)
+  - [Collaborative apps](./build/collaborative-apps.mdx)
+  - [Internal tools](./build/internal-tools.mdx)
+- **[Concepts](./concepts/overview.mdx)** explain the model behind Habitat:
+  identity, groups and roles, permissions, sync, the data model, and search.
+- **Guides** are how-tos for specific tasks, starting with
+  [Sign in with Habitat](./guides/sign-in.mdx).
+- **[Self-hosting](./self-hosting.mdx)** and
+  **[Architecture](./architecture.mdx)** are for running your own instance and
+  understanding how it works.
+- **[HTTP reference](/docs/api)** lists every endpoint.
+
+## Start building
+
+1. [Sign members in](./guides/sign-in.mdx) with Habitat as your identity
+   resolver.
+2. Follow [Application development](./app-development.mdx) for the rest:
+   data model, org approval, permissions, and live updates.
+
+Developing against the hosted instance at
+[pear.habitat.network](https://pear.habitat.network) is the easiest way to get started. To run Habitat yourself follow the self-hosting guide or reach out so we can help you get set up.

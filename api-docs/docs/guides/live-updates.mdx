@@ -1,0 +1,138 @@
+---
+id: live-updates
+slug: /guides/live-updates
+sidebar_label: Show live updates
+sidebar_position: 4
+title: Show live updates
+description: "Follow every space your app can read as one event stream, and keep your app's database in sync."
+---
+
+# Show live updates
+
+When someone adds a note, everyone else looking at that notebook should see it
+without refreshing. Habitat gives your backend a single stream of every change
+in every space it can read. Your backend applies those changes to its own
+database, and your UI reads from there.
+
+```
+Habitat ──(subscribe stream)──► your backend ──► your database ──► your UI
+```
+
+This is a backend pattern. The stream authenticates with an `Authorization`
+header, which browsers can't set on a WebSocket.
+
+## 1. Open the stream
+
+Open a WebSocket to `network.habitat.space.subscribe`, authenticated with your
+app's **org session**:
+
+```
+wss://pear.habitat.network/xrpc/network.habitat.space.subscribe?cursor=0&collections=com.example.notes.*
+Authorization: <org session token>
+```
+
+With an org session, the stream carries every space the org can read that
+your app's `space:` scopes cover, all in one ordered sequence. You don't have
+to open a connection per space or track which spaces exist.
+
+Every query parameter is optional, and filters combine with AND:
+
+| Parameter | Meaning |
+| --- | --- |
+| `cursor` | Where to start, inclusive. `0` replays everything; omit it to start at the live tip. |
+| `spaces` | Only these space URIs (up to 100). Spaces you can't read are ignored. |
+| `dids` | Only records written by these DIDs. |
+| `collections` | Only these collections, or `<prefix>.*` patterns such as `com.example.notes.*`. |
+
+## 2. Handle events
+
+Each text frame is JSON. A message frame wraps one event:
+
+```json
+{
+  "$type": "message",
+  "payload": {
+    "$type": "network.habitat.space.subscribe#commit",
+    "seq": 1042,
+    "space": "at://did:plc:acme123/space/com.example.notes.notebook/3l2k4j5h6g7f",
+    "did": "did:plc:alice456",
+    "uri": "at://did:plc:alice456/com.example.notes.note/3l2k4j5zzz2a",
+    "operation": "create",
+    "collection": "com.example.notes.note",
+    "rkey": "3l2k4j5zzz2a",
+    "record": { "title": "Standup", "body": "…", "createdAt": "…" },
+    "cid": "bafyrei…",
+    "rev": "3l2k4j5zzz2b",
+    "time": "2026-11-30T17:04:05.123456Z"
+  }
+}
+```
+
+There are three event kinds:
+
+| `payload.$type` | What to do |
+| --- | --- |
+| `…#commit` | Upsert `record` keyed by `uri` for `create` and `update`; delete by `uri` for `delete`. |
+| `…#spaceDeleted` | Delete everything you hold for `space`. |
+| `…#info` | Advisory only. It has no `seq`, so don't move your cursor. |
+
+An error frame (`{"$type": "error", "error": "...", "message": "..."}`) is
+always the last frame before the server closes the connection.
+
+## 3. Save your cursor
+
+After you apply an event, store `seq + 1` as your cursor in the same database
+transaction. When you reconnect, pass that cursor and the stream resumes
+exactly where you left off.
+
+Design your handlers around three guarantees:
+
+- **At-least-once delivery.** You may see an event twice, so apply it
+  idempotently, keyed by `uri`. An upsert is enough.
+- **Compacted history.** Each record appears once, at its latest write.
+  Replaying from `0` gives you current state but not every past version.
+- **Gaps in `seq` are normal.** Sequence numbers increase but aren't
+  contiguous.
+
+## 4. Reconnect when the token expires
+
+When the credential you connected with expires, the server sends an
+`ExpiredToken` error frame and closes. Refresh the session, then reconnect
+with your saved cursor. Treat any other disconnect the same way, with a short
+backoff.
+
+Access is rechecked as events are delivered. If a member loses access to a
+space, events from that space stop arriving without any action from you.
+
+## Catching up on a large backlog
+
+The first time your app connects to an org, replaying from `0` over the
+WebSocket can be slow. Page through the history over plain HTTP with
+[`network.habitat.space.getSnapshot`](/docs/api/network-habitat-space-get-snapshot)
+instead:
+
+1. Call `getSnapshot` with no `beforeSeq`. Note the `tipSeq` it returns.
+2. Keep calling it with `beforeSeq=<tipSeq>` and `afterSeq` set to the
+   previous page's `plannedThroughSeq`, until `plannedThroughSeq` equals
+   `tipSeq`.
+3. Open `subscribe` with `cursor=<tipSeq + 1>` to follow live without a gap.
+
+`getSnapshot` takes the same `spaces`, `dids`, and `collections` filters, and
+returns events in the same shape.
+
+## Updating the UI
+
+The stream keeps your database current. Getting changes from your database to
+the browser is up to you:
+
+- **Polling** is the simplest option. Drop refetches its file list every 10
+  seconds.
+- **Server-sent events or WebSockets** from your own backend give instant
+  updates: push to connected clients whenever your stream handler writes.
+
+:::note
+The repo includes a TypeScript client for this stream,
+[`@habitat-network/jetstream`](https://github.com/habitat-network/habitat/tree/main/typescript/jetstream),
+which handles cursors, reconnects, and snapshots. It isn't published to npm
+yet.
+:::

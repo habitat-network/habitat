@@ -1,0 +1,82 @@
+---
+id: search-and-context
+slug: /concepts/search-and-context
+sidebar_label: Search & LLM context
+sidebar_position: 5
+title: Search & LLM context
+description: "How Habitat indexes records, enforces permissions in search, and serves an org's data and connected apps to AI agents over MCP."
+---
+
+# Search & LLM context
+
+Every record written to a Habitat space can be indexed for search. Members, apps and AI agents can then find it without each app building its own search. Habitat also runs an MCP server for each org. That server gives a member's agent one place to search the org's Habitat data and its connected apps, read records, and call those apps' tools, with their permissions applied.
+
+This page explains how that works. To choose what data types can be searched by your org, see [Configure search](../guides/configure-search.mdx).
+
+## What gets indexed
+
+Habitat indexes records as they are written to spaces. It doesn't index on a schedule.
+
+- **Record text.** Every human-readable string in a record is indexed, in any field and at any depth. Identifiers are skipped: DIDs, `at://` URIs, datetimes and `$type`/`$link` fields. You don't need to declare which fields are searchable. Up to 64 KB of text is indexed per record.
+- **Blob contents.** When a record references a blob, the blob's text is searched as part of that record. This covers PDFs, HTML, JSON and any `text/*` type (plain text, Markdown, CSV, source code and so on). Images and other binary files are not indexed.
+- **Long text is split into chunks.** A long document matches on any of its passages, not only the opening.
+- **Dates.** A record's `updatedAt` or `createdAt` is used to filter and sort results.
+
+## Permissions carry into search
+
+The search index keeps a list of who can read each record, taken from the record's space: its [roles, relations and group memberships](./permissions.mdx). Every query runs as the caller, and only matches records the caller can read. So a search can't return a record the caller couldn't fetch with `getRecord`. When roles change, the index is updated too.
+
+Your app doesn't filter search results for permissions. Habitat does it before results reach you.
+
+## Which collections an org surfaces
+
+You choose what's searchable by collection, not by field. Records in every collection are indexed as they're written, but a search only returns records from collections the org **surfaces**. That applies to every search, whether it covers the whole org or one space:
+
+- **Default collections** are surfaced for every org: these are Habitat docs (`network.habitat.docs.markdown`, `.comment`, `.commentReply`) and Drop files (`network.habitat.drop.file`).
+- **Collections an admin adds.** An org admin can curate the list of collections surfaced in search results, through the `network.habitat.search.addCollection` and `removeCollection` endpoints.
+
+This way, an org can decide what appears in shared search and agent context. A new app's records won't suddenly show up in every member's agent. Because records are already indexed, surfacing a collection makes its existing records searchable straight away, with no backfill. 
+
+## Three ways to search
+
+| Endpoint | Searches | Use it when |
+| --- | --- | --- |
+| [`network.habitat.space.searchRecords`](/docs/api/network-habitat-space-search-records) | Habitat records only, across an org's spaces or within one space. Filters by collection, repo and space. | Your app needs search over its own data, such as a search box in your UI. |
+| [`network.habitat.mcp.search`](/docs/api/network-habitat-mcp-search) | Habitat records **and** the search tools of every MCP server the caller has connected (Google Drive, Slack, GitHub and others), ranked together. | You want "search everything" across the org's tools. |
+| The `get_context` MCP tool | The same as `mcp.search`, plus suggestions for which connected-app tools to call next. | An AI agent is looking for context. |
+
+`searchRecords` returns full record values along with snippets in which the matches are wrapped in `<mark></mark>`. `mcp.search` queries each source in the background and returns whatever is ready before `timeoutMs`. It lists every source in `backends` with its status, so a slow or disconnected app doesn't fail the search. Results are ranked across sources by a reranking model when the deployment has one, and otherwise by their position in each source's own results.
+
+## The MCP server: context for agents
+
+Each org has its own MCP server that serves as a gateway to other MCP servers:
+
+```
+https://pear.habitat.network/mcp/<org DID or handle>
+```
+
+A member connects their MCP client (Claude, Cursor, an internal agent) to that URL and signs in with standard MCP OAuth. The client then acts as that member. It has these tools:
+
+- **`get_context`** — the starting point. Given a question in plain language, it searches Habitat records and the member's connected apps, ranks the results together, and suggests tools in those apps that fit the request, each with its input schema.
+- **`get_record`** / **`get_blob`** — read a Habitat record or file in full.
+- **`call_tool`** — run a tool from any of the member's connected apps through Habitat.
+
+The connected apps' own tools are also listed directly, prefixed with the app's name. The server sends instructions telling the agent to reach for `get_context` whenever a question is about the org. Agents use Habitat as their source of context without the user having to prompt for it.
+
+### Connected apps
+
+An admin adds MCP servers to the org once with [`network.habitat.mcp.addServer`](/docs/api/network-habitat-mcp-add-server). That can be a preset (Google Drive, Google Calendar, Gmail, Google Cloud, Slack, GitHub) or any streamable-HTTP MCP server. How members connect depends on the server's auth type:
+
+- **`oauth`** — each member signs in with their own account. Habitat stores their tokens encrypted.
+- **`token`** — each member provides their own access token, such as a GitHub personal access token.
+- **`manual`** — the server needs no auth. Every member is connected automatically.
+
+Because each member connects with their own account, connected-app results are limited to what that member can see in the app. Habitat never searches an app as anyone other than the caller.
+
+### Model connections
+
+An org can also connect LLM providers (OpenAI or any OpenAI-compatible API, Anthropic, Google Gemini, Ollama) with [`network.habitat.llm.addConnection`](/docs/api/network-habitat-llm-add-connection). API keys are stored encrypted and never returned. Members and internal tools call those models through one OpenAI-compatible endpoint, `https://pear.habitat.network/llm/<org DID>/v1`, using their Habitat OAuth token instead of a provider key.
+
+## Self-hosting
+
+Search requires a [Meilisearch](https://www.meilisearch.com) server (`meilisearch_url`). Without one, search is unavailable. Search is keyword-only by default. To make it hybrid (keyword plus semantic), set `embedder_url` to any OpenAI-compatible `/v1/embeddings` endpoint, such as Ollama or Azure OpenAI. We are working on adding better search support for self-hosted instances. See [Self-hosting](../self-hosting.mdx) to learn more about running Habitat on your own hardware.
