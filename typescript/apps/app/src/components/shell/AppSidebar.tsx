@@ -170,13 +170,10 @@ function NavSection({
           {items.map((item) => {
             const href = item.to.replace("/g/$org", base);
             // The org's index route is Home; every other page starts with
-            // its path, so Home is active only on the index itself and on
-            // search results, which open from Home's search bar.
+            // its path, so Home is active only on the index itself.
             const active =
               (item.to === "/g/$org"
-                ? pathname === base ||
-                  pathname === `${base}/` ||
-                  pathname.startsWith(`${base}/search`)
+                ? pathname === base || pathname === `${base}/`
                 : pathname.startsWith(href)) ||
               (item.to === "/g/$org/files" &&
                 pathname.startsWith(`${base}/docs/`));
