@@ -151,3 +151,18 @@ type Unrestricted struct{}
 
 // ReadAccess implements [Limit].
 func (Unrestricted) ReadAccess(habitat_syntax.SpaceURI) Read { return ReadAll }
+
+// WritesIn reports whether s permits writing some collection in space. It is
+// the check to make before the records of a write are known; each record is
+// still checked with [Set.AllowsRecord].
+func (s Set) WritesIn(space habitat_syntax.SpaceURI) bool {
+	return s.all || slices.ContainsFunc(s.scopes, func(held Scope) bool {
+		granted, ok := held.(Space)
+		if !ok || granted.Manage || !granted.Action.IsWrite() {
+			return false
+		}
+		want := InSpace(space, granted.Action, false)
+		want.Collection = granted.Collection
+		return granted.covers(want)
+	})
+}
