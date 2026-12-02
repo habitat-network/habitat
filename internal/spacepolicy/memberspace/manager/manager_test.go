@@ -12,7 +12,6 @@ import (
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/fgastore"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
@@ -68,12 +67,7 @@ func newTestStore(t *testing.T) *testManager {
 		spaces_testutil.WithDB(db),
 		spaces_testutil.WithFGA(fga),
 	)
-	os := opensocial_testutil.NewTestStore(
-		t,
-		opensocial_testutil.WithDB(db),
-		opensocial_testutil.WithSpaceStore(spacesStore),
-	)
-	permsStore := perms.NewStore(db, spacesStore, fga, os)
+	permsStore := perms.NewStore(db, spacesStore, fga, nil)
 	return buildManager(t, db, spacesStore, permsStore)
 }
 
@@ -365,12 +359,7 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 		spaces_testutil.WithDB(db),
 		spaces_testutil.WithFGA(fga),
 	)
-	os := opensocial_testutil.NewTestStore(
-		t,
-		opensocial_testutil.WithDB(db),
-		opensocial_testutil.WithSpaceStore(spacesStore),
-	)
-	permsStore := perms.NewStore(db, spacesStore, fga, os)
+	permsStore := perms.NewStore(db, spacesStore, fga, nil)
 	s := buildManager(t, db, spacesStore, permsStore)
 
 	uri, err := s.CreateSpace(
@@ -595,10 +584,7 @@ func TestPutMembersFailingEntryAppliesNoEntry(t *testing.T) {
 	spacesStore := spaces_testutil.NewTestStore(
 		t, spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga),
 	)
-	os := opensocial_testutil.NewTestStore(
-		t, opensocial_testutil.WithDB(db), opensocial_testutil.WithSpaceStore(spacesStore),
-	)
-	roles := failingRoles{Store: perms.NewStore(db, spacesStore, fga, os), fail: bob}
+	roles := failingRoles{Store: perms.NewStore(db, spacesStore, fga, nil), fail: bob}
 	s := buildManager(t, db, spacesStore, roles)
 	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "batch", spaces.Policy{
 		Type: spaces.PolicyMemberSpace, PublishMembers: true,

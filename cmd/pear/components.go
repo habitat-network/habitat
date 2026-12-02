@@ -266,11 +266,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, fmt.Errorf("setup opensocial store: %w", err)
 	}
-	loginRouter.OpensocialStore = opensocialStore
 	emailResolver := habitat_identity.NewEmailResolver(
 		database.WithContext(ctx), emailDomainStore, hive,
 	)
-	loginRouter.OpensocialStore = opensocialStore
 
 	// The MCP endpoints sign users in through this same loginRouter (see
 	// OAuthServer.HandleMCPAuthorizeSubmit): whichever login method a user's
@@ -298,7 +296,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		oauthserver.NewJWTBearerStore(
 			cmd.StringSlice(fBuiltinApps)...,
 		),
-		opensocialStore,
 		groups,
 		atgrp.NewProvisioner(database, spacesStore, hive),
 		emailResolver,
@@ -319,7 +316,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	)
 
 	permStore := perms.NewStore(
-		database, spacesStore, fgaStore, perms.WithGroups(opensocialStore, groups),
+		database, spacesStore, fgaStore, groups,
 	)
 	credentialRevocations := authn.NewCredentialRevocations(
 		kv.Namespace("space_credential_revoked"),
@@ -365,7 +362,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		database,
 		encryptedKV,
 		credKey,
-		opensocialStore,
+		groups,
 		mcpClient,
 		"https://"+domain+pearserver.MCPOAuthCallbackPath,
 		mcpgateway.WithPresetClients(map[mcpgateway.Preset]mcpgateway.PresetClient{
@@ -414,7 +411,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	var searcher *search.Searcher
 	if searchIndex != nil {
 		searcher = search.NewSearcher(
-			searchIndex, opensocialStore, spacesStore,
+			searchIndex, groups, spacesStore,
 			search.WithCollections(searchConfigStore),
 		)
 	}

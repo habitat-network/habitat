@@ -20,8 +20,6 @@ import (
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/fgastore"
-	"github.com/habitat-network/habitat/internal/opensocial"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -192,7 +190,6 @@ type indexerTest struct {
 	perms  perms.Store
 	access AccessSource
 	db     *gorm.DB
-	social *opensocial_testutil.TestStore
 }
 
 // setupIndexer returns an indexerTest. Nothing is indexed until the test
@@ -207,9 +204,7 @@ func setupIndexer(t *testing.T) *indexerTest {
 	x := NewIndexer(idx)
 	store := spaces_testutil.NewTestStore(t,
 		spaces_testutil.WithDB(gdb), spaces_testutil.WithFGA(fga), spaces_testutil.WithNotifier(x))
-	social := opensocial_testutil.NewTestStore(t,
-		opensocial_testutil.WithDB(gdb), opensocial_testutil.WithSpaceStore(store))
-	permStore := perms.NewStore(gdb, store, fga, social)
+	permStore := perms.NewStore(gdb, store, fga, atgrp.NewStore(gdb, store))
 	enforcer := testEnforcer(t, store, gdb, permStore)
 	return &indexerTest{
 		x:      x,
@@ -218,7 +213,6 @@ func setupIndexer(t *testing.T) *indexerTest {
 		perms:  permStore,
 		access: NewAccessSource(permStore, enforcer),
 		db:     gdb,
-		social: social,
 	}
 }
 
@@ -236,6 +230,20 @@ func testEnforcer(
 		atgrp.NewStore(gdb, store), "did:plc:host")
 	require.NoError(t, err)
 	return enforcer
+}
+
+// groupSpace creates a testOrg space with an org.atgrp policy, which, as when
+// a group creates one, is set after the space exists.
+func groupSpace(
+	t *testing.T, store *spaces.Store, skey habitat_syntax.SpaceKey, policy spaces.Policy,
+) habitat_syntax.SpaceURI {
+	t.Helper()
+	uri, err := store.CreateSpace(
+		t.Context(), testOrg, testType, skey, spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	require.NoError(t, spaces.SetGroupSpacePolicy(t.Context(), store, uri, policy))
+	return uri
 }
 
 func (it *indexerTest) drain(ctx context.Context) {
@@ -431,31 +439,31 @@ func TestIndexerIndexesAccess(t *testing.T) {
 			it.idx.access(t, doc).Users)
 	})
 
-	t.Run("an opensocial access record adds community roles", func(t *testing.T) {
-		_, _, err := it.store.PutRecord(ctx, space, testOrg, accessCollection, "self",
-			spaces_testutil.MustMarshalRecord(t, map[string]any{
-				"$type": accessCollection.String(),
-				"roles": []any{"staff", "board"},
-			}))
-		require.NoError(t, err)
+	t.Run("an org.atgrp policy adds the group roles it grants read", func(t *testing.T) {
+		groupSpace := groupSpace(t, it.store, "group", spaces.Policy{
+			Type: spaces.PolicyAtgrp,
+			Grants: []spaces.AtgrpGrant{
+				{Role: "staff", Read: true},
+				{Role: "board", Read: true, Write: true},
+				{Role: "guest", Write: true},
+			},
+		})
+		put(t, it.store, groupSpace, "k1", "hello")
 		it.drain(ctx)
 		require.Equal(t, []CommunityRole{
 			{Community: testOrg, Role: "staff"}, {Community: testOrg, Role: "board"},
-		}, it.idx.access(t, doc).CommunityRoles)
+		}, it.idx.access(t, recordURI(groupSpace, "k1")).CommunityRoles)
 	})
 
-	t.Run("an about space is public", func(t *testing.T) {
-		about, err := it.store.CreateSpace(
-			ctx,
-			testOrg,
-			opensocial.AboutSpaceType,
-			"self",
-			spaces.Policy{Type: spaces.PolicyMemberSpace},
-		)
-		require.NoError(t, err)
-		put(t, it.store, about, "k1", "hello")
+	t.Run("a public-read org.atgrp space is public", func(t *testing.T) {
+		public := groupSpace(t, it.store, "public", spaces.Policy{
+			Type:       spaces.PolicyAtgrp,
+			PublicRead: true,
+			Grants:     []spaces.AtgrpGrant{{Role: "staff", Read: true}},
+		})
+		put(t, it.store, public, "k1", "hello")
 		it.drain(ctx)
-		require.Equal(t, Access{Public: true}, it.idx.access(t, recordURI(about, "k1")))
+		require.Equal(t, Access{Public: true}, it.idx.access(t, recordURI(public, "k1")))
 	})
 }
 

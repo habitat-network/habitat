@@ -38,7 +38,7 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !p.requireMember(ctx, w, org, credInfo.Subject) {
+	if !p.requireLegacyMember(ctx, w, org, credInfo.Subject) {
 		return
 	}
 
@@ -53,7 +53,7 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 
 	members := make([]syntax.DID, 0, len(dids))
 	for _, did := range dids {
-		member, err := p.isMember(ctx, org, did)
+		member, err := p.isLegacyMember(ctx, org, did)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, err)
 			return

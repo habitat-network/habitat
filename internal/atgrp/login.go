@@ -3,10 +3,13 @@ package atgrp
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	habitat_api "github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -37,4 +40,29 @@ func (s *Store) About(ctx context.Context, group syntax.DID) (atgrp_api.OrgAtgrp
 		return atgrp_api.OrgAtgrpAbout{}, err
 	}
 	return about, nil
+}
+
+// RecordAppAccess notes, in the group's members space, that clientID was
+// approved to act as group with scopes, overwriting any earlier note. It is
+// for display: space access is decided by each space's policy.
+func (s *Store) RecordAppAccess(
+	ctx context.Context, group syntax.DID, clientID string, scopes []string,
+) error {
+	rkey, err := habitat_syntax.AppAccessRkey(clientID)
+	if err != nil {
+		return fmt.Errorf("construct app access rkey: %w", err)
+	}
+	value, err := spaces.MarshalRecord(habitat_api.NetworkHabitatSpaceAppAccess{
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Scopes:    scopes,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal app access record: %w", err)
+	}
+	if _, _, err := s.spaces.PutRecord(
+		ctx, MembersSpace(group), group, habitat_syntax.AppAccessCollection, rkey, value,
+	); err != nil {
+		return fmt.Errorf("put app access record: %w", err)
+	}
+	return nil
 }

@@ -40,7 +40,6 @@ func (p *PearServer) UpdateLlmConnection(w http.ResponseWriter, r *http.Request)
 		w,
 		org,
 		credInfo.Subject,
-		llmConfigureAction,
 		"network.habitat.llm.updateConnection",
 	) {
 		return

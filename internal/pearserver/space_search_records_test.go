@@ -12,7 +12,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/search/searchtest"
@@ -32,7 +31,7 @@ func TestServer_SearchRecords(t *testing.T) {
 	_, err := ts.SpaceStore.CreateSpace(
 		ctx,
 		org,
-		opensocial.MembersSpaceType,
+		habitat_syntax.AtgrpMembersSpaceType,
 		"self",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)

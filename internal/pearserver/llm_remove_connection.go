@@ -40,7 +40,6 @@ func (p *PearServer) RemoveLlmConnection(w http.ResponseWriter, r *http.Request)
 		w,
 		org,
 		credInfo.Subject,
-		llmConfigureAction,
 		"network.habitat.llm.removeConnection",
 	) {
 		return

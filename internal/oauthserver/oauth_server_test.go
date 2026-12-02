@@ -24,7 +24,9 @@ import (
 	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -32,17 +34,29 @@ import (
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
-	"github.com/habitat-network/habitat/internal/opensocial"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/spaces"
+	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// testOpensocialStore creates an opensocial.Store backed by throwaway
-// storage, with no orgs seeded.
-func testOpensocialStore(t *testing.T) *opensocial.Store {
+// newTestGroup creates an org.atgrp group with creator as its admin, backed
+// by throwaway storage, and returns the store serving it.
+func newTestGroup(t *testing.T, creator syntax.DID) (*atgrp.Store, *spaces.Store, syntax.DID) {
 	t.Helper()
-	return opensocial_testutil.NewTestStore(t).Store
+	db := dbtestutil.NewDB(t, spaces.Models(), hive.Models())
+	spaceStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	hve, err := hive.NewHive("example.com", "pear.example.com", db)
+	require.NoError(t, err)
+	group, err := atgrp.NewProvisioner(db, spaceStore, hve).CreateGroup(
+		t.Context(), atgrp.CreateGroupInput{
+			Handle:  "acme",
+			Creator: creator,
+			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Acme"},
+		},
+	)
+	require.NoError(t, err)
+	return atgrp.NewStore(db, spaceStore), spaceStore, group
 }
 
 func TestOAuthServerErrorPaths(t *testing.T) {
@@ -52,7 +66,6 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 			nil, nil, nil, nil, noop.Meter{},
 			"https://habitat.example",
 			NewJWTBearerStore(),
-			testOpensocialStore(t),
 			nil,
 			nil,
 			nil,
@@ -78,7 +91,6 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,
@@ -182,7 +194,6 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,
@@ -296,7 +307,6 @@ func TestOAuthServerE2E(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,
@@ -471,7 +481,6 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,
@@ -612,7 +621,6 @@ func TestHandleCallbackRejectsOrgScopeForNonAdmin(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,
@@ -803,7 +811,6 @@ func TestValidate(t *testing.T) {
 			noop.Meter{},
 			"https://habitat.example",
 			NewJWTBearerStore(),
-			testOpensocialStore(t),
 			nil,
 			nil,
 			nil,
@@ -900,7 +907,6 @@ func TestValidateWithScopeChecking(t *testing.T) {
 			noop.Meter{},
 			"https://habitat.example",
 			NewJWTBearerStore(),
-			testOpensocialStore(t),
 			nil,
 			nil,
 			nil,
@@ -1008,7 +1014,6 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,
@@ -1183,7 +1188,6 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,
@@ -1278,11 +1282,11 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 	require.NotEmpty(t, capturedToken, "OAuth flow should complete after disambiguation")
 }
 
-// TestHandleOpensocialSignInE2E drives the full authorization code flow for an
-// opensocial org identity: the authorize request redirects to the opensocial
-// login page instead of straight to a login provider, the admin submits their
-// handle, the flow completes via PDS login, and the client's app-access grant
-// is recorded once the token is issued.
+// TestHandleOpensocialSignInE2E drives the full authorization code flow for a
+// group identity: the authorize request redirects to the group login page
+// (still served at /ui/login/opensocial) instead of straight to a login
+// provider, a member submits their handle, the flow completes via PDS login,
+// and the client's app-access grant is recorded once the token is issued.
 func TestHandleOpensocialSignInE2E(t *testing.T) {
 	t.Run("admin consents", func(t *testing.T) {
 		runOpensocialSignIn(t, false)
@@ -1302,13 +1306,8 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 
 	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := login_testutil.NewPassthroughProvider(t)
-	opensocialTest := opensocial_testutil.NewTestStore(t)
-	opensocialStore := opensocialTest.Store
-
 	adminDID := syntax.DID("did:web:example.did.com") // dummyDir resolves any handle to this DID
-	orgDIDStr, err := opensocialStore.NewOrg(t.Context(), "acme", adminDID)
-	require.NoError(t, err)
-	orgDID := syntax.DID(orgDIDStr)
+	groups, spaceStore, orgDID := newTestGroup(t, adminDID)
 
 	oauthServer, err := NewOAuthServer(
 		bytes,
@@ -1321,8 +1320,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		opensocialStore,
-		nil,
+		groups,
 		nil,
 		nil,
 		"",
@@ -1365,9 +1363,13 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 			consentVisited = true
 
 			if removeAdmin {
-				require.NoError(t, opensocialStore.AssignRoles(
-					r.Context(), orgDID, adminDID, []string{opensocial.MemberRoleRkey},
-				))
+				// Another admin first, since a group keeps at least one.
+				_, err := groups.CreateMembership(
+					r.Context(), orgDID, "did:plc:other-admin",
+					[]string{atgrp.AdminRole, atgrp.MemberRole},
+				)
+				require.NoError(t, err)
+				require.NoError(t, groups.DeleteMembership(r.Context(), orgDID, adminDID))
 			}
 			postReq := httptest.NewRequest(http.MethodPost, "/oauth/consent", http.NoBody)
 			postReq.AddCookie(r.Cookies()[0])
@@ -1460,9 +1462,9 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 
 	rkey, err := habitat_syntax.AppAccessRkey(config.ClientID)
 	require.NoError(t, err)
-	_, err = opensocialTest.SpaceStore.GetRecord(
+	_, err = spaceStore.GetRecord(
 		t.Context(),
-		habitat_syntax.ConstructSpaceURI(orgDID, opensocial.MembersSpaceType, "self"),
+		atgrp.MembersSpace(orgDID),
 		orgDID,
 		habitat_syntax.AppAccessCollection,
 		rkey,
@@ -1482,13 +1484,9 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 
 	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := login_testutil.NewPassthroughProvider(t)
-	opensocialStore := testOpensocialStore(t)
-
-	// Org with no admins matching the DID dummyDir will resolve the submitted
-	// handle to.
-	orgDIDStr, err := opensocialStore.NewOrg(t.Context(), "acme", "did:plc:someone-else")
-	require.NoError(t, err)
-	orgDID := syntax.DID(orgDIDStr)
+	// A group with no member matching the DID dummyDir will resolve the
+	// submitted handle to.
+	groups, _, orgDID := newTestGroup(t, "did:plc:someone-else")
 
 	oauthServer, err := NewOAuthServer(
 		bytes,
@@ -1501,8 +1499,7 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		opensocialStore,
-		nil,
+		groups,
 		nil,
 		nil,
 		"",
@@ -1606,7 +1603,6 @@ func TestListConnectedAppsSkipsUnresolvableClients(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		testOpensocialStore(t),
 		nil,
 		nil,
 		nil,
@@ -1696,11 +1692,8 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 
 	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := &statefulProvider{}
-	opensocialStore := testOpensocialStore(t)
 	adminDID := syntax.DID("did:web:example.did.com") // dummyDir resolves any handle to this DID
-	orgDIDStr, err := opensocialStore.NewOrg(t.Context(), "acme", adminDID)
-	require.NoError(t, err)
-	orgDID := syntax.DID(orgDIDStr)
+	groups, _, orgDID := newTestGroup(t, adminDID)
 
 	oauthServer, err := NewOAuthServer(
 		bytes,
@@ -1711,8 +1704,7 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		opensocialStore,
-		nil,
+		groups,
 		nil,
 		nil,
 		"",

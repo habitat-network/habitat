@@ -151,11 +151,17 @@ func (c Config) grants(held []RoleID, action spacepolicy.Action) bool {
 	return false
 }
 
-// Readers implements [spacepolicy.Config]: anyone under publicRead. Role
-// holders are not listed yet, so otherwise only the authority reads.
+// Readers implements [spacepolicy.Config]: anyone under publicRead, and the
+// holders of each role granted read.
 func (c Config) Readers(
 	context.Context,
 	habitat_syntax.SpaceURI,
 ) (spacepolicy.Audience, error) {
-	return spacepolicy.Audience{Public: c.Lexicon.PublicRead}, nil
+	audience := spacepolicy.Audience{Public: c.Lexicon.PublicRead}
+	for _, grant := range c.Lexicon.Grants {
+		if grant.Read {
+			audience.Roles = append(audience.Roles, grant.Role)
+		}
+	}
+	return audience, nil
 }

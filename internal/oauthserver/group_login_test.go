@@ -48,6 +48,10 @@ func (f fakeGroups) AuthorizeGroupScopes(
 	return granted, nil
 }
 
+func (fakeGroups) RecordAppAccess(context.Context, syntax.DID, string, []string) error {
+	return nil
+}
+
 func TestGrantableScopesNarrowsGroupSessions(t *testing.T) {
 	o := &OAuthServer{groups: fakeGroups{held: []string{"atproto", "rpc:a"}}}
 	requested := []string{"atproto", "rpc:a", "rpc:b"}

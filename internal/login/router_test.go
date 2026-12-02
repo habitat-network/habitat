@@ -9,21 +9,19 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/login"
-	"github.com/habitat-network/habitat/internal/opensocial"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
 // stubProvider is a login.Provider whose results and errors a test controls.
 type stubProvider struct {
 	loginID      string
-	profile      login.Profile
 	authorizeErr error
 	exchangeErr  error
 	loginHint    string
@@ -50,48 +48,49 @@ func (p *stubProvider) Exchange(
 	if p.exchangeErr != nil {
 		return "", login.Profile{}, p.exchangeErr
 	}
-	return p.loginID, p.profile, nil
+	return p.loginID, login.Profile{}, nil
 }
 
-func newEmailOrg(t *testing.T) (
-	*emaildomain.Store,
-	*opensocial_testutil.TestStore,
-	syntax.DID,
-) {
+// newEmailOrg creates an email-domain org as network.habitat.emaildomain.
+// createOrg does: an org.atgrp group with no members, mapped to acme.com.
+func newEmailOrg(t *testing.T) (*emaildomain.Store, *atgrp.Store, syntax.DID) {
 	t.Helper()
-	db := db_testutil.NewDB(
-		t,
-		opensocial.Models(),
-		spaces.Models(),
-		hive.Models(),
-		emaildomain.Models(),
+	db := db_testutil.NewDB(t, spaces.Models(), hive.Models(), emaildomain.Models())
+	spaceStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	hve, err := hive.NewHive("example.com", "pear.example.com", db)
+	require.NoError(t, err)
+	orgDID, err := atgrp.NewProvisioner(db, spaceStore, hve).CreateGroup(
+		t.Context(), atgrp.CreateGroupInput{
+			Handle: "acme",
+			About:  atgrp_api.OrgAtgrpAbout{DisplayName: "Acme"},
+		},
 	)
-	osStore := opensocial_testutil.NewTestStore(t, opensocial_testutil.WithDB(db))
+	require.NoError(t, err)
 	emailStore, err := emaildomain.NewStore(db)
 	require.NoError(t, err)
-	orgDIDStr, err := osStore.NewOrgWithoutCreator(t.Context(), "acme")
-	require.NoError(t, err)
-	orgDID := syntax.DID(orgDIDStr)
 	require.NoError(t, emailStore.CreateDomainMapping(
 		t.Context(), "acme.com", orgDID, emaildomain.LoginMethodGoogle,
 	))
-	return emailStore, osStore, orgDID
+	return emailStore, atgrp.NewStore(db, spaceStore), orgDID
 }
 
 func TestLoginRouterEmailDomain(t *testing.T) {
-	emailStore, osStore, orgDID := newEmailOrg(t)
+	emailStore, groups, orgDID := newEmailOrg(t)
 	alice := syntax.DID("did:web:alice.example.com")
 	require.NoError(t, emailStore.Provision(t.Context(), "alice@acme.com", orgDID, alice))
-
-	google := &stubProvider{
-		loginID: "alice@acme.com",
-		profile: login.Profile{Name: "Alice", Picture: "https://example.com/alice.png"},
+	requireNotMember := func(t *testing.T, member syntax.DID) {
+		t.Helper()
+		ok, err := groups.IsMember(t.Context(), orgDID, member)
+		require.NoError(t, err)
+		require.False(t, ok)
 	}
+
+	google := &stubProvider{loginID: "alice@acme.com"}
 	router := &login.Router{
-		Pds:             &stubProvider{},
-		Google:          google,
-		EmailStore:      emailStore,
-		OpensocialStore: osStore.Store,
+		Pds:        &stubProvider{},
+		Google:     google,
+		EmailStore: emailStore,
+		Groups:     groups,
 	}
 
 	t.Run("authorizes with the provisioned email as login hint", func(t *testing.T) {
@@ -103,18 +102,14 @@ func TestLoginRouterEmailDomain(t *testing.T) {
 		require.Equal(t, "alice@acme.com", google.loginHint)
 
 		// Authorizing alone must not enroll the DID.
-		roles, err := osStore.GetUserRoles(t.Context(), orgDID, alice)
-		require.NoError(t, err)
-		require.Empty(t, roles)
+		requireNotMember(t, alice)
 	})
 
-	t.Run("exchange grants membership and seeds the profile", func(t *testing.T) {
+	t.Run("exchange admits the first member as admin", func(t *testing.T) {
 		require.NoError(t, router.Exchange(t.Context(), alice, url.Values{}, "provider-state"))
-		roles, err := osStore.GetUserRoles(t.Context(), orgDID, alice)
+		membership, err := groups.GetMembership(t.Context(), orgDID, alice)
 		require.NoError(t, err)
-		require.ElementsMatch(
-			t, []string{opensocial.MemberRoleRkey, opensocial.AdminRoleRkey}, roles,
-		)
+		require.Equal(t, []string{atgrp.AdminRole, atgrp.MemberRole}, membership.Roles)
 	})
 
 	t.Run("email match is case-insensitive", func(t *testing.T) {
@@ -129,14 +124,11 @@ func TestLoginRouterEmailDomain(t *testing.T) {
 
 		mallory := &stubProvider{loginID: "mallory@acme.com"}
 		mismatchRouter := &login.Router{
-			Google: mallory, EmailStore: emailStore, OpensocialStore: osStore.Store,
+			Google: mallory, EmailStore: emailStore, Groups: groups,
 		}
 		err := mismatchRouter.Exchange(t.Context(), bob, url.Values{}, "")
 		require.ErrorContains(t, err, "login id mismatch")
-
-		roles, err := osStore.GetUserRoles(t.Context(), orgDID, bob)
-		require.NoError(t, err)
-		require.Empty(t, roles)
+		requireNotMember(t, bob)
 	})
 
 	t.Run("provider exchange error is wrapped", func(t *testing.T) {
@@ -145,16 +137,14 @@ func TestLoginRouterEmailDomain(t *testing.T) {
 
 		failing := &stubProvider{exchangeErr: errors.New("boom")}
 		failingRouter := &login.Router{
-			Google: failing, EmailStore: emailStore, OpensocialStore: osStore.Store,
+			Google: failing, EmailStore: emailStore, Groups: groups,
 		}
 		err := failingRouter.Exchange(t.Context(), carol, url.Values{}, "")
 		require.ErrorContains(t, err, "failed to exchange code")
 	})
 
 	t.Run("unsupported login method is rejected", func(t *testing.T) {
-		otherOrgDIDStr, err := osStore.NewOrgWithoutCreator(t.Context(), "legacy")
-		require.NoError(t, err)
-		otherOrgDID := syntax.DID(otherOrgDIDStr)
+		otherOrgDID := syntax.DID("did:web:legacy.example.com")
 		require.NoError(t, emailStore.CreateDomainMapping(
 			t.Context(), "legacy.example.com", otherOrgDID, emaildomain.LoginMethod("password"),
 		))
@@ -164,7 +154,7 @@ func TestLoginRouterEmailDomain(t *testing.T) {
 		)
 
 		router := &login.Router{Google: google, EmailStore: emailStore}
-		_, _, _, err = router.Authorize(t.Context(), dave)
+		_, _, _, err := router.Authorize(t.Context(), dave)
 		require.ErrorContains(t, err, "unsupported login provider")
 		err = router.Exchange(t.Context(), dave, url.Values{}, "")
 		require.ErrorContains(t, err, "unsupported login provider")
@@ -179,7 +169,7 @@ func TestLoginRouterEmailDomain(t *testing.T) {
 	})
 }
 
-func TestLoginRouterEmailDomainWithoutOpensocialStore(t *testing.T) {
+func TestLoginRouterEmailDomainWithoutGroups(t *testing.T) {
 	emailStore, _, orgDID := newEmailOrg(t)
 	alice := syntax.DID("did:web:alice.example.com")
 	require.NoError(t, emailStore.Provision(t.Context(), "alice@acme.com", orgDID, alice))
@@ -189,8 +179,8 @@ func TestLoginRouterEmailDomainWithoutOpensocialStore(t *testing.T) {
 
 	_, _, _, err := router.Authorize(t.Context(), alice)
 	require.NoError(t, err)
-	// Without an opensocial store the member is not enrolled, but sign-in
-	// still succeeds.
+	// Without a group store the member is not enrolled, but sign-in still
+	// succeeds.
 	require.NoError(t, router.Exchange(t.Context(), alice, url.Values{}, ""))
 }
 
@@ -245,41 +235,17 @@ func TestLoginRouterPDSFallback(t *testing.T) {
 	})
 }
 
-// noRelations is an atgrp.SpaceRelations for groups nothing relates to.
-type noRelations struct{}
-
-func (noRelations) SetSpaceRoleRelation(
-	context.Context,
-	habitat_syntax.SpaceURI,
-	habitat_syntax.SpaceRole,
-	habitat_syntax.SpaceURI,
-	habitat_syntax.SpaceRole,
-) (habitat_syntax.SpaceRecordURI, error) {
-	return "", errors.New("unexpected space relation")
-}
-
-// TestLoginRouterEmailDomainAtgrpGroup signs members in to an email-domain org
-// that is an org.atgrp group, as network.habitat.emaildomain.createOrg
-// creates them: each must be admitted on the org.atgrp side too, the first
-// as its admin.
-func TestLoginRouterEmailDomainAtgrpGroup(t *testing.T) {
-	emailStore, osStore, orgDID := newEmailOrg(t)
-	_, err := atgrp.NewLegacyMigrator(osStore.DB, osStore.SpaceStore, noRelations{}).
-		Migrate(t.Context(), orgDID)
-	require.NoError(t, err)
-	groups := atgrp.NewStore(osStore.DB, osStore.SpaceStore)
+// TestLoginRouterEmailDomainLaterMembers admits members after the first with
+// the group's default roles, and keeps the roles of a member signing in again.
+func TestLoginRouterEmailDomainLaterMembers(t *testing.T) {
+	emailStore, groups, orgDID := newEmailOrg(t)
 	alice := syntax.DID("did:web:alice.example.com")
 	bob := syntax.DID("did:web:bob.example.com")
 	require.NoError(t, emailStore.Provision(t.Context(), "alice@acme.com", orgDID, alice))
 	require.NoError(t, emailStore.Provision(t.Context(), "bob@acme.com", orgDID, bob))
 
 	google := &stubProvider{}
-	router := &login.Router{
-		Google:          google,
-		EmailStore:      emailStore,
-		OpensocialStore: osStore.Store,
-		Groups:          groups,
-	}
+	router := &login.Router{Google: google, EmailStore: emailStore, Groups: groups}
 	signIn := func(t *testing.T, member syntax.DID, email string) {
 		t.Helper()
 		google.loginID = email

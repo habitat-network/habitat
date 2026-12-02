@@ -123,6 +123,9 @@ type Audience struct {
 	Public bool
 	// Users are the accounts that may read, besides the space's authority.
 	Users []syntax.DID
+	// Roles are the roles in the space's authority, an org.atgrp group, whose
+	// holders may read.
+	Roles []string
 }
 
 // Policy is one policy $type. It parses that type's policy objects into a

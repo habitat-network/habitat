@@ -41,7 +41,7 @@ func (p *PearServer) UpdateOpensocialSpace(w http.ResponseWriter, r *http.Reques
 	if !p.requireLegacyGroup(ctx, w, spaceURI.SpaceAuthority()) {
 		return
 	}
-	if !p.requireMember(ctx, w, spaceURI.SpaceAuthority(), credInfo.Subject) {
+	if !p.requireLegacyMember(ctx, w, spaceURI.SpaceAuthority(), credInfo.Subject) {
 		return
 	}
 	if err := p.opensocialStore.UpdateSpace(ctx, spaceURI, input.Roles); err != nil {
