@@ -122,7 +122,7 @@ test("erin sees the invite and accepts it", async ({ accounts }) => {
   const erin = await accounts.as("erin");
   await expectInvite(erin.page, group.name);
   await erin.page.getByRole("button", { name: "Accept" }).click();
-  await erin.page.waitForURL(/\/g\/[^/]+\/files/);
+  await erin.page.waitForURL(/\/g\/[^/]+\/?$/);
   expect(erin.app.groupDid()).toBe(group.did);
   await erin.app.expectClean();
 
@@ -344,7 +344,8 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
 
   await expectInvite(frank.page, group.name);
   await frank.page.getByRole("button", { name: "Accept" }).click();
-  await frank.page.waitForURL(/\/g\/[^/]+\/files/);
+  await frank.page.waitForURL(/\/g\/[^/]+\/?$/);
+  await frank.app.openGroup(group.did, "files");
   await expect(frank.page.getByRole("link", { name: file.name })).toBeVisible({
     timeout: 15_000,
   });

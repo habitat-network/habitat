@@ -160,6 +160,13 @@ const pendingAppState = Effect.fn("pendingAppState")(function* (
     : undefined;
 });
 
+// OAuthRedirect is a route completeOAuth sends the browser to, typed so
+// the callback can pass it straight to `redirect`. TanStack's own ToOptions
+// won't do: its fields also take updater functions, which a server
+// function can't return.
+export type OAuthRedirect =
+  { to: "/" | "/login" } | { to: "/g/$org"; params: { org: string } };
+
 // completeOAuth finishes whichever flow just redirected back to
 // /oauth/callback and says where to send the browser next.
 //
@@ -180,7 +187,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
       Schema.Struct({ params: Schema.Record(Schema.String, Schema.String) }),
     ),
   )
-  .handler(({ data }) =>
+  .handler(({ data }): Promise<OAuthRedirect> =>
     runEffect(
       "auth.completeOAuth",
       Effect.gen(function* () {
@@ -225,7 +232,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
             org,
             by: appState.memberDid,
           });
-          return { to: `/g/${encodeURIComponent(org)}/files` };
+          return { to: "/g/$org", params: { org } };
         }
         if (appState.kind === "manage") {
           if (oauthSession.did !== appState.orgDid) {
@@ -238,7 +245,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
             org: appState.orgDid,
             by: appState.memberDid,
           });
-          return { to: `/g/${encodeURIComponent(appState.orgDid)}` };
+          return { to: "/g/$org", params: { org: appState.orgDid } };
         }
         if (oauthSession.did !== appState.orgDid) {
           return yield* new Forbidden({
@@ -252,7 +259,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
           org,
           by: appState.memberDid,
         });
-        return { to: `/g/${encodeURIComponent(org)}` };
+        return { to: "/g/$org", params: { org } };
       }),
     ),
   );

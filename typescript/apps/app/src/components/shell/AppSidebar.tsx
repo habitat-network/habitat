@@ -246,7 +246,7 @@ function GroupSwitcher({
               {groups.map((g) => (
                 <DropdownMenuItem
                   key={g.did}
-                  render={<Link to="/g/$org/files" params={{ org: g.did }} />}
+                  render={<Link to="/g/$org" params={{ org: g.did }} />}
                 >
                   <OrgAvatar did={g.did} name={g.name ?? undefined} size="sm" />
                   <span className="truncate">{groupLabel(g)}</span>
