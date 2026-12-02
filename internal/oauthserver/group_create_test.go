@@ -206,6 +206,19 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, testGroup, credential.Subject)
+
+		// The token is the group's, and names the member who authorized it.
+		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		r.Header.Set("Authorization", "Bearer "+token)
+		caller, err := oauthServer.Authenticate(r)
+		require.NoError(t, err)
+		session, ok := caller.AsGroupSession()
+		require.True(t, ok)
+		require.Equal(t, testGroup, session.Group)
+		require.Equal(t, testCreator, session.Authorizer)
+		subject, ok := caller.Subject()
+		require.True(t, ok)
+		require.Equal(t, testGroup, subject)
 	})
 
 	t.Run("refuses a taken handle", func(t *testing.T) {

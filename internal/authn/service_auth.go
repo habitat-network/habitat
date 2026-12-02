@@ -9,7 +9,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/go-jose/go-jose/v3/jwt"
-	"github.com/habitat-network/habitat/internal/httpx"
 )
 
 func NewServiceAuthMethod(
@@ -30,7 +29,10 @@ type AtprotoServiceAuthMethod struct {
 	legacyDID       syntax.DID
 }
 
-var _ Validator = (*AtprotoServiceAuthMethod)(nil)
+var (
+	_ Validator = (*AtprotoServiceAuthMethod)(nil)
+	_ Verifier  = (*AtprotoServiceAuthMethod)(nil)
+)
 
 // CanHandle implements [Validator].
 func (p *AtprotoServiceAuthMethod) CanHandle(r *http.Request) bool {
@@ -51,33 +53,52 @@ func (p *AtprotoServiceAuthMethod) Validate(
 	r *http.Request,
 	scopes ...string,
 ) (*CredentialInfo, bool) {
+	did, err := p.verify(r)
+	if err != nil {
+		writeVerifyError(r.Context(), w, err)
+		return nil, false
+	}
+	return &CredentialInfo{
+		Subject: did,
+		Method:  ValidatorMethodServiceAuth,
+	}, true
+}
+
+// Authenticate implements [Verifier].
+func (p *AtprotoServiceAuthMethod) Authenticate(r *http.Request) (Caller, error) {
+	did, err := p.verify(r)
+	if err != nil {
+		return nil, err
+	}
+	return Service{DID: did}, nil
+}
+
+// verify checks r's service auth token: that it is addressed to this
+// instance, for the method r calls, and signed by its issuer, whose DID it
+// returns. A token that fails is a rejection.
+func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 	ctx := r.Context()
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	_, nsidStr, _ := strings.Cut(r.URL.Path, "/xrpc/")
 	nsid, err := syntax.ParseNSID(nsidStr)
 	if err != nil {
-		httpx.WriteUnauthorized(ctx, w, "failed to parse nsid", err)
-		return nil, false
+		return "", reject(rejectUnauthorized, "failed to parse nsid", err)
 	}
 	jwtToken, err := jwt.ParseSigned(token)
 	if err != nil {
-		httpx.WriteUnauthorized(ctx, w, "failed to parse token", err)
-		return nil, false
+		return "", reject(rejectUnauthorized, "failed to parse token", err)
 	}
 	claims := jwt.Claims{}
 	if err := jwtToken.UnsafeClaimsWithoutVerification(&claims); err != nil {
-		httpx.WriteUnauthorized(ctx, w, "failed to parse token", err)
-		return nil, false
+		return "", reject(rejectUnauthorized, "failed to parse token", err)
 	}
 	if len(claims.Audience) != 1 {
-		httpx.WriteUnauthorized(ctx, w, "invalid aud claim", nil)
-		return nil, false
+		return "", reject(rejectUnauthorized, "invalid aud claim", nil)
 	}
 	audienceDIDStr, audienceService, found := strings.Cut(claims.Audience[0], "#")
 	audienceDID, err := syntax.ParseDID(audienceDIDStr)
 	if err != nil {
-		httpx.WriteUnauthorized(ctx, w, "invalid aud did", err)
-		return nil, false
+		return "", reject(rejectUnauthorized, "invalid aud did", err)
 	}
 	if !found {
 		// A bare DID is what a PDS puts in the token when it proxies a call
@@ -88,27 +109,23 @@ func (p *AtprotoServiceAuthMethod) Validate(
 		if audienceDID != p.legacyDID {
 			audienceID, err := p.dir.LookupDID(ctx, audienceDID)
 			if err != nil {
-				httpx.WriteUnauthorized(ctx, w, "failed to lookup audience", err)
-				return nil, false
+				return "", reject(rejectUnauthorized, "failed to lookup audience", err)
 			}
 			ep := audienceID.GetServiceEndpoint("atgrp")
 			if ep == "" {
 				ep = audienceID.GetServiceEndpoint("habitat")
 			}
 			if p.serviceEndpoint != ep {
-				httpx.WriteUnauthorized(ctx, w, "invalid aud claim", nil)
-				return nil, false
+				return "", reject(rejectUnauthorized, "invalid aud claim", nil)
 			}
 		}
 	} else {
 		audienceID, err := p.dir.LookupDID(ctx, audienceDID)
 		if err != nil {
-			httpx.WriteUnauthorized(ctx, w, "failed to lookup audience", err)
-			return nil, false
+			return "", reject(rejectUnauthorized, "failed to lookup audience", err)
 		}
 		if p.serviceEndpoint != audienceID.GetServiceEndpoint(audienceService) {
-			httpx.WriteUnauthorized(ctx, w, "unexpected service endpoint", nil)
-			return nil, false
+			return "", reject(rejectUnauthorized, "unexpected service endpoint", nil)
 		}
 	}
 
@@ -116,15 +133,11 @@ func (p *AtprotoServiceAuthMethod) Validate(
 	// that it's either the legacy DID or resolves to our serviceEndpoint, so this
 	// just satisfies the validator's own (non-optional) aud check.
 	validator := &auth.ServiceAuthValidator{Dir: p.dir, Audience: claims.Audience[0]}
-	did, err := validator.Validate(r.Context(), token, &nsid)
+	did, err := validator.Validate(ctx, token, &nsid)
 	if err != nil {
-		httpx.WriteUnauthorized(ctx, w, "failed to validate token", err)
-		return nil, false
+		return "", reject(rejectUnauthorized, "failed to validate token", err)
 	}
-	return &CredentialInfo{
-		Subject: did,
-		Method:  ValidatorMethodServiceAuth,
-	}, true
+	return did, nil
 }
 
 func (p *AtprotoServiceAuthMethod) ValidateRaw(

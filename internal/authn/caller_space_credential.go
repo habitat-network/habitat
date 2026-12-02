@@ -1,0 +1,89 @@
+package authn
+
+import (
+	"context"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"go.opentelemetry.io/otel/attribute"
+
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/telemetry"
+)
+
+// SpaceCredential is a space credential: it reads the one space its
+// authority issued it for, identifies no account, and may do nothing else.
+type SpaceCredential struct {
+	Space habitat_syntax.SpaceURI
+	// Audience is the verified Atproto-Space-Audience the credential was
+	// presented for.
+	Audience string
+	// ExpiresAt is when the credential expires, so when a long-lived request
+	// opened with it, such as a subscribe stream, must end.
+	ExpiresAt time.Time
+
+	access *Access
+}
+
+var _ Caller = SpaceCredential{}
+
+// Subject implements [Caller]. A space credential identifies no account.
+func (SpaceCredential) Subject() (syntax.DID, bool) { return "", false }
+
+// AsGroupSession implements [Caller].
+func (SpaceCredential) AsGroupSession() (GroupSession, bool) { return GroupSession{}, false }
+
+func (c SpaceCredential) bind(access *Access) Caller {
+	c.access = access
+	return c
+}
+
+func (c SpaceCredential) spanAttributes() []attribute.KeyValue {
+	return []attribute.KeyValue{telemetry.Space(c.Space)}
+}
+
+// refuse denies what, which no space credential may do.
+func (c SpaceCredential) refuse(what string) error {
+	if _, err := c.access.ready(); err != nil {
+		return err
+	}
+	return denied("a space credential only reads its space: it does not %s", what)
+}
+
+// ReadSpace implements [Caller]: a credential reads exactly its own space.
+func (c SpaceCredential) ReadSpace(_ context.Context, space habitat_syntax.SpaceURI) error {
+	if _, err := c.access.ready(); err != nil {
+		return err
+	}
+	if c.Space == "" || space != c.Space {
+		return denied("the space credential is for another space")
+	}
+	return nil
+}
+
+// WriteRepo implements [Caller].
+func (c SpaceCredential) WriteRepo(context.Context, habitat_syntax.SpaceURI, syntax.DID) error {
+	return c.refuse("write")
+}
+
+// ManageSpace implements [Caller].
+func (c SpaceCredential) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp) error {
+	return c.refuse("manage spaces")
+}
+
+// HoldRole implements [Caller].
+func (c SpaceCredential) HoldRole(
+	context.Context, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+) error {
+	return c.refuse("hold roles")
+}
+
+// GroupMember implements [Caller].
+func (c SpaceCredential) GroupMember(context.Context, syntax.DID) error {
+	return c.refuse("act for a group member")
+}
+
+// GroupMethod implements [Caller].
+func (c SpaceCredential) GroupMethod(context.Context, syntax.DID, syntax.NSID) error {
+	return c.refuse("call group methods")
+}
