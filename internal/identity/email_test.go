@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"errors"
 	"net/http"
 	"net/url"
 	"sync"
@@ -163,22 +162,11 @@ func TestEmailResolverConcurrentSameEmail(t *testing.T) {
 	require.Equal(t, 0, f.memberships(t))
 }
 
-// noNetworkTransport fails every request, so SpaceProxyDirectory.applyOverride's
-// spaces probe of a minted identity's PDS reads as "unsupported" without real
-// network.
-type noNetworkTransport struct{}
-
-func (noNetworkTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("network disabled in tests")
-}
-
 func emailServer(f emailFixture, opts ...func(*Server)) *Server {
 	s := &Server{
 		hive: f.hive,
-		directory: NewSpaceProxyDirectory(
+		directory: NewEmailDirectory(
 			NewWrappedDirectory(f.hive, identity.NewMockDirectory()),
-			"pear.domain",
-			WithClient(&http.Client{Transport: noNetworkTransport{}}),
 			WithEmailResolver(f.resolver),
 		),
 	}
