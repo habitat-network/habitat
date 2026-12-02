@@ -2,8 +2,8 @@ import { createServerFn } from "@tanstack/react-start";
 import type { DidString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
-import { deleteConnectedOrg, isConnectedOrg, orgConnectedBy } from "@/db";
-import { BadRequest, Forbidden } from "@/server/effect/errors";
+import { isConnectedOrg } from "@/db";
+import { BadRequest } from "@/server/effect/errors";
 import {
   currentMember,
   myOrgs,
@@ -11,7 +11,7 @@ import {
 } from "@/server/effect/member";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { asManager, Database, OAuth } from "@/server/effect/services";
+import { asManager, Database } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import {
   listRepoRecords,
@@ -26,10 +26,12 @@ import {
 } from "@/server/groupWrites";
 import { groupSnapshot } from "@/server/groupSnapshot";
 import {
+  disconnectGroup,
   getProfiles,
   groupCapabilities,
   type GroupCapabilities,
   groupNames,
+  isAdminOf,
   readGroupProfile,
   requireConnected,
   roster,
@@ -45,9 +47,9 @@ export interface GroupSummary {
   // Whether an admin has connected the group to this app (it holds the
   // group's own session), which docs and files need.
   connected: boolean;
-  // Whether the signed-in member is the one who connected it, and so the one
-  // who may disconnect it (the connection serves every member).
-  connectedByMe: boolean;
+  // Whether the signed-in member is an admin of the group, and so may
+  // connect or disconnect it (the connection serves every member).
+  admin: boolean;
 }
 
 export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
@@ -56,58 +58,36 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
     Effect.gen(function* () {
       const did = yield* currentMember;
       const orgs = yield* myOrgs();
-      const db = yield* Database;
       const names = yield* groupNames(did, orgs);
-      const connectors = yield* Effect.promise(() =>
-        Promise.all(orgs.map((org) => orgConnectedBy(db, org))),
+      const admin = yield* Effect.forEach(
+        orgs,
+        (org) =>
+          isAdminOf(did, org).pipe(
+            // A roster the group's host won't give shows no controls; the
+            // server functions check again anyway.
+            Effect.catchTag("HabitatError", (e) =>
+              Effect.logWarning("reading a member's roles failed", e).pipe(
+                Effect.as(false),
+              ),
+            ),
+          ),
+        { concurrency: 8 },
       );
       return orgs.map((org, n): GroupSummary => ({
         did: org,
         name: names.get(org)?.name ?? null,
         connected: names.get(org)?.connected ?? false,
-        connectedByMe: connectors[n] === did,
+        admin: admin[n],
       }));
     }),
   ),
 );
 
-// disconnectOrg takes the group out of this app: it revokes the group's own
-// session (the one a member connected, which docs and files use), forgets
-// the group as connected, and revokes the session the member authorized to
-// manage it with, if any. Only the member who connected the group may, since
-// the connection serves every member. Other members' manage sessions are
-// theirs to revoke and are left alone.
+// disconnectOrg takes the group out of this app (see disconnectGroup).
 export const disconnectOrg = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
-    orgFn("groups.disconnect", ({ did, org }) =>
-      Effect.gen(function* () {
-        const oauth = yield* OAuth;
-        const db = yield* Database;
-        const connector = yield* Effect.promise(() => orgConnectedBy(db, org));
-        if (connector !== undefined && connector !== did) {
-          return yield* new Forbidden({
-            message:
-              "Only the member who connected this group can disconnect it.",
-          });
-        }
-        const revoke = (manager?: string) =>
-          Effect.tryPromise(() =>
-            (manager ? oauth.forManager(manager) : oauth).revoke(org),
-          ).pipe(
-            // A session that's already gone is what was asked for.
-            Effect.catch((e) =>
-              Effect.logWarning("revoking group session failed", e),
-            ),
-          );
-        yield* revoke(did);
-        if (connector !== undefined) {
-          yield* revoke();
-          yield* Effect.promise(() => deleteConnectedOrg(db, org));
-        }
-        yield* Effect.logInfo("group disconnected", { org, by: did });
-      }),
-    ),
+    orgFn("groups.disconnect", ({ did, org }) => disconnectGroup(did, org)),
   );
 
 export interface GroupView extends GroupProfile {

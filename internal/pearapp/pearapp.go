@@ -70,6 +70,9 @@ type App struct {
 	// Enforcer decides access to every space under the space's policy.
 	Enforcer  *spacepolicy.Enforcer
 	Validator authn.RequestValidator
+	// Authenticator establishes who calls the handlers that ask the caller
+	// what it may do; the rest still go through Validator.
+	Authenticator *authn.Authenticator
 	// CredentialRevocations holds the space credentials authorities revoked
 	// through notifyCredentialsRevoked; the validator refuses them.
 	CredentialRevocations *authn.CredentialRevocations
@@ -132,6 +135,7 @@ func New(
 	permStore perms.Store,
 	enforcer *spacepolicy.Enforcer,
 	validator authn.RequestValidator,
+	authenticator *authn.Authenticator,
 	credentialRevocations *authn.CredentialRevocations,
 	delegationTokensSpent keyval.Store,
 	memberManager *manager.Manager,
@@ -174,6 +178,7 @@ func New(
 		PermStore:             permStore,
 		Enforcer:              enforcer,
 		Validator:             validator,
+		Authenticator:         authenticator,
 		CredentialRevocations: credentialRevocations,
 		DelegationTokensSpent: delegationTokensSpent,
 		MemberManager:         memberManager,

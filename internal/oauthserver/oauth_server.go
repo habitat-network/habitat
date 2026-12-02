@@ -932,7 +932,7 @@ func (o *OAuthServer) Validate(
 func (o *OAuthServer) Authenticate(r *http.Request) (authn.Caller, error) {
 	cred, _, err := o.ValidateRaw(r.Context(), tokenFromRequest(r))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", authn.ErrInvalidCredential, err)
+		return nil, fmt.Errorf("%w: %w", authn.ErrInvalidToken, err)
 	}
 	if cred.Authorizer != "" {
 		return authn.GroupSession{

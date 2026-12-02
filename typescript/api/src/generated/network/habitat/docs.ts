@@ -4,8 +4,12 @@
 
 export * as comment from "./docs/comment.js";
 export * as commentReply from "./docs/commentReply.js";
+export * as comments from "./docs/comments.js";
 export * as crdt from "./docs/crdt.js";
 export * as createDoc from "./docs/createDoc.js";
 export * as listDocs from "./docs/listDocs.js";
 export * as markdown from "./docs/markdown.js";
 export * as updateDoc from "./docs/updateDoc.js";
+export * from "./docs.defs.js";
+export * as $defs from "./docs.defs.js";
+export { main as default } from "./docs.defs.js";

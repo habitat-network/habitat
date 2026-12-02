@@ -1,8 +1,8 @@
 import type { DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
-import { connectedOrgNames, isConnectedOrg } from "@/db";
-import { HabitatError, OrgNotConnected } from "./effect/errors";
+import { connectedOrgNames, deleteConnectedOrg, isConnectedOrg } from "@/db";
+import { Forbidden, HabitatError, OrgNotConnected } from "./effect/errors";
 import { AppEnv, Database, OAuth, type CallOptions } from "./effect/services";
 import { groupSnapshot } from "./groupSnapshot";
 import { readRepoRecordIfReadable } from "./spaceReads";
@@ -297,3 +297,84 @@ export const requireConnected = Effect.fn("requireConnected")(function* (
 export function isNotFound(e: HabitatError): boolean {
   return e.status === 404 || e.error === "RecordNotFound";
 }
+
+// anyGroupSpace selects every one of org's spaces.
+function anyGroupSpace(org: string): atgrp.SpaceSelector {
+  return { type: "*", authority: org, key: "*" };
+}
+
+// isGroupAdmin reports whether a's roles make the member an admin of org:
+// they may read and manage every one of its spaces, as the built-in admin
+// role's space grant allows. Connecting the group needs one, because pear
+// narrows the group's own session to the roles of the member who authorized
+// it, and every member's file and app reads go through that session.
+export function isGroupAdmin(org: string, a: atgrp.Access): boolean {
+  const anySpace = anyGroupSpace(org);
+  return (
+    a.permissions.allowsRecord(anySpace, "", "read") &&
+    a.permissions.allowsManage(anySpace, "update")
+  );
+}
+
+// isAdminOf reports whether did is an admin of org, as their roles read
+// from the group's members space say.
+export const isAdminOf = Effect.fn("isAdminOf")(function* (
+  did: string,
+  org: string,
+) {
+  const snapshot = yield* groupSnapshot(did, org);
+  const [memberships, roles] = yield* Effect.all(
+    [snapshot.memberships, snapshot.roles],
+    { concurrency: "unbounded" },
+  );
+  return isGroupAdmin(org, atgrp.access(org, did, memberships, roles));
+});
+
+// requireGroupAdmin fails with Forbidden unless did is an admin of org.
+// Connecting and disconnecting the group's own session are, since that
+// session serves every member.
+export const requireGroupAdmin = Effect.fn("requireGroupAdmin")(function* (
+  did: string,
+  org: string,
+  message: string,
+) {
+  if (!(yield* isAdminOf(did, org))) return yield* new Forbidden({ message });
+});
+
+// disconnectGroup takes org out of this app: it revokes the group's own
+// session (the one an admin connected, which docs and files use), forgets
+// the group as connected, and revokes the session did authorized to manage
+// it with, if any. While the group is connected only an admin may, since
+// the connection serves every member; any admin may, so the group can be
+// reconnected when the one who connected it has left or lost the role.
+// Other members' manage sessions are theirs to revoke and are left alone.
+export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
+  did: string,
+  org: string,
+) {
+  const oauth = yield* OAuth;
+  const db = yield* Database;
+  const connected = yield* Effect.promise(() => isConnectedOrg(db, org));
+  if (connected) {
+    yield* requireGroupAdmin(
+      did,
+      org,
+      "Only an admin of this group can disconnect it.",
+    );
+  }
+  const revoke = (manager?: string) =>
+    Effect.tryPromise(() =>
+      (manager ? oauth.forManager(manager) : oauth).revoke(org),
+    ).pipe(
+      // A session that's already gone is what was asked for.
+      Effect.catch((e) =>
+        Effect.logWarning("revoking group session failed", e),
+      ),
+    );
+  yield* revoke(did);
+  if (connected) {
+    yield* revoke();
+    yield* Effect.promise(() => deleteConnectedOrg(db, org));
+  }
+  yield* Effect.logInfo("group disconnected", { org, by: did });
+});

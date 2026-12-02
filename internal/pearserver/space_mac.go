@@ -31,14 +31,16 @@ type spaceMAC struct {
 func (p *PearServer) requestMAC(
 	w http.ResponseWriter,
 	r *http.Request,
-	cred *authn.CredentialInfo,
+	caller authn.Caller,
 	author syntax.DID,
 	profile string,
 ) (*spaceMAC, bool) {
 	ctx := r.Context()
 	w.Header().Add("Vary", spacecommit.AcceptSignatureHeader)
 	req, err := spacecommit.ParseMACRequest(r.Header, profile)
-	if err == nil && req == nil && cred.Method == authn.ValidatorMethodSpaceCredential {
+	// A caller that identifies no account reads with a space credential.
+	_, identified := caller.Subject()
+	if err == nil && req == nil && !identified {
 		err = fmt.Errorf(
 			"%w: a MAC must be requested with tag %q",
 			spacecommit.ErrInvalidSpaceMAC,

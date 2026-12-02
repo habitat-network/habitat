@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/authn"
+	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -22,7 +24,13 @@ type writerView struct {
 }
 
 func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
-	ts := pearserver_testutil.NewTestServer(t)
+	cred := &authntest.Verifier{}
+	ts := pearserver_testutil.NewTestServer(t,
+		pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: owner}},
+		),
+		pearserver_testutil.WithVerifier(authn.ValidatorMethodSpaceCredential, cred),
+	)
 	store := ts.SpaceStore
 	uri, err := store.CreateSpace(
 		t.Context(),
@@ -32,6 +40,7 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
+	cred.Caller = authn.SpaceCredential{Space: uri}
 	writes := 0
 	put := func() {
 		t.Helper()

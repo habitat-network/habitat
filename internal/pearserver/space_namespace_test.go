@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/authn"
+	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -25,7 +27,13 @@ type typed struct {
 // encode com.atproto.* output types, so $type values in the response match the
 // lexicons the methods are served under.
 func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
-	ts := pearserver_testutil.NewTestServer(t)
+	cred := &authntest.Verifier{}
+	ts := pearserver_testutil.NewTestServer(t,
+		pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: owner}},
+		),
+		pearserver_testutil.WithVerifier(authn.ValidatorMethodSpaceCredential, cred),
+	)
 	spaceURI, err := ts.SpaceStore.CreateSpace(
 		t.Context(),
 		org,
@@ -34,6 +42,8 @@ func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
+	cred.Caller = authn.SpaceCredential{Space: spaceURI}
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), spaceURI, owner))
 	_, _, err = ts.SpaceStore.PutRecord(
 		t.Context(), spaceURI, owner, "network.habitat.note", "k1",
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),

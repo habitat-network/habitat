@@ -54,6 +54,9 @@ type TestServer struct {
 	Server *pearserver.PearServer
 
 	Validator authn.RequestValidator
+	// verifiers authenticate requests to the handlers that ask the caller
+	// what it may do, by method. See WithVerifier.
+	verifiers map[authn.ValidatorMethod]authn.Verifier
 	PermStore perms.Store
 	// CredentialRevocations is where notifyCredentialRevoked stores jtis.
 	CredentialRevocations *authn.CredentialRevocations
@@ -95,6 +98,20 @@ type TestServer struct {
 func WithValidator(validator authn.RequestValidator) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		o.Validator = validator
+	}
+}
+
+// WithVerifier authenticates requests presenting method's credential with
+// verifier, for the handlers that authenticate the caller and then ask it
+// what it may do. Those checks run against the server's real policies. A
+// method given no verifier is not offered; with no verifier at all, every
+// request is an OAuth session of the default owner account.
+func WithVerifier(method authn.ValidatorMethod, verifier authn.Verifier) utils.Opt[TestServer] {
+	return func(o *TestServer) {
+		if o.verifiers == nil {
+			o.verifiers = make(map[authn.ValidatorMethod]authn.Verifier)
+		}
+		o.verifiers[method] = verifier
 	}
 }
 
@@ -174,6 +191,11 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	ts := utils.ResolveOptions(TestServer{}, opts)
 	if ts.Validator == nil {
 		ts.Validator = authntest.NewSuccessValidator(&authn.CredentialInfo{Subject: owner})
+	}
+	if ts.verifiers == nil {
+		ts.verifiers = map[authn.ValidatorMethod]authn.Verifier{
+			authn.ValidatorMethodOAuth: &authntest.Verifier{Caller: authn.Account{DID: owner}},
+		}
 	}
 	if ts.HostKey == nil {
 		key, err := atcrypto.GeneratePrivateKeyK256()
@@ -306,11 +328,18 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	ts.CredentialRevocations = authn.NewCredentialRevocations(
 		kv.Namespace("space_credential_revoked"),
 	)
+	authenticator := authn.NewAuthenticator(
+		authn.NewAccess(enforcer, ps, groups),
+		ts.verifiers[authn.ValidatorMethodOAuth],
+		ts.verifiers[authn.ValidatorMethodServiceAuth],
+		ts.verifiers[authn.ValidatorMethodSpaceCredential],
+	)
 	// Only the fields PearServer reads; the rest of pear's App isn't needed here.
 	ts.Server = pearserver.New(&pearapp.App{
 		Domain:                "pear.example.com",
 		DB:                    ts.DB,
 		Validator:             ts.Validator,
+		Authenticator:         authenticator,
 		CredentialRevocations: ts.CredentialRevocations,
 		DelegationTokensSpent: kv.Namespace("space_delegation_spent"),
 		DefaultDir:            ts.Directory,
