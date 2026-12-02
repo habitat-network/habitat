@@ -35,6 +35,7 @@ func TestServer_GetRepo(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 
 		coll := syntax.NSID("network.habitat.note")
 		_, _, err = store.PutRecord(
@@ -95,6 +96,7 @@ func TestServer_GetRepo(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 
 		var apiErr atclient.ErrorBody
 		code := httpx_testutil.NewTestXRPCClient(t).Query(

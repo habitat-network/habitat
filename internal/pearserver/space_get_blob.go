@@ -12,7 +12,6 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -27,11 +26,15 @@ func (p *PearServer) GetBlob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
-		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(
+		r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential,
+	)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ReadSpace(ctx, spaceURI); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	c, err := cid.Parse(params.Cid)
