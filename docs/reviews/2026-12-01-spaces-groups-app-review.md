@@ -54,6 +54,7 @@ Two reference caveats:
 | §6.5 and §6.2 | #1674 | `orgInput`/`orgFn` replace ~40 hand-written `requireOrg` preambles. `GroupSnapshots` reads roles, memberships and confirmations at most once per request. Members page: confirmation reads 4N→3N, profile fetches 2N→N. App source −124 |
 | §6.6, in part | #1672 (not from this review) | The app's proxy service id is `#atgrp` instead of `#habitat` |
 | §4.3 `listBlobs` | this PR | `com.atproto.space.listBlobs` is registered and served by pear, paged by cid |
+| §5.2 one scope package | this PR | `internal/scope` parses and compares space:, rpc: and include: scopes, on indigo's `auth.ParsePermissionString`, `Permission.ScopeString` and `lexicon.SchemaPermission`. `atgrp`'s parser, `spacescope` and Habitat's legacy `org:` scopes are gone. Malformed scopes are an error from `Parse`/`ParseSet`; `Granted` is the named lenient path for already-accepted tokens and records. Host capability (no moderation, join-request queues or direct admission for group sessions) moved out of the parser into `atgrp`. The legacy `Action` enum and OpenFGA relations remain until §2 |
 
 **Current sizes on main.**
 - Go, non-test lines: `spaces` 4,079 (was 4,302), `pearserver` 7,336 (was 7,376), `atgrp` 3,772, `spacepolicy` 2,143, `opensocial` 1,536.
@@ -103,7 +104,7 @@ None of these depend on an open decision. Items 1 and 2 are the highest payoff.
    - Do it API group by API group, starting with the space handlers. Split `PearServer` into per-area APIs as you go, which also narrows pearserver's dependency on `*spaces.Store`.
    - The single write seam taking a `Session` closes the invite-authorizer gap structurally.
 3. **atgrp (§5.1–5.3).**
-   - Split into `rbac` (pure), `records` and `service`; add one `scope` package for the three scope parsers; type `RoleID` and `Action`.
+   - Split into `rbac` (pure), `records` and `service`; type `RoleID` and `Action`. (The one `scope` package, §5.2, is done.)
    - Settle how transactional consumers take the store: pass a transaction-scoped store, or use adapters. That resolves #1675's follow-up.
 4. **Small correctness follow-ups (each a small PR).**
    - `getSpace` authorization.
@@ -367,6 +368,8 @@ The anti-escalation logic in `writes.go` and `policy.go` is correct and well tes
 `hasRecoveryMember` lists every membership and loads roles per member, and runs before and after every role or membership write (`store.go:434-464`). Cache roles per transaction.
 
 ### 5.2 One scope package
+
+> Done: `internal/scope` (see "Status").
 
 There are three scope parsers and four permission vocabularies:
 

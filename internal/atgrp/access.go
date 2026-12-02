@@ -8,6 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/scope"
 	atgrp_policy "github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -18,7 +19,7 @@ import (
 type Access struct {
 	Member      bool
 	Roles       []string
-	Permissions PermissionSet
+	Permissions scope.Set
 	group       syntax.DID
 	assignable  map[string]bool
 }
@@ -50,7 +51,7 @@ func (s *Store) LoadAccess(ctx context.Context, group, actor syntax.DID) (Access
 	}
 	if actor == group {
 		return Access{
-			Member: true, group: group, Permissions: PermissionSet{all: true},
+			Member: true, group: group, Permissions: scope.All(),
 			assignable: map[string]bool{wildcard: true},
 		}, nil
 	}
@@ -84,8 +85,8 @@ func (s *Store) loadRoles(ctx context.Context, group syntax.DID, ids []string) (
 			return Access{}, err
 		}
 		access.Roles = append(access.Roles, record.Rkey.String())
-		access.Permissions.grants = append(access.Permissions.grants,
-			ParsePermissions(group, role.Permissions).grants...)
+		access.Permissions = access.Permissions.With(
+			groupPermissions(group, role.Permissions).Scopes()...)
 		for _, assignable := range role.CanAssign {
 			if assignable == wildcard || ValidRoleID(assignable) {
 				access.assignable[assignable] = true
@@ -125,9 +126,9 @@ func (a Access) canRecover(members habitat_syntax.SpaceURI, policy spaces.Policy
 		return false
 	}
 	permissions := a.SpacePermissions(members, policy)
-	return permissions.AllowsRecord(members, RoleCollection, "create") &&
-		permissions.AllowsRecord(members, RoleCollection, "update") &&
-		permissions.AllowsRecord(members, MembershipCollection, "update")
+	return permissions.AllowsRecord(members, RoleCollection, scope.ActionCreate) &&
+		permissions.AllowsRecord(members, RoleCollection, scope.ActionUpdate) &&
+		permissions.AllowsRecord(members, MembershipCollection, scope.ActionUpdate)
 }
 
 // PersonalSpaceAccess applies grants for a member acting as themselves. Public
@@ -143,7 +144,7 @@ func (a Access) PersonalSpaceAccess(
 	if !a.Member || space.SpaceAuthority() != a.group {
 		return read, false
 	}
-	if a.Permissions.all {
+	if a.Permissions.IsAll() {
 		return true, true
 	}
 	for _, grant := range policy.Grants {
@@ -161,24 +162,23 @@ func (a Access) PersonalSpaceAccess(
 func (a Access) SpacePermissions(
 	space habitat_syntax.SpaceURI,
 	policy spaces.Policy,
-) PermissionSet {
-	out := a.Permissions
-	out.grants = slices.Clone(out.grants)
-	out.grants = append(out.grants, a.spacePermissions(space, policy)...)
-	return out
+) scope.Set {
+	return a.Permissions.With(a.spacePermissions(space, policy)...)
 }
 
-func (a Access) spacePermissions(space habitat_syntax.SpaceURI, policy spaces.Policy) []permission {
+func (a Access) spacePermissions(
+	space habitat_syntax.SpaceURI, policy spaces.Policy,
+) []scope.Scope {
 	if !a.Member || policy.Type != spaces.PolicyAtgrp || space.SpaceAuthority() != a.group {
 		return nil
 	}
-	var out []permission
+	var out []scope.Scope
 	for _, grant := range policy.Grants {
 		if !slices.Contains(a.Roles, grant.Role) {
 			continue
 		}
-		parsed := ParsePermissions(a.group, grant.Permissions)
-		for _, perm := range parsed.grants {
+		parsed := groupPermissions(a.group, grant.Permissions)
+		for _, perm := range parsed.Scopes() {
 			if bound, ok := bindPolicyPermission(space, perm); ok {
 				out = append(out, bound)
 			}
@@ -187,13 +187,16 @@ func (a Access) spacePermissions(space habitat_syntax.SpaceURI, policy spaces.Po
 	return out
 }
 
-func bindPolicyPermission(space habitat_syntax.SpaceURI, perm permission) (permission, bool) {
-	if perm.resource != "space" || perm.operation == "manage:create" {
-		return permission{}, false
+// bindPolicyPermission narrows a per-space policy's permission to that space.
+// A policy cannot grant RPCs or creating other spaces.
+func bindPolicyPermission(space habitat_syntax.SpaceURI, perm scope.Scope) (scope.Space, bool) {
+	s, ok := perm.(scope.Space)
+	if !ok || s.Manage && s.Action == scope.ActionCreate {
+		return scope.Space{}, false
 	}
-	bound := spacePermission(space, perm.operation)
-	bound.collection = perm.collection
-	return bound, perm.covers(bound)
+	bound := scope.InSpace(space, s.Action, s.Manage)
+	bound.Collection = s.Collection
+	return bound, scope.Covers(s, bound)
 }
 
 // AuthorizeGroupScopes returns the intersection of the requested scopes and
@@ -210,12 +213,12 @@ func (s *Store) AuthorizeGroupScopes(
 	if err != nil || !access.Member {
 		return nil, err
 	}
-	held := access.Permissions
-	wanted := ParsePermissions(group, requested)
-	if slices.ContainsFunc(
-		wanted.grants,
-		func(p permission) bool { return p.resource == "space" },
-	) {
+	held := access.Permissions.Scopes()
+	wanted := groupPermissions(group, requested).Scopes()
+	if slices.ContainsFunc(wanted, func(s scope.Scope) bool {
+		_, ok := s.(scope.Space)
+		return ok
+	}) {
 		// Publishing the policy creates a group-authored record in every
 		// canonical space, even when it is absent from the space index.
 		uris, err := s.spaces.ListSpaces(ctx, group, &group, nil)
@@ -230,18 +233,10 @@ func (s *Store) AuthorizeGroupScopes(
 			if err != nil {
 				return nil, err
 			}
-			held.grants = append(held.grants, access.spacePermissions(uri, policy)...)
+			held = append(held, access.spacePermissions(uri, policy)...)
 		}
 	}
-	allowed := make(map[permission]bool)
-	for _, want := range wanted.grants {
-		for _, grant := range held.grants {
-			if intersection, ok := want.intersect(grant); ok {
-				allowed[intersection] = true
-			}
-		}
-	}
-	scopes := narrowScopes(group, allowed)
+	scopes := narrowScopes(group, scope.Intersect(wanted, held))
 	if slices.Contains(requested, "atproto") {
 		scopes = append([]string{"atproto"}, scopes...)
 	}

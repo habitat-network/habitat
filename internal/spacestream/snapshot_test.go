@@ -8,8 +8,8 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
-	"github.com/habitat-network/habitat/internal/spacescope"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -36,7 +36,7 @@ func TestSnapshotPagesToAPinnedTip(t *testing.T) {
 		log.add(spaceA, syntax.RecordKey(k))
 	}
 	server := NewServer(log, roles, NewBroadcaster(), WithPageSize(2))
-	sub := Subscription{Reader: UserReader{DID: alice, Scope: spacescope.Unrestricted{}}}
+	sub := Subscription{Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}}}
 
 	page, err := server.Snapshot(t.Context(), sub, SnapshotQuery{Limit: 2})
 	require.NoError(t, err)
@@ -69,7 +69,7 @@ func TestSnapshotAuthorizesLikeAStream(t *testing.T) {
 
 	// Pages of unreadable events still advance plannedThroughSeq.
 	page, err := server.Snapshot(t.Context(),
-		Subscription{Reader: UserReader{DID: alice, Scope: spacescope.Unrestricted{}}},
+		Subscription{Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}}},
 		SnapshotQuery{Limit: 1})
 	require.NoError(t, err)
 	require.Equal(t, []string{"3"}, snapshotRkeys(t, page))
@@ -89,7 +89,7 @@ func TestSnapshotAuthorizesLikeAStream(t *testing.T) {
 func TestSnapshotEmptyLogAndAfterTip(t *testing.T) {
 	log := &fakeLog{}
 	server := NewServer(log, &fakeRoles{}, NewBroadcaster())
-	sub := Subscription{Reader: UserReader{DID: alice, Scope: spacescope.Unrestricted{}}}
+	sub := Subscription{Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}}}
 	page, err := server.Snapshot(t.Context(), sub, SnapshotQuery{Limit: 10})
 	require.NoError(t, err)
 	require.Empty(t, page.Events)

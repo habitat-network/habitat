@@ -369,7 +369,9 @@ func TestRolePermissions(t *testing.T) {
 			require.Equal(t, tt.want, got)
 			// Every permission parses: none silently grants nothing.
 			for _, p := range got {
-				require.NotEmpty(t, ParsePermissions(legacyGroup, []string{p}).grants, p)
+				parsed, err := parseGroupScope(legacyGroup, p)
+				require.NoError(t, err, p)
+				require.NotEmpty(t, parsed, p)
 			}
 		})
 	}
