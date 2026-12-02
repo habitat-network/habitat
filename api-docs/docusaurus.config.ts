@@ -67,7 +67,7 @@ const config: Config = {
         redirects: Object.entries({
           "/docs/space-proxy/getting-started": "/docs/quickstart",
           "/docs/rebac": "/docs/concepts/permissions",
-          "/docs/rebac/getting-started": "/docs/guides/set-up-permissions",
+          "/docs/rebac/getting-started": "/docs/concepts/permissions",
           "/docs/rebac/records": "/docs/concepts/permissions",
           "/docs/rebac/endpoints": "/docs/concepts/permissions",
           "/docs/rebac/compatibility": "/docs/concepts/permissions",
