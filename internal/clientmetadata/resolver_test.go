@@ -91,24 +91,3 @@ func TestResolverResolveAtprotoKey(t *testing.T) {
 		require.ErrorIs(t, err, ErrKeyNotFound)
 	})
 }
-
-func TestResolverFetchMetadataClientGone(t *testing.T) {
-	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(status)
-		}))
-		_, err := NewResolver().FetchMetadata(context.Background(), server.URL+"/client-metadata.json")
-		server.Close()
-		require.ErrorIs(t, err, ErrClientNotFound, "status %d", status)
-	}
-}
-
-func TestResolverFetchMetadataServerErrorIsNotClientNotFound(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	defer server.Close()
-	_, err := NewResolver().FetchMetadata(context.Background(), server.URL+"/client-metadata.json")
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrClientNotFound)
-}

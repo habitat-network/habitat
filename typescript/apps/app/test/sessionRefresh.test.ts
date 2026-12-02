@@ -141,39 +141,23 @@ it("keeps using the rotated tokens on later calls", async () => {
   expect(refreshes).toEqual(["refresh-0"]);
 });
 
-// A session pear refuses to refresh for good is no credential at all: the
-// host forgets it, and a group whose own session it was is no longer
-// connected, so the app asks for it to be connected again.
+// A session that fails to refresh is no credential at all: the host forgets
+// it, and a group whose own session it was is disconnected, as if it had
+// never been connected.
 it.each([
   { status: 400, error: "invalid_scope" },
   { status: 401, error: "invalid_client" },
-])(
-  "drops a session whose refresh pear refuses with $error",
-  async (refused) => {
-    const db = getDb(env);
-    await upsertConnectedOrg(db, {
-      orgDid: DID,
-      name: "group",
-      connectedBy: "did:web:admin.test",
-    });
-    refusal = refused;
-    const status = await sessionAgent(env, DID).status();
-    expect(status).toHaveProperty("unavailable");
-    expect(await db.select().from(oauthSessions)).toEqual([]);
-    expect(await isConnectedOrg(db, DID)).toBe(false);
-  },
-);
-
-it("keeps a session whose refresh fails on pear's side", async () => {
+  { status: 500, error: "server_error" },
+])("forgets a session whose refresh fails with $error", async (refused) => {
   const db = getDb(env);
   await upsertConnectedOrg(db, {
     orgDid: DID,
     name: "group",
     connectedBy: "did:web:admin.test",
   });
-  refusal = { status: 500, error: "server_error" };
+  refusal = refused;
   const status = await sessionAgent(env, DID).status();
   expect(status).toHaveProperty("unavailable");
-  expect(await db.select().from(oauthSessions)).toHaveLength(1);
-  expect(await isConnectedOrg(db, DID)).toBe(true);
+  expect(await db.select().from(oauthSessions)).toEqual([]);
+  expect(await isConnectedOrg(db, DID)).toBe(false);
 });

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { OAuthResponseError, type OAuthClient } from "@atproto/oauth-client";
+import type { OAuthClient } from "@atproto/oauth-client";
 import { DrizzleSessionStore } from "internal/oauthClient";
 import { deleteConnectedOrg, getDb } from "@/db";
 import { instanceProxy } from "./habitatClient";
@@ -44,21 +44,26 @@ export class SessionHost extends DurableObject<Env> {
   // restore restores the session, refreshing it if it's about to expire. A
   // restore that fails starts the client over: it dedupes restores through a
   // map of pending promises, and a fresh one is the surest way to be rid of
-  // one that was left behind.
+  // one that was left behind. It also forgets the session: one that can't
+  // be restored is no credential, and signing in again is the way back.
   private async restore() {
     try {
       return await (await this.client).restore(this.did);
     } catch (err) {
       this.client = this.newClient();
-      if (refusedForGood(err)) await this.forget();
+      console.warn("forgetting a session that failed to restore", {
+        did: this.did,
+        manager: this.manager,
+        reason: messageOf(err),
+      });
+      await this.forget();
       throw err;
     }
   }
 
-  // forget drops the session, which can't be used again. A group's own
-  // session is what makes it connected, so the group is disconnected too:
-  // there is no credential left for it, and connecting it again is the way
-  // back.
+  // forget deletes the session's credential. A group's own session is what
+  // makes it connected, so the group is disconnected too, as if it had
+  // never been connected.
   private async forget() {
     const db = getDb(this.env);
     const store = new DrizzleSessionStore(
@@ -119,18 +124,4 @@ export class SessionHost extends DurableObject<Env> {
         : undefined,
     });
   }
-}
-
-// refusedForGood reports whether the authorization server refused the
-// session's refresh in a way that retrying won't change: a 4xx answer, such
-// as invalid_grant (revoked), invalid_client (the app's client_id is gone) or
-// invalid_scope (the scopes it was granted are no longer the app's). A 5xx
-// or a failure to reach it may pass, so the session is kept.
-function refusedForGood(err: unknown): boolean {
-  // The client wraps some refusals (invalid_grant) in a TokenRefreshError.
-  const refusal =
-    err instanceof Error && err.cause instanceof OAuthResponseError
-      ? err.cause
-      : err;
-  return refusal instanceof OAuthResponseError && refusal.status < 500;
 }

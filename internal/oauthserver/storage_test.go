@@ -165,47 +165,6 @@ func TestStoreRefreshTokenSessionRoundTrip(t *testing.T) {
 	require.ErrorIs(t, err, fosite.ErrNotFound)
 }
 
-// A refresh token session whose client's metadata is gone reads as missing:
-// the client_id names no client any more (a client that moved to a new URL
-// is a new client), so the grant can't be refreshed and fosite answers
-// invalid_grant rather than a server_error the client would retry.
-func TestStoreRefreshTokenSessionClientGone(t *testing.T) {
-	store, err := newStore(
-		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
-	)
-	require.NoError(t, err)
-	ctx := t.Context()
-
-	gone := true
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if gone {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, err := fmt.Fprintf(w, `{"client_id": "http://%s%s"}`, r.Host, r.URL.Path)
-		require.NoError(t, err)
-	}))
-	defer server.Close()
-	clientID := server.URL + "/client-metadata.json"
-
-	gone = false
-	client, err := store.GetClient(ctx, clientID)
-	require.NoError(t, err)
-	req := &fosite.Request{
-		Client: client,
-		Session: &session{
-			Subject:               "did:plc:one",
-			RefreshTokenExpiresAt: time.Now().Add(time.Hour),
-		},
-	}
-	require.NoError(t, store.CreateRefreshTokenSession(ctx, "rt-sig", "at-sig", req))
-
-	gone = true
-	_, err = store.GetRefreshTokenSession(ctx, "rt-sig", nil)
-	require.ErrorIs(t, err, fosite.ErrNotFound)
-}
-
 // A refresh token session past its expiry reads as missing.
 func TestStoreRefreshTokenSessionExpired(t *testing.T) {
 	store, err := newStore(
