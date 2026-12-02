@@ -1,6 +1,6 @@
 # Spaces, groups and app: review and simplification plan
 
-Date: 2026-12-01. Scope: pear's implementation of atproto spaces (proposal 0016) and Atmosphere Groups (`org.atgrp`, the opensocial proposal), and `typescript/apps/app`, reviewed against `external/atproto-proposals`, `external/opensocial-proposal`, `external/group-host`, `external/atproto` and `external/effect`.
+Date: 2026-12-01. Scope: pear's implementation of atproto spaces (proposal 0016) and Atmosphere Groups (`org.atgrp`, the opensocial proposal), and `typescript/apps/app`, reviewed against `external/atproto-proposals`, `external/atgrp-spec`, `external/group-host`, `external/atproto` and `external/effect`.
 
 ## Summary
 
@@ -49,10 +49,13 @@ Two reference caveats:
 | §6.1 the app's `groupKind` fork | #1644 (not from this review) | Legacy group support removed from the app |
 | §4.2 one write implementation | #1670 | `applyWrites` is the only write path. `WritePut` is resolved in the transaction, so handlers no longer read before writing. Clear and import are single transactions. Net −188 non-test lines |
 | §4.1 interface half | #1675 | `spaces.Store` is a concrete struct, not a 38-method interface. Small consumers declare 1–4-method interfaces; pearserver and the transactional consumers take `*spaces.Store`. Net −174 lines |
+| §4.1 table split | #1690 | `space_repos` is now only the writer set (always the 32-byte digest, no `Remote` column); the 2048-byte LtHash lives in `space_repo_heads`. A remote writer is a writer row with no head. Data migration included |
+| §4.1 one write call | this PR | `ApplyWrites` decides from the space itself whether it is hosted here (advance the space rev, notify syncers) or elsewhere (enqueue `notifyRepoUpdate`). `ApplyRemoteWrites`, `HostedElsewhere` and `ErrSpaceHostedHere` are gone, and so are the remote/local forks in pearserver and atgrp. Still open: exporting separate `Repos`/`Authority` types (ranked item 6 below) |
 | §7 E4 and E1 | #1671 | One per-request layer (`effect/layers.ts`). A `SpaceReads` service over the `spaceSync` Effect services replaces `withSpaceReader`, so credentials and identities are shared per request. An expired session while minting a delegation now signs the member out. App source net +235, mostly explicit error mapping in `spaceReads.ts` |
 | §6.5 and §6.2 | #1674 | `orgInput`/`orgFn` replace ~40 hand-written `requireOrg` preambles. `GroupSnapshots` reads roles, memberships and confirmations at most once per request. Members page: confirmation reads 4N→3N, profile fetches 2N→N. App source −124 |
 | §6.6, in part | #1672 (not from this review) | The app's proxy service id is `#atgrp` instead of `#habitat` |
 | §4.3 `listBlobs` | this PR | `com.atproto.space.listBlobs` is registered and served by pear, paged by cid |
+| §5.2 one scope package | this PR | `internal/scope` parses and compares space:, rpc: and include: scopes, on indigo's `auth.ParsePermissionString`, `Permission.ScopeString` and `lexicon.SchemaPermission`. `atgrp`'s parser, `spacescope` and Habitat's legacy `org:` scopes are gone. Malformed scopes are an error from `Parse`/`ParseSet`; `Granted` is the named lenient path for already-accepted tokens and records. Host capability (no moderation, join-request queues or direct admission for group sessions) moved out of the parser into `atgrp`. The legacy `Action` enum and OpenFGA relations remain until §2 |
 
 **Current sizes on main.**
 - Go, non-test lines: `spaces` 4,079 (was 4,302), `pearserver` 7,336 (was 7,376), `atgrp` 3,772, `spacepolicy` 2,143, `opensocial` 1,536.
@@ -102,7 +105,7 @@ None of these depend on an open decision. Items 1 and 2 are the highest payoff.
    - Do it API group by API group, starting with the space handlers. Split `PearServer` into per-area APIs as you go, which also narrows pearserver's dependency on `*spaces.Store`.
    - The single write seam taking a `Session` closes the invite-authorizer gap structurally.
 3. **atgrp (§5.1–5.3).**
-   - Split into `rbac` (pure), `records` and `service`; add one `scope` package for the three scope parsers; type `RoleID` and `Action`.
+   - Split into `rbac` (pure), `records` and `service`; type `RoleID` and `Action`. (The one `scope` package, §5.2, is done.)
    - Settle how transactional consumers take the store: pass a transaction-scoped store, or use adapters. That resolves #1675's follow-up.
 4. **Small correctness follow-ups (each a small PR).**
    - `getSpace` authorization.
@@ -120,7 +123,7 @@ None of these depend on an open decision. Items 1 and 2 are the highest payoff.
 Afterwards, or decision-dependent:
 - **Deleting the legacy opensocial model (§2, step 6).** Blocked only by `frontend/` and `brain`, once item 1 is done.
 - **`spacepolicy` owns all policy types (§3.3).** Five kinds now, since relationspace stays.
-- **Storage schema (§4.1 table split and `Remote` row, §4.3 oplog and event tables).** This also fixes per-write revs. Best done after item 1 and §2, with a data migration.
+- **Storage schema (§4.3 oplog and event tables).** This also fixes per-write revs. Best done after item 1 and §2, with a data migration.
 
 ## 1. Correctness issues to fix first
 
@@ -366,6 +369,8 @@ The anti-escalation logic in `writes.go` and `policy.go` is correct and well tes
 `hasRecoveryMember` lists every membership and loads roles per member, and runs before and after every role or membership write (`store.go:434-464`). Cache roles per transaction.
 
 ### 5.2 One scope package
+
+> Done: `internal/scope` (see "Status").
 
 There are three scope parsers and four permission vocabularies:
 

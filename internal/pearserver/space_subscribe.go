@@ -7,7 +7,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacescope"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacestream"
 )
 
@@ -65,10 +65,10 @@ func streamReader(cred *authn.CredentialInfo) (spacestream.Reader, bool) {
 		// however many the user can read.
 		return spacestream.UserReader{
 			DID:   cred.Subject,
-			Scope: spacescope.FromScopes(cred.Scopes, cred.Subject),
+			Scope: scope.Granted(cred.Scopes, cred.Subject),
 		}, true
 	case cred.Subject != "":
-		return spacestream.UserReader{DID: cred.Subject, Scope: spacescope.Unrestricted{}}, true
+		return spacestream.UserReader{DID: cred.Subject, Scope: scope.Unrestricted{}}, true
 	default:
 		return nil, false
 	}

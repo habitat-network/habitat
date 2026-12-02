@@ -10,7 +10,6 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/habitat-network/habitat/internal/httpsig"
-	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 
@@ -83,7 +82,10 @@ type SpaceCredentialAuthMethod struct {
 	revocations *CredentialRevocations
 }
 
-var _ Method = (*SpaceCredentialAuthMethod)(nil)
+var (
+	_ Method   = (*SpaceCredentialAuthMethod)(nil)
+	_ Verifier = (*SpaceCredentialAuthMethod)(nil)
+)
 
 // NewSpaceCredentialAuthMethod verifies space credentials against their
 // authority's DID document, refusing any revoked in revocations.
@@ -109,6 +111,32 @@ func (s *SpaceCredentialAuthMethod) Validate(
 	r *http.Request,
 	scopes ...string,
 ) (*CredentialInfo, bool) {
+	cred, err := s.verify(r)
+	if err != nil {
+		writeVerifyError(r.Context(), w, err)
+		return nil, false
+	}
+	return &CredentialInfo{
+		Space:     cred.Space,
+		Audience:  cred.Audience,
+		Method:    ValidatorMethodSpaceCredential,
+		ExpiresAt: cred.ExpiresAt,
+	}, true
+}
+
+// Authenticate implements [Verifier].
+func (s *SpaceCredentialAuthMethod) Authenticate(r *http.Request) (Caller, error) {
+	cred, err := s.verify(r)
+	if err != nil {
+		return nil, err
+	}
+	return cred, nil
+}
+
+// verify checks the space credential r presents: its authority's signature,
+// its key binding to this request and audience, and that it wasn't revoked.
+// A credential that fails is a rejection; a revocation store failure is not.
+func (s *SpaceCredentialAuthMethod) verify(r *http.Request) (SpaceCredential, error) {
 	ctx := r.Context()
 	claims := jwt.MapClaims{}
 	token, err := jwt.ParseWithClaims(
@@ -120,72 +148,58 @@ func (s *SpaceCredentialAuthMethod) Validate(
 		jwt.WithLeeway(time.Second*10),
 	)
 	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse token", err)
-		return nil, false
+		return SpaceCredential{}, reject(rejectInvalidRequest, "failed to parse token", err)
 	}
 	// A space authority always signs credentials with its #atproto key.
 	if kid := token.Header["kid"]; kid != spaceCredentialKid {
-		httpx.WriteInvalidRequest(
-			ctx, w, "invalid token kid",
+		return SpaceCredential{}, reject(
+			rejectInvalidRequest, "invalid token kid",
 			fmt.Errorf("expected %q, got %v", spaceCredentialKid, kid),
 		)
-		return nil, false
 	}
 	space, err := getSpaceSubj(token.Claims)
 	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "invalid space in token", err)
-		return nil, false
+		return SpaceCredential{}, reject(rejectInvalidRequest, "invalid space in token", err)
 	}
 	issuer, _ /* issuer must exist from verification */ := token.Claims.GetIssuer()
 
 	if issuer != string(space.SpaceAuthority()) {
-		httpx.WriteInvalidRequest(ctx, w, "token issuer does not match space", err)
-		return nil, false
+		return SpaceCredential{}, reject(
+			rejectInvalidRequest, "token issuer does not match space", nil,
+		)
 	}
 
 	audience, err := verifyKeyBinding(r, claims)
 	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "credential key binding", err)
-		return nil, false
+		return SpaceCredential{}, reject(rejectInvalidRequest, "credential key binding", err)
 	}
 	// The signature binds the credential to an audience; it must be the one
 	// this request addresses, or a host given the credential could replay it
 	// against every other host in the space.
 	if want := requestAudience(r, space); audience != want {
-		httpx.WriteUnauthorized(
-			ctx, w, "credential signed for another audience",
+		return SpaceCredential{}, reject(
+			rejectUnauthorized, "credential signed for another audience",
 			fmt.Errorf("audience %q, request addresses %q", audience, want),
 		)
-		return nil, false
 	}
 	jti, _ := claims["jti"].(string)
 	if jti == "" {
-		httpx.WriteInvalidRequest(ctx, w, "space credential has no jti", nil)
-		return nil, false
+		return SpaceCredential{}, reject(
+			rejectInvalidRequest, "space credential has no jti", nil,
+		)
 	}
 	revoked, err := s.revocations.IsRevoked(ctx, space, jti)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("check credential revocation: %w", err))
-		return nil, false
+		return SpaceCredential{}, fmt.Errorf("check credential revocation: %w", err)
 	} else if revoked {
-		httpx.WriteError(
-			ctx,
-			w,
-			"CredentialRevoked",
-			"space credential was revoked",
-			http.StatusUnauthorized,
+		return SpaceCredential{}, reject(
+			rejectRevoked, "space credential was revoked", ErrCredentialRevoked,
 		)
-		return nil, false
 	}
 
 	// exp is required by the parse above.
 	exp, _ := token.Claims.GetExpirationTime()
-	return &CredentialInfo{
-		Space:     space,
-		Audience:  audience,
-		Method:    ValidatorMethodSpaceCredential,
-		ExpiresAt: exp.Time,
-	}, true
+	return SpaceCredential{Space: space, Audience: audience, ExpiresAt: exp.Time}, nil
 }
 
 // verifyKeyBinding enforces the credential's cnf claim: a space credential is

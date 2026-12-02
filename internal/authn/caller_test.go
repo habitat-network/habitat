@@ -1,0 +1,860 @@
+package authn_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/stretchr/testify/require"
+
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/fgastore"
+	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spaces"
+	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+var _ authn.Groups = (*atgrp.Store)(nil)
+
+const (
+	// The people of the test host.
+	admin    syntax.DID = "did:plc:admin"    // created the group: admin and member
+	member   syntax.DID = "did:plc:member"   // holds only the member role
+	roamer   syntax.DID = "did:plc:roamer"   // holds a role reading other authorities' spaces
+	former   syntax.DID = "did:plc:former"   // was an admin, then left
+	alice    syntax.DID = "did:plc:alice"    // owns personal spaces
+	bob      syntax.DID = "did:plc:bob"      // a member of alice's space
+	outsider syntax.DID = "did:plc:outsider" // belongs to nothing
+
+	docsType = syntax.NSID("network.habitat.docs")
+
+	configureMethod = syntax.NSID("network.habitat.llm.addConnection")
+)
+
+// fakeRoles is a [authn.SpaceRoleValidator] holding relationship roles in
+// memory.
+type fakeRoles map[fakeRole]bool
+
+type fakeRole struct {
+	did   syntax.DID
+	space habitat_syntax.SpaceURI
+	role  habitat_syntax.SpaceRole
+}
+
+func (f fakeRoles) CheckUserHasSpaceRole(
+	_ context.Context,
+	did syntax.DID,
+	space habitat_syntax.SpaceURI,
+	role habitat_syntax.SpaceRole,
+) (bool, error) {
+	return f[fakeRole{did, space, role}], nil
+}
+
+// host is a pear host with one group and a few spaces, backed by real
+// stores, and the access rules callers are checked against.
+type host struct {
+	access   *authn.Access
+	enforced *authn.Access // the same rules, with account scopes enforced
+	roles    fakeRoles
+
+	group syntax.DID
+	// Spaces under the group's DID.
+	docs   habitat_syntax.SpaceURI // group policy: only admins are granted
+	shared habitat_syntax.SpaceURI // group policy: members are granted too
+	inbox  habitat_syntax.SpaceURI // memberspace policy, as invite inboxes are
+	// Spaces under alice's DID, all memberspaces.
+	personal habitat_syntax.SpaceURI // bob reads and writes
+	lent     habitat_syntax.SpaceURI // the group's DID reads and writes
+	deleted  habitat_syntax.SpaceURI // created, then deleted
+	missing  habitat_syntax.SpaceURI // never created
+}
+
+func setupHost(t *testing.T) host {
+	t.Helper()
+	ctx := t.Context()
+	db := pear_testutil.NewPearDB(t)
+	fga, err := fgastore.NewMemory(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fga.Close() })
+	store := spaces_testutil.NewTestStore(
+		t,
+		spaces_testutil.WithDB(db),
+		spaces_testutil.WithFGA(fga),
+	)
+	members := memberspace.NewStore(db)
+	groups := atgrp.NewStore(db, store)
+	_, enforcer, err := policies.NewHosted(
+		store, members, perms.NewStore(db, store, fga, nil), managedspace.Disabled{},
+		groups, "did:web:host.example",
+	)
+	require.NoError(t, err)
+
+	hve, err := hive.NewHive("example.com", "pear.example.com", db)
+	require.NoError(t, err)
+	group, err := atgrp.NewProvisioner(db, store, hve).CreateGroup(ctx, atgrp.CreateGroupInput{
+		Handle:  "gardeners",
+		Creator: admin,
+		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+	})
+	require.NoError(t, err)
+
+	// A role whose holders read spaces of any authority, not only the
+	// group's own as the built-in admin role does.
+	_, _, err = store.PutRecord(
+		ctx, atgrp.MembersSpace(group), group, atgrp.RoleCollection, "roamer",
+		spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpRole{
+			DisplayName: "Roamer",
+			Permissions: []string{"space:*?authority=*&action=read"},
+		}),
+	)
+	require.NoError(t, err)
+	for did, roles := range map[syntax.DID][]string{
+		member: {atgrp.MemberRole},
+		roamer: {"roamer"},
+		former: {atgrp.AdminRole, atgrp.MemberRole},
+	} {
+		_, err := groups.CreateMembership(ctx, group, did, roles)
+		require.NoError(t, err)
+	}
+	require.NoError(t, groups.Leave(ctx, group, former))
+
+	h := host{group: group, roles: fakeRoles{}}
+	h.docs, err = groups.CreateSpace(ctx, group, docsType, "docs", spaces.Policy{
+		Type:   spaces.PolicyAtgrp,
+		Grants: []spaces.AtgrpGrant{{Role: atgrp.AdminRole, Read: true, Write: true}},
+	})
+	require.NoError(t, err)
+	h.shared, err = groups.CreateSpace(ctx, group, docsType, "shared", spaces.Policy{
+		Type: spaces.PolicyAtgrp,
+		Grants: []spaces.AtgrpGrant{{
+			Role: atgrp.MemberRole, Read: true, Write: true,
+			Permissions: []string{"space:" + docsType.String() + "?collection=*"},
+		}},
+	})
+	require.NoError(t, err)
+
+	memberspacePolicy := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	create := func(authority syntax.DID, skey habitat_syntax.SpaceKey) habitat_syntax.SpaceURI {
+		uri, err := store.CreateSpace(ctx, authority, "com.example.space", skey, memberspacePolicy)
+		require.NoError(t, err)
+		return uri
+	}
+	h.inbox = create(group, "inbox")
+	h.personal = create(alice, "personal")
+	h.lent = create(alice, "lent")
+	h.deleted = create(alice, "deleted")
+	require.NoError(t, store.DeleteSpace(ctx, h.deleted))
+	h.missing = habitat_syntax.ConstructSpaceURI(alice, "com.example.space", "missing")
+	readWrite := memberspace.Member{Read: true, Write: true}
+	require.NoError(t, members.PutMember(ctx, h.personal, bob, readWrite))
+	require.NoError(t, members.PutMember(ctx, h.lent, group, readWrite))
+
+	h.access = authn.NewAccess(enforcer, h.roles, groups)
+	h.enforced = authn.NewAccess(enforcer, h.roles, groups, authn.EnforceAccountScopes())
+	return h
+}
+
+// The token scopes the tests present. Scopes are parsed as granted by self.
+func granted(self syntax.DID, raws ...string) scope.Set {
+	return scope.Granted(raws, self)
+}
+
+const (
+	readScope  = "space:*?authority=*&action=read"
+	writeScope = "space:*?authority=*&collection=*&action=create&action=update&action=delete"
+	// A space: scope naming no action grants every record action, read
+	// included, so this one names a write to stay a manage-only grant of reads.
+	manageScope = "space:*?authority=*&collection=*&action=delete" +
+		"&manage=create&manage=update&manage=delete"
+)
+
+var rpcScope = "rpc:" + configureMethod.String() + "?aud=*"
+
+func fullScopes(self syntax.DID) scope.Set {
+	return granted(self, "atproto", readScope, writeScope, manageScope, rpcScope)
+}
+
+// question is one thing asked of a caller about a space.
+type question struct {
+	name string
+	// lacking is a full set of token scopes but for the one the question
+	// needs.
+	lacking []string
+	ask     func(ctx context.Context, by authn.Caller, space habitat_syntax.SpaceURI) error
+}
+
+// spaceQuestions are the questions about an existing space, asked of a
+// caller who writes repo.
+func spaceQuestions(repo syntax.DID) []question {
+	manage := func(op authn.ManageOp) func(
+		context.Context, authn.Caller, habitat_syntax.SpaceURI,
+	) error {
+		return func(ctx context.Context, by authn.Caller, space habitat_syntax.SpaceURI) error {
+			return by.ManageSpace(ctx, space, op)
+		}
+	}
+	withoutRead := []string{"atproto", writeScope, manageScope, rpcScope}
+	withoutManage := []string{"atproto", readScope, writeScope, rpcScope}
+	return []question{
+		{
+			name: "read", lacking: withoutRead,
+			ask: func(ctx context.Context, by authn.Caller, space habitat_syntax.SpaceURI) error {
+				return by.ReadSpace(ctx, space)
+			},
+		},
+		{
+			name: "write", lacking: []string{"atproto", readScope, rpcScope},
+			ask: func(ctx context.Context, by authn.Caller, space habitat_syntax.SpaceURI) error {
+				return by.WriteRepo(ctx, space, repo)
+			},
+		},
+		{name: "update", lacking: withoutManage, ask: manage(authn.ManageUpdate)},
+		{name: "delete", lacking: withoutManage, ask: manage(authn.ManageDelete)},
+		{name: "removeWriter", lacking: withoutManage, ask: manage(authn.ManageRemoveWriter)},
+		{name: "members", lacking: withoutManage, ask: manage(authn.ManageMembers)},
+		{name: "getSpace", lacking: withoutRead, ask: manage(authn.ManageGetSpace)},
+	}
+}
+
+func TestGroupSessionIsBoundedByItsAuthorizer(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	full := fullScopes(h.group)
+
+	// Whatever the policy of a space under the group's DID, where the bare
+	// group account would be admitted as the authority.
+	for name, space := range map[string]habitat_syntax.SpaceURI{
+		"group policy space": h.docs,
+		"memberspace":        h.inbox,
+	} {
+		for _, q := range spaceQuestions(h.group) {
+			t.Run(name+"/"+q.name, func(t *testing.T) {
+				ask := func(authorizer syntax.DID, scopes scope.Set) error {
+					return q.ask(ctx, h.access.GroupSession(h.group, authorizer, scopes), space)
+				}
+				require.NoError(t, ask(admin, full), "an admin's session with full scopes")
+				require.ErrorIs(
+					t, ask(member, full), authn.ErrDenied,
+					"a plain member's roles do not allow it, whatever the token says",
+				)
+				require.ErrorIs(
+					t, ask(admin, granted(h.group, q.lacking...)), authn.ErrDenied,
+					"an admin's token without the scope",
+				)
+				require.ErrorIs(
+					t, ask(former, full), authn.ErrDenied, "the authorizer left the group",
+				)
+				require.ErrorIs(t, ask("", full), authn.ErrDenied, "no authorizer")
+				require.ErrorIs(
+					t, ask(h.group, full), authn.ErrDenied,
+					"the group account does not authorize its own session",
+				)
+				require.ErrorIs(
+					t, ask(outsider, full), authn.ErrDenied, "the authorizer never was a member",
+				)
+			})
+		}
+	}
+
+	t.Run("a member whose roles grant nothing cannot read", func(t *testing.T) {
+		// Such a member is still issued a session, carrying only atproto.
+		session := h.access.GroupSession(h.group, member, granted(h.group, "atproto"))
+		for _, space := range []habitat_syntax.SpaceURI{h.docs, h.inbox, h.shared} {
+			require.ErrorIs(t, session.ReadSpace(ctx, space), authn.ErrDenied)
+		}
+		require.ErrorIs(t, session.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
+	})
+
+	t.Run("a space's own grants count for its members", func(t *testing.T) {
+		session := h.access.GroupSession(h.group, member, full)
+		require.NoError(t, session.ReadSpace(ctx, h.shared))
+		require.NoError(t, session.WriteRepo(ctx, h.shared, h.group))
+		require.ErrorIs(
+			t, session.ManageSpace(ctx, h.shared, authn.ManageDelete), authn.ErrDenied,
+		)
+		require.ErrorIs(t, session.ReadSpace(ctx, h.docs), authn.ErrDenied)
+	})
+
+	t.Run("writes only the group's repo", func(t *testing.T) {
+		session := h.access.GroupSession(h.group, admin, full)
+		require.ErrorIs(t, session.WriteRepo(ctx, h.docs, admin), authn.ErrDenied)
+		require.ErrorIs(t, session.WriteRepo(ctx, h.docs, alice), authn.ErrDenied)
+	})
+
+	t.Run("creates spaces only under its group", func(t *testing.T) {
+		fresh := habitat_syntax.ConstructSpaceURI(h.group, docsType, "fresh")
+		create := func(authorizer syntax.DID, scopes scope.Set, space habitat_syntax.SpaceURI) error {
+			return h.access.GroupSession(h.group, authorizer, scopes).
+				ManageSpace(ctx, space, authn.ManageCreate)
+		}
+		require.NoError(t, create(admin, full, fresh))
+		require.ErrorIs(t, create(member, full, fresh), authn.ErrDenied)
+		require.ErrorIs(
+			t, create(admin, granted(h.group, readScope, writeScope), fresh), authn.ErrDenied,
+		)
+		require.ErrorIs(t, create(former, full, fresh), authn.ErrDenied)
+		require.ErrorIs(t, create("", full, fresh), authn.ErrDenied)
+		require.ErrorIs(
+			t,
+			create(admin, full, habitat_syntax.ConstructSpaceURI(alice, docsType, "fresh")),
+			authn.ErrDenied,
+		)
+	})
+
+	t.Run("another authority's space needs its policy, roles and scopes", func(t *testing.T) {
+		// alice's policy admits the group's DID to lent, as any other member.
+		require.NoError(t, h.access.GroupSession(h.group, roamer, full).ReadSpace(ctx, h.lent))
+		require.ErrorIs(
+			t, h.access.GroupSession(h.group, admin, full).ReadSpace(ctx, h.lent),
+			authn.ErrDenied, "the admin role covers only the group's own spaces",
+		)
+		require.ErrorIs(
+			t,
+			h.access.GroupSession(h.group, roamer, granted(h.group, writeScope)).
+				ReadSpace(ctx, h.lent),
+			authn.ErrDenied, "the token lacks read",
+		)
+		require.ErrorIs(
+			t, h.access.GroupSession(h.group, roamer, full).ReadSpace(ctx, h.personal),
+			authn.ErrDenied, "alice's policy does not admit the group there",
+		)
+		require.ErrorIs(
+			t, h.access.GroupSession(h.group, roamer, full).WriteRepo(ctx, h.lent, h.group),
+			authn.ErrDenied, "the role only reads",
+		)
+		// Without the authorizer check, the policy alone would have let the
+		// group's DID in.
+		require.ErrorIs(
+			t, h.access.GroupSession(h.group, former, full).ReadSpace(ctx, h.lent),
+			authn.ErrDenied,
+		)
+	})
+
+	t.Run("missing and deleted spaces are not found", func(t *testing.T) {
+		gone := habitat_syntax.ConstructSpaceURI(h.group, docsType, "gone")
+		session := h.access.GroupSession(h.group, admin, full)
+		require.ErrorIs(t, session.ReadSpace(ctx, gone), authn.ErrSpaceNotFound)
+		require.ErrorIs(t, session.WriteRepo(ctx, gone, h.group), authn.ErrSpaceNotFound)
+		require.ErrorIs(
+			t, session.ManageSpace(ctx, gone, authn.ManageUpdate), authn.ErrSpaceNotFound,
+		)
+		// Someone the group does not answer to learns nothing about it.
+		require.ErrorIs(
+			t, h.access.GroupSession(h.group, former, full).ReadSpace(ctx, gone),
+			authn.ErrDenied,
+		)
+	})
+
+	t.Run("membership and methods", func(t *testing.T) {
+		session := h.access.GroupSession(h.group, admin, full)
+		require.NoError(t, session.GroupMember(ctx, h.group))
+		require.NoError(t, session.GroupMethod(ctx, h.group, configureMethod))
+		require.ErrorIs(t, session.GroupMember(ctx, alice), authn.ErrDenied)
+		require.ErrorIs(t, session.GroupMethod(ctx, alice, configureMethod), authn.ErrDenied)
+
+		require.NoError(t, h.access.GroupSession(h.group, member, full).GroupMember(ctx, h.group))
+		for name, denied := range map[string]authn.GroupSession{
+			"left":            h.access.GroupSession(h.group, former, full),
+			"no authorizer":   h.access.GroupSession(h.group, "", full),
+			"group as itself": h.access.GroupSession(h.group, h.group, full),
+		} {
+			require.ErrorIs(t, denied.GroupMember(ctx, h.group), authn.ErrDenied, name)
+			require.ErrorIs(
+				t, denied.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied, name,
+			)
+		}
+		require.ErrorIs(
+			t,
+			h.access.GroupSession(h.group, member, full).
+				GroupMethod(ctx, h.group, configureMethod),
+			authn.ErrDenied, "a plain member's roles do not grant the method",
+		)
+		require.ErrorIs(
+			t,
+			h.access.GroupSession(h.group, admin, granted(h.group, readScope, writeScope)).
+				GroupMethod(ctx, h.group, configureMethod),
+			authn.ErrDenied, "the token lacks the rpc scope",
+		)
+	})
+
+	t.Run("relationship roles", func(t *testing.T) {
+		for _, role := range []habitat_syntax.SpaceRole{
+			habitat_syntax.SpaceRoleReader, habitat_syntax.SpaceRoleWriter,
+			habitat_syntax.SpaceRoleManager,
+		} {
+			h.roles[fakeRole{h.group, h.inbox, role}] = true
+			hold := func(authorizer syntax.DID, scopes scope.Set) error {
+				return h.access.GroupSession(h.group, authorizer, scopes).
+					HoldRole(ctx, h.inbox, role)
+			}
+			require.NoError(t, hold(admin, full), role)
+			require.ErrorIs(t, hold(member, full), authn.ErrDenied, role)
+			require.ErrorIs(t, hold(former, full), authn.ErrDenied, role)
+			require.ErrorIs(t, hold(admin, granted(h.group, "atproto")), authn.ErrDenied, role)
+		}
+		require.ErrorIs(
+			t,
+			h.access.GroupSession(h.group, admin, full).
+				HoldRole(ctx, h.docs, habitat_syntax.SpaceRoleReader),
+			authn.ErrDenied, "the group holds no role there",
+		)
+	})
+
+	t.Run("identity", func(t *testing.T) {
+		session := h.access.GroupSession(h.group, admin, full)
+		subject, ok := session.Subject()
+		require.True(t, ok)
+		require.Equal(t, h.group, subject)
+		same, ok := session.AsGroupSession()
+		require.True(t, ok)
+		require.Equal(t, admin, same.Authorizer)
+		require.NoError(t, same.ReadSpace(ctx, h.docs))
+	})
+}
+
+func TestAccountIsDecidedBySpacePolicy(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	account := func(did syntax.DID) authn.Account {
+		// A session with no space scopes at all, as most clients hold today.
+		return h.access.Account(did, granted(did, "atproto"))
+	}
+
+	t.Run("authority is admitted to everything", func(t *testing.T) {
+		for _, q := range spaceQuestions(alice) {
+			require.NoError(t, q.ask(ctx, account(alice), h.personal), q.name)
+		}
+	})
+
+	t.Run("member is admitted as the policy says", func(t *testing.T) {
+		require.NoError(t, account(bob).ReadSpace(ctx, h.personal))
+		require.NoError(t, account(bob).WriteRepo(ctx, h.personal, bob))
+		require.NoError(t, account(bob).ManageSpace(ctx, h.personal, authn.ManageGetSpace))
+		require.ErrorIs(
+			t, account(bob).WriteRepo(ctx, h.personal, alice), authn.ErrDenied,
+			"an account writes only its own repo",
+		)
+		for _, op := range []authn.ManageOp{
+			authn.ManageUpdate, authn.ManageDelete, authn.ManageRemoveWriter, authn.ManageMembers,
+		} {
+			require.ErrorIs(t, account(bob).ManageSpace(ctx, h.personal, op), authn.ErrDenied, op)
+		}
+	})
+
+	t.Run("non-member is denied", func(t *testing.T) {
+		for _, q := range spaceQuestions(outsider) {
+			require.ErrorIs(t, q.ask(ctx, account(outsider), h.personal), authn.ErrDenied, q.name)
+		}
+	})
+
+	t.Run("missing and deleted spaces are not found", func(t *testing.T) {
+		for _, q := range spaceQuestions(alice) {
+			err := q.ask(ctx, account(alice), h.missing)
+			require.ErrorIs(t, err, authn.ErrSpaceNotFound, q.name)
+			require.ErrorIs(t, err, spaces.ErrSpaceNotFound, q.name)
+			err = q.ask(ctx, account(alice), h.deleted)
+			require.ErrorIs(t, err, authn.ErrSpaceNotFound, q.name)
+			require.ErrorIs(t, err, spacepolicy.ErrSpaceDeleted, q.name)
+		}
+	})
+
+	t.Run("creates spaces only under its own DID", func(t *testing.T) {
+		require.NoError(t, account(alice).ManageSpace(ctx, h.missing, authn.ManageCreate))
+		require.ErrorIs(
+			t, account(bob).ManageSpace(ctx, h.missing, authn.ManageCreate), authn.ErrDenied,
+		)
+		require.ErrorIs(
+			t, account(alice).ManageSpace(ctx, h.personal, authn.ManageOp(0)), authn.ErrDenied,
+		)
+	})
+
+	t.Run("group spaces follow members' roles", func(t *testing.T) {
+		require.NoError(t, account(admin).ReadSpace(ctx, h.docs))
+		require.NoError(t, account(admin).WriteRepo(ctx, h.docs, admin))
+		require.ErrorIs(t, account(member).ReadSpace(ctx, h.docs), authn.ErrDenied)
+		require.NoError(t, account(member).ReadSpace(ctx, h.shared))
+		require.ErrorIs(t, account(former).ReadSpace(ctx, h.shared), authn.ErrDenied)
+		require.ErrorIs(
+			t, account(admin).ManageSpace(ctx, h.docs, authn.ManageUpdate), authn.ErrDenied,
+			"a group's spaces are managed as the group",
+		)
+	})
+
+	t.Run("a group's bare account is refused", func(t *testing.T) {
+		// A token for the group that names no authorizer is not a person,
+		// and must not inherit the authority's admission.
+		bare := h.access.Account(h.group, fullScopes(h.group))
+		for _, space := range []habitat_syntax.SpaceURI{h.docs, h.inbox} {
+			for _, q := range spaceQuestions(h.group) {
+				require.ErrorIs(t, q.ask(ctx, bare, space), authn.ErrDenied, q.name)
+			}
+		}
+		fresh := habitat_syntax.ConstructSpaceURI(h.group, "com.example.space", "fresh")
+		require.ErrorIs(t, bare.ManageSpace(ctx, fresh, authn.ManageCreate), authn.ErrDenied)
+		require.ErrorIs(t, bare.GroupMember(ctx, h.group), authn.ErrDenied)
+		require.ErrorIs(t, bare.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
+		h.roles[fakeRole{h.group, h.inbox, habitat_syntax.SpaceRoleOwner}] = true
+		require.ErrorIs(
+			t, bare.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleOwner), authn.ErrDenied,
+		)
+		// Elsewhere it is an ordinary account, as alice's policy admits it.
+		require.NoError(t, bare.ReadSpace(ctx, h.lent))
+	})
+
+	t.Run("membership and methods", func(t *testing.T) {
+		require.NoError(t, account(admin).GroupMember(ctx, h.group))
+		require.NoError(t, account(member).GroupMember(ctx, h.group))
+		require.ErrorIs(t, account(former).GroupMember(ctx, h.group), authn.ErrDenied)
+		require.ErrorIs(t, account(outsider).GroupMember(ctx, h.group), authn.ErrDenied)
+		require.NoError(t, account(admin).GroupMethod(ctx, h.group, configureMethod))
+		require.ErrorIs(
+			t, account(member).GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied,
+		)
+		require.ErrorIs(
+			t, account(former).GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied,
+		)
+	})
+
+	t.Run("relationship roles", func(t *testing.T) {
+		h.roles[fakeRole{bob, h.personal, habitat_syntax.SpaceRoleManager}] = true
+		require.NoError(
+			t, account(bob).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleManager),
+		)
+		require.ErrorIs(
+			t, account(bob).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleOwner),
+			authn.ErrDenied,
+		)
+		require.ErrorIs(
+			t, account(outsider).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleManager),
+			authn.ErrDenied,
+		)
+	})
+
+	t.Run("identity", func(t *testing.T) {
+		subject, ok := account(alice).Subject()
+		require.True(t, ok)
+		require.Equal(t, alice, subject)
+		_, ok = account(alice).AsGroupSession()
+		require.False(t, ok)
+	})
+}
+
+func TestAccountScopesAreEnforcedOnlyWhenAsked(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	fresh := habitat_syntax.ConstructSpaceURI(alice, "com.example.space", "fresh")
+
+	// By default the token's scopes are not consulted, as before.
+	bare := h.access.Account(alice, granted(alice, "atproto"))
+	for _, q := range spaceQuestions(alice) {
+		require.NoError(t, q.ask(ctx, bare, h.personal), q.name)
+	}
+	require.NoError(t, bare.ManageSpace(ctx, fresh, authn.ManageCreate))
+	require.NoError(
+		t, h.access.Account(admin, scope.Set{}).GroupMethod(ctx, h.group, configureMethod),
+	)
+
+	// With enforcement, each question needs the scope that covers it.
+	for _, q := range spaceQuestions(alice) {
+		require.NoError(
+			t, q.ask(ctx, h.enforced.Account(alice, fullScopes(alice)), h.personal), q.name,
+		)
+		require.ErrorIs(
+			t, q.ask(ctx, h.enforced.Account(alice, granted(alice, q.lacking...)), h.personal),
+			authn.ErrDenied, q.name,
+		)
+	}
+	require.NoError(
+		t, h.enforced.Account(alice, fullScopes(alice)).ManageSpace(ctx, fresh, authn.ManageCreate),
+	)
+	require.ErrorIs(
+		t,
+		h.enforced.Account(alice, granted(alice, readScope, writeScope)).
+			ManageSpace(ctx, fresh, authn.ManageCreate),
+		authn.ErrDenied,
+	)
+	require.NoError(
+		t,
+		h.enforced.Account(admin, fullScopes(admin)).GroupMethod(ctx, h.group, configureMethod),
+	)
+	require.ErrorIs(
+		t,
+		h.enforced.Account(admin, granted(admin, "atproto")).
+			GroupMethod(ctx, h.group, configureMethod),
+		authn.ErrDenied,
+	)
+	// Scopes never widen what the policy allows.
+	require.ErrorIs(
+		t, h.enforced.Account(outsider, fullScopes(outsider)).ReadSpace(ctx, h.personal),
+		authn.ErrDenied,
+	)
+}
+
+func TestServiceIsTrustedAsItsAccountButNeverManages(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+
+	require.NoError(t, h.access.Service(alice).ReadSpace(ctx, h.personal))
+	require.NoError(t, h.access.Service(alice).WriteRepo(ctx, h.personal, alice))
+	require.NoError(t, h.access.Service(bob).ReadSpace(ctx, h.personal))
+	require.NoError(t, h.access.Service(bob).WriteRepo(ctx, h.personal, bob))
+	require.ErrorIs(t, h.access.Service(bob).WriteRepo(ctx, h.personal, alice), authn.ErrDenied)
+	require.ErrorIs(t, h.access.Service(outsider).ReadSpace(ctx, h.personal), authn.ErrDenied)
+	require.ErrorIs(
+		t, h.access.Service(outsider).WriteRepo(ctx, h.personal, outsider), authn.ErrDenied,
+	)
+	require.ErrorIs(t, h.access.Service(alice).ReadSpace(ctx, h.missing), authn.ErrSpaceNotFound)
+	require.ErrorIs(t, h.access.Service(alice).ReadSpace(ctx, h.deleted), authn.ErrSpaceNotFound)
+
+	t.Run("never manages a space, even as its authority", func(t *testing.T) {
+		for _, op := range []authn.ManageOp{
+			authn.ManageCreate, authn.ManageUpdate, authn.ManageDelete,
+			authn.ManageRemoveWriter, authn.ManageMembers, authn.ManageGetSpace,
+		} {
+			require.ErrorIs(
+				t, h.access.Service(alice).ManageSpace(ctx, h.personal, op), authn.ErrDenied, op,
+			)
+		}
+	})
+
+	t.Run("a group's DID is refused", func(t *testing.T) {
+		// A group session proxied through service auth loses its authorizer.
+		service := h.access.Service(h.group)
+		for _, space := range []habitat_syntax.SpaceURI{h.docs, h.inbox} {
+			require.ErrorIs(t, service.ReadSpace(ctx, space), authn.ErrDenied)
+			require.ErrorIs(t, service.WriteRepo(ctx, space, h.group), authn.ErrDenied)
+		}
+		require.ErrorIs(t, service.GroupMember(ctx, h.group), authn.ErrDenied)
+		require.ErrorIs(t, service.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
+		h.roles[fakeRole{h.group, h.inbox, habitat_syntax.SpaceRoleReader}] = true
+		require.ErrorIs(
+			t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
+		)
+	})
+
+	t.Run("membership, methods and roles", func(t *testing.T) {
+		require.NoError(t, h.access.Service(member).GroupMember(ctx, h.group))
+		require.ErrorIs(t, h.access.Service(former).GroupMember(ctx, h.group), authn.ErrDenied)
+		require.NoError(t, h.access.Service(admin).GroupMethod(ctx, h.group, configureMethod))
+		require.ErrorIs(
+			t, h.access.Service(member).GroupMethod(ctx, h.group, configureMethod),
+			authn.ErrDenied,
+		)
+		require.NoError(t, h.access.Service(admin).ReadSpace(ctx, h.docs))
+		require.ErrorIs(t, h.access.Service(member).ReadSpace(ctx, h.docs), authn.ErrDenied)
+
+		h.roles[fakeRole{bob, h.personal, habitat_syntax.SpaceRoleWriter}] = true
+		require.NoError(
+			t, h.access.Service(bob).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleWriter),
+		)
+		require.ErrorIs(
+			t,
+			h.access.Service(outsider).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleWriter),
+			authn.ErrDenied,
+		)
+	})
+
+	subject, ok := h.access.Service(alice).Subject()
+	require.True(t, ok)
+	require.Equal(t, alice, subject)
+	_, ok = h.access.Service(alice).AsGroupSession()
+	require.False(t, ok)
+}
+
+func TestSpaceCredentialReadsOnlyItsOwnSpace(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	cred := h.access.SpaceCredential(authn.SpaceCredential{Space: h.personal})
+
+	require.NoError(t, cred.ReadSpace(ctx, h.personal))
+	// A credential for another space is denied by name, as the mismatch it is.
+	for _, other := range []habitat_syntax.SpaceURI{h.lent, h.docs} {
+		err := cred.ReadSpace(ctx, other)
+		require.ErrorIs(t, err, authn.ErrDenied)
+		require.ErrorIs(t, err, authn.ErrCredentialMismatch)
+	}
+	for _, q := range spaceQuestions(alice) {
+		if q.name == "read" {
+			continue
+		}
+		err := q.ask(ctx, cred, h.personal)
+		require.ErrorIs(t, err, authn.ErrDenied, q.name)
+		require.NotErrorIs(t, err, authn.ErrCredentialMismatch, q.name)
+	}
+	require.ErrorIs(t, cred.ManageSpace(ctx, h.personal, authn.ManageCreate), authn.ErrDenied)
+	require.ErrorIs(
+		t, cred.HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
+	)
+	require.ErrorIs(t, cred.GroupMember(ctx, h.group), authn.ErrDenied)
+	require.ErrorIs(t, cred.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
+
+	_, ok := cred.Subject()
+	require.False(t, ok, "a space credential identifies no account")
+	_, ok = cred.AsGroupSession()
+	require.False(t, ok)
+}
+
+// TestCallerDeniesWithoutAccessRules checks the callers fail closed: one made
+// as a struct literal, or bound to rules missing a dependency, is denied
+// everything, however complete its identity looks.
+func TestCallerDeniesWithoutAccessRules(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	full := fullScopes(h.group)
+	incomplete := authn.NewAccess(nil, nil, nil)
+
+	callers := map[string]authn.Caller{
+		"zero account":          authn.Account{},
+		"zero group session":    authn.GroupSession{},
+		"zero service":          authn.Service{},
+		"zero space credential": authn.SpaceCredential{},
+
+		"literal account": authn.Account{DID: alice, Scopes: fullScopes(alice)},
+		"literal group session": authn.GroupSession{
+			Group:      h.group,
+			Authorizer: admin,
+			Scopes:     full,
+		},
+		"literal service":          authn.Service{DID: alice},
+		"literal space credential": authn.SpaceCredential{Space: h.personal},
+
+		"incomplete account":       incomplete.Account(alice, fullScopes(alice)),
+		"incomplete group session": incomplete.GroupSession(h.group, admin, full),
+		"incomplete service":       incomplete.Service(alice),
+		"incomplete space credential": incomplete.SpaceCredential(
+			authn.SpaceCredential{Space: h.personal},
+		),
+
+		// Bound, but identifying nobody.
+		"empty account":          h.access.Account("", fullScopes(alice)),
+		"empty group session":    h.access.GroupSession("", "", full),
+		"empty service":          h.access.Service(""),
+		"empty space credential": h.access.SpaceCredential(authn.SpaceCredential{}),
+	}
+	for name, caller := range callers {
+		t.Run(name, func(t *testing.T) {
+			for _, space := range []habitat_syntax.SpaceURI{h.personal, h.docs, ""} {
+				for _, q := range spaceQuestions(alice) {
+					require.ErrorIs(t, q.ask(ctx, caller, space), authn.ErrDenied, q.name)
+				}
+				require.ErrorIs(
+					t, caller.WriteRepo(ctx, space, ""), authn.ErrDenied,
+				)
+				require.ErrorIs(
+					t, caller.ManageSpace(ctx, space, authn.ManageCreate), authn.ErrDenied,
+				)
+				require.ErrorIs(
+					t, caller.HoldRole(ctx, space, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
+				)
+			}
+			for _, group := range []syntax.DID{h.group, ""} {
+				require.ErrorIs(t, caller.GroupMember(ctx, group), authn.ErrDenied)
+				require.ErrorIs(
+					t, caller.GroupMethod(ctx, group, configureMethod), authn.ErrDenied,
+				)
+			}
+		})
+	}
+}
+
+func TestManageOpString(t *testing.T) {
+	names := map[authn.ManageOp]string{
+		authn.ManageCreate: "create", authn.ManageUpdate: "update",
+		authn.ManageDelete: "delete", authn.ManageRemoveWriter: "removeWriter",
+		authn.ManageMembers: "members", authn.ManageGetSpace: "getSpace",
+		authn.ManageOp(0): "unknown",
+	}
+	for op, name := range names {
+		require.Equal(t, name, op.String())
+	}
+}
+
+// failingRules fails every lookup the callers make, as stores that are down
+// do.
+type failingRules struct{}
+
+var errRulesDown = errors.New("rules store is down")
+
+func (failingRules) Authorize(
+	context.Context, spacepolicy.Request,
+) (spacepolicy.Decision, error) {
+	return spacepolicy.Decision{}, errRulesDown
+}
+
+func (failingRules) CheckUserHasSpaceRole(
+	context.Context, syntax.DID, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+) (bool, error) {
+	return false, errRulesDown
+}
+
+func (failingRules) IsGroup(context.Context, syntax.DID) (bool, error) {
+	return false, errRulesDown
+}
+
+func (failingRules) IsMember(context.Context, syntax.DID, syntax.DID) (bool, error) {
+	return false, errRulesDown
+}
+
+func (failingRules) AllowsMethod(
+	context.Context, syntax.DID, syntax.DID, syntax.NSID,
+) (bool, error) {
+	return false, errRulesDown
+}
+
+func (failingRules) SessionPermissions(
+	context.Context, syntax.DID, syntax.DID, scope.Set, habitat_syntax.SpaceURI,
+) (scope.Set, error) {
+	return scope.Set{}, errRulesDown
+}
+
+// TestCallerReportsWhatItCouldNotDecide checks a failed lookup is neither an
+// allowance nor a denial: the caller reports it, for a server error.
+func TestCallerReportsWhatItCouldNotDecide(t *testing.T) {
+	ctx := t.Context()
+	const group = syntax.DID("did:plc:group")
+	space := habitat_syntax.ConstructSpaceURI(alice, "com.example.space", "personal")
+	owned := habitat_syntax.ConstructSpaceURI(group, "com.example.space", "owned")
+	down := authn.NewAccess(failingRules{}, failingRules{}, failingRules{})
+	callers := map[string]authn.Caller{
+		"account":           down.Account(bob, fullScopes(bob)),
+		"authority":         down.Account(alice, fullScopes(alice)),
+		"service":           down.Service(bob),
+		"service authority": down.Service(alice),
+		"group session":     down.GroupSession(group, admin, fullScopes(group)),
+	}
+	for name, caller := range callers {
+		subject, ok := caller.Subject()
+		require.True(t, ok, name)
+		asked := map[string]error{
+			"read":   caller.ReadSpace(ctx, space),
+			"write":  caller.WriteRepo(ctx, space, subject),
+			"role":   caller.HoldRole(ctx, space, habitat_syntax.SpaceRoleReader),
+			"member": caller.GroupMember(ctx, group),
+			"method": caller.GroupMethod(ctx, group, configureMethod),
+		}
+		for question, err := range asked {
+			require.ErrorIs(t, err, errRulesDown, name+" "+question)
+			require.NotErrorIs(t, err, authn.ErrDenied, name+" "+question)
+		}
+	}
+	for _, name := range []string{"account", "authority", "group session"} {
+		err := callers[name].ManageSpace(ctx, space, authn.ManageUpdate)
+		require.ErrorIs(t, err, errRulesDown, name)
+		require.NotErrorIs(t, err, authn.ErrDenied, name)
+	}
+	// Creating under one's own DID asks whether that DID is a group.
+	err := down.Account(group, fullScopes(group)).ManageSpace(ctx, owned, authn.ManageCreate)
+	require.ErrorIs(t, err, errRulesDown)
+	require.NotErrorIs(t, err, authn.ErrDenied)
+}

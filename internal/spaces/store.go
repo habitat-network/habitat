@@ -91,21 +91,31 @@ type blobRef struct {
 	Rkey       syntax.RecordKey             `gorm:"primaryKey"`
 }
 
-// spaceRepo caches a permissioned repo's LtHash so reads (listRepos,
-// listRepoOps commit) don't rescan every record. State is the 2048-byte LtHash
-// buffer, maintained incrementally in the write path (folded in on put, out on
-// delete). Rev tracks the repo's latest write revision. The row outlives the
-// repo's last record: per the spaces proposal a cleared repo stays in the
-// writer set and answers with the empty (all-zero) state at its new rev.
+// spaceRepoHead caches the LtHash of a repo this host holds records for, so
+// reads (listRepoOps, getLatestCommit) don't rescan every record. State is the
+// 2048-byte LtHash buffer, maintained incrementally in the write path (folded
+// in on put, out on delete). Rev is the repo's latest write revision. The row
+// outlives the repo's last record: per the spaces proposal a cleared repo
+// stays in the writer set and answers with the empty (all-zero) state at its
+// new rev.
 //
-// Remote marks a row registered from an inbound notifyWrite rather than a
-// local write: the repo's records live on its own PDS, not in this space's
-// spaceRecord table, so Hash holds the reported commit digest
-// directly rather than the raw LtHash state a local write can fold into. Every
-// call site that reads local record state (RepoSnapshot, ListRepoOps,
-// RepoHead, RepoHeadCommit) must treat a Remote row as holding no local
-// records; only ListRepos, which just reports the repo set and its last-known
-// digest, reads Hash directly for such a row.
+// It is the repo-host side of the proposal's split. A repo whose records live
+// on its own PDS has a [spaceRepo] writer row and no head.
+type spaceRepoHead struct {
+	// SpaceRef holds the parts of Space and is the key
+	SpaceRef  habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
+	Repo      syntax.DID                   `gorm:"primaryKey"`
+	Hash      []byte
+	Rev       syntax.TID
+	UpdatedAt time.Time
+}
+
+// spaceRepo is a space's writer set, the space-host side of the proposal's
+// split: one row per repo that has written into the space, with the commit
+// digest and rev it last reported. Hash is always the 32-byte digest. A writer
+// with no [spaceRepoHead] is a remote writer: its records live on its own PDS,
+// not in this space's spaceRecord table, so local-data reads (RepoSnapshot,
+// ListRepoOps, RepoHead, RepoHeadCommit) hold nothing for it.
 type spaceRepo struct {
 	// SpaceRef holds the parts of Space and is the key
 	SpaceRef habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
@@ -115,13 +125,23 @@ type spaceRepo struct {
 	// SpaceRev is the space revision at this repo's latest write, so listRepos
 	// can return only the repos that changed since a given space revision.
 	SpaceRev syntax.TID
-	Remote   bool
 	// Removed marks a repo the space authority took out of the writer set
 	// with removeWriter. The row is kept as a tombstone so listWriters can
 	// report the removal to syncers; any later write clears it.
 	Removed   bool
 	UpdatedAt time.Time
 	DeletedAt gorm.DeletedAt
+}
+
+// remoteWriter is the SQL condition for a spaceRepo row, aliased alias, whose
+// repo has no local head: a writer whose records live on its own PDS.
+func remoteWriter(alias string) string {
+	return `NOT EXISTS (
+		SELECT 1 FROM space_repo_heads h
+		WHERE h.space_owner = ` + alias + `.space_owner
+			AND h.space_type = ` + alias + `.space_type
+			AND h.space_skey = ` + alias + `.space_skey
+			AND h.repo = ` + alias + `.repo)`
 }
 
 // RepoInfo holds a repo's DID and latest rev within a space
@@ -268,10 +288,7 @@ func (n Notifiers) NotifySpaceDeleted(ctx context.Context, space habitat_syntax.
 }
 
 var (
-	ErrSpaceNotFound = errors.New("space not found")
-	// ErrSpaceHostedHere is returned by ApplyRemoteWrites for a space this
-	// store hosts, whose repos are written through the ordinary paths.
-	ErrSpaceHostedHere     = errors.New("space is hosted here")
+	ErrSpaceNotFound       = errors.New("space not found")
 	ErrSpaceAlreadyExists  = errors.New("space already exists")
 	ErrRecordNotFound      = errors.New("record not found")
 	ErrRecordAlreadyExists = errors.New("record already exists")
@@ -298,8 +315,9 @@ type Store struct {
 }
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
-// delivery. local says which accounts this server hosts, for
-// [Store.ApplyRemoteWrites].
+// delivery. local says which accounts this server hosts: a write to a space
+// this store holds no row for is kept here only when the space's authority is
+// hosted elsewhere.
 func NewStore(
 	db *gorm.DB,
 	notifier Notifier,
@@ -396,19 +414,19 @@ func (s *Store) ListSpaces(
 	// An emptied repo keeps its row, so it stays in the writer set and answers
 	// sync with the empty commit, but an empty repo and a nonexistent one are
 	// equivalent (0016, "Repo lifecycle"): a member holds a repo in a space
-	// only while it has records there. A Remote row's records live on the
+	// only while it has records there. A remote writer's records live on the
 	// repo's own host, so it is listed as written.
 	query := s.db.WithContext(ctx).
 		Model(&spaceRepo{}).
 		Where("repo = ?", member).
-		Where(`remote = ? OR EXISTS (
+		Where(remoteWriter("space_repos") + ` OR EXISTS (
 			SELECT 1 FROM space_records r
 			WHERE r.space_owner = space_repos.space_owner
 				AND r.space_type = space_repos.space_type
 				AND r.space_skey = space_repos.space_skey
 				AND r.repo = space_repos.repo
 				AND r.deleted_at IS NULL
-		)`, true)
+		)`)
 	if filterOwner != nil || filterType != nil {
 		if filterOwner != nil {
 			query = query.Where("space_owner = ?", *filterOwner)
@@ -467,24 +485,6 @@ func (s *Store) spaceHostedElsewhere(
 	return true, nil
 }
 
-// HostedElsewhere reports whether space is one this store holds no row for
-// and whose authority is another host, so its repos are written with
-// ApplyRemoteWrites. A space whose authority is hosted here and that
-// doesn't exist is ErrSpaceNotFound.
-func (s *Store) HostedElsewhere(
-	ctx context.Context,
-	uri habitat_syntax.SpaceURI,
-) (bool, error) {
-	exists, err := s.CheckSpaceExists(ctx, uri)
-	if err != nil {
-		return false, fmt.Errorf("check space exists: %w", err)
-	}
-	if exists {
-		return false, nil
-	}
-	return s.spaceHostedElsewhere(ctx, uri)
-}
-
 // SpaceRev returns the space's current revision, or ErrSpaceNotFound.
 func (s *Store) SpaceRev(
 	ctx context.Context,
@@ -533,31 +533,27 @@ func loadRepoHash(
 	space habitat_syntax.SpaceString,
 	repo syntax.DID,
 ) (spacecommit.LtHash, syntax.TID, bool, error) {
-	var row spaceRepo
-	err := tx.Unscoped().
+	var row spaceRepoHead
+	err := tx.
 		Scopes(habitat_syntax.InSpace(space)).
 		Where("repo = ?", repo).
 		First(&row).
 		Error
-	if errors.Is(err, gorm.ErrRecordNotFound) || row.DeletedAt.Valid {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// No head: the repo was never written here, or is a remote writer
+		// whose records this host doesn't hold. Writes rebuild the state
+		// instead; see loadRepoHashForWrite.
 		return spacecommit.LtHash{}, "", false, nil
 	}
 	if err != nil {
 		return spacecommit.LtHash{}, "", false, err
 	}
-	if row.Remote {
-		// Remote rows hold a reported digest, not a raw LtHash state this
-		// host can fold or serve records against — treat as "holds no local
-		// records" for every local-data read path. Writes rebuild the state
-		// instead; see loadRepoHashForWrite.
-		return spacecommit.LtHash{}, "", false, nil
-	}
 	return spacecommit.Load(row.Hash), row.Rev, true, nil
 }
 
 // loadRepoHashForWrite reads the LtHash state a local write folds into. With
-// no local state cached (no row, or a Remote row, which holds only a digest
-// the repo's own PDS reported), the state is rebuilt from the records this
+// no local state cached (no head, as for a remote writer, which has only a
+// digest its own PDS reported), the state is rebuilt from the records this
 // host holds for the repo. That is the empty state for a repo never written
 // here, but a repo written here before its PDS reported it still has those
 // records, and the commit must cover every record the repo serves.
@@ -584,8 +580,8 @@ func loadRepoHashForWrite(
 	return h, nil
 }
 
-// saveRepoHash persists a repo's LtHash state and rev for a locally-written
-// repo.
+// saveRepoHash persists a locally-written repo's LtHash state and rev as its
+// head, and its digest and rev as its writer row.
 func saveRepoHash(
 	tx *gorm.DB,
 	space habitat_syntax.SpaceString,
@@ -594,21 +590,22 @@ func saveRepoHash(
 	rev syntax.TID,
 	spaceRev syntax.TID,
 ) error {
-	return tx.Save(&spaceRepo{
+	if err := tx.Save(&spaceRepoHead{
 		SpaceRef: habitat_syntax.ToModel(space),
 		Repo:     repo,
 		Hash:     h.State(),
 		Rev:      rev,
-		SpaceRev: spaceRev,
-	}).Error
+	}).Error; err != nil {
+		return err
+	}
+	return saveWriter(tx, space, repo, h.Sum(), rev, spaceRev)
 }
 
-// saveRemoteRepoHash persists a remotely-written repo's reported commit digest
-// and rev, marking the row Remote so local-data reads know not to serve
-// records for it out of this space's own tables.
-func saveRemoteRepoHash(
+// saveWriter persists a repo's reported commit digest and rev in the space's
+// writer set, clearing any removal. A remote writer has only this row.
+func saveWriter(
 	tx *gorm.DB,
-	space habitat_syntax.SpaceURI,
+	space habitat_syntax.SpaceString,
 	repo syntax.DID,
 	digest []byte,
 	rev syntax.TID,
@@ -620,7 +617,6 @@ func saveRemoteRepoHash(
 		Hash:     digest,
 		Rev:      rev,
 		SpaceRev: spaceRev,
-		Remote:   true,
 	}).Error
 }
 
@@ -788,16 +784,10 @@ func (s *Store) listRepos(
 
 	repos := make([]RepoInfo, len(rows))
 	for i, row := range rows {
-		digest := row.Hash
-		if !row.Remote {
-			// Local rows store the raw LtHash state; derive the digest.
-			h := spacecommit.Load(row.Hash)
-			digest = h.Sum()
-		}
 		repos[i] = RepoInfo{
 			DID:      row.Repo,
 			Rev:      string(row.Rev),
-			Hash:     digest,
+			Hash:     row.Hash,
 			SpaceRev: row.SpaceRev,
 			Removed:  row.Removed,
 		}
@@ -856,7 +846,7 @@ func (s *Store) RegisterRemoteWrite(
 		if err != nil {
 			return err
 		}
-		return saveRemoteRepoHash(tx, uri, repo, hash, rev, spaceRev)
+		return saveWriter(tx, uri, repo, hash, rev, spaceRev)
 	})
 	if err != nil {
 		return fmt.Errorf("register remote write: %w", err)
@@ -910,7 +900,7 @@ func (s *Store) ImportWriters(
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return fmt.Errorf("load repo: %w", err)
 			}
-			if err := saveRemoteRepoHash(
+			if err := saveWriter(
 				tx, uri, w.DID, w.Data, w.RepoRev, w.SpaceRev,
 			); err != nil {
 				return fmt.Errorf("save writer %s: %w", w.DID, err)
@@ -944,7 +934,7 @@ func (s *Store) PutRecord(
 ) (habitat_syntax.SpaceRecordURI, *cid.Cid, error) {
 	space := habitat_syntax.ConstructSpaceURI(
 		spaceRef.SpaceAuthority(), spaceRef.SpaceType(), spaceRef.SpaceKey())
-	results, err := s.applyWrites(ctx, "spaces.PutRecord", space, repo, false, batch(Write{
+	results, err := s.applyWrites(ctx, "spaces.PutRecord", space, repo, batch(Write{
 		Action: WritePut, Collection: collection, Rkey: rkey, Value: value,
 	}))
 	if err != nil {
@@ -1340,6 +1330,11 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 			Delete(&spaceRepo{}).Error; err != nil {
 			return err
 		}
+		if err := tx.
+			Scopes(habitat_syntax.InSpace(uri)).
+			Delete(&spaceRepoHead{}).Error; err != nil {
+			return err
+		}
 
 		// Drop the space itself
 		deleteSpace := tx.
@@ -1547,7 +1542,7 @@ func (s *Store) DeleteRecord(
 	collection syntax.NSID,
 	rkey string,
 ) error {
-	_, err := s.applyWrites(ctx, "spaces.DeleteRecord", uri, repo, false, batch(Write{
+	_, err := s.applyWrites(ctx, "spaces.DeleteRecord", uri, repo, batch(Write{
 		Action: WriteDelete, Collection: collection, Rkey: syntax.RecordKey(rkey),
 	}))
 	if errors.Is(err, ErrRecordNotFound) || errors.Is(err, ErrSpaceNotFound) {
@@ -1676,28 +1671,20 @@ func (s *Store) ListBlobCIDs(
 // [ErrRecordNotFound]; a put creates or updates, whichever applies. Each
 // write is assigned its own revision, except one that leaves its record
 // unchanged, and the repo's syncers are notified once, with the final head.
+//
+// The same call writes a repo in a space whose authority is another host.
+// This store then keeps the repo, its commit and its operation log as it
+// does for any repo, but holds no row for the space itself: the space's
+// revision, writer set and syncers belong to its authority, which is told of
+// the repo's new state through the repo-update outbox. A space whose
+// authority is hosted here and that doesn't exist is [ErrSpaceNotFound].
 func (s *Store) ApplyWrites(
 	ctx context.Context,
 	spaceURI habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	writes []Write,
 ) ([]WriteResult, error) {
-	return s.applyWrites(ctx, "spaces.ApplyWrites", spaceURI, repo, false, batch(writes...))
-}
-
-// ApplyRemoteWrites is ApplyWrites for a repo in a space whose authority is
-// another host. This store keeps the repo, its commit and its operation
-// log as it does for any repo, but holds no row for the space itself: the
-// space's revision, writer set and syncers belong to its authority, which
-// the caller notifies of the repo's new state. It returns ErrSpaceHostedHere
-// if the space exists here.
-func (s *Store) ApplyRemoteWrites(
-	ctx context.Context,
-	spaceURI habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	writes []Write,
-) ([]WriteResult, error) {
-	return s.applyWrites(ctx, "spaces.ApplyWrites", spaceURI, repo, true, batch(writes...))
+	return s.applyWrites(ctx, "spaces.ApplyWrites", spaceURI, repo, batch(writes...))
 }
 
 // planWrites returns the writes of a batch. applyWrites calls it inside the
@@ -1715,38 +1702,36 @@ func batch(writes ...Write) planWrites {
 // single put to a repo import, is a batch applied here, under the repo's lock
 // and in one transaction, as one revision of the repo and of its space.
 //
-// A remote batch is one for a space this store holds no row for: it neither
-// advances the space's revision nor tells local syncers, which only exist for
-// spaces hosted here; its authority is told through the repo-update outbox
-// instead. spanName names the trace span after the store method called.
+// A batch for a space this store holds no row for, whose authority is another
+// host, is remote: it neither advances the space's revision nor tells local
+// syncers, which only exist for spaces hosted here; its authority is told
+// through the repo-update outbox instead. spanName names the trace span after
+// the store method called.
 func (s *Store) applyWrites(
 	ctx context.Context,
 	spanName string,
 	spaceURI habitat_syntax.SpaceURI,
 	repo syntax.DID,
-	remote bool,
 	plan planWrites,
 ) (_ []WriteResult, err error) {
 	ctx, span := tracer.Start(ctx, spanName, trace.WithAttributes(
 		telemetry.Space(spaceURI),
 		telemetry.Repo(repo),
-		attribute.Bool("habitat.space.remote", remote),
 	))
 	defer func() { telemetry.End(span, err) }()
-	ok, err := s.CheckSpaceExists(ctx, spaceURI)
+	hosted, err := s.CheckSpaceExists(ctx, spaceURI)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get space: %w", err)
-	} else if remote && ok {
-		return nil, ErrSpaceHostedHere
-	} else if !remote && !ok {
-		return nil, ErrSpaceNotFound
-	} else if remote {
+	}
+	remote := false
+	if !hosted {
 		// A space whose authority is hosted here is ours to hold, so one that
 		// doesn't exist is not found rather than remote.
-		if _, err := s.spaceHostedElsewhere(ctx, spaceURI); err != nil {
+		if remote, err = s.spaceHostedElsewhere(ctx, spaceURI); err != nil {
 			return nil, err
 		}
 	}
+	span.SetAttributes(attribute.Bool("habitat.space.remote", remote))
 
 	var results []WriteResult
 	var headRev syntax.TID
@@ -1923,7 +1908,15 @@ func applyWrite(
 // created by db.Migrate.
 func Models() []any {
 	return []any{
-		&space{}, &spaceRecord{}, &spaceRepo{}, &blobRef{}, &deletedSpace{}, &spaceEventSeq{},
-		&spaceRemoteRecord{}, &spaceRemoteSync{}, &repoUpdate{},
+		&space{},
+		&spaceRecord{},
+		&spaceRepo{},
+		&spaceRepoHead{},
+		&blobRef{},
+		&deletedSpace{},
+		&spaceEventSeq{},
+		&spaceRemoteRecord{},
+		&spaceRemoteSync{},
+		&repoUpdate{},
 	}
 }

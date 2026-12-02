@@ -61,7 +61,7 @@ function ServerPage() {
   });
   const token = watch("token");
   const found = servers.find((s) => s.server.id === serverId);
-  const canConfigure = group.myActions.includes("mcp.configure");
+  const canConfigure = group.can.configureMcp;
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: ["mcp", org] });
   const name = found ? mcpServerDisplay(found.server).name : serverId;

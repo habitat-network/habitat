@@ -9,7 +9,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacecommit"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/utils"
 )
@@ -25,18 +24,22 @@ func (p *PearServer) GetRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cred, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
-		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(
+		r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential,
+	)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ReadSpace(ctx, spaceURI); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	repoDID, ok := httpx.ParseDIDInput(ctx, w, params.Repo, "repo")
 	if !ok {
 		return
 	}
-	mac, ok := p.requestMAC(w, r, cred, repoDID, spacecommit.CommitMACType)
+	mac, ok := p.requestMAC(w, r, caller, repoDID, spacecommit.CommitMACType)
 	if !ok {
 		return
 	}
@@ -63,7 +66,7 @@ func (p *PearServer) GetRepo(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Type", "application/vnd.dasl.star")
 	if _, err := w.Write(starBytes); err != nil {
 		utils.LogAndHTTPError(ctx, w, err, "write star", http.StatusInternalServerError)
 	}

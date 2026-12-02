@@ -1,0 +1,108 @@
+---
+id: configure-search
+slug: /guides/configure-search
+sidebar_label: Configure search
+sidebar_position: 5
+title: Configure search
+---
+
+# Configure search
+
+In this guide we make an app's records searchable across an org, query them from the app, and check that they reach members' AI agents. The example is a meeting-notes app that writes `com.example.notes.meeting` records. For how indexing and permissions work, see [Search & AI context](../concepts/search-and-context.mdx).
+
+Every call goes to `https://pear.habitat.network/xrpc/{nsid}` and carries a bearer token. The examples use `$TOKEN`. Steps 1 and 2 need a token for an org admin: someone whose role holds the `community.configure` action, which admins have by default. `$ORG` is the org's DID.
+
+## 1. See what the org searches today
+
+```bash
+curl "https://pear.habitat.network/xrpc/network.habitat.search.listCollections?org=$ORG" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "collections": [],
+  "defaults": [
+    "network.habitat.docs.markdown",
+    "network.habitat.docs.comment",
+    "network.habitat.docs.commentReply",
+    "network.habitat.drop.file"
+  ]
+}
+```
+
+`defaults` are surfaced for every org. `collections` lists what this org's admins have added. It's empty so far.
+
+## 2. Add your collection
+
+```bash
+curl -X POST https://pear.habitat.network/xrpc/network.habitat.search.addCollection \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{ \"org\": \"$ORG\", \"collection\": \"com.example.notes.meeting\" }"
+```
+
+Adding a collection that's already configured is a no-op, so it's safe to call this every time your app is approved by an org. Your records are already indexed as they're written. This call lets them appear in search results, including records written before you added the collection.
+
+To stop surfacing it later, call `network.habitat.search.removeCollection` with the same body. Default collections can't be removed.
+
+## 3. Search from your app
+
+Use `network.habitat.space.searchRecords` for a search box in your UI. This works with any member's token, and results only include records that member can read.
+
+```bash
+curl -G https://pear.habitat.network/xrpc/network.habitat.space.searchRecords \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "q=pricing decision" \
+  --data-urlencode "org=$ORG" \
+  --data-urlencode "collection=com.example.notes.meeting" \
+  --data-urlencode "limit=10"
+```
+
+```json
+{
+  "records": [
+    {
+      "uri": "at://did:web:pear.habitat.network/space/com.example.notes.team/3lbf2kqhx7c2n/did:plc:alice/com.example.notes.meeting/3lbf3a",
+      "space": "at://did:web:pear.habitat.network/space/com.example.notes.team/3lbf2kqhx7c2n",
+      "cid": "bafyrei...",
+      "value": { "$type": "com.example.notes.meeting", "title": "Q4 pricing review", "body": "..." },
+      "snippet": "agreed on the <mark>pricing</mark> <mark>decision</mark> for enterprise tiers"
+    }
+  ],
+  "cursor": "..."
+}
+```
+
+Useful parameters:
+
+- **`org`** searches every space the org owns that the caller can read, limited to the collections the org surfaces.
+- **`space`** searches a single space instead, such as one team's notes. The org's surfaced collections still apply.
+- **`collection`** (repeatable) and **`repo`** narrow by record type and author.
+- **`snippetLength`** sets about how many words of context each snippet keeps (default 30).
+
+:::caution
+Snippets wrap matches in `<mark></mark>`, but the rest is unescaped record text. Escape it before rendering it as HTML.
+:::
+
+## 4. Check it reaches agents
+
+Once a collection is surfaced, members' agents find it through the org's MCP server. Connect an MCP client to `https://pear.habitat.network/mcp/<org DID or handle>`, sign in, and ask something your notes answer. The agent calls `get_context`, and your records come back alongside results from the org's other data and connected apps.
+
+To see the same mixed results directly, call `network.habitat.mcp.search`:
+
+```bash
+curl -X POST https://pear.habitat.network/xrpc/network.habitat.mcp.search \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{ \"org\": \"$ORG\", \"query\": \"pricing decision\", \"limit\": 10 }"
+```
+
+Each result has a `backend` (`records` for Habitat data, `mcp:<server>/<tool>` for a connected app). The `backends` array shows each source's status. A source marked `not_connected` means the caller hasn't signed in to that app.
+
+## Tips for searchable records
+
+- **Put prose in string fields.** Every human-readable string is indexed, however deeply nested. DIDs, URIs and datetimes are skipped, so there's nothing to annotate.
+- **Attach files as blobs.** PDFs, HTML, Markdown and other text files referenced by a record are searched as part of that record.
+- **Set `updatedAt` or `createdAt`.** These are used to sort and filter by date.
+- **Use spaces for setting search permissions.** Configuring a collection to be surfaced by search in org settings never changes who can read records. Search only returns records the caller can already read.

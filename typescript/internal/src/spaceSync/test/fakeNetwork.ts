@@ -521,13 +521,12 @@ export class FakeNetwork {
         );
         const page = ops.slice(start, start + limit);
         const last = start + limit >= ops.length;
-        const maced = last
-          ? this.macCommit(request, space, did, {
-              corrupt: space.corruptOpsCommits.has(did),
-            })
-          : undefined;
+        // Every page carries the commit, as the lexicon requires.
+        const maced = this.macCommit(request, space, did, {
+          corrupt: space.corruptOpsCommits.has(did),
+        });
         if (maced instanceof Response) return maced;
-        const commit = maced?.commit;
+        const commit = maced.commit;
         const response = json({
           ops: page.map((op) => {
             const current = repo.records.get(`${op.collection}/${op.rkey}`);
@@ -575,7 +574,7 @@ export class FakeNetwork {
         const star = writeRepoStar(maced.commit, records);
         return new HttpResponse(streamFrom(star), {
           headers: {
-            "content-type": "application/octet-stream",
+            "content-type": "application/vnd.dasl.star",
             ...maced.macHeaders,
           },
         });

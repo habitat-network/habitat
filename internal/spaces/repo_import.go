@@ -171,14 +171,7 @@ func (s *Store) ClearRepo(
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 ) error {
-	remote, err := s.HostedElsewhere(ctx, space)
-	if errors.Is(err, ErrSpaceNotFound) {
-		// A space hosted here that doesn't exist holds no records.
-		return nil
-	} else if err != nil {
-		return err
-	}
-	_, err = s.applyWrites(ctx, "spaces.ClearRepo", space, repo, remote,
+	_, err := s.applyWrites(ctx, "spaces.ClearRepo", space, repo,
 		func(tx *gorm.DB) ([]Write, error) {
 			held, err := listRecordPaths(tx, space, repo)
 			if err != nil {
@@ -194,7 +187,10 @@ func (s *Store) ClearRepo(
 			}
 			return writes, nil
 		})
-	if err != nil {
+	if errors.Is(err, ErrSpaceNotFound) {
+		// A space hosted here that doesn't exist holds no records.
+		return nil
+	} else if err != nil {
 		return fmt.Errorf("clear repo: %w", err)
 	}
 	return nil
@@ -221,7 +217,14 @@ func (s *Store) ImportRepo(
 		}
 		incoming[heldRecord{rec.Collection, rec.Rkey}] = struct{}{}
 	}
-	_, err := s.applyWrites(ctx, "spaces.ImportRepo", space, repo, false,
+	// An import moves a repo into a space this host holds, which is imported
+	// first: it never writes a space hosted elsewhere.
+	if hosted, err := s.CheckSpaceExists(ctx, space); err != nil {
+		return fmt.Errorf("check space exists: %w", err)
+	} else if !hosted {
+		return ErrSpaceNotFound
+	}
+	_, err := s.applyWrites(ctx, "spaces.ImportRepo", space, repo,
 		func(tx *gorm.DB) ([]Write, error) {
 			held, err := listRecordPaths(tx, space, repo)
 			if err != nil {

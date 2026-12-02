@@ -98,7 +98,7 @@ function MembersPage() {
   const inviteeDids = useMemo(() => invites.map((i) => i.invitee), [invites]);
   const getInvitee = useHabitatActors(inviteeDids);
   const { data: roles } = useSuspenseQuery(rolesQuery(org));
-  const can = (action: string) => group.myActions.includes(action);
+  const { can } = group;
 
   return (
     <>
@@ -106,7 +106,7 @@ function MembersPage() {
         title="Members"
         description={`${members.length} in ${groupLabel(group)}`}
       >
-        {can("invite") && <InviteDialog org={org} />}
+        {can.invite && <InviteDialog org={org} />}
       </PageHeader>
       <PageBody>
         <Tabs
@@ -148,7 +148,7 @@ function MembersPage() {
                       member={m}
                       isMe={m.did === member.did}
                       roles={roles?.roles ?? []}
-                      canAssign={can("role.assign")}
+                      canAssign={can.assignRoles}
                     />
                   ))}
                 </TableBody>
@@ -158,7 +158,7 @@ function MembersPage() {
           <TabsContent value="invites" className="mt-4">
             {invites.length === 0 ? (
               <EmptyState icon={<MailPlus />} title="No pending invites">
-                {can("invite")
+                {can.invite
                   ? "Invite someone by their handle; they'll see it under Manage organizations."
                   : "Members with the invite permission can invite people here."}
               </EmptyState>

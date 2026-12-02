@@ -34,7 +34,7 @@ func effectiveHost(r *http.Request) string {
 // Does not serve the MintIdentity endpoint.
 type Server struct {
 	hive          hive.Hive
-	directory     *SpaceProxyDirectory
+	directory     *EmailDirectory
 	validator     authn.RequestValidator
 	pdsForwarding *forwarding.PDSForwarding
 }
@@ -42,8 +42,8 @@ type Server struct {
 // NewServer constructs the hive HTTP server. The validator is required to
 // authenticate the caller for endpoints that mint things using the identity's
 // signing key (e.g. com.atproto.server.getServiceAuth). Options configure the
-// identity resolution directory, which serves DID docs with their PDS
-// redirected here except when the identity's real PDS supports spaces.
+// identity resolution directory, which resolves through base and, with
+// WithEmailResolver, also resolves work emails.
 func NewServer(
 	hive hive.Hive,
 	validator authn.RequestValidator,
@@ -51,15 +51,14 @@ func NewServer(
 	domain string,
 	hostKey atcrypto.PrivateKeyExportable,
 	base identity.Directory,
-	opts ...utils.Opt[SpaceProxyDirectory],
+	opts ...utils.Opt[EmailDirectory],
 ) (*Server, error) {
-	directory := NewSpaceProxyDirectory(
+	directory := NewEmailDirectory(
 		// .test handles resolve locally so the frontend can sign in with them
 		// (see login.NewPassthroughProvider).
 		NewTestDirectory(
 			NewWrappedDirectory(hive, base), hostKey, domain,
 		),
-		domain,
 		opts...,
 	)
 	return &Server{

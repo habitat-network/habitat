@@ -58,15 +58,14 @@ func TestServer_SpaceMACs(t *testing.T) {
 	store := ts.SpaceStore
 	// A second server over the same storage that authorizes every request
 	// with a space credential, the way a syncer reads.
+	cred := &authntest.Verifier{}
 	credTS := pearserver_testutil.NewTestServer(t,
 		pearserver_testutil.WithDB(ts.DB),
 		pearserver_testutil.WithFGA(ts.FGA),
 		pearserver_testutil.WithHive(ts.Hive),
 		pearserver_testutil.WithHostKey(ts.HostKey),
 		pearserver_testutil.WithSpaceStore(store),
-		pearserver_testutil.WithValidator(authntest.NewSuccessValidator(&authn.CredentialInfo{
-			Method: authn.ValidatorMethodSpaceCredential,
-		})),
+		pearserver_testutil.WithVerifier(authn.ValidatorMethodSpaceCredential, cred),
 	)
 
 	uri, err := store.CreateSpace(
@@ -77,6 +76,8 @@ func TestServer_SpaceMACs(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
+	cred.Caller = authn.SpaceCredential{Space: uri}
 	_, recordCID, err := store.PutRecord(
 		t.Context(), uri, owner, groupTp, "k1",
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
@@ -139,7 +140,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		w := macCall(t, credTS.Server.ListRepoOps, repoParams(owner), header)
 		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
-		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
+		verifyCommit(t, w, owner, keyShare, secret, &out.Commit)
 	})
 
 	// Every page carries the current commit, so every page is MACed.
@@ -152,7 +153,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		require.NotEmpty(t, out.Cursor)
-		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
+		verifyCommit(t, w, owner, keyShare, secret, &out.Commit)
 	})
 
 	t.Run("getRepo MACs the archive's commit", func(t *testing.T) {

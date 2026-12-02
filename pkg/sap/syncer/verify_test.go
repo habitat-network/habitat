@@ -137,7 +137,7 @@ func (h *macHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := h.commit.ToXRPC()
-	_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: &c})
+	_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: c})
 }
 
 // rotatingDir is a directory whose Purge publishes the next KEM key, as a

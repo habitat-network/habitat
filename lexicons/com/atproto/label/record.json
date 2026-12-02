@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "A label written as a record into a space. Local stand-in for the upstream definition, which the org.atgrp meta and members spaces name as a collection.",
+      "description": "Metadata tag on an atproto resource (eg, repo or record), published as a record in the labeler's repository. Currently ONLY intended to be used in atproto space repos, not the public broadcast repository. For public data, continue to use signed label objects. This guidance may be updated in the future.",
       "key": "tid",
       "record": {
         "type": "object",
@@ -13,7 +13,7 @@
           "uri": {
             "type": "string",
             "format": "uri",
-            "description": "AT URI of the record, repository (account), or other resource that this label applies to."
+            "description": "URI of the record, repository (account), or other resource that this label applies to. Currently only intended for use in the context of atproto spaces."
           },
           "cid": {
             "type": "string",
@@ -24,10 +24,6 @@
             "type": "string",
             "maxLength": 128,
             "description": "The short string name of the value or type of this label."
-          },
-          "neg": {
-            "type": "boolean",
-            "description": "If true, this is a negation label, overwriting a previous label."
           },
           "cts": {
             "type": "string",

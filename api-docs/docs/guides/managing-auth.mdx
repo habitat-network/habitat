@@ -1,0 +1,335 @@
+---
+id: managing-auth
+slug: /guides/managing-auth
+sidebar_label: Manage auth
+sidebar_position: 6
+title: Manage auth
+description: "Two ways to authenticate members across your frontend and backend: service proxying through Habitat, or keeping member credentials on your backend."
+---
+
+# Manage auth for your application
+
+Members sign in to your app with Habitat, but your app will need to also authenticate on the front-end and possibly the back-end if you have one. For a standard web development model with a front-end application and a back-end server, there are two ways to manage authentication:
+
+- **Option 1: Service proxying to back-end requests.** Only the frontend holds the member's Habitat
+  session. Your backend exposes [XRPC](https://atproto.com/specs/xrpc) methods, and the frontend calls them
+  through Habitat, which forwards each request with a signed token that says
+  which member sent it.
+- **Option 2: Credentials on the frontend and backend.** Your backend runs the
+  OAuth flow and stores the member's Habitat session. The browser holds a
+  session cookie for your backend, and your backend calls Habitat as the
+  member.
+
+Option 1 is simpler to run. Your backend never stores tokens, every request
+arrives with a verified member DID, and the browser only talks to Habitat, so
+you don't need CORS or cookies. The tradeoffs are that your routes have to be
+XRPC methods, every call goes through Habitat first, and your backend can only
+act for a member while that member is making a request. Option 2 lets your
+backend call Habitat as a member at any time, for example for background jobs,
+server-side rendering, or work that outlasts a page load, and your routes can
+have any shape. The tradeoff is that your backend has to run the OAuth flow,
+store each member's tokens securely, and manage its own session with the
+browser.
+
+## Option 1: Service proxying
+
+The frontend sends the request to Habitat with an `Atproto-Proxy` header that
+names your backend. Habitat checks the member's session, signs a short-lived
+token on the member's behalf, and forwards the request to your backend. Your
+backend verifies the token and knows which member made the request. This is
+standard AT Protocol service proxying. See the atproto.com docs on
+[service proxying](https://atproto.com/specs/xrpc#service-proxying) and
+[inter-service authentication](https://atproto.com/specs/xrpc#inter-service-authentication-jwt)
+for the full specification.
+
+```
+┌────────────────────┐                      ┌────────────────────┐                      ┌────────────────────┐
+│                    │  1. request          │                    │  2. request          │                    │
+│ Your frontend      │  + OAuth session     │ Habitat            │  + service-auth JWT  │ Your backend       │
+│                    │  + Atproto-Proxy     │                    │                      │                    │
+│                    │─────────────────────►│ checks session,    │─────────────────────►│ verifies JWT,      │
+│                    │  4. response         │ signs JWT          │  3. response         │ handles request    │
+│                    │◄─────────────────────│                    │◄─────────────────────│                    │
+└────────────────────┘                      └────────────────────┘                      └────────────────────┘
+```
+
+Before you start:
+- Your frontend is an OAuth client of Habitat and can sign members in. See
+  [Identities & authentication](../concepts/identity.mdx#oauth).
+- Your backend serves XRPC methods under `/xrpc/<method>`, for example
+  `/xrpc/com.example.myapp.getDashboard`.
+
+### 1. Give your backend a DID
+
+Habitat finds your backend by resolving a DID. The simplest option is a
+`did:web` on your backend's own domain. Serve a DID document at
+`/.well-known/did.json` that lists a service entry pointing at your backend:
+
+```json title="https://api.example.com/.well-known/did.json"
+{
+  "@context": ["https://www.w3.org/ns/did/v1"],
+  "id": "did:web:api.example.com",
+  "service": [
+    {
+      "id": "#myapp",
+      "type": "MyAppService",
+      "serviceEndpoint": "https://api.example.com"
+    }
+  ]
+}
+```
+
+Together, your backend's DID and the service `id` (without the `#`) make up the
+proxy target: `did:web:api.example.com#myapp`. You can choose any service name
+and type. The name just has to match between the DID document and the
+`Atproto-Proxy` header.
+
+:::note
+Habitat keeps the origin of `serviceEndpoint` and the path of the incoming
+request. A request for `/xrpc/com.example.myapp.getDashboard` is forwarded to
+`https://api.example.com/xrpc/com.example.myapp.getDashboard`, so if the
+endpoint has a path of its own, Habitat ignores it.
+:::
+
+### 2. Sign members in on the frontend
+
+Sign members in the same way you do for any other Habitat call. Once the member
+is signed in, you have an OAuth session for Habitat:
+
+```ts
+import { BrowserOAuthClient } from "@atproto/oauth-client-browser";
+import { HabitatIdentityResolver } from "@habitat-network/habitat";
+
+const oauthClient = new BrowserOAuthClient({
+  clientMetadata,
+  identityResolver: new HabitatIdentityResolver(),
+});
+
+const result = await oauthClient.init();
+const session = result?.session; // undefined until the member signs in
+```
+
+### 3. Call your backend through Habitat
+
+Send the request with the session's `fetchHandler`, the same way you'd call a
+Habitat endpoint, and add an `Atproto-Proxy` header naming your backend:
+
+```ts
+const BACKEND = "did:web:api.example.com#myapp";
+
+const res = await session.fetchHandler(
+  "/xrpc/com.example.myapp.getDashboard?team=design",
+  { headers: { "Atproto-Proxy": BACKEND } },
+);
+const dashboard = await res.json();
+```
+
+`POST` works the same way, and Habitat forwards the body as-is:
+
+```ts
+await session.fetchHandler("/xrpc/com.example.myapp.archiveProject", {
+  method: "POST",
+  headers: {
+    "Atproto-Proxy": BACKEND,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({ projectId: "p_123" }),
+});
+```
+
+Habitat sends your backend's response back to the frontend unchanged: the same
+status, headers, and body.
+
+### 4. Verify the request on your backend
+
+The forwarded request has an `Authorization: Bearer <jwt>` header. It's a
+standard AT Protocol service-auth token with these claims:
+
+| Claim | Value |
+| --- | --- |
+| `iss` | The DID of the member who made the request. |
+| `aud` | The proxy target, e.g. `did:web:api.example.com#myapp`. |
+| `lxm` | The method called, e.g. `com.example.myapp.getDashboard`. |
+| `exp` | 60 seconds after the token was issued. |
+| `jti` | A random nonce. |
+
+To verify the token, check that `aud` is your proxy target and that `lxm` is
+the method being served. Then resolve the `iss` DID and check the signature
+against that DID's signing key. Once the token passes, `iss` is the member's
+DID. Use it to look up the member's data and decide what they can do.
+
+#### TypeScript
+
+```ts
+import { IdResolver } from "@atproto/identity";
+import { verifyJwt } from "@atproto/xrpc-server";
+
+const SERVICE = "did:web:api.example.com#myapp";
+const idResolver = new IdResolver();
+
+async function callerDid(req: Request, method: string): Promise<string> {
+  const auth = req.headers.get("authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) throw new Error("missing service auth");
+
+  const payload = await verifyJwt(
+    auth.slice("Bearer ".length),
+    SERVICE, // expected aud
+    method, // expected lxm, e.g. "com.example.myapp.getDashboard"
+    (iss, forceRefresh) => idResolver.did.resolveAtprotoKey(iss, forceRefresh),
+  );
+  return payload.iss; // the member's DID
+}
+```
+
+#### Go
+
+```go
+import (
+	"github.com/bluesky-social/indigo/atproto/auth"
+	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
+)
+
+var validator = &auth.ServiceAuthValidator{
+	Audience: "did:web:api.example.com#myapp",
+	Dir:      identity.DefaultDirectory(),
+}
+
+func callerDID(r *http.Request, method syntax.NSID) (syntax.DID, error) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return "", errors.New("missing service auth")
+	}
+	return validator.Validate(r.Context(), token, &method) // the member's DID
+}
+```
+
+### What Habitat forwards
+
+| Part of the request | What happens |
+| --- | --- |
+| Path and query | Forwarded unchanged to the `serviceEndpoint` origin. Only `/xrpc/` paths are proxied. |
+| Body | Forwarded for `POST`, `PUT`, and `PATCH`. |
+| `Authorization` | Replaced with the service-auth JWT. Your backend never sees the member's OAuth token. |
+| `DPoP`, `Atproto-Proxy` | Removed. A DPoP proof is only valid for Habitat, and removing `Atproto-Proxy` stops the request from being proxied a second time. |
+| Other headers | Forwarded, except hop-by-hop headers. |
+| Response | Returned to the frontend as-is. Habitat handles CORS itself, so it drops any `Access-Control-*` and `Vary` headers your backend sends. |
+
+### Troubleshooting
+
+| Response from Habitat | Cause |
+| --- | --- |
+| `401` | The member's OAuth session is missing or expired. Sign them in again. |
+| `400` `malformed Atproto-Proxy header: missing #` | The header has to be `<did>#<service>`, not a bare DID. |
+| `400` `service "…" not found in DID document` | The service name in the header doesn't match an `id` in your DID document. |
+| `502` | Habitat couldn't resolve your backend's DID, or couldn't reach your backend. Check `/.well-known/did.json` and `serviceEndpoint`. |
+| `401` from your backend | Token verification failed. Check that your expected `aud` matches the header value exactly, including the `#service` part, and that your expected `lxm` matches the method in the path. |
+
+## Option 2: Credentials on the frontend and backend
+
+Your backend is the OAuth client. It runs the sign-in flow, stores the
+member's Habitat session under the member's DID, and gives the browser its own
+session cookie that holds that DID. When the browser calls your backend, the
+backend reads the cookie, loads the member's Habitat session, and calls
+Habitat as the member.
+
+```
+┌────────────────────┐                      ┌────────────────────┐                      ┌────────────────────┐
+│                    │  1. request          │                    │  2. request          │                    │
+│ Your frontend      │  + session cookie    │ Your backend       │  + member's OAuth    │ Habitat            │
+│                    │                      │                    │    session           │                    │
+│                    │─────────────────────►│ loads the member's │─────────────────────►│                    │
+│                    │  4. response         │ Habitat session    │  3. response         │                    │
+│                    │◄─────────────────────│                    │◄─────────────────────│                    │
+└────────────────────┘                      └────────────────────┘                      └────────────────────┘
+```
+
+### 1. Create the OAuth client on your backend
+
+Use `NodeOAuthClient` with Habitat's identity resolver. Habitat treats every
+OAuth client as public, so set `token_endpoint_auth_method` to `"none"`. You
+don't need a client secret or a keyset.
+
+```ts
+import { NodeOAuthClient } from "@atproto/oauth-client-node";
+import { HabitatIdentityResolver } from "@habitat-network/habitat";
+
+export const SCOPE = "atproto transition:generic";
+
+export const oauthClient = new NodeOAuthClient({
+  clientMetadata: {
+    client_id: "https://app.example.com/client-metadata.json",
+    client_name: "My app",
+    client_uri: "https://app.example.com",
+    redirect_uris: ["https://app.example.com/oauth/callback"],
+    scope: SCOPE,
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+    application_type: "web",
+    dpop_bound_access_tokens: true,
+  },
+  identityResolver: new HabitatIdentityResolver(),
+  stateStore, // short-lived state for sign-ins in progress
+  sessionStore, // each member's Habitat session, keyed by DID
+});
+```
+
+Serve `clientMetadata` as JSON at the `client_id` URL.
+
+`sessionStore` holds each member's access and refresh tokens. Keep it in
+durable storage that every backend instance can reach, and encrypt it at rest.
+
+### 2. Sign members in from your backend
+
+Add two routes: one that starts the OAuth flow, and the callback that
+finishes it. When the callback succeeds, save the member's DID in your own
+session cookie. Make the cookie `httpOnly` so the browser's JavaScript can't
+read it.
+
+```ts
+app.get("/login", async (req, res) => {
+  const url = await oauthClient.authorize(String(req.query.handle), {
+    scope: SCOPE,
+  });
+  res.redirect(url.toString());
+});
+
+app.get("/oauth/callback", async (req, res) => {
+  const params = new URLSearchParams(req.url.split("?")[1]);
+  const { session } = await oauthClient.callback(params);
+  req.session.did = session.did; // your own session cookie
+  res.redirect("/");
+});
+```
+
+### 3. Call Habitat as the member
+
+In any route, load the member's Habitat session from their DID and call
+Habitat with it. The client refreshes tokens when it needs to.
+
+```ts
+app.get("/api/space", async (req, res) => {
+  if (!req.session.did) return res.status(401).end();
+
+  const session = await oauthClient.restore(req.session.did);
+  const habitatRes = await session.fetchHandler(
+    `/xrpc/com.atproto.space.getSpace?space=${encodeURIComponent(spaceUri)}`,
+  );
+  res.status(habitatRes.status).json(await habitatRes.json());
+});
+```
+
+`restore` works anywhere your backend has the member's DID, including outside
+a request, such as in a background job. When a member signs out, call
+`oauthClient.revoke(did)` and clear your cookie.
+
+### 4. Call your backend from the frontend
+
+The frontend calls your own routes like any other same-site API. The browser
+sends the session cookie with each request, and the frontend never sees a
+Habitat token.
+
+```ts
+const space = await fetch("/api/space").then((r) => r.json());
+```

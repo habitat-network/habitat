@@ -31,7 +31,12 @@ const commit = /*#__PURE__*/ l.typedObject<Commit>($nsid, "commit", /*#__PURE__*
 export { commit };
 
 /** A repo in the space advanced to a new revision. */
-type RepoWrite = { $type?: "com.atproto.space.defs#repoWrite";"repo":l.DidString;"repoRev":l.TidString;"data":Uint8Array;
+type RepoWrite = { $type?: "com.atproto.space.defs#repoWrite";"repo":l.DidString;"repoRev":l.TidString;
+
+  /**
+   * SHA-256 digest of the repo's LtHash state.
+   */
+  "data":Uint8Array;
 
   /**
    * The space revision at which this update was sequenced.

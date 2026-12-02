@@ -9,7 +9,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacecommit"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -24,11 +23,15 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cred, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
-		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(
+		r, authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential,
+	)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ReadSpace(ctx, spaceURI); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	repoDID, ok := httpx.ParseDIDInput(ctx, w, params.Repo, "repo")
@@ -37,7 +40,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 	}
 	// Required on every page with a space credential, including for a repo
 	// that turns out to have no commit (whose pages carry no MAC).
-	mac, ok := p.requestMAC(w, r, cred, repoDID, spacecommit.CommitMACType)
+	mac, ok := p.requestMAC(w, r, caller, repoDID, spacecommit.CommitMACType)
 	if !ok {
 		return
 	}
@@ -63,12 +66,16 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list repo ops: %w", err))
 		return
 	}
+	// The lexicon requires the commit on every page, so a repo with none
+	// does not exist as far as sync is concerned.
+	if commit == nil {
+		httpx.WriteRepoNotFound(ctx, w, spaces.ErrRepoNotFound)
+		return
+	}
 	// Every page carries the current commit, so every page carries its MAC.
-	if commit != nil {
-		if err := mac.setCommit(w, *commit); err != nil {
-			httpx.WriteServerError(ctx, w, err)
-			return
-		}
+	if err := mac.setCommit(w, *commit); err != nil {
+		httpx.WriteServerError(ctx, w, err)
+		return
 	}
 	// The last page is the one without a cursor. A short page is the last; a
 	// full one may not be, and if it happens to end on the head the next,
@@ -92,9 +99,10 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 			ops[i].Value = rec.Value
 		}
 	}
-	output := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: ops, Cursor: cursor}
-	if commit != nil {
-		output.Commit = new(commit.ToXRPC())
+	output := comatproto.ComAtprotoSpaceListRepoOpsOutput{
+		Ops:    ops,
+		Cursor: cursor,
+		Commit: commit.ToXRPC(),
 	}
 	httpx.WriteJSON(r.Context(), w, output)
 }

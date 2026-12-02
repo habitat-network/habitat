@@ -1,0 +1,217 @@
+package authn
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/telemetry"
+)
+
+// GroupSession is a group's OAuth session, which a member authorized. It
+// acts as Group, and never does more than Authorizer may right now.
+//
+// For every question, reads included and whatever the space's policy type:
+// Authorizer must still be a member of Group, and both the token's scopes
+// and Authorizer's current roles must allow the operation. The space's
+// policy must also admit Group, which it always does for Group's own spaces.
+type GroupSession struct {
+	Group syntax.DID
+	// Authorizer is the member who authorized the session.
+	Authorizer syntax.DID
+	// Scopes are the operations the token grants, the ceiling set from
+	// Authorizer's roles when it was issued.
+	Scopes scope.Set
+
+	access *Access
+}
+
+var _ Caller = GroupSession{}
+
+// Subject implements [Caller].
+func (c GroupSession) Subject() (syntax.DID, bool) { return c.Group, c.Group != "" }
+
+// AsGroupSession implements [Caller].
+func (c GroupSession) AsGroupSession() (GroupSession, bool) { return c, true }
+
+func (c GroupSession) bind(access *Access) Caller {
+	c.access = access
+	return c
+}
+
+func (c GroupSession) spanAttributes() []attribute.KeyValue {
+	return []attribute.KeyValue{telemetry.EndUser(c.Group)}
+}
+
+// permissions returns what the session may do right now in space: what both
+// its token and its authorizer's current roles permit, which is nothing once
+// the authorizer has left the group.
+func (c GroupSession) permissions(
+	ctx context.Context,
+	access *Access,
+	space habitat_syntax.SpaceURI,
+) (scope.Set, error) {
+	if c.Group == "" || c.Authorizer == "" || c.Authorizer == c.Group {
+		return scope.Set{}, denied("the group session names no member who authorized it")
+	}
+	held, err := access.groups.SessionPermissions(ctx, c.Group, c.Authorizer, c.Scopes, space)
+	if err != nil {
+		return scope.Set{}, fmt.Errorf("load group session permissions: %w", err)
+	}
+	return held, nil
+}
+
+// insufficient is the denial of a session whose token and authorizer do not
+// together allow what.
+func (c GroupSession) insufficient(what string) error {
+	return denied(
+		"the session's scopes and the current roles of %s do not both allow %s",
+		c.Authorizer, what,
+	)
+}
+
+// ReadSpace implements [Caller].
+func (c GroupSession) ReadSpace(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if held.ReadAccess(space) != scope.ReadAll {
+		return c.insufficient("reading the space")
+	}
+	return access.policy(ctx, c.Group, space, spacepolicy.ActionRead)
+}
+
+// WriteRepo implements [Caller]. A group session writes only the group's
+// repo. Which records it may write there is checked with the write.
+func (c GroupSession) WriteRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" || repo != c.Group {
+		return denied("a group session writes only the group's repo")
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if !held.WritesIn(space) {
+		return c.insufficient("writing in the space")
+	}
+	return access.policy(ctx, c.Group, space, spacepolicy.ActionWrite)
+}
+
+// ManageSpace implements [Caller]. A group session creates spaces only under
+// its group.
+func (c GroupSession) ManageSpace(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	op ManageOp,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if op == ManageCreate {
+		if space.SpaceAuthority() != c.Group {
+			return denied("a group session creates spaces only under its group")
+		}
+		if !held.AllowsManage(space, scope.ActionCreate) {
+			return c.insufficient("creating the space")
+		}
+		return nil
+	}
+	rule, ok := op.rule()
+	if !ok {
+		return denied("unknown space operation")
+	}
+	if !rule.allowedBy(held, space) {
+		return c.insufficient(op.String() + " on the space")
+	}
+	return access.policy(ctx, c.Group, space, rule.action)
+}
+
+// HoldRole implements [Caller]. The group must hold the relationship role,
+// and the session must be allowed what the role is for: reading for a
+// reader, writing for a writer, and updating the space for the rest.
+func (c GroupSession) HoldRole(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	role habitat_syntax.SpaceRole,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	var allowed bool
+	switch role {
+	case habitat_syntax.SpaceRoleReader:
+		allowed = held.ReadAccess(space) == scope.ReadAll
+	case habitat_syntax.SpaceRoleWriter:
+		allowed = held.WritesIn(space)
+	default:
+		allowed = held.AllowsManage(space, scope.ActionUpdate)
+	}
+	if !allowed {
+		return c.insufficient("acting as " + string(role) + " of the space")
+	}
+	return access.holdsRole(ctx, c.Group, space, role)
+}
+
+// GroupMember implements [Caller]. The session acts for a member of its own
+// group only, while its authorizer remains one.
+func (c GroupSession) GroupMember(ctx context.Context, group syntax.DID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" || group != c.Group {
+		return denied("a group session acts only for its own group")
+	}
+	return access.member(ctx, c.Group, c.Authorizer)
+}
+
+// GroupMethod implements [Caller].
+func (c GroupSession) GroupMethod(
+	ctx context.Context,
+	group syntax.DID,
+	method syntax.NSID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" || group != c.Group {
+		return denied("a group session acts only for its own group")
+	}
+	held, err := c.permissions(ctx, access, "")
+	if err != nil {
+		return err
+	}
+	if !held.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}) {
+		return c.insufficient("calling " + method.String())
+	}
+	return nil
+}

@@ -31,15 +31,17 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodSpaceCredential),
-		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
-	).Validate(w, r); !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodSpaceCredential)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ReadSpace(ctx, spaceURI); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	var since syntax.TID
 	if params.Cursor != "" {
-		var err error
 		since, err = syntax.ParseTID(params.Cursor)
 		if err != nil {
 			httpx.WriteInvalidRequest(ctx, w, "invalid cursor", err)

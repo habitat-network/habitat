@@ -121,7 +121,7 @@ func enqueueRepoUpdate(
 }
 
 // ClaimRepoUpdates leases up to limit due notifyRepoUpdate calls: one per
-// repo written through ApplyRemoteWrites, carrying its newest state. A
+// repo in a space hosted elsewhere, written through ApplyWrites, carrying its newest state. A
 // lease lasts half a minute; the attempt is counted when it is claimed, and
 // an update that has been attempted eight times, or is a day old, is
 // dropped.

@@ -27,15 +27,17 @@ func TestServer_RemoteSpaceRepoServedToItsAuthority(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
 	// A server that authorizes every request with a space credential, the way
 	// the authority reads.
+	inbox := habitat_syntax.ConstructSpaceURI("did:plc:authority", "org.atgrp.inbox", "self")
 	credTS := pearserver_testutil.NewTestServer(t,
 		pearserver_testutil.WithDB(ts.DB),
 		pearserver_testutil.WithFGA(ts.FGA),
 		pearserver_testutil.WithHive(ts.Hive),
 		pearserver_testutil.WithHostKey(ts.HostKey),
 		pearserver_testutil.WithSpaceStore(ts.SpaceStore),
-		pearserver_testutil.WithValidator(authntest.NewSuccessValidator(&authn.CredentialInfo{
-			Method: authn.ValidatorMethodSpaceCredential,
-		})),
+		pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodSpaceCredential,
+			&authntest.Verifier{Caller: authn.SpaceCredential{Space: inbox}},
+		),
 	)
 
 	group, err := ts.Hive.MintIdentity(t.Context(), "remotegroup", "example.com")
@@ -43,9 +45,8 @@ func TestServer_RemoteSpaceRepoServedToItsAuthority(t *testing.T) {
 	groupKEM, err := ts.Hive.KEMKeyForDID(t.Context(), group.DID)
 	require.NoError(t, err)
 
-	inbox := habitat_syntax.ConstructSpaceURI("did:plc:authority", "org.atgrp.inbox", "self")
 	coll := syntax.NSID("org.atgrp.invite")
-	results, err := ts.SpaceStore.ApplyRemoteWrites(t.Context(), inbox, group.DID, []spaces.Write{{
+	results, err := ts.SpaceStore.ApplyWrites(t.Context(), inbox, group.DID, []spaces.Write{{
 		Action:     spaces.WriteCreate,
 		Collection: coll,
 		Rkey:       "k1",

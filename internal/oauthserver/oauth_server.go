@@ -25,6 +25,7 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -57,6 +58,9 @@ const (
 	loginHopsCookie = "login_hops"
 	// loginProofCookie is set only after a provider authenticated the account.
 	loginProofCookie = "login_proof"
+	// creatorHintCookie holds who the create-group page prefills as the
+	// group's creator (see creatorHint).
+	creatorHintCookie = "creator_hint"
 )
 
 // loginHop is the flow a provider redirect was started for.
@@ -304,6 +308,11 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if asksToCreate(requester) && o.groupCreator != nil {
+		if hint := o.creatorHint(r, requester); hint != "" {
+			session.Values[creatorHintCookie] = hint
+		} else {
+			delete(session.Values, creatorHintCookie)
+		}
 		if err := session.Save(r, w); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
@@ -879,7 +888,10 @@ func logError(ctx context.Context, err error) {
 	}
 }
 
-var _ authn.Method = (*OAuthServer)(nil)
+var (
+	_ authn.Method   = (*OAuthServer)(nil)
+	_ authn.Verifier = (*OAuthServer)(nil)
+)
 
 func (o *OAuthServer) CanHandle(r *http.Request) bool {
 	token, err := jwt.ParseSigned(tokenFromRequest(r))
@@ -912,6 +924,27 @@ func (o *OAuthServer) Validate(
 	}
 
 	return credInfo, true
+}
+
+// Authenticate implements [authn.Verifier]: it verifies the request's access
+// token and names who it identifies, a person's own session or a group's
+// session with the member who authorized it. It writes no response.
+func (o *OAuthServer) Authenticate(r *http.Request) (authn.Caller, error) {
+	cred, _, err := o.ValidateRaw(r.Context(), tokenFromRequest(r))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", authn.ErrInvalidToken, err)
+	}
+	if cred.Authorizer != "" {
+		return authn.GroupSession{
+			Group:      cred.Subject,
+			Authorizer: cred.Authorizer,
+			Scopes:     scope.Granted(cred.Scopes, cred.Subject),
+		}, nil
+	}
+	return authn.Account{
+		DID:    cred.Subject,
+		Scopes: scope.Granted(cred.Scopes, cred.Subject),
+	}, nil
 }
 
 func tokenFromRequest(r *http.Request) string {

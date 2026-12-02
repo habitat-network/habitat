@@ -188,7 +188,7 @@ func TestJoinRedeemsAnInviteInAnInboxHostedElsewhere(t *testing.T) {
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 	require.NoError(t, err)
-	results, err := repo.ApplyRemoteWrites(ctx, inbox, group, []spaces.Write{{
+	results, err := repo.ApplyWrites(ctx, inbox, group, []spaces.Write{{
 		Action:     spaces.WriteCreate,
 		Collection: InviteCollection,
 		Rkey:       "3jzfcijpj2z2a",

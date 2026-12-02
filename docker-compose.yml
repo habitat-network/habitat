@@ -3,7 +3,7 @@
 # directory). Only Caddy publishes a host port.
 #
 # Backing services have no profile and always start. App dev servers are
-# grouped into profiles so `moon run chalk:dev` only brings up what it needs.
+# grouped into profiles so `moon run app:dev` only brings up what it needs.
 
 x-dev-env: &devEnv
   HABITAT_DEBUG: 'true'
@@ -116,8 +116,6 @@ services:
         aliases:
           - frontend.local.habitat.network
           - pear.local.habitat.network
-          - chalk.local.habitat.network
-          - drop.local.habitat.network
           - brain.local.habitat.network
           - app.local.habitat.network
           - sap.local.habitat.network
@@ -165,7 +163,7 @@ services:
 
   pear:
     image: *airImage
-    profiles: [pear, sap, frontend, chalk, brain, drop, app]
+    profiles: [pear, sap, frontend, brain, app]
     working_dir: /workspace
     environment: *devEnv
     volumes: *goVolumes
@@ -205,7 +203,7 @@ services:
 
   ngrok:
     image: ngrok/ngrok:3-alpine
-    profiles: [pear, sap, frontend, chalk, brain, drop, app]
+    profiles: [pear, sap, frontend, brain, app]
     env_file:
       - path: ./dev.env
         required: false
@@ -245,9 +243,6 @@ services:
       SAP_SECRET: z42tt1ZWxkfKn5ujwLsELfY7191h4q6UCFjeRGf6tKXaMCnX
       SAP_IDENTITY_RESOLVER: https://pear.local.habitat.network
       SAP_DOMAIN: sap.local.habitat.network
-      # Posts outbox events straight to the dev worker; no secret needed since
-      # nothing outside this Compose network can reach it.
-      SAP_WEBHOOK_URL: http://chalk:5173/webhook/sap
     volumes: *goVolumes
     command:
       - -c
@@ -274,7 +269,7 @@ services:
     build:
       context: ./typescript
       dockerfile: node-dev.Dockerfile
-    profiles: [pear, sap, frontend, chalk, brain, drop, app]
+    profiles: [pear, sap, frontend, brain, app]
     working_dir: /workspace/typescript/apps/pear-pages
     env_file:
       - path: ./dev.env
@@ -297,56 +292,6 @@ services:
       # default and per-worktree ports without needing a derived suffix var.
       VITE_BASE_URL: https://frontend.local.habitat.network:${HABITAT_DEV_PORT:-443}
       HOME_SERVER_DID: did:web:home.local.habitat.network
-    volumes: *appVolumes
-    command: ['pnpm', 'dev']
-    depends_on:
-      pear:
-        condition: service_started
-      caddy:
-        condition: service_healthy
-
-  chalk:
-    build:
-      context: ./typescript
-      dockerfile: node-dev.Dockerfile
-    profiles: [chalk]
-    working_dir: /workspace/typescript/apps/chalk
-    env_file:
-      - path: ./dev.env
-        required: false
-    environment:
-      # Dev-only vars; the dev image writes these to the app's .dev.vars.
-      DEV_VAR_CHALK_SESSION_SECRET: chalk-dev-session-secret-0000000000000000
-      DEV_VAR_CHALK_CREDENTIALS_KEY: WRlpsucNQl8AVO1qNN+T+hzbVtYjdoF21QfF+0uDJSM=
-      DEV_VAR_CHALK_BASE_URL: https://chalk.local.habitat.network:${HABITAT_DEV_PORT:-443}
-      DEV_VAR_CHALK_HABITAT_URL: https://pear.local.habitat.network:${HABITAT_DEV_PORT:-443}
-      VITE_HABITAT_DOMAIN: pear.local.habitat.network
-      # workerd only trusts public CAs plus this bundle, not the keychain.
-      NODE_EXTRA_CA_CERTS: /caddy-ca/root.crt
-    volumes: *appVolumes
-    command: ['pnpm', 'dev']
-    depends_on:
-      pear:
-        condition: service_started
-      caddy:
-        condition: service_healthy
-
-  drop:
-    build:
-      context: ./typescript
-      dockerfile: node-dev.Dockerfile
-    profiles: [drop]
-    working_dir: /workspace/typescript/apps/drop
-    env_file:
-      - path: ./dev.env
-        required: false
-    environment:
-      DEV_VAR_DROP_SESSION_SECRET: drop-dev-session-secret-00000000000000000
-      DEV_VAR_DROP_CREDENTIALS_KEY: drop-dev-credentials-key-000000000000000
-      DEV_VAR_DROP_BASE_URL: https://drop.local.habitat.network:${HABITAT_DEV_PORT:-443}
-      DEV_VAR_DROP_HABITAT_URL: https://pear.local.habitat.network:${HABITAT_DEV_PORT:-443}
-      VITE_HABITAT_DOMAIN: pear.local.habitat.network
-      NODE_EXTRA_CA_CERTS: /caddy-ca/root.crt
     volumes: *appVolumes
     command: ['pnpm', 'dev']
     depends_on:

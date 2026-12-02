@@ -3,7 +3,7 @@
 // subscriber may read, so apps follow permissioned data without each running
 // their own sync of every space and repo.
 //
-// It is modeled on Jetstream (external/jetstream, internal/subscribe), adapted
+// It is modeled on Jetstream (external/jetstream-spaces), adapted
 // to spaces' permissioned data:
 //
 //   - The log is the spaces store's event log ([spaces.Store.ListEvents]):
@@ -43,9 +43,9 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
-	"github.com/habitat-network/habitat/internal/spacescope"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -84,7 +84,7 @@ type Reader interface {
 // read_self narrows a space to the user's own records.
 type UserReader struct {
 	DID   syntax.DID
-	Scope spacescope.Limit
+	Scope scope.Limit
 }
 
 // SpaceCredentialReader is a stream authenticated with a space credential. It
@@ -349,8 +349,8 @@ func (a *accessCache) allows(ctx context.Context, event spaces.Event) (bool, err
 	case SpaceCredentialReader:
 		return space == reader.Space, nil
 	case UserReader:
-		scope := reader.Scope.ReadAccess(space)
-		if scope == spacescope.ReadNone {
+		access := reader.Scope.ReadAccess(space)
+		if access == scope.ReadNone {
 			return false, nil
 		}
 		if _, ok := event.(spaces.SpaceDeletedEvent); ok {
@@ -361,7 +361,7 @@ func (a *accessCache) allows(ctx context.Context, event spaces.Event) (bool, err
 				slices.Contains(a.sub.Query.Filter.Spaces, space), nil
 		}
 		if commit, ok := event.(spaces.CommitEvent); ok &&
-			scope == spacescope.ReadSelf && commit.Repo != reader.DID {
+			access == scope.ReadSelf && commit.Repo != reader.DID {
 			return false, nil
 		}
 		ok, cached := a.spaces[space]

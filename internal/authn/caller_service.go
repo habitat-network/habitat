@@ -1,0 +1,118 @@
+package authn
+
+import (
+	"context"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/telemetry"
+)
+
+// Service is atproto service auth: a request DID signed, usually through its
+// PDS proxying the account's call. It carries no scopes.
+//
+// A service caller is trusted as its DID's account for what service auth is
+// accepted for today: reading and writing spaces as the space's policy
+// allows, relationship roles, and group membership and methods. It never
+// manages a space, which only OAuth sessions do, and a group's DID is
+// refused wherever it would act as a space's authority or as its own
+// member: service auth names no member who authorized it.
+type Service struct {
+	DID syntax.DID
+
+	access *Access
+}
+
+var _ Caller = Service{}
+
+// Subject implements [Caller].
+func (c Service) Subject() (syntax.DID, bool) { return c.DID, c.DID != "" }
+
+// AsGroupSession implements [Caller].
+func (Service) AsGroupSession() (GroupSession, bool) { return GroupSession{}, false }
+
+func (c Service) bind(access *Access) Caller {
+	c.access = access
+	return c
+}
+
+func (c Service) spanAttributes() []attribute.KeyValue {
+	return []attribute.KeyValue{telemetry.EndUser(c.DID)}
+}
+
+// ReadSpace implements [Caller].
+func (c Service) ReadSpace(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
+		return err
+	}
+	return access.policy(ctx, c.DID, space, spacepolicy.ActionRead)
+}
+
+// WriteRepo implements [Caller]. A service writes only its own DID's repo.
+func (c Service) WriteRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" || repo != c.DID {
+		return denied("a service writes only its own repo")
+	}
+	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
+		return err
+	}
+	return access.policy(ctx, c.DID, space, spacepolicy.ActionWrite)
+}
+
+// ManageSpace implements [Caller]. Spaces are managed only through OAuth
+// sessions.
+func (c Service) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp) error {
+	if _, err := c.access.ready(); err != nil {
+		return err
+	}
+	return denied("service auth does not manage spaces")
+}
+
+// HoldRole implements [Caller].
+func (c Service) HoldRole(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	role habitat_syntax.SpaceRole,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
+		return err
+	}
+	return access.holdsRole(ctx, c.DID, space, role)
+}
+
+// GroupMember implements [Caller].
+func (c Service) GroupMember(ctx context.Context, group syntax.DID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	return access.member(ctx, group, c.DID)
+}
+
+// GroupMethod implements [Caller].
+func (c Service) GroupMethod(ctx context.Context, group syntax.DID, method syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	return access.method(ctx, group, c.DID, method)
+}
