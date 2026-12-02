@@ -204,8 +204,20 @@ function OrganizationsPage() {
                       ) : (
                         groupLabel(g)
                       )}
-                      <Badge variant={g.connected ? "default" : "outline"}>
-                        {g.connected ? "Connected" : "Not connected"}
+                      <Badge
+                        variant={
+                          g.connected
+                            ? "default"
+                            : g.needsReconnect
+                              ? "destructive"
+                              : "outline"
+                        }
+                      >
+                        {g.connected
+                          ? "Connected"
+                          : g.needsReconnect
+                            ? "Needs reconnecting"
+                            : "Not connected"}
                       </Badge>
                     </ItemTitle>
                     <ItemDescription className="break-all">
@@ -213,22 +225,21 @@ function OrganizationsPage() {
                     </ItemDescription>
                   </ItemContent>
                   <ItemActions>
-                    {g.connected ? (
-                      g.connectedByMe && (
-                        <Button
-                          variant="outline"
-                          disabled={disconnect.isPending}
-                          onClick={() => disconnect.mutate(g.did)}
-                        >
-                          Disconnect
-                        </Button>
-                      )
-                    ) : (
+                    {!g.connected && (
                       <Button
                         disabled={connect.isPending}
                         onClick={() => connect.mutate(g.did)}
                       >
-                        Connect
+                        {g.needsReconnect ? "Reconnect" : "Connect"}
+                      </Button>
+                    )}
+                    {(g.connected || g.needsReconnect) && g.connectedByMe && (
+                      <Button
+                        variant="outline"
+                        disabled={disconnect.isPending}
+                        onClick={() => disconnect.mutate(g.did)}
+                      >
+                        Disconnect
                       </Button>
                     )}
                     <Button
