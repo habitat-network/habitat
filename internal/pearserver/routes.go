@@ -14,24 +14,8 @@ func (p *PearServer) registerRoutes() {
 		Methods(http.MethodGet)
 	p.router.HandleFunc("/xrpc/network.habitat.repo.uploadBlob", p.UploadBlob)
 
-	// Opensocial
-	p.router.HandleFunc("/xrpc/network.habitat.opensocial.createOrg", p.CreateOrg)
+	// Groups
 	p.router.HandleFunc("/xrpc/network.habitat.group.createGroup", p.CreateGroup)
-	p.router.HandleFunc("/xrpc/network.habitat.opensocial.getProfiles", p.GetProfiles)
-	p.router.HandleFunc("/xrpc/community.opensocial.updateProfile", p.UpdateProfile)
-	p.router.HandleFunc("/xrpc/community.opensocial.uploadImage", p.UploadImage)
-	p.router.HandleFunc("/xrpc/community.opensocial.createInvite", p.CreateInvite)
-	p.router.HandleFunc("/xrpc/community.opensocial.listInvites", p.ListInvites)
-	p.router.HandleFunc("/xrpc/community.opensocial.listPendingInvites", p.ListPendingInvites)
-	p.router.HandleFunc("/xrpc/community.opensocial.revokeInvite", p.RevokeInvite)
-	p.router.HandleFunc("/xrpc/community.opensocial.requestJoin", p.RequestJoin)
-	p.router.HandleFunc("/xrpc/community.opensocial.createSpace", p.CreateOpensocialSpace)
-	p.router.HandleFunc("/xrpc/community.opensocial.updateSpace", p.UpdateOpensocialSpace)
-	p.router.HandleFunc("/xrpc/community.opensocial.putRole", p.PutRole)
-	p.router.HandleFunc("/xrpc/community.opensocial.deleteRole", p.DeleteRole)
-	p.router.HandleFunc("/xrpc/community.opensocial.updatePermissions", p.UpdatePermissions)
-	p.router.HandleFunc("/xrpc/community.opensocial.assignRoles", p.AssignRoles)
-	p.router.HandleFunc("/xrpc/community.opensocial.ejectMember", p.EjectMember)
 
 	// Atmosphere Groups
 	p.router.HandleFunc("/xrpc/org.atgrp.requestJoin", p.AtgrpRequestJoin)

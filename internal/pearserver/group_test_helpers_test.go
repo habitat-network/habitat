@@ -8,7 +8,10 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/authn"
+	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // newTestGroup creates an org.atgrp group in ts's stores with creator as its
@@ -37,4 +40,50 @@ func admitToGroup(
 	require.NoError(t, atgrp.NewStore(ts.DB, ts.SpaceStore).Admit(
 		t.Context(), syntax.DID(group), member,
 	))
+}
+
+// newTestServer returns a TestServer authenticating did as a caller
+// reaching the ODS through Atproto-Proxy, i.e. via a service-auth token.
+func newTestServer(t *testing.T, did syntax.DID) *pearserver_testutil.TestServer {
+	t.Helper()
+	return newTestServerAs(t, nil, did, authn.ValidatorMethodServiceAuth)
+}
+
+// newTestServerAs returns a TestServer authenticating did with the given
+// auth method, for the endpoints that treat the two differently. When ts is
+// non-nil the returned server shares ts's backing stores, so state written
+// through either is visible to the other; otherwise it gets fresh ones.
+func newTestServerAs(
+	t *testing.T,
+	ts *pearserver_testutil.TestServer,
+	did syntax.DID,
+	method authn.ValidatorMethod,
+) *pearserver_testutil.TestServer {
+	t.Helper()
+	opts := []utils.Opt[pearserver_testutil.TestServer]{
+		pearserver_testutil.WithValidator(
+			authntest.NewSuccessValidator(
+				&authn.CredentialInfo{Subject: did, Method: method},
+			),
+		),
+	}
+	if ts != nil {
+		opts = append(
+			opts,
+			pearserver_testutil.WithDB(ts.DB),
+			pearserver_testutil.WithFGA(ts.FGA),
+			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
+		)
+	}
+	return pearserver_testutil.NewTestServer(t, opts...)
+}
+
+// newSharedTestServers returns two TestServers, authenticated as admin and
+// alice, that share their backing stores.
+func newSharedTestServers(
+	t *testing.T,
+) (*pearserver_testutil.TestServer, *pearserver_testutil.TestServer) {
+	t.Helper()
+	adminTS := newTestServer(t, admin)
+	return adminTS, newTestServerAs(t, adminTS, alice, authn.ValidatorMethodServiceAuth)
 }

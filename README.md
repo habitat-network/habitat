@@ -21,5 +21,5 @@ We use [moonrepo](https://moonrepo.dev/docs) to manage our monorepo. A crash cou
 ## Local Development
 
 ```
-moon app:dev   # pear + frontend (+ backing services, pear-pages)
+moon app:dev   # pear + the Habitat app (+ backing services, pear-pages)
 ```

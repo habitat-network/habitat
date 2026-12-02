@@ -31,7 +31,6 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		bucket,
 		nil, // blob store
 		nil, // spaces store
-		nil, // opensocial store
 		nil, // email resolver
 		nil, // oauth server
 		nil, // service auth
