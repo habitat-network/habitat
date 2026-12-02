@@ -5,7 +5,7 @@ import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { DrizzleSessionStore } from "internal/oauthClient";
-import { getDb } from "@/db";
+import { getDb, isConnectedOrg, upsertConnectedOrg } from "@/db";
 import { oauthSessions } from "@/db/schema";
 import { sessionAgent } from "@/server/sessions";
 
@@ -21,6 +21,8 @@ let refreshes: string[];
 // rotated one does.
 let current: string;
 let issued: number;
+// When set, pear refuses every refresh with this answer.
+let refusal: { status: number; error: string } | undefined;
 
 const server = setupServer(
   http.get(`${PEAR}/xrpc/com.atproto.identity.resolveIdentity`, () =>
@@ -64,6 +66,12 @@ const server = setupServer(
     const form = new URLSearchParams(await request.text());
     const token = form.get("refresh_token") ?? "";
     refreshes.push(token);
+    if (refusal) {
+      return HttpResponse.json(
+        { error: refusal.error, error_description: "refused" },
+        { status: refusal.status },
+      );
+    }
     if (token !== current) {
       return HttpResponse.json(
         { error: "invalid_grant", error_description: "token rotated" },
@@ -93,6 +101,7 @@ beforeEach(async () => {
   refreshes = [];
   current = "refresh-0";
   issued = 0;
+  refusal = undefined;
   const db = getDb(env);
   await db.delete(oauthSessions);
   await new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY).set(DID, {
@@ -130,4 +139,41 @@ it("keeps using the rotated tokens on later calls", async () => {
   const res = await agent.fetchHandler("/xrpc/x.y.z");
   expect(((await res.json()) as { auth: string }).auth).toBe("DPoP access-1");
   expect(refreshes).toEqual(["refresh-0"]);
+});
+
+// A session pear refuses to refresh for good is no credential at all: the
+// host forgets it, and a group whose own session it was is no longer
+// connected, so the app asks for it to be connected again.
+it.each([
+  { status: 400, error: "invalid_scope" },
+  { status: 401, error: "invalid_client" },
+])(
+  "drops a session whose refresh pear refuses with $error",
+  async (refused) => {
+    const db = getDb(env);
+    await upsertConnectedOrg(db, {
+      orgDid: DID,
+      name: "group",
+      connectedBy: "did:web:admin.test",
+    });
+    refusal = refused;
+    const status = await sessionAgent(env, DID).status();
+    expect(status).toHaveProperty("unavailable");
+    expect(await db.select().from(oauthSessions)).toEqual([]);
+    expect(await isConnectedOrg(db, DID)).toBe(false);
+  },
+);
+
+it("keeps a session whose refresh fails on pear's side", async () => {
+  const db = getDb(env);
+  await upsertConnectedOrg(db, {
+    orgDid: DID,
+    name: "group",
+    connectedBy: "did:web:admin.test",
+  });
+  refusal = { status: 500, error: "server_error" };
+  const status = await sessionAgent(env, DID).status();
+  expect(status).toHaveProperty("unavailable");
+  expect(await db.select().from(oauthSessions)).toHaveLength(1);
+  expect(await isConnectedOrg(db, DID)).toBe(true);
 });

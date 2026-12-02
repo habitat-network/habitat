@@ -42,13 +42,9 @@ import {
 export interface GroupSummary {
   did: string;
   name: string | null;
-  // Whether an admin has connected the group to this app and the group's
-  // own session still restores, which docs and files need.
+  // Whether an admin has connected the group to this app (it holds the
+  // group's own session), which docs and files need.
   connected: boolean;
-  // Whether the group was connected but its session no longer restores
-  // (revoked, refused its refresh, or issued to a client the app no longer
-  // is), so it must be connected again.
-  needsReconnect: boolean;
   // Whether the signed-in member is the one who connected it, and so the one
   // who may disconnect it (the connection serves every member).
   connectedByMe: boolean;
@@ -61,35 +57,27 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
       const did = yield* currentMember;
       const orgs = yield* myOrgs();
       const db = yield* Database;
-      const names = yield* groupNames(did, orgs);
       const habitat = yield* Habitat;
+      // Restoring a connected group's session drops it if pear has refused it
+      // for good (see SessionHost), which disconnects the group, so the
+      // connections read below are only the ones with a credential.
+      yield* Effect.forEach(
+        orgs,
+        (org) =>
+          Effect.gen(function* () {
+            if (!(yield* Effect.promise(() => isConnectedOrg(db, org)))) return;
+            yield* habitat.status(org).pipe(Effect.ignore);
+          }),
+        { concurrency: 8, discard: true },
+      );
+      const names = yield* groupNames(did, orgs);
       const connectors = yield* Effect.promise(() =>
         Promise.all(orgs.map((org) => orgConnectedBy(db, org))),
-      );
-      // A connected group counts only while its session restores: the row
-      // outlives a session pear stops refreshing, and every group page needs
-      // the session (see asManager, which getGroup's "managing" relies on).
-      const live = yield* Effect.forEach(
-        orgs,
-        (org, n) =>
-          connectors[n] === undefined
-            ? Effect.succeed(false)
-            : habitat.status(org).pipe(
-                Effect.as(true),
-                Effect.catch((e) =>
-                  Effect.logWarning("group session doesn't restore", {
-                    org,
-                    error: e.message,
-                  }).pipe(Effect.as(false)),
-                ),
-              ),
-        { concurrency: 8 },
       );
       return orgs.map((org, n): GroupSummary => ({
         did: org,
         name: names.get(org)?.name ?? null,
-        connected: live[n],
-        needsReconnect: connectors[n] !== undefined && !live[n],
+        connected: names.get(org)?.connected ?? false,
         connectedByMe: connectors[n] === did,
       }));
     }),

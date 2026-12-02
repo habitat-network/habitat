@@ -596,6 +596,11 @@ func (s *store) GetRefreshTokenSession(
 	}
 
 	client, err := s.GetClient(ctx, oauthSession.ClientID)
+	if errors.Is(err, clientmetadata.ErrClientNotFound) {
+		// The client is gone, and the grant with it: fosite answers
+		// invalid_grant, so the client knows not to try this refresh again.
+		return nil, errors.Join(fosite.ErrNotFound, err)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -1,10 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
-import type { OAuthClient } from "@atproto/oauth-client";
+import { OAuthResponseError, type OAuthClient } from "@atproto/oauth-client";
+import { DrizzleSessionStore } from "internal/oauthClient";
+import { deleteConnectedOrg, getDb } from "@/db";
 import { instanceProxy } from "./habitatClient";
 import { messageOf } from "./effect/errors";
 import {
   HOST_ORIGIN,
   HOST_UNAVAILABLE,
+  managerNamespace,
   parseHostName,
   type SessionStatus,
 } from "./sessions";
@@ -47,8 +50,24 @@ export class SessionHost extends DurableObject<Env> {
       return await (await this.client).restore(this.did);
     } catch (err) {
       this.client = this.newClient();
+      if (refusedForGood(err)) await this.forget();
       throw err;
     }
+  }
+
+  // forget drops the session, which can't be used again. A group's own
+  // session is what makes it connected, so the group is disconnected too:
+  // there is no credential left for it, and connecting it again is the way
+  // back.
+  private async forget() {
+    const db = getDb(this.env);
+    const store = new DrizzleSessionStore(
+      db,
+      this.env.APP_CREDENTIALS_KEY,
+      this.manager ? managerNamespace(this.manager) : undefined,
+    );
+    await store.del(this.did);
+    if (!this.manager) await deleteConnectedOrg(db, this.did);
   }
 
   // status says whether the session can be restored: its issuer if so, or
@@ -100,4 +119,18 @@ export class SessionHost extends DurableObject<Env> {
         : undefined,
     });
   }
+}
+
+// refusedForGood reports whether the authorization server refused the
+// session's refresh in a way that retrying won't change: a 4xx answer, such
+// as invalid_grant (revoked), invalid_client (the app's client_id is gone) or
+// invalid_scope (the scopes it was granted are no longer the app's). A 5xx
+// or a failure to reach it may pass, so the session is kept.
+function refusedForGood(err: unknown): boolean {
+  // The client wraps some refusals (invalid_grant) in a TokenRefreshError.
+  const refusal =
+    err instanceof Error && err.cause instanceof OAuthResponseError
+      ? err.cause
+      : err;
+  return refusal instanceof OAuthResponseError && refusal.status < 500;
 }

@@ -23,6 +23,11 @@ import (
 // (inline or via jwks_uri) has no key matching the requested kid.
 var ErrKeyNotFound = errors.New("no matching key in client jwks")
 
+// ErrClientNotFound is returned by FetchMetadata when the client_id URL
+// answers with a 404 or 410: no client by that id exists (any more), so
+// whatever was issued to it can't be used again.
+var ErrClientNotFound = errors.New("client metadata not found")
+
 // Resolver fetches client metadata documents and JWKS over HTTP.
 type Resolver struct {
 	httpClient *http.Client
@@ -68,6 +73,9 @@ func (r *Resolver) FetchMetadata(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return nil, fmt.Errorf("%w: status %d", ErrClientNotFound, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to fetch client metadata: status %d", resp.StatusCode)
 	}
