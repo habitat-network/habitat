@@ -105,7 +105,7 @@ function RolesPage() {
   const queryClient = useQueryClient();
   const { data: group } = useSuspenseQuery(groupQuery(org));
   const { data } = useSuspenseQuery(rolesQuery(org));
-  const canConfigure = group.myActions.includes("community.configure");
+  const canConfigure = group.can.editRoles;
   const roles = data.roles;
   const selectedId = search.role ?? roles[0]?.id;
   const selected = roles.find((r) => r.id === selectedId) ?? null;
