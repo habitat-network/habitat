@@ -49,6 +49,7 @@ Two reference caveats:
 | §6.1 the app's `groupKind` fork | #1644 (not from this review) | Legacy group support removed from the app |
 | §4.2 one write implementation | #1670 | `applyWrites` is the only write path. `WritePut` is resolved in the transaction, so handlers no longer read before writing. Clear and import are single transactions. Net −188 non-test lines |
 | §4.1 interface half | #1675 | `spaces.Store` is a concrete struct, not a 38-method interface. Small consumers declare 1–4-method interfaces; pearserver and the transactional consumers take `*spaces.Store`. Net −174 lines |
+| §4.1 table split | this PR | `space_repos` is now only the writer set (always the 32-byte digest, no `Remote` column); the 2048-byte LtHash lives in `space_repo_heads`. A remote writer is a writer row with no head. Data migration included. `ApplyRemoteWrites`/`HostedElsewhere` are not yet folded into one `Writer` call |
 | §7 E4 and E1 | #1671 | One per-request layer (`effect/layers.ts`). A `SpaceReads` service over the `spaceSync` Effect services replaces `withSpaceReader`, so credentials and identities are shared per request. An expired session while minting a delegation now signs the member out. App source net +235, mostly explicit error mapping in `spaceReads.ts` |
 | §6.5 and §6.2 | #1674 | `orgInput`/`orgFn` replace ~40 hand-written `requireOrg` preambles. `GroupSnapshots` reads roles, memberships and confirmations at most once per request. Members page: confirmation reads 4N→3N, profile fetches 2N→N. App source −124 |
 | §6.6, in part | #1672 (not from this review) | The app's proxy service id is `#atgrp` instead of `#habitat` |
@@ -121,7 +122,7 @@ None of these depend on an open decision. Items 1 and 2 are the highest payoff.
 Afterwards, or decision-dependent:
 - **Deleting the legacy opensocial model (§2, step 6).** Blocked only by `frontend/` and `brain`, once item 1 is done.
 - **`spacepolicy` owns all policy types (§3.3).** Five kinds now, since relationspace stays.
-- **Storage schema (§4.1 table split and `Remote` row, §4.3 oplog and event tables).** This also fixes per-write revs. Best done after item 1 and §2, with a data migration.
+- **Storage schema (§4.3 oplog and event tables).** This also fixes per-write revs. Best done after item 1 and §2, with a data migration.
 
 ## 1. Correctness issues to fix first
 
