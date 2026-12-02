@@ -6,7 +6,11 @@ import {
   type LexValue,
 } from "@atproto/lex";
 import { network } from "api";
-import type { PromiseRepoBatch, PromiseSyncSink } from "internal/spaceSync";
+import {
+  normalizeSpaceUri,
+  type PromiseRepoBatch,
+  type PromiseSyncSink,
+} from "internal/spaceSync";
 import {
   deleteComment,
   deleteCommentReply,
@@ -430,7 +434,8 @@ async function handleSpaceRelation(
   if (!record) return;
   let subject: SpaceRef;
   try {
-    subject = SpaceRef.parse(record.subject);
+    // Relations written before the at:space/ form carry the older at:// one.
+    subject = SpaceRef.parse(normalizeSpaceUri(record.subject));
   } catch {
     return; // subject isn't a space ref at all
   }

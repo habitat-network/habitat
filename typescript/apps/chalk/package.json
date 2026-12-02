@@ -13,10 +13,10 @@
   },
   "dependencies": {
     "@atproto/identity": "catalog:",
-    "@atproto/jwk-jose": "0.0.0-spaces-alpha-20261124235736",
+    "@atproto/jwk-jose": "^0.2.5",
     "@atproto/lex": "catalog:",
     "@atproto/lex-json": "^0.1.6",
-    "@atproto/oauth-client": "0.0.0-spaces-alpha-20261124235736",
+    "@atproto/oauth-client": "^0.10.0",
     "@atproto/syntax": "catalog:",
     "@habitat-network/habitat": "workspace:*",
     "@posthog/react": "^1.10.6",

@@ -3,3 +3,6 @@
  */
 
 export * as file from "./drop/file.js";
+export * from "./drop.defs.js";
+export * as $defs from "./drop.defs.js";
+export { main as default } from "./drop.defs.js";

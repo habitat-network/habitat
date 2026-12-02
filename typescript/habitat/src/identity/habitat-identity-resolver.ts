@@ -154,6 +154,8 @@ function toIdentityInfo(body: unknown): IdentityInfo {
   return {
     did: did as AtprotoDid,
     didDoc: didDoc as AtprotoDidDocument,
-    handle: normalizeHandle(handle),
+    // normalizeHandle returns a valid lowercase handle or handle.invalid, which
+    // is what the branded type promises.
+    handle: normalizeHandle(handle) as IdentityInfo["handle"],
   };
 }

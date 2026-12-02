@@ -4,11 +4,7 @@ import {
   XrpcInvalidResponseError,
   XrpcResponseError,
 } from "@atproto/lex";
-import {
-  SpaceRef,
-  fromLegacySpaceUri,
-  isSpaceRefString,
-} from "@atproto/syntax";
+import { SpaceRef, isSpaceRefString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { InvalidSpaceRefError } from "./errors";
 
@@ -57,8 +53,13 @@ export const failureStatus = (failure: XrpcFailure): number =>
  * older hosts still carry the older form; support for it goes with the
  * migration to the new one.
  */
-export const normalizeSpaceUri = (uri: string): string =>
-  fromLegacySpaceUri(uri) ?? uri;
+export const normalizeSpaceUri = (uri: string): string => {
+  const legacy = LEGACY_SPACE_URI.exec(uri);
+  return legacy ? `at:space/${legacy[1]}/${uri.slice(legacy[0].length)}` : uri;
+};
+
+// @atproto/syntax dropped its own legacy-form reader at the stable release.
+const LEGACY_SPACE_URI = /^at:\/\/([^/?#\s]+)\/space\//;
 
 /**
  * Parse an untrusted string into a SpaceRef, once, at the edge. Either space

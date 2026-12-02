@@ -2,7 +2,7 @@
 import { it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { describe, expect } from "vitest";
-import { parseSpaceRef } from "./wire";
+import { normalizeSpaceUri, parseSpaceRef } from "./wire";
 
 const SPACE = "at:space/did:plc:alice/com.example.board/main";
 
@@ -18,6 +18,15 @@ describe("parseSpaceRef", () => {
     }),
   );
 
+  it.effect("accepts the older at://{did}/space/... form", () =>
+    Effect.gen(function* () {
+      const ref = yield* parseSpaceRef(
+        "at://did:plc:alice/space/com.example.board/main",
+      );
+      expect(ref.toString()).toBe(SPACE);
+    }),
+  );
+
   it.effect("rejects record URIs and public repo URIs", () =>
     Effect.gen(function* () {
       for (const bad of [
@@ -30,4 +39,19 @@ describe("parseSpaceRef", () => {
       }
     }),
   );
+});
+
+describe("normalizeSpaceUri", () => {
+  it("rewrites the older form, record URIs included", () => {
+    expect(
+      normalizeSpaceUri(
+        "at://did:plc:alice/space/com.example.board/main/did:plc:bob/com.example.post/1",
+      ),
+    ).toBe(`${SPACE}/did:plc:bob/com.example.post/1`);
+  });
+
+  it("leaves current space URIs and public URIs alone", () => {
+    for (const uri of [SPACE, "at://did:plc:alice/com.example.post/1"])
+      expect(normalizeSpaceUri(uri)).toBe(uri);
+  });
 });
