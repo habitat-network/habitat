@@ -119,7 +119,8 @@ func (s *Store) GetRemoteRepo(
 ) (RemoteRepo, error) {
 	var row spaceRepo
 	err := s.db.WithContext(ctx).
-		Scopes(habitat_syntax.InSpace(space)).Where("repo = ? AND remote = ?", repo, true).
+		Scopes(habitat_syntax.InSpace(space)).Where("repo = ?", repo).
+		Where(remoteWriter("space_repos")).
 		Where("removed IS NULL OR removed = ?", false).
 		First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -153,7 +154,8 @@ func (s *Store) ListRemoteReposBehind(ctx context.Context) ([]RemoteRepo, error)
 	err := s.db.WithContext(ctx).Table("space_repos AS r").
 		Select("r.space_owner, r.space_type, r.space_skey, r.repo, r.rev AS reported_rev, s.rev AS synced_rev, s.state").
 		Joins("LEFT JOIN space_remote_syncs AS s ON s.space_owner = r.space_owner AND s.space_type = r.space_type AND s.space_skey = r.space_skey AND s.repo = r.repo").
-		Where("r.remote = ? AND r.deleted_at IS NULL", true).
+		Where(remoteWriter("r")).
+		Where("r.deleted_at IS NULL").
 		Where("r.removed IS NULL OR r.removed = ?", false).
 		Where("s.rev IS NULL OR s.rev < r.rev").
 		Order("r.space_owner, r.space_type, r.space_skey, r.repo").
