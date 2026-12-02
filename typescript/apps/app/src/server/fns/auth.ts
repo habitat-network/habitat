@@ -160,13 +160,12 @@ const pendingAppState = Effect.fn("pendingAppState")(function* (
     : undefined;
 });
 
-// OAuthRedirect is where completeOAuth sends the browser: a route the
-// router knows, so the callback can pass it straight to `redirect`.
+// OAuthRedirect is a route completeOAuth sends the browser to, typed so
+// the callback can pass it straight to `redirect`. TanStack's own ToOptions
+// won't do: its fields also take updater functions, which a server
+// function can't return.
 export type OAuthRedirect =
-  | { to: "/" | "/login" }
-  | { to: "/g/$org"; params: { org: string } };
-
-const redirectTo = (r: OAuthRedirect) => r;
+  { to: "/" | "/login" } | { to: "/g/$org"; params: { org: string } };
 
 // completeOAuth finishes whichever flow just redirected back to
 // /oauth/callback and says where to send the browser next.
@@ -188,7 +187,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
       Schema.Struct({ params: Schema.Record(Schema.String, Schema.String) }),
     ),
   )
-  .handler(({ data }) =>
+  .handler(({ data }): Promise<OAuthRedirect> =>
     runEffect(
       "auth.completeOAuth",
       Effect.gen(function* () {
@@ -217,10 +216,10 @@ export const completeOAuth = createServerFn({ method: "POST" })
             Effect.catch((e) => Effect.logWarning("creating inbox failed", e)),
           );
           yield* Effect.logInfo("member signed in", { did: oauthSession.did });
-          return redirectTo({ to: "/" });
+          return { to: "/" };
         }
 
-        if (session.data.did !== appState.memberDid) return redirectTo({ to: "/login" });
+        if (session.data.did !== appState.memberDid) return { to: "/login" };
         if (appState.kind === "create") {
           const org = oauthSession.did;
           yield* connectOrg(org, appState.memberDid);
@@ -233,7 +232,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
             org,
             by: appState.memberDid,
           });
-          return redirectTo({ to: "/g/$org", params: { org } });
+          return { to: "/g/$org", params: { org } };
         }
         if (appState.kind === "manage") {
           if (oauthSession.did !== appState.orgDid) {
@@ -246,7 +245,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
             org: appState.orgDid,
             by: appState.memberDid,
           });
-          return redirectTo({ to: "/g/$org", params: { org: appState.orgDid } });
+          return { to: "/g/$org", params: { org: appState.orgDid } };
         }
         if (oauthSession.did !== appState.orgDid) {
           return yield* new Forbidden({
@@ -260,7 +259,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
           org,
           by: appState.memberDid,
         });
-        return redirectTo({ to: "/g/$org", params: { org } });
+        return { to: "/g/$org", params: { org } };
       }),
     ),
   );
