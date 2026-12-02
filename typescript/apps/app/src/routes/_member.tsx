@@ -39,7 +39,7 @@ function MemberLayout() {
   return (
     <SidebarProvider>
       <AppSidebar member={member} groups={groups} currentOrg={currentOrg} />
-      <SidebarInset className="min-h-svh">
+      <SidebarInset>
         <Outlet />
       </SidebarInset>
     </SidebarProvider>

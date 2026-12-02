@@ -75,7 +75,7 @@ export function ShellSkeleton() {
           <Skeleton className="h-10 w-full" />
         </SidebarFooter>
       </Sidebar>
-      <SidebarInset className="min-h-svh">
+      <SidebarInset>
         <PageSkeleton />
       </SidebarInset>
     </SidebarProvider>
