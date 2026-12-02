@@ -1,545 +1,483 @@
-# Spaces, groups and app: review and simplification plan
+# Spaces, groups and app: review, current state and remaining work
 
-Date: 2026-12-01. Scope: pear's implementation of atproto spaces (proposal 0016) and Atmosphere Groups (`org.atgrp`, the opensocial proposal), and `typescript/apps/app`, reviewed against `external/atproto-proposals`, `external/opensocial-proposal`, `external/group-host`, `external/atproto` and `external/effect`.
+First written 2026-12-01 at `92ff351`. Fully refreshed 2026-12-02 from a re-audit of main at `5b39b49`, then reconciled with `9b218a5` (#1702).
+
+Scope: pear's implementation of atproto spaces (proposal 0016) and Atmosphere Groups (`org.atgrp`), and `typescript/apps/app`. It was reviewed against `external/atproto-proposals`, `external/opensocial-proposal`, `external/group-host`, `external/effect` and the bluesky `permissioned-data` branch.
+
+This document lists only what is still open. Finished work has been removed; the last section names the PRs that did it.
 
 ## Summary
 
-The code is careful and well tested, but it is carrying three generations of the same product at once, and most of the complexity found in this review is the cost of that overlap rather than of any single bad design.
+The original review found the code carrying two generations of the product at once and recommended finishing the migration, giving pear one write path, and pushing Effect one layer further down in the app. Most of that has landed. What is left falls into three groups, in this order of importance:
 
-| Generation | Groups | Spaces surface | Policy |
-|---|---|---|---|
-| 1 (legacy) | `community.opensocial.*`, `internal/opensocial`, `invite_rows` | `network.habitat.space.*` | relationspace + OpenFGA (`internal/perms`, `internal/fgastore`) |
-| 2 (current spec) | `org.atgrp` records, `internal/atgrp` | `com.atproto.space.*` | `org.atgrp.policy`, memberspace, managedspace, personalspace |
-
-Both rows are live in pear, in the app, and in the data. Every layer forks on which one it is looking at: handlers (`p.groups == nil`, `IsComAtprotoRequest`, `policy.Type == PolicyAtgrp`), the store (`remote bool`), and the app (`groupKind`, called from 20+ places).
-
-The recommendations reduce to five moves, in this order:
-
-1. **Fix the correctness gaps** listed in the next section. They are small and independent of everything else.
-2. **Finish the migration and delete generation 1.** This removes roughly 4,000 lines of Go and 600 to 800 lines of TypeScript, and is the precondition for most other simplifications.
-3. **Give pear one write path and one authorization seam.** Group write rules are currently a helper each handler must remember to call; one handler forgot.
-4. **Split `spaces.Store`** (38 methods, 9 tables) along the proposal's own line between repo host and space host, and move the oplog and event log to the shape the reference implementations use.
-5. **Push Effect one layer further down in the app.** The request layer is idiomatic Effect v4; the layer beneath it is Promise code bridged with `Effect.runPromise` inside effects, which is where errors, tracing and caching are lost.
+1. **Authorization is attached to the wrong thing.** A group OAuth session is checked against the member who authorized it only on four code paths, all keyed on the *space's policy* being `org.atgrp.policy`. Everything else a group session does is unchecked. This includes every read and two record-write endpoints. Section 2 lists the consequences; section 3 is the structural fix.
+2. **Sync is correct only by falling back.** pear keeps one op per record, so incremental sync breaks whenever a record changes twice between syncs. Both syncers then recover with a full `getRepo`. This is safe since #1647, but not cheap, and wrong for third-party syncers. The fix is the oplog table (section 4).
+3. **Simplification that is now unblocked.** Roughly 20,000 lines can be deleted (chalk, drop, the unused half of `spaceSync`, dead methods). The pear handler layer has barely changed. The app still fetches the group roster five times per page.
 
 ### How much to trust this document
 
-Five reviewers each read one area in full and reported with file and line evidence. I then re-read the code behind the claims marked **(verified)** below. Everything else is reported from a single read and has not been independently rechecked. No tests were run and no code was changed. Line numbers are as of commit `92ff351`.
+Five reviewers each re-read one area of main in full and reported with file and line evidence. Claims marked **(verified)** were re-read by a second pass. Everything else comes from a single read. No tests were run for this refresh, so each correctness item needs a failing test before its fix.
 
-Two reference caveats:
+Line numbers are as of `5b39b49`. #1702 landed afterwards and shifted lines in `internal/atgrp`. The group-session findings were re-confirmed against `9b218a5`.
 
-- The `external/atproto` submodule is pinned to a commit with no spaces code. The spaces comparison used a separate clone of the `permissioned-data` branch (`355b733`). The pin should be moved so the reference is usable in place.
-- `external/effect` is at 4.1.4; the app depends on 4.1.7. API claims were checked against the checkout, not the installed version.
+## 1. Decisions in force
 
-## Status (updated 2026-12-01, end of day)
+- **relationspace stays.** It is Habitat's own policy for richer permissions across apps. `network.habitat.relationship.*`, `spacepolicy/relationspace`, `internal/perms` and `internal/fgastore` are kept. They are reviewed here for quality, not for deletion.
+- **`frontend/` and `typescript/apps/brain` are set aside.** They neither drive nor block the plan, but they are the only remaining users of the legacy model (section 5.4).
+- **chalk and drop are retired.** Their hostnames redirect to the app (#1661). Their code is still in the repo (section 8).
 
-### Decisions taken
-- **relationspace stays.** It is Habitat's own policy for richer permissions across apps, so `network.habitat.relationship.*`, `spacepolicy/relationspace`, `perms` and `fgastore` stay and are no longer deletion candidates. Open decision 1 is closed.
-- **`frontend/` and `brain` are set aside.** They neither drive nor block the plan.
+## 2. Correctness and security issues
 
-### Done
-**Correctness (section 1).**
-- C1 to C11 and C13 are fixed in #1647 to #1659, plus #1666 (a flaky e2e test) and #1667 (a `listSpaces` follow-up to #1657).
-- C12 needed no fix, because #1644 had already removed the code.
-- C6 is only partly done: per-write revs remain (see "Still open from section 1").
+These are behaviours that look wrong today. Items marked *regression* were introduced by work done from this review.
 
-**Refactors.**
+### 2.1 pear: authorization
 
-| Item | PR | Result |
+| # | Issue | Evidence |
 |---|---|---|
-| §6.1 the app's `groupKind` fork | #1644 (not from this review) | Legacy group support removed from the app |
-| §4.2 one write implementation | #1670 | `applyWrites` is the only write path. `WritePut` is resolved in the transaction, so handlers no longer read before writing. Clear and import are single transactions. Net −188 non-test lines |
-| §4.1 interface half | #1675 | `spaces.Store` is a concrete struct, not a 38-method interface. Small consumers declare 1–4-method interfaces; pearserver and the transactional consumers take `*spaces.Store`. Net −174 lines |
-| §4.1 table split | this PR | `space_repos` is now only the writer set (always the 32-byte digest, no `Remote` column); the 2048-byte LtHash lives in `space_repo_heads`. A remote writer is a writer row with no head. Data migration included. `ApplyRemoteWrites`/`HostedElsewhere` are not yet folded into one `Writer` call |
-| §7 E4 and E1 | #1671 | One per-request layer (`effect/layers.ts`). A `SpaceReads` service over the `spaceSync` Effect services replaces `withSpaceReader`, so credentials and identities are shared per request. An expired session while minting a delegation now signs the member out. App source net +235, mostly explicit error mapping in `spaceReads.ts` |
-| §6.5 and §6.2 | #1674 | `orgInput`/`orgFn` replace ~40 hand-written `requireOrg` preambles. `GroupSnapshots` reads roles, memberships and confirmations at most once per request. Members page: confirmation reads 4N→3N, profile fetches 2N→N. App source −124 |
-| §6.6, in part | #1672 (not from this review) | The app's proxy service id is `#atgrp` instead of `#habitat` |
-| §4.3 `listBlobs` | this PR | `com.atproto.space.listBlobs` is registered and served by pear, paged by cid |
-| §5.2 one scope package | this PR | `internal/scope` parses and compares space:, rpc: and include: scopes, on indigo's `auth.ParsePermissionString`, `Permission.ScopeString` and `lexicon.SchemaPermission`. `atgrp`'s parser, `spacescope` and Habitat's legacy `org:` scopes are gone. Malformed scopes are an error from `Parse`/`ParseSet`; `Granted` is the named lenient path for already-accepted tokens and records. Host capability (no moderation, join-request queues or direct admission for group sessions) moved out of the parser into `atgrp`. The legacy `Action` enum and OpenFGA relations remain until §2 |
+| A1 | **A group session is checked only when the space has an atgrp policy and the call is a write (verified).** The validator authorizes a group token as the group's own DID, and the enforcer always admits a space's authority. `cred.Authorizer` is read in four handlers only. A group session can therefore do all of the following unchecked: read every record in every group space, including admin-only ones; create a memberspace or relationspace space under the group DID; delete or re-policy any non-atgrp group space; put and remove members on those; remove writers. | `authn/validator.go:204-215`, `spacepolicy/enforcer.go:93-100`; readers at `atgrp_guard.go:53`, `space_create_space.go:80`, `space_delete_space.go:65`, `space_policy.go:175`; unchecked paths at `space_create_space.go:92`, `space_writers.go:93-103`, `memberspace_members.go:98-130` |
+| A2 | **Any member can get a group session (verified).** A member whose roles grant nothing still gets `["atproto"]`, which passes the "grants nothing" refusal. Combined with A1, any member reads everything. | `atgrp/access.go:240-241`, `oauthserver/group_login.go:70` |
+| A3 | **`clearRecords` and `importRepo` skip the group write rules (verified).** They authenticate, compare repo to subject, and call the store. A group session can clear the members space or replace it with an archive of arbitrary roles and memberships, with no scope, live-role, last-admin or role-in-use check. Role and membership collections are not in the reserved set. This is the same class as the `deleteRecord` bug fixed in #1648. `importRepo` also lets any account become a writer in any local space without `ActionWrite`. | `pearserver/space_migration.go:36-111`, `syntax/reserved.go:28-35` |
+| A4 | **Nobody can be removed from an atgrp group (verified).** Group sessions may only update memberships, and legacy eject is refused on migrated groups. Stripping roles is not a workaround: a membership with no roles still passes `IsMember`, which is all the LLM API and group sign-in need. | `atgrp/writes.go:443-447`, `atgrp/access.go:16-18`, `llm_openai.go:77`, `oauth_server.go:1097` |
+| A5 | **Invites written as the group skip the authorizer check.** An inbox is a memberspace, so the guard returns unhandled; remote inboxes bypass it entirely. Any member with a group session can invite. | `atgrp_guard.go:44-46`, `space_remote_write.go:53-54`, `atgrp/invite.go:92-128` |
+| A6 | **No narrowing after leaving.** Nothing re-checks the authorizer on reads, so a former member's group session keeps reading. The spec requires narrowing on every request. Whether token refresh re-validates was not confirmed. | `spec.md:112` |
+| A7 | **`getSpace` lets any reader see the policy.** 0016 and the TS reference restrict it to the authority unless the policy is published. | `space_policy.go:111-114` |
+| A8 | **No escalation check on a new group space's initial policy,** and role IDs in its grants are not checked to exist. group-host checks the second but not the first. | `atgrp/guard.go:150-167` |
+| A9 | **Legacy membership still grants access after `leaveGroup`.** `perms` asks the legacy access record first, then adds a reader tuple for every legacy members space the user ever wrote to. Docs shared with the group and legacy relationspace spaces stay readable. `community.opensocial.createSpace` on a migrated group is open to any member and creates a non-atgrp space under the group DID. | `perms/legacy.go:36-48`, `opensocial/store.go:487-552`, `opensocial_helpers.go:150` |
+| A10 | **Two definitions of "member" inside atgrp.** `IsMember` needs only the group's membership record. `MemberSpaces` also needs the member's confirmation. The LLM API, space policy and group sign-in use the first; MCP servers, search and `perms` use the second. An invited member who has not confirmed, or a migrated member on another PDS, can read a space but gets no MCP servers and no search results. | `atgrp/store.go:521-548`, `mcpgateway/store.go:522`, `search/searcher.go:237`, `perms/store.go:444` |
+| A11 | **Email sign-in re-admits on every login.** `Admit` recreates a missing membership, so a member who leaves, or is ejected once A4 is fixed, is back at the next sign-in. Needs a product decision. | `login/router.go:149`, `atgrp/store.go:314-329` |
+| A12 | **`network.habitat.opensocial.createOrg` still creates legacy-only orgs,** which are now stranded: every pear reader is atgrp-only since #1699, and the migrator ran once. Conversely, new email-domain orgs have no legacy side, so `frontend/` and `brain` cannot see them. | `opensocial_create_org.go:40` |
+| A13 | **`deleteRelation` has no owner protection.** It needs only the manager role, while `setUserRelation` forbids a manager changing an owner. A manager can remove an owner. Not confirmed by test. | `relationship_delete_relation.go:32-36`, `relationship_helpers.go:54-61` |
+| A14 | **Personal puts are authorized outside the write transaction.** `atgrp.resolvePuts` reads, picks create or update, checks the token against that, and the handler then applies the original `WritePut`. A put can be authorized as an update and land as a create. The group path runs inside `WithGroupTx` and is fine. *Regression risk carried by #1670.* | `atgrp_guard.go:60`, `atgrp/writes.go:160` |
 
-**Current sizes on main.**
-- Go, non-test lines: `spaces` 4,079 (was 4,302), `pearserver` 7,336 (was 7,376), `atgrp` 3,772, `spacepolicy` 2,143, `opensocial` 1,536.
-- App: `requireOrg(` appears 5 times (was ~50).
+A1, A3, A5 and A6 share a root cause and one fix (3.1). A4 is small and independent: allow membership delete gated on `CanChangeRoles`, as group-host does (`member_writes.rs:351-354`), and revoke the member's space credentials. A2 is a one-line fix: do not count a bare `atproto` as a grant.
 
-### In review
-- **§6.3 typed `spaceRepo` and §7 E2, docs helpers to Effect: #1679.**
-  - Group and doc writes go through a typed `spaceRepo` over the generated schemas, and every relationship call is typed.
-  - The docs and comments helpers are `Effect.fn` over `Habitat`.
-  - `attempt`, `promiseClient` and `habitat.client` are removed.
-  - Durable Objects run Effects through one `objectRuntime` each.
-  - App source net −105.
-- **Its follow-ups:**
-  - A named `LastAdmin` error from pear's `leaveGroup`, since the app still matches on message text.
-  - Fix the crdt lexicon's `blob` type.
-  - Move `getSpaceBlob` and the apps runner onto `objectRuntime`.
+### 2.2 pear: storage and sync
 
-### Still open from section 1
-- **Invites skip the authorizer check.** A group session's invites written to an inbox are not checked against the authorizer's live invite rights.
-- **`getSpace` uses `ActionRead`.** Any reader sees the policy, the same problem C13 fixed for `listMembers`.
-- **`org.atgrp.leaveGroup` leaves the legacy membership.** The LLM API, MCP gateway and search keep granting access.
-- **The app's `listMyInvites` swallows `SessionExpired`.**
-- **No escalation check on a new group space's initial policy** (from #1649; group-host doesn't check this either).
-- **Per-write revs.** Writes in one `applyWrites` batch get separate revs; fixing it needs the oplog change in §4.3.
+| # | Issue | Evidence |
+|---|---|---|
+| S1 | **Incremental sync only works for records written once since `since` (verified).** A row keeps its latest op, with `prev` set to the version just before it. Both syncers fold out `op.Prev`. If a record is updated twice, or created then changed, between two syncs, the fold removes a CID the syncer never added, and the syncer falls into full recovery. sap starts every new repo at `since=""`, so any repo with update or delete history fails its first pass, after already emitting that page's events. Third-party syncers get a `prev` that is wrong for them and no `RevNotFound`. | `spaces/store.go:1468-1480, 1893, 1924`; `remotesync/remotesync.go:364-366, 384-389`; `pkg/sap/syncer/sync.go:79-86, 147-152`; `engine.go:186-194` |
+| S2 | **Each write in a batch still gets its own rev.** 0016 says a batch shares one. The unique index on `spaceRecord.Rev` forces it. | `spaces/store.go:68, 1785` |
+| S3 | **Both syncers ignore the `listRepoOps` cursor value** and re-page with `since = last op rev`. The reference cursor is `rev/idx`, because a batch shares a rev. This must be fixed before S2, or a batch split across pages loses its tail. | `remotesync.go:375, 399`; `sap/syncer/sync.go:92, 100` |
+| S4 | **`importRepo` cannot target a space hosted elsewhere.** It hard-codes local, so 0016 migration step 3 fails for those repos. put, apply, delete and clear all support remote spaces. | `spaces/repo_import.go:224` |
+| S5 | **Soft-delete leftovers.** `DeleteSpace` soft-deletes records and writer rows but hard-deletes heads. After the space is recreated, `ListRepoOps`, `ListRepoHeads` and `ListEvents` still serve the old incarnation. A deleted record's value is never cleared. Both references hard-delete. | `spaces/store.go:1320-1352, 1440, 1524`; `events.go:286` |
+| S6 | **`ListSpaces` answers three different questions** and is not paged. It serves the lexicon's `listSpaces`, "this group's spaces" (correct only because the group publishes a policy record in every space) and "spaces this member writes in" (which now skips members whose repo is empty). The lexicon says "written to or is the authority for"; pear omits unwritten authority spaces. A write to a remote-hosted space still inserts a writer row only so `ListSpaces` can find it. | `spaces/store.go:405-451, 1816`; `atgrp/guard.go:48`, `access.go:221`, `spaces.go:165` |
+| S7 | **Whether a repo is remote is implicit and one-way.** `notifyRepoUpdate` for a repo with a local head overwrites the writer digest so it disagrees with the head. When a remote writer writes locally, its remote records are orphaned in the event log. No test covers a remote write after a local one. | `space_notify_write.go:67`, `spaces/store.go:869` |
+| S8 | **Delete of a missing record is 200 locally and 404 remotely and for group sessions.** The TS reference is idempotent everywhere. *Regression from #1670.* | `spaces/store.go:1558-1572`, `space_remote_write.go:68-69`, `atgrp_guard.go:82-83` |
+| S9 | **Old `Remote` rows that also held local records got no head** in the #1690 migration. The rebuild branch is therefore a legacy repair path, and `ListRepoOps` returns those rows with a nil commit. A one-off "create head from live records" migration would let the branch go. Unconfirmed: a rolling deploy with old instances writing between the data copy and the column drop would diverge heads. | `spaces/store.go:589-600`, migration `20261201220100` |
 
-### Who still holds the legacy model in place
-`relationspace` is no longer on this list; it stays.
+### 2.3 App
 
-| Caller | Uses |
-|---|---|
-| `frontend/` (home.habitat.network, set aside) | All of `community.opensocial.*` |
-| `brain` (set aside) | `community.opensocial.createSpace`, legacy member and profile records |
-| pear's own LLM API, MCP gateway, search indexer, email sign-in and OAuth | Read legacy memberships |
-| `pkg/sap` | `network.habitat.space.*` aliases |
+| # | Issue | Evidence |
+|---|---|---|
+| P1 | **A transient failure silently removes members from the roster (verified).** The confirmation read catches everything, including a 5xx, a timeout and `SessionExpired`, and returns "unconfirmed". The roster filters those members out, so the member list, the member count and role counts shrink. Retries are switched off, and `Effect.cached` keeps the failure for the request. *Regression: #1674 preserved the catch-all inside the new snapshot.* | `groupSnapshot.ts:109-127`, `groups.ts:78-82`, `spaceReads.ts:168` |
+| P2 | **The "you're the last admin" message is unreachable (verified).** `leaveGroup` matches on `e.detail`, but the typed client's error path never sets `detail`. The last admin sees the raw client error. *Regression from #1679.* | `fns/groups.ts:359-363`, `effect/services.ts:403-415` |
+| P3 | **Role editing is gated on the wrong capability (verified).** The roles page checks `community.configure`, which maps to editing the group profile. The real `editRoles` capability is computed but never exposed. A profile-only role holder gets live controls that pear then refuses. | `routes/_member/g.$org/roles.tsx:108`, `groups.ts:246`, `typescript/internal/src/atgrp/index.ts:219` |
+| P4 | **`deleteComment` and `deleteReply` skip the membership check (verified).** They validate `org` and never call `requireOrg`. Only the author check gates them. | `fns/docs.ts:555-575` |
+| P5 | **Doc server functions check inconsistently.** `revokeDocOrgAccess`, `getDocRole` and `listComments` skip `requireDocInGroup`. `getDocOrgAccess` checks neither the doc's group nor the caller's role, and reads with the group's session. The "only editors" block is written out four times. | `fns/docs.ts:200-208, 281, 332, 375-387, 400, 431-451, 462` |
+| P6 | **`SessionExpired` is still swallowed in several places.** | `fns/groups.ts:194-200` (`listMyInvites`), `fns/auth.ts:184, 189, 202`, `docs/comments.server.ts:140, 162`, `routes/api.download.ts:36-43` |
+| P7 | **A failed pending-state read finishes a "manage" sign-in with the wrong client.** A D1 or decrypt failure becomes `undefined`. | `fns/auth.ts:135-137` |
+| P8 | **The docs indexer claims every space type no other domain claims.** A `userRelation` in any other relationspace space lands in `doc_access`. | `stream/appIndexer.ts:28-35`, `docs/sink.ts:148-151` |
+| P9 | **The DocRoom alarm retries permanent failures.** A `SessionExpired` or 4xx from one entry throws, so later entries are not flushed and the alarm is not re-armed. | `docs/rooms/docRoom.ts:471-499` |
+| P10 | **An invalid space ref is a 502 in `spaceReads` and a 400 in `blobs`.** As a 502 it is not a refusal, so `readRepoRecordIfReadable` fails where it should return `undefined`. | `spaceReads.ts:280-285`, `blobs.ts:17-24` |
+| P11 | **Wasted calls on hot paths.** Every comment runs one `createSpace` and four `setSpaceRelation` calls that `createDoc` already made. `listMyInvites` runs `createSpace` on every Organizations load. `listWriters` follows pear's since-cursor as a page cursor and makes a second, empty call. | `docs/comments.server.ts:136-174, 318`; `fns/groups.ts:225`; `spaceReads.ts:135-142` |
 
-### Next steps, ranked
-None of these depend on an open decision. Items 1 and 2 are the highest payoff.
+## 3. pear: handlers, authorization and policy
 
-1. **Move pear's legacy-membership consumers to atgrp (part of §2, step 2).**
-   - Today the LLM API (`llm_openai.go`), MCP gateway (`mcpgateway/store.go`), search (`search/indexer.go`, `searchconfig`), email sign-in and OAuth app-access read `opensocial` memberships.
-   - Moving them onto one consumer-declared membership interface implemented by `atgrp` fixes the `leaveGroup` gap and gives `org.atgrp.requestJoin` members LLM, MCP and search access.
-   - After this, `internal/opensocial` is used only by the legacy HTTP endpoints for `frontend/` and `brain`.
-   - Medium effort; this is the next real correctness win.
-2. **pear handler layer (§3.1, §3.2).**
-   - A typed `xrpc.Query`/`Procedure` adapter, one error table, a pure `Authenticate`, and auth methods declared per route.
-   - Today there are 76 `validator.Request(` calls and 448 `httpx.Write*` calls across ~80 handler files. Estimated 40–50% fewer handler lines.
-   - Do it API group by API group, starting with the space handlers. Split `PearServer` into per-area APIs as you go, which also narrows pearserver's dependency on `*spaces.Store`.
-   - The single write seam taking a `Session` closes the invite-authorizer gap structurally.
-3. **atgrp (§5.1–5.3).**
-   - Split into `rbac` (pure), `records` and `service`; type `RoleID` and `Action`. (The one `scope` package, §5.2, is done.)
-   - Settle how transactional consumers take the store: pass a transaction-scoped store, or use adapters. That resolves #1675's follow-up.
-4. **Small correctness follow-ups (each a small PR).**
-   - `getSpace` authorization.
-   - `listMyInvites` catch-all.
-   - Save roles in one `applyWrites` instead of one request per role.
-   - Merge the members page's queries into one server function, so the snapshot is shared across them.
-5. **App Effect tail (§7).**
-   - E5: a `Database` query helper with `DatabaseError` (40 `Effect.promise` call sites remain).
-   - E8: decode `habitat.call` responses with a schema.
-   - E9: retries and timeouts on idempotent reads.
-6. **`pkg/sap` onto `com.atproto.space.*` (§4.4, §9).**
-   - Then remove the `network.habitat.space.*` aliases and the `IsComAtprotoRequest` output forks in pearserver.
-   - Fold `remotesync` and sap's syncer into one protocol package (§4.4).
+The handler layer has barely changed since the first review. In `internal/pearserver` today: 82 files and 7,021 non-test lines, 69 body or query decodes, 75 `validator.Request(` calls, 99 `httpx.Parse*Input` calls, 436 `httpx.Write*` calls, and a `PearServer` with 33 fields and 84 exported methods.
 
-Afterwards, or decision-dependent:
-- **Deleting the legacy opensocial model (§2, step 6).** Blocked only by `frontend/` and `brain`, once item 1 is done.
-- **`spacepolicy` owns all policy types (§3.3).** Five kinds now, since relationspace stays.
-- **Storage schema (§4.3 oplog and event tables).** This also fixes per-write revs. Best done after item 1 and §2, with a data migration.
+### 3.1 One authorization seam, in a domain package
 
-## 1. Correctness issues to fix first
+This is the most urgent refactor, because it closes A1, A3, A5 and A6 in one place and is what makes the adapter in 3.2 short.
 
-These are behaviours that look wrong today, independent of any refactor. Each needs a failing test before the fix, since none was confirmed by running the code.
+Today `writeRecords` (`space_remote_write.go:40-78`) is a handler helper that serves put, create and applyWrites. `deleteRecord` calls the guard itself. `clearRecords` and `importRepo` bypass it. There is no session type: authorizer and scopes are passed as a pair, and `ApplyGroupWrites`, `CreateSpaceAs`, `DeleteSpaceAs` and `UpdateSpacePolicyAs` each repeat "authorizer non-empty, parse token, load access, check both".
 
-| # | Issue | Evidence | Status |
-|---|---|---|---|
-| C1 | `com.atproto.space.deleteRecord` skips the group write rules. `guardAtgrpWrites` is called from `applyWrites` and `putRecord` only. A group session can delete a role or membership record with no scope check, no check of the authorizer's live roles, no last-admin check and no role-in-use check. | `internal/pearserver/space_delete_record.go:17-70`; guard call sites at `space_apply_writes.go:86`, `space_put_record.go:172` | verified at handler level |
-| C2 | Group-session `createSpace` and `deleteSpace` do not check the `manage` scope or the authorizer's live roles. `cred.Authorizer` is read in only two places. The spec requires the check on every write. | `space_create_space.go:38-78`, `space_delete_space.go:30-60`; `Authorizer` used at `atgrp_guard.go:53`, `space_policy.go:175` | verified that `Authorizer` has only those two readers |
-| C3 | Ejecting a member of a migrated group does not revoke access. The legacy handler deletes only the legacy membership; migrated spaces read the atgrp membership. The same divergence applies to `assignRoles`, `putRole`, `deleteRole`, `updatePermissions`. | `opensocial_eject_member.go:66`; migration is additive per `internal/atgrp/legacy.go:22-26` | verified the handler and the migration's stated scope; not the end-to-end effect |
-| C4 | New orgs are still created in the legacy model after the migration has run: `createOrg`, `emaildomain.createOrg`, and email sign-in provisioning. | `opensocial_create_org.go:40`, `emaildomain_create_org.go:50`, `internal/login/router.go:91` | `emaildomain` verified |
-| C5 | Deleting a repo's last record deletes the repo row, so the writer vanishes from `listWriters` and `getLatestCommit` answers `RepoNotFound`. The proposal says a cleared repo stays in the writer set with the empty-hash commit. | `internal/spaces/store.go:1782-1794`, `2061-2073` | verified |
-| C6 | `listRepoOps` returns the commit only on the last page. The proposal says every response carries it. Each write in a batch also gets its own `rev`; the proposal says an atomic batch shares one. | `store.go:1663-1665`, `store.go:369`, `1962` | verified |
-| C7 | `createRecord`'s existence check is not atomic with the write (the comment says so). `PutMembers` loops without a transaction. Email-domain org creation can leave an orphan org. | `space_put_record.go:88-98`, `memberspace_members.go:54-64`, `emaildomain_create_org.go:50-66` | first verified |
-| C8 | `remotesync` rebuilds a repo by replaying `listRepoOps` from the start and folds using `op.Prev`. Against a compacted oplog (pear's own keeps only the latest op per record) this gives a wrong hash. The proposal's recovery path is `getRepo`. | `internal/remotesync/remotesync.go:264-271`, `370-372` | reported |
-| C9 | A local write to a repo that has a `Remote` row starts from a zero hash and overwrites the row. | `store.go:824-830`, `843-849` | reported |
-| C10 | App: `getOrgMcpUrl` builds `/mcp/<member DID>`. pear serves `/mcp/<org DID or handle>`. | `typescript/apps/app/src/server/fns/mcp.ts:69-71`; `internal/mcpserver/mcpserver.go:34` | verified |
-| C11 | App: catch-alls turn an expired session or a pear 5xx into "no access" or empty data, instead of a sign-out or an error. | `docs/docs.server.ts:79-88, 100-109`; `groups.ts:117-119, 133`; `fns/groups.ts:157, 197` | first verified |
-| C12 | App: `putMyGroupProfile` writes a legacy `memberProfile` regardless of group kind, and the atgrp profile reader never reads it. | `fns/groups.ts:535-552`, `settings.tsx:63` | reported |
-| C13 | `memberspace.listMembers` authorizes with `ActionRead`, so any reader can list members. 0016 makes the list visible only to the authority unless published. | `memberspace_list_members.go:27` | reported, reviewer unsure |
+```go
+package spacehost // or internal/spaces/host
 
-C1 and C2 share a root cause and a fix (section 3.2). C3 and C4 need an interim shim if section 2 cannot land quickly: have the legacy handlers also write the atgrp side, and point the three creation paths at `atgrp.Provisioner`.
+type Session struct {
+	Subject    syntax.DID
+	Authorizer syntax.DID // set for a group session
+	Scopes     scope.Set
+}
 
-## 2. Finish the migration, delete generation 1
+type Host struct{ /* *spaces.Store, *spacepolicy.Enforcer, kinds, db */ }
 
-This is the highest-payoff change in the review and mostly deletion.
+func (h *Host) Read(ctx context.Context, by Session, space SpaceURI) error
+func (h *Host) Write(ctx context.Context, by Session, space SpaceURI, repo syntax.DID, plan Plan) ([]spaces.WriteResult, error)
+func (h *Host) CreateSpace(ctx context.Context, by Session, typ syntax.NSID, skey SpaceKey, policy json.RawMessage) (SpaceURI, error)
+func (h *Host) SetPolicy(ctx context.Context, by Session, space SpaceURI, policy json.RawMessage) error
+func (h *Host) DeleteSpace(ctx context.Context, by Session, space SpaceURI) error
+func (h *Host) RemoveWriter(ctx context.Context, by Session, space SpaceURI, repo syntax.DID) error
+```
 
-### What is still holding the legacy model in place
+- `Plan` covers explicit writes, clear and import. The store already has `planWrites` (`spaces/store.go:1723`).
+- `Write` does: repo equals subject, hosted-elsewhere, `ActionWrite`, then the policy kind's write guard.
+- A group session is recognised once, at authentication (`Authorizer != ""`). Every non-read operation either goes through the seam or refuses group sessions by default.
+- Reads by a group session require a live member whose token and roles both allow the read.
+- Credential minting (`space_credential.go:32-133`) and space-meta import and export (`space_migration.go:152-327`, four non-transactional steps including an FGA write) move here too.
 
-- **Routes.** 14 `community.opensocial.*`, 2 `network.habitat.opensocial.*`, 9 `network.habitat.relationship.*`, and 14 `network.habitat.space.*` aliases of spec methods (`internal/pearserver/routes.go:8-50, 83-97`).
-- **Go callers of `internal/opensocial`.** The opensocial handlers; `llm_helpers.go`, `mcp_*_server.go`, `search_config.go` (membership checks); `oauthserver/oauth_server.go:723, 732, 1116`; `login/router.go:91, 193`; `perms/store.go:442, 457`; `search/indexer.go`; `searchconfig/store.go`.
-- **Clients.** `typescript/apps/app` (13 legacy methods across `fns/manage.ts`, `fns/groups.ts`, `groupSpaces.ts`, `docs/*`), `frontend/`, chalk, and `pkg/sap` (still calls `network.habitat.space.getRepo` at `pkg/sap/syncer/recover.go:78`).
-- **Habitat features with no atgrp home yet.** Member profiles, image upload, app-access records, the search indexer's membership source, and docs sharing (entirely `network.habitat.relationship`).
+This deletes `guardAtgrpWrites`, `writeRecords`, `hostedElsewhere`, `setPolicy` and `deleteSpace` from pearserver. Before turning on the read check, confirm the app's group sessions request read scopes for everything they read.
 
-### Plan
+### 3.2 A typed XRPC adapter and one error table
 
-1. **Stop new legacy data** (C4): `createOrg`, `emaildomain.createOrg` and email sign-in go through `atgrp.Provisioner`. Add `Groups.Admit(ctx, group, member)` under `WithGroupTx` to replace `opensocial.ProvisionMember`, which also closes its documented first-admin race (`opensocial/provision.go:29-31`).
-2. **Move the non-handler Go callers** (llm, mcp, search, oauth, login, perms) onto one consumer-defined membership interface implemented by atgrp.
-3. **Port the Habitat-only features.** The one that needs a design decision is docs sharing: either a per-doc memberspace, or an atgrp-policy space per doc. See open decisions.
-4. **Move clients** to `com.atproto.space.*` writes plus `org.atgrp.requestJoin` / `leaveGroup`. In the app this is the removal of the `groupKind` fork (section 5.1).
-5. **Gate on metrics.** Count requests per NSID; remove a route when it reaches zero.
-6. **Run the migrator once more, then delete**: `internal/opensocial`, the opensocial and relationship handlers, `lexicons/community/opensocial`, `invite_rows`, `spacepolicy/relationspace`, `HostedAuthorities`, `perms.OpenSocialStore` / `WithGroups`, the `organization` type in the FGA model, the memberspace manager's FGA dual-write and `BackfillMembers`, the `p.groups == nil` branches, `specAuth`, the `IsComAtprotoRequest` output forks, and finally `atgrp/legacy.go`.
-
-After step 6, ask whether `internal/perms` and `internal/fgastore` (1,350 lines, an embedded OpenFGA) still have a job. For groups they already carry almost nothing: membership is injected as contextual tuples on each check (`perms/store.go:441-468`).
-
-### Spec gaps to close while here
-
-Things `org.atgrp` specifies that pear does not do, as far as the review found:
-
-- Ejection and admission by a group session. Membership create and delete are refused (`atgrp/writes.go:401-406`) and stripped from tokens (`permissions.go:425-431`); the app refuses `removeMember` for atgrp groups (`fns/manage.ts:375-381`). group-host maps membership create / update / delete to admit / assign / eject.
-- Join policy. `CreateGroup` accepts `open` and `approval`, but `Join` is invite-only regardless (`group.go:85-89`, `join.go:28-30`).
-- Join requests, moderation and labels are absent and not advertised as unsupported.
-- A host-side list of sent invites. The app reconstructs pending invites from `listSpaces` minus current members (`fns/manage.ts:125-179`), which depends on pear's `listSpaces` semantics.
-
-## 3. pear: handler and policy layer
-
-### 3.1 A typed XRPC adapter and one error table
-
-The 83 handler files repeat decode, parse, authenticate, authorize, call, map errors by hand: 72 body decodes, 76 `validator.Request(` calls, 102 `httpx.Parse*Input` calls, 459 `httpx.Write*` calls, and 31 copies of `errors.Is(err, spaces.ErrSpaceNotFound)`. Helpers return `(result, handled, ok bool)` and write the response as a side effect.
-
-The inconsistencies this produces:
-
-- The same condition is `InvalidRequest` in one handler and `PolicyMismatch` in another (`space_policy.go:145-148`, `memberspace_members.go:133-138`).
-- `SpaceNotFound` is 400; `RepoNotFound` and `RecordNotFound` are 404.
-- Legacy denials are 401 `Unauthorized`; atgrp denials are 403 `NotAuthorized`.
-- `WriteServerError` returns `err.Error()` to clients (`httpx/utils.go:74-81`).
-- Only six routes pin an HTTP method, so procedures answer GET.
-
-Both references use the shape proposed here: group-host handlers return `Result<_, XrpcError>`; the TS PDS uses `server.add(lexicon, {auth, handler})`.
+Still the largest line saving, estimated at 40–50% of handler lines. Today's code needs three things the first sketch lacked: an escape hatch for about ten non-JSON handlers (blob, STAR, WebSocket, SSE, OAuth callback), response headers for MAC handlers, and auth declared at route registration.
 
 ```go
 package xrpc
 
-type Error struct{ Status int; Name, Message string; cause error }
+type Error struct{ Status int; Name, Message string; Err error }
 
-func Query[P, O any](auth Auth, h func(context.Context, *authn.Credential, P) (O, error)) http.Handler
-func Procedure[I, O any](auth Auth, h func(context.Context, *authn.Credential, I) (O, error)) http.Handler
+func Procedure[I, O any](auth Auth, h func(context.Context, *Call, I) (O, error)) http.Handler
+func Query[P, O any](auth Auth, h func(context.Context, *Call, P) (O, error)) http.Handler
 
+// Call carries the credential from a pure Authenticate, Session(), and request and response headers.
 // ErrorFor is the only place a domain error becomes an HTTP status.
 func ErrorFor(err error) *Error
 ```
 
-`RemoveWriter` today is 30 lines (`space_writers.go:65-94`). With the adapter:
+`removeWriter` is 30 lines today (`space_writers.go:82-111`). With the seam and the adapter:
 
 ```go
-// routes: r.Procedure("com.atproto.space.removeWriter", oauth, s.removeWriter)
-func (s *spaceAPI) removeWriter(ctx context.Context, cred *authn.Credential, in removeWriterInput) (xrpc.Empty, error) {
-	if err := s.spaces.Authorize(ctx, cred, in.Space, spacepolicy.ActionManage); err != nil {
-		return xrpc.Empty{}, err
-	}
-	return xrpc.Empty{}, s.spaces.RemoveWriter(ctx, in.Space, in.Repo)
+// r.Procedure("com.atproto.space.removeWriter", xrpc.OAuth, s.removeWriter)
+func (s *spaceAPI) removeWriter(ctx context.Context, c *xrpc.Call, in removeWriterInput) (xrpc.Empty, error) {
+	return xrpc.Empty{}, s.host.RemoveWriter(ctx, c.Session(), in.Space, in.Repo)
 }
 ```
+
+Input types parse identifiers in `UnmarshalJSON`, which removes the 99 `Parse*Input` calls.
+
+What the single error table settles:
+
+- **Four ways to say "denied".** 401 `Unauthorized` (`group_auth.go:40, 68`, `opensocial_helpers.go`, `validator.go:174, 178`), 403 `NotAuthorized` (`atgrp_guard.go:49, 76`, `space_create_space.go:88`), `SpaceNotFound` 400 (`validator.go:191-193`), and `AccountNotAuthorized` 400 (`space_credential.go:109`).
+- **Not-found codes.** `SpaceNotFound` is 400 while `RepoNotFound` and `RecordNotFound` are 404. The TS reference answers 400 for all.
+- **Same condition, two names.** `InvalidRequest` in `space_policy.go:146` and `PolicyMismatch` in `memberspace_members.go:122-127`.
+- **`ErrReservedSpace`** is 400 in createSpace and 403 in deleteSpace.
+- **Already-exists codes.** `SpaceAlreadyExists` is 400; `RecordAlreadyExists` is 409.
+- **repo != subject** is 400 in five handlers; the reference uses 403.
+- **A named `LastAdmin` error.** pear answers `InvalidRequest` (`atgrp_join.go:75-76`), which is why the app matches message text (P2).
+- **`WriteServerError` returns `err.Error()` to clients** (`httpx/utils.go:65-72`).
+- **Methods.** Only five routes pin an HTTP method.
 
 Supporting changes:
 
-- **Authentication stops writing responses.** `Validator.Validate(w, r)` authenticates, authorizes and writes the error (`authn/validator.go:156-202`), and `authn` imports `spacepolicy`, `spaces` and `httpx`. Replace with `Authenticate(r) (*Credential, error)`; authorization becomes an explicit call returning typed errors. The variadic `scopes` parameter has no callers and can go.
-- **Accepted auth methods are declared at route registration**, not derived from the URL prefix (`space_auth.go:16-24`).
-- **Split `PearServer`** (32 fields, about 90 exported methods) into `spaceAPI`, `groupAPI`, `mcpAPI`, `llmAPI`, `searchAPI`, each taking three to six dependencies and exposing `Register(*xrpc.Router)`.
-- **Delete `pearapp`**, a 42-field bag whose constructor takes 41 positional arguments and copies them (`cmd/pear/components.go:452-494`).
+- **Authentication stops writing responses.** `Validator.Validate(w, r)` still authenticates, authorizes and writes the error, and `authn` imports `httpx`, `spacepolicy` and `spaces` (`authn/validator.go:13-15, 156-202`). The variadic `scopes` parameter still has no caller. One fail-open shape: authorization is skipped when a credential has neither subject nor space (`validator.go:171-195`); no current method produces that.
+- **Split `PearServer`** into `spaceAPI`, `groupAPI`, `relationshipAPI`, `mcpAPI`, `llmAPI` and `searchAPI`, each with its own dependencies.
+- **Delete `pearapp`.** 42 fields, a constructor with 41 positional arguments. The test server already builds the struct literally (`pearserver/testutil/server.go:316`).
 
-Estimated effect: the handler files shrink by 40 to 50 percent. Build the adapter first, then migrate one API group at a time; the existing HTTP tests stay valid.
+Migrate the 29 `com.atproto.*` handlers first, then relationship (9), then mcp, llm and search.
 
-### 3.2 One write seam, so policy cannot be skipped
+### 3.3 Policy kinds
 
-C1 and C2 exist because the group rules are opt-in per handler. Route every record write and every space lifecycle call through one domain service, and let that service dispatch on policy type.
+With relationspace staying there are five kinds, and the registry earns its keep. But the group policy still bypasses it: `atgrp.Policy` embeds `NoHooks`, pearserver has nine `policy.Type` branches, and group spaces are still created with a throwaway memberspace policy and then overwritten (`atgrp/spaces.go:59-64`).
+
+There are also still two representations of a policy: the flat union `spaces.Policy` (`spaces/policy.go:48-90`) and `spacepolicy.Config`. atgrp validation is duplicated between them, the sentinels are duplicated and translated (`lifecycle.go:170-185`), `ErrSpaceAlreadyExists` exists twice with the handler checking both, and the storage layer knows about atgrp (`spaces/policy.go:217-303`).
+
+Proposal:
+
+- `spaces` stores `$type` and raw JSON only. Delete `spaces.Policy`, `ParsePolicy`, `SetGroupSpacePolicy` and the duplicate sentinels. `spacepolicy.Config` is the one typed form.
+- Keep `Policy`, `Config` and `Hooks`. Add two optional interfaces the seam looks up:
 
 ```go
-// internal/spaces (or a new spacehost package)
-type Session struct {
-	Subject, Authorizer syntax.DID
-	Scopes              []scope.Scope
+type WriteGuard interface { // atgrp
+	AuthorizeWrites(ctx context.Context, tx *gorm.DB, by Session, space SpaceURI, repo syntax.DID, ws []spaces.Write) (after func() error, err error)
 }
-
-type Writer interface {
-	ApplyWrites(ctx context.Context, by Session, space SpaceRef, repo syntax.DID, w []Write) ([]WriteResult, error)
+type LifecycleGuard interface { // atgrp
+	AuthorizeLifecycle(ctx context.Context, tx *gorm.DB, by Session, space SpaceURI, op Op, old, new Config) error
 }
 ```
 
-`putRecord`, `createRecord`, `deleteRecord` and `applyWrites` all become one call into this. `createSpace`, `deleteSpace` and `updateSpace` take the same `Session`. The handler-level logic that belongs in this service moves with it: credential minting (`space_get_space_credential.go:60-161`, about 100 lines), space-meta import and export (`space_migration.go:160-335`), and `PutMembers`.
+- atgrp's index sync and writer reconciliation move into its `Apply` and `Discard`, which removes the memberspace seed.
+- Leave `*gorm.DB` in hooks. There is one database and every hook needs a transaction; abstracting it buys nothing. This reverses the first review's advice.
+- Fold `spacepolicy/policies` (92 lines of glue) into the composition root.
 
-### 3.3 Make the policy abstraction own the group policy too
+Do this after 3.1, since it changes the stored JSON shape.
 
-`spacepolicy` promises that "a new policy plugs in without changing any caller" (`policy.go:4-6`). The group policy needed six handler branches, because `atgrp.Policy` embeds `NoHooks` and the real logic lives in `internal/atgrp`, called directly from handlers. Group spaces are created with a throwaway memberspace policy and then overwritten (`atgrp/spaces.go:45-50`).
+### 3.4 Relationship handlers
 
-There are also two representations of a policy: the flat union struct `spaces.Policy` with a custom marshaller (`internal/spaces/policy.go:48-90`), and the per-type `spacepolicy.Config`. Validation and error sentinels are duplicated between them and translated in `lifecycle.go:170-185`.
+These are kept, so they are worth cleaning:
 
-Proposal: keep per-`$type` policies, which is the proposal's own concept, but make it one closed abstraction that owns the lifecycle.
+- The owner rules are a read-check-write in the handler, answered as 400 where 403 is correct (`relationship_set_user_relation.go:44-57`). Move them into `perms`, transactionally, and fix A13 with them.
+- No handler checks that the space uses the relationspace policy, unlike memberspace's `authorizeMemberChange`.
+- `listRelatedSpaces` runs one FGA check per space (`relationship_list_related_spaces.go:53-54`).
+- `perms.ListObjects` and `ListUserSubjects` do not apply the group contextual tuples that `CheckUserHasSpaceRole` does, so check and list disagree for group-shared spaces (`perms/store.go:490-547`).
+- `perms.Store` is a 13-method interface with one implementation. Make it concrete, as #1675 did for spaces.
 
-```go
-package spacepolicy
+### 3.5 Wiring
 
-type Policy interface { // parsed, typed, immutable
-	Type() syntax.NSID
-	json.Marshaler
-	isPolicy()
-}
-
-type Kind interface { // one per $type
-	Parse(json.RawMessage) (Policy, error)
-	Check(ctx context.Context, s SpaceRef, p Policy, req Request) (Decision, error)
-	Readers(ctx context.Context, s SpaceRef, p Policy) (Audience, error)
-	OnSet(ctx context.Context, tx Tx, s SpaceRef, old, new Policy) error
-	OnDelete(ctx context.Context, tx Tx, s SpaceRef) error
-	CanTransition(from, to syntax.NSID) error
-}
-```
-
-- `spaces` stores policy as `json.RawMessage` only. `spaces.Policy`, `spaces.ParsePolicy` and `setGroupSpacePolicy` are deleted, and the storage layer stops knowing about atgrp (`store.go:1499`, `policy.go:249-297`).
-- atgrp's index sync and writer reconciliation move into its `OnSet` / `OnDelete`.
-- `Hooks` stops taking `*gorm.DB` (`lifecycle.go:20-28`).
-- `spacepolicy/policies` (assembly glue) folds into the composition root.
-
-After section 2, four kinds remain: personalspace, memberspace, managedspace (the three 0016 baselines) and atgrp.
-
-### 3.4 Wiring
-
-No import cycles, but several things are bound late or built twice:
-
-- `login.Router` is a struct literal mutated field by field; `OpensocialStore` is assigned twice (`components.go:187-196, 210, 276, 280`).
-- `atgrp.NewProvisioner` is built in `components.go:309` and again in `server.go:132`; `memberspace.NewPublisher` in `policies.go:83` and `components.go:357`.
-- `NewTestHive` and `NewTestDirectory` wrap the production hive and directory in the production path, switching behaviour on a `.test` DID rather than a flag (`components.go:148-162`).
+- `atgrp.NewProvisioner` is built twice (`components.go:300`, `server.go:136`), as is `memberspace.NewPublisher` (`policies.go:83`, `components.go:349`).
+- Two pearserver routes are registered in `main.go:175, 177` instead of `routes.go`.
+- `NewTestHive` and `NewTestDirectory` still wrap the production hive and directory on the production path (`components.go:148-160`). Gate them on a flag.
 - `CheckUserHasSpaceRole` is declared as an interface three times.
-
-Build each component once, pass required dependencies through constructors, and gate the test wrappers behind explicit config.
+- `cmd/pear/migrations` reads its dependencies from `ctx.Value`, against the repo's Go rules.
+- `p.groups == nil` branches are dead: `groups` is always built, and other handlers dereference it unguarded.
 
 ## 4. pear: spaces storage and sync
 
-### 4.1 Split the store along the proposal's line
+`internal/spaces` is about 4,300 non-test lines. `*spaces.Store` has 41 exported methods over 10 GORM models.
 
-`spaces.Store` is one interface with 38 methods over 9 GORM models (`store.go:171-476`, verified at 37 to 38). It is the repo host, the space host, a syncer's copy of remote repos, the `notifyRepoUpdate` outbox, the subscribe event log, and the STAR codec. It contains an unexported method (`store.go:205`, verified), so no other package can implement it, and about 20 packages take the whole thing.
+### 4.1 An oplog table, one event table, CBOR values
 
-The proposal separates two roles: a repo host writes, then notifies; the space host records the writer. pear stores both in one `spaceRepo` table, with a `Remote` flag and a `Hash` column that holds 2048 bytes for local rows and 32 for remote ones. That flag is what threads `remote bool` through `applyWrites`, `HostedElsewhere`, `RegisterRemoteWrite`, `ErrSpaceHostedHere` and the handler forks. Both references use one write path and a separate writer table.
+This fixes S1, S2, S5 and unblocks S3. It is the highest-risk item in this area, because it needs a data migration.
 
 ```go
-// repo host
-type Repos struct{ /* concrete, exported */ }
-func (r *Repos) ApplyWrites(ctx context.Context, space SpaceRef, repo syntax.DID, ws []Write) (Commit, []WriteResult, error)
-func (r *Repos) Head(ctx context.Context, space SpaceRef, repo syntax.DID) (Commit, error)
-
-// space host
-type Authority struct{ /* concrete, exported */ }
-func (a *Authority) RecordWriter(ctx context.Context, space SpaceRef, repo syntax.DID, rev syntax.TID, digest []byte) (Seq, error)
-func (a *Authority) RemoveWriter(ctx context.Context, space SpaceRef, repo syntax.DID) (Seq, error)
-func (a *Authority) ListWriters(ctx context.Context, space SpaceRef, since syntax.TID) (syntax.TID, []Writer, error)
+type spaceRecord struct { SpaceRef; Repo; Collection; Rkey; Cid string; Value []byte /* CBOR */; Rev syntax.TID; Hosted bool }
+type spaceOp     struct { SpaceRef; Repo; Rev syntax.TID; Idx int; Collection; Rkey; Cid, Prev *string } // append-only, GC window
+type spaceEvent  struct { Seq EventSeq; SpaceRef; Repo; Kind; Collection; Rkey; Rev; Cid *string }       // one table
 ```
 
-The `Writer` from 3.2 does `commit := repos.ApplyWrites(...)`, then `authority.RecordWriter` if the space is hosted here, otherwise enqueues to the outbox. A local write and an inbound `notifyRepoUpdate` become the same call. This removes `ApplyRemoteWrites`, `HostedElsewhere`, the `Remote` column and C9.
+- `applyWrites` takes one `rev` per batch, hard-deletes records and appends ops.
+- `ListRepoOps` reads `spaceOp` with a `(rev, idx)` cursor and answers `RevNotFound` below the window.
+- `ClearRepo` and `ImportRepo` become "replace records, truncate ops, new rev", as in the TS transactor, instead of N per-record deletes.
+- `events.go` loses its triple block and merge-sort (`events.go:190-250, 286-331`). `spaceRemoteRecord`, which shadows `spaceRecord` in CBOR, folds into `spaceRecord{Hosted: false}`.
+- Storing CBOR removes the rebuild-and-recheck-CID step on every `getRepo` (`util.go:91-111`).
+- Keep the pending-seq sequencer.
 
-Export the concrete types and delete the `Store` interface. Each consumer declares the two to four methods it needs, as `remotesync`, `repoupdate` and `spacestream` already do.
+**Stopgap for S1, about 20 lines per syncer:** fold out the CID the syncer actually holds, in place of `op.Prev`, and have sap start new repos with `getRepo`.
 
-### 4.2 One write implementation
+### 4.2 Finish the store split by deleting the `remote` flag
 
-`PutRecord` (`store.go:1157-1265`), `DeleteRecord` (`1724-1807`) and `applyWrites` (`1919-2098`) each re-implement lock, load hash, fold, blob refs, space rev, save, notify. Because `Write` has no put action, handlers read then choose create or update (C7). `ClearRepo` and `ImportRepo` list then apply in separate transactions.
+Cheap and low risk. #1690 split the tables, but the code still carries the fork: `ApplyRemoteWrites`, `HostedElsewhere`, `ErrSpaceHostedHere` and `remote bool` are all still there (`store.go:294, 494, 1709, 1742`).
 
-Add `WritePut`, resolved inside the transaction as group-host does. `PutRecord` and `DeleteRecord` become wrappers. `Clear` and `Import` become transactional. Roughly 350 lines removed, and C7 goes with it.
+- `applyWrites` already works out hosted-or-not itself (`store.go:1751-1764`); the caller's `remote` is only an assertion that can fail. Derive it inside and delete the flag, `ApplyRemoteWrites`, `ErrSpaceHostedHere` and the `apply :=` swaps in `atgrp/invite.go:98-106` and `legacy.go:630-643`. This also fixes S4.
+- Extract one `recordWriter(tx, space, repo, rev, digest)` used by local writes, `RegisterRemoteWrite` and `ImportWriters`, as the TS transactor does.
+- Then split the struct by type: `Repos` (records, heads, ops, blobs), `Authority` (spaces, policy, writers, deletions), `EventLog`, `RemoteMirror`, `RepoUpdateOutbox`.
+- Give `ListSpaces` three honest replacements (S6): `Repos.ListSpaces(account, limit, cursor)`, `Authority.SpacesOf(authority)`, `Authority.SpacesWrittenBy(repo, authority)`. Check the app first: its pending-invite list depends on today's semantics.
+- Five methods repeat a `CheckSpaceExists` outside the transaction (`store.go:733, 841, 901, 1254, 1751`); a deleted space then surfaces as a 500.
+- Ten copies of `"owner = ? AND type = ? AND skey = ?"` exist because `space` and `deletedSpace` do not embed `SpaceRefModel`.
 
-### 4.3 A real oplog table, and one event table
+### 4.3 One sync client
 
-`spaceRecord` doubles as the oplog through a unique `Rev`, `PrevCid` and soft delete. That design is what forces C5 and C6, the N-deletes-for-a-clear behaviour, and the unpaginated `listRecords`. Adopt the reference schema: `space_record` for current state, `space_record_oplog(space, repo, rev, idx, collection, rkey, cid, prev)`, and a `space_repo` row that persists when empty.
+`internal/remotesync` (585 lines) and `pkg/sap/syncer` (2,109 lines) both implement `listRepoOps`, `getRepo` and MAC checks, and STAR repo reading exists twice (`spaces/repo_import.go:56`, `sap/syncer/repo_star.go:47`).
 
-Separately, the subscribe event log is spread across three tables. `sequenceBatch` repeats one block three times (`events.go:181-239`), `ListEvents` runs three queries and merge-sorts (`271-345`), and `spaceRemoteRecord` is a shadow of `spaceRecord` that stores CBOR where the other stores JSON. One append-only `space_events` table, written in the same transaction, plus one records table with a `hosted` discriminator storing CBOR, takes `events.go` from 431 lines to about 150. Keep the pending-seq sequencer design; it is good.
+Extract a database-free package holding `RepoClient{ListRepoOps, GetRepo, GetLatestCommit}` with MAC verification, `ReadRepoStar` and a `Fold(held, ops)`. `remotesync` drops to about 250 lines of queue and store glue. S3 and the S1 stopgap get fixed once. The two syncers also differ today: remotesync verifies before storing, sap stores per page and then verifies. Pick one.
 
-Also register `com.atproto.space.listBlobs` (lexicon present, no route) and add a limit and cursor to `listRecords` (done: `listRecords` now pages by `(collection, rkey)`, honours `limit`/`cursor`, and `reverse` on the habitat route).
+### 4.4 Record plumbing and vocabulary
 
-### 4.4 One protocol package, one syncer
-
-`internal/remotesync` (519 lines) and `pkg/sap/syncer` (about 2,100 lines) both implement `listRepoOps` with KEM, MAC and LtHash verification. STAR repo reading exists twice. sap recovers through `getRepo`; `remotesync` does not (C8).
-
-Extract a protocol package with no database, mirroring the TS `packages/space`: today's `spacecommit`, `httpsig`, the space credential, the STAR repo and meta codecs, and a `RepoClient` with `ListRepoOps`, `GetRepo`, `GetLatestCommit`. Both syncers use it; `remotesync` shrinks to queue and store glue.
-
-### 4.5 Types and vocabulary
-
-- `SpaceURI` parses three formats; its doc names one canonical form and the constructor emits another; `Canonical()` and `AtSpace()` are equivalent and both called throughout (`syntax/space.go:29-148`). Use indigo's `syntax.SpaceRef` as the only in-memory type, parsed once at the edge.
+- Five copies of the row-to-`Record` mapping. One `row.record() (Record, error)` removes all six `cid.MustParse` calls on database data (`store.go:1008, 1069, 1127, 1229, 1293, 1482`).
+- `ListRecords` (13 callers, unpaged, ordered by rkey) and `ListRecordsPage` (ordered by collection then rkey) should be one, with an iterator for internal callers. `ListRecordsPage`'s `reverse` parameter has one caller, which passes false.
+- Limit handling differs in three places: clamped in the store for records, rejected in the handler for blobs, defaulted in both for ops.
+- `Record` is still both a record and an op. Introduce `Op{Rev, Idx, Collection, Rkey, Cid, Prev}` and type the revs (`Record.Rev`, `RepoInfo.Rev`, `ListRepoOps(since string)`, `DeleteRecord(rkey string)`, `Commit.Rev`).
+- `SpaceURI`: the constructor emits `at:space/…`, so `Canonical()` and `AtSpace()` are identical, yet the doc comments still call the other form current (`syntax/space.go:29-43, 65, 127, 166`). Use indigo's `syntax.SpaceRef` in memory and delete `Canonical()`.
 - `SpaceRefModel` and `InSpace` put GORM in the syntax package (`syntax/space.go:291-322`). Move them into `spaces`.
-- Columns say `owner` where the proposal says `authority`.
-- `habitat_uri.go` (172 lines) has no users outside its own file.
-- `Record.Rev`, `Prev`, `since`, `rkey` and `Commit.Rev` are raw strings, against the repo's typedef convention. `Record` doubles as an oplog op; introduce `Op{Rev, Idx, Path, Cid, Prev}`.
-- `cid.MustParse` on database data in five places (`store.go:1309, 1365, 1423, 1482, 1659`).
-- Two hand-rolled outboxes with lease, attempts and backoff (`spaces/repo_update.go`, `notify/store.go:188-199`).
+- Columns say `owner` where the proposal says `authority`. Rename in the 4.1 migration.
+- `habitat_uri.go` (172 lines) has no users outside its own file. Delete it.
+- `spaces.Notifier` has three methods and seven arguments. `remotesync` takes it only to wake streams and passes empty space revs. Give it a one-method waker.
+- `ListReposSince` and `RepoHead` have no callers outside `spaces`.
 
 ## 5. pear: groups
 
-### 5.1 Break up `atgrp.Store`
+`internal/atgrp` is 3,421 non-test lines after #1702, of which `legacy.go` is 855. `internal/opensocial` is 1,536.
 
-29 exported methods on one struct across nine files: record CRUD, locking, the RBAC model, authorization, space lifecycle, join, OAuth scope narrowing, and Habitat RPC checks. Callers must sequence `AuthorizeGroupRecordWrites`, apply, `ValidateGroupWriteResult`, reconcile, guided by comments such as "Call within WithGroupTx". Eleven of the exported methods have no caller outside the package.
+### 5.1 Shrink and split `atgrp.Store`
 
-group-host's `rbac.rs` describes itself as "pure functions over those records", and its write check is a map lookup. Target layout:
+The store grew, from 29 exported methods to 33. Seventeen have no production caller outside the package, and six of those have no production caller at all: `CreateSpace`, `SetSpacePolicy`, `DeleteSpace`, `CreateMembership`, `DeleteMembership`, `IsConfirmedMember`.
+
+- Unexport the seventeen and delete the six.
+- Introduce the `Session` type from 3.1 and one `Authorize(ctx, sess) (Actor, error)` that loads member and live access once, with `Actor.Can(space, op)` as token ∩ live. This removes four near-identical preambles.
+- Split by the layout below. The pure rules (`access.go`, `policy.go`, the checks in `writes.go`) need no `*Store`; `ValidatePolicyChange` uses the store only for `getRole`.
 
 ```
 internal/atgrp/
-  rbac/        pure, no I/O: RoleID, Role, Membership, Policy, Access,
-               CanAssign, CheckRoleWrite(before, after, actor), CheckPolicyChange
-  records.go   typed reads: GetMembership, ListMemberships, GetRole, ListRoles
-  service.go   Groups: Create, Join, Leave, Admit, ApplyWrites(Session, …),
-               CreateSpace / UpdatePolicy / DeleteSpace(Session, …)
+  rbac/        pure, no I/O: RoleID, Role, Membership, Policy, Access, CanAssign, checks
+  records.go   typed reads: memberships, roles
+  service.go   Groups: Create, Join, Leave, Admit, ApplyWrites(Session, …), space lifecycle(Session, …)
   oauth.go     NarrowScopes, IsGroup, About
   habitat.go   Habitat extensions: rpc permissions for MCP, LLM, search
 ```
 
-The anti-escalation logic in `writes.go` and `policy.go` is correct and well tested. Move it; do not rewrite it. group-host applies a batch one write at a time under a lock, checking each against the records as earlier writes left them, which would replace pear's plan, apply, post-validate sequence and its `createdRoles` bookkeeping (`writes.go:63-66, 197-218`).
+### 5.2 Replace plan, apply, post-validate with a single pass
 
-`hasRecoveryMember` lists every membership and loads roles per member, and runs before and after every role or membership write (`store.go:434-464`). Cache roles per transaction.
+pear authorizes against a pre-write snapshot, tracks `createdRoles`, applies, then re-reads to validate (`writes.go:63-66, 240-258`). group-host folds each write into an in-memory book of roles and memberships and checks role-in-use and last-admin on the result before applying (`member_writes.rs:321-398`).
 
-### 5.2 One scope package
-
-> Done: `internal/scope` (see "Status").
-
-There are three scope parsers and four permission vocabularies:
-
-- `internal/atgrp/permissions.go` (477 lines) flattens space, rpc and include scopes into one struct of six untyped strings with fields named `primary` and `secondary`.
-- `internal/spacescope` (201 lines) has its own `Parse` and `Subsumes`.
-- `internal/oauthserver/permission.go` parses `org:<nsid>?action=`; `ResourceOrg` has no user outside that file.
-- The legacy `Action` enum and the OpenFGA relations.
-
-`ParsePermissions` drops invalid scopes silently (`permissions.go:93-102`), and host capability is hard-coded inside the parser (`408-431`).
-
-```go
-package scope
-
-type Scope interface{ isScope() }
-
-type Space struct {
-	Type, Authority, Skey Selector
-	Collections           []syntax.NSID
-	Actions, Manage       ActionSet
-}
-type RPC struct{ Method, Aud Selector }
-
-func Parse(string) (Scope, error)
-func Covers(granted, wanted Scope) bool
-func Intersect(a, b []Scope) []Scope
-```
-
-Scope semantics are security-sensitive: port the tests first.
+Loading roles and memberships once per transaction also removes two N+1s: `hasRecoveryMember` loads roles per member before and after each write (`store.go:489-518`), and `reconcileSpaceWriters` does the same per space (`spaces.go:183-202`). It also gives A14 its fix: resolve puts and authorize inside the write transaction, and delete `resolvePuts`.
 
 ### 5.3 Typed domain values
 
-Roles are `[]string` and actions are `string` throughout, while `spacepolicy/atgrp.RoleID` exists and is converted in a loop. Records are decoded by a JSON round-trip of `map[string]any` (`store.go:396-408`) or by hand-walking a map (`invite.go:54-75`), although generated lexicon types exist. Use `type RoleID string` with a parser, a typed `Action`, and the generated record types.
+Roles are still `[]string` and actions `string(write.Action)`. `decodeRecord` is still a JSON round-trip of `map[string]any` (`store.go:451-462`), and invites are hand-walked (`invite.go:54-75`), although generated lexicon types exist. Use `type RoleID string` with a parser and the generated record types.
 
-Pick "group" as the Go vocabulary and leave "org" to the UI.
+The legacy `Action` enum and the OpenFGA relations remain as a second and third permission vocabulary next to `internal/scope`. The first goes with the legacy model (5.4); the second stays with relationspace.
+
+### 5.4 The legacy model: what holds it and what can go now
+
+Every pear reader moved to atgrp in #1699. What still uses the legacy model:
+
+| Caller | Uses |
+|---|---|
+| `frontend/` (home.habitat.network, set aside) | 15 `community.opensocial.*` methods, plus `network.habitat.opensocial.{createOrg, getProfiles}` |
+| `typescript/apps/brain` (set aside) | No legacy methods, but reads legacy spaces and records (`src/server/habitat.ts:13, 31-35, 149-164`) |
+| `perms`, through `LegacyAccess` | Legacy membership as a source of access, on purpose (A9) |
+| pear's own routes | 14 `community.opensocial.*` and 2 `network.habitat.opensocial.*` routes; nine handler files import `internal/opensocial` |
+
+**Deletable now, without touching `frontend/` or `brain`:**
+
+- Dead `internal/opensocial` methods, about 250 lines: all of `provision.go` (`ProvisionMember`), `NewOrgWithoutCreator`, `GrantAppAccess`, `SeedMemberProfile`, `GetProfile`, `GetMemberProfile`, `IsOrg`, `AssignableRoles`, `GetPermissions`.
+- `JoinPolicyOpen`, `JoinPolicyApproval` and the `JoinPolicy` input field. No caller passes it, and config writes other than `invite` are refused.
+- `AuthorizePersonalRecordWrites`' default branch, which is unreachable (`atgrp_guard.go:59`, `writes.go:192-196`).
+- Legacy naming on atgrp paths: `HandleOpensocial`, the `habitat.opensocial.*` span attributes, "sign in with an admin account".
+- Stale "confirmed member" and "Call within WithGroupTx" comments (`atgrp/login.go:21`, `store.go:254, 350`).
+
+**Small fixes that stop the two models disagreeing:** in `legacyAccess`, skip legacy grants when the space authority is an atgrp group (A9). Gate `community.opensocial.createSpace` with `requireLegacyGroup`, now that chalk and drop are retired. Make `createOrg` call `Provisioner.CreateGroup` or return an explicit error (A12).
+
+**Blocked on deciding `frontend/` and `brain`:** deleting `internal/opensocial`, the 16 routes, `lexicons/community/opensocial`, `invite_rows`, `perms/legacy.go` and `atgrp/legacy.go`.
+
+### 5.5 Spec gaps
+
+- **Eject and admit by a group session.** See A4.
+- **Join requests, moderation, labels.** The lexicons ship, with no routes; group sessions are not offered their scopes. Implement them or advertise them as unsupported.
+- **Declaration record.** `org.atgrp.declaration` is not written anywhere.
+- **Member profiles and image upload** have no atgrp home.
+- **A host-side list of sent invites.** The app reconstructs pending invites from `listSpaces` minus current members, which depends on pear's `listSpaces` semantics (S6).
+- `AllowsMethod` asks for `aud=*`, so a role granting a method for this host's own audience is refused (`habitat.go:31, 48`).
 
 ## 6. App: domain structure
 
-### 6.1 Remove the `groupKind` fork
+### 6.1 One page, one request
 
-Every group is `atgrp` or `legacy`, decided per call by a network read of the about record. `groupKind(` appears at 20+ call sites (verified: 22 in six files), and every function in `fns/manage.ts` is "if atgrp, else `community.opensocial.*`". Legacy shapes leak into atgrp code: `atgrpActions` maps atgrp capabilities onto legacy action strings "the pages already check" (`groups.ts:531-549`), and `listAtgrpRoster` reshapes memberships to look like legacy records.
+The per-request group snapshot from #1674 does not help the page it was built for, because the members page is five group-scoped requests and nothing is shared between them.
 
-Once section 2 lands this is deletion: `readPermissions`, `assignableWith`, `makeAssignable`, `updatePermissions`, `legacyProfiles`, `listLegacyInvites`, `lib/roles.tsx`, 13 entries of `RPC_METHODS`, and half of `roles.tsx`. If the migration cannot come first, introduce a `GroupHost` interface with two implementations resolved once per request, so the fork lives in one file.
+A cold load of the members page with N members runs eight server functions. Between them they make 5 delegation-token and credential pairs, 5 membership lists, 2 role lists, 3N confirmation reads at members' own PDSes, and about 2N profile calls. Toggling one role checkbox invalidates a key that is a prefix of the member-count key, so all three roster readers refetch: 3N confirmation reads per click.
 
-### 6.2 One group snapshot per request
+- **Step 1, small:** one `orgFn("members.page")` returning `{group, members, invites, roles}` from one snapshot, with the count derived on the client. That gives 1 credential, 1 membership list and N confirmations. Narrow the invalidation key.
+- **Step 2, medium:** the group stream already delivers every record in the members space, and the members sink discards members' own records (`members/sink.ts:35`). Index `org.atgrp.confirmation` and add a `confirmed` column. Roster, counts and badge become one D1 query, and the dead `memberships.roles` column gets a reader. Verify first that pear's subscribe stream carries records from repos on other PDSes.
+- **Role save as one `applyWrites`.** The roles page loops one request per role, each re-listing roles, and the set is not atomic (`roles.tsx:126-139`). Add `spaceRepo.applyWrites` and one `saveRoles` function.
+- **The same shape for docs.** The doc page loader runs eight server functions, three of which each run three `checkUserRelation` calls. A `docFn` wrapper (`orgFn` + `requireDocInGroup` + role tier) and one `getDoc` close P5 and remove about 100 lines from `fns/docs.ts`:
 
-The members page is N+1 and fetches the roster four to five times:
+```ts
+export const shareDoc = createServerFn({ method: "POST" })
+  .validator(docInput(ShareFields))
+  .handler(docFn("docs.share", { role: "editor" }, ({ org, doc }, input) =>
+    docs.share(org, doc, input.subjectDid, input.role)));
+```
 
-- `withSpaceReader` builds a new `ManagedRuntime`, five layers and an OAuth client on every read (verified, `spaceReads.ts:76-109`). The credential cache lives in that runtime, so each of the N per-member confirmation reads mints its own delegation token and credential for the same space.
-- The roster is fetched independently by `getGroupMemberCount`, `listGroupMembers`, `listAtgrpInvites`, `getRolesAndPermissions` and `assignAtgrpRoles`.
-- `getRolesAndPermissions` loads every member's profile only to count members per role (`fns/manage.ts:441-449`).
-- Saving roles loops sequential `putRole` server fns from the browser, each re-listing roles, and the set is not atomic (`roles.tsx:163-175`).
+### 6.2 Capabilities and profiles
 
-group-host's `read-a-group` example reads the members space once and derives everything from it. Do the same: one `GroupSnapshot` loader per request (roles, memberships, confirmations), with roster, counts and access derived from it; profiles as a separate cached query; role saves as one `applyWrites`.
+- **Replace the permission-algebra port with a set check.** 500 lines (`typescript/internal/src/atgrp/permissions.ts`, `declarations.ts`) plus tests produce three booleans for pages, while the role editor offers only three standard permission sets. Derive capabilities from which `include:org.atgrp.authManage*` sets the member's roles carry, as the reference client does (`read-a-group/main.ts:157-161`). The check is advisory; pear still enforces. If the full algebra is kept, generate `declarations.ts` from the lexicons. Return `Capabilities` from `getGroup` and drop the legacy action strings (`groups.ts:240-247`), which fixes P3.
+- **One profile path.** The server does N identity resolves and N PDS fetches per request, uncached (`groups.ts:116-212`), from five call sites. The client already batches and caches per DID (`useHabitatActors`). Invites use both. Pick one. `useHabitatActors.ts:16` hard-codes `https://pear.habitat.network`.
 
-### 6.3 A typed pear client
+### 6.3 Mirrors
 
-- The generated `org.atgrp.*` schemas are never imported by the app. `typescript/internal/src/atgrp` hand-writes NSID constants and parsers instead.
-- Typed schemas exist for the `com.atproto.space.*` writes, but most call sites use the untyped `call("…")` form.
-- 40 `as …String` casts; record URIs built by interpolation and parsed with `uri.split("/").pop()`.
-- Errors matched on message text: `e.detail?.includes("last administrator")` (`fns/groups.ts:588`).
-- `typescript/internal/src/atgrp/permissions.ts` (300 lines) is a hand port of `permissions.go`, and `declarations.ts` (200 lines) is copied from the lexicons.
+| Mirror | Verdict |
+|---|---|
+| docs | Keep. "Shared with me" is a join across spaces. |
+| apps | Keep. The runner needs a lookup with no session. |
+| files | Exists only because each upload gets its own space (`routes/api.upload.ts:50`). One drop space per group would make the list a single `listRecords`. |
+| memberships | Today only an authorization cache with three states. It gains a real purpose under 6.1 step 2. |
 
-Add `server/pear/spaceRepo.ts` with typed `get` / `list` / `put` / `create` / `delete` over a generated schema, branded `Did` and `SpaceRef` decoded at the server-fn validator, and generate `declarations.ts` from `lexicons/org/atgrp/auth*.json`.
+Still three consistency strategies: files and apps await the stream, docs and comments dual-write optimistically (six upserts), memberships reconcile from pear. Adopt await-indexed everywhere and delete the optimistic upserts.
 
-Worth a spike: `@atproto/lex-space` (`SpaceClient`, `SpaceReader`) is what both group-host examples use, at the same alpha tag the app already pins for `@atproto/oauth-client`. It may replace `spaceReads.ts` and the 678-line `typescript/internal/src/spaceSync/SpaceClient.ts`. Not verified; it is not in the local checkout.
+A generic `recordMirror({ schema, table, toRow })` makes the files and apps sinks about 15 lines each; they are the same shape today (90 and 108 lines), as are the two list functions and two delete functions in `fns/files.ts` and `fns/apps.ts`. `LENIENT` is still defined three times.
 
-### 6.4 Mirrors
+Files and apps also bypass the typed `spaceRepo`: `putRecordIndexed` takes a `Record<string, unknown>` and sends `body: input as never` (`stream/index.ts:87-99`), and `deleteRecordIndexed` reads a record only to learn a URI it could build.
 
-Four D1 mirrors are fed by one `OrgStream` Durable Object per org over the Habitat-private `network.habitat.space.subscribe`.
+### 6.4 Layout
 
-| Mirror | Size | Verdict |
-|---|---|---|
-| docs | `docs/sink.ts` 470 + `db/docs.ts` 410 | Keep. "Shared with me" is a join across spaces. |
-| apps | `apps/sink.ts` 108 | Keep. The runner needs a lookup with no session. |
-| files | `files/sink.ts` 90 | Exists because each upload gets its own space (`api.upload.ts:50`). One drop space per group would make the list a single `listRecords`. A data-model change. |
-| memberships | `members/sink.ts` 89 + `db/memberships.ts` 88 + `effect/member.ts:46-165` | Used only as an authorization cache. `requireOrg` has three states, each falling back to a full refresh. A short per-(member, org) cache of "membership record exists" would replace the sink and remove the stream dependency from every request. |
-
-The mirrors use three consistency strategies: files and apps await the stream, docs dual-write optimistically, and `removeMember` uses `awaitIndexed` directly. Pick await-indexed. A generic `recordMirror({ schema, table, toRow })` reduces the files and apps sinks to about 15 lines each. `LENIENT` and `CRDT_COLLECTION` are each defined three times.
-
-### 6.5 Layering
-
-- `requireOrg(` is hand-repeated about 50 times (verified); `createMiddleware` is not used anywhere; `OrgInput` is redeclared in five files.
-- `fns/manage.ts` and `fns/groups.ts` hold domain functions inline; `groups.ts` mixes naming, profile HTTP, a pure algorithm, D1 access and view types.
-- Lazy `await import` is used to break import cycles (`effect/member.ts:103, 147`, verified).
-
-Target layout:
+Largest files now: `routes/…/files.tsx` 585, `fns/docs.ts` 575, `docs/rooms/docRoom.ts` 553, `docs/sink.ts` 475. Domain logic still sits in server-function files (`fns/groups.ts:222-273`, `fns/manage.ts:97-110`, `fns/docs.ts:58-133`), and membership logic lives in `effect/member.ts`.
 
 ```
 server/
-  context/   orgFn.ts (middleware), session.ts
-  pear/      client.ts (Habitat), spaceRepo.ts, errors.ts
-  groups/    host.ts, atgrp.ts, snapshot.ts, profiles.ts, views.ts
-  mirror/    orgStream.ts, recordMirror.ts, domains/{docs,files,apps}.ts
+  context/  orgFn.ts docFn.ts session.ts run.ts layers.ts errors.ts
+  pear/     habitat.ts spaceRepo.ts (+applyWrites, get, list) spaceReads.ts oauth.ts sessions.ts
+  groups/   membership.ts snapshot.ts writes.ts invites.ts profiles.ts views.ts
+  mirror/   orgStream.ts appIndexer.ts recordMirror.ts
   docs/ files/ apps/ mcp/    domain services, no createServerFn
-  fns/       thin: validate → context → one domain call
+  fns/      validate → orgFn/docFn → one domain call
 ```
 
-`assignRoles` is about 70 lines today (`fns/manage.ts:292-362`). In the target:
+Remaining typed-boundary gaps: 23 `as …String` casts; record reads still go through hand-written constants and loose parsers with values as `Record<string, unknown>` (`groupSnapshot.ts:78`); two string-built URIs (`fns/groups.ts:235`, `fns/apps.ts:137`); raw XRPC types reach components (`McpServerView`).
 
-```ts
-export const assignRoles = orgFn("members.assignRoles", AssignInput,
-  ({ group }, { member, roles }) => group.setMemberRoles(member, roles));
-```
+### 6.5 Interoperability
 
-### 6.6 Interoperability
-
-Atgrp group management in the app is coded against the spec. What stops it running against another group host: the proxy service id is hard-coded as `#habitat` where the reference client discovers `<host did>#atgrp`; all mirrors depend on the private subscribe stream; docs access is `network.habitat.relationship`; and one `APP_HABITAT_URL` is the host for everything. Whether this matters is a product decision (see open decisions).
-
-### 6.7 Dead code
-
-`startLogin`, `EmailDomainNotFoundError` and `isDidNotFound` in `habitatClient.ts:6-61` (test-only duplicates of `fns/auth.ts`); `listOrgFileSpaces`; `upsertMembership`; `runBackground` (`run.ts:175`, verified no callers); the stub `OrgStream.alarm()`; `memberships.roles` (written, never read); `AppLayer` (used by one test).
+The service id is now `#atgrp`, but hard-coded where the reference client discovers it (`effect/services.ts:213, 237`); `habitatClient.ts:35` sends `network.habitat.*` instance methods under the group-host id. All mirrors depend on the private subscribe stream. One `APP_HABITAT_URL` is the host for everything (seven uses). `requireConnected` gates six entry points. `listSpaces` is called without a cursor, which is fine against pear and would truncate on a host that pages. Whether any of this matters is open decision 3.
 
 ## 7. App: Effect usage
 
-**Verdict.** The request layer is idiomatic Effect v4: `Context.Service` classes with static layers, one `ManagedRuntime` per isolate, `Schema.TaggedError`, `Effect.fn`, `catchTag`, bounded `forEach`, spans and structured logs. Adoption stops one layer down. Of 46 server, db and route files, about 23 are Effect-native, 5 are an Effect shell over Promise bodies, and about 15 are pure Promise. The seams are bridged with `Effect.runPromise` inside effects, which drops the tracer, logger, span parent and interruption.
-
-Ranked by payoff:
+The request layer is in good shape: one request layer with explicit lifetimes, a `LayerMap` per reader, tagged errors with `isRefusal`, `orgFn`, a typed `spaceRepo`, and the upstream Cloudflare tracer. Of 51 server, db and route files, about 27 are Effect-native, 6 are mixed and 9 are pure Promise. What remains:
 
 | # | Finding | Recommendation |
 |---|---|---|
-| E1 | Space reads go Effect → Promise facade → Effect. `withSpaceReader` builds a runtime per call and re-enters with a bare `Effect.runPromise`; errors are recovered by duck-typing `_tag` through cause chains (`spaceReads.ts:30-109`). | `internal/spaceSync` already exports Effect services (`SpaceClient`, `Credentials`, `Identity`, `DelegationSource`). Compose them once per (request, did), with `DelegationSource` implemented by `Habitat`. `LayerMap` keyed by did fits (`external/effect/packages/effect/src/LayerMap.ts`). Deletes `withSpaceReader` and `toSpaceReadError`, and fixes the N+1 credential minting in 6.2. |
-| E2 | Two Habitat clients. `promiseClient` turns each service method back into a Promise; `attempt()` re-wraps and re-classifies what it threw (`services.ts:308-321, 456-465`, verified). 27 call sites. About 700 lines of `docs.server.ts` and `comments.server.ts` are try/catch Promise code. | Port the helpers to `Effect.fn` over `Habitat` and recover by tag. Keep one Promise adapter for the Durable Objects only, run through a DO-level `ManagedRuntime`. |
-| E3 | Catch-alls swallow `SessionExpired` (C11). | Narrow to `Effect.catchTag("HabitatError", …)`. Add a `PayloadTooLarge` error in place of a `HabitatError` with a fabricated 413. |
-| E4 | Request-scoped DI is hand-rolled (`withRequestServices` with manual `Exclude` typing, `services.ts:432-442`) and bypassed: `createOAuthClient(env)` and `makeHabitat(env, member)` are called directly in eight places, which is why tests need `vi.mock`. | One `RequestLayer = Layer.mergeAll(Habitat.layer, OAuth.layer)` provided per run. Add `identityResolver` and `forManager(member)` to the services. An `OrgStreams` service removes the lazy-import cycle. |
-| E5 | About 30 `Effect.promise(() => query(db))` call sites; D1 failures become untraced defects. | Keep drizzle. There is no drizzle integration in Effect v4, and `@effect/sql-d1` is marked unstable with no transactions. Add one `query(name, f)` helper over `Database` with `tryPromise`, a span and a `DatabaseError`. |
-| E7 | `run.ts` passes no `AbortSignal`, logs an interrupt as an unexpected failure, and repeats the error-tag switch in `runEffect` and `runHandler`. | Pass `{ signal }` to `runPromiseExit`; check `Cause.hasInterruptsOnly`; one `AppError → {status, message, redirect?}` table. |
-| E8 | Schema covers server-fn inputs (about 50 validators) but not outputs: `habitat.call<T>` casts JSON to `T`; OAuth state is `JSON.parse(…) as`; record values are probed with `typeof` at 17 sites. | `call` takes a schema and decodes with `Schema.decodeUnknownEffect`; `Schema.fromJsonString` for OAuth state. Keep `@atproto/lex` `$safeParse` for lexicon records. |
-| E9 | No retry or timeout on Habitat calls. `groupKind` is a remote read repeated within a request. | `Effect.retry` with a `Schedule` on idempotent GETs for status 0 and 5xx; `Effect.timeout`; memoise per request with `Cache` or `Effect.cached`. |
-| E10 | `OrgStream` uses the Promise `Jetstream` facade wrapped back into Effect, though `@habitat-network/jetstream/effect` exists. | Use the Effect entry point directly. |
-| E11 | Tests run Effect through plain vitest with `as never` fakes and string matching on `JSON.stringify(exit)`. | `Layer.mock` and a shared `TestLayer` work today once E4 lands. `@effect/vitest` in the checkout wants vitest 5; the app is on 4 under the Workers pool. Check before adopting. |
+| E1 | **The Durable Object side rebuilt Effect → Promise → Effect.** The docs sink wraps a Promise body in `Effect.tryPromise`; inside it, code re-enters through a second `ManagedRuntime` and through `getSpaceBlob`, which is a bare `Effect.runPromise` with a fresh request layer and no logger or tracer. Errors are recovered by duck-typing `.status === 404`. *Regression in shape from #1679.* (`docs/sink.ts:95-221`, `blobs.ts:45-57`) | Make the docs `Domain` handlers Effects with `R = Habitat \| SpaceReads \| Database` and provide the layer once where the stream fiber starts (`orgStream.ts:142`). Recover with `catchTag`. Delete `SinkDeps.getBlob`, `getSpaceBlob`, `isNotFound`. |
+| E2 | **`objectRuntime` is a second, per-object copy of the isolate runtime,** rebuilt per `DocRoom` and per `DocSink`, never disposed. `AppEnv.layer` already reads `env` from `cloudflare:workers`, which is the same object in a Durable Object. (`effect/layers.ts:70-84`) | Export one `run(name, effect)` over `run.ts`'s runtime and drop the `env` parameter. |
+| E3 | **D1 access is about 38 bridge sites:** 32 `Effect.promise` and 6 untagged `Effect.tryPromise`, mixed within one function. D1 failures are defects. | Keep drizzle; v4 still has no drizzle integration and `@effect/sql-d1` is unstable with no transactions. Add one helper and a `DatabaseError`: `query("docByUri", (db) => docByUri(db, docId))`. |
+| E4 | **The runner.** No `AbortSignal` is passed, and `Habitat.xrpc` and `fetchXrpc` ignore the signal `Effect.tryPromise` hands them, so interruption does nothing. An interrupt is logged as an unexpected failure. The error-tag switch is written twice. A local size check fabricates a 413 `HabitatError`. (`effect/run.ts:66, 83-85, 108-163`; `effect/services.ts:215-218, 239-247`) | Forward the signal in both places; check `Cause.hasInterruptsOnly`; one `AppError → {status, redirect?}` table; add `PayloadTooLarge`. |
+| E5 | **No retry or timeout on Habitat calls,** and the app sets `requestRetries: 0` on space reads although `spaceSync` retries only transient errors. This is what turns a blip into P1. | After E4: `Effect.timeout` and `Effect.retry` with a jittered exponential `Schedule` on queries for status 0 and 5xx. Stop overriding `requestRetries`. |
+| E6 | **`OrgStream` still uses the Promise `Jetstream` facade** wrapped back into Effect, and logs with `console.warn`. (`stream/orgStream.ts:2, 74, 97, 101, 147, 200, 217`) | Use the `/effect` entry (`Runner.layer`, `Jetstream.layer`) and run it on the shared runtime. |
+| E7 | **Schema at the remaining boundaries.** OAuth state is `JSON.parse(…) as`; two validators are identity functions that accept `Uint8Array`s; 12 `typeof` probes on record values; `OrgInput` is `Schema.String` where `Did` would let four casts go; one untyped `habitat.call<T>` remains although `getDelegationToken` has a generated schema. | `Schema.fromJsonString` for OAuth state; `Schema.Uint8Array` fields; lex `$safeParse` for records; make the last call typed and delete `call` and `callNsid`. |
+| E8 | **Error-channel leftovers.** Defects for expected failures (`res.text()` and `res.json()` in `Effect.promise`, a throwing `JSON.parse`, Durable Object RPC in `Effect.promise`). The delegation source smuggles the app's typed error through `CredentialError.cause` and recovers it with `instanceof`. (`effect/services.ts:192, 249, 285-297`; `spaceReads.ts:204-215, 261-266`) | Use `tryPromise` with a tagged error; give `spaceSync` a typed delegation-error channel. |
+| E9 | **Eager work every request pays for.** `RequestLayer` builds `SpaceReads` eagerly, which builds an HMAC key for a notify token the app never uses. `Habitat` is request-scoped though it holds no in-flight state now. | Build the key lazily in `spaceSync`; move `Habitat.layer` to the isolate layer. |
+| E10 | **`spaceReads.ts` is 337 lines; about 100 can go.** `allPages` reinvents `Stream.paginate`, which `spaceSync` already uses for the same endpoints. A third copy lives in the now-unused `createSpaceReader`, with a cursor guard that is always false (`promise.ts:274`). | Add `listAllRecords` and `listAllWriters` to `SpaceClient`; delete `createSpaceReader` and `allPages`. |
+| E11 | **Observability.** Spans carry no member or org; request services are provided outside the span, so layer build is untraced. | `Effect.annotateCurrentSpan({ org })` in `orgFn`; move the provide inside the span. |
+| E12 | **Testing.** 12 `vi.mock` calls remain, 9 of them on `oauth` because `SessionHost` imports `createOAuthClient` itself. Fakes are cast with `as unknown as`. `@effect/vitest` still needs vitest 5; the app is on 4. | `Layer.mock` for partial fakes, one shared `TestLayer`, and assertions on `Exit` in place of `JSON.stringify(exit)`. |
+| E13 | **Style.** About 40 `orgFn(name, (ctx) => Effect.gen(function* () {…}))` wrappers; five arrow-returns-`Effect.gen` functions in `services.ts`; `services.ts` is 426 lines mixing tags, the Habitat implementation and error classification; two `concurrency: "unbounded"` fan-outs. | Let `orgFn` take the generator and build `Effect.fn(name)` itself; split `services.ts` into tags, `habitat.ts` and `habitatErrors.ts`; bound the fan-outs. |
 
-Not recommended: replacing the lex-typed XRPC transport with Effect's `HttpClient` wholesale, porting `docRoom.ts` (hibernation and alarms; low payoff), or `RequestResolver` batching (the one batch endpoint is already chunked).
+Not recommended: `RequestResolver` batching (no batch endpoint, and nothing asks twice within a request now); hoisting identity or credential caches to the isolate (a lookup started by one request and awaited by another can hang on Workers); porting `docRoom.ts`, `sessionHost.ts` or the `db/*` bodies; `@effect/sql-d1`.
 
-Style, low priority: functions that only return `Effect.gen` should be `Effect.fn` (`services.ts:182-292`); `services.ts` (465 lines) mixes tags, the Habitat implementation, error classification, layers and Promise adapters and should split.
+## 8. Deletions available now
 
-## 8. Order of work
+| What | Size | Notes |
+|---|---|---|
+| `typescript/apps/chalk` | 83 files, 12,067 lines | Nothing outside imports it. `terraform/cloudflare/redirects.tf` says the Worker can be deleted. |
+| `typescript/apps/drop` | 59 files, 4,423 lines | Same. |
+| Syncer half of `typescript/internal/src/spaceSync` | about 1,885 lines plus about 1,300 of tests | `SpaceSyncer`, `SyncSink`, `SyncStore`, `repoSync`, `spacePass`, `promise`, `notification`, `types`, `drizzle/`. Used only by chalk and drop. Keep `test/fakeNetwork`. |
+| `typescript/habitat` | 802 lines | Imported only by chalk's and drop's sync code. It is a published SDK, so deletion is a product decision; drop the app's dependency and aliases either way. |
+| Dead `internal/opensocial` methods | about 250 lines | Listed in 5.4. |
+| Six unused `atgrp.Store` methods | — | Listed in 5.1. |
+| `internal/syntax/habitat_uri.go` | 172 lines | No users. |
 
-> Superseded: see "Status" at the top for what is done and the current ranked next steps. The table below is the original plan.
+Config to clean with chalk and drop: `tsconfig.json:24, 27`; `docker-compose.yml:119-120, 308-346` and its profile lists; `Caddyfile:19-25`; `terraform/cloudflare/main.tf:42-43, 49-50`; `terraform/cloudflare/dns.tf:87-93`. Check first: `docker-compose.yml:250` points `SAP_WEBHOOK_URL` at chalk. The e2e suite does not use their code, but names the app service "chalk" throughout (`e2e/compose.yaml:64`, `e2e/chalk.Dockerfile`, `harness/pages/chalkApp.ts`); rename it.
 
-Phases are ordered so each one makes the next smaller. Sizes are rough.
+Dead or stale code in the app:
 
-| Phase | What | Size | Unblocks |
+- **Dead exports:** `listOrgFileSpaces`, `upsertMembership`, `viaInstance`, `isNotFound`, `docAccessSubjects`, a never-used "personal mode" in `docsFor` (`db/docs.ts:86-131`), the stub `OrgStream.alarm()`, `memberships.roles` (written, never read).
+- **Unused server functions:** `updateMcpServer` and `listConnectedApps`, whose rpc scopes `oauth.ts:70-87` still requests.
+- **Redundant reads:** `getGroup` reads `isConnectedOrg` right after `requireConnected`; `listMyGroups` reads `connected_orgs` once per group.
+- **Stale comments:** about 35 mentions of chalk, drop, sap, `functions.ts` and `sync.ts`; "the cron run starts it anyway" where there is no cron; the `X-Chalk-*` headers.
+- **`habitatClient.ts`** now holds only `OAuthAppState` and `instanceProxy`. Rename or fold it.
+
+Stale comments in pear left by the refactors: `space_apply_writes.go:21-23` ("network.habitat and com.atproto … both accepted"), `space_upload_blob.go:19-20`, `space_mac.go:27`, `space_policy.go:47-49`, `spaces/store.go:46-47, 385-387, 453, 790, 1731`, `remotesync.go:3, 404, 416-417`, `sap/syncer/sync.go:145-146` ("no local fallback needed", which S1 contradicts). The reserved-collection error message names only relationship endpoints although the set now holds policy, atgrp and memberspace collections. Both `uploadBlob` routes share one handler, which answers the `network.habitat` output type on the `com.atproto` route.
+
+## 9. Order of work
+
+Sizes are rough. Items 1 and 2 are small and should not wait for the refactors.
+
+| # | What | Closes | Size |
 |---|---|---|---|
-| 0 | Correctness fixes C1, C2, C5, C6, C10, C11, each with a regression test. Interim dual-write for C3 and C4. Dead code in 6.7. Move the `external/atproto` pin. | days | — |
-| 1 | `xrpc` adapter and error table (3.1). Pure `Authenticate`. Migrate the space handlers first. | 1 week | 2, 3 |
-| 2 | Single write seam with `Session` (3.2). `WritePut` and one write implementation (4.2). | 1 week | closes C1, C2, C7 structurally |
-| 3 | App: `orgFn` middleware, `GroupSnapshot`, typed `spaceRepo` (6.2, 6.3, 6.5). Effect E1, E3, E4. | 1 to 2 weeks | 4 |
-| 4 | Finish the migration and delete generation 1 (section 2), including the app's `groupKind` fork (6.1). | 2 to 3 weeks, mostly client migration | 5, 6 |
-| 5 | `spacepolicy` owns all policy types; `spaces` stores raw policy (3.3). `atgrp` split into `rbac` / `records` / `service`; one `scope` package (5.1, 5.2). | 2 weeks | — |
-| 6 | Split `spaces.Store` into `Repos` / `Authority` / `EventLog`; oplog and event tables (4.1, 4.3). Protocol package and one syncer (4.4). | 2 to 3 weeks, with data migrations | — |
-| 7 | App: Effect E2, E5 to E11; generic `recordMirror` and one consistency strategy (6.4). | 1 to 2 weeks | — |
+| 1 | **Authorization stopgaps.** Refuse `clearRecords` and `importRepo` for a group authority in an atgrp space, and require `ActionWrite` on import. Do not count bare `atproto` as a grant. Allow membership delete (eject) with credential revocation. Skip legacy grants for atgrp groups and gate legacy `createSpace`. `getSpace` to the authority. | A2, A3, A4, A7, A9 | days |
+| 2 | **App regressions.** Narrow the confirmation catch and restore retries. A named `LastAdmin` error in pear, matched by name. Expose `editRoles`. `requireOrg` on comment deletes. | P1, P2, P3, P4, P6 | days |
+| 3 | **Deletions** from section 8. | — | days |
+| 4 | **The authorization seam** with `Session` (3.1), including the group-session read check. | A1, A5, A6, A14 | 1–2 weeks |
+| 5 | **Typed XRPC adapter and error table** (3.2), `com.atproto.*` handlers first; split `PearServer`; delete `pearapp`. | S8, error-code items | 1–2 weeks |
+| 6 | **Sync stopgap, then the oplog and event tables** (4.1), with the cursor fix first. | S1, S2, S3, S5 | 1–2 weeks, data migration |
+| 7 | **Finish the store split** (4.2) and **one sync client** (4.3). | S4, S6, S7 | 1 week |
+| 8 | **atgrp:** shrink, split, single-pass writes, typed values (5.1–5.3). | A8 | 1–2 weeks |
+| 9 | **App pages:** `members.page`, `docFn` and `getDoc`, role save as one `applyWrites`, capability set check (6.1, 6.2). | P5, P11 | 1 week |
+| 10 | **App Effect tail:** E1–E5 first, then the rest (7); mirrors and `recordMirror` (6.3). | P7–P10 | 1–2 weeks |
+| 11 | **Policy kinds own the group policy** (3.3); relationship handlers into `perms` (3.4). | A13 | 2 weeks |
 
-Phases 3 and 7 are independent of the Go work and can run in parallel with it. Phase 6 carries the most risk because it changes tables; it is last so that it happens after the legacy columns and branches are gone.
+Items 3, 9 and 10 are independent of the Go work. Item 6 carries the most risk because it changes tables.
 
-## 9. Keep
+## 10. Keep
 
-Things that are right and should survive the changes above.
+- **Spaces.** `applyWrites` as the only write path, with `planWrites` making clear and import transactional. `WritePut` resolved in the transaction. `lockRepo`. The heads table. `spacecommit` (LtHash, KEM, MAC). `spacestream`'s pull design and `Source` interface. The pending-seq sequencer. The repo-update outbox enqueued in the write transaction. `MarshaledRecord`. remotesync's verify-then-store and its `getRepo` rebuild diff.
+- **Policy.** `spacepolicy.Request` / `Decision` / `Actor`, and the rule that the authority is always admitted, for accounts that are not group sessions. `Lifecycle` running hooks in one transaction. Per-`$type` packages.
+- **Groups.** `WithGroupTx`. `ApplyGroupWrites` as the single group write entry. The anti-escalation rules and their tests. `Provisioner.CreateGroup`. `Admit` under the group lock. `requireLegacyGroup`. The one-transaction email-domain org creation. The `*As` functions in `atgrp/guard.go`: right checks, wrong call site. `internal/scope` (#1702).
+- **Go generally.** Consumer-declared interfaces (`oauthserver.Groups`, `mcpgateway.OrgMemberships`, `search.CommunitySource`, `perms.GroupMemberSpaces`, and those in `remotesync` and `repoupdate`). Sentinel errors with `errors.Is`. Generated lexicon types.
+- **App.** One request layer with explicit lifetimes. `LayerMap` per reader, with `Layer.fresh`. `Schema.TaggedError` with `isRefusal`. `orgFn` and `orgInput`. The typed `spaceRepo` with `unless`. `SpaceReads` error mapping, where an expired session still signs the member out. The `Domain` interface and single `appIndexer`. `asManager`. `SessionHost`, one Durable Object per session. Per-flow minimal OAuth scopes. The upstream Cloudflare tracer with a dev fallback.
 
-- **Spaces.** `spacecommit` (LtHash, KEM, MAC): small and spec-faithful. `spacescope` value types. `spacestream`'s pull design, small consumer interfaces and README. The pending-seq sequencer. `repoupdate.Sender` with transactional enqueue. `MarshaledRecord`. Space-credential verification. Per-repo advisory locks.
-- **Policy.** `spacepolicy.Request` / `Decision` / `Actor`, and the rule that the authority is always admitted. Per-`$type` packages for the three baseline policies. `Lifecycle` running hooks in one transaction.
-- **Groups.** `Provisioner.CreateGroup` (one transaction, matches the spec). `WithGroupTx` serialisation. Swap-CID invite consumption. The anti-escalation rules. Writer-set reconciliation. The existing consumer-side interfaces (`oauthserver.Groups`, `GroupCreator`).
-- **Go generally.** Sentinel errors with `errors.Is`, consistent `%w` wrapping, generated lexicon types, thorough doc comments.
-- **App.** One XRPC choke point with typed `HabitatError` / `SessionExpired`. `SessionHost`, one Durable Object per session so refresh rotation never races. Per-flow minimal OAuth scopes. Group writes through per-member group sessions. Idempotent URI-keyed sinks validated with generated `$safeParse`. Shared React Query options. `Context.Service` classes with one per-isolate runtime. The tagged-error union with exhaustive status and message tables.
+## 11. Open decisions
 
-## 10. Open decisions
-
-These change the shape of the plan and need an owner's call.
-
-1. **Docs sharing after relationspace.** Docs access is entirely `network.habitat.relationship` over OpenFGA. Options: a memberspace per doc; an atgrp-policy space per doc with roles; or keep relationspace as a Habitat extension and keep `perms` / `fgastore` for it alone. The third keeps about 2,000 lines of Go for one feature.
-2. **Host view endpoints or pure-spec derivation.** group-host's own console calls host-private view endpoints (`org.atgrp.internal.getGroup` returning viewer actions and member count, paged `listMembers`, `listInvites`). Adding pear equivalents would delete the app's client-side permission port and the invite reconstruction, at the cost of the app depending on Habitat-private endpoints. Deriving from space records keeps the app portable but keeps that logic in TypeScript.
-3. **Should the app run against other group hosts?** If yes, 6.6 becomes work: service discovery, a spec'd sync path instead of the private stream, and per-group hosts. If no, say so and stop paying for partial portability.
-4. **Which atgrp features does Habitat intend to support?** Join requests, approval and open join policies, moderation, labels. Either implement them or advertise them as unsupported; today `CreateGroup` accepts join policies `Join` ignores.
+1. **`frontend/` and `brain`.** They are the last users of the legacy model. Retiring or porting them unblocks deleting `internal/opensocial`, 16 routes, the opensocial lexicons, `perms/legacy.go` and `atgrp/legacy.go` (about 3,500 lines). Until then A9 and A12 need their stopgaps.
+2. **Email sign-in after a member leaves or is ejected (A11).** Re-admit on every sign-in, admit only on first provisioning, or record removals.
+3. **Should the app run against other group hosts?** If yes, 6.5 becomes work: service discovery, a spec'd sync path replacing the private stream, per-group hosts. If no, say so and stop paying for partial portability.
+4. **Which atgrp features does Habitat support?** Join requests, moderation, labels, declaration records. Implement or advertise as unsupported.
 5. **Files data model.** One space per upload, or one drop space per group. The second removes a mirror.
+6. **Host view endpoints or client derivation** for the members and roles pages. 6.1 step 2 (the D1 mirror) is a third option that needs neither.
+7. **`typescript/habitat`.** A published SDK with no in-repo users once chalk and drop are deleted.
+
+## History
+
+Work done from this review, all merged:
+
+- **Correctness:** #1647–#1659, #1666, #1667.
+- **Spaces store:** #1670 (one write path, `WritePut`), #1675 (concrete store type), #1690 (writer set split, `Remote` column dropped), #1688 (`listBlobs`), #1691 (`listRecords` paging), #1695 (placeholder lexicons and aliases removed).
+- **Groups:** #1644 and #1683 (legacy removed from the app), #1699 (pear's readers moved to atgrp), #1702 (one scope package).
+- **App:** #1671 (request layer, `SpaceReads`), #1674 (`orgFn`, `GroupSnapshots`), #1679 (typed `spaceRepo`, docs on Effect), #1689 (upstream tracer), #1672 (`#atgrp` service id).
