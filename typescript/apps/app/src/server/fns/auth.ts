@@ -11,7 +11,7 @@ import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
 import { confirm, ensureInbox } from "@/server/groupWrites";
-import { readGroupProfile } from "@/server/groups";
+import { readGroupProfile, requireGroupAdmin } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
 import { DrizzleStateStore } from "internal/oauthClient";
@@ -68,14 +68,21 @@ export const startLogin = createServerFn({ method: "POST" })
     ),
   );
 
-// startGroupConnect begins the OAuth flow for the group's own identity.
-// pear shows its admin-approval page (only an admin can complete it), then
-// redirects back to /oauth/callback.
+// startGroupConnect begins the OAuth flow for the group's own identity,
+// which only an admin may: pear narrows the group's session to the roles of
+// the member who authorizes it, and every member's file and app reads go
+// through it, so a session a plain member authorized could read nothing.
+// pear asks the admin to approve it, then redirects back to /oauth/callback.
 export const startGroupConnect = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
     orgFn("auth.startGroupConnect", ({ did, org }) =>
       Effect.gen(function* () {
+        yield* requireGroupAdmin(
+          did,
+          org,
+          "Only an admin of this group can connect it. Ask an admin to connect it.",
+        );
         return yield* authorize(org, {
           kind: "org",
           orgDid: org,
