@@ -44,7 +44,10 @@ type PearServer struct {
 	db *gorm.DB
 
 	validator authn.RequestValidator
-	decoder   *schema.Decoder
+	// authn establishes who is calling, for the handlers that ask the caller
+	// what it may do. The rest still use validator.
+	authn   *authn.Authenticator
+	decoder *schema.Decoder
 
 	// delegations verifies the delegation tokens authorizeSpaceSync takes in
 	// its request body.
@@ -116,6 +119,7 @@ func New(app *pearapp.App) *PearServer {
 		domain:    app.Domain,
 		db:        app.DB,
 		validator: app.Validator,
+		authn:     app.Authenticator,
 		decoder:   schema.NewDecoder(),
 		delegations: authn.NewDelegationTokenVerifier(
 			app.HiveDir, app.HostKey, app.DelegationTokensSpent,

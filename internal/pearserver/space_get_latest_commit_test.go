@@ -30,6 +30,7 @@ func TestServer_GetLatestCommit(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 		_, _, err = store.PutRecord(
 			t.Context(),
 			uri,
@@ -68,6 +69,7 @@ func TestServer_GetLatestCommit(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 		_, _, err = store.PutRecord(
 			t.Context(),
 			uri,
@@ -102,6 +104,7 @@ func TestServer_GetLatestCommit(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Query(

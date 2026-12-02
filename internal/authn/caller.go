@@ -23,6 +23,9 @@ var (
 	// host or was deleted. It wraps spaces.ErrSpaceNotFound or
 	// spacepolicy.ErrSpaceDeleted, whichever it was.
 	ErrSpaceNotFound = errors.New("space not found")
+	// ErrCredentialMismatch is the [ErrDenied] of a space credential asked
+	// about a space other than the one it was issued for.
+	ErrCredentialMismatch = fmt.Errorf("%w: the space credential is for another space", ErrDenied)
 )
 
 // Caller is who a request authenticated as, and answers what they may do.

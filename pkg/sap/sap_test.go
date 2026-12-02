@@ -26,6 +26,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authn_testutil "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/hive"
+	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/notify"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -429,13 +430,15 @@ func TestSapSpaceCredential(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, pear.server.URL, client.Host)
 
-	var out comatproto.ComAtprotoSpaceGetRecordOutput
-	require.NoError(t, client.Get(t.Context(), "com.atproto.space.getRecord", map[string]any{
+	// listRecords, not getRecord: pear answers a space credential's getRecord
+	// only with the MAC this bare client does not request.
+	var out comatproto.ComAtprotoSpaceListRecordsOutput
+	require.NoError(t, client.Get(t.Context(), "com.atproto.space.listRecords", map[string]any{
 		"space":      space.URI().String(),
 		"repo":       author.String(),
 		"collection": "network.habitat.test",
-		"rkey":       "rkey-0",
 	}, &out))
+	require.NotEmpty(t, out.Records)
 }
 
 // TestSapRecrawl verifies that Recrawl re-crawls a session even when a prior
@@ -615,6 +618,15 @@ func setupPear(t *testing.T) *pearHost {
 		pearserver_testutil.WithDB(db),
 		pearserver_testutil.WithSpaceStore(spacesStore),
 		pearserver_testutil.WithValidator(validator),
+		// Repo reads verify the space credentials sap presents for real: the
+		// hive resolves the authorities that signed them.
+		pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodSpaceCredential,
+			authn.NewSpaceCredentialAuthMethod(
+				orgHive,
+				authn.NewCredentialRevocations(keyval_testutil.New(t).Namespace("revoked")),
+			),
+		),
 		pearserver_testutil.WithHive(orgHive),
 		pearserver_testutil.WithNotifyStore(notifyStore),
 	)

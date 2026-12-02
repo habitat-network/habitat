@@ -343,6 +343,13 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		permStore,
 		enforcer,
 	)
+	// Handlers move from the validator to the authenticator group by group.
+	authenticator := authn.NewAuthenticator(
+		authn.NewAccess(enforcer, permStore, groups),
+		oauthServer,
+		serviceAuth,
+		spaceCredential,
+	)
 
 	memberManager := manager.NewManager(
 		database, spacesStore, permStore, memberStore,
@@ -466,6 +473,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		permStore,
 		enforcer,
 		validator,
+		authenticator,
 		credentialRevocations,
 		kv.Namespace("space_delegation_spent"),
 		memberManager,
