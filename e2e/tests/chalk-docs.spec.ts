@@ -30,7 +30,7 @@ test("a member links a group, creates a doc and edits it", async ({
     await chalk.createGroup("E2E Docs", carol);
     // A group is connected before its pages open; an unconnected one would
     // have sent the member to Organizations.
-    await expect(page).toHaveURL(/\/g\/[^/]+\//);
+    await expect(page).toHaveURL(/\/g\/[^/]+\/?$/);
     await chalk.expectClean();
   });
 
