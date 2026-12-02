@@ -10,11 +10,11 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-/** A label written as a record into a space. Local stand-in for the upstream definition, which the org.atgrp meta and members spaces name as a collection. */
+/** Metadata tag on an atproto resource (eg, repo or record), published as a record in the labeler's repository. Currently ONLY intended to be used in atproto space repos, not the public broadcast repository. For public data, continue to use signed label objects. This guidance may be updated in the future. */
 type Main = { $type: "com.atproto.label.record";
 
   /**
-   * AT URI of the record, repository (account), or other resource that this label applies to.
+   * URI of the record, repository (account), or other resource that this label applies to. Currently only intended for use in the context of atproto spaces.
    */
   "uri":l.UriString;
 
@@ -29,11 +29,6 @@ type Main = { $type: "com.atproto.label.record";
   "val":string;
 
   /**
-   * If true, this is a negation label, overwriting a previous label.
-   */
-  "neg"?:boolean;
-
-  /**
    * Timestamp when this label was created.
    */
   "cts":l.DatetimeString;
@@ -45,8 +40,8 @@ type Main = { $type: "com.atproto.label.record";
 
 export type { Main };
 
-/** A label written as a record into a space. Local stand-in for the upstream definition, which the org.atgrp meta and members spaces name as a collection. */
-const main = /*#__PURE__*/ l.record<"tid", Main>("tid", $nsid, /*#__PURE__*/ l.object({"uri":/*#__PURE__*/ l.string({"format":"uri"}),"cid":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"cid"})),"val":/*#__PURE__*/ l.string({"maxLength":128}),"neg":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.boolean()),"cts":/*#__PURE__*/ l.string({"format":"datetime"}),"exp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"datetime"}))}));
+/** Metadata tag on an atproto resource (eg, repo or record), published as a record in the labeler's repository. Currently ONLY intended to be used in atproto space repos, not the public broadcast repository. For public data, continue to use signed label objects. This guidance may be updated in the future. */
+const main = /*#__PURE__*/ l.record<"tid", Main>("tid", $nsid, /*#__PURE__*/ l.object({"uri":/*#__PURE__*/ l.string({"format":"uri"}),"cid":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"cid"})),"val":/*#__PURE__*/ l.string({"maxLength":128}),"cts":/*#__PURE__*/ l.string({"format":"datetime"}),"exp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"datetime"}))}));
 
 export { main };
 

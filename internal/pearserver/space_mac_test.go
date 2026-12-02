@@ -139,7 +139,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		w := macCall(t, credTS.Server.ListRepoOps, repoParams(owner), header)
 		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
-		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
+		verifyCommit(t, w, owner, keyShare, secret, &out.Commit)
 	})
 
 	// Every page carries the current commit, so every page is MACed.
@@ -152,7 +152,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		require.NotEmpty(t, out.Cursor)
-		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
+		verifyCommit(t, w, owner, keyShare, secret, &out.Commit)
 	})
 
 	t.Run("getRepo MACs the archive's commit", func(t *testing.T) {

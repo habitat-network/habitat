@@ -218,11 +218,11 @@ func (p *fakePDS) listRepoOps(
 	if len(page) > 0 {
 		out.Cursor = page[len(page)-1].Rev
 	}
-	if rest == 0 && len(p.ops) > 0 {
+	if len(p.ops) > 0 {
 		rev, data := p.head()
 		commit := spacecommit.New(p.space, member, rev.String(), data)
 		require.NoError(t, spacecommit.SetCommitMAC(w.Header(), commit, macReq, macSecret))
-		out.Commit = new(commit.ToXRPC())
+		out.Commit = commit.ToXRPC()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	require.NoError(t, json.NewEncoder(w).Encode(out))

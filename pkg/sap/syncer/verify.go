@@ -236,7 +236,10 @@ func getXRPC(
 	out any,
 ) (http.Header, error) {
 	req := atclient.NewAPIRequest(http.MethodGet, endpoint, nil)
-	if _, raw := out.(*bytes.Buffer); !raw {
+	if _, raw := out.(*bytes.Buffer); raw {
+		// The only raw body is a getRepo STAR archive.
+		req.Headers.Set("Accept", "application/vnd.dasl.star")
+	} else {
 		req.Headers.Set("Accept", "application/json")
 	}
 	if wantMAC != "" {

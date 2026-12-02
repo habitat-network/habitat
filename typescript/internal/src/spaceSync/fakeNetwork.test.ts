@@ -53,7 +53,7 @@ describe("FakeNetwork", () => {
     });
     expect(repoRes.status).toBe(200);
     expect(repoRes.headers.get("content-type")).toBe(
-      "application/octet-stream",
+      "application/vnd.dasl.star",
     );
     // TODO(shared-secret MACs): verify the commit with verifyRepoStarFull.
     await using repo = await readRepoStar([

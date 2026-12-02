@@ -56,7 +56,7 @@ func TestServer_GetRepo(t *testing.T) {
 		ts.Server.GetRepo(w, req)
 
 		require.Equal(t, http.StatusOK, w.Code)
-		require.Equal(t, "application/octet-stream", w.Header().Get("Content-Type"))
+		require.Equal(t, "application/vnd.dasl.star", w.Header().Get("Content-Type"))
 
 		reader, err := star.NewReader(bytes.NewReader(w.Body.Bytes()), 0)
 		require.NoError(t, err)

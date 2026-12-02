@@ -55,7 +55,7 @@ describe("SpaceClient", () => {
   );
 
   it.live(
-    "pages listRepoOps and returns the MACed commit on the last page",
+    "pages listRepoOps and returns the MACed commit on every page",
     () =>
       Effect.gen(function* () {
         const { bob, space, layer } = yield* setup;
@@ -73,8 +73,8 @@ describe("SpaceClient", () => {
             undefined,
           );
           expect(first.body.ops).toHaveLength(2);
-          expect(first.body.commit).toBeUndefined();
-          expect(first.mac).toBeUndefined();
+          expect(first.body.commit).toBeDefined();
+          expect(first.mac).toBeDefined();
           const second = yield* client.listRepoOps(
             space.ref,
             bob.did,
@@ -240,7 +240,7 @@ describe("SpaceClient", () => {
           "*/xrpc/com.atproto.space.getBlob",
           () =>
             new HttpResponse(served, {
-              headers: { "content-type": "application/octet-stream" },
+              headers: { "content-type": "application/vnd.dasl.star" },
             }),
         ),
       );
