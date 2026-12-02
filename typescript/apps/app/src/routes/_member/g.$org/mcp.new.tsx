@@ -32,7 +32,7 @@ import { groupQuery } from "@/lib/queries/groups";
 import { addMcpServer } from "@/server/fns/mcp";
 
 // Add an MCP server: a known connector by name, or a custom server by URL.
-// Needs mcp.configure.
+// Needs a role granting rpc: permission for addServer.
 
 export const Route = createFileRoute("/_member/g/$org/mcp/new")({
   loader: ({ context, params }) =>
@@ -46,7 +46,7 @@ const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 function NewServerPage() {
   const { org } = Route.useParams();
   const { data: group } = useSuspenseQuery(groupQuery(org));
-  const canConfigure = group.myActions.includes("mcp.configure");
+  const canConfigure = group.can.configureMcp;
   return (
     <>
       <PageHeader title="Add MCP server">

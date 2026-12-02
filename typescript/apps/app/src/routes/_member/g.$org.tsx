@@ -4,10 +4,7 @@ import { Button, toast } from "internal/components/ui";
 import { KeyRound } from "lucide-react";
 import { groupLabel, groupQuery, myGroupsQuery } from "@/lib/queries/groups";
 import { startManageConnect } from "@/server/fns/auth";
-
-// The actions that change an org.atgrp group's own records, which the app
-// makes through a group session the member approves.
-const MANAGE_ACTIONS = ["invite", "role.assign", "community.configure"];
+import type { GroupCapabilities } from "@/server/groups";
 
 // Layout for one group's pages. The app must hold the group's own
 // credential before the member sees anything about it, so a group of theirs
@@ -38,13 +35,18 @@ function GroupLayout() {
   const { data: group } = useSuspenseQuery(groupQuery(org));
   return (
     <>
-      {!group.managing &&
-        group.myActions.some((a) => MANAGE_ACTIONS.includes(a)) && (
-          <ManageBanner org={org} name={groupLabel(group)} />
-        )}
+      {!group.managing && canManage(group.can) && (
+        <ManageBanner org={org} name={groupLabel(group)} />
+      )}
       <Outlet />
     </>
   );
+}
+
+// canManage is whether the member may change any of the group's own
+// records, which the app writes through a group session they approve.
+function canManage(can: GroupCapabilities): boolean {
+  return can.invite || can.assignRoles || can.editAbout || can.editRoles;
 }
 
 // ManageBanner asks a member who may manage an org.atgrp group to approve a

@@ -24,7 +24,8 @@ import { PageBody, PageHeader } from "@/components/shell/PageHeader";
 import { groupLabel, groupQuery, myGroupsQuery } from "@/lib/queries/groups";
 import { leaveGroup, updateGroupProfile } from "@/server/fns/groups";
 
-// Group settings: the group's public profile (for community.configure) and
+// Group settings: the group's public profile (for members whose roles may
+// edit it) and
 // leaving it.
 
 export const Route = createFileRoute("/_member/g/$org/settings")({
@@ -46,7 +47,7 @@ function SettingsPage() {
             name: group.name ?? "",
             description: group.description ?? "",
           }}
-          canEdit={group.myActions.includes("community.configure")}
+          canEdit={group.can.editAbout}
         />
         <LeaveCard org={org} name={groupLabel(group)} />
       </PageBody>
