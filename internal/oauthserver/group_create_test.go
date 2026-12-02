@@ -74,12 +74,23 @@ func (*fakeCreator) RecordAppAccess(context.Context, syntax.DID, string, []strin
 	return nil
 }
 
-// runCreateGroup drives an authorization request with prompt=create through
-// the create-group page, which submits form, and returns the final status
-// and body, and the access token the client got, if any.
+// createGroupRun is how a prompt=create authorization request ended.
+type createGroupRun struct {
+	status int
+	body   string
+	// token is the access token the client got, if any.
+	token  string
+	server *OAuthServer
+	// prefilled is the creator the create-group page was told to prefill.
+	prefilled string
+}
+
+// runCreateGroup drives an authorization request with prompt=create, and
+// loginHint on its authorize URL if not empty, through the create-group
+// page, which submits form.
 func runCreateGroup(
-	t *testing.T, creator *fakeCreator, form url.Values,
-) (int, string, string, *OAuthServer) {
+	t *testing.T, creator *fakeCreator, loginHint string, form url.Values,
+) createGroupRun {
 	t.Helper()
 	secret, err := encrypt.GenerateKey()
 	require.NoError(t, err)
@@ -102,6 +113,7 @@ func runCreateGroup(
 	)
 	require.NoError(t, err)
 
+	var prefilled string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/oauth/authorize":
@@ -118,6 +130,9 @@ func runCreateGroup(
 			rec := httptest.NewRecorder()
 			oauthServer.HandleCreateGroup(rec, get)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var described struct{ Creator string }
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &described))
+			prefilled = described.Creator
 			post := httptest.NewRequest(
 				http.MethodPost, "/oauth/create-group", strings.NewReader(form.Encode()),
 			)
@@ -172,14 +187,23 @@ func runCreateGroup(
 	config.ClientID = client.URL + "/client-metadata.json"
 	config.RedirectURL = client.URL + "/oauth-callback"
 
-	res, err := server.Client().Get(
-		config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) + "&prompt=create",
-	)
+	authURL := config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) +
+		"&prompt=create"
+	if loginHint != "" {
+		authURL += "&login_hint=" + url.QueryEscape(loginHint)
+	}
+	res, err := server.Client().Get(authURL)
 	require.NoError(t, err)
 	body, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
 	require.NoError(t, res.Body.Close())
-	return res.StatusCode, string(body), token, oauthServer
+	return createGroupRun{
+		status:    res.StatusCode,
+		body:      string(body),
+		token:     token,
+		server:    oauthServer,
+		prefilled: prefilled,
+	}
 }
 
 func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
@@ -192,8 +216,9 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 
 	t.Run("creates the group and authorizes the client as it", func(t *testing.T) {
 		creator := &fakeCreator{}
-		status, body, token, oauthServer := runCreateGroup(t, creator, form)
-		require.Equal(t, http.StatusOK, status, body)
+		run := runCreateGroup(t, creator, "", form)
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		require.Empty(t, run.prefilled)
 		require.Equal(t, []atgrp.CreateGroupInput{{
 			Handle:  "gardeners",
 			Creator: testCreator,
@@ -201,16 +226,16 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 				DisplayName: "Gardeners", Description: "We grow things",
 			},
 		}}, creator.created)
-		require.NotEmpty(t, token)
-		credential, ok, err := oauthServer.ValidateRaw(t.Context(), token, "atproto")
+		require.NotEmpty(t, run.token)
+		credential, ok, err := run.server.ValidateRaw(t.Context(), run.token, "atproto")
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, testGroup, credential.Subject)
 
 		// The token is the group's, and names the member who authorized it.
 		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
-		r.Header.Set("Authorization", "Bearer "+token)
-		caller, err := oauthServer.Authenticate(r)
+		r.Header.Set("Authorization", "Bearer "+run.token)
+		caller, err := run.server.Authenticate(r)
 		require.NoError(t, err)
 		session, ok := caller.AsGroupSession()
 		require.True(t, ok)
@@ -223,19 +248,35 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 
 	t.Run("refuses a taken handle", func(t *testing.T) {
 		creator := &fakeCreator{taken: "gardeners"}
-		status, _, token, _ := runCreateGroup(t, creator, form)
-		require.Equal(t, http.StatusConflict, status)
-		require.Empty(t, token)
+		run := runCreateGroup(t, creator, "", form)
+		require.Equal(t, http.StatusConflict, run.status)
+		require.Empty(t, run.token)
 		require.Empty(t, creator.created)
 	})
 
 	t.Run("refuses an invalid handle before sign-in", func(t *testing.T) {
 		bad := url.Values{"creator": {"alice.example.com"}, "handle": {"a.b"}, "displayName": {"X"}}
 		creator := &fakeCreator{}
-		status, _, token, _ := runCreateGroup(t, creator, bad)
-		require.Equal(t, http.StatusBadRequest, status)
-		require.Empty(t, token)
+		run := runCreateGroup(t, creator, "", bad)
+		require.Equal(t, http.StatusBadRequest, run.status)
+		require.Empty(t, run.token)
 		require.Empty(t, creator.created)
+	})
+
+	t.Run("prefills the creator the client hinted, by handle", func(t *testing.T) {
+		creator := &fakeCreator{}
+		run := runCreateGroup(t, creator, testCreator.String(), form)
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		// The dummy directory gives every DID this handle.
+		require.Equal(t, "example.handle.com", run.prefilled)
+		require.Len(t, creator.created, 1)
+	})
+
+	t.Run("ignores a hint that is no handle or DID", func(t *testing.T) {
+		creator := &fakeCreator{}
+		run := runCreateGroup(t, creator, "not a handle", form)
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		require.Empty(t, run.prefilled)
 	})
 }
 
