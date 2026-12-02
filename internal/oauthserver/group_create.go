@@ -68,10 +68,12 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.Method == http.MethodGet {
 		c, _ := requester.GetClient().(clientDisplay)
+		hint, _ := session.Values[creatorHintCookie].(string)
 		httpx.WriteJSON(ctx, w, map[string]any{
 			"clientName": c.displayName(),
 			"clientUri":  c.displayURI(),
 			"logoUri":    c.logoURI(),
+			"creator":    hint,
 		})
 		return
 	}
@@ -124,6 +126,45 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	http.Redirect(w, r, redirectURL, http.StatusSeeOther)
+}
+
+// creatorHint is who the create-group page prefills as the group's creator,
+// as a handle where one resolves, else a DID, or empty for no one. It is the
+// login_hint on the authorize URL (an app that started the request from
+// pear's URL can't put one in its pushed request, since the account doesn't
+// exist yet), else the one the request was pushed with, else whoever last
+// signed in through pear. Only a handle or DID is taken, never a work email,
+// which would provision an identity. It is a prefill and nothing more: the
+// creator still signs in as themselves before the group is made.
+func (o *OAuthServer) creatorHint(r *http.Request, requester fosite.AuthorizeRequester) string {
+	ctx := r.Context()
+	hint := r.URL.Query().Get("login_hint")
+	if hint == "" {
+		hint = requester.GetSession().GetSubject()
+	}
+	if hint == "" {
+		if remembered, ok := o.loginHint.read(r); ok && !asksForAccount(requester) {
+			if remembered.Handle != "" {
+				return remembered.Handle
+			}
+			return remembered.DID.String()
+		}
+		return ""
+	}
+	atid, err := syntax.ParseAtIdentifier(hint)
+	if err != nil {
+		return ""
+	}
+	id, err := o.directory.Lookup(ctx, atid)
+	if err != nil {
+		// Unresolved: still prefill what the client named, and let the form
+		// say so if it doesn't resolve on submit either.
+		return atid.String()
+	}
+	if id.Handle.IsInvalidHandle() {
+		return id.DID.String()
+	}
+	return id.Handle.String()
 }
 
 // validGroupHandle is the group handle CreateGroup takes: one lowercase

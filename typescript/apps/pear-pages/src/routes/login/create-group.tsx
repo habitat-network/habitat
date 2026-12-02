@@ -13,11 +13,15 @@ type CreateGroupInfo = {
   clientName: string;
   clientUri: string;
   logoUri: string;
+  // Who to prefill as the creator: the account the app said is signed in,
+  // or whoever last signed in through pear. Empty when pear knows no one.
+  creator?: string;
 };
 
 // Create-group page. pear's authorization endpoint redirects here when an
 // app asks to create a group (prompt=create). The person names the group
-// and gives their own handle; the same endpoint sends them to sign in, then
+// and gives their own handle (prefilled when the app or pear knows it); the
+// same endpoint sends them to sign in, then
 // creates the group with them as its admin and hands the app a session for
 // it.
 export const Route = createFileRoute("/login/create-group")({
@@ -30,7 +34,7 @@ export const Route = createFileRoute("/login/create-group")({
 });
 
 function CreateGroupPage() {
-  const { clientName, clientUri, logoUri } = Route.useLoaderData();
+  const { clientName, clientUri, logoUri, creator } = Route.useLoaderData();
   const [submitting, setSubmitting] = useState(false);
   const client = clientName || clientUri;
 
@@ -77,6 +81,7 @@ function CreateGroupPage() {
               id="creator"
               name="creator"
               placeholder="alice.example.com"
+              defaultValue={creator ?? ""}
               required
             />
           </Field>

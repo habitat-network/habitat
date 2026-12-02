@@ -57,6 +57,9 @@ const (
 	loginHopsCookie = "login_hops"
 	// loginProofCookie is set only after a provider authenticated the account.
 	loginProofCookie = "login_proof"
+	// creatorHintCookie holds who the create-group page prefills as the
+	// group's creator (see creatorHint).
+	creatorHintCookie = "creator_hint"
 )
 
 // loginHop is the flow a provider redirect was started for.
@@ -304,6 +307,11 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if asksToCreate(requester) && o.groupCreator != nil {
+		if hint := o.creatorHint(r, requester); hint != "" {
+			session.Values[creatorHintCookie] = hint
+		} else {
+			delete(session.Values, creatorHintCookie)
+		}
 		if err := session.Save(r, w); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
