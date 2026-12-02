@@ -335,3 +335,49 @@ func TestScopeFormatDoesNotManufactureRead(t *testing.T) {
 	require.True(t, result.AllowsRecord(space, "", ActionReadSelf))
 	require.False(t, result.AllowsRecord(space, "", ActionRead))
 }
+
+// The space: and rpc: cases of group-host's reads_a_scope_as_covered_by_those_held
+// (external/group-host, crates/group-host/tests/members.rs).
+func TestScopeCoversLikeGroupHost(t *testing.T) {
+	const riders = syntax.DID("did:plc:riders")
+	held := Granted([]string{
+		"space:com.example.calendar?skey=rides&collection=com.example.event",
+		"space:*?manage=create",
+		"rpc:com.example.thing?aud=did:web:example.com%23svc",
+		"rpc:*?aud=did:web:example.com%23svc",
+	}, riders)
+	covers := func(raw string) bool {
+		wanted, err := Parse(raw, riders)
+		return err == nil && held.AllowsAll(wanted)
+	}
+	for _, yes := range []string{
+		"space:com.example.calendar?skey=rides&collection=com.example.event&action=create",
+		"space:com.example.calendar?skey=rides&action=read",
+		"space?spaceType=com.example.calendar&skey=rides&collection=com.example.event",
+		"rpc:com.example.other?aud=did:web:example.com%23svc",
+		"rpc?lxm=com.example.thing&lxm=com.example.other&aud=did:web:example.com%23svc",
+	} {
+		require.True(t, covers(yes), yes)
+	}
+	for _, no := range []string{
+		"space:com.example.calendar?collection=com.example.event",
+		"space:com.example.calendar?skey=rides&collection=com.example.other",
+		"space:com.example.calendar?skey=rides&authority=*&collection=com.example.event",
+		"space?skey=rides",
+		"space:*?manage=delete",
+		// group-host reads a scope that manages spaces as managing only. By
+		// the proposal's defaults it also grants writes to the type's
+		// declared collections ("space:com.atmoboards.forum?authority=*&
+		// manage=update&manage=delete ... with full read/write access"),
+		// which space:*?manage=create, with no collection, does not hold.
+		"space:com.example.thing?manage=create",
+		"rpc:com.example.thing?aud=did:web:other.example%23svc",
+		"rpc:*?aud=*",
+		"transition:generic",
+	} {
+		require.False(t, covers(no), no)
+	}
+	// What space:*?manage=create does hold, by the proposal's defaults: read
+	// on the group's own spaces, and creating them.
+	require.True(t, covers("space:com.example.thing?action=read&manage=create"))
+}
