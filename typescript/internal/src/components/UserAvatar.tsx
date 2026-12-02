@@ -23,7 +23,7 @@ export function UserAvatar({
     <Avatar size={size} className={className}>
       <AvatarImage src={actor.avatar} alt={alt} />
       <AvatarFallback>
-        <BoringAvatar name={did} variant="beam" className="size-full" />
+        <BoringAvatar name={did} variant="beam" />
       </AvatarFallback>
     </Avatar>
   );

@@ -20,7 +20,7 @@ export function OrgAvatar({
     <Avatar size={size} className={className}>
       <AvatarImage src={avatarUrl} alt={name || did} />
       <AvatarFallback>
-        <BoringAvatar name={did} variant="marble" className="size-full" />
+        <BoringAvatar name={did} variant="marble" />
       </AvatarFallback>
     </Avatar>
   );
