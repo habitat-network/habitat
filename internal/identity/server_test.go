@@ -3,7 +3,6 @@ package identity
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -14,32 +13,23 @@ import (
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 )
 
-// testResolveServer builds a Server resolving a single mock identity whose
-// "PDS" is a local test server that doesn't implement the spaces protocol (a
-// bare 404), so the override always takes the "redirect to this habitat
-// instance" branch these tests assert on.
+// testResolveServer builds a Server resolving a single mock identity hosted
+// on its own PDS.
 func testResolveServer(t *testing.T) *Server {
 	t.Helper()
-	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(pds.Close)
-
 	dir := identity.NewMockDirectory()
 	dir.Insert(identity.Identity{
 		DID:         syntax.DID("did:web:alice.example.com"),
 		Handle:      syntax.Handle("alice.example.com"),
 		AlsoKnownAs: []string{"at://alice.example.com"},
 		Services: map[string]identity.ServiceEndpoint{
-			"atproto": {
+			"atproto_pds": {
 				Type: "AtprotoPersonalDataServer",
-				URL:  pds.URL,
+				URL:  "https://pds.example.com",
 			},
 		},
 	})
-	return &Server{
-		directory: NewSpaceProxyDirectory(dir, "pear.domain", WithClient(pds.Client())),
-	}
+	return &Server{directory: NewEmailDirectory(dir)}
 }
 
 func TestResolveDID(t *testing.T) {
@@ -63,7 +53,7 @@ func TestResolveDID(t *testing.T) {
 					{
 						"id": "#atproto_pds",
 						"type": "AtprotoPersonalDataServer",
-						"serviceEndpoint": "https://pear.domain"
+						"serviceEndpoint": "https://pds.example.com"
 					}
 				]
 			}
@@ -109,7 +99,7 @@ func TestResolveIdentity(t *testing.T) {
 					{
 						"id": "#atproto_pds",
 						"type": "AtprotoPersonalDataServer",
-						"serviceEndpoint": "https://pear.domain"
+						"serviceEndpoint": "https://pds.example.com"
 					}
 				]
 			}
