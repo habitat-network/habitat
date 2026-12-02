@@ -47,13 +47,6 @@ export const PEAR_ENV = {
 export const PEAR_ORIGIN = `https://${PEAR_DOMAIN}`;
 
 /**
- * Where the web client (frontend/) is served by the compose test bed, behind the
- * same TLS proxy as pear. Pear fetches its OAuth client metadata from here, so
- * the test bed is the only flavour that serves it.
- */
-export const APP_ORIGIN = `https://app.${PEAR_DOMAIN}`;
-
-/**
  * Where the Habitat app (typescript/apps/app: docs, files and group management,
  * the successor of chalk) is served by the compose test bed. Pear fetches its
  * OAuth client metadata from here.
@@ -68,7 +61,7 @@ export interface PearInstance {
   address: string;
   /** host:port of the TLS-terminating proxy in front of pear; used by browsers. */
   tlsAddress: string;
-  /** Whether the web client is served at APP_ORIGIN. */
+  /** Whether this is the compose test bed, which serves the Habitat app. */
   app?: boolean;
   /**
    * host:port of the alpha PDS's plain HTTP listener (compose test bed only);
@@ -85,7 +78,7 @@ export interface PearInstance {
 }
 
 /**
- * Chromium flag that sends PEAR_ORIGIN, APP_ORIGIN and the orgs' subdomains
+ * Chromium flag that sends PEAR_ORIGIN, the app's and the orgs' subdomains
  * (all under PEAR_DOMAIN, port 443) to the TLS proxy.
  */
 export function hostResolverRule(pear: Pick<PearInstance, "tlsAddress">) {
@@ -121,10 +114,10 @@ ${site} {
  *                                     no Docker needed
  *  - default                          docker compose (compose.yaml, started with
  *                                     testcontainers): pear on Postgres, the
- *                                     web client, the alpha PDS with a local
+ *                                     Habitat app, the alpha PDS with a local
  *                                     PLC directory, and caddy
  *
- * Only the compose flavour serves the web client (APP_ORIGIN) and the PDS;
+ * Only the compose flavour serves the Habitat app and the PDS;
  * tests that need them check `E2E_APP` and `E2E_PDS_ACCOUNTS`.
  */
 export async function startPear(): Promise<PearInstance> {

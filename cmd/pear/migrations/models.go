@@ -8,7 +8,6 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
@@ -30,7 +29,6 @@ func Models() []any {
 		mcpgateway.Models(),
 		notify.Models(),
 		oauthserver.Models(),
-		opensocial.Models(),
 		memberspace.Models(),
 		spaces.Models(),
 	} {

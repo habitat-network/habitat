@@ -30,7 +30,6 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/notify"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/pearapp"
 	"github.com/habitat-network/habitat/internal/pearserver"
@@ -62,7 +61,6 @@ type TestServer struct {
 	// CredentialRevocations is where notifyCredentialRevoked stores jtis.
 	CredentialRevocations *authn.CredentialRevocations
 	SpaceStore            *spaces.Store
-	OpenSocialStore       *opensocial.Store
 	MemberManager         *manager.Manager
 	SpaceLifecycle        *spacepolicy.Lifecycle
 	NotifyStore           notify.Store
@@ -240,10 +238,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	}
 	blobStore := spaces_testutil.NewTestBlobStore(t)
 
-	os, err := opensocial.NewStore(ts.DB, ts.SpaceStore, blobStore, ts.Hive)
-	require.NoError(t, err)
-	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, atgrp.NewStore(ts.DB, ts.SpaceStore)).
-		WithLegacy(os)
+	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, atgrp.NewStore(ts.DB, ts.SpaceStore))
 	memberStore := memberspace.NewStore(ts.DB)
 	ss := manager.NewManager(
 		ts.DB, ts.SpaceStore, ps, memberStore, memberspace.NewPublisher(ts.SpaceStore, memberStore),
@@ -260,7 +255,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	lifecycle := spacepolicy.NewLifecycle(ts.DB, ts.SpaceStore, registry, perms.SpaceCleanup(ps))
 
-	ts.OpenSocialStore = os
 	ts.MemberManager = ss
 	ts.SpaceLifecycle = lifecycle
 	ts.Enforcer = enforcer
@@ -356,7 +350,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		HostKEMKey:       ts.HostKEMKey,
 		BlobStore:        blobStore,
 		SpacesStore:      ts.SpaceStore,
-		OpensocialStore:  os,
 		PermStore:        ps,
 		Enforcer:         enforcer,
 		MemberManager:    ss,

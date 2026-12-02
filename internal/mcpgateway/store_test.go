@@ -15,7 +15,6 @@ import (
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/mcpgateway/mcpgatewaytest"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -39,7 +38,7 @@ func (fakeOrgs) MemberSpaces(
 		return nil, nil
 	}
 	return []habitat_syntax.SpaceURI{
-		habitat_syntax.ConstructSpaceURI(org, opensocial.MembersSpaceType, "self"),
+		habitat_syntax.ConstructSpaceURI(org, habitat_syntax.AtgrpMembersSpaceType, "self"),
 	}, nil
 }
 

@@ -26,7 +26,6 @@ dev.env
 
 # Build outputs. internal/webui/dist is safe to exclude because the Dockerfile's
 # UI stage recreates it via `COPY --from=ui` before the Go build embeds it.
-frontend/dist/
 api-docs/build/
 website/dist/
 internal/webui/dist/

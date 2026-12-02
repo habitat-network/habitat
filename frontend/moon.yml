@@ -1,8 +1,0 @@
-tasks:
-  docker-build:
-    deps:
-      - target: build
-        env:
-          VITE_HABITAT_DOMAIN: pear.habitat
-    options:
-      internal: false

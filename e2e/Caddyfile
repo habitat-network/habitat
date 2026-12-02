@@ -1,6 +1,6 @@
 # TLS front for the e2e test bed (see compose.yaml). The certificate is the
 # self-signed one in certs/; pear trusts it too so it can fetch
-# the web client's OAuth metadata over HTTPS.
+# the app's OAuth metadata over HTTPS.
 {
 	admin off
 	auto_https off
@@ -10,11 +10,6 @@
 https://plc.habitat-e2e.dev {
 	tls /certs/cert.pem /certs/key.pem
 	reverse_proxy plc:2582
-}
-
-https://app.habitat-e2e.dev {
-	tls /certs/cert.pem /certs/key.pem
-	reverse_proxy frontend:80
 }
 
 # The Habitat app (typescript/apps/app). Pear fetches its OAuth client metadata
