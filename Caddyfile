@@ -16,16 +16,6 @@ frontend.local.habitat.network:{$HABITAT_DEV_PORT} {
 	tls internal
 }
 
-chalk.local.habitat.network:{$HABITAT_DEV_PORT} {
-	reverse_proxy chalk:5173
-	tls internal
-}
-
-drop.local.habitat.network:{$HABITAT_DEV_PORT} {
-	reverse_proxy drop:5173
-	tls internal
-}
-
 brain.local.habitat.network:{$HABITAT_DEV_PORT} {
 	reverse_proxy brain:5173
 	tls internal
