@@ -432,10 +432,7 @@ func (r *repoReader) listRepoOps(
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, nil, fmt.Errorf("decode list repo ops: %w", err)
 	}
-	if out.Commit == nil {
-		return out, nil, nil
-	}
-	commit := spacecommit.FromXRPC(*out.Commit)
+	commit := spacecommit.FromXRPC(out.Commit)
 	if err := commit.Verify(r.space, r.repo, resp.Header, keyShare, secret); err != nil {
 		return out, nil, err
 	}

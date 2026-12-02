@@ -63,7 +63,7 @@ func (p *PearServer) GetRepo(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Type", "application/vnd.dasl.star")
 	if _, err := w.Write(starBytes); err != nil {
 		utils.LogAndHTTPError(ctx, w, err, "write star", http.StatusInternalServerError)
 	}

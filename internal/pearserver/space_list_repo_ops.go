@@ -63,12 +63,16 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list repo ops: %w", err))
 		return
 	}
+	// The lexicon requires the commit on every page, so a repo with none
+	// does not exist as far as sync is concerned.
+	if commit == nil {
+		httpx.WriteRepoNotFound(ctx, w, spaces.ErrRepoNotFound)
+		return
+	}
 	// Every page carries the current commit, so every page carries its MAC.
-	if commit != nil {
-		if err := mac.setCommit(w, *commit); err != nil {
-			httpx.WriteServerError(ctx, w, err)
-			return
-		}
+	if err := mac.setCommit(w, *commit); err != nil {
+		httpx.WriteServerError(ctx, w, err)
+		return
 	}
 	// The last page is the one without a cursor. A short page is the last; a
 	// full one may not be, and if it happens to end on the head the next,
@@ -92,9 +96,10 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 			ops[i].Value = rec.Value
 		}
 	}
-	output := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: ops, Cursor: cursor}
-	if commit != nil {
-		output.Commit = new(commit.ToXRPC())
+	output := comatproto.ComAtprotoSpaceListRepoOpsOutput{
+		Ops:    ops,
+		Cursor: cursor,
+		Commit: commit.ToXRPC(),
 	}
 	httpx.WriteJSON(r.Context(), w, output)
 }
