@@ -54,47 +54,41 @@ describe("SpaceClient", () => {
     }),
   );
 
-  it.live(
-    "pages listRepoOps and returns the MACed commit on every page",
-    () =>
-      Effect.gen(function* () {
-        const { bob, space, layer } = yield* setup;
-        for (const rkey of ["1", "2", "3"]) {
-          yield* Effect.promise(() =>
-            space.write(bob, "com.example.post", rkey, { text: rkey }),
-          );
-        }
-        space.maxOpsPage = 2;
-        yield* Effect.gen(function* () {
-          const client = yield* SpaceClient;
-          const first = yield* client.listRepoOps(
-            space.ref,
-            bob.did,
-            undefined,
-          );
-          expect(first.body.ops).toHaveLength(2);
-          expect(first.body.commit).toBeDefined();
-          expect(first.mac).toBeDefined();
-          const second = yield* client.listRepoOps(
-            space.ref,
-            bob.did,
-            undefined,
-            first.body.cursor,
-          );
-          expect(second.body.ops).toHaveLength(1);
-          const commit = second.body.commit!;
-          expect(commit.rev).toBe(space.repoRevOf(bob.did));
-          // The MAC is keyed by the secret negotiated with bob's #atproto_kem.
-          const mac = second.mac!;
-          expect(
-            verifyCommit(commit as Commit, {
-              space: space.id,
-              repo: bob.did,
-              ...mac,
-            }),
-          ).toBe(true);
-        }).pipe(Effect.provide(layer));
-      }),
+  it.live("pages listRepoOps and returns the MACed commit on every page", () =>
+    Effect.gen(function* () {
+      const { bob, space, layer } = yield* setup;
+      for (const rkey of ["1", "2", "3"]) {
+        yield* Effect.promise(() =>
+          space.write(bob, "com.example.post", rkey, { text: rkey }),
+        );
+      }
+      space.maxOpsPage = 2;
+      yield* Effect.gen(function* () {
+        const client = yield* SpaceClient;
+        const first = yield* client.listRepoOps(space.ref, bob.did, undefined);
+        expect(first.body.ops).toHaveLength(2);
+        expect(first.body.commit).toBeDefined();
+        expect(first.mac).toBeDefined();
+        const second = yield* client.listRepoOps(
+          space.ref,
+          bob.did,
+          undefined,
+          first.body.cursor,
+        );
+        expect(second.body.ops).toHaveLength(1);
+        const commit = second.body.commit!;
+        expect(commit.rev).toBe(space.repoRevOf(bob.did));
+        // The MAC is keyed by the secret negotiated with bob's #atproto_kem.
+        const mac = second.mac!;
+        expect(
+          verifyCommit(commit as Commit, {
+            space: space.id,
+            repo: bob.did,
+            ...mac,
+          }),
+        ).toBe(true);
+      }).pipe(Effect.provide(layer));
+    }),
   );
 
   it.live(
