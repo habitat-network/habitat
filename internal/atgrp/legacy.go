@@ -627,22 +627,18 @@ func (m *LegacyMigrator) writeInvite(
 		Action: spaces.WriteCreate, Collection: InviteCollection,
 		Rkey: syntax.RecordKey(syntax.NewTIDNow(0).String()), Value: value,
 	}}
-	remote, err := m.spaces.HostedElsewhere(ctx, inbox)
-	if errors.Is(err, spaces.ErrSpaceNotFound) {
-		if _, err := m.spaces.CreateSpace(ctx, invitee, InboxSpaceType, "self", spaces.Policy{
-			Type: spaces.PolicyMemberSpace, PublicWrite: true,
-		}); err != nil {
-			return fmt.Errorf("create inbox: %w", err)
-		}
-		remote = false
-	} else if err != nil {
+	// An inbox on another host is written there through the outbox; one that
+	// should be here and isn't yet is created first.
+	_, err := m.spaces.ApplyWrites(ctx, inbox, group, write)
+	if !errors.Is(err, spaces.ErrSpaceNotFound) {
 		return err
 	}
-	if remote {
-		_, err = m.spaces.ApplyRemoteWrites(ctx, inbox, group, write)
-	} else {
-		_, err = m.spaces.ApplyWrites(ctx, inbox, group, write)
+	if _, err := m.spaces.CreateSpace(ctx, invitee, InboxSpaceType, "self", spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublicWrite: true,
+	}); err != nil {
+		return fmt.Errorf("create inbox: %w", err)
 	}
+	_, err = m.spaces.ApplyWrites(ctx, inbox, group, write)
 	return err
 }
 

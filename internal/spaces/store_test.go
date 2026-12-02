@@ -750,7 +750,9 @@ func TestPutAndGetRecord(t *testing.T) {
 // space that was never created, rather than silently creating an orphaned
 // record row.
 func TestPutRecord_SpaceNotFound(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
+	// The authority is hosted here, so its missing space is not one elsewhere.
+	s := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithLocalIdentities(spaces_testutil.LocalDIDs{owner}))
 
 	uri := habitat_syntax.ConstructSpaceURI(owner, groupType, "nonexistent")
 	coll := syntax.NSID("network.habitat.note")
@@ -2139,7 +2141,8 @@ func TestApplyWrites(t *testing.T) {
 	})
 
 	t.Run("space not found", func(t *testing.T) {
-		s := spaces_testutil.NewTestStore(t)
+		s := spaces_testutil.NewTestStore(t,
+			spaces_testutil.WithLocalIdentities(spaces_testutil.LocalDIDs{"did:plc:org"}))
 		_, err := s.ApplyWrites(
 			t.Context(),
 			"at:space/did:plc:org/network.habitat.group/none",

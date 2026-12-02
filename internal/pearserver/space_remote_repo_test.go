@@ -45,7 +45,7 @@ func TestServer_RemoteSpaceRepoServedToItsAuthority(t *testing.T) {
 
 	inbox := habitat_syntax.ConstructSpaceURI("did:plc:authority", "org.atgrp.inbox", "self")
 	coll := syntax.NSID("org.atgrp.invite")
-	results, err := ts.SpaceStore.ApplyRemoteWrites(t.Context(), inbox, group.DID, []spaces.Write{{
+	results, err := ts.SpaceStore.ApplyWrites(t.Context(), inbox, group.DID, []spaces.Write{{
 		Action:     spaces.WriteCreate,
 		Collection: coll,
 		Rkey:       "k1",

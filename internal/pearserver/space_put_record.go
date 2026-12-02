@@ -47,12 +47,12 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if !ok {
 		return
 	}
-	remote, ok := p.hostedElsewhere(w, r, spaceURI)
+	hosted, ok := p.hostedHere(w, r, spaceURI)
 	if !ok {
 		return
 	}
 	opts := []utils.Opt[authn.EndpointOptions]{authn.WithMethods(authn.ValidatorMethodOAuth)}
-	if !remote {
+	if hosted {
 		opts = append(opts, authn.WithSpace(spaceURI, spacepolicy.ActionWrite))
 	}
 	credInfo, ok := p.validator.Request(opts...).Validate(w, r)
@@ -104,7 +104,7 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if create {
 		action = spaces.WriteCreate
 	}
-	results, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, remote, []spaces.Write{{
+	results, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, []spaces.Write{{
 		Action: action, Collection: collection, Rkey: rkey, Value: recordBytes,
 	}})
 	if !ok {
