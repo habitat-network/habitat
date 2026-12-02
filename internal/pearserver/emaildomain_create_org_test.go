@@ -32,7 +32,7 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 	}
 
 	t.Run("creates org mapped to domain with no members", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		out, code := create(ts, "acme", "ACME.com")
 		require.Equal(t, http.StatusOK, code)
 		org := syntax.DID(out.Org)
@@ -62,7 +62,7 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 	})
 
 	t.Run("rejects an already-mapped domain", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		_, code := create(ts, "acme", "acme.com")
 		require.Equal(t, http.StatusOK, code)
 		_, code = create(ts, "acme2", "acme.com")
@@ -70,7 +70,7 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 	})
 
 	t.Run("leaves no org behind when the domain is claimed concurrently", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		// Another request claims the domain between this one's check and its
 		// own claim.
 		claimed := false
@@ -117,7 +117,7 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				ts := newOpenSocialServer(t, alice)
+				ts := newTestServer(t, alice)
 				_, code := create(ts, tt.handle, tt.domain)
 				require.Equal(t, http.StatusBadRequest, code)
 			})

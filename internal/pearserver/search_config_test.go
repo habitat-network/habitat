@@ -21,7 +21,7 @@ func TestServer_SearchCollections(t *testing.T) {
 	var none struct{}
 
 	t.Run("requires community.configure", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 
 		var out habitat.NetworkHabitatSearchListCollectionsOutput
@@ -45,7 +45,7 @@ func TestServer_SearchCollections(t *testing.T) {
 	})
 
 	t.Run("rejects an invalid collection", func(t *testing.T) {
-		ts := newOpenSocialServer(t, admin)
+		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 
 		require.Equal(t, http.StatusBadRequest, client.Procedure(
@@ -56,7 +56,7 @@ func TestServer_SearchCollections(t *testing.T) {
 	})
 
 	t.Run("admin adds, lists and removes collections", func(t *testing.T) {
-		ts := newOpenSocialServer(t, admin)
+		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 
 		list := func() habitat.NetworkHabitatSearchListCollectionsOutput {
@@ -102,7 +102,7 @@ func TestServer_SearchCollections(t *testing.T) {
 // it, and someone else is refused.
 func TestServer_SearchCollections_AtgrpGroup(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	creator := newOpenSocialServer(t, admin)
+	creator := newTestServer(t, admin)
 	group, err := atgrp.NewProvisioner(creator.DB, creator.SpaceStore, creator.Hive).
 		CreateGroup(t.Context(), atgrp.CreateGroupInput{
 			Handle:  "gardeners",
@@ -115,7 +115,7 @@ func TestServer_SearchCollections_AtgrpGroup(t *testing.T) {
 	var out habitat.NetworkHabitatSearchListCollectionsOutput
 	require.Equal(t, http.StatusOK, client.Query(creator.Server.ListSearchCollections, query, &out))
 
-	outsider := newOpenSocialServerAs(t, creator, alice, authn.ValidatorMethodServiceAuth)
+	outsider := newTestServerAs(t, creator, alice, authn.ValidatorMethodServiceAuth)
 	require.Equal(t, http.StatusUnauthorized,
 		client.Query(outsider.Server.ListSearchCollections, query, &out))
 }

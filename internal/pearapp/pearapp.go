@@ -25,7 +25,6 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/remotesync"
@@ -60,15 +59,14 @@ type App struct {
 	// WebhookClient overrides the client authorizeSpaceSync confirms
 	// registrations with (and allows http endpoints); nil uses a client that
 	// only reaches public addresses.
-	WebhookClient   *http.Client
-	BlobBucket      *blob.Bucket
-	BlobStore       spaces.BlobStore
-	SpacesStore     *spaces.Store
-	OpensocialStore *opensocial.Store
-	EmailResolver   *habitat_identity.EmailResolver
-	OAuthServer     *oauthserver.OAuthServer
-	ServiceAuth     *authn.AtprotoServiceAuthMethod
-	PermStore       perms.Store
+	WebhookClient *http.Client
+	BlobBucket    *blob.Bucket
+	BlobStore     spaces.BlobStore
+	SpacesStore   *spaces.Store
+	EmailResolver *habitat_identity.EmailResolver
+	OAuthServer   *oauthserver.OAuthServer
+	ServiceAuth   *authn.AtprotoServiceAuthMethod
+	PermStore     perms.Store
 	// Enforcer decides access to every space under the space's policy.
 	Enforcer  *spacepolicy.Enforcer
 	Validator authn.RequestValidator
@@ -128,7 +126,6 @@ func New(
 	blobBucket *blob.Bucket,
 	blobStore spaces.BlobStore,
 	spacesStore *spaces.Store,
-	opensocialStore *opensocial.Store,
 	emailResolver *habitat_identity.EmailResolver,
 	oauthServer *oauthserver.OAuthServer,
 	serviceAuth *authn.AtprotoServiceAuthMethod,
@@ -171,7 +168,6 @@ func New(
 		BlobBucket:            blobBucket,
 		BlobStore:             blobStore,
 		SpacesStore:           spacesStore,
-		OpensocialStore:       opensocialStore,
 		EmailResolver:         emailResolver,
 		OAuthServer:           oauthServer,
 		ServiceAuth:           serviceAuth,

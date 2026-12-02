@@ -20,7 +20,6 @@ import (
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/notify"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/pearapp"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/remotesync"
@@ -63,15 +62,14 @@ type PearServer struct {
 	kemKeys   *spacecommit.KEMKeys
 	blobStore spaces.BlobStore
 
-	spacesStore     *spaces.Store
-	opensocialStore *opensocial.Store
-	permStore       perms.Store
-	enforcer        *spacepolicy.Enforcer
-	memberManager   *manager.Manager
-	lifecycle       *spacepolicy.Lifecycle
-	groups          *atgrp.Store
-	provisioner     *atgrp.Provisioner
-	notifyStore     notify.Store
+	spacesStore   *spaces.Store
+	permStore     perms.Store
+	enforcer      *spacepolicy.Enforcer
+	memberManager *manager.Manager
+	lifecycle     *spacepolicy.Lifecycle
+	groups        *atgrp.Store
+	provisioner   *atgrp.Provisioner
+	notifyStore   notify.Store
 	// webhookClient makes the confirmRegistration calls authorizeSpaceSync
 	// triggers. Endpoints are caller-supplied, so by default it only connects
 	// to public addresses; insecureWebhooks additionally allows http, and is set
@@ -128,7 +126,6 @@ func New(app *pearapp.App) *PearServer {
 		kemKeys:               spacecommit.NewKEMKeys(app.HostKEMKey, app.Hive),
 		blobStore:             app.BlobStore,
 		spacesStore:           app.SpacesStore,
-		opensocialStore:       app.OpensocialStore,
 		permStore:             app.PermStore,
 		memberManager:         app.MemberManager,
 		lifecycle:             app.SpaceLifecycle,

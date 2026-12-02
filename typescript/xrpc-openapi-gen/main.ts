@@ -20,7 +20,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const lexiconPaths = (
   await fg(
     [
-      "../../lexicons/{network,community/opensocial}/**/*.json",
+      "../../lexicons/network/**/*.json",
       // The permissioned-data proposal's official NSIDs (proposal 0016),
       // served by pear alongside the network.habitat.space aliases.
       "../../lexicons/com/atproto/{space,memberspace}/**/*.json",

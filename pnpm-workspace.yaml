@@ -8,7 +8,6 @@ ignoredBuiltDependencies:
 
 packages:
   - e2e
-  - frontend
   - camera
   - typescript/internal
   - typescript/apps/*

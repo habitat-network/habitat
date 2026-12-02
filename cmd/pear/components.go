@@ -30,7 +30,6 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
-	"github.com/habitat-network/habitat/internal/opensocial"
 	"github.com/habitat-network/habitat/internal/pearapp"
 	"github.com/habitat-network/habitat/internal/pearserver"
 	"github.com/habitat-network/habitat/internal/perms"
@@ -260,12 +259,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 
 	spacesStore := spaces.NewStore(database.WithContext(ctx), notifiers, hive)
 
-	opensocialStore, err := opensocial.NewStore(
-		database.WithContext(ctx), spacesStore, blobStore, hive,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("setup opensocial store: %w", err)
-	}
 	emailResolver := habitat_identity.NewEmailResolver(
 		database.WithContext(ctx), emailDomainStore, hive,
 	)
@@ -315,10 +308,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		"https://"+domain,
 	)
 
-	// Pear's admin frontend still reads legacy community.opensocial spaces.
-	permStore := perms.NewStore(
-		database, spacesStore, fgaStore, groups,
-	).WithLegacy(opensocialStore)
+	permStore := perms.NewStore(database, spacesStore, fgaStore, groups)
 	credentialRevocations := authn.NewCredentialRevocations(
 		kv.Namespace("space_credential_revoked"),
 	)
@@ -459,7 +449,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		blobBucket,
 		blobStore,
 		spacesStore,
-		opensocialStore,
 		emailResolver,
 		oauthServer,
 		serviceAuth,

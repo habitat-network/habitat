@@ -11,19 +11,21 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/hive"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
-	"github.com/habitat-network/habitat/internal/opensocial"
-	opensocial_testutil "github.com/habitat-network/habitat/internal/opensocial/testutil"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/spaces"
+	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
 type emailFixture struct {
 	resolver   *EmailResolver
 	emailStore *emaildomain.Store
-	opensocial *opensocial_testutil.TestStore
+	groups     *atgrp.Store
+	spaces     *spaces.Store
 	hive       hive.Hive
 	org        syntax.DID
 }
@@ -35,21 +37,23 @@ func newEmailFixture(t *testing.T) emailFixture {
 	db := pear_testutil.NewPearDB(t)
 	h, err := hive.NewHive("example.com", "pear.example.com", db)
 	require.NoError(t, err)
-	osStore := opensocial_testutil.NewTestStore(
-		t, opensocial_testutil.WithDB(db), opensocial_testutil.WithHive(h),
-	)
+	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
 	emailStore, err := emaildomain.NewStore(db)
 	require.NoError(t, err)
-	orgDIDStr, err := osStore.NewOrgWithoutCreator(t.Context(), "acme")
+	org, err := atgrp.NewProvisioner(db, spacesStore, h).CreateGroup(
+		t.Context(), atgrp.CreateGroupInput{
+			Handle: "acme", About: atgrp_api.OrgAtgrpAbout{DisplayName: "acme"},
+		},
+	)
 	require.NoError(t, err)
-	org := syntax.DID(orgDIDStr)
 	require.NoError(t, emailStore.CreateDomainMapping(
 		t.Context(), "acme.com", org, emaildomain.LoginMethodGoogle,
 	))
 	return emailFixture{
 		resolver:   NewEmailResolver(db, emailStore, h),
 		emailStore: emailStore,
-		opensocial: osStore,
+		groups:     atgrp.NewStore(db, spacesStore),
+		spaces:     spacesStore,
 		hive:       h,
 		org:        org,
 	}
@@ -57,12 +61,9 @@ func newEmailFixture(t *testing.T) emailFixture {
 
 func (f emailFixture) memberships(t *testing.T) int {
 	t.Helper()
-	membershipNSID := syntax.NSID(opensocial.MembershipCollection)
-	records, err := f.opensocial.SpaceStore.ListRecords(
-		t.Context(),
-		habitat_syntax.ConstructSpaceURI(f.org, opensocial.MembersSpaceType, "self"),
-		f.org,
-		&membershipNSID,
+	collection := syntax.NSID(atgrp.MembershipCollection)
+	records, err := f.spaces.ListRecords(
+		t.Context(), atgrp.MembersSpace(f.org), f.org, &collection,
 	)
 	require.NoError(t, err)
 	return len(records)
@@ -78,9 +79,9 @@ func TestEmailResolverMintsWithoutOrgMembership(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, syntax.Handle("alice.acme.example.com"), ident.Handle)
 
-	roles, err := f.opensocial.GetUserRoles(t.Context(), f.org, ident.DID)
+	member, err := f.groups.IsMember(t.Context(), f.org, ident.DID)
 	require.NoError(t, err)
-	require.Empty(t, roles)
+	require.False(t, member)
 	require.Equal(t, 0, f.memberships(t))
 
 	did, ok, err := f.emailStore.GetDID(t.Context(), "alice@acme.com")
@@ -187,9 +188,9 @@ func TestResolveIdentityEmail(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "alice.acme.example.com", out.Handle)
 	// Resolving the identity alone must not enroll it in the org.
-	roles, err := f.opensocial.GetUserRoles(t.Context(), f.org, syntax.DID(out.Did))
+	member, err := f.groups.IsMember(t.Context(), f.org, syntax.DID(out.Did))
 	require.NoError(t, err)
-	require.Empty(t, roles)
+	require.False(t, member)
 }
 
 func TestResolveHandleEmail(t *testing.T) {
