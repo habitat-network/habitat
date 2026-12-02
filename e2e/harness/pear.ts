@@ -78,7 +78,7 @@ export interface PearInstance {
   pdsAddress?: string;
   /**
    * host:port of the local PLC directory (compose test bed only), which the
-   * harness seeds with the lexicon authority's DID (harness/pds.ts).
+   * harness seeds with the lexicon authorities' DIDs (harness/pds.ts).
    */
   plcAddress?: string;
   stop(): Promise<void>;
