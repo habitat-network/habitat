@@ -70,7 +70,7 @@ func TestStoreApplyWritesNotifiesOnlyHostedSpaces(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.ApplyWrites(t.Context(), hosted, alice, write)
 	require.NoError(t, err)
-	require.Len(t, notifier.Writes, 1, "the same call writes a hosted space and notifies its syncers")
+	require.Len(t, notifier.Writes, 1, "the same call notifies a hosted space's syncers")
 }
 
 func TestStoreApplyWritesRefusesMissingLocalSpace(t *testing.T) {
