@@ -66,7 +66,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@atproto-labs/identity-resolver": "^0.4.5",
+    "@atproto-labs/identity-resolver": "^0.5.0",
     "@atproto/api": "catalog:",
     "@atproto/common-web": "catalog:",
     "@atproto/crypto": "catalog:",
