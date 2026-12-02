@@ -100,61 +100,64 @@ This is the most urgent refactor. It closes A1, A3, A5 and A6, and it replaces t
 
 **The design.** Three small pieces, each called visibly from the handler.
 
-*1. `authn`: who is calling. Pure; no response writing, no policy imports.*
+*1. `Authenticate`: who is calling. Pure; it writes no response.*
 
 ```go
 package authn
-
-// Caller is who a request authenticated as. It is exactly one of these.
-type Caller interface{ isCaller() }
-
-type Account struct {          // a person's own OAuth session
-	DID    syntax.DID
-	Scopes scope.Set
-}
-type GroupSession struct {     // a group's OAuth session, authorized by a member
-	Group      syntax.DID
-	Authorizer syntax.DID
-	Scopes     scope.Set
-}
-type Service struct {          // atproto service auth
-	DID syntax.DID
-}
-type SpaceCredential struct {  // a space credential: reads one space
-	Space     habitat_syntax.SpaceURI
-	Audience  string
-	ExpiresAt time.Time
-}
 
 // Authenticate verifies the request's credential using one of the accepted
 // methods. It returns ErrNoCredential or ErrInvalidCredential and writes nothing.
 func (a *Authenticator) Authenticate(r *http.Request, accept ...Method) (Caller, error)
 ```
 
-A group session is its own type, so it cannot be mistaken for an account. There is no field whose emptiness changes meaning.
-
-*2. `access`: may this caller do this. One type, one method per question, an error for "no".*
+*2. `Caller`: what they may do. Each kind of credential is its own type and answers every question itself.*
 
 ```go
-package access // a new package; it imports spacepolicy, atgrp and perms, and authn imports none of them
+// Caller is who a request authenticated as, and answers what they may do.
+// A nil error means allowed; a refusal wraps ErrDenied with the reason.
+type Caller interface {
+	ReadSpace(ctx context.Context, space SpaceURI) error
+	WriteRepo(ctx context.Context, space SpaceURI, repo syntax.DID) error
+	ManageSpace(ctx context.Context, space SpaceURI, op ManageOp) error // create, update, delete, removeWriter, members, getSpace
+	HoldRole(ctx context.Context, space SpaceURI, role SpaceRole) error // relationspace
+	GroupMember(ctx context.Context, group syntax.DID) error
+	GroupMethod(ctx context.Context, group syntax.DID, method syntax.NSID) error
+	isCaller()
+}
 
-var ErrDenied = errors.New("access denied") // wrapped with the reason
-
-type Checker struct{ /* *spacepolicy.Enforcer, groups, relations */ }
-
-func (c *Checker) ReadSpace(ctx context.Context, by authn.Caller, space SpaceURI) error
-func (c *Checker) WriteRepo(ctx context.Context, by authn.Caller, space SpaceURI, repo syntax.DID) error
-func (c *Checker) ManageSpace(ctx context.Context, by authn.Caller, space SpaceURI, op ManageOp) error // create, update, delete, removeWriter, members, getSpace
-func (c *Checker) HoldRole(ctx context.Context, by authn.Caller, space SpaceURI, role SpaceRole) error // relationspace
-func (c *Checker) GroupMember(ctx context.Context, by authn.Caller, group syntax.DID) error
-func (c *Checker) GroupMethod(ctx context.Context, by authn.Caller, group syntax.DID, method syntax.NSID) error
+type Account struct {         // a person's own OAuth session
+	DID    syntax.DID
+	Scopes scope.Set
+	// unexported: the policy enforcer, group access and relationship roles it asks
+}
+type GroupSession struct {    // a group's OAuth session, authorized by a member
+	Group      syntax.DID
+	Authorizer syntax.DID
+	Scopes     scope.Set
+}
+type Service struct {         // atproto service auth
+	DID syntax.DID
+}
+type SpaceCredential struct { // a space credential: reads one space
+	Space     habitat_syntax.SpaceURI
+	Audience  string
+	ExpiresAt time.Time
+}
 ```
 
-Each method switches on the caller type once, so the rules for each kind of caller sit together and are complete:
+The four types implement `Caller`, one file per type. This was chosen over a separate checker that type-switches on the caller, for three reasons:
+
+- **The compiler enforces completeness.** A new caller type cannot compile until it answers every question, and a new question must be answered for every type. A type switch lets a forgotten case fall through to `default`, which is the shape of bug A1.
+- **"What can a group session do?" is one file,** which is the question a security review asks.
+- **It follows the repo's rule against type assertions.**
+
+The cost is that a credential value carries an unexported pointer to what it needs to answer, so it is built by the authenticator or a constructor. A zero-value literal denies everything.
+
+The rules each type implements:
 
 - **`Account`:** the space's policy decides, as today, and the token's scopes must cover the action.
 - **`GroupSession`:** the authorizer must be a live member, and both the token's scopes and the authorizer's current roles must allow the action. This applies to every method, reads included, whatever the space's policy type. This is the fix for A1, A5 and A6.
-- **`Service`:** only where the method accepts it.
+- **`Service`:** only what service auth is trusted for today.
 - **`SpaceCredential`:** `ReadSpace` on its own space, and nothing else.
 
 *3. Writes carry the caller.* Some group rules can only be checked atomically with the write: last admin, role in use, a put that resolves to a create. Those stay in the domain write path, which takes the caller as a required argument, so there is no way to write without one:
@@ -189,7 +192,7 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// collection and rkey are parsed the same way.
-	if err := p.access.WriteRepo(ctx, caller, space, repo); err != nil {
+	if err := caller.WriteRepo(ctx, space, repo); err != nil {
 		p.fail(w, r, err)
 		return
 	}
@@ -208,10 +211,9 @@ This removes `guardAtgrpWrites`, `writeRecords`, `hostedElsewhere`, the `(result
 
 **Rollout.** Each step is a reviewable PR, and the old validator can stay until the last handler moves.
 
-1. Add `authn.Caller` and a pure `Authenticate` next to the existing validator. No behaviour change.
-2. Add `access.Checker` with tests for every caller type against every method. This is where the group-session rules are written and tested once.
-3. Move handlers group by group: space reads, record writes, space lifecycle, memberspace, relationship, then mcp, llm and search. The group-session read check turns on per group. Before it does, confirm the app's group sessions request read scopes for everything they read.
-4. Delete `Validator.Validate`, `CredentialInfo`, `EndpointOptions` and the handler helpers.
+1. Add `Caller`, its four types and a pure `Authenticate` next to the existing validator, with tests for every caller type against every method. No behaviour change. *In progress.*
+2. Move handlers group by group: space reads, record writes, space lifecycle, memberspace, relationship, then mcp, llm and search. The group-session read check turns on per group. Before it does, confirm the app's group sessions request read scopes for everything they read.
+3. Delete `Validator.Validate`, `CredentialInfo`, `EndpointOptions` and the handler helpers.
 
 ### 3.2 One place where an error becomes a response
 
@@ -251,7 +253,7 @@ There are also still two representations of a policy: the flat union `spaces.Pol
 Proposal:
 
 - `spaces` stores `$type` and raw JSON only. Delete `spaces.Policy`, `ParsePolicy`, `SetGroupSpacePolicy` and the duplicate sentinels. `spacepolicy.Config` is the one typed form.
-- Keep `Policy`, `Config` and `Hooks`. Add two optional interfaces that `access.Checker` and `Host` look up:
+- Keep `Policy`, `Config` and `Hooks`. Add two optional interfaces that `GroupSession`'s methods and `Host` look up:
 
 ```go
 type WriteGuard interface { // atgrp
@@ -349,7 +351,7 @@ Extract a database-free package holding `RepoClient{ListRepoOps, GetRepo, GetLat
 The store grew, from 29 exported methods to 33. Seventeen have no production caller outside the package, and six of those have no production caller at all: `CreateSpace`, `SetSpacePolicy`, `DeleteSpace`, `CreateMembership`, `DeleteMembership`, `IsConfirmedMember`.
 
 - Unexport the seventeen and delete the six.
-- Take `authn.GroupSession` from 3.1 in place of the `(authorizer, scopes)` pairs, with one `Authorize(ctx, sess) (Actor, error)` that loads member and live access once and `Actor.Can(space, op)` as token ∩ live. This removes four near-identical preambles, and `access.Checker` uses the same function.
+- Take `authn.GroupSession` from 3.1 in place of the `(authorizer, scopes)` pairs, with one `Authorize(ctx, sess) (Actor, error)` that loads member and live access once and `Actor.Can(space, op)` as token ∩ live. This removes four near-identical preambles, and `GroupSession`'s `Caller` methods use the same function.
 - Split by the layout below. The pure rules (`access.go`, `policy.go`, the checks in `writes.go`) need no `*Store`; `ValidatePolicyChange` uses the store only for `getRole`.
 
 ```
@@ -520,7 +522,7 @@ Sizes are rough. Items 1 and 2 are small and should not wait for the refactors.
 | 1 | **Authorization stopgaps.** Refuse `clearRecords` and `importRepo` for a group authority in an atgrp space, and require `ActionWrite` on import. Do not count bare `atproto` as a grant. Allow membership delete (eject) with credential revocation. Skip legacy grants for atgrp groups and gate legacy `createSpace`. `getSpace` to the authority. | A2, A3, A4, A7, A9 | days |
 | 2 | **App regressions.** Narrow the confirmation catch and restore retries. A named `LastAdmin` error in pear, matched by name. Expose `editRoles`. `requireOrg` on comment deletes. | P1, P2, P3, P4, P6 | days |
 | 3 | **Deletions** from section 8. | — | days |
-| 4 | **Explicit authn and authz** (3.1): `authn.Caller`, a pure `Authenticate`, `access.Checker`, and writes that carry the caller. Move handlers group by group. | A1, A5, A6, A14 | 2 weeks |
+| 4 | **Explicit authn and authz** (3.1): a pure `Authenticate`, `authn.Caller` with one type per credential answering what it may do, and writes that carry the caller. Move handlers group by group. | A1, A5, A6, A14 | 2 weeks |
 | 5 | **One error table** (3.2); pin methods; split `PearServer` into per-area structs; delete `pearapp`. | S8, error-code items | 1 week |
 | 6 | **Sync stopgap, then the oplog and event tables** (4.1), with the cursor fix first. | S1, S2, S3, S5 | 1–2 weeks, data migration |
 | 7 | **Finish the store split** (4.2) and **one sync client** (4.3). | S4, S6, S7 | 1 week |
