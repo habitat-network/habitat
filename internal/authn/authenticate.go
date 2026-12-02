@@ -22,6 +22,15 @@ var (
 	// ErrCredentialRevoked is the [ErrInvalidCredential] of a space
 	// credential its authority revoked, which clients are told by name.
 	ErrCredentialRevoked = errors.New("space credential was revoked")
+	// ErrInvalidToken is the [ErrInvalidCredential] of an OAuth access token:
+	// expired, revoked or otherwise not valid. Clients are told with RFC
+	// 6750's error="invalid_token", which is what makes them refresh it.
+	ErrInvalidToken = fmt.Errorf("%w: invalid access token", ErrInvalidCredential)
+	// ErrMalformedCredential is the [ErrInvalidCredential] of a credential
+	// that does not parse, verify or bind to its request, which clients are
+	// told as an invalid request (HTTP 400), as space credentials always
+	// have been.
+	ErrMalformedCredential = fmt.Errorf("%w: malformed", ErrInvalidCredential)
 )
 
 // Verifier verifies one kind of credential without answering the request.

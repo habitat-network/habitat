@@ -784,6 +784,9 @@ func TestValidate(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer not.a.valid.jwt")
 		caller, err = srv.Authenticate(r)
 		require.ErrorIs(t, err, authn.ErrInvalidCredential)
+		// By this name the response carries the invalid_token challenge
+		// Validate sets below.
+		require.ErrorIs(t, err, authn.ErrInvalidToken)
 		require.Nil(t, caller)
 	})
 

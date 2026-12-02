@@ -24,7 +24,8 @@ const (
 )
 
 // rejection is a credential that failed verification. It always wraps
-// [ErrInvalidCredential], and cause when there is one.
+// [ErrInvalidCredential], as [ErrMalformedCredential] when it is answered as
+// an invalid request, and cause when there is one.
 type rejection struct {
 	kind  rejectionKind
 	msg   string
@@ -43,10 +44,24 @@ func (e *rejection) Error() string {
 }
 
 func (e *rejection) Unwrap() []error {
-	if e.cause == nil {
-		return []error{ErrInvalidCredential}
+	errs := []error{ErrInvalidCredential}
+	if e.kind == rejectInvalidRequest {
+		errs = []error{ErrMalformedCredential}
 	}
-	return []error{ErrInvalidCredential, e.cause}
+	if e.cause != nil {
+		errs = append(errs, e.cause)
+	}
+	return errs
+}
+
+// Reason is the short reason err's credential failed verification, as clients
+// are told it. It is empty when err is not a credential that failed.
+func Reason(err error) string {
+	rejected, ok := errors.AsType[*rejection](err)
+	if !ok {
+		return ""
+	}
+	return rejected.msg
 }
 
 // writeVerifyError answers err, from verifying a credential, on w as the
