@@ -12,7 +12,7 @@ The original review found the code carrying two generations of the product at on
 
 1. **Authorization is attached to the wrong thing.** A group OAuth session is checked against the member who authorized it only on four code paths, all keyed on the *space's policy* being `org.atgrp.policy`. Everything else a group session does is unchecked. This includes every read and two record-write endpoints. Section 2 lists the consequences; section 3 is the structural fix.
 2. **Sync is correct only by falling back.** pear keeps one op per record, so incremental sync breaks whenever a record changes twice between syncs. Both syncers then recover with a full `getRepo`. This is safe since #1647, but not cheap, and wrong for third-party syncers. The fix is the oplog table (section 4).
-3. **Simplification that is now unblocked.** Roughly 20,000 lines can be deleted (chalk, drop, the unused half of `spaceSync`, dead methods). The pear handler layer has barely changed. The app still fetches the group roster five times per page.
+3. **Simplification that is now unblocked.** Roughly 20,000 lines can be deleted (chalk, drop, the unused half of `spaceSync`, dead methods). pear's authentication and authorization are still fused with response writing and spread over a dozen handler helpers. The app still fetches the group roster five times per page.
 
 ### How much to trust this document
 
@@ -25,6 +25,7 @@ Line numbers are as of `5b39b49`. #1702 landed afterwards and shifted lines in `
 - **relationspace stays.** It is Habitat's own policy for richer permissions across apps. `network.habitat.relationship.*`, `spacepolicy/relationspace`, `internal/perms` and `internal/fgastore` are kept. They are reviewed here for quality, not for deletion.
 - **`frontend/` and `typescript/apps/brain` are set aside.** They neither drive nor block the plan, but they are the only remaining users of the legacy model (section 5.4).
 - **chalk and drop are retired.** Their hostnames redirect to the app (#1661). Their code is still in the repo (section 8).
+- **Handlers stay explicit; no typed XRPC adapter (decided 2026-12-02).** Each pear handler keeps its own visible decode, authenticate, authorize, call and respond steps. The earlier proposal to hide those behind a generic `xrpc.Procedure[I, O]` adapter is dropped. The simplification effort goes into making authentication and authorization explicit, separate and well abstracted (3.1, 3.2).
 
 ## 2. Correctness and security issues
 
@@ -83,72 +84,149 @@ A1, A3, A5 and A6 share a root cause and one fix (3.1). A4 is small and independ
 
 ## 3. pear: handlers, authorization and policy
 
-The handler layer has barely changed since the first review. In `internal/pearserver` today: 82 files and 7,021 non-test lines, 69 body or query decodes, 75 `validator.Request(` calls, 99 `httpx.Parse*Input` calls, 436 `httpx.Write*` calls, and a `PearServer` with 33 fields and 84 exported methods.
+`internal/pearserver` today is 82 files and 7,021 non-test lines, with 75 `validator.Request(` calls and a `PearServer` of 33 fields and 84 exported methods. The handlers are explicit by design and stay that way (section 1). What needs work is what they call for authentication and authorization.
 
-### 3.1 One authorization seam, in a domain package
+### 3.1 Authentication and authorization: explicit, separate, well abstracted
 
-This is the most urgent refactor, because it closes A1, A3, A5 and A6 in one place and is what makes the adapter in 3.2 short.
+This is the most urgent refactor. It closes A1, A3, A5 and A6, and it replaces the dropped adapter as the way the handler layer gets simpler. Handlers keep their shape; what changes is what they call.
 
-Today `writeRecords` (`space_remote_write.go:40-78`) is a handler helper that serves put, create and applyWrites. `deleteRecord` calls the guard itself. `clearRecords` and `importRepo` bypass it. There is no session type: authorizer and scopes are passed as a pair, and `ApplyGroupWrites`, `CreateSpaceAs`, `DeleteSpaceAs` and `UpdateSpacePolicyAs` each repeat "authorizer non-empty, parse token, load access, check both".
+**What is wrong today.**
+
+- **One call does three jobs.** `p.validator.Request(opts…).Validate(w, r)` authenticates, authorizes against the space policy, and writes the error response (`authn/validator.go:156-202`). `authn` therefore imports `httpx`, `spacepolicy` and `spaces`.
+- **The credential is one struct whose empty fields mean "not applicable".** `CredentialInfo` has `Subject`, `Space`, `Audience`, `Scopes` and `Authorizer` (`authn/auth_methods.go:11-37`). A group session is "an OAuth credential where `Authorizer` happens to be set", which is why only four handlers remember to look at it (A1). Authorization is skipped when a credential has neither subject nor space, a fail-open shape.
+- **Authorization lives in a dozen handler helpers,** each writing its own response with its own status: `requireMember`, `requireConfigure`, `requireAdmin`, `requireLegacyMember`, `requireSpaceAuthority`, `requireAction`, `requireMemberspace`, `authorizeMemberChange`, `authorizeCanWrite`, `guardAtgrpWrites`, plus the inline `credInfo.Subject != repo` checks. They are called from 34 sites.
+- **A denial has four spellings:** 401 `Unauthorized`, 403 `NotAuthorized`, 400 `SpaceNotFound` and 400 `AccountNotAuthorized`.
+- **Token scopes of personal sessions are read only by `subscribe`.** Record handlers never consult them.
+
+**The design.** Three small pieces, each called visibly from the handler.
+
+*1. `authn`: who is calling. Pure; no response writing, no policy imports.*
 
 ```go
-package spacehost // or internal/spaces/host
+package authn
 
-type Session struct {
-	Subject    syntax.DID
-	Authorizer syntax.DID // set for a group session
+// Caller is who a request authenticated as. It is exactly one of these.
+type Caller interface{ isCaller() }
+
+type Account struct {          // a person's own OAuth session
+	DID    syntax.DID
+	Scopes scope.Set
+}
+type GroupSession struct {     // a group's OAuth session, authorized by a member
+	Group      syntax.DID
+	Authorizer syntax.DID
 	Scopes     scope.Set
 }
+type Service struct {          // atproto service auth
+	DID syntax.DID
+}
+type SpaceCredential struct {  // a space credential: reads one space
+	Space     habitat_syntax.SpaceURI
+	Audience  string
+	ExpiresAt time.Time
+}
 
-type Host struct{ /* *spaces.Store, *spacepolicy.Enforcer, kinds, db */ }
-
-func (h *Host) Read(ctx context.Context, by Session, space SpaceURI) error
-func (h *Host) Write(ctx context.Context, by Session, space SpaceURI, repo syntax.DID, plan Plan) ([]spaces.WriteResult, error)
-func (h *Host) CreateSpace(ctx context.Context, by Session, typ syntax.NSID, skey SpaceKey, policy json.RawMessage) (SpaceURI, error)
-func (h *Host) SetPolicy(ctx context.Context, by Session, space SpaceURI, policy json.RawMessage) error
-func (h *Host) DeleteSpace(ctx context.Context, by Session, space SpaceURI) error
-func (h *Host) RemoveWriter(ctx context.Context, by Session, space SpaceURI, repo syntax.DID) error
+// Authenticate verifies the request's credential using one of the accepted
+// methods. It returns ErrNoCredential or ErrInvalidCredential and writes nothing.
+func (a *Authenticator) Authenticate(r *http.Request, accept ...Method) (Caller, error)
 ```
 
-- `Plan` covers explicit writes, clear and import. The store already has `planWrites` (`spaces/store.go:1723`).
-- `Write` does: repo equals subject, hosted-elsewhere, `ActionWrite`, then the policy kind's write guard.
-- A group session is recognised once, at authentication (`Authorizer != ""`). Every non-read operation either goes through the seam or refuses group sessions by default.
-- Reads by a group session require a live member whose token and roles both allow the read.
-- Credential minting (`space_credential.go:32-133`) and space-meta import and export (`space_migration.go:152-327`, four non-transactional steps including an FGA write) move here too.
+A group session is its own type, so it cannot be mistaken for an account. There is no field whose emptiness changes meaning.
 
-This deletes `guardAtgrpWrites`, `writeRecords`, `hostedElsewhere`, `setPolicy` and `deleteSpace` from pearserver. Before turning on the read check, confirm the app's group sessions request read scopes for everything they read.
-
-### 3.2 A typed XRPC adapter and one error table
-
-Still the largest line saving, estimated at 40–50% of handler lines. Today's code needs three things the first sketch lacked: an escape hatch for about ten non-JSON handlers (blob, STAR, WebSocket, SSE, OAuth callback), response headers for MAC handlers, and auth declared at route registration.
+*2. `access`: may this caller do this. One type, one method per question, an error for "no".*
 
 ```go
-package xrpc
+package access // a new package; it imports spacepolicy, atgrp and perms, and authn imports none of them
 
-type Error struct{ Status int; Name, Message string; Err error }
+var ErrDenied = errors.New("access denied") // wrapped with the reason
 
-func Procedure[I, O any](auth Auth, h func(context.Context, *Call, I) (O, error)) http.Handler
-func Query[P, O any](auth Auth, h func(context.Context, *Call, P) (O, error)) http.Handler
+type Checker struct{ /* *spacepolicy.Enforcer, groups, relations */ }
 
-// Call carries the credential from a pure Authenticate, Session(), and request and response headers.
-// ErrorFor is the only place a domain error becomes an HTTP status.
-func ErrorFor(err error) *Error
+func (c *Checker) ReadSpace(ctx context.Context, by authn.Caller, space SpaceURI) error
+func (c *Checker) WriteRepo(ctx context.Context, by authn.Caller, space SpaceURI, repo syntax.DID) error
+func (c *Checker) ManageSpace(ctx context.Context, by authn.Caller, space SpaceURI, op ManageOp) error // create, update, delete, removeWriter, members, getSpace
+func (c *Checker) HoldRole(ctx context.Context, by authn.Caller, space SpaceURI, role SpaceRole) error // relationspace
+func (c *Checker) GroupMember(ctx context.Context, by authn.Caller, group syntax.DID) error
+func (c *Checker) GroupMethod(ctx context.Context, by authn.Caller, group syntax.DID, method syntax.NSID) error
 ```
 
-`removeWriter` is 30 lines today (`space_writers.go:82-111`). With the seam and the adapter:
+Each method switches on the caller type once, so the rules for each kind of caller sit together and are complete:
+
+- **`Account`:** the space's policy decides, as today, and the token's scopes must cover the action.
+- **`GroupSession`:** the authorizer must be a live member, and both the token's scopes and the authorizer's current roles must allow the action. This applies to every method, reads included, whatever the space's policy type. This is the fix for A1, A5 and A6.
+- **`Service`:** only where the method accepts it.
+- **`SpaceCredential`:** `ReadSpace` on its own space, and nothing else.
+
+*3. Writes carry the caller.* Some group rules can only be checked atomically with the write: last admin, role in use, a put that resolves to a create. Those stay in the domain write path, which takes the caller as a required argument, so there is no way to write without one:
 
 ```go
-// r.Procedure("com.atproto.space.removeWriter", xrpc.OAuth, s.removeWriter)
-func (s *spaceAPI) removeWriter(ctx context.Context, c *xrpc.Call, in removeWriterInput) (xrpc.Empty, error) {
-	return xrpc.Empty{}, s.host.RemoveWriter(ctx, c.Session(), in.Space, in.Repo)
+func (h *Host) ApplyWrites(ctx context.Context, by authn.Caller, space SpaceURI, repo syntax.DID, plan Plan) ([]spaces.WriteResult, error)
+```
+
+`Plan` covers explicit writes, clear and import (the store already has `planWrites`, `spaces/store.go:1723`), which closes A3. `Host` also takes over credential minting (`space_credential.go:32-133`) and space-meta import and export (`space_migration.go:152-327`), which are multi-step domain operations sitting in handlers today.
+
+**What a handler looks like.** Still a plain `http.HandlerFunc` with every step on the page:
+
+```go
+func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, err := p.authn.Authenticate(r, authn.OAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	var input comatproto.ComAtprotoSpaceDeleteRecordInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
+		return
+	}
+	space, ok := httpx.ParseSpaceURIInput(ctx, w, input.Space, "space uri")
+	if !ok {
+		return
+	}
+	repo, ok := httpx.ParseDIDInput(ctx, w, input.Repo, "repo")
+	if !ok {
+		return
+	}
+	// collection and rkey are parsed the same way.
+	if err := p.access.WriteRepo(ctx, caller, space, repo); err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	_, err = p.host.ApplyWrites(ctx, caller, space, repo, spacehost.Writes(spaces.Write{
+		Action: spaces.WriteDelete, Collection: collection, Rkey: rkey,
+	}))
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
 }
 ```
 
-Input types parse identifiers in `UnmarshalJSON`, which removes the 99 `Parse*Input` calls.
+This removes `guardAtgrpWrites`, `writeRecords`, `hostedElsewhere`, the `(result, handled, ok)` helpers and the dozen `require…` helpers. Nothing is hidden: the handler names who it accepts, what it asks permission for, and what it does.
 
-What the single error table settles:
+**Rollout.** Each step is a reviewable PR, and the old validator can stay until the last handler moves.
 
-- **Four ways to say "denied".** 401 `Unauthorized` (`group_auth.go:40, 68`, `opensocial_helpers.go`, `validator.go:174, 178`), 403 `NotAuthorized` (`atgrp_guard.go:49, 76`, `space_create_space.go:88`), `SpaceNotFound` 400 (`validator.go:191-193`), and `AccountNotAuthorized` 400 (`space_credential.go:109`).
+1. Add `authn.Caller` and a pure `Authenticate` next to the existing validator. No behaviour change.
+2. Add `access.Checker` with tests for every caller type against every method. This is where the group-session rules are written and tested once.
+3. Move handlers group by group: space reads, record writes, space lifecycle, memberspace, relationship, then mcp, llm and search. The group-session read check turns on per group. Before it does, confirm the app's group sessions request read scopes for everything they read.
+4. Delete `Validator.Validate`, `CredentialInfo`, `EndpointOptions` and the handler helpers.
+
+### 3.2 One place where an error becomes a response
+
+Handlers stay explicit, but the mapping from a domain error to a status and error name should exist once. Today it is written out at each call site, which is how the inconsistencies below arose. One function in `pearserver` is enough; it is a lookup table, not an adapter:
+
+```go
+// fail writes the response for err: its status and XRPC error name come from one table.
+func (p *PearServer) fail(w http.ResponseWriter, r *http.Request, err error)
+```
+
+Handlers may still write a specific error themselves where that reads better.
+
+What the table settles:
+
+- **One spelling for "denied".** Today: 401 `Unauthorized` (`group_auth.go:40, 68`, `opensocial_helpers.go`, `validator.go:174, 178`), 403 `NotAuthorized` (`atgrp_guard.go:49, 76`, `space_create_space.go:88`), `SpaceNotFound` 400 (`validator.go:191-193`), and `AccountNotAuthorized` 400 (`space_credential.go:109`). 401 should mean "not authenticated" and 403 "not allowed".
 - **Not-found codes.** `SpaceNotFound` is 400 while `RepoNotFound` and `RecordNotFound` are 404. The TS reference answers 400 for all.
 - **Same condition, two names.** `InvalidRequest` in `space_policy.go:146` and `PolicyMismatch` in `memberspace_members.go:122-127`.
 - **`ErrReservedSpace`** is 400 in createSpace and 403 in deleteSpace.
@@ -156,15 +234,13 @@ What the single error table settles:
 - **repo != subject** is 400 in five handlers; the reference uses 403.
 - **A named `LastAdmin` error.** pear answers `InvalidRequest` (`atgrp_join.go:75-76`), which is why the app matches message text (P2).
 - **`WriteServerError` returns `err.Error()` to clients** (`httpx/utils.go:65-72`).
-- **Methods.** Only five routes pin an HTTP method.
 
-Supporting changes:
+Other handler-layer cleanups that do not need an adapter:
 
-- **Authentication stops writing responses.** `Validator.Validate(w, r)` still authenticates, authorizes and writes the error, and `authn` imports `httpx`, `spacepolicy` and `spaces` (`authn/validator.go:13-15, 156-202`). The variadic `scopes` parameter still has no caller. One fail-open shape: authorization is skipped when a credential has neither subject nor space (`validator.go:171-195`); no current method produces that.
-- **Split `PearServer`** into `spaceAPI`, `groupAPI`, `relationshipAPI`, `mcpAPI`, `llmAPI` and `searchAPI`, each with its own dependencies.
-- **Delete `pearapp`.** 42 fields, a constructor with 41 positional arguments. The test server already builds the struct literally (`pearserver/testutil/server.go:316`).
-
-Migrate the 29 `com.atproto.*` handlers first, then relationship (9), then mcp, llm and search.
+- **Pin HTTP methods at registration.** Only five routes do, so procedures answer GET.
+- **Split `PearServer`** (33 fields, 84 exported methods) into `spaceAPI`, `groupAPI`, `relationshipAPI`, `mcpAPI`, `llmAPI` and `searchAPI`, each a plain struct with its own dependencies and its own explicit handlers.
+- **Delete `pearapp`.** 42 fields and a constructor with 41 positional arguments. The test server already builds the struct literally (`pearserver/testutil/server.go:316`).
+- **Decode before authenticate** in `writeRecord` and `applyWrites` runs database and identity lookups for unauthenticated callers (`space_put_record.go:50`). Authenticate first, as `deleteRecord` does.
 
 ### 3.3 Policy kinds
 
@@ -175,14 +251,14 @@ There are also still two representations of a policy: the flat union `spaces.Pol
 Proposal:
 
 - `spaces` stores `$type` and raw JSON only. Delete `spaces.Policy`, `ParsePolicy`, `SetGroupSpacePolicy` and the duplicate sentinels. `spacepolicy.Config` is the one typed form.
-- Keep `Policy`, `Config` and `Hooks`. Add two optional interfaces the seam looks up:
+- Keep `Policy`, `Config` and `Hooks`. Add two optional interfaces that `access.Checker` and `Host` look up:
 
 ```go
 type WriteGuard interface { // atgrp
-	AuthorizeWrites(ctx context.Context, tx *gorm.DB, by Session, space SpaceURI, repo syntax.DID, ws []spaces.Write) (after func() error, err error)
+	AuthorizeWrites(ctx context.Context, tx *gorm.DB, by authn.Caller, space SpaceURI, repo syntax.DID, ws []spaces.Write) (after func() error, err error)
 }
 type LifecycleGuard interface { // atgrp
-	AuthorizeLifecycle(ctx context.Context, tx *gorm.DB, by Session, space SpaceURI, op Op, old, new Config) error
+	AuthorizeLifecycle(ctx context.Context, tx *gorm.DB, by authn.Caller, space SpaceURI, op Op, old, new Config) error
 }
 ```
 
@@ -273,14 +349,14 @@ Extract a database-free package holding `RepoClient{ListRepoOps, GetRepo, GetLat
 The store grew, from 29 exported methods to 33. Seventeen have no production caller outside the package, and six of those have no production caller at all: `CreateSpace`, `SetSpacePolicy`, `DeleteSpace`, `CreateMembership`, `DeleteMembership`, `IsConfirmedMember`.
 
 - Unexport the seventeen and delete the six.
-- Introduce the `Session` type from 3.1 and one `Authorize(ctx, sess) (Actor, error)` that loads member and live access once, with `Actor.Can(space, op)` as token ∩ live. This removes four near-identical preambles.
+- Take `authn.GroupSession` from 3.1 in place of the `(authorizer, scopes)` pairs, with one `Authorize(ctx, sess) (Actor, error)` that loads member and live access once and `Actor.Can(space, op)` as token ∩ live. This removes four near-identical preambles, and `access.Checker` uses the same function.
 - Split by the layout below. The pure rules (`access.go`, `policy.go`, the checks in `writes.go`) need no `*Store`; `ValidatePolicyChange` uses the store only for `getRole`.
 
 ```
 internal/atgrp/
   rbac/        pure, no I/O: RoleID, Role, Membership, Policy, Access, CanAssign, checks
   records.go   typed reads: memberships, roles
-  service.go   Groups: Create, Join, Leave, Admit, ApplyWrites(Session, …), space lifecycle(Session, …)
+  service.go   Groups: Create, Join, Leave, Admit, ApplyWrites(GroupSession, …), space lifecycle(GroupSession, …)
   oauth.go     NarrowScopes, IsGroup, About
   habitat.go   Habitat extensions: rpc permissions for MCP, LLM, search
 ```
@@ -444,8 +520,8 @@ Sizes are rough. Items 1 and 2 are small and should not wait for the refactors.
 | 1 | **Authorization stopgaps.** Refuse `clearRecords` and `importRepo` for a group authority in an atgrp space, and require `ActionWrite` on import. Do not count bare `atproto` as a grant. Allow membership delete (eject) with credential revocation. Skip legacy grants for atgrp groups and gate legacy `createSpace`. `getSpace` to the authority. | A2, A3, A4, A7, A9 | days |
 | 2 | **App regressions.** Narrow the confirmation catch and restore retries. A named `LastAdmin` error in pear, matched by name. Expose `editRoles`. `requireOrg` on comment deletes. | P1, P2, P3, P4, P6 | days |
 | 3 | **Deletions** from section 8. | — | days |
-| 4 | **The authorization seam** with `Session` (3.1), including the group-session read check. | A1, A5, A6, A14 | 1–2 weeks |
-| 5 | **Typed XRPC adapter and error table** (3.2), `com.atproto.*` handlers first; split `PearServer`; delete `pearapp`. | S8, error-code items | 1–2 weeks |
+| 4 | **Explicit authn and authz** (3.1): `authn.Caller`, a pure `Authenticate`, `access.Checker`, and writes that carry the caller. Move handlers group by group. | A1, A5, A6, A14 | 2 weeks |
+| 5 | **One error table** (3.2); pin methods; split `PearServer` into per-area structs; delete `pearapp`. | S8, error-code items | 1 week |
 | 6 | **Sync stopgap, then the oplog and event tables** (4.1), with the cursor fix first. | S1, S2, S3, S5 | 1–2 weeks, data migration |
 | 7 | **Finish the store split** (4.2) and **one sync client** (4.3). | S4, S6, S7 | 1 week |
 | 8 | **atgrp:** shrink, split, single-pass writes, typed values (5.1–5.3). | A8 | 1–2 weeks |
