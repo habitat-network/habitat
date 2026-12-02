@@ -39,6 +39,13 @@ const READ_SPACES = "space:*?authority=*&action=read";
 // consent screen. Everything else is read as the group (GROUP_SCOPE).
 const MEMBER_GROUP_SET = "include:org.atgrp.authParticipate";
 
+// authParticipate reads the members space only through the member's own
+// confirmation collection, but the app reads the member's membership record
+// there, and the PDS refuses that read without this scope (`Missing required
+// scope "space:org.atgrp.members?authority=*&action=read_self"`).
+const MEMBER_MEMBERS_READ_SELF =
+  "space:org.atgrp.members?authority=*&action=read_self";
+
 export const MEMBER_WRITE_COLLECTIONS = [
   "org.atgrp.confirmation",
   "network.habitat.docs.comment",
@@ -85,6 +92,7 @@ export const MEMBER_SCOPE = [
   "atproto",
   ...RPC_SCOPES,
   MEMBER_GROUP_SET,
+  MEMBER_MEMBERS_READ_SELF,
   MEMBER_BLOB_SCOPE,
   `space:*?authority=*&${MEMBER_WRITE_COLLECTIONS.map((c) => `collection=${c}`).join("&")}&action=create&action=update&action=delete&manage=create`,
 ].join(" ");
