@@ -11,7 +11,7 @@ import {
 } from "@/server/effect/member";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { asManager, Database, Habitat, OAuth } from "@/server/effect/services";
+import { asManager, Database, OAuth } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import {
   listRepoRecords,
@@ -57,19 +57,6 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
       const did = yield* currentMember;
       const orgs = yield* myOrgs();
       const db = yield* Database;
-      const habitat = yield* Habitat;
-      // Restoring a connected group's session drops it if pear has refused it
-      // for good (see SessionHost), which disconnects the group, so the
-      // connections read below are only the ones with a credential.
-      yield* Effect.forEach(
-        orgs,
-        (org) =>
-          Effect.gen(function* () {
-            if (!(yield* Effect.promise(() => isConnectedOrg(db, org)))) return;
-            yield* habitat.status(org).pipe(Effect.ignore);
-          }),
-        { concurrency: 8, discard: true },
-      );
       const names = yield* groupNames(did, orgs);
       const connectors = yield* Effect.promise(() =>
         Promise.all(orgs.map((org) => orgConnectedBy(db, org))),
