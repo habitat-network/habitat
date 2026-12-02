@@ -177,7 +177,7 @@ describe("Identity.layer", () => {
         ) as DidDocument;
         const identityResolver = {
           resolve: async () => ({ did, didDoc: doc, handle: "org.test" }),
-        } as IdentityResolver;
+        } as unknown as IdentityResolver;
         const identity = yield* Identity.pipe(
           Effect.provide(
             Identity.layer.pipe(

@@ -104,15 +104,14 @@ Writing as the org requires an org session, which an admin grants once. See
 
 ## 4. Decide who can read each space
 
-When you create a space for an org with
-[`community.opensocial.createSpace`](/docs/api/community-opensocial-create-space),
-pass the org roles that may read it:
+When you create a space for an org with `com.atproto.space.createSpace`,
+using the org's own session, give it an `org.atgrp.policy` that names the org
+roles that may read and write it:
 
 ```json
 {
-  "org": "did:plc:acme123",
-  "type": "com.example.notes.notebook",
-  "roles": ["member"]
+  "$type": "org.atgrp.policy",
+  "grants": [{ "role": "member", "read": true, "write": true }]
 }
 ```
 

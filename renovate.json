@@ -7,9 +7,9 @@
   "internalChecksFilter": "strict",
   "packageRules": [
     {
-      "description": "Keep the atproto spaces alpha packages pinned; bump them manually",
+      "description": "@atproto/identity stays on the 1029 spaces alpha until a stable release loads in Workers (see pnpm-workspace.yaml); bump it manually",
       "matchDatasources": ["npm"],
-      "matchPackageNames": ["@atproto/**", "@atproto-labs/**"],
+      "matchPackageNames": ["@atproto/identity"],
       "matchCurrentVersion": "/^0\\.0\\.0-spaces-alpha-/",
       "enabled": false
     }

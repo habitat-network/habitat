@@ -6,6 +6,7 @@ import {
   type LexValue,
 } from "@atproto/lex";
 import { network } from "api";
+import { normalizeSpaceUri } from "internal/spaceSync";
 import type { DelEvent, PutEvent } from "@habitat-network/jetstream";
 import { Effect } from "effect";
 import { ATGRP_MEMBERS_SPACE_TYPE } from "../members/sink";
@@ -443,7 +444,8 @@ async function handleSpaceRelation(
   if (!record) return;
   let subject: SpaceRef;
   try {
-    subject = SpaceRef.parse(record.subject);
+    // Relations written before the at:space/ form carry the older at:// one.
+    subject = SpaceRef.parse(normalizeSpaceUri(record.subject));
   } catch {
     return; // subject isn't a space ref at all
   }

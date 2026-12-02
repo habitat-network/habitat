@@ -11,11 +11,6 @@
 	skip_install_trust
 }
 
-frontend.local.habitat.network:{$HABITAT_DEV_PORT} {
-	reverse_proxy frontend:6000
-	tls internal
-}
-
 brain.local.habitat.network:{$HABITAT_DEV_PORT} {
 	reverse_proxy brain:5173
 	tls internal

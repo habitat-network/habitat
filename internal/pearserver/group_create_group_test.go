@@ -28,7 +28,7 @@ func TestServer_CreateGroup(t *testing.T) {
 	}
 
 	t.Run("creates an org.atgrp group with the caller as admin", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		code, out := create(ts, "acme", "Acme")
 		require.Equal(t, http.StatusOK, code)
 
@@ -47,7 +47,7 @@ func TestServer_CreateGroup(t *testing.T) {
 	})
 
 	t.Run("rejects a taken handle with a conflict", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		code, _ := create(ts, "taken", "One")
 		require.Equal(t, http.StatusOK, code)
 		code, _ = create(ts, "taken", "Two")
@@ -55,7 +55,7 @@ func TestServer_CreateGroup(t *testing.T) {
 	})
 
 	t.Run("rejects a bad handle or a missing name", func(t *testing.T) {
-		ts := newOpenSocialServer(t, alice)
+		ts := newTestServer(t, alice)
 		code, _ := create(ts, "sub.acme", "Acme")
 		require.Equal(t, http.StatusBadRequest, code)
 		code, _ = create(ts, "noname", "")

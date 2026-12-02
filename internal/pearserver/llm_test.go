@@ -107,7 +107,7 @@ func fakeModels(context.Context, llmgateway.ModelConfig) (llmgateway.Model, erro
 
 func TestServerLlmConnectionsRequireConfigureAction(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	ts := newOpenSocialServer(t, alice)
+	ts := newTestServer(t, alice)
 	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	var none struct{}
@@ -122,7 +122,7 @@ func TestServerLlmConnectionsRequireConfigureAction(t *testing.T) {
 
 func TestServerLlmConnectionsAdminFlow(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	ts := newOpenSocialServer(t, admin)
+	ts := newTestServer(t, admin)
 	orgDID := newTestGroup(t, ts, "acme", admin)
 
 	var added habitat.NetworkHabitatLlmAddConnectionOutput
@@ -176,7 +176,7 @@ func TestServerLlmConnectionsAdminFlow(t *testing.T) {
 }
 
 func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
-	ts := newOpenSocialServer(t, admin)
+	ts := newTestServer(t, admin)
 	orgDID := newTestGroup(t, ts, "acme", admin)
 	// Rebuild with fake models over the same stores.
 	ts = pearserver_testutil.NewTestServer(t,
@@ -369,7 +369,7 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 // The OpenAI-compatible API serves an org's models only to its members, and
 // reports refusals in OpenAI's error format.
 func TestServerLlmOpenAICompatibleAPIAuth(t *testing.T) {
-	ts := newOpenSocialServer(t, admin)
+	ts := newTestServer(t, admin)
 	orgDID := newTestGroup(t, ts, "acme", admin)
 	_, err := ts.LLMStore.Add(t.Context(), syntax.DID(orgDID), llmgateway.NewConnection{
 		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "k",
@@ -384,14 +384,14 @@ func TestServerLlmOpenAICompatibleAPIAuth(t *testing.T) {
 	}
 
 	t.Run("a non-member is refused", func(t *testing.T) {
-		w := get(newOpenSocialServerAs(t, ts, bob, authn.ValidatorMethodOAuth), orgDID)
+		w := get(newTestServerAs(t, ts, bob, authn.ValidatorMethodOAuth), orgDID)
 		require.Equal(t, http.StatusForbidden, w.Code)
 		require.Contains(t, w.Body.String(), `"code":"not_a_member"`)
 	})
 
 	t.Run("another org's models aren't listed", func(t *testing.T) {
 		otherDID := newTestGroup(t, ts, "other", bob)
-		w := get(newOpenSocialServerAs(t, ts, bob, authn.ValidatorMethodOAuth), otherDID)
+		w := get(newTestServerAs(t, ts, bob, authn.ValidatorMethodOAuth), otherDID)
 		require.Equal(t, http.StatusOK, w.Code)
 		var list llmgateway.ModelList
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))

@@ -9,9 +9,6 @@
       "path": "./e2e"
     },
     {
-      "path": "./frontend"
-    },
-    {
       "path": "./typescript/api"
     },
     {

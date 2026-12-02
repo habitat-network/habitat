@@ -114,7 +114,6 @@ services:
     networks:
       default:
         aliases:
-          - frontend.local.habitat.network
           - pear.local.habitat.network
           - brain.local.habitat.network
           - app.local.habitat.network
@@ -163,7 +162,7 @@ services:
 
   pear:
     image: *airImage
-    profiles: [pear, sap, frontend, brain, app]
+    profiles: [pear, sap, brain, app]
     working_dir: /workspace
     environment: *devEnv
     volumes: *goVolumes
@@ -203,7 +202,7 @@ services:
 
   ngrok:
     image: ngrok/ngrok:3-alpine
-    profiles: [pear, sap, frontend, brain, app]
+    profiles: [pear, sap, brain, app]
     env_file:
       - path: ./dev.env
         required: false
@@ -269,36 +268,13 @@ services:
     build:
       context: ./typescript
       dockerfile: node-dev.Dockerfile
-    profiles: [pear, sap, frontend, brain, app]
+    profiles: [pear, sap, brain, app]
     working_dir: /workspace/typescript/apps/pear-pages
     env_file:
       - path: ./dev.env
         required: false
     volumes: *appVolumes
     command: ['pnpm', 'dev']
-
-  frontend:
-    build:
-      context: ./typescript
-      dockerfile: node-dev.Dockerfile
-    profiles: [frontend]
-    working_dir: /workspace/frontend
-    env_file:
-      - path: ./dev.env
-        required: false
-    environment:
-      VITE_HABITAT_DOMAIN: pear.local.habitat.network
-      # An explicit :443 is equivalent to no port, so this works for both the
-      # default and per-worktree ports without needing a derived suffix var.
-      VITE_BASE_URL: https://frontend.local.habitat.network:${HABITAT_DEV_PORT:-443}
-      HOME_SERVER_DID: did:web:home.local.habitat.network
-    volumes: *appVolumes
-    command: ['pnpm', 'dev']
-    depends_on:
-      pear:
-        condition: service_started
-      caddy:
-        condition: service_healthy
 
   brain:
     build:

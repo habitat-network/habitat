@@ -1,7 +1,6 @@
 $schema: ./cache/schemas/workspace.json
 projects:
   sources:
-    frontend: frontend
     root: .
     typescript/internal: typescript/internal
     integration: integration

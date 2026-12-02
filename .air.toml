@@ -15,7 +15,7 @@ include_ext = ["go", "yml", "yaml"]
 # include_dir is set via CLI flag: --build.include_dir
 
 # Exclude these directories
-exclude_dir = ["bin", "tmp", "vendor", "node_modules", "frontend", "camera", "typescript"]
+exclude_dir = ["bin", "tmp", "vendor", "node_modules", "camera", "typescript"]
 # Exclude files matching these patterns
 exclude_regex = ["_test\\.go$"]
 # Stop the old binary when building the new one
