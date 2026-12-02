@@ -3,7 +3,7 @@ module github.com/habitat-network/habitat/cmd/didgen
 go 1.27
 
 require (
-	github.com/bluesky-social/indigo v0.0.0-20261126035822-0cd86484540e
+	github.com/bluesky-social/indigo v0.0.0-20261130212241-c6fa5eee6ba5
 	github.com/urfave/cli/v3 v3.14.0
 )
 

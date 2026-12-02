@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	ariga.io/atlas-provider-gorm v0.6.1
-	github.com/bluesky-social/indigo v0.0.0-20261126035822-0cd86484540e
+	github.com/bluesky-social/indigo v0.0.0-20261130212241-c6fa5eee6ba5
 	github.com/gorilla/handlers v1.5.2
 	github.com/gorilla/mux v1.8.1
 	github.com/pressly/goose/v3 v3.30.2
