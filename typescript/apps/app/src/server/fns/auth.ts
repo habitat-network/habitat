@@ -113,14 +113,27 @@ export const startCreateGroup = createServerFn({ method: "POST" }).handler(() =>
     Effect.gen(function* () {
       const did = yield* currentMember;
       const env = yield* AppEnv;
-      return yield* authorize(
+      const { redirectUrl } = yield* authorize(
         env.APP_HABITAT_URL,
         { kind: "create", memberDid: did },
         "create",
       );
+      return { redirectUrl: withLoginHint(redirectUrl, did) };
     }),
   ),
 );
+
+// withLoginHint names the signed-in member on the authorize URL, so pear's
+// create-group page prefills them as the creator instead of asking for their
+// handle again. The OAuth client can't put it in the pushed request: it sets
+// login_hint only from the account it resolved, and a group create starts
+// from pear's URL because the group doesn't exist yet. It is only a prefill;
+// pear still signs the member in as themselves.
+function withLoginHint(redirectUrl: string, did: string): string {
+  const url = new URL(redirectUrl);
+  url.searchParams.set("login_hint", did);
+  return url.toString();
+}
 
 // pendingAppState reads which flow an OAuth callback belongs to before the
 // callback is handled, because a member's group session has to be stored
