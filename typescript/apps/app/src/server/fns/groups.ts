@@ -28,7 +28,8 @@ import { groupSnapshot } from "@/server/groupSnapshot";
 import {
   disconnectGroup,
   getProfiles,
-  groupActions,
+  groupCapabilities,
+  type GroupCapabilities,
   groupNames,
   isAdminOf,
   readGroupProfile,
@@ -97,9 +98,9 @@ export interface GroupView extends GroupProfile {
   managing: boolean;
   // The signed-in member's roles in the group.
   myRoles: string[];
-  // The actions the member's roles grant, so pages can hide controls the
-  // member can't use. pear checks every action again on its own.
-  myActions: string[];
+  // What the member's roles let them manage, so pages can hide controls the
+  // member can't use. pear checks every write again on its own.
+  can: GroupCapabilities;
 }
 
 // getGroup is what the group's layout needs: its profile, whether it's
@@ -138,7 +139,7 @@ export const getGroup = createServerFn({ method: "GET" })
           connected,
           managing,
           myRoles: access.roles,
-          myActions: groupActions(org, access),
+          can: groupCapabilities(org, access),
         } satisfies GroupView;
       }),
     ),

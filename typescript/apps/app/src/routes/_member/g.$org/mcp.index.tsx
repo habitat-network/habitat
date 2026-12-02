@@ -26,7 +26,7 @@ import { groupQuery } from "@/lib/queries/groups";
 import { mcpServersQuery } from "@/lib/queries/mcp";
 
 // MCP servers: the tools the group's members reach through pear's MCP
-// gateway. Admins (mcp.configure) add and remove servers; every member
+// gateway. Admins (by rpc: permission) add and remove servers; every member
 // connects their own account to each one. Click a row for its details.
 
 export const Route = createFileRoute("/_member/g/$org/mcp/")({
@@ -44,7 +44,7 @@ function McpPage() {
   const { data: group } = useSuspenseQuery(groupQuery(org));
   const { data } = useSuspenseQuery(mcpServersQuery(org));
   const servers = sortMcpServers(data);
-  const canConfigure = group.myActions.includes("mcp.configure");
+  const canConfigure = group.can.configureMcp;
 
   return (
     <>

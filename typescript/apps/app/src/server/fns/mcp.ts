@@ -10,8 +10,8 @@ import { viaGroup } from "@/server/groups";
 import { orgMcpUrl } from "@/server/mcp";
 
 // MCP servers: the tools members' agents can call inside the group, served
-// through pear's MCP gateway. Adding, editing and removing a server needs
-// mcp.configure; connecting one's own account (OAuth or a token) is each
+// through pear's MCP gateway. Adding, editing and removing a server needs a
+// role granting rpc: permission for those methods; connecting one's own account (OAuth or a token) is each
 // member's own.
 
 export type McpServerView = network.habitat.mcp.listServers.ServerWithStatus;

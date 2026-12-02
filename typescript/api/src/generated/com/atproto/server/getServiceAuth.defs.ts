@@ -10,7 +10,7 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-export const $params = /*#__PURE__*/ l.params({"aud":/*#__PURE__*/ l.string({"format":"did"}),"exp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.integer()),"lxm":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"nsid"}))});
+export const $params = /*#__PURE__*/ l.params({"aud":/*#__PURE__*/ l.string({"maxLength":2048}),"exp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.integer()),"lxm":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"nsid"}))});
 
 export type $Params = l.InferOutput<typeof $params>;
 

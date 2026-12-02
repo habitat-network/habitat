@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
@@ -16,7 +18,9 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
+	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -205,4 +209,117 @@ func TestServer_GroupSpacesCheckTheSession(t *testing.T) {
 	code, body = remove(t, "notes")
 	require.Equal(t, http.StatusOK, code, body)
 	require.False(t, exists(t, "notes"))
+}
+
+// TestServer_GroupSessionReads checks reads made with a group's session: its
+// authorizer must still be a member, and its token and their current roles
+// must both allow reading. The sessions carry what the OAuth server would
+// issue for the scopes the app requests when a member connects a group
+// (GROUP_SCOPE in typescript/apps/app/src/server/oauth.ts).
+func TestServer_GroupSessionReads(t *testing.T) {
+	ctx := t.Context()
+	session := &authntest.Verifier{}
+	ts := pearserver_testutil.NewTestServer(
+		t, pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
+	)
+	groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
+	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
+		ctx,
+		atgrp.CreateGroupInput{
+			Handle:  "gardeners",
+			Creator: owner,
+			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		},
+	)
+	require.NoError(t, err)
+	plain := syntax.DID("did:plc:plain")
+	_, err = groups.CreateMembership(ctx, group, plain, []string{atgrp.MemberRole})
+	require.NoError(t, err)
+	_, err = groups.CreateMembership(ctx, group, admin, []string{atgrp.AdminRole})
+	require.NoError(t, err)
+	// The policy the app gives a group's spaces: members read, in their own
+	// name.
+	docs, err := groups.CreateSpace(ctx, group, docsTp, "notes", spaces.Policy{
+		Type:   spaces.PolicyAtgrp,
+		Grants: []spaces.AtgrpGrant{{Role: atgrp.MemberRole, Read: true}},
+	})
+	require.NoError(t, err)
+	_, _, err = ts.SpaceStore.PutRecord(ctx, docs, group, "network.habitat.docs.doc", "k1",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"title": "Notes"}))
+	require.NoError(t, err)
+
+	requested := []string{
+		"atproto",
+		"space:*?authority=*&action=read",
+		"space:network.habitat.docs?authority=*&collection=*" +
+			"&action=create&action=update&action=delete" +
+			"&manage=create&manage=update&manage=delete",
+	}
+	// connectedBy is the session the group gets when authorizer connects it.
+	connectedBy := func(t *testing.T, authorizer syntax.DID) authn.GroupSession {
+		t.Helper()
+		granted, err := groups.AuthorizeGroupScopes(ctx, group, authorizer, requested)
+		require.NoError(t, err)
+		return authn.GroupSession{
+			Group: group, Authorizer: authorizer, Scopes: scope.Granted(granted, group),
+		}
+	}
+	read := func(t *testing.T, h http.HandlerFunc, params url.Values) (int, string) {
+		t.Helper()
+		params.Set("space", docs.String())
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodGet, "/?"+params.Encode(), http.NoBody))
+		var body atclient.ErrorBody
+		if w.Code != http.StatusOK {
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		}
+		return w.Code, body.Name
+	}
+	record := url.Values{
+		"repo": {group.String()}, "collection": {"network.habitat.docs.doc"}, "rkey": {"k1"},
+	}
+	blob := url.Values{
+		"repo": {group.String()},
+		"cid":  {"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"},
+	}
+	// reads reports whether the caller got past authorization on the two
+	// read methods the app calls with a group's session.
+	reads := func(t *testing.T) bool {
+		t.Helper()
+		recordCode, recordErr := read(t, ts.Server.GetRecord, record)
+		blobCode, blobErr := read(t, ts.Server.GetBlob, blob)
+		if recordCode == http.StatusOK {
+			require.Equal(t, http.StatusNotFound, blobCode)
+			require.Equal(t, "BlobNotFound", blobErr)
+			return true
+		}
+		// A session that may not read is told what an account is.
+		require.Equal(t, http.StatusBadRequest, recordCode)
+		require.Equal(t, "SpaceNotFound", recordErr)
+		require.Equal(t, http.StatusBadRequest, blobCode)
+		require.Equal(t, "SpaceNotFound", blobErr)
+		return false
+	}
+
+	session.Caller = connectedBy(t, owner)
+	require.True(t, reads(t), "connected by an administrator")
+	code, _ := read(t, ts.Server.GetSpace, url.Values{})
+	require.Equal(t, http.StatusOK, code)
+
+	// A member whose roles grant the group's account nothing gets a session
+	// that reads nothing, though they read the space in their own name.
+	session.Caller = connectedBy(t, plain)
+	require.False(t, reads(t), "connected by a member")
+	session.Caller = authn.Account{DID: plain}
+	require.True(t, reads(t), "a member's own session")
+
+	// A token issued to an administrator is narrowed to their roles now.
+	stale := connectedBy(t, owner)
+	require.NoError(t, groups.Leave(ctx, group, owner))
+	session.Caller = stale
+	require.False(t, reads(t), "connected by an administrator who left")
+
+	// The group's account never reads without a member behind it.
+	session.Caller = authn.Account{DID: group}
+	require.False(t, reads(t), "the group's bare account")
 }

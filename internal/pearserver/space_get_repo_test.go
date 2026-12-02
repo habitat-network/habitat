@@ -35,6 +35,7 @@ func TestServer_GetRepo(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 
 		coll := syntax.NSID("network.habitat.note")
 		_, _, err = store.PutRecord(
@@ -56,7 +57,7 @@ func TestServer_GetRepo(t *testing.T) {
 		ts.Server.GetRepo(w, req)
 
 		require.Equal(t, http.StatusOK, w.Code)
-		require.Equal(t, "application/octet-stream", w.Header().Get("Content-Type"))
+		require.Equal(t, "application/vnd.dasl.star", w.Header().Get("Content-Type"))
 
 		reader, err := star.NewReader(bytes.NewReader(w.Body.Bytes()), 0)
 		require.NoError(t, err)
@@ -95,6 +96,7 @@ func TestServer_GetRepo(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 
 		var apiErr atclient.ErrorBody
 		code := httpx_testutil.NewTestXRPCClient(t).Query(

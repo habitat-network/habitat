@@ -29,7 +29,13 @@ func TestServer_SpecEndpointsRejectServiceAuth(t *testing.T) {
 		nil,
 		nil,
 	)
-	ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithValidator(validator))
+	ts := pearserver_testutil.NewTestServer(t,
+		pearserver_testutil.WithValidator(validator),
+		pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodServiceAuth,
+			&authntest.Verifier{Caller: authn.Service{DID: owner}},
+		),
+	)
 
 	space := "at:space/did:plc:org/network.habitat.group/self"
 	for _, tc := range []struct {

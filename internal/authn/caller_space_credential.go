@@ -56,7 +56,7 @@ func (c SpaceCredential) ReadSpace(_ context.Context, space habitat_syntax.Space
 		return err
 	}
 	if c.Space == "" || space != c.Space {
-		return denied("the space credential is for another space")
+		return ErrCredentialMismatch
 	}
 	return nil
 }

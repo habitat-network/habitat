@@ -230,22 +230,29 @@ export function roleView(r: atgrp.Role): RoleView {
   };
 }
 
-// groupActions is what the member's roles let them do in the group, named
-// as actions the pages check. pear checks every write again.
-export function groupActions(org: string, a: atgrp.Access): string[] {
-  const c = atgrp.capabilities(org, a);
-  const anySpace = anyGroupSpace(org);
-  // No eject: a group session may change a membership's roles but not
-  // delete it, so members leave on their own (leaveGroup).
-  const actions: [string, boolean][] = [
-    ["invite", c.invite],
-    ["role.assign", c.assignRoles],
-    ["space.create", c.createSpaces],
-    ["space.configure", a.permissions.allowsManage(anySpace, "update")],
-    ["space.delete", a.permissions.allowsManage(anySpace, "delete")],
-    ["community.configure", c.editAbout],
-  ];
-  return actions.filter(([, ok]) => ok).map(([action]) => action);
+// GroupCapabilities are the management controls a member's roles allow,
+// read straight from the permissions their roles grant (Atmosphere Groups
+// has no named actions), so pages can hide what the member can't use. pear
+// checks every write again.
+export interface GroupCapabilities extends atgrp.Capabilities {
+  // Add, update and remove the group's MCP servers: the role grants rpc:
+  // permission for Habitat's MCP configuration methods.
+  configureMcp: boolean;
+}
+
+// MCP_CONFIGURE_METHOD stands for the MCP configuration methods, which the
+// admin role grants together (internal/atgrp MCPConfigureMethods in pear).
+const MCP_CONFIGURE_METHOD = "network.habitat.mcp.addServer";
+
+export function groupCapabilities(
+  org: string,
+  a: atgrp.Access,
+): GroupCapabilities {
+  return {
+    ...atgrp.capabilities(org, a),
+    configureMcp:
+      a.member && a.permissions.allowsRpc(MCP_CONFIGURE_METHOD, "*"),
+  };
 }
 
 // groupNames resolves display names for groups: the group's profile, else

@@ -10,7 +10,6 @@ type ComAtprotoLabelRecord struct {
 	Cid           string `json:"cid,omitempty"`
 	Cts           string `json:"cts"`
 	Exp           string `json:"exp,omitempty"`
-	Neg           bool   `json:"neg,omitempty"`
 	Uri           string `json:"uri"`
 	Val           string `json:"val"`
 }

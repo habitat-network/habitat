@@ -119,7 +119,7 @@ func testSyncRepoVerifiesAndSettles(t *testing.T, cursorOnLast bool) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/xrpc/com.atproto.space.listRepoOps", r.URL.Path)
-		out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: &commit}
+		out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: commit}
 		if r.URL.Query().Get("since") == "" {
 			out.Ops = ops
 			if cursorOnLast {
@@ -405,7 +405,7 @@ func TestEngineRecoverRepoInvalidStar(t *testing.T) {
 	t.Parallel()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Type", "application/vnd.dasl.star")
 		_, _ = w.Write([]byte("not a star archive"))
 	}))
 	t.Cleanup(srv.Close)
@@ -602,7 +602,7 @@ func TestEngineRunJobDispatchesToSync(t *testing.T) {
 
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListRepoOpsOutput{})
+		_ = json.NewEncoder(w).Encode(emptyRepoOps())
 	}))
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
@@ -627,7 +627,7 @@ func TestEngineRunProcessesPendingRepo(t *testing.T) {
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(comatproto.ComAtprotoSpaceListRepoOpsOutput{})
+		_ = json.NewEncoder(w).Encode(emptyRepoOps())
 	}))
 	t.Cleanup(srv.Close)
 
@@ -653,7 +653,7 @@ func TestEngineRecoverRepoVerifyError(t *testing.T) {
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Type", "application/vnd.dasl.star")
 		_, _ = w.Write(starBytes)
 	}))
 	t.Cleanup(srv.Close)
@@ -691,7 +691,7 @@ func TestEngineRecoverRepoSuccess(t *testing.T) {
 	space := habitat_syntax.SpaceURI("at:space/did:plc:owner/network.habitat.space/s1")
 	repoDID := syntax.DID("did:plc:alice")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Type", "application/vnd.dasl.star")
 		_, _ = w.Write(starBytes)
 	}))
 	t.Cleanup(srv.Close)
@@ -991,7 +991,7 @@ func TestEngineRecoverFromStarEmitsDeleteTombstone(t *testing.T) {
 	mux.HandleFunc(
 		"/xrpc/com.atproto.space.getRepo",
 		func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Type", "application/vnd.dasl.star")
 			_, _ = w.Write(archive)
 		},
 	)
@@ -1075,7 +1075,7 @@ func TestEngineSyncRepoEmitsDeleteTombstone(t *testing.T) {
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: &commit}
+		out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Commit: commit}
 		if r.URL.Query().Get("since") == "" {
 			out.Ops = ops
 			out.Cursor = rev2
@@ -1340,4 +1340,18 @@ func TestEngineCatchUpFallsBackToFullListing(t *testing.T) {
 	require.NoError(t, db.First(&s, "space = ?", space).Error)
 	require.Equal(t, syntax.TID("3l000000000e2"), s.Rev)
 	require.False(t, s.Stale)
+}
+
+// emptyRepoOps is a listRepoOps page with no ops for a repo whose set hash is
+// empty. The lexicon requires the commit on every page.
+func emptyRepoOps() comatproto.ComAtprotoSpaceListRepoOpsOutput {
+	var lt spacecommit.LtHash
+	return comatproto.ComAtprotoSpaceListRepoOpsOutput{
+		Ops: []comatproto.ComAtprotoSpaceListRepoOpsOpEntry{},
+		Commit: comatproto.ComAtprotoSpaceDefsCommit{
+			Ver:  int64(spacecommit.Version),
+			Rev:  syntax.NewTIDClock(0).Next().String(),
+			Data: atdata.Bytes(lt.Sum()),
+		},
+	}
 }

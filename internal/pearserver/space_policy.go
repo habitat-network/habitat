@@ -108,10 +108,13 @@ func (p *PearServer) GetSpace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionRead),
-	).Validate(w, r); !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ManageSpace(ctx, spaceURI, authn.ManageGetSpace); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	policy, err := p.spacesStore.GetSpacePolicy(ctx, spaceURI)

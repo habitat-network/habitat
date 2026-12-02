@@ -30,6 +30,7 @@ func TestServer_UploadBlob(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 
 	// TestServer_UploadAndGetBlob exercises the raw-body upload/download
 	// endpoints, which carry non-JSON payloads and thus can't go through
@@ -110,6 +111,7 @@ func TestServer_ListBlobs(t *testing.T) {
 		t.Context(), org, groupTp, "list-blobs", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 
 	var cids []string
 	for _, body := range []string{"one", "two", "three"} {

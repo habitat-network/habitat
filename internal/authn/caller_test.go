@@ -678,13 +678,19 @@ func TestSpaceCredentialReadsOnlyItsOwnSpace(t *testing.T) {
 	cred := h.access.SpaceCredential(authn.SpaceCredential{Space: h.personal})
 
 	require.NoError(t, cred.ReadSpace(ctx, h.personal))
-	require.ErrorIs(t, cred.ReadSpace(ctx, h.lent), authn.ErrDenied)
-	require.ErrorIs(t, cred.ReadSpace(ctx, h.docs), authn.ErrDenied)
+	// A credential for another space is denied by name, as the mismatch it is.
+	for _, other := range []habitat_syntax.SpaceURI{h.lent, h.docs} {
+		err := cred.ReadSpace(ctx, other)
+		require.ErrorIs(t, err, authn.ErrDenied)
+		require.ErrorIs(t, err, authn.ErrCredentialMismatch)
+	}
 	for _, q := range spaceQuestions(alice) {
 		if q.name == "read" {
 			continue
 		}
-		require.ErrorIs(t, q.ask(ctx, cred, h.personal), authn.ErrDenied, q.name)
+		err := q.ask(ctx, cred, h.personal)
+		require.ErrorIs(t, err, authn.ErrDenied, q.name)
+		require.NotErrorIs(t, err, authn.ErrCredentialMismatch, q.name)
 	}
 	require.ErrorIs(t, cred.ManageSpace(ctx, h.personal, authn.ManageCreate), authn.ErrDenied)
 	require.ErrorIs(

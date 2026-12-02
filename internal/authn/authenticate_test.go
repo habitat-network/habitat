@@ -210,6 +210,36 @@ func TestAuthenticatorNamesTheCaller(t *testing.T) {
 		}
 	})
 
+	t.Run("a rejected credential says how clients are told", func(t *testing.T) {
+		strangerKey, err := atcrypto.GeneratePrivateKeyK256()
+		require.NoError(t, err)
+		key, kid := newBindingKey(t)
+		forged, err := utils.SpaceCredential(
+			strangerKey, h.personal, utils.WithConfirmationKey(kid),
+		)
+		require.NoError(t, err)
+		_, err = authenticator.Authenticate(
+			presentCredential(t, "/", forged, key, alice.String()), all...,
+		)
+		require.ErrorIs(t, err, authn.ErrMalformedCredential)
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
+		require.Equal(t, "failed to parse token", authn.Reason(err))
+
+		_, err = authenticator.Authenticate(credentialRequest(t, "did:plc:elsewhere"), all...)
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
+		require.NotErrorIs(t, err, authn.ErrMalformedCredential)
+		require.Equal(t, "credential signed for another audience", authn.Reason(err))
+
+		_, err = authenticator.Authenticate(serviceRequest(t, "did:plc:elsewhere"), all...)
+		require.NotErrorIs(t, err, authn.ErrMalformedCredential)
+		require.Equal(t, "failed to lookup audience", authn.Reason(err))
+
+		require.ErrorIs(t, authn.ErrInvalidToken, authn.ErrInvalidCredential)
+		require.NotErrorIs(t, authn.ErrInvalidToken, authn.ErrMalformedCredential)
+		require.Empty(t, authn.Reason(authn.ErrInvalidToken))
+		require.Empty(t, authn.Reason(authn.ErrNoCredential))
+	})
+
 	t.Run("a revoked credential is invalid, by name", func(t *testing.T) {
 		revocations := newRevocations(t)
 		revoking := authn.NewAuthenticator(

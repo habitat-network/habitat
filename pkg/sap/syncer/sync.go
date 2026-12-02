@@ -213,10 +213,7 @@ func (e *Engine) listRepoOps(
 			if err != nil {
 				return err
 			}
-			if output.Commit == nil {
-				return nil
-			}
-			c := spacecommit.FromXRPC(*output.Commit)
+			c := spacecommit.FromXRPC(output.Commit)
 			if err := x.verifyCommit(h, c, space, repoDID); err != nil {
 				return err
 			}

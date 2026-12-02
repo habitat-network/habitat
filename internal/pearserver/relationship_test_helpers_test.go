@@ -44,5 +44,6 @@ func newSpace(
 		habitat_syntax.SpaceKey(skey), spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 	return uri
 }

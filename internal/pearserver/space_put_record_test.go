@@ -32,6 +32,7 @@ func TestServer_PutRecord(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 		return uri
 	}
 

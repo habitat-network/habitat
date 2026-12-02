@@ -23,6 +23,7 @@ func TestServer_ApplyWrites(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 	client := httpx_testutil.NewTestXRPCClient(t)
 
 	apply := func(writes ...any) (int, comatproto.ComAtprotoSpaceApplyWritesOutput) {
