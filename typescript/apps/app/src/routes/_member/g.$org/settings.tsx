@@ -20,13 +20,13 @@ import {
 } from "internal/components/ui";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
+import { GroupAvatarField } from "@/components/groups/GroupAvatarField";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
 import { groupLabel, groupQuery, myGroupsQuery } from "@/lib/queries/groups";
 import { leaveGroup, updateGroupProfile } from "@/server/fns/groups";
 
-// Group settings: the group's public profile (for members whose roles may
-// edit it) and
-// leaving it.
+// Group settings: the group's public profile, its avatar, name and
+// description (editable by members whose roles may edit it), and leaving it.
 
 export const Route = createFileRoute("/_member/g/$org/settings")({
   loader: ({ context, params }) =>
@@ -43,6 +43,7 @@ function SettingsPage() {
       <PageBody className="flex max-w-3xl flex-col gap-6">
         <GroupProfileCard
           org={org}
+          avatarUrl={group.avatarUrl}
           initial={{
             name: group.name ?? "",
             description: group.description ?? "",
@@ -57,10 +58,12 @@ function SettingsPage() {
 
 function GroupProfileCard({
   org,
+  avatarUrl,
   initial,
   canEdit,
 }: {
   org: string;
+  avatarUrl: string | null;
   initial: { name: string; description: string };
   canEdit: boolean;
 }) {
@@ -99,6 +102,12 @@ function GroupProfileCard({
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
+          <GroupAvatarField
+            org={org}
+            name={initial.name || undefined}
+            avatarUrl={avatarUrl}
+            canEdit={canEdit}
+          />
           <Field>
             <FieldLabel htmlFor="group-name">Name</FieldLabel>
             <Input

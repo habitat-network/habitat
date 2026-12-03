@@ -2,7 +2,7 @@ import { SpaceRef, type DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { HabitatError, messageOf } from "./effect/errors";
 import { provideRequestServices } from "./effect/layers";
-import { AppEnv, Habitat } from "./effect/services";
+import { AppEnv, Database, Habitat } from "./effect/services";
 import { readRepoBlob } from "./spaceReads";
 
 // readSpaceBlob reads a blob (a doc's crdt state, an uploaded file, an app's
@@ -11,9 +11,10 @@ import { readRepoBlob } from "./spaceReads";
 // every space it owns, so no member's access is needed. The app keeps no
 // copy of the bytes.
 //
-// A blob a member on another PDS wrote lives on that PDS, which serves it
-// to a space credential; pear only has the blobs of repos it hosts. So pear
-// is asked first, and when it doesn't have the blob the repo's own host is.
+// A blob a member on another PDS wrote (their crdt state) lives on that PDS,
+// which serves it only to a space credential; pear only has the blobs of
+// repos it hosts. So pear is asked first, and when it doesn't have the blob
+// the repo's own host is, with the group's credential (see SpaceReads).
 export const readSpaceBlob = Effect.fn("readSpaceBlob")(function* (
   space: string,
   repo: DidString,
@@ -51,6 +52,7 @@ export function getSpaceBlob(
   return Effect.runPromise(
     readSpaceBlob(space, repo, cid).pipe(
       provideRequestServices,
+      Effect.provide(Database.layer),
       Effect.provideService(AppEnv, env),
     ),
   );

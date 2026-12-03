@@ -45,6 +45,7 @@ import {
 export interface GroupSummary {
   did: string;
   name: string | null;
+  avatarUrl: string | null;
   // Whether an admin has connected the group to this app (it holds the
   // group's own session), which docs and files need.
   connected: boolean;
@@ -77,6 +78,7 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
       return orgs.map((org, n): GroupSummary => ({
         did: org,
         name: names.get(org)?.name ?? null,
+        avatarUrl: names.get(org)?.avatarUrl ?? null,
         connected: names.get(org)?.connected ?? false,
         admin: admin[n],
       }));
@@ -163,6 +165,7 @@ export interface InviteView {
   id: string;
   org: string;
   orgName: string | null;
+  orgAvatarUrl: string | null;
   createdAt: string;
   // The invite record's key in the member's inbox, which joining redeems.
   // It admits the member with the group's default roles.
@@ -182,14 +185,15 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
           ),
         ),
       );
-      const names = yield* Effect.forEach(
+      const profiles = yield* Effect.forEach(
         invites,
-        (i) => readGroupProfile(did, i.org).pipe(Effect.map((p) => p.name)),
+        (i) => readGroupProfile(did, i.org),
         { concurrency: 8 },
       );
       return invites.map((i, n): InviteView => ({
         ...i,
-        orgName: names[n] ?? null,
+        orgName: profiles[n].name,
+        orgAvatarUrl: profiles[n].avatarUrl,
       }));
     }),
   ),
@@ -215,12 +219,14 @@ const listInboxInvites = Effect.fn("listInboxInvites")(function* (
       const expires = value.expiresAt;
       return typeof expires !== "string" || Date.parse(expires) > now;
     })
-    .map(({ org, rkey, value }): Omit<InviteView, "orgName"> => ({
-      id: `${space}/${org}/${atgrp.INVITE_COLLECTION}/${rkey}`,
-      org,
-      createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
-      invite: rkey,
-    }));
+    .map(
+      ({ org, rkey, value }): Omit<InviteView, "orgName" | "orgAvatarUrl"> => ({
+        id: `${space}/${org}/${atgrp.INVITE_COLLECTION}/${rkey}`,
+        org,
+        createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
+        invite: rkey,
+      }),
+    );
 });
 
 interface InboxInvite {

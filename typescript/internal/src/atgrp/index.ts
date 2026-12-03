@@ -70,6 +70,8 @@ export interface About {
   displayName: string | null;
   description: string | null;
   website: string | null;
+  // The CID of the group's avatar blob, as the record's blob ref names it.
+  avatarCid: string | null;
 }
 
 export function readAbout(value: Record<string, unknown> | undefined): About {
@@ -77,7 +79,23 @@ export function readAbout(value: Record<string, unknown> | undefined): About {
     displayName: str(value?.displayName),
     description: str(value?.description),
     website: str(value?.website),
+    avatarCid: blobCid(value?.avatar),
   };
+}
+
+// The accepted types and largest size of a group's avatar, as the
+// org.atgrp.about lexicon declares them.
+export const AVATAR_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"];
+export const AVATAR_MAX_BYTES = 2_000_000;
+
+// blobCid reads the CID out of a blob ref in its JSON form
+// ({ $type: "blob", ref: { $link } }).
+function blobCid(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  const ref = (value as { ref?: unknown }).ref;
+  if (typeof ref !== "object" || ref === null) return null;
+  const link = (ref as { $link?: unknown }).$link;
+  return typeof link === "string" && link ? link : null;
 }
 
 export type JoinPolicy = "open" | "approval" | "invite";
