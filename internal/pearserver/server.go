@@ -78,11 +78,8 @@ type PearServer struct {
 	// to public addresses; insecureWebhooks additionally allows http, and is set
 	// only when the client was overridden (tests).
 	webhookClient *http.Client
-	// bskyAppView and profileClient are where and how getProfiles reads
-	// Bluesky profiles. profileClient only reaches public addresses unless
-	// overridden (tests), since PDS endpoints come from DID documents.
+	// bskyAppView is where getProfiles reads Bluesky profiles.
 	bskyAppView      string
-	profileClient    *http.Client
 	insecureWebhooks bool
 	mcpGatewayStore  mcpgateway.Store
 	// fedSearch answers mcp.search over Habitat records and members'
