@@ -43,7 +43,7 @@
 
 **Scope this makes explicit**
 - The plan targets groups hosted by pear. `<groupDid>#atgrp` is a pear convention: the atgrp spec defines no service id, and the reference group host publishes `#atgrp` on the host's DID, not the group's. `groupService` is the single place to change that. The stream (`network.habitat.space.subscribe`) is also pear's; the reference host pushes changes instead.
-- A group whose DID document predates the rename and carries only `#habitat` cannot be proxied to with `#atgrp` (pear's proxy answers 400 "service not found").
+- A group whose DID document predates the rename and carries only `#habitat` could not be proxied to with `#atgrp` (pear's proxy answered 400 "service not found", though its service-auth check already accepts such a group). Fixed in Task 0.
 - On a reference PDS, `Atproto-Proxy` affects only methods the PDS does not implement; `com.atproto.space.*` is always served locally. Pear forwards anything. The app proxies only `network.habitat.*` and `org.atgrp.*`, where both behave the same.
 
 **Accepted, with the reference's wording**
@@ -51,7 +51,7 @@
 - Nothing on pear's stream reports lost read access, a writer's removal, account deactivation, or deletion of a space the group does not own. The index can keep showing such records. Pear keeps delete tombstones in its compacted log, so record deletes (membership deletes included) do arrive after any gap.
 
 **Open: could not be settled from the code**
-- **Proxied 401 and sign-out.** Pear's proxy copies the upstream's response headers. If a group host answers a proxied call with `WWW-Authenticate: Bearer error="invalid_token"`, the member's `OAuthSession` refreshes, retries, and on a second such answer deletes the member's session, below `classify`. The reference PDS does not forward that header. Whether a group host ever sends it for a rejected service-auth token was not determined. The clean fix is in pear (`internal/forwarding/service_proxy.go`: drop `WWW-Authenticate` from forwarded responses), which is outside this plan. Task 2 pins the current behavior with a test.
+- **Proxied 401 and sign-out: fixed in Task 0.** Pear's proxy copied the upstream's response headers, so an upstream `WWW-Authenticate: Bearer error="invalid_token"` reached the member's `OAuthSession`, which refreshes, retries, and on a second such answer deletes the member's session, below `classify`. The reference PDS forwards no such header. Whether a pear handler sends it for a rejected service-auth token was not traced to the end; the fix does not depend on the answer.
 - Whether a member's scopes let them mint a delegation token for a group's members space at a non-pear PDS (the unconnected-group reads need it). Pear checks no scope there; today's code relies on that.
 - Pear's access-token lifetime, which sets how often the stream reconnects.
 - `@effect/platform-cloudflare` has an experimental cluster-entity mapping onto Durable Objects, the Effect-native form of "one actor per DID". Not used: it is experimental, needs Schema-serialized messages, and it is unclear whether it can hold the stream's long-lived socket.
@@ -97,15 +97,58 @@ Deleted: `sessions.ts`, `sessionHost.ts`, `habitatClient.ts`, `spaceReads.ts`, `
 - The stream is best effort: entering a group, reads, and writes must not fail because the stream is stopped, failing, or behind. A write then returns `indexed: false`.
 - Each task leaves `pnpm --filter app test` green; commit after each task.
 - Run commands from the repo root. One test file: `pnpm --filter app exec vitest run test/<name>.test.ts`. Types: `pnpm --filter app exec tsc --noEmit`.
-- Do not change pear, lexicons, or other `typescript/` packages except where a task says so (Task 3 adds one callback to `typescript/jetstream`).
+- Do not change lexicons or other `typescript/` packages except where a task says so (Task 3 adds one callback to `typescript/jetstream`). Pear changes are only those in Task 0; Go code there follows the repo's `go-tdd` skill.
 
 ## Review Focus
 
 1. **Concurrent calls while a token is expiring.** Twenty simultaneous calls as one DID, with the stored token about to expire, cause exactly one refresh. (The other path, twenty calls each answered `401 invalid_token`, is serialized by the library but refreshes once per call; that is correct, just not one.) Test in Task 2.
-2. **A proxied call answered 401.** The result is a `HabitatError` with status 403, not a sign-out. Test in Task 1. This holds in `classify`; see the open risk on `WWW-Authenticate` in "Checked against the references" for the case below it. A second test in Task 2 pins today's behavior for a proxied 401 that carries `WWW-Authenticate: Bearer error="invalid_token"`.
+2. **A proxied call answered 401.** The result is a `HabitatError` with status 403, and the member stays signed in, including when the upstream's 401 carried `WWW-Authenticate: Bearer error="invalid_token"`. `classify` covers the first half (test in Task 1); pear's proxy no longer forwarding that header covers the second (test in Task 0, and an app-side test in Task 2 that the session survives when no such header arrives).
 3. **Stream unreachable.** With `GroupHost.touch()` rejecting or pear's `subscribe` refusing, `enterOrg`, `requireOrg` and a page's server functions still succeed, and an indexed write returns `indexed: false`. Tests in Tasks 3 and 5.
 4. **Membership changes.** A removed member is refused once the stream indexes the removal, and at the latest when they next enter the group (`enterOrg` deletes the stale row). A member who joined a moment ago, with no row yet, is admitted through the fallback check. Tests in Task 5.
 5. **The group's session lapses.** A member's request fails with `OrgNotConnected` (redirect to `/organizations`), never by clearing the member's cookie; the stream stops without retry storms. Tests in Tasks 2 and 5.
+
+---
+
+### Task 0: Pear's service proxy (Go)
+
+Independent of the app tasks; land it first so the app's proxied calls behave as Tasks 1 and 2 assume.
+
+**Files:**
+- Modify: `internal/forwarding/service_proxy.go`
+- Test: `internal/forwarding/service_proxy_test.go`
+
+**Interfaces:**
+- Produces: no API change. Two behaviors the app relies on: a forwarded response never carries `WWW-Authenticate`; `Atproto-Proxy: <did>#atgrp` reaches a DID whose document has only the legacy `#habitat` service.
+
+- [ ] **Step 1: Write the failing tests**, modeled on `TestServiceProxyIntegration_DoesNotDuplicateCORSHeaders` and `TestServiceProxyServiceNotFound_Returns400`:
+
+```go
+func TestServiceProxyIntegration_DoesNotForwardWWWAuthenticate(t *testing.T)
+// upstream answers 401 with `WWW-Authenticate: Bearer error="invalid_token"` and body {"error":"Unauthorized"}
+// require: status 401, body unchanged, resp.Header.Get("WWW-Authenticate") == ""
+
+func TestServiceProxyIntegration_ForwardsOtherHeaders(t *testing.T)
+// upstream sets Content-Type, Retry-After and Atproto-Repo-Rev; all three arrive unchanged
+
+func TestServiceProxyLegacyHabitatService_ForwardsForAtgrp(t *testing.T)
+// DID document has only the "habitat" service; header is "<did>#atgrp"; the request is forwarded to that endpoint
+
+func TestServiceProxyServiceNotFound_Returns400(t *testing.T)   // existing: still 400 when neither service is present,
+// and add: "<did>#habitat" is not rewritten to "#atgrp" (the fallback is one-way)
+```
+
+- [ ] **Step 2: Run** `go test ./internal/forwarding/ -run 'TestServiceProxy' -v`. Expected: the two new behaviors FAIL.
+
+- [ ] **Step 3: Implement.** In the header-copy loop that already skips `Access-Control-*` and `Vary`, also skip `WWW-Authenticate` (case-insensitive), with a comment: a 401 from the upstream is about the service-auth token pear minted, not the caller's OAuth token, and an OAuth client that sees `invalid_token` refreshes and then discards the caller's session. In the service lookup, when `serviceID == "atgrp"` and the document has no such service, use `"habitat"`, mirroring `internal/authn/service_auth.go`'s audience check; keep the 400 otherwise.
+
+- [ ] **Step 4: Run** `go test ./internal/forwarding/ ./internal/authn/ -v` and `golangci-lint run ./internal/forwarding/`. Expected: PASS.
+
+- [ ] **Step 5: Commit** `pear: the service proxy drops WWW-Authenticate and reaches legacy #habitat groups`.
+
+**Pear behavior found in review and deliberately left alone**
+- A refused space read is answered `SpaceNotFound` (`internal/pearserver/fail.go`, `ErrDenied`). That hides whether a space exists; the app handles it (Tasks 4 and 5) instead of pear changing it.
+- Pear does not enforce account `space:` scopes or check a scope in `getDelegationToken`, and its stream does not recheck the group session's authorizer. Enforcing these would refuse reads the app makes today as a member (`network.habitat.authMember` grants no read), so it needs the permission sets changed first: a separate piece of work. The app plan does not rely on any of the three.
+- The group session reading any pear-hosted repo in a space it can read. The app stops using this (decision 8); pear need not change.
 
 ---
 
@@ -239,7 +282,7 @@ PdsTransport.layer: Layer.Layer<PdsTransport, never, AppEnv>  // user → env.US
 ```ts
 it("UserHost.send makes the call with the restored session", ...)
 it("twenty concurrent sends with the stored token about to expire refresh once", ...)   // Review Focus 1: fake token endpoint hit count === 1
-it("a proxied 401 carrying WWW-Authenticate invalid_token: records what the session does", ...)  // Review Focus 2: assert whether the session survives; see the open risk
+it("a proxied 401 with no WWW-Authenticate header leaves the session stored and makes no refresh", ...)  // Review Focus 2
 it("a session that cannot be restored answers 401 SessionUnavailable and is forgotten", ...)
 it("GroupHost forgetting its session deletes the connected_orgs row; UserHost does not touch it", ...) // Review Focus 5
 it("no Atproto-Proxy header is added by a host", ...)   // send a network.habitat.* path; upstream sees none
