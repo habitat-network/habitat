@@ -22,7 +22,7 @@ require (
 	github.com/ipfs/go-cid v0.6.2
 	github.com/lmittmann/tint v1.2.1
 	github.com/mattn/go-jev v0.0.3
-	github.com/meilisearch/meilisearch-go v0.36.3
+	github.com/meilisearch/meilisearch-go v0.37.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/multiformats/go-multihash v0.3.0
 	github.com/openfga/api/proto v0.0.0-20260928071936-c0650ce2169b
