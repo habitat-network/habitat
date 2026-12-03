@@ -37,6 +37,14 @@ func TestTestDirectory(t *testing.T) {
 	pub, err := signer.PublicKey()
 	require.NoError(t, err)
 	require.Equal(t, pub.Multibase(), ident.Keys["atproto"].PublicKeyMultibase)
+	// So is its KEM key, distinct from the signing key: pear is its PDS, so
+	// syncers key MACs about its space repos to its own #atproto_kem.
+	kem, err := habitat_identity.TestKEMKey(hostKey, "did:web:alice.test")
+	require.NoError(t, err)
+	kemPub, err := kem.PublicKey()
+	require.NoError(t, err)
+	require.Equal(t, kemPub.Multibase(), ident.Keys["atproto_kem"].PublicKeyMultibase)
+	require.NotEqual(t, pub.Multibase(), kemPub.Multibase())
 	require.Equal(t, syntax.DID("did:web:alice.test"), ident.DID)
 	require.Equal(t, syntax.Handle("alice.test"), ident.Handle)
 	// pear is its PDS, so atproto OAuth for it runs against pear.
