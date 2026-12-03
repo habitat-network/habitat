@@ -5,6 +5,7 @@ import {
   inboxSpace,
   membersSpace,
   metaSpace,
+  readAbout,
   readJoinPolicy,
   readMemberships,
   readRole,
@@ -95,5 +96,29 @@ describe("atgrp", () => {
     expect(readJoinPolicy({ joinPolicy: "open" })).toBe("open");
     expect(readJoinPolicy({ joinPolicy: "weird" })).toBe("invite");
     expect(readJoinPolicy(undefined)).toBe("invite");
+  });
+});
+
+describe("readAbout", () => {
+  it("reads the avatar's CID from its blob ref", () => {
+    const cid = "bafkreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
+    expect(
+      readAbout({
+        displayName: "Gardeners",
+        avatar: { $type: "blob", ref: { $link: cid }, mimeType: "image/png" },
+      }),
+    ).toEqual({
+      displayName: "Gardeners",
+      description: null,
+      website: null,
+      avatarCid: cid,
+    });
+  });
+
+  it("has no avatar when the record names none, or a malformed one", () => {
+    expect(readAbout({ displayName: "G" }).avatarCid).toBeNull();
+    expect(readAbout({ displayName: "G", avatar: "x" }).avatarCid).toBeNull();
+    expect(readAbout({ avatar: { ref: {} } }).avatarCid).toBeNull();
+    expect(readAbout(undefined).avatarCid).toBeNull();
   });
 });
