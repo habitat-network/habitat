@@ -79,6 +79,12 @@ func Up(
 		sqlDB,
 		sqlMigrations,
 		goose.WithGoMigrations(goMigrations...),
+		// Migrations are versioned by timestamp when written, not when merged,
+		// so a branch that lands after a newer migration has deployed carries
+		// versions below the database's. Apply them rather than refusing to
+		// start; goose still applies each pending migration once, in version
+		// order.
+		goose.WithAllowOutofOrder(true),
 		// goose only logs when verbose. This reports each applied migration
 		// through slog's default logger, which pear's telemetry setup configures.
 		goose.WithVerbose(true),
