@@ -25,6 +25,10 @@ var handlePattern = regexp.MustCompile(`^[a-zA-Z0-9]{1,50}$`)
 
 type Hive interface {
 	MintOrgIdentity(ctx context.Context, subdomain string) (*identity.Identity, error)
+	// OrgHandleAvailable reports whether MintOrgIdentity could still mint
+	// subdomain: no identity holds it yet. It reserves nothing, so a mint
+	// can still find it taken (ErrNotCreated).
+	OrgHandleAvailable(ctx context.Context, subdomain string) (bool, error)
 	// Minting new identities for members
 	MintIdentity(ctx context.Context, handle string, subdomain string) (*identity.Identity, error)
 	PrivateKeyForDID(ctx context.Context, did syntax.DID) (atcrypto.PrivateKey, error)
@@ -164,6 +168,11 @@ func (h *hive) KEMKeyForDID(
 // MintOrgIdentity implements [Hive].
 func (h *hive) MintOrgIdentity(ctx context.Context, subdomain string) (*identity.Identity, error) {
 	return h.store.mintIdentity(ctx, subdomain)
+}
+
+// OrgHandleAvailable implements [Hive].
+func (h *hive) OrgHandleAvailable(ctx context.Context, subdomain string) (bool, error) {
+	return h.store.handleAvailable(ctx, subdomain)
 }
 
 // MintIdentity implements Hive.

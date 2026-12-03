@@ -66,6 +66,32 @@ type CreateGroupInput struct {
 	JoinPolicy JoinPolicy
 }
 
+// GroupHandleAvailable reports whether CreateGroup could still take handle,
+// or [identity.ErrInvalidHandle] for one it never would. It reserves nothing:
+// CreateGroup can still find the handle taken by then.
+func (p *Provisioner) GroupHandleAvailable(ctx context.Context, handle string) (bool, error) {
+	if err := validateGroupHandle(handle); err != nil {
+		return false, err
+	}
+	available, err := p.hive.OrgHandleAvailable(ctx, handle)
+	if err != nil {
+		return false, fmt.Errorf("check group handle: %w", err)
+	}
+	return available, nil
+}
+
+// validateGroupHandle checks handle is one lowercase label, which hive puts
+// under its domain.
+func validateGroupHandle(handle string) error {
+	if strings.Contains(handle, ".") || handle != strings.ToLower(handle) {
+		return identity.ErrInvalidHandle
+	}
+	if _, err := syntax.ParseHandle(handle + ".example"); err != nil {
+		return identity.ErrInvalidHandle
+	}
+	return nil
+}
+
 // CreateGroup creates a group in one transaction, as the spec's "Creating a
 // group" describes: a DID and handle, the meta and members spaces each with a
 // policy, about and config records, an admin role that grants every
@@ -75,11 +101,8 @@ type CreateGroupInput struct {
 // The meta space is publicly readable. Both spaces are readable by every role,
 // and members may write to the members space (their confirmation lives there).
 func (p *Provisioner) CreateGroup(ctx context.Context, in CreateGroupInput) (syntax.DID, error) {
-	if strings.Contains(in.Handle, ".") || in.Handle != strings.ToLower(in.Handle) {
-		return "", identity.ErrInvalidHandle
-	}
-	if _, err := syntax.ParseHandle(in.Handle + ".example"); err != nil {
-		return "", identity.ErrInvalidHandle
+	if err := validateGroupHandle(in.Handle); err != nil {
+		return "", err
 	}
 	if in.Creator != "" {
 		if _, err := syntax.ParseDID(in.Creator.String()); err != nil {

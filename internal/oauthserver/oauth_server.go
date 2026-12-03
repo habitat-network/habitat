@@ -58,9 +58,12 @@ const (
 	loginHopsCookie = "login_hops"
 	// loginProofCookie is set only after a provider authenticated the account.
 	loginProofCookie = "login_proof"
-	// creatorHintCookie holds who the create-group page prefills as the
-	// group's creator (see creatorHint).
-	creatorHintCookie = "creator_hint"
+	// signInHintCookie holds who the create-group and group sign-in pages
+	// prefill as the person signing in (see signInHint).
+	signInHintCookie = "sign_in_hint"
+	// createGroupFormCookie holds the create-group page's last submission
+	// (see createGroupForm).
+	createGroupFormCookie = "create_group_form"
 )
 
 // loginHop is the flow a provider redirect was started for.
@@ -308,11 +311,13 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if asksToCreate(requester) && o.groupCreator != nil {
-		if hint := o.creatorHint(r, requester); hint != "" {
-			session.Values[creatorHintCookie] = hint
-		} else {
-			delete(session.Values, creatorHintCookie)
+		if err := saveSignInHint(session, o.signInHintFor(r, requester, "")); err != nil {
+			o.metrics.authorizeErr(ctx, err, "save_hint")
+			httpx.WriteServerError(ctx, w, err)
+			return
 		}
+		// A new request starts with an empty form.
+		delete(session.Values, createGroupFormCookie)
 		if err := session.Save(r, w); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
@@ -350,6 +355,11 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isGroupAccount {
+		if err := saveSignInHint(session, o.signInHintFor(r, requester, did)); err != nil {
+			o.metrics.authorizeErr(ctx, err, "save_hint")
+			httpx.WriteServerError(ctx, w, err)
+			return
+		}
 		if err := session.Save(r, w); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
@@ -560,7 +570,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	if hop.Create != nil {
 		// The creator signed in: create their group, and authorize this
 		// request as the group through them.
-		requester, ok = o.completeGroupCreate(ctx, w, r, hop)
+		requester, ok = o.completeGroupCreate(ctx, w, r, cookie, hop)
 		if !ok {
 			return
 		}
@@ -1075,18 +1085,25 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 		}
 
 		c, _ := requester.GetClient().(clientDisplay)
+		hint := loadSignInHint(session)
 		httpx.WriteJSON(ctx, w, map[string]any{
-			"orgProfile": profile,
-			"clientName": c.displayName(),
-			"clientUri":  c.displayURI(),
-			"logoUri":    c.logoURI(),
+			"orgProfile":  profile,
+			"clientName":  c.displayName(),
+			"clientUri":   c.displayURI(),
+			"logoUri":     c.logoURI(),
+			"member":      hint.Display,
+			"memberFixed": hint.Fixed,
 		})
 		return
 	}
-	memberID, err := o.resolveLoginHint(ctx, r.FormValue("handle"))
-	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to resolve handle", err)
-		return
+	// The client named the member signing in: that's who signs in.
+	memberID := loadSignInHint(session).DID
+	if memberID == "" {
+		memberID, err = o.resolveLoginHint(ctx, r.FormValue("handle"))
+		if err != nil {
+			httpx.WriteInvalidRequest(ctx, w, "failed to resolve handle", err)
+			return
+		}
 	}
 	if !o.requireGroupAuthorizer(ctx, w, orgDID, memberID) {
 		return
