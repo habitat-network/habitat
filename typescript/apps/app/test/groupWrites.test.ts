@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { org } from "api";
-import { Cause, Effect, Exit, Layer } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import {
@@ -13,8 +13,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { deleteGroupConnection, getDb, upsertGroupConnection } from "@/db";
-import { SessionExpired } from "@/server/effect/errors";
+import { deleteConnectedOrg, getDb, upsertConnectedOrg } from "@/db";
 import {
   AppEnv,
   Database,
@@ -28,12 +27,7 @@ import {
   joinAtgrp,
   putGroupRecord,
 } from "@/server/groupWrites";
-import {
-  memberSessions,
-  missingSessions,
-  TEST_DID_HEADER,
-  TEST_MEMBER_HEADER,
-} from "./fakeOAuth";
+import { managers, TEST_DID_HEADER, TEST_MANAGER_HEADER } from "./fakeOAuth";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -44,7 +38,7 @@ const META = `at:space/${ORG}/org.atgrp.meta/self`;
 interface Call {
   path: string;
   as: string | null;
-  member: string | null;
+  manager: string | null;
   body: Record<string, unknown> | null;
 }
 
@@ -53,10 +47,8 @@ let calls: Call[] = [];
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 beforeEach(async () => {
   calls = [];
-  memberSessions.clear();
-  missingSessions.clear();
-  missingSessions.add(ORG);
-  await deleteGroupConnection(getDb(env), ORG, MEMBER);
+  managers.clear();
+  await deleteConnectedOrg(getDb(env), ORG);
 });
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
@@ -85,7 +77,7 @@ function answer(respond: (path: string) => Response | undefined = () => {}) {
       calls.push({
         path,
         as: request.headers.get(TEST_DID_HEADER),
-        member: request.headers.get(TEST_MEMBER_HEADER),
+        manager: request.headers.get(TEST_MANAGER_HEADER),
         body: text ? (JSON.parse(text) as Record<string, unknown>) : null,
       });
       return respond(path) ?? HttpResponse.json(OK[path] ?? {});
@@ -93,17 +85,6 @@ function answer(respond: (path: string) => Response | undefined = () => {}) {
   );
 }
 
-// connect has MEMBER connect the group, as completing its OAuth flow does.
-const connect = async () => {
-  memberSessions.add(`${MEMBER}|${ORG}`);
-  await upsertGroupConnection(getDb(env), {
-    orgDid: ORG,
-    memberDid: MEMBER,
-    name: "Gardeners",
-  });
-};
-
-// run runs effect for MEMBER, the signed-in member.
 const run = <A, E>(effect: Effect.Effect<A, E, AppEnv | Database | Habitat>) =>
   Effect.runPromiseExit(
     effect.pipe(
@@ -111,25 +92,18 @@ const run = <A, E>(effect: Effect.Effect<A, E, AppEnv | Database | Habitat>) =>
         Layer.mergeAll(
           Layer.succeed(AppEnv, env),
           Layer.succeed(Database, getDb(env)),
-          Layer.succeed(
-            Habitat,
-            makeHabitat(env, getDb(env), () => MEMBER),
-          ),
+          Layer.succeed(Habitat, makeHabitat(env)),
         ),
       ),
     ),
   );
 
-// failure is the error an exit failed with.
-const failure = <A, E>(exit: Exit.Exit<A, E>) =>
-  Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
-
 describe("putGroupRecord", () => {
-  it("writes as the group through the member's session of it", async () => {
-    await connect();
+  it("writes as the group through the session the member authorized", async () => {
+    managers.add(`${MEMBER}|${ORG}`);
     answer();
     const exit = await run(
-      putGroupRecord(ORG, META, org.atgrp.about.main, "self", {
+      putGroupRecord(MEMBER, ORG, META, org.atgrp.about.main, "self", {
         displayName: "Gardeners",
       }),
     );
@@ -138,7 +112,7 @@ describe("putGroupRecord", () => {
       {
         path: "/xrpc/com.atproto.space.putRecord",
         as: ORG,
-        member: MEMBER,
+        manager: MEMBER,
         body: {
           space: META,
           repo: ORG,
@@ -150,39 +124,60 @@ describe("putGroupRecord", () => {
     ]);
   });
 
-  it("fails SessionExpired, without writing, when the member hasn't connected the group", async () => {
+  it("fails NotManaging, without writing, when the member hasn't authorized a session", async () => {
     answer();
     const exit = await run(
-      putGroupRecord(ORG, META, org.atgrp.about.main, "self", {
+      putGroupRecord(MEMBER, ORG, META, org.atgrp.about.main, "self", {
         displayName: "Gardeners",
       }),
     );
-    expect(failure(exit)).toBeInstanceOf(SessionExpired);
+    expect(exit).toMatchObject({
+      _tag: "Failure",
+      cause: { reasons: [{ error: { _tag: "NotManaging", org: ORG } }] },
+    });
     expect(calls).toEqual([]);
   });
 
-  it("doesn't use another member's session of the group", async () => {
-    memberSessions.add(`did:web:bob.example|${ORG}`);
-    await upsertGroupConnection(getDb(env), {
+  it("writes through the group's own session when the member connected or created it", async () => {
+    await upsertConnectedOrg(getDb(env), {
       orgDid: ORG,
-      memberDid: "did:web:bob.example",
       name: "Gardeners",
+      connectedBy: MEMBER,
     });
     answer();
     const exit = await run(
-      putGroupRecord(ORG, META, org.atgrp.about.main, "self", {
+      putGroupRecord(MEMBER, ORG, META, org.atgrp.about.main, "self", {
         displayName: "Gardeners",
       }),
     );
-    expect(failure(exit)).toBeInstanceOf(SessionExpired);
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(calls.map((c) => [c.path, c.as, c.manager])).toEqual([
+      ["/xrpc/com.atproto.space.putRecord", ORG, null],
+    ]);
+  });
+
+  it("doesn't lend the group's own session to a member who didn't make it", async () => {
+    await upsertConnectedOrg(getDb(env), {
+      orgDid: ORG,
+      name: "Gardeners",
+      connectedBy: "did:web:bob.example",
+    });
+    answer();
+    const exit = await run(
+      putGroupRecord(MEMBER, ORG, META, org.atgrp.about.main, "self", {
+        displayName: "Gardeners",
+      }),
+    );
+    expect(exit).toMatchObject({
+      _tag: "Failure",
+      cause: { reasons: [{ error: { _tag: "NotManaging", org: ORG } }] },
+    });
     expect(calls).toEqual([]);
-    await deleteGroupConnection(getDb(env), ORG, "did:web:bob.example");
   });
 });
 
 describe("createGroupSpace", () => {
   it("creates an org.atgrp group's space as the group, readable by its members", async () => {
-    await connect();
     answer(() =>
       HttpResponse.json({ space: `at:space/${ORG}/network.habitat.drop/x` }),
     );
@@ -195,7 +190,7 @@ describe("createGroupSpace", () => {
       {
         path: "/xrpc/com.atproto.space.createSpace",
         as: ORG,
-        member: MEMBER,
+        manager: null,
         body: {
           spaceType: "network.habitat.drop",
           policy: {
@@ -210,12 +205,13 @@ describe("createGroupSpace", () => {
 
 describe("deleteGroupRecord", () => {
   it("counts a record that's already gone as deleted", async () => {
-    await connect();
+    managers.add(`${MEMBER}|${ORG}`);
     answer(() =>
       HttpResponse.json({ error: "RecordNotFound" }, { status: 404 }),
     );
     const exit = await run(
       deleteGroupRecord(
+        MEMBER,
         ORG,
         `at:space/did:web:bob.example/org.atgrp.inbox/self`,
         org.atgrp.invite.main,
@@ -237,7 +233,7 @@ describe("ensureInbox", () => {
       {
         path: "/xrpc/com.atproto.space.createSpace",
         as: MEMBER,
-        member: null,
+        manager: null,
         body: {
           spaceType: "org.atgrp.inbox",
           skey: "self",

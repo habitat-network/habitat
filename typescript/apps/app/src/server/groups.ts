@@ -1,9 +1,8 @@
 import type { DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
-import { connectedGroupNames, deleteGroupConnection, isConnected } from "@/db";
-import { HabitatError, OrgNotConnected } from "./effect/errors";
-import { currentMember } from "./effect/member";
+import { connectedOrgNames, deleteConnectedOrg, isConnectedOrg } from "@/db";
+import { Forbidden, HabitatError, OrgNotConnected } from "./effect/errors";
 import { AppEnv, Database, OAuth, type CallOptions } from "./effect/services";
 import { groupSnapshot } from "./groupSnapshot";
 import { readRepoRecordIfReadable } from "./spaceReads";
@@ -256,18 +255,16 @@ export function groupCapabilities(
   };
 }
 
-// groupNames resolves display names for groups, and whether did has
-// connected each: the group's profile, else the name cached when they
-// connected it. The cache is only a snapshot from connect time, so it must
-// not win over the profile or a rename would never show.
+// groupNames resolves display names for groups: the group's profile, else
+// the name cached when it was connected. The cache is only a snapshot from
+// connect time, so it must not win over the profile or a rename would never
+// show.
 export const groupNames = Effect.fn("groupNames")(function* (
   did: string,
   orgs: readonly string[],
 ) {
   const db = yield* Database;
-  const cached = yield* Effect.promise(() =>
-    connectedGroupNames(db, did, [...orgs]),
-  );
+  const cached = yield* Effect.promise(() => connectedOrgNames(db, [...orgs]));
   const names = new Map<string, { name: string | null; connected: boolean }>();
   yield* Effect.forEach(
     orgs,
@@ -276,7 +273,7 @@ export const groupNames = Effect.fn("groupNames")(function* (
         const profile = yield* readGroupProfile(did, org);
         const fallback = cached.get(org);
         names.set(org, {
-          name: profile.name ?? (fallback || null),
+          name: profile.name ?? fallback ?? null,
           connected: fallback !== undefined,
         });
       }),
@@ -285,15 +282,13 @@ export const groupNames = Effect.fn("groupNames")(function* (
   return names;
 });
 
-// requireConnected fails with OrgNotConnected unless the signed-in member
-// has connected the group: the app holds the session of it they approved,
-// which everything it does as the group on their behalf goes through.
+// requireConnected fails with OrgNotConnected unless an admin has connected
+// the group, i.e. the app holds the group's own OAuth session.
 export const requireConnected = Effect.fn("requireConnected")(function* (
   org: string,
 ) {
-  const did = yield* currentMember;
   const db = yield* Database;
-  const connected = yield* Effect.promise(() => isConnected(db, org, did));
+  const connected = yield* Effect.promise(() => isConnectedOrg(db, org));
   if (!connected) return yield* new OrgNotConnected({ org });
 });
 
@@ -303,19 +298,83 @@ export function isNotFound(e: HabitatError): boolean {
   return e.status === 404 || e.error === "RecordNotFound";
 }
 
-// disconnectGroup disconnects did from org: it revokes the session of the
-// group they approved and forgets their connection. Other members'
-// connections are theirs and are left alone.
+// anyGroupSpace selects every one of org's spaces.
+function anyGroupSpace(org: string): atgrp.SpaceSelector {
+  return { type: "*", authority: org, key: "*" };
+}
+
+// isGroupAdmin reports whether a's roles make the member an admin of org:
+// they may read and manage every one of its spaces, as the built-in admin
+// role's space grant allows. Connecting the group needs one, because pear
+// narrows the group's own session to the roles of the member who authorized
+// it, and every member's file and app reads go through that session.
+export function isGroupAdmin(org: string, a: atgrp.Access): boolean {
+  const anySpace = anyGroupSpace(org);
+  return (
+    a.permissions.allowsRecord(anySpace, "", "read") &&
+    a.permissions.allowsManage(anySpace, "update")
+  );
+}
+
+// isAdminOf reports whether did is an admin of org, as their roles read
+// from the group's members space say.
+export const isAdminOf = Effect.fn("isAdminOf")(function* (
+  did: string,
+  org: string,
+) {
+  const snapshot = yield* groupSnapshot(did, org);
+  const [memberships, roles] = yield* Effect.all(
+    [snapshot.memberships, snapshot.roles],
+    { concurrency: "unbounded" },
+  );
+  return isGroupAdmin(org, atgrp.access(org, did, memberships, roles));
+});
+
+// requireGroupAdmin fails with Forbidden unless did is an admin of org.
+// Connecting and disconnecting the group's own session are, since that
+// session serves every member.
+export const requireGroupAdmin = Effect.fn("requireGroupAdmin")(function* (
+  did: string,
+  org: string,
+  message: string,
+) {
+  if (!(yield* isAdminOf(did, org))) return yield* new Forbidden({ message });
+});
+
+// disconnectGroup takes org out of this app: it revokes the group's own
+// session (the one an admin connected, which docs and files use), forgets
+// the group as connected, and revokes the session did authorized to manage
+// it with, if any. While the group is connected only an admin may, since
+// the connection serves every member; any admin may, so the group can be
+// reconnected when the one who connected it has left or lost the role.
+// Other members' manage sessions are theirs to revoke and are left alone.
 export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
   did: string,
   org: string,
 ) {
   const oauth = yield* OAuth;
   const db = yield* Database;
-  yield* Effect.tryPromise(() => oauth.forMember(did).revoke(org)).pipe(
-    // A session that's already gone is what was asked for.
-    Effect.catch((e) => Effect.logWarning("revoking group session failed", e)),
-  );
-  yield* Effect.promise(() => deleteGroupConnection(db, org, did));
+  const connected = yield* Effect.promise(() => isConnectedOrg(db, org));
+  if (connected) {
+    yield* requireGroupAdmin(
+      did,
+      org,
+      "Only an admin of this group can disconnect it.",
+    );
+  }
+  const revoke = (manager?: string) =>
+    Effect.tryPromise(() =>
+      (manager ? oauth.forManager(manager) : oauth).revoke(org),
+    ).pipe(
+      // A session that's already gone is what was asked for.
+      Effect.catch((e) =>
+        Effect.logWarning("revoking group session failed", e),
+      ),
+    );
+  yield* revoke(did);
+  if (connected) {
+    yield* revoke();
+    yield* Effect.promise(() => deleteConnectedOrg(db, org));
+  }
   yield* Effect.logInfo("group disconnected", { org, by: did });
 });

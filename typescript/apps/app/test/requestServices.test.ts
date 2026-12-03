@@ -1,7 +1,7 @@
 import { Effect, ManagedRuntime } from "effect";
 import { describe, expect, it } from "vitest";
 import { IsolateLayer, provideRequestServices } from "@/server/effect/layers";
-import { ActingMember, Habitat, OAuth } from "@/server/effect/services";
+import { Habitat, OAuth } from "@/server/effect/services";
 import { SpaceReads } from "@/server/spaceReads";
 
 // Each request must get its own OAuth client: a shared one keeps a restore
@@ -16,14 +16,7 @@ describe("provideRequestServices", () => {
       spaceReads: yield* SpaceReads,
     };
   });
-  // Every run acts for a member: a request's signed-in member, or the one
-  // a Durable Object's run names.
-  const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      provideRequestServices,
-      Effect.provide(ActingMember.as("did:plc:member")),
-    );
-  const services = read.pipe(provide);
+  const services = read.pipe(provideRequestServices);
 
   it("builds fresh request services for every run on the isolate's runtime", async () => {
     const runtime = ManagedRuntime.make(IsolateLayer);
@@ -44,7 +37,7 @@ describe("provideRequestServices", () => {
       const { first, second } = await runtime.runPromise(
         Effect.gen(function* () {
           return { first: yield* read, second: yield* read };
-        }).pipe(provide),
+        }).pipe(provideRequestServices),
       );
       expect(first.oauth).toBe(second.oauth);
       expect(first.habitat).toBe(second.habitat);

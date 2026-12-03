@@ -135,25 +135,16 @@ export const commentReplies = sqliteTable(
 
 // --- Orgs --------------------------------------------------------------------
 
-// groupConnections records which members have connected which groups: the
-// app holds the group session each one approved (see memberNamespace in
-// src/server/sessions.ts), and every request it makes as the group on that
-// member's behalf goes through it. The name is cached from the group's
-// profile at connect time so the group picker doesn't re-read it on every
-// load.
-export const groupConnections = sqliteTable(
-  "group_connections",
-  {
-    orgDid: text("org_did").notNull(),
-    memberDid: text("member_did").notNull(),
-    name: text("name").notNull(),
-    connectedAt: integer("connected_at").notNull(),
-  },
-  (t) => [
-    primaryKey({ columns: [t.orgDid, t.memberDid] }),
-    index("group_connections_member").on(t.memberDid),
-  ],
-);
+// connectedOrgs records the orgs this deployment holds an OAuth session for
+// — one row per org, not per member: any admin's connection serves every
+// member. The name is cached from the org's profile at connect time so the
+// org picker doesn't re-read it on every load.
+export const connectedOrgs = sqliteTable("connected_orgs", {
+  orgDid: text("org_did").primaryKey(),
+  name: text("name").notNull(),
+  connectedBy: text("connected_by").notNull(),
+  connectedAt: integer("connected_at").notNull(),
+});
 
 // --- File index (the syncer's SyncSink, src/server/sink.ts) -----------------
 

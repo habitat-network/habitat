@@ -24,8 +24,8 @@ import { getProfiles, requireConnected } from "@/server/groups";
 // Apps: code a member uploads, which the app runs in a sandboxed Dynamic
 // Worker at its own URL (src/server/apps/runner.ts). Each app is its own
 // group space (type network.habitat.apps, readable by every member) holding
-// one network.habitat.apps.app record, written as the group through
-// the member's session of it, which names the app and references its code bundle as a blob.
+// one network.habitat.apps.app record, written with the group's own
+// session, which names the app and references its code bundle as a blob.
 // The list is the stream's output, never the app's own writes. Any member
 // may create, redeploy or delete an app, as with files.
 

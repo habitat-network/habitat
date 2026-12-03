@@ -3,7 +3,12 @@ import { com } from "api";
 import { Context, Effect } from "effect";
 import type { AppSessionData } from "@/server/session";
 import { NotAMember, NotSignedIn } from "./errors";
-import { connectedAmong, isMemberOf, orgsOf, reconcileMemberships } from "@/db";
+import {
+  connectedOrgNames,
+  isMemberOf,
+  orgsOf,
+  reconcileMemberships,
+} from "@/db";
 import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable } from "@/server/spaceReads";
 import { OrgStreams } from "@/server/stream";
@@ -90,13 +95,13 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
   const found = yield* confirmedMemberships(did);
   yield* Effect.promise(() => reconcileMemberships(db, did, found));
   yield* Effect.tryPromise(() =>
-    connectedAmong(
+    connectedOrgNames(
       db,
       found.map((f) => f.orgDid),
     ),
   ).pipe(
     Effect.flatMap((connected) =>
-      Effect.forEach([...connected], (org) => streams.follow(org), {
+      Effect.forEach([...connected.keys()], (org) => streams.follow(org), {
         concurrency: "unbounded",
         discard: true,
       }),
@@ -116,7 +121,7 @@ export const myOrgs = Effect.fn("myOrgs")(function* () {
   const db = yield* Database;
   const orgs = yield* Effect.promise(() => orgsOf(db, did));
   if (orgs.length === 0) return yield* refreshMemberships();
-  const connected = yield* Effect.promise(() => connectedAmong(db, orgs));
+  const connected = yield* Effect.promise(() => connectedOrgNames(db, orgs));
   if (orgs.some((org) => !connected.has(org)))
     return yield* refreshMemberships();
   return orgs as DidString[];

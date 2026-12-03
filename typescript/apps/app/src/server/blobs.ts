@@ -2,15 +2,14 @@ import { SpaceRef, type DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { HabitatError, messageOf } from "./effect/errors";
 import { provideRequestServices } from "./effect/layers";
-import { getDb } from "@/db";
-import { ActingMember, AppEnv, Database, Habitat } from "./effect/services";
+import { AppEnv, Habitat } from "./effect/services";
 import { readRepoBlob } from "./spaceReads";
 
 // readSpaceBlob reads a blob (a doc's crdt state, an uploaded file, an app's
-// code) out of a space as the space's authority: the group, through the
-// session the acting member approved. The group can read every space it
-// owns, so no space grant to the member is needed. The app keeps no copy of
-// the bytes.
+// code) out of a space as the space's authority: the group, whose OAuth
+// session the app holds once an admin has connected it. The group can read
+// every space it owns, so no member's access is needed. The app keeps no
+// copy of the bytes.
 //
 // A blob a member on another PDS wrote lives on that PDS, which serves it
 // to a space credential; pear only has the blobs of repos it hosts. So pear
@@ -42,11 +41,9 @@ export const readSpaceBlob = Effect.fn("readSpaceBlob")(function* (
 });
 
 // getSpaceBlob is readSpaceBlob for code outside a request's Effect runtime
-// (the Durable Objects, the app runner), with services of its own, acting
-// for member: the group is read through the session they approved.
+// (the Durable Objects, the app runner), with services of its own.
 export function getSpaceBlob(
   env: Env,
-  member: string,
   space: string,
   repo: DidString,
   cid: string,
@@ -54,8 +51,6 @@ export function getSpaceBlob(
   return Effect.runPromise(
     readSpaceBlob(space, repo, cid).pipe(
       provideRequestServices,
-      Effect.provide(ActingMember.as(member)),
-      Effect.provideService(Database, getDb(env)),
       Effect.provideService(AppEnv, env),
     ),
   );

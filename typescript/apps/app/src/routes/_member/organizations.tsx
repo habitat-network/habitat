@@ -3,7 +3,7 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { OrgAvatar } from "internal";
 import { Plus } from "lucide-react";
 import {
@@ -34,10 +34,9 @@ import { startCreateGroup, startGroupConnect } from "@/server/fns/auth";
 import { acceptInvite, disconnectOrg, leaveGroup } from "@/server/fns/groups";
 
 // Organizations: the one place to manage the groups the member is part of.
-// It lists their pending invites and every group they belong to. A group is
-// connected when the member has approved the app to act as the group for
-// them (so the switcher lists it and its pages work), and each member
-// connects or disconnects it here for themselves.
+// It lists their pending invites and every group they belong to; a group is
+// connected when the app holds its own session (so the switcher lists it and
+// docs and files work), and can be connected or disconnected here.
 
 export const Route = createFileRoute("/_member/organizations")({
   // The groups are read fresh: a group page that found its credential gone
@@ -51,6 +50,7 @@ export const Route = createFileRoute("/_member/organizations")({
 });
 
 function OrganizationsPage() {
+  const navigate = useNavigate({ from: Route.fullPath });
   const queryClient = useQueryClient();
   const { data: groups } = useSuspenseQuery(myGroupsQuery);
   const { data: invites } = useSuspenseQuery(myInvitesQuery);
@@ -67,9 +67,9 @@ function OrganizationsPage() {
   const join = useMutation({
     mutationFn: (i: { org: string; invite: string }) =>
       acceptInvite({ data: { org: i.org, invite: i.invite } }),
-    // Joining goes straight on to connecting the group.
-    onSuccess: ({ redirectUrl }) => {
-      window.location.href = redirectUrl;
+    onSuccess: async (_, { org }) => {
+      await refresh(org);
+      await navigate({ to: "/g/$org/files", params: { org } });
     },
     onError: (e) =>
       toast.add({
@@ -90,8 +90,8 @@ function OrganizationsPage() {
         description: e.message,
       }),
   });
-  // Creating a group has the member approve the app for it, so they come
-  // back already connected.
+  // Creating a group has the member sign in as its admin, so the app ends up
+  // holding the new group's own session: it comes back already connected.
   const create = useMutation({
     mutationFn: () => startCreateGroup(),
     onSuccess: ({ redirectUrl }) => {
@@ -177,8 +177,9 @@ function OrganizationsPage() {
           <CardHeader>
             <CardTitle>Your organizations</CardTitle>
             <CardDescription>
-              Connect an organization to use it in this app. The app acts for
-              you in it, with what your roles allow.
+              A connected organization is listed in the switcher and can hold
+              docs and files in this app. Only the organization's admins can
+              connect or disconnect it.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -215,7 +216,13 @@ function OrganizationsPage() {
                     </ItemDescription>
                   </ItemContent>
                   <ItemActions>
-                    {g.connected ? (
+                    {!g.admin ? (
+                      !g.connected && (
+                        <span className="text-sm text-muted-foreground">
+                          An admin needs to connect it
+                        </span>
+                      )
+                    ) : g.connected ? (
                       <Button
                         variant="outline"
                         disabled={disconnect.isPending}

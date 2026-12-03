@@ -114,49 +114,19 @@ export class ChalkApp {
   }
 
   /**
-   * Accepts the invite to the group named `name` on the Organizations page.
-   * Joining goes straight on to connecting the group, and the member lands on
-   * its files.
+   * Has the member approve the app to manage the group (the "Manage group"
+   * banner): pear's group sign-in, then the member's PDS. Members who created
+   * the group already hold such a session and never see the banner.
    */
-  async acceptInvite(name: string, account: PdsAccount) {
+  async manageGroup(account: PdsAccount) {
     const { page } = this;
-    await page
-      .locator('[data-slot="item"]')
-      .filter({ hasText: name })
-      .getByRole("button", { name: "Accept" })
-      .click();
-    await this.connectGroup(account);
-  }
-
-  /**
-   * Disconnects the group and connects it again from the Organizations page,
-   * as a member does to act with roles given since they connected it: the
-   * app's session of the group holds what their roles allowed when they
-   * approved it.
-   */
-  async reconnectGroup(org: string, account: PdsAccount) {
-    const { page } = this;
-    await page.goto(`${CHALK_ORIGIN}/organizations`);
-    const item = page.locator('[data-slot="item"]').filter({ hasText: org });
-    await item.getByRole("button", { name: "Disconnect" }).click();
-    await item.getByRole("button", { name: "Connect" }).click();
-    await this.connectGroup(account);
-  }
-
-  /**
-   * The member approves the app to act as the group for them: pear's group
-   * sign-in, then the member's PDS, then pear's consent. They land on the
-   * group's files.
-   */
-  private async connectGroup(account: PdsAccount) {
-    const { page } = this;
-    // pear's group sign-in asks which member is signing in.
+    await page.getByRole("button", { name: "Manage group" }).click();
+    // pear's group sign-in asks which admin is signing in.
     await page.waitForURL(`${PEAR_ORIGIN}/**`);
     await page.getByLabel("Handle").fill(account.handle);
     await page.getByRole("button", { name: "Continue" }).click();
     await this.pdsSignIn(account);
     await page.getByRole("button", { name: "Authorize" }).click();
-    await page.waitForURL(/\/g\/[^/]+\/files/);
     await this.landed();
   }
 

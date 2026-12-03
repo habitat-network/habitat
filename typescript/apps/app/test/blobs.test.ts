@@ -3,7 +3,6 @@ import {
   afterAll,
   afterEach,
   beforeAll,
-  beforeEach,
   describe,
   expect,
   it,
@@ -13,12 +12,7 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import type { DidString } from "@atproto/syntax";
 import { getSpaceBlob } from "../src/server/blobs";
-import { getDb, upsertGroupConnection } from "../src/db";
-import {
-  memberSessions,
-  TEST_DID_HEADER,
-  TEST_MEMBER_HEADER,
-} from "./fakeOAuth";
+import { TEST_DID_HEADER } from "./fakeOAuth";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -31,27 +25,15 @@ beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
-// MEMBER has connected the group, so its reads go through their session of it.
-beforeEach(async () => {
-  memberSessions.add(`${MEMBER}|${ORG}`);
-  await upsertGroupConnection(getDb(env), {
-    orgDid: ORG,
-    memberDid: MEMBER,
-    name: "Org",
-  });
-});
-
 describe("getSpaceBlob", () => {
   it("reads through com.atproto.space.getBlob as the space's group, with no credential exchange", async () => {
-    const calls: { path: string; as: string | null; member: string | null }[] =
-      [];
+    const calls: { path: string; as: string | null }[] = [];
     server.use(
       http.all("http://pds.test/xrpc/*", ({ request }) => {
         const url = new URL(request.url);
         calls.push({
           path: url.pathname,
           as: request.headers.get(TEST_DID_HEADER),
-          member: request.headers.get(TEST_MEMBER_HEADER),
         });
         if (url.pathname !== "/xrpc/com.atproto.space.getBlob") {
           return new HttpResponse(null, { status: 500 });
@@ -63,13 +45,12 @@ describe("getSpaceBlob", () => {
       }),
     );
 
-    // MEMBER wrote the blob, but the group reads it, through MEMBER's
-    // session of it.
-    const bytes = await getSpaceBlob(env, MEMBER, SPACE, MEMBER, "bafkblob");
+    // MEMBER wrote the blob, but the group reads it.
+    const bytes = await getSpaceBlob(env, SPACE, MEMBER, "bafkblob");
 
     expect(bytes).toEqual(new Uint8Array([1, 2, 3]));
     expect(calls).toEqual([
-      { path: "/xrpc/com.atproto.space.getBlob", as: ORG, member: MEMBER },
+      { path: "/xrpc/com.atproto.space.getBlob", as: ORG },
     ]);
   });
 
@@ -86,7 +67,6 @@ describe("getSpaceBlob", () => {
     await expect(
       getSpaceBlob(
         env,
-        MEMBER,
         SPACE,
         MEMBER,
         "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",

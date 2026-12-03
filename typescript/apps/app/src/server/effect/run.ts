@@ -9,7 +9,6 @@ import {
   type RequestServices,
 } from "./layers";
 import { CurrentSession } from "./member";
-import { ActingMember } from "./services";
 
 // The bridge between TanStack Start and Effect. Server functions and server
 // routes describe their work as Effects over the app's services; runEffect
@@ -70,14 +69,8 @@ async function execute<A>(name: string, effect: Program<A>) {
       Effect.withLogSpan(name),
       Effect.annotateLogs({ fn: name, member: cookie.data.did ?? "anonymous" }),
       Effect.withSpan(name),
-      provideRequestServices,
       Effect.provideService(CurrentSession, service),
-      // The request acts for the signed-in member, read as it changes (a
-      // sign-in sets it mid-request).
-      Effect.provideService(
-        ActingMember,
-        ActingMember.of({ did: () => service.data.did }),
-      ),
+      provideRequestServices,
     ),
   );
   return { exit, cookie };
@@ -116,17 +109,16 @@ export async function runEffect<A>(
     case "NotSignedIn":
       throw redirect({ to: "/login" });
     case "SessionExpired":
-      // The member's own session lapsing ends their login.
+      // The member's own session lapsing ends their login. A group's
+      // lapsing doesn't; it's reported like any other failure.
       if (error.value.did === cookie.data.did) {
         await cookie.clear();
         throw redirect({ to: "/login" });
       }
-      // Their session of a group lapsing ends their connection to it, which
-      // SessionHost has already forgotten: they connect it again.
-      throw redirect({ to: "/organizations" });
+      throw new Error(userMessage(error.value));
     case "OrgNotConnected":
-      // The member hasn't connected the group: Organizations is where they
-      // do.
+      // The group's credential is gone (never connected, or forgotten when
+      // it failed to refresh): Organizations is where it's connected again.
       throw redirect({ to: "/organizations" });
     case "Redirect":
       throw redirect({ href: error.value.to });
@@ -141,6 +133,7 @@ const STATUS: Record<AppError["_tag"], number> = {
   HabitatError: 502,
   NotAMember: 404,
   OrgNotConnected: 409,
+  NotManaging: 409,
   Forbidden: 403,
   NotFound: 404,
   BadRequest: 400,

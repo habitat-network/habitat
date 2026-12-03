@@ -10,15 +10,12 @@ import { vi } from "vitest";
 
 export const PDS = "http://pds.test";
 export const TEST_DID_HEADER = "X-Test-Did";
-// TEST_MEMBER_HEADER names the member whose session of a group a call used.
-export const TEST_MEMBER_HEADER = "X-Test-Member";
+// TEST_MANAGER_HEADER names the member whose group session a call used.
+export const TEST_MANAGER_HEADER = "X-Test-Manager";
 
-// memberSessions lists the members holding a session of a group, as
-// "member|group". A test adds to it when a member connects a group.
-export const memberSessions = new Set<string>();
-// missingSessions lists DIDs with no session of their own (a group, which
-// is only ever called through a member's session of it).
-export const missingSessions = new Set<string>();
+// managers lists the members holding a group session, as "member|group".
+// A test adds to it to let a member manage a group.
+export const managers = new Set<string>();
 export const scopeFor = () => "atproto";
 
 export const authorize = vi.fn(
@@ -26,28 +23,25 @@ export const authorize = vi.fn(
     new URL("https://pear.test/oauth/authorize"),
 );
 
-export function createOAuthClient(_env?: unknown, member?: string) {
+export function createOAuthClient(_env?: unknown, manager?: string) {
   return {
     authorize,
     restore: async (did: string) => {
-      if (member && !memberSessions.has(`${member}|${did}`)) {
-        throw new Error(`no session for ${did} authorized by ${member}`);
+      if (manager && !managers.has(`${manager}|${did}`)) {
+        throw new Error(`no session for ${did} authorized by ${manager}`);
       }
-      if (!member && missingSessions.has(did)) {
-        throw new Error(`no session for ${did}`);
-      }
-      return session(did, member);
+      return session(did, manager);
     },
   };
 }
 
-function session(did: string, member?: string) {
+function session(did: string, manager?: string) {
   return {
     did,
     fetchHandler: (path: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       headers.set(TEST_DID_HEADER, did);
-      if (member) headers.set(TEST_MEMBER_HEADER, member);
+      if (manager) headers.set(TEST_MANAGER_HEADER, manager);
       // Absolute URLs (a stream's upgrade request) go where they say.
       const url = /^https?:/.test(path) ? path : `${PDS}${path}`;
       return fetch(url, { ...init, headers });

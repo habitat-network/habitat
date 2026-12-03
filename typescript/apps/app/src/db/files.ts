@@ -1,6 +1,6 @@
-// Queries over the synced files table, ported from Drop.
-import { desc, eq } from "drizzle-orm";
-import { files } from "./schema";
+// Queries over the synced files table and connected orgs, ported from Drop.
+import { desc, eq, inArray } from "drizzle-orm";
+import { connectedOrgs, files } from "./schema";
 import type { Db } from ".";
 
 export interface FileSummary {
@@ -42,4 +42,65 @@ export async function fileByUri(db: Db, uri: string) {
     .where(eq(files.uri, uri))
     .limit(1);
   return row;
+}
+
+// upsertConnectedOrg records that this deployment now holds the org's own
+// OAuth session (see the org connect flow in src/routes/oauth.callback.ts).
+export async function upsertConnectedOrg(
+  db: Db,
+  org: { orgDid: string; name: string; connectedBy: string },
+): Promise<void> {
+  const row = { ...org, connectedAt: Date.now() };
+  await db
+    .insert(connectedOrgs)
+    .values(row)
+    .onConflictDoUpdate({
+      target: connectedOrgs.orgDid,
+      set: {
+        name: row.name,
+        connectedBy: row.connectedBy,
+        connectedAt: row.connectedAt,
+      },
+    });
+}
+
+export async function deleteConnectedOrg(db: Db, orgDid: string) {
+  await db.delete(connectedOrgs).where(eq(connectedOrgs.orgDid, orgDid));
+}
+
+// connectedOrgNames maps each of orgIds this deployment holds a session for
+// to its cached name.
+export async function connectedOrgNames(
+  db: Db,
+  orgIds: string[],
+): Promise<Map<string, string>> {
+  if (orgIds.length === 0) return new Map();
+  const rows = await db
+    .select({ orgDid: connectedOrgs.orgDid, name: connectedOrgs.name })
+    .from(connectedOrgs)
+    .where(inArray(connectedOrgs.orgDid, orgIds));
+  return new Map(rows.map((r) => [r.orgDid, r.name]));
+}
+
+// orgConnectedBy is the member whose authorization the org's own session
+// was made through, or undefined if the org isn't connected.
+export async function orgConnectedBy(
+  db: Db,
+  orgDid: string,
+): Promise<string | undefined> {
+  const [row] = await db
+    .select({ connectedBy: connectedOrgs.connectedBy })
+    .from(connectedOrgs)
+    .where(eq(connectedOrgs.orgDid, orgDid))
+    .limit(1);
+  return row?.connectedBy;
+}
+
+export async function isConnectedOrg(db: Db, orgDid: string) {
+  const [row] = await db
+    .select({ orgDid: connectedOrgs.orgDid })
+    .from(connectedOrgs)
+    .where(eq(connectedOrgs.orgDid, orgDid))
+    .limit(1);
+  return row !== undefined;
 }

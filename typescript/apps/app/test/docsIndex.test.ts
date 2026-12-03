@@ -6,7 +6,7 @@ import {
   upsertDocAccess,
   upsertDocOrgAccess,
   deleteDocOrgAccess,
-  upsertGroupConnection,
+  upsertConnectedOrg,
   docsFor,
   docByUri,
 } from "../src/db";
@@ -19,7 +19,7 @@ beforeEach(async () => {
   await env.DB.exec("DELETE FROM docs");
   await env.DB.exec("DELETE FROM doc_access");
   await env.DB.exec("DELETE FROM doc_org_access");
-  await env.DB.exec("DELETE FROM group_connections");
+  await env.DB.exec("DELETE FROM connected_orgs");
 });
 
 it("returns a subject's docs newest first", async () => {
@@ -118,10 +118,10 @@ it("personal mode excludes an org's docs even with a personal grant", async () =
     subjectDid: ALICE,
     relation: "manager",
   });
-  await upsertGroupConnection(db, {
+  await upsertConnectedOrg(db, {
     orgDid: ORG,
-    memberDid: ALICE,
     name: "Org",
+    connectedBy: ALICE,
   });
   expect(await docsFor(db, ALICE)).toEqual([]);
 });
@@ -141,7 +141,7 @@ it("personal mode keeps another person's doc shared with the subject", async () 
     relation: "reader",
   });
   // ALICE is a person, not a connected org, so her doc stays listed.
-  await upsertGroupConnection(db, { orgDid: ORG, memberDid: BOB, name: "Org" });
+  await upsertConnectedOrg(db, { orgDid: ORG, name: "Org", connectedBy: BOB });
   expect(await docsFor(db, BOB)).toEqual([
     { docId: URI, uri: URI, ownerDid: ALICE, title: "Untitled" },
   ]);

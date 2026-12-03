@@ -15,11 +15,11 @@ import {
   docs,
   docAccess,
   docOrgAccess,
+  connectedOrgs,
   comments,
   commentReplies,
 } from "./schema";
 import type { Db } from ".";
-import { connectedGroups } from "./connections";
 
 export interface DocSummary {
   docId: string;
@@ -75,7 +75,7 @@ function toSummary(r: typeof docs.$inferSelect): DocSummary {
 //
 // Personal mode is the complement: docs belonging to a person rather than
 // an org, which is why it excludes any doc whose authority is an org this
-// deployment knows (group_connections — an org's docs only reach this DB once
+// deployment knows (connected_orgs — an org's docs only reach this DB once
 // somebody connects it). Without that an org doc would show up in its
 // creator's personal list, since they hold a personal grant on it. There's
 // no org to match either, so the org join finds nothing (no doc_org_access
@@ -115,7 +115,10 @@ export async function docsFor(
       and(
         orgDid
           ? eq(docs.ownerDid, orgDid)
-          : notInArray(docs.ownerDid, connectedGroups(db)),
+          : notInArray(
+              docs.ownerDid,
+              db.select({ orgDid: connectedOrgs.orgDid }).from(connectedOrgs),
+            ),
         or(isNotNull(docAccess.spaceUri), isNotNull(docOrgAccess.spaceUri)),
       ),
     )

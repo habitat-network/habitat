@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import type { DidString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
+import { isConnectedOrg } from "@/db";
 import { BadRequest, OrgNotConnected } from "@/server/effect/errors";
 import {
   currentMember,
@@ -10,8 +11,7 @@ import {
 } from "@/server/effect/member";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { connectFlow } from "@/server/fns/auth";
-import { Habitat } from "@/server/effect/services";
+import { Database, Habitat } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import {
   listRepoRecords,
@@ -31,6 +31,7 @@ import {
   groupCapabilities,
   type GroupCapabilities,
   groupNames,
+  isAdminOf,
   readGroupProfile,
   requireConnected,
   roster,
@@ -43,10 +44,12 @@ import {
 export interface GroupSummary {
   did: string;
   name: string | null;
-  // Whether the signed-in member has connected the group to this app (it
-  // holds the session of the group they approved), which every group page
-  // needs.
+  // Whether an admin has connected the group to this app (it holds the
+  // group's own session), which docs and files need.
   connected: boolean;
+  // Whether the signed-in member is an admin of the group, and so may
+  // connect or disconnect it (the connection serves every member).
+  admin: boolean;
 }
 
 export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
@@ -56,16 +59,31 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
       const did = yield* currentMember;
       const orgs = yield* myOrgs();
       const names = yield* groupNames(did, orgs);
-      return orgs.map((org): GroupSummary => ({
+      const admin = yield* Effect.forEach(
+        orgs,
+        (org) =>
+          isAdminOf(did, org).pipe(
+            // A roster the group's host won't give shows no controls; the
+            // server functions check again anyway.
+            Effect.catchTag("HabitatError", (e) =>
+              Effect.logWarning("reading a member's roles failed", e).pipe(
+                Effect.as(false),
+              ),
+            ),
+          ),
+        { concurrency: 8 },
+      );
+      return orgs.map((org, n): GroupSummary => ({
         did: org,
         name: names.get(org)?.name ?? null,
         connected: names.get(org)?.connected ?? false,
+        admin: admin[n],
       }));
     }),
   ),
 );
 
-// disconnectOrg disconnects the member from the group (see disconnectGroup).
+// disconnectOrg takes the group out of this app (see disconnectGroup).
 export const disconnectOrg = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
@@ -74,6 +92,7 @@ export const disconnectOrg = createServerFn({ method: "POST" })
 
 export interface GroupView extends GroupProfile {
   did: string;
+  connected: boolean;
   // The signed-in member's roles in the group.
   myRoles: string[];
   // What the member's roles let them manage, so pages can hide controls the
@@ -81,8 +100,8 @@ export interface GroupView extends GroupProfile {
   can: GroupCapabilities;
 }
 
-// getGroup is what the group's layout needs: its profile and what the
-// member can do in it. It reads no other member's
+// getGroup is what the group's layout needs: its profile, whether it's
+// connected, and what the member can do in it. It reads no other member's
 // data: the roster, its profiles and the member count have their own
 // functions (listGroupMembers, getGroupMemberCount).
 export const getGroup = createServerFn({ method: "GET" })
@@ -90,10 +109,10 @@ export const getGroup = createServerFn({ method: "GET" })
   .handler(
     orgFn("groups.get", ({ did, org }) =>
       Effect.gen(function* () {
-        // Nothing about a group is shown until the member has connected it.
-        // Restoring their session of it here is what notices one that no
-        // longer refreshes: the app forgets it, and the member is sent to
-        // connect the group again.
+        // Nothing about a group is shown until the app holds its credential.
+        // Restoring it here is what notices one that no longer refreshes:
+        // the app forgets it, and the member is sent to connect the group
+        // again.
         yield* requireConnected(org);
         const habitat = yield* Habitat;
         yield* habitat
@@ -103,17 +122,24 @@ export const getGroup = createServerFn({ method: "GET" })
               Effect.fail(new OrgNotConnected({ org })),
             ),
           );
+        const db = yield* Database;
         const snapshot = yield* groupSnapshot(did, org);
         // What the member may do comes from their membership, confirmed or
         // not, and the roles it names, so no confirmation is read.
-        const [profile, memberships, roles] = yield* Effect.all(
-          [readGroupProfile(did, org), snapshot.memberships, snapshot.roles],
+        const [profile, connected, memberships, roles] = yield* Effect.all(
+          [
+            readGroupProfile(did, org),
+            Effect.promise(() => isConnectedOrg(db, org)),
+            snapshot.memberships,
+            snapshot.roles,
+          ],
           { concurrency: "unbounded" },
         );
         const access = atgrp.access(org, did, memberships, roles);
         return {
           did: org,
           ...profile,
+          connected,
           myRoles: access.roles,
           can: groupCapabilities(org, access),
         } satisfies GroupView;
@@ -229,8 +255,6 @@ const listInboxRecords = Effect.fn("listInboxRecords")(function* (
   return perGroup.flat();
 });
 
-// acceptInvite joins the group the invite is from, and returns the URL that
-// connects the member to it.
 export const acceptInvite = createServerFn({ method: "POST" })
   .validator(
     Schema.decodeUnknownSync(
@@ -254,9 +278,6 @@ export const acceptInvite = createServerFn({ method: "POST" })
         );
         yield* refreshMemberships();
         yield* Effect.logInfo("joined group", { org: data.org });
-        // Joining ends with the member connecting the group, which every
-        // group page needs: one approval, then they land on it.
-        return yield* connectFlow(did, data.org);
       }),
     ),
   );
@@ -278,6 +299,7 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
           )) ?? {};
         const { $type: _, ...rest } = current as Record<string, unknown>;
         yield* putGroupRecord(
+          did,
           org,
           atgrp.metaSpace(org),
           atgrpLex.atgrp.about.main,

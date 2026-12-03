@@ -55,12 +55,19 @@ export class NotAMember extends Schema.TaggedError<NotAMember>()("NotAMember", {
   org: Schema.String,
 }) {}
 
-// OrgNotConnected: the work is done as the group, through the session the
-// signed-in member approved when they connected it, and they haven't
-// connected it (or their connection was forgotten when it stopped
-// refreshing).
+// OrgNotConnected: the work needs the group's own OAuth session (creating
+// its doc and file spaces, minting delegation tokens), and no admin has
+// connected the group to this app yet.
 export class OrgNotConnected extends Schema.TaggedError<OrgNotConnected>()(
   "OrgNotConnected",
+  { org: Schema.String },
+) {}
+
+// NotManaging: managing an org.atgrp group is done with a group session the
+// member authorized themselves (pear limits it to their roles), and they
+// haven't authorized one in this app yet, or it lapsed.
+export class NotManaging extends Schema.TaggedError<NotManaging>()(
+  "NotManaging",
   { org: Schema.String },
 ) {}
 
@@ -88,6 +95,7 @@ export type AppError =
   | HabitatError
   | NotAMember
   | OrgNotConnected
+  | NotManaging
   | Forbidden
   | NotFound
   | BadRequest
@@ -99,7 +107,7 @@ export function userMessage(error: AppError): string {
     case "NotSignedIn":
       return "Sign in to continue";
     case "SessionExpired":
-      return "Your connection to this group expired. Connect it again.";
+      return "Your session with this group expired. An admin needs to reconnect it.";
     case "HabitatError":
       // A 4xx is pear saying what was wrong with the request; the raw
       // message is for the logs.
@@ -109,7 +117,9 @@ export function userMessage(error: AppError): string {
     case "NotAMember":
       return "You aren't a member of that group";
     case "OrgNotConnected":
-      return "Connect this group to the app first";
+      return "An admin needs to connect this group to the app first";
+    case "NotManaging":
+      return "Connect to manage this group first";
     case "Forbidden":
     case "NotFound":
     case "BadRequest":

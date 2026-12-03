@@ -10,8 +10,7 @@ import { getProfiles, requireConnected } from "@/server/groups";
 
 // Files: Drop's shared file bucket. Each uploaded file is its own group
 // space (type network.habitat.drop, readable by every member) holding one
-// network.habitat.drop.file record, written as the group
-// through the member's session of it.
+// network.habitat.drop.file record, written with the group's own session.
 // The list is the syncer's output, never the app's own writes. Uploading and
 // downloading bytes are server routes (routes/api.upload.ts and
 // routes/api.download.ts), so the browser can stream them.

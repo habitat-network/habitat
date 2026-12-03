@@ -53,7 +53,7 @@ beforeEach(async () => {
 // the way the syncer would: values arrive decoded, so the JSON fixtures
 // below ($bytes, $link) are turned into their lex form first.
 async function apply(uri: string, value: unknown, cid = RECORD_CID) {
-  await new DocSink(env, "did:plc:member", { getBlob }).applyChange({
+  await new DocSink(env, { getBlob }).applyChange({
     uri,
     cid,
     value: value === null ? null : (jsonToLex(value as never) as LexMap),

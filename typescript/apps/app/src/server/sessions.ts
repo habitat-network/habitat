@@ -7,10 +7,9 @@ import type { Agent } from "@atproto/lex";
 // a SessionAgent is an @atproto/lex Agent whose requests are made by the
 // session's SessionHost.
 //
-// A member's own session is keyed by their DID. A group is always called
-// through the session the signed-in member approved for it when they
-// connected the group (see memberNamespace): pear narrows it to that
-// member's roles. Each member's session of a group has its own host.
+// The app's own sessions are keyed by DID. A group session a member
+// authorized (see managerNamespace) is a separate session of the same DID,
+// so it has its own host.
 
 // A SessionAgent calls as one session.
 export interface SessionAgent extends Agent {
@@ -31,28 +30,27 @@ export class SessionUnavailable extends Error {
   override readonly name = "SessionUnavailable";
 }
 
-// memberNamespace is where the group sessions a member approved are kept.
-export function memberNamespace(member: string): string {
-  return `member:${member}`;
+// managerNamespace is where the group sessions a member authorized are kept.
+export function managerNamespace(member: string): string {
+  return `manage:${member}`;
 }
 
-// hostName names the SessionHost of a session: did's own, or the session of
-// group did that member approved.
-export function hostName(did: string, member?: string): string {
-  return `${member ? memberNamespace(member) : ""}|${did}`;
+// hostName names the SessionHost of a session.
+export function hostName(did: string, manager?: string): string {
+  return `${manager ? managerNamespace(manager) : ""}|${did}`;
 }
 
 // parseHostName is hostName's inverse: the session a host was named for.
 export function parseHostName(name: string): {
   did: string;
-  member?: string;
+  manager?: string;
 } {
   const bar = name.indexOf("|");
   const namespace = name.slice(0, bar);
-  const prefix = memberNamespace("");
+  const prefix = managerNamespace("");
   return {
     did: name.slice(bar + 1),
-    member: namespace.startsWith(prefix)
+    manager: namespace.startsWith(prefix)
       ? namespace.slice(prefix.length)
       : undefined,
   };
@@ -67,27 +65,26 @@ export const HOST_ORIGIN = "https://session.invalid";
 // message), as opposed to an answer from the server the call was for.
 export const HOST_UNAVAILABLE = "x-session-unavailable";
 
-// sessionAgent is the Agent for did's own session, or with member for the
-// session of group did that member approved. member may be decided later
-// (a promise), for a caller that has to look up which session to use.
+// sessionAgent is the Agent for did's session (the one manager authorized,
+// if given).
 export function sessionAgent(
   env: Pick<Env, "SESSIONS">,
   did: string,
-  member?: string | Promise<string | undefined>,
+  manager?: string,
 ): SessionAgent {
-  const host = async () =>
-    env.SESSIONS.get(env.SESSIONS.idFromName(hostName(did, await member)));
+  const host = () =>
+    env.SESSIONS.get(env.SESSIONS.idFromName(hostName(did, manager)));
   return {
     did: did as Agent["did"],
     async fetchHandler(path, init) {
-      const res = await (
-        await host()
-      ).fetch(new Request(new URL(path, HOST_ORIGIN), init));
+      const res = await host().fetch(
+        new Request(new URL(path, HOST_ORIGIN), init),
+      );
       if (res.headers.has(HOST_UNAVAILABLE)) {
         throw new SessionUnavailable(await res.text());
       }
       return res;
     },
-    status: async () => (await host()).status(),
+    status: () => host().status(),
   };
 }

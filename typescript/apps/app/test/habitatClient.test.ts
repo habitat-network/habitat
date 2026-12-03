@@ -7,7 +7,6 @@ import { Effect } from "effect";
 import { instanceProxy } from "../src/server/habitatClient";
 import { SessionExpired } from "../src/server/effect/errors";
 import { makeHabitat } from "../src/server/effect/services";
-import { getDb } from "../src/db";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -16,7 +15,7 @@ const testEnv = env;
 // habitat is the Habitat service as the Durable Objects and requests build
 // it, with each call run to a Promise that rejects with its typed failure.
 const habitat = () => {
-  const service = makeHabitat(testEnv, getDb(testEnv), () => undefined);
+  const service = makeHabitat(testEnv);
   return {
     call: <T>(...args: Parameters<typeof service.call>) =>
       Effect.runPromise(service.call<T>(...args)),

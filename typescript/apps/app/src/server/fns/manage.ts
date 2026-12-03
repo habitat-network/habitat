@@ -9,7 +9,7 @@ import { Effect, Schema } from "effect";
 import * as atgrp from "internal/atgrp";
 import { BadRequest } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
-import { Habitat, OAuth } from "@/server/effect/services";
+import { asManager, OAuth } from "@/server/effect/services";
 import {
   clearGroupRecords,
   deleteGroupRecord,
@@ -28,8 +28,8 @@ import {
 
 // Managing a group: its roster and invites, its roles and what they're
 // allowed to do. The group's records are written as the group through the
-// session the member approved when they connected it (groupWrites.ts),
-// which pear narrows to their roles. Reads of the roster and roles come from the request's
+// member's own group session (groupWrites.ts), which pear narrows to their
+// roles. Reads of the roster and roles come from the request's
 // GroupSnapshot, so each is read once however often a function asks.
 
 export type { MemberView, RoleView };
@@ -59,9 +59,13 @@ export const listGroupInvites = createServerFn({ method: "GET" })
         const snapshot = yield* groupSnapshot(did, org);
         const [invitees, memberships] = yield* Effect.all(
           [
-            // A member whose roles can't list the group's spaces sees no
+            // A member who isn't managing the group, or whose roles can't
+            // invite, has no group session to list with, and sees no
             // pending invites.
-            listInvitedInboxes(org).pipe(
+            listInvitedInboxes(did, org).pipe(
+              Effect.catchTag("NotManaging", () =>
+                Effect.succeed([] as string[]),
+              ),
               Effect.catchTag("HabitatError", (e) =>
                 e.status === 403
                   ? Effect.succeed([] as string[])
@@ -91,9 +95,10 @@ export const listGroupInvites = createServerFn({ method: "GET" })
 // listInvitedInboxes returns the owners of the inbox spaces the group has
 // written an invite into, as the group.
 const listInvitedInboxes = Effect.fn("listInvitedInboxes")(function* (
+  member: string,
   org: string,
 ) {
-  const habitat = yield* Habitat;
+  const habitat = yield* asManager(member, org);
   const { spaces } = yield* habitat.xrpc(
     org,
     com.atproto.space.listSpaces.main,
@@ -122,7 +127,7 @@ export const inviteMember = createServerFn({ method: "POST" })
         });
         const snapshot = yield* groupSnapshot(did, org);
         const [memberships, invited] = yield* Effect.all(
-          [snapshot.memberships, listInvitedInboxes(org)],
+          [snapshot.memberships, listInvitedInboxes(did, org)],
           { concurrency: "unbounded" },
         );
         if (memberships.some((m) => m.did === invitee)) {
@@ -131,7 +136,7 @@ export const inviteMember = createServerFn({ method: "POST" })
           });
         }
         if (invited.includes(invitee)) return { id: invitee };
-        yield* writeInvite(org, invitee).pipe(
+        yield* writeInvite(did, org, invitee).pipe(
           Effect.mapError((e) =>
             e._tag === "HabitatError" && e.error === "SpaceNotFound"
               ? new BadRequest({
@@ -152,8 +157,8 @@ export const inviteMember = createServerFn({ method: "POST" })
 export const revokeInvite = createServerFn({ method: "POST" })
   .validator(orgInput({ id: Schema.String }))
   .handler(
-    orgFn("members.revokeInvite", ({ org }, { id }) =>
-      clearGroupRecords(org, atgrp.inboxSpace(id)),
+    orgFn("members.revokeInvite", ({ did, org }, { id }) =>
+      clearGroupRecords(did, org, atgrp.inboxSpace(id)),
     ),
   );
 
@@ -180,6 +185,7 @@ export const assignRoles = createServerFn({ method: "POST" })
           });
         }
         yield* putGroupRecord(
+          did,
           org,
           atgrp.membersSpace(org),
           atgrpLex.atgrp.membership.main,
@@ -250,6 +256,7 @@ export const putRole = createServerFn({ method: "POST" })
         const snapshot = yield* groupSnapshot(did, org);
         const existing = (yield* snapshot.roles).find((r) => r.id === role);
         yield* putGroupRecord(
+          did,
           org,
           atgrp.membersSpace(org),
           atgrpLex.atgrp.role.main,
@@ -271,8 +278,9 @@ export const putRole = createServerFn({ method: "POST" })
 export const deleteRole = createServerFn({ method: "POST" })
   .validator(orgInput({ role: Schema.String }))
   .handler(
-    orgFn("roles.delete", ({ org }, { role }) =>
+    orgFn("roles.delete", ({ did, org }, { role }) =>
       deleteGroupRecord(
+        did,
         org,
         atgrp.membersSpace(org),
         atgrpLex.atgrp.role.main,

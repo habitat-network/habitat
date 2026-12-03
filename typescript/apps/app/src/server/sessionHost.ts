@@ -1,13 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { OAuthClient } from "@atproto/oauth-client";
 import { DrizzleSessionStore } from "internal/oauthClient";
-import { deleteGroupConnection, getDb } from "@/db";
+import { deleteConnectedOrg, getDb } from "@/db";
 import { instanceProxy } from "./habitatClient";
 import { messageOf } from "./effect/errors";
 import {
   HOST_ORIGIN,
   HOST_UNAVAILABLE,
-  memberNamespace,
+  managerNamespace,
   parseHostName,
   type SessionStatus,
 } from "./sessions";
@@ -23,14 +23,13 @@ import {
 export class SessionHost extends DurableObject<Env> {
   // The session this host is for, read off the name it was addressed by.
   private readonly did: string;
-  // The member who approved it, for a group's session.
-  private readonly member: string | undefined;
+  private readonly manager: string | undefined;
   private client: Promise<OAuthClient>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     if (!ctx.id.name) throw new Error("a SessionHost needs a name");
-    ({ did: this.did, member: this.member } = parseHostName(ctx.id.name));
+    ({ did: this.did, manager: this.manager } = parseHostName(ctx.id.name));
     this.client = this.newClient();
   }
 
@@ -39,7 +38,7 @@ export class SessionHost extends DurableObject<Env> {
   // class) doesn't evaluate it until a session is used.
   private async newClient(): Promise<OAuthClient> {
     const { createOAuthClient } = await import("./oauth");
-    return createOAuthClient(this.env, this.member);
+    return createOAuthClient(this.env, this.manager);
   }
 
   // restore restores the session, refreshing it if it's about to expire. A
@@ -54,7 +53,7 @@ export class SessionHost extends DurableObject<Env> {
       this.client = this.newClient();
       console.warn("forgetting a session that failed to restore", {
         did: this.did,
-        member: this.member,
+        manager: this.manager,
         reason: messageOf(err),
       });
       await this.forget();
@@ -62,18 +61,18 @@ export class SessionHost extends DurableObject<Env> {
     }
   }
 
-  // forget deletes the session's credential. A member's session of a group
-  // is what makes the group connected for them, so that connection goes
-  // too, as if they had never connected it.
+  // forget deletes the session's credential. A group's own session is what
+  // makes it connected, so the group is disconnected too, as if it had
+  // never been connected.
   private async forget() {
     const db = getDb(this.env);
     const store = new DrizzleSessionStore(
       db,
       this.env.APP_CREDENTIALS_KEY,
-      this.member ? memberNamespace(this.member) : undefined,
+      this.manager ? managerNamespace(this.manager) : undefined,
     );
     await store.del(this.did);
-    if (this.member) await deleteGroupConnection(db, this.did, this.member);
+    if (!this.manager) await deleteConnectedOrg(db, this.did);
   }
 
   // status says whether the session can be restored: its issuer if so, or

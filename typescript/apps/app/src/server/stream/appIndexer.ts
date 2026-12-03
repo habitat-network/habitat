@@ -17,9 +17,8 @@ import type { Domain } from "./domain";
 // members spaces feed the rosters, file spaces Drop, app spaces the Apps
 // page, and every other space (docs and their comments) the doc mirror.
 // The collections the stream is asked for are the ones registered here
-// (indexer.collections()). Whatever it reads as the group, it reads acting
-// for member, the connected member whose session the stream runs on.
-export function appIndexer(env: Env, member: string): LexIndexer {
+// (indexer.collections()).
+export function appIndexer(env: Env): LexIndexer {
   const db = getDb(env);
   const indexer = new LexIndexer();
   const dedicated = [FILE_SPACE_TYPE, ATGRP_MEMBERS_SPACE_TYPE, APP_SPACE_TYPE];
@@ -30,8 +29,8 @@ export function appIndexer(env: Env, member: string): LexIndexer {
     indexer,
     (t) => !dedicated.includes(t),
     // A doc's crdt state is a blob, read back out of pear as the group.
-    docsDomain(env, member, {
-      getBlob: (space, did, cid) => getSpaceBlob(env, member, space, did, cid),
+    docsDomain(env, {
+      getBlob: (space, did, cid) => getSpaceBlob(env, space, did, cid),
     }),
   );
   return indexer;

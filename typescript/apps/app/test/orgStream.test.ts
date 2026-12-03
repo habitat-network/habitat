@@ -5,14 +5,13 @@ import {
 } from "cloudflare:test";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fileByUri, getDb, upsertGroupConnection } from "@/db";
-import { files, groupConnections } from "@/db/schema";
+import { fileByUri, getDb, upsertConnectedOrg } from "@/db";
+import { connectedOrgs, files } from "@/db/schema";
 import { putFileRecord, deleteFileRecord } from "@/server/files/files.server";
 import { IsolateLayer, RequestLayer } from "@/server/effect/layers";
-import { ActingMember } from "@/server/effect/services";
 import { followOrg } from "@/server/stream";
 import type { OrgStream } from "@/server/stream/orgStream";
-import { memberSessions, TEST_DID_HEADER } from "./fakeOAuth";
+import { TEST_DID_HEADER } from "./fakeOAuth";
 import { hostName } from "@/server/sessions";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
@@ -26,7 +25,6 @@ vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 // nothing runs until a request asks.
 
 const ORG = "did:web:org.example";
-const ALICE = "did:plc:alice";
 const SPACE = `at:space/${ORG}/network.habitat.drop/3kfile`;
 const URI = `${SPACE}/${ORG}/network.habitat.drop.file/self`;
 const BLOB = {
@@ -57,7 +55,7 @@ function fileCommit(seq: number, cid: string, name: string) {
         $type: "network.habitat.drop.file",
         name,
         file: BLOB,
-        uploadedBy: ALICE,
+        uploadedBy: "did:plc:alice",
         createdAt: "2026-10-08T12:00:00.000Z",
       },
     },
@@ -100,13 +98,11 @@ beforeEach(async () => {
   recordExists = false;
   writes.length = 0;
   await getDb(env).delete(files);
-  await getDb(env).delete(groupConnections);
-  // alice has connected the group: the stream runs through her session of it.
-  memberSessions.add(`${ALICE}|${ORG}`);
-  await upsertGroupConnection(getDb(env), {
+  await getDb(env).delete(connectedOrgs);
+  await upsertConnectedOrg(getDb(env), {
     orgDid: ORG,
-    memberDid: ALICE,
     name: "Org",
+    connectedBy: "did:plc:alice",
   });
   vi.stubGlobal(
     "fetch",
@@ -162,10 +158,7 @@ beforeEach(async () => {
   );
 });
 
-const TestLayer = RequestLayer.pipe(
-  Layer.provideMerge(ActingMember.as(ALICE)),
-  Layer.provideMerge(IsolateLayer),
-);
+const TestLayer = RequestLayer.pipe(Layer.provideMerge(IsolateLayer));
 const run = <A, E>(
   effect: Effect.Effect<A, E, Layer.Success<typeof TestLayer>>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(TestLayer)));
@@ -180,8 +173,7 @@ function sendFromStream(frame: string) {
   );
 }
 
-const host = () =>
-  env.SESSIONS.get(env.SESSIONS.idFromName(hostName(ORG, ALICE)));
+const host = () => env.SESSIONS.get(env.SESSIONS.idFromName(hostName(ORG)));
 const stub = () => env.ORG_STREAM.get(env.ORG_STREAM.idFromName(ORG));
 
 afterEach(() => stub().stopStream());
@@ -217,7 +209,7 @@ it("catches up on a request, follows live, and writes return once indexed", asyn
     putFileRecord(ORG, SPACE, {
       name: "renamed.txt",
       blob: BLOB,
-      uploadedBy: ALICE,
+      uploadedBy: "did:plc:alice",
     }),
   );
   expect(written).toEqual({ uri: URI, cid: CID2, indexed: true });

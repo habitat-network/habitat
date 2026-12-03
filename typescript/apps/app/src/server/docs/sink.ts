@@ -89,14 +89,11 @@ export interface RecordChange {
 export class DocSink {
   private readonly run: ObjectRuntime;
 
-  // The sink reads as the group acting for member, the connected member
-  // whose session the group's stream runs on.
   constructor(
     private env: Env,
-    member: string,
     private deps: SinkDeps,
   ) {
-    this.run = objectRuntime(env).as(member);
+    this.run = objectRuntime(env);
   }
 
   // domain is the sink's handlers for the indexer: every collection it
@@ -475,6 +472,6 @@ function relationFields(
 }
 
 // docsDomain is the doc mirror's handlers for the app indexer.
-export function docsDomain(env: Env, member: string, deps: SinkDeps): Domain {
-  return new DocSink(env, member, deps).domain();
+export function docsDomain(env: Env, deps: SinkDeps): Domain {
+  return new DocSink(env, deps).domain();
 }

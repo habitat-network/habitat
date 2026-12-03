@@ -4,7 +4,7 @@ import { appIndexer } from "@/server/stream/appIndexer";
 
 describe("appIndexer", () => {
   it("asks the stream for exactly the collections the app indexes", () => {
-    expect(appIndexer(env, "did:plc:member").collections()?.sort()).toEqual([
+    expect(appIndexer(env).collections()?.sort()).toEqual([
       "network.habitat.apps.app",
       "network.habitat.docs.comment",
       "network.habitat.docs.commentReply",
