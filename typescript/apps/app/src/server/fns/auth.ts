@@ -8,14 +8,15 @@ import {
   currentMember,
   refreshMemberships,
 } from "@/server/effect/member";
-import { authorize, connectFlow } from "@/server/authorize";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
 import { confirm, ensureInbox } from "@/server/groupWrites";
 import { readGroupProfile } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
+import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
 import { DrizzleStateStore } from "internal/oauthClient";
+import { scopeFor } from "@/server/oauth";
 import { OrgStreams } from "@/server/stream";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
@@ -25,6 +26,41 @@ import { OrgStreams } from "@/server/stream";
 // narrows to their roles. A member's session is stored in D1 under their
 // DID, and their session of a group under their namespace (see
 // memberNamespace).
+
+// authorize begins an OAuth flow for loginHint, returning the URL the
+// browser should go to next.
+const authorize = Effect.fn("authorize")(function* (
+  loginHint: string,
+  state: OAuthAppState,
+  prompt?: "create",
+) {
+  const oauth = yield* OAuth;
+  const url = yield* Effect.tryPromise({
+    try: () =>
+      oauth.authorize(loginHint, {
+        scope: scopeFor(state.kind),
+        state: JSON.stringify(state),
+        prompt,
+      }),
+    catch: (cause) =>
+      new BadRequest({
+        message:
+          loginHint.includes("@") && isDidNotFound(cause)
+            ? EMAIL_DOMAIN_NOT_FOUND_MESSAGE
+            : `Couldn't start sign-in for ${loginHint}: ${messageOf(cause)}`,
+      }),
+  });
+  return { redirectUrl: url.toString() };
+});
+
+// isDidNotFound reports whether the identity resolver said a work email's
+// domain isn't mapped to any group.
+function isDidNotFound(err: unknown): boolean {
+  for (let e = err; e instanceof Error; e = e.cause) {
+    if ((e as { xrpcError?: unknown }).xrpcError === "DidNotFound") return true;
+  }
+  return false;
+}
 
 export const startLogin = createServerFn({ method: "POST" })
   .validator(Schema.decodeUnknownSync(Schema.Struct({ handle: Schema.String })))
@@ -46,6 +82,11 @@ export const startGroupConnect = createServerFn({ method: "POST" })
   .handler(
     orgFn("auth.startGroupConnect", ({ did, org }) => connectFlow(did, org)),
   );
+
+// connectFlow begins connecting member to org (see startGroupConnect),
+// returning the URL the browser should go to next.
+export const connectFlow = (member: DidString, org: string) =>
+  authorize(org, { kind: "org", orgDid: org, memberDid: member });
 
 // startCreateGroup begins creating an org.atgrp group: pear's create-group
 // page asks for the group's name and handle, signs the member in, creates
