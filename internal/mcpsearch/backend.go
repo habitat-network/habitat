@@ -91,6 +91,23 @@ func (b *backend) Name() string {
 	return fmt.Sprintf("%s %s", b.server.Name, b.provider.ToolName())
 }
 
+func (b *backend) Label() string { return b.provider.Label() }
+
+// Source is the org's configured MCP server the tool belongs to, with the
+// known connector it was added from, matched by its URL.
+func (b *backend) Source() fedsearch.Source {
+	return fedsearch.Source{
+		ID:          SourceID(b.server.Name),
+		Name:        string(b.server.Name),
+		Server:      string(b.server.Name),
+		Description: b.server.Description,
+		Connector:   string(PresetForURL(b.server.URL)),
+	}
+}
+
+// SourceID is the fedsearch source id of an org's MCP server.
+func SourceID(server mcpgateway.ServerName) string { return "mcp:" + string(server) }
+
 // Search calls the tool as the caller. A sign-in that expired or was revoked
 // is fedsearch.ErrNotConnected.
 func (b *backend) Search(ctx context.Context, q fedsearch.Query) ([]fedsearch.Result, error) {

@@ -114,7 +114,8 @@ func (s *Service) Start(ctx context.Context, caller, org syntax.DID, q Query) (*
 	}
 	for _, b := range backends {
 		h.st.Backends = append(h.st.Backends, BackendState{
-			ID: b.ID(), Kind: b.Kind(), Name: b.Name(), Status: StatusPending,
+			ID: b.ID(), Kind: b.Kind(), Name: b.Name(),
+			Source: b.Source(), Label: b.Label(), Status: StatusPending,
 		})
 	}
 	h.st.Backends = append(h.st.Backends, failed...)
@@ -163,6 +164,7 @@ func (s *Service) resolve(
 			slog.WarnContext(ctx, "fedsearch: list backends", "kind", r.Kind(), "err", errs[i])
 			failed = append(failed, BackendState{
 				ID: BackendID(r.Kind()), Kind: r.Kind(), Name: string(r.Kind()),
+				Source: Source{ID: string(r.Kind()), Name: string(r.Kind())},
 				Status: StatusError,
 				Error: &BackendError{
 					Code:    CodeUpstreamError,

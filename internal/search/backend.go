@@ -69,6 +69,15 @@ type backend struct {
 func (b *backend) ID() fedsearch.BackendID { return BackendID }
 func (b *backend) Kind() fedsearch.Kind    { return BackendKind }
 func (b *backend) Name() string            { return "Habitat records" }
+func (b *backend) Label() string           { return "Records" }
+
+// Source is Habitat itself: the records in the org's spaces.
+func (b *backend) Source() fedsearch.Source {
+	return fedsearch.Source{
+		ID: string(BackendID), Name: "Habitat",
+		Description: "Records in the group's spaces",
+	}
+}
 
 // Search runs the record search as the caller; the index enforces who may
 // read what.

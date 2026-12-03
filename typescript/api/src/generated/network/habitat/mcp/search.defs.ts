@@ -86,6 +86,41 @@ const record$0 = /*#__PURE__*/ l.typedObject<Record$0>($nsid, "record", /*#__PUR
 
 export { record$0 as record };
 
+/** A datasource configured for the org: Habitat's records, or one of the org's MCP servers. */
+type Source = { $type?: "network.habitat.mcp.search#source";
+
+  /**
+   * Identifies the source within the org: records, or mcp: and the MCP server's id.
+   */
+  "id":string;
+
+  /**
+   * The source's configured name, such as the MCP server's name.
+   */
+  "name":string;
+
+  /**
+   * The MCP server's id (as in network.habitat.mcp.listServers), for an MCP source.
+   */
+  "server"?:string;
+
+  /**
+   * The source's configured description.
+   */
+  "description"?:string;
+
+  /**
+   * The known connector the source is (see network.habitat.mcp.addServer's preset), matched by the server's URL, so a client can show its brand. Omitted for Habitat records and for a custom server.
+   */
+  "connector"?:"google-drive" | "google-cloud" | "google-calendar" | "gmail" | "slack" | "github" | l.UnknownString };
+
+export type { Source };
+
+/** A datasource configured for the org: Habitat's records, or one of the org's MCP servers. */
+const source = /*#__PURE__*/ l.typedObject<Source>($nsid, "source", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"server":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"description":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"connector":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string<{"knownValues":["google-drive","google-cloud","google-calendar","gmail","slack","github"]}>())}));
+
+export { source };
+
 type Backend = { $type?: "network.habitat.mcp.search#backend";
 
   /**
@@ -102,6 +137,16 @@ type Backend = { $type?: "network.habitat.mcp.search#backend";
    * Display name.
    */
   "name":string;
+
+  /**
+   * The configured datasource the backend searches. Several backends (one per search tool) can share a source.
+   */
+  "source":Source;
+
+  /**
+   * What the backend finds within its source, such as Messages or Files, to show next to the source's name.
+   */
+  "label"?:string;
 
   /**
    * pending: still running. ok: answered, possibly with no results. error: failed. timeout: didn't answer within pear's backend timeout. not_connected: the caller has no usable connection to the server; they never connected, or their sign-in expired.
@@ -135,6 +180,6 @@ type Backend = { $type?: "network.habitat.mcp.search#backend";
 
 export type { Backend };
 
-const backend = /*#__PURE__*/ l.typedObject<Backend>($nsid, "backend", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"kind":/*#__PURE__*/ l.string<{"knownValues":["records","mcp"]}>(),"name":/*#__PURE__*/ l.string(),"status":/*#__PURE__*/ l.string<{"knownValues":["pending","ok","error","timeout","not_connected"]}>(),"errorCode":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string<{"knownValues":["upstream_error","timeout","not_connected","interrupted"]}>()),"error":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"count":/*#__PURE__*/ l.integer(),"elapsedMs":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.integer()),"cursor":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())}));
+const backend = /*#__PURE__*/ l.typedObject<Backend>($nsid, "backend", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"kind":/*#__PURE__*/ l.string<{"knownValues":["records","mcp"]}>(),"name":/*#__PURE__*/ l.string(),"source":/*#__PURE__*/ l.ref<Source>((() => source) as any),"label":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"status":/*#__PURE__*/ l.string<{"knownValues":["pending","ok","error","timeout","not_connected"]}>(),"errorCode":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string<{"knownValues":["upstream_error","timeout","not_connected","interrupted"]}>()),"error":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"count":/*#__PURE__*/ l.integer(),"elapsedMs":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.integer()),"cursor":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())}));
 
 export { backend };

@@ -110,9 +110,34 @@
         "value": { "type": "unknown", "description": "The record's value." }
       }
     },
+    "source": {
+      "type": "object",
+      "description": "A datasource configured for the org: Habitat's records, or one of the org's MCP servers.",
+      "required": ["id", "name"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifies the source within the org: records, or mcp: and the MCP server's id."
+        },
+        "name": {
+          "type": "string",
+          "description": "The source's configured name, such as the MCP server's name."
+        },
+        "server": {
+          "type": "string",
+          "description": "The MCP server's id (as in network.habitat.mcp.listServers), for an MCP source."
+        },
+        "description": { "type": "string", "description": "The source's configured description." },
+        "connector": {
+          "type": "string",
+          "knownValues": ["google-drive", "google-cloud", "google-calendar", "gmail", "slack", "github"],
+          "description": "The known connector the source is (see network.habitat.mcp.addServer's preset), matched by the server's URL, so a client can show its brand. Omitted for Habitat records and for a custom server."
+        }
+      }
+    },
     "backend": {
       "type": "object",
-      "required": ["id", "kind", "name", "status", "count"],
+      "required": ["id", "kind", "name", "source", "status", "count"],
       "properties": {
         "id": {
           "type": "string",
@@ -124,6 +149,15 @@
           "description": "The type of source."
         },
         "name": { "type": "string", "description": "Display name." },
+        "source": {
+          "type": "ref",
+          "ref": "#source",
+          "description": "The configured datasource the backend searches. Several backends (one per search tool) can share a source."
+        },
+        "label": {
+          "type": "string",
+          "description": "What the backend finds within its source, such as Messages or Files, to show next to the source's name."
+        },
         "status": {
           "type": "string",
           "knownValues": ["pending", "ok", "error", "timeout", "not_connected"],

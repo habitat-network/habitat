@@ -207,3 +207,16 @@ func TestSlackProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []Item{{Snippet: "something new"}}, items)
 }
+
+func TestPresetForURL(t *testing.T) {
+	require.Equal(t, mcpgateway.PresetSlack, PresetForURL("https://MCP.slack.com:443/mcp/"))
+	require.Equal(t, mcpgateway.PresetGitHub, PresetForURL("https://api.githubcopilot.com/mcp"))
+	require.Equal(t, mcpgateway.Preset(""), PresetForURL("https://example.com/mcp"))
+	require.Equal(t, mcpgateway.Preset(""), PresetForURL("not a url"))
+}
+
+func TestDefaultProvidersHaveLabels(t *testing.T) {
+	for _, p := range DefaultProviders() {
+		require.NotEqual(t, p.ToolName(), p.Label(), "%s should say what it finds", p.ID())
+	}
+}

@@ -38,6 +38,10 @@ func TestResolverBackendsSearchEachTool(t *testing.T) {
 		"mcp:alpha/a-search", "mcp:alpha/a-fail", "mcp:beta/b-structured",
 	}, ids, "one per known tool; a duplicate URL and a server with no known tool have none")
 	require.Equal(t, "alpha search", backends[0].Name())
+	require.Equal(t, fedsearch.Source{
+		ID: "mcp:alpha", Name: "alpha", Server: "alpha",
+	}, backends[0].Source(), "a custom server is no known connector")
+	require.Equal(t, "search", backends[0].Label(), "a provider without Finds uses its tool's name")
 
 	results, err := backends[0].Search(ctx, fedsearch.Query{Text: "q", Limit: 2})
 	require.NoError(t, err)

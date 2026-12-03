@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/habitat-network/habitat/internal/mcpgateway"
 )
 
 // ProviderID identifies a Provider, e.g. "slack-messages". It's reported with
@@ -30,6 +32,9 @@ type Provider interface {
 	Matches(serverURL *url.URL) bool
 	// ToolName is the name of the tool to call on the server.
 	ToolName() string
+	// Label says what the tool finds, such as "Messages", to show next to
+	// its server's name.
+	Label() string
 	// Arguments builds the tool call's arguments for q.
 	Arguments(q Query) map[string]any
 	// Normalize converts a successful tool result into items, in the order
@@ -53,6 +58,9 @@ type ToolProvider struct {
 	URL string
 	// Tool is the tool to call.
 	Tool string
+	// Finds says what the tool finds, such as "Messages"; see
+	// Provider.Label. Empty uses the tool's name.
+	Finds string
 	// Args builds the tool's arguments from a query.
 	Args func(q Query) map[string]any
 	// ItemsPath is the dot-separated path to the result's list of items, e.g.
@@ -79,6 +87,13 @@ func (p *ToolProvider) Matches(serverURL *url.URL) bool {
 }
 
 func (p *ToolProvider) ToolName() string { return p.Tool }
+
+func (p *ToolProvider) Label() string {
+	if p.Finds == "" {
+		return p.Tool
+	}
+	return p.Finds
+}
 
 func (p *ToolProvider) Arguments(q Query) map[string]any { return p.Args(q) }
 
@@ -187,6 +202,21 @@ func CanonicalURL(raw string) (string, error) {
 	u.Fragment, u.RawFragment = "", ""
 	u.User = nil
 	return u.String(), nil
+}
+
+// PresetForURL returns the known connector (mcpgateway preset) whose server
+// is at serverURL, or "" for a custom server.
+func PresetForURL(serverURL string) mcpgateway.Preset {
+	canonical, err := CanonicalURL(serverURL)
+	if err != nil {
+		return ""
+	}
+	for _, preset := range mcpgateway.Presets() {
+		if u, err := CanonicalURL(mcpgateway.PresetURL(preset)); err == nil && u == canonical {
+			return preset
+		}
+	}
+	return ""
 }
 
 // Registry holds the known search providers.
