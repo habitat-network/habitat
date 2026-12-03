@@ -153,7 +153,7 @@ func proxyTo(
 	return w
 }
 
-func TestServiceProxy_TokenAudienceIsBareDID(t *testing.T) {
+func TestServiceProxy_TokenAudienceIncludesService(t *testing.T) {
 	var token string
 	w := proxyTo(t, func(w http.ResponseWriter, r *http.Request) {
 		token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -165,7 +165,7 @@ func TestServiceProxy_TokenAudienceIsBareDID(t *testing.T) {
 	require.NoError(t, err)
 	aud, err := claims.GetAudience()
 	require.NoError(t, err)
-	require.Equal(t, jwt.ClaimStrings{"did:web:host.test"}, aud)
+	require.Equal(t, jwt.ClaimStrings{"did:web:host.test#svc"}, aud)
 	require.Equal(t, "app.bsky.feed.getTimeline", (*claims)["lxm"])
 	exp, err := claims.GetExpirationTime()
 	require.NoError(t, err)

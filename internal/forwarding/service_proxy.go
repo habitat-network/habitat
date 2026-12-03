@@ -214,7 +214,7 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		return
 	} else {
 		token, err = utils.ServiceAuthToken(
-			privKey, credInfo.Subject, targetDID.String(), &nsid, nil,
+			privKey, credInfo.Subject, targetDID.String()+"#"+serviceID, &nsid, nil,
 		)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to sign service auth: %w", err))
