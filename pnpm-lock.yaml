@@ -121,6 +121,9 @@ catalogs:
       specifier: ^5.0.15
       version: 5.1.0
 
+patchedDependencies:
+  '@atproto/oauth-client@0.10.0': 97d38e98b7f65f87786496577126f4325e6558ce5966ff39bdbcfcc59f71f957
+
 importers:
 
   .:
@@ -254,7 +257,7 @@ importers:
         version: 0.1.11
       '@atproto/oauth-client':
         specifier: ^0.10.0
-        version: 0.10.0
+        version: 0.10.0(patch_hash=97d38e98b7f65f87786496577126f4325e6558ce5966ff39bdbcfcc59f71f957)
       '@atproto/syntax':
         specifier: 'catalog:'
         version: 0.8.0
@@ -426,7 +429,7 @@ importers:
         version: 0.8.0
       '@atproto/oauth-client':
         specifier: ^0.10.0
-        version: 0.10.0
+        version: 0.10.0(patch_hash=97d38e98b7f65f87786496577126f4325e6558ce5966ff39bdbcfcc59f71f957)
       '@atproto/syntax':
         specifier: 'catalog:'
         version: 0.8.0
@@ -659,7 +662,7 @@ importers:
         version: 0.3.3
       '@atproto/oauth-client':
         specifier: ^0.10.0
-        version: 0.10.0
+        version: 0.10.0(patch_hash=97d38e98b7f65f87786496577126f4325e6558ce5966ff39bdbcfcc59f71f957)
       '@atproto/oauth-client-browser':
         specifier: ^0.5.20
         version: 0.5.20
@@ -12523,11 +12526,11 @@ snapshots:
       '@atproto/did': 0.5.7
       '@atproto/jwk': 0.8.0
       '@atproto/jwk-webcrypto': 0.3.5
-      '@atproto/oauth-client': 0.10.0
+      '@atproto/oauth-client': 0.10.0(patch_hash=97d38e98b7f65f87786496577126f4325e6558ce5966ff39bdbcfcc59f71f957)
       '@atproto/oauth-types': 0.8.1
       core-js: 3.50.0
 
-  '@atproto/oauth-client@0.10.0':
+  '@atproto/oauth-client@0.10.0(patch_hash=97d38e98b7f65f87786496577126f4325e6558ce5966ff39bdbcfcc59f71f957)':
     dependencies:
       '@atproto-labs/did-resolver': 0.4.0
       '@atproto-labs/fetch': 0.5.0

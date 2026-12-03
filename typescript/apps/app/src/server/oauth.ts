@@ -4,6 +4,7 @@ import {
   clientMetadata as buildClientMetadata,
   createOAuthClient as buildOAuthClient,
 } from "internal/oauthClient";
+import type { SessionStore } from "@atproto/oauth-client";
 import { getDb } from "@/db";
 
 // The app is a plain atproto OAuth client of the Habitat instance. Members
@@ -161,12 +162,16 @@ export function clientMetadata(baseUrl: string) {
 // own and each group's one session, which an admin connected (pear limits
 // it to that admin's roles) and the app uses on every member's behalf after
 // checking their roles itself (see requireCan).
-export function createOAuthClient(env: Env) {
+//
+// sessionStore replaces the client's store of sessions in D1 (a SessionHost
+// passes one that reads each session once per call, see sessionHost.ts).
+export function createOAuthClient(env: Env, sessionStore?: SessionStore) {
   const db = getDb(env);
   return buildOAuthClient({
     clientMetadata: clientMetadata(env.APP_BASE_URL),
     stateStore: new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY),
-    sessionStore: new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY),
+    sessionStore:
+      sessionStore ?? new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY),
     habitatUrl: env.APP_HABITAT_URL,
     directIdentity: env.APP_HANDLE_RESOLVER
       ? {

@@ -1,0 +1,98 @@
+diff --git a/dist/oauth-server-agent.js b/dist/oauth-server-agent.js
+index 2cf5c41c880fdb9972e2adaffaf74013be77e943..f0126bac36ea09ee35ee72884035b46ef439a8ab 100644
+--- a/dist/oauth-server-agent.js
++++ b/dist/oauth-server-agent.js
+@@ -4,7 +4,7 @@ import { TokenRefreshError } from './errors/token-refresh-error.js';
+ import { dpopFetchWrapper } from './fetch-dpop.js';
+ import { createClientCredentialsFactory, } from './oauth-client-auth.js';
+ import { OAuthResponseError } from './oauth-response-error.js';
+-import { timeoutSignal } from './util.js';
++import { clearableTimeoutSignal } from './util.js';
+ export class OAuthServerAgent {
+     /**
+      * @throws see {@link createClientCredentialsFactory}
+@@ -115,11 +115,18 @@ export class OAuthServerAgent {
+      * @returns The user's PDS URL (the resource server for the user)
+      */
+     async verifyIssuer(sub) {
+-        const resolved = await this.oauthResolver.resolveFromIdentity(sub, {
+-            noCache: true,
+-            allowStale: false,
+-            signal: timeoutSignal(10e3),
+-        });
++        const timeout = clearableTimeoutSignal(10e3);
++        let resolved;
++        try {
++            resolved = await this.oauthResolver.resolveFromIdentity(sub, {
++                noCache: true,
++                allowStale: false,
++                signal: timeout.signal,
++            });
++        }
++        finally {
++            timeout.clear();
++        }
+         if (this.issuer !== resolved.metadata.issuer) {
+             // Best case scenario; the user switched PDS. Worst case scenario; a bad
+             // actor is trying to impersonate a user. In any case, we must not allow
+diff --git a/dist/session-getter.js b/dist/session-getter.js
+index 6ad0819cebfb23bf6456c5536deaf50d84f3c521..36eff4dec6158db5d41aa471756e1a50a2cf261b 100644
+--- a/dist/session-getter.js
++++ b/dist/session-getter.js
+@@ -56,7 +56,7 @@ import { TokenInvalidError } from './errors/token-invalid-error.js';
+ import { TokenRefreshError } from './errors/token-refresh-error.js';
+ import { TokenRevokedError } from './errors/token-revoked-error.js';
+ import { OAuthResponseError } from './oauth-response-error.js';
+-import { combineSignals, timeoutSignal } from './util.js';
++import { clearableTimeoutSignal, combineSignals } from './util.js';
+ export function isExpectedSessionError(err) {
+     return (err instanceof TokenRefreshError ||
+         err instanceof TokenRevokedError ||
+@@ -234,12 +234,17 @@ export class SessionGetter extends CachedGetter {
+                 try {
+                     // Make sure, even if there is no signal in the options, that the
+                     // request will be cancelled after at most 30 seconds.
+-                    const signal = timeoutSignal(30e3);
+-                    const abortController = __addDisposableResource(env_1, combineSignals([options?.signal, signal]), false);
+-                    return await super.get(sub, {
+-                        ...options,
+-                        signal: abortController.signal,
+-                    });
++                    const timeout = clearableTimeoutSignal(30e3);
++                    try {
++                        const abortController = __addDisposableResource(env_1, combineSignals([options?.signal, timeout.signal]), false);
++                        return await super.get(sub, {
++                            ...options,
++                            signal: abortController.signal,
++                        });
++                    }
++                    finally {
++                        timeout.clear();
++                    }
+                 }
+                 catch (e_1) {
+                     env_1.error = e_1;
+diff --git a/dist/util.js b/dist/util.js
+index 7638765412efbdd81d3ba5f8b8449f0031c5e065..8187c29e31c6c6fa49e9da9d67745755da94e4c2 100644
+--- a/dist/util.js
++++ b/dist/util.js
+@@ -18,6 +18,19 @@ export function timeoutSignal(ms) {
+     setTimeout(() => controller.abort(timeoutError(ms)), ms);
+     return controller.signal;
+ }
++/**
++ * Like {@link timeoutSignal}, but the timer can be cleared once the work it
++ * bounds is done. A timer left pending (as AbortSignal.timeout's always is)
++ * keeps a Cloudflare Durable Object's invocation open until it fires.
++ */
++export function clearableTimeoutSignal(ms) {
++    const controller = new AbortController();
++    const timer = setTimeout(() => controller.abort(timeoutError(ms)), ms);
++    return {
++        signal: controller.signal,
++        clear: () => clearTimeout(timer),
++    };
++}
+ /**
+  * Builds the reason used to abort a {@link timeoutSignal} fallback. Mirrors the
+  * native `AbortSignal.timeout` behaviour (a `TimeoutError` `DOMException`) when

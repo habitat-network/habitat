@@ -3,7 +3,15 @@ import { JoseKey } from "@atproto/jwk-jose";
 import type { Session } from "@atproto/oauth-client";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { DrizzleSessionStore } from "internal/oauthClient";
 import { getDb, isConnectedOrg, upsertConnectedOrg } from "@/db";
 import { oauthSessions } from "@/db/schema";
@@ -97,6 +105,10 @@ const server = setupServer(
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterAll(() => server.close());
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 beforeEach(async () => {
   refreshes = [];
   current = "refresh-0";
@@ -160,4 +172,77 @@ it.each([
   expect(status).toHaveProperty("unavailable");
   expect(await db.select().from(oauthSessions)).toEqual([]);
   expect(await isConnectedOrg(db, DID)).toBe(false);
+});
+
+// Restoring the session and each request it makes both ask the store for
+// it; a call reads D1 once, not once per ask.
+it("reads the stored session once per call", async () => {
+  const agent = sessionAgent(env, DID);
+  await agent.fetchHandler("/xrpc/x.y.z"); // refreshes
+  const get = vi.spyOn(DrizzleSessionStore.prototype, "get");
+  const res = await agent.fetchHandler("/xrpc/x.y.z");
+  expect(((await res.json()) as { auth: string }).auth).toBe("DPoP access-1");
+  expect(get).toHaveBeenCalledTimes(1);
+  await agent.fetchHandler("/xrpc/x.y.z");
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
+// Signing in again writes D1 from the request's own client, not through the
+// host: the host's next call must use the new session, not one it read
+// before (whose refresh token pear has rotated out).
+it("uses a session written outside the host on its next call", async () => {
+  const agent = sessionAgent(env, DID);
+  await agent.fetchHandler("/xrpc/x.y.z");
+  await new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY).set(DID, {
+    dpopKey: await JoseKey.generate(["ES256"]),
+    authMethod: { method: "none" },
+    tokenSet: {
+      iss: PEAR,
+      sub: DID,
+      aud: PEAR,
+      scope: "atproto",
+      access_token: "access-signed-in",
+      refresh_token: "refresh-signed-in",
+      token_type: "DPoP",
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  } as Session);
+  const res = await agent.fetchHandler("/xrpc/x.y.z");
+  expect(((await res.json()) as { auth: string }).auth).toBe(
+    "DPoP access-signed-in",
+  );
+});
+
+// The OAuth client bounds its session reads and refreshes with timeouts. One
+// left pending keeps the host's invocation open until it fires (30s), long
+// after the call has answered, so every one must be cleared.
+it("leaves no timeout pending after a call", async () => {
+  const pending = new Set<unknown>();
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: () => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    const id = set(
+      () => {
+        pending.delete(id);
+        fn();
+      },
+      ms,
+      ...args,
+    );
+    if ((ms ?? 0) >= 10_000) pending.add(id);
+    return id;
+  }) as typeof setTimeout);
+  vi.spyOn(globalThis, "clearTimeout").mockImplementation((id) => {
+    pending.delete(id);
+    clear(id);
+  });
+  const agent = sessionAgent(env, DID);
+  await (await agent.fetchHandler("/xrpc/x.y.z")).json(); // refreshes
+  await (await agent.fetchHandler("/xrpc/x.y.z")).json();
+  expect(await agent.status()).toHaveProperty("issuer");
+  expect(pending.size).toBe(0);
 });
