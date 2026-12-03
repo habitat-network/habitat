@@ -4,9 +4,9 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";
-import { UserAvatar } from "internal";
+import { HandleAutocomplete, UserAvatar } from "internal";
 import {
   Badge,
   Button,
@@ -28,7 +28,6 @@ import {
   Field,
   FieldError,
   FieldLabel,
-  Input,
   Table,
   TableBody,
   TableCell,
@@ -48,7 +47,10 @@ import {
   PageBody,
   PageHeader,
 } from "@/components/shell/PageHeader";
-import { useHabitatActors } from "@/hooks/useHabitatActors";
+import {
+  identityResolverUrl,
+  useHabitatActors,
+} from "@/hooks/useHabitatActors";
 import { groupLabel, groupQuery } from "@/lib/queries/groups";
 import {
   groupInvitesQuery,
@@ -360,13 +362,17 @@ function RevokeButton({ org, id }: { org: string; id: string }) {
 
 type InviteFormValues = { invitee: string };
 
+// inviteeOf is the handle or DID to invite. A leading "@" is dropped, since
+// people often type handles that way.
+const inviteeOf = (v: InviteFormValues) => v.invitee.trim().replace(/^@/, "");
+
 // InviteDialog invites someone. An invite carries no roles: they join with
 // the group's default roles.
 function InviteDialog({ org }: { org: string }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const {
-    register,
+    control,
     handleSubmit,
     reset,
     setError,
@@ -379,11 +385,11 @@ function InviteDialog({ org }: { org: string }) {
   const invite = useMutation({
     mutationFn: (v: InviteFormValues) =>
       inviteMember({
-        data: { org, invitee: v.invitee.trim() },
+        data: { org, invitee: inviteeOf(v) },
       }),
     onSuccess: async (_, v) => {
       await queryClient.invalidateQueries({ queryKey: ["groupInvites", org] });
-      toast.add({ type: "success", title: `Invited ${v.invitee.trim()}` });
+      toast.add({ type: "success", title: `Invited ${inviteeOf(v)}` });
       setOpen(false);
     },
     onError: (e) => {
@@ -394,9 +400,6 @@ function InviteDialog({ org }: { org: string }) {
         description: e.message,
       });
     },
-  });
-  const inviteeField = register("invitee", {
-    validate: (v) => v.trim().length > 0,
   });
   return (
     <Dialog
@@ -424,16 +427,29 @@ function InviteDialog({ org }: { org: string }) {
           </DialogHeader>
           <Field>
             <FieldLabel htmlFor="invitee">Handle or DID</FieldLabel>
-            <Input
-              id="invitee"
-              autoFocus
-              placeholder="alice.example.com"
-              aria-invalid={!!errors.invitee || undefined}
-              {...inviteeField}
-              onChange={(e) => {
-                if (errors.invitee?.type === "server") clearErrors("invitee");
-                return inviteeField.onChange(e);
-              }}
+            <Controller
+              name="invitee"
+              control={control}
+              rules={{ validate: (v) => v.trim().length > 0 }}
+              render={({ field }) => (
+                <HandleAutocomplete
+                  id="invitee"
+                  autoFocus
+                  placeholder="Search by name or handle"
+                  aria-invalid={!!errors.invitee || undefined}
+                  identityResolverUrl={identityResolverUrl}
+                  name={field.name}
+                  ref={field.ref}
+                  onBlur={field.onBlur}
+                  value={field.value}
+                  onValueChange={(v) => {
+                    if (errors.invitee?.type === "server") {
+                      clearErrors("invitee");
+                    }
+                    field.onChange(v);
+                  }}
+                />
+              )}
             />
             {errors.invitee?.message && (
               <FieldError>{errors.invitee.message}</FieldError>

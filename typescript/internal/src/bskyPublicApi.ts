@@ -2,30 +2,55 @@ import { Actor } from "./types/Actor";
 
 const PUBLIC_BSKY_API = "https://public.api.bsky.app";
 
+// looksResolvable is whether q could be a whole handle or DID, the only
+// inputs resolveIdentity can answer. Partial input ("ali") skips the call.
+function looksResolvable(q: string): boolean {
+  return q.startsWith("did:") || /^[^.\s]+(\.[^.\s]+)+$/.test(q);
+}
+
+// searchActorsTypeahead suggests accounts for a partial handle or name from
+// bsky's public AppView. A query that is a whole handle or DID is also
+// resolved through Habitat, so accounts bsky doesn't index (did:web members
+// of a Habitat instance) still show up. Throws if the AppView search fails.
 export async function searchActorsTypeahead(
   q: string,
   {
     identityResolverUrl,
     limit = 8,
-  }: { limit?: number; identityResolverUrl?: string } = {},
+    signal,
+  }: {
+    limit?: number;
+    identityResolverUrl?: string;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<Actor[]> {
-  const params = new URLSearchParams({ q, limit: String(limit) });
+  const query = q.trim().replace(/^@/, "");
+  if (!query) return [];
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  const resolve = looksResolvable(query)
+    ? fetch(
+        `${identityResolverUrl || "https://pear.habitat.network"}/xrpc/com.atproto.identity.resolveIdentity?${new URLSearchParams({ identifier: query })}`,
+        { signal },
+      ).catch(() => undefined)
+    : Promise.resolve(undefined);
   const [searchResp, resolveResp] = await Promise.all([
     fetch(
       `${PUBLIC_BSKY_API}/xrpc/app.bsky.actor.searchActorsTypeahead?${params}`,
+      { signal },
     ),
-    fetch(
-      `${identityResolverUrl || "https://pear.habitat.network"}/xrpc/com.atproto.identity.resolveIdentity?identifier=${q}`,
-    ),
+    resolve,
   ]);
-  const searchData: { actors: Actor[] } = await searchResp.json();
-  if (resolveResp.ok) {
+  if (!searchResp.ok) {
+    throw new Error(`searchActorsTypeahead: ${searchResp.status}`);
+  }
+  const { actors = [] }: { actors?: Actor[] } = await searchResp.json();
+  if (resolveResp?.ok) {
     const { did, handle } = await resolveResp.json();
-    if (did) {
-      searchData.actors.push({ did, handle });
+    if (did && !actors.some((a) => a.did === did)) {
+      actors.push({ did, handle });
     }
   }
-  return searchData.actors ?? [];
+  return actors;
 }
 
 export async function getProfiles(dids: string[]): Promise<Actor[]> {
