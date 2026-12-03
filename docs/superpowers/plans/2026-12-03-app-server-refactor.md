@@ -4,7 +4,7 @@
 
 **Goal:** Rewrite the server side of `typescript/apps/app` around one typed XRPC client whose caller names the destination, two Durable Objects that own all PDS traffic, and a best-effort group stream, so the code is small and legible.
 
-**Architecture:** Every XRPC call is `Xrpc.asUser(did)` (the user's PDS), `Xrpc.asGroup(org)` (the group's PDS), or either with `.proxyTo(service)` (forwarded by that PDS, e.g. to the group host). Calls are made by a `UserHost` or `GroupHost` Durable Object, one per DID, so a session's token refresh happens in one place; `GroupHost` also runs the group's pear stream while members are active. D1 is an index for data that is awkward to fetch live, kept current by the stream; group-scoped calls are authorized from the indexed memberships, with one authoritative check against the group's host when a user enters a group.
+**Architecture:** Every XRPC call is `Xrpc.asUser(did)` (the user's PDS), `Xrpc.asGroup(org)` (the group's PDS), or either with `.proxyTo(service)` (forwarded by that PDS to the group host's `#atgrp` service). Calls are made by a `UserHost` or `GroupHost` Durable Object, one per DID, so a session's token refresh happens in one place; `GroupHost` also runs the group's pear stream while members are active. D1 is an index for data that is awkward to fetch live, kept current by the stream; group-scoped calls are authorized from the indexed memberships, with one authoritative check against the group's host when a user enters a group.
 
 **Tech Stack:** TypeScript, Effect 4.1.7, `@atproto/lex` 0.8.0 (`Client`, `xrpcSafe`, generated `api` schemas), `@atproto/oauth-client`, Cloudflare Workers + Durable Objects (RPC) + D1/drizzle, TanStack Start, `@habitat-network/jetstream`, vitest 5 with `@effect/vitest` and `@cloudflare/vitest-plugin`.
 
@@ -26,6 +26,7 @@
 ### Decisions (planner's calls)
 
 1. **One client, destination in the call.** `Xrpc.asUser(did)` / `Xrpc.asGroup(org)` return an `XrpcClient`; `.proxyTo(service)` returns a client whose calls carry that service. `XrpcClient` is a thin Effect facade over `@atproto/lex`'s `Client`: the destination is `Client`'s own `service` option, which lex turns into `Atproto-Proxy`, so the app writes no header code. Nothing adds a proxy implicitly (today `SessionHost` does for `network.habitat.*`). A `network.habitat.*` or `org.atgrp.*` method called on `asUser` without `proxyTo` is a defect (`Effect.die`), so the omission fails in tests rather than in production for members on an outside PDS.
+   **The proxy target is the group host, never the group**, as in the reference group host (`external/group-host`): the app sends `Atproto-Proxy: <hostDid>#atgrp`, the host's own DID, and names the group in the request's params or body. There is one target, `groupHostService` (`did:web:<APP_HABITAT_URL host>#atgrp`). Today's `<groupDid>#atgrp` (`viaGroup`) goes away: the reference host publishes `#atgrp` only on its own DID document and refuses a token whose audience is anything else (`BadJwtAudience`).
 2. **Typed only, non-throwing.** Calls go through `client.xrpcSafe(method, options)`, which returns a response or a typed failure instead of throwing; `classify` maps lex's failure classes to the app's errors. The untyped `Habitat.call` and the raw-fetch byte helpers are deleted: `com.atproto.space.getDelegationToken` and `com.atproto.space.getBlob` have generated schemas (a `*/*` output comes back as `Uint8Array`), and uploads use `Client.uploadBlob(bytes, { encoding })`, whose `com.atproto.repo.uploadBlob` schema ships with lex. `Client`'s `com.atproto.repo.*` record helpers are not used: space records need a `space` parameter, so `spaceRecords` (Task 4) is the app's own.
 3. **Two Durable Object classes, Workers RPC.** `UserHost` (replaces `SessionHost`) and `GroupHost` (replaces `SessionHost` for groups plus `OrgStream`). Both use a shared `PdsSession` for restore-and-fetch. The Worker talks to them with RPC methods, not a synthetic `fetch` to `https://session.invalid`. An unusable session is answered as an ordinary XRPC error response (`401 {"error":"SessionUnavailable"}`), so there is one error path.
 4. **Membership: checked on entry, enforced from the index.** `enterOrg` runs when a user switches to a group (the `g.$org` layout's `getGroup`): it reads the member's membership record from the group's PDS, makes their `memberships` row match (upsert or delete), and starts the stream. `requireOrg`, the gate on every other group-scoped call, reads only the `memberships` row; when there is no row it falls back to the `enterOrg` check once before refusing, so a member who just joined is not locked out by a lagging index. Both call `GroupHost.touch()`, which returns at once and never waits for catch-up. Accepted consequence: a member removed while the stream is down keeps access until the stream catches up or they next enter the group.
@@ -42,8 +43,9 @@
 ### Checked against the references
 
 **Scope this makes explicit**
-- The plan targets groups hosted by pear. `<groupDid>#atgrp` is a pear convention: the atgrp spec defines no service id, and the reference group host publishes `#atgrp` on the host's DID, not the group's. `groupService` is the single place to change that. The stream (`network.habitat.space.subscribe`) is also pear's; the reference host pushes changes instead.
-- A group whose DID document predates the rename and carries only `#habitat` could not be proxied to with `#atgrp` (pear's proxy answered 400 "service not found", though its service-auth check already accepts such a group). Fixed in Task 0A.
+- **Proxying matches the reference group host.** How it handles a call a member's PDS proxies to it (`crates/group-host/src/group_api.rs`, `space_api.rs`, `api.rs`, `docs/reference/api.md` "Who asks"): the host's `did:web` document lists `#atgrp` (type `AtgrpGroupHost`) beside `#atproto_pds`; the caller is whoever signed the service-auth token (`iss`); `aud` must be the host's DID or `<hostDid>#<service>`; `lxm` must be the method; the group is a field of the request; a refusal is a 401 named `AuthMissing`, `BadJwt`, `BadJwtAudience`, `BadJwtIss` or `BadJwtLexiconMethod`, with no `WWW-Authenticate`. The app follows this from Task 1 on; pear's two halves are brought into line in Tasks 0A (as the PDS that forwards) and 11 (as the host that receives). What remains pear-only is the stream (`network.habitat.space.subscribe`): the reference host pushes changes instead.
+- The app talks to one group host, the instance at `APP_HABITAT_URL`. A group on another host would need its host's DID resolved from the group (its `atproto_pds` endpoint); `groupHostService` is the single place to add that.
+- Pear stays one process that is both the member's PDS and the group host, so it proxies to itself; the reference host refuses to ("a call is never proxied to this host itself"). That difference is kept on purpose.
 - On a reference PDS, `Atproto-Proxy` affects only methods the PDS does not implement; `com.atproto.space.*` is always served locally. Pear forwards anything. The app proxies only `network.habitat.*` and `org.atgrp.*`, where both behave the same.
 
 **Accepted, with the reference's wording**
@@ -51,7 +53,7 @@
 - Nothing on pear's stream reports lost read access, a writer's removal, account deactivation, or deletion of a space the group does not own. The index can keep showing such records. Pear keeps delete tombstones in its compacted log, so record deletes (membership deletes included) do arrive after any gap.
 
 **Open: could not be settled from the code**
-- **Proxied 401 and sign-out: fixed in Task 0A.** Pear's proxy copied the upstream's response headers, so an upstream `WWW-Authenticate: Bearer error="invalid_token"` reached the member's `OAuthSession`, which refreshes, retries, and on a second such answer deletes the member's session, below `classify`. The reference PDS forwards no such header. Whether a pear handler sends it for a rejected service-auth token was not traced to the end; the fix does not depend on the answer.
+- **Proxied 401 and sign-out: fixed in Task 0A.** Pear's proxy copied the upstream's response headers, so an upstream `WWW-Authenticate: Bearer error="invalid_token"` reached the member's `OAuthSession`, which refreshes, retries, and on a second such answer deletes the member's session, below `classify`. The reference PDS and the reference group host pass back only a short list of headers; Task 0A makes pear do the same.
 - Whether a member's scopes let them mint a delegation token for a group's members space at a non-pear PDS (the unconnected-group reads need it). Pear checks no scope there; today's code relies on that.
 - Pear's access-token lifetime, which sets how often the stream reconnects.
 - `@effect/platform-cloudflare` has an experimental cluster-entity mapping onto Durable Objects, the Effect-native form of "one actor per DID". Not used: it is experimental, needs Schema-serialized messages, and it is unclear whether it can hold the stream's long-lived socket.
@@ -63,7 +65,7 @@
 | `xrpc/errors.ts` | `HabitatError`, `SessionExpired`, and the one function that classifies a failed call |
 | `xrpc/transport.ts` | `PdsTransport` service: a `fetch` per user DID and per group DID (live: the Durable Objects) |
 | `xrpc/client.ts` | `Xrpc` service and `XrpcClient` |
-| `xrpc/routes.ts` | `groupService(org)`, `instanceService` (the two proxy targets) |
+| `xrpc/routes.ts` | `groupHostService`, the one proxy target |
 | `xrpc/records.ts` | `spaceRecords(client, repo)`: typed get/list/put/create/delete/clear/createSpace over a client |
 | `xrpc/credential.ts` | `SpaceCredentials` service (the narrow route) |
 | `hosts/pdsSession.ts` | restore a DID's OAuth session and fetch as it |
@@ -94,11 +96,11 @@ Deleted: `sessions.ts`, `sessionHost.ts`, `habitatClient.ts`, `spaceReads.ts`, `
 - One deliberate departure from LLMS.md, for legibility: `PdsTransport` exposes a Promise `fetch` because it is exactly lex's `Agent.fetchHandler` seam between two Promise APIs (a Durable Object stub and lex).
 - Tests use `@effect/vitest` (Task 0B): `it.effect` for anything that runs an Effect, `layer(L)("name", (it) => ...)` for a layer shared by a block, `TestClock.adjust` (from `effect/testing`) for time, `assert` from `@effect/vitest`. A failure is asserted with `Effect.flip` or `Effect.exit`, never try/catch. Fakes are layers, in `test/fake*.ts`. No `Effect.runPromise*` in `test/` for tests this plan writes or ports; tests it does not touch stay as they are.
 - No `as never`, no untyped XRPC by NSID string, no raw `fetch` to an `/xrpc/` path. Every method is a generated schema from `api` (or lex's own, for `uploadBlob`).
-- No proxy is set anywhere except `XrpcClient.proxyTo`.
+- No proxy is set anywhere except `XrpcClient.proxyTo`, and its only argument is `groupHostService`. A group's DID is never a proxy target.
 - The stream is best effort: entering a group, reads, and writes must not fail because the stream is stopped, failing, or behind. A write then returns `indexed: false`.
 - Each task leaves `pnpm --filter app test` green; commit after each task. The `it(...)` lines in the tasks below are test names and assertions; write each as `it.effect` unless it runs no Effect.
 - Run commands from the repo root. One test file: `pnpm --filter app exec vitest run test/<name>.test.ts`. Types: `pnpm --filter app exec tsc --noEmit`.
-- Do not change lexicons or other `typescript/` packages except where a task says so (Task 3 adds one callback to `typescript/jetstream`). Pear changes are only those in Task 0A; Go code there follows the repo's `go-tdd` skill.
+- Do not change lexicons or other `typescript/` packages except where a task says so (Task 3 adds one callback to `typescript/jetstream`). Pear changes are only those in Tasks 0A and 11; Go code there follows the repo's `go-tdd` skill.
 
 ## Review Focus
 
@@ -110,43 +112,45 @@ Deleted: `sessions.ts`, `sessionHost.ts`, `habitatClient.ts`, `spaceReads.ts`, `
 
 ---
 
-### Task 0A: Pear's service proxy (Go)
+### Task 0A: Pear as the PDS that forwards a proxied call (Go)
 
-Independent of the app tasks; land it first so the app's proxied calls behave as Tasks 1 and 2 assume.
+Independent of the app tasks; land it first so the app's proxied calls behave as Tasks 1 and 2 assume. The model is the reference group host's own outbound proxy, `external/group-host/crates/group-host/src/proxy.rs`, which follows the reference PDS (`external/atproto/packages/pds/src/pipethrough.ts`).
 
 **Files:**
 - Modify: `internal/forwarding/service_proxy.go`
 - Test: `internal/forwarding/service_proxy_test.go`
 
 **Interfaces:**
-- Produces: no API change. Two behaviors the app relies on: a forwarded response never carries `WWW-Authenticate`; `Atproto-Proxy: <did>#atgrp` reaches a DID whose document has only the legacy `#habitat` service.
+- Produces, for a request carrying `Atproto-Proxy: <did>#<service>`:
+  - **Header parse**: 400 `InvalidRequest` for no `#`, an empty DID, an empty service id, a second `#`, or a space.
+  - **Protected methods**: every `com.atproto.admin.*` and the fifteen in `proxy.rs`'s `PROTECTED` are refused, 400 `InvalidToken` "Bad token method".
+  - **The token pear signs**: `iss` the caller, `aud` the target's **bare DID** (today: the whole `did#service` header), `lxm` the method, expiring in 60 seconds.
+  - **Request headers sent on**: only `accept-encoding` (`identity` when absent), `accept-language`, `atproto-accept-labelers`, `x-bsky-topics`, every `x-atproto-*`, and for a POST its `content-type` and `content-encoding` (today: every header but a deny-list, so cookies and anything else the caller sent go upstream).
+  - **Answer passed back**: a success is streamed with `atproto-repo-rev`, `atproto-content-labelers`, `retry-after` and its `content-*` headers, nothing else. A failure is rebuilt as `{"error","message"}` JSON: the upstream's `error`/`message` when its body is JSON, else the status's XRPC name (`proxy.rs` `NAMES`); status unchanged except 500 → 502; only the three named headers. So `WWW-Authenticate` never comes back.
+  - **Unchanged**: pear still proxies to itself, and still proxies a method it implements.
 
-- [ ] **Step 1: Write the failing tests**, modeled on `TestServiceProxyIntegration_DoesNotDuplicateCORSHeaders` and `TestServiceProxyServiceNotFound_Returns400`:
+- [ ] **Step 1: Write the failing tests**, modeled on `TestServiceProxyIntegration_ForwardsWithServiceAuth`:
 
 ```go
-func TestServiceProxyIntegration_DoesNotForwardWWWAuthenticate(t *testing.T)
-// upstream answers 401 with `WWW-Authenticate: Bearer error="invalid_token"` and body {"error":"Unauthorized"}
-// require: status 401, body unchanged, resp.Header.Get("WWW-Authenticate") == ""
-
-func TestServiceProxyIntegration_ForwardsOtherHeaders(t *testing.T)
-// upstream sets Content-Type, Retry-After and Atproto-Repo-Rev; all three arrive unchanged
-
-func TestServiceProxyLegacyHabitatService_ForwardsForAtgrp(t *testing.T)
-// DID document has only the "habitat" service; header is "<did>#atgrp"; the request is forwarded to that endpoint
-
-func TestServiceProxyServiceNotFound_Returns400(t *testing.T)   // existing: still 400 when neither service is present,
-// and add: "<did>#habitat" is not rewritten to "#atgrp" (the fallback is one-way)
+func TestServiceProxy_TokenAudienceIsBareDID(t *testing.T)        // upstream decodes the JWT: aud == "did:web:host.test", lxm == nsid, exp-iat <= 60
+func TestServiceProxy_SendsOnlyAllowedRequestHeaders(t *testing.T) // Cookie, X-Custom dropped; Accept-Language, X-Atproto-Foo, Content-Type (POST) kept
+func TestServiceProxy_PassesBackOnlyAllowedHeaders(t *testing.T)   // success: Content-Type, Retry-After, Atproto-Repo-Rev kept; Set-Cookie, X-Custom dropped
+func TestServiceProxy_UpstreamFailureIsRebuilt(t *testing.T)
+// upstream 401 + `WWW-Authenticate: Bearer error="invalid_token"` + {"error":"BadJwtAudience","message":"m"}
+//   → 401, body {"error":"BadJwtAudience","message":"m"}, no WWW-Authenticate
+// upstream 401 with a non-JSON body → {"error":"AuthenticationRequired","message":"AuthenticationRequired"}
+// upstream 500 → 502
+func TestServiceProxy_ProtectedMethod_Returns400(t *testing.T)     // com.atproto.server.getSession, com.atproto.admin.anything
+func TestServiceProxyMalformedHeader_Returns400(t *testing.T)      // existing; add the four other malformed shapes
 ```
 
-- [ ] **Step 2: Run** `go test ./internal/forwarding/ -run 'TestServiceProxy' -v`. Expected: the two new behaviors FAIL.
-
-- [ ] **Step 3: Implement.** In the header-copy loop that already skips `Access-Control-*` and `Vary`, also skip `WWW-Authenticate` (case-insensitive), with a comment: a 401 from the upstream is about the service-auth token pear minted, not the caller's OAuth token, and an OAuth client that sees `invalid_token` refreshes and then discards the caller's session. In the service lookup, when `serviceID == "atgrp"` and the document has no such service, use `"habitat"`, mirroring `internal/authn/service_auth.go`'s audience check; keep the 400 otherwise.
-
-- [ ] **Step 4: Run** `go test ./internal/forwarding/ ./internal/authn/ -v` and `golangci-lint run ./internal/forwarding/`. Expected: PASS.
-
-- [ ] **Step 5: Commit** `pear: the service proxy drops WWW-Authenticate and reaches legacy #habitat groups`.
+- [ ] **Step 2: Run** `go test ./internal/forwarding/ -run 'TestServiceProxy' -v`. Expected: the new cases FAIL.
+- [ ] **Step 3: Implement** in `service_proxy.go`: replace the header clone with the allow-list, the response copy loop with the two answer paths, and pass the bare DID as the token's audience. Pear's own receiving side already accepts a bare instance DID (`internal/authn/service_auth.go`, its `!found` branch); the `TestServiceProxyIntegration_*` tests that proxy pear to itself must still pass.
+- [ ] **Step 4: Run** `go test ./internal/forwarding/ ./internal/authn/ ./internal/pearserver/ -v`, `golangci-lint run ./internal/forwarding/`, and the Go integration suite under `integration/`. Expected: PASS.
+- [ ] **Step 5: Commit** `pear: forward proxied calls the way the reference PDS does`.
 
 **Pear behavior found in review and deliberately left alone**
+- No `rpc:<lxm>?aud=<did>#<service>` scope check before proxying (the reference answers 403 `ScopeMissingError`). Pear enforces no account scopes anywhere yet; see the next item.
 - A refused space read is answered `SpaceNotFound` (`internal/pearserver/fail.go`, `ErrDenied`). That hides whether a space exists; the app handles it (Tasks 4 and 5) instead of pear changing it.
 - Pear does not enforce account `space:` scopes or check a scope in `getDelegationToken`, and its stream does not recheck the group session's authorizer. Enforcing these would refuse reads the app makes today as a member (`network.habitat.authMember` grants no read), so it needs the permission sets changed first: a separate piece of work. The app plan does not rely on any of the three.
 - The group session reading any pear-hosted repo in a space it can read. The app stops using this (decision 8); pear need not change.
@@ -208,8 +212,7 @@ export class PdsTransport extends Context.Service<PdsTransport, {
 }>()("app/PdsTransport") {}
 
 // xrpc/routes.ts — Service is lex's `${DidString}#${string}`
-export const groupService: (org: DidString) => Service;            // `${org}#atgrp`; the one place this convention lives
-export const instanceService: Effect.Effect<Service, never, AppEnv>; // did:web:<APP_HABITAT_URL host>#atgrp
+export const groupHostService: Effect.Effect<Service, never, AppEnv>;   // did:web:<APP_HABITAT_URL host>#atgrp, the host's own DID; never a group's
 
 // xrpc/errors.ts
 export type CallError = HabitatError | SessionExpired;
@@ -247,7 +250,7 @@ it("asUser sends to the user's transport with no proxy header", ...)
 // new Headers(init.headers).has("atproto-proxy") === false; result is the decoded body
 it("asGroup sends to the group's transport", ...)            // as === "group", did === ORG
 it("proxyTo sets Atproto-Proxy and leaves the original client unproxied", ...)
-// header === `${ORG}#atgrp` on the proxied client; absent on a later call with the original
+// header === `did:web:<host>#atgrp` on the proxied client; absent on a later call with the original
 it("a direct 401 is SessionExpired for the calling DID", ...) // error._tag, error.did === USER
 it("a proxied 401 is HabitatError 403", ...)                  // Review Focus 2
 it("a 401 SessionUnavailable body is SessionExpired even when proxied", ...)
@@ -308,7 +311,7 @@ PdsTransport.layer: Layer.Layer<PdsTransport, never, AppEnv>  // user → env.US
 - The old `SessionHost` and the new hosts must never both be live for one DID: this task removes `SessionHost` in the same deploy that adds them.
 - wrangler: bindings `USER_HOST` → `UserHost`, `GROUP_HOST` → `GroupHost`; remove `SESSIONS` and `ORG_STREAM`. Migration `v4`: `new_sqlite_classes: ["UserHost"]`, `renamed_classes: [{ from: "OrgStream", to: "GroupHost" }]`, `deleted_classes: ["SessionHost"]`. `GroupHost` keeps `OrgStream`'s object names (the org DID), so saved cursors survive. Sessions live in D1, so `SessionHost` has no state to move.
 - `PdsSession` carries over today's `restore`/`forget` behavior from `sessionHost.ts` (a failed restore rebuilds the OAuth client and forgets the session). `GroupHost`'s `onForget` also deletes the `connected_orgs` row; `UserHost`'s does not.
-- `Habitat` shim: `xrpc(did, m, o, call)` picks `asGroup(did)` when `did` has a `connected_orgs` row, else `asUser(did)`, and applies `call.proxy`; for `network.habitat.*` with no proxy it applies `instanceService` (preserving old implicit behavior until Task 9 deletes the shim). Mark it `@deprecated`.
+- `Habitat` shim: `xrpc(did, m, o, call)` picks `asGroup(did)` when `did` has a `connected_orgs` row, else `asUser(did)`, and applies `call.proxy`; for `network.habitat.*` with no proxy it applies `groupHostService` (preserving old implicit behavior until Task 9 deletes the shim). Mark it `@deprecated`.
 
 - [ ] **Step 1: Write failing tests** in `test/hosts.test.ts` (reuse `test/fakeOAuth.ts`):
 
@@ -464,7 +467,7 @@ export class SpaceCredentials extends Context.Service<SpaceCredentials, {
 - Test: `test/groupGate.test.ts` (port `requireOrg.test.ts`), port `groupAuthz`, `groupAdmin`, `groupCapabilities`, `groupNames`, `groupProfile`, `groupSnapshot`, `groupWrites`, `getProfiles` tests to the new modules with `fakeTransport`; delete `test/fakeSpaceReads.ts` when unused
 
 **Interfaces:**
-- Consumes: `Xrpc`, `spaceRecords`, `SpaceCredentials`, `GroupHosts`, `groupService`, `instanceService`.
+- Consumes: `Xrpc`, `spaceRecords`, `SpaceCredentials`, `GroupHosts`, `groupHostService`.
 - Produces:
 
 ```ts
@@ -505,7 +508,7 @@ export const requireConnected, disconnectGroup;
 - `orgFn.ts` gains `enterOrgFn(name, f)`, identical to `orgFn` but gated by `enterOrg`. Only `getGroup` in `fns/groups.ts` uses it: the `g.$org` layout loads it through `groupQuery(org)`, so it runs when the user switches to a group. Set that query's `staleTime` so it does not rerun on navigation within the group.
 - `memberships.roles` in D1 is display-only; capabilities always come from `GroupAccess.access`.
 - Behavior this task does not change, though the spec differs: the roster lists every membership, where the spec's roster is confirmed members only (`spec.md:210`); and `refreshMemberships` finds groups through `listSpaces` at the user's PDS, which misses a member who has a membership but never wrote a confirmation.
-- Routing in this module: group's own records in the group's own spaces → `asGroup(org)`; invites into a member's inbox are written with `asGroup(org)` but never read back with it; a member's own records (`confirm`, `unconfirm`, `ensureInbox`) → `asUser(did)`; `org.atgrp.requestJoin` / `leaveGroup` and `getProfiles` with an org → `asUser(did).proxyTo(groupService(org))`; `getProfiles` without an org → `asUser(did).proxyTo(yield* instanceService)`.
+- Routing in this module: group's own records in the group's own spaces → `asGroup(org)`; invites into a member's inbox are written with `asGroup(org)` but never read back with it; a member's own records (`confirm`, `unconfirm`, `ensureInbox`) → `asUser(did)`; `org.atgrp.requestJoin` / `leaveGroup` and `getProfiles` → `asUser(did).proxyTo(yield* groupHostService)`, with the group in the body (`group`) or params (`org`).
 - `myOrgs` no longer re-asks pear because a group is unconnected. Call `refreshMemberships` from the OAuth callback (`fns/auth.ts`) and the Organizations page's loader.
 
 - [ ] **Step 1: Write failing tests** in `test/groupGate.test.ts`:
@@ -546,10 +549,10 @@ it("getGroup is gated by enterOrg; another group function by requireOrg", ...)
 **Interfaces:**
 - Consumes: Tasks 1, 4, 5. Produces nothing new.
 
-- Replace every `habitat.xrpc(did, m, o, viaGroup(org))` with `xrpc.asUser(did).proxyTo(groupService(org)).call(m, o)`, every `viaInstance` with `instanceService`, and every as-group call with `xrpc.asGroup(org)`. `fns/groups.ts`'s `listInboxRecords` reads the member's own inbox: `const reads = SpaceCredentials.as(xrpc.asUser(did))`, then `reads.listWriters(inbox)` and, for each inviting group, `reads.records(group).list(invite schema, inbox)` (permitted uses 1 and 2). The group cannot read a member's inbox. `fns/manage.ts`'s `listInvitedInboxes` stays `listSpaces` as the group.
+- Replace every `habitat.xrpc(did, m, o, viaGroup(org))` and every `viaInstance` call with `xrpc.asUser(did).proxyTo(yield* groupHostService).call(m, o)`, and every as-group call with `xrpc.asGroup(org)`. A call that used `viaGroup(org)` relied on the proxy header to say which group: check that its params or body name the group (`group`, `org`, or a space URI the group owns). If a method's lexicon has no such field, stop and report it rather than keep a group-DID target. `fns/groups.ts`'s `listInboxRecords` reads the member's own inbox: `const reads = SpaceCredentials.as(xrpc.asUser(did))`, then `reads.listWriters(inbox)` and, for each inviting group, `reads.records(group).list(invite schema, inbox)` (permitted uses 1 and 2). The group cannot read a member's inbox. `fns/manage.ts`'s `listInvitedInboxes` stays `listSpaces` as the group.
 - `fns/auth.ts` keeps using `OAuth` for authorize/callback/revoke. `Habitat.status(did)` (in `fns/mcp.ts` and `fns/groups.ts`) becomes `xrpc.asUser(did).status` or `xrpc.asGroup(org).status`.
 
-- [ ] **Step 1: Write failing tests** in `test/fnsRouting.test.ts`, one per representative function, asserting `{ as, did, proxy }` seen by `fakeTransport`: MCP `addServer` → user + `groupService(org)`; create group → user + `instanceService`; update group about → group, no proxy; join → user + group proxy, then user with no proxy for the confirmation; listing the member's invites → every request is `as: "user"`, none as the group.
+- [ ] **Step 1: Write failing tests** in `test/fnsRouting.test.ts`, one per representative function, asserting `{ as, did, proxy }` seen by `fakeTransport`: MCP `addServer` → user + `groupHostService`, and the request names the org; create group → user + `groupHostService`; update group about → group, no proxy; join → user + `groupHostService` with `group` in the body, then user with no proxy for the confirmation; listing the member's invites → every request is `as: "user"`, none as the group.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Port the files.**
 - [ ] **Step 4: Run** `pnpm --filter app test`. Expected: PASS. `grep -rn "viaGroup\|viaInstance" typescript/apps/app/src` prints nothing.
@@ -565,10 +568,10 @@ it("getGroup is gated by enterOrg; another group function by requireOrg", ...)
 
 - `DocRoom.publish(did, ...)`: `const client = did === ownerDid ? xrpc.asGroup(did) : xrpc.asUser(did)`; then `client.uploadBlob` (which returns a `BlobRef`; there is no separate `cid`, use `getBlobCidString(blob)` where one is needed) and `spaceRecords(client).putRaw` / `.put`. The room knows `ownerDid` (the group); make the choice at the one call site rather than inside a helper.
 - `docsDomain` takes the blob reader as an Effect service requirement instead of the `SinkDeps.getBlob` promise callback; delete `SinkDeps`.
-- Relationship grants (`network.habitat.relationship.*`) → `asUser(did).proxyTo(groupService(org))`.
+- Relationship grants (`network.habitat.relationship.*`) → `asUser(did).proxyTo(yield* groupHostService)`; the space URI in the request names the group.
 - The functions' existing direct D1 writes after a pear write (`upsertDoc`, `upsertDocAccess`, ...) stay as they are.
 
-- [ ] **Step 1: Add failing assertions** to `docRoomFlush.test.ts` (member edit → `as: "user"`, owner republish → `as: "group"`) and `docAccess.test.ts` (grant → user + group proxy).
+- [ ] **Step 1: Add failing assertions** to `docRoomFlush.test.ts` (member edit → `as: "user"`, owner republish → `as: "group"`) and `docAccess.test.ts` (grant → user + `groupHostService`).
 - [ ] **Step 2: Run those files.** Expected: FAIL.
 - [ ] **Step 3: Port.**
 - [ ] **Step 4: Run** `pnpm --filter app test`. Expected: PASS.
@@ -639,3 +642,35 @@ export const objectRuntime: (env: Env) => <A, E>(name: string, effect: Effect.Ef
 - [ ] **Step 3: Run the e2e bed** with the tasks in `e2e/moon.yml`, and check by hand: sign in as a pear member and as an outside-PDS member; open a group; create and edit a doc in two browsers; upload and download a file; invite a member; remove a member and confirm they are refused once the stream indexes it; stop pear's stream endpoint and confirm pages still load and writes succeed with `indexed: false`.
 - [ ] **Step 4: Measure:** `git ls-files typescript/apps/app/src/server | xargs wc -l | tail -1` against the starting 7,803 lines; record both numbers in the commit message.
 - [ ] **Step 5: Commit** `app: document the server's atproto architecture`.
+
+---
+
+### Task 11: Pear as the group host that receives a proxied call (Go)
+
+Run after Task 9, once no app code sends `<groupDid>#atgrp`. The model is `external/group-host`'s `for_host` and `caller` (`crates/group-host/src/group_api.rs`) and `service_caller` (`space_api.rs`).
+
+**Files:**
+- Modify: `internal/authn/service_auth.go`, `internal/pearserver/fail.go` (the refusal names), and their tests
+- Test: `internal/authn/service_auth_test.go`
+
+**Interfaces:**
+- Produces, for service auth on pear's own `network.habitat.*` and `org.atgrp.*` methods:
+  - `aud` is accepted only as the instance's DID or `<instanceDid>#<service>`. A token whose audience is a group's DID, with or without `#atgrp`, is refused. (Today a hosted group's DID is accepted.)
+  - The caller is `iss`; the group comes from the request.
+  - Refusals are 401 with these names and no `WWW-Authenticate`: `AuthMissing` (no token), `BadJwt` (malformed or bad signature), `BadJwtAudience`, `BadJwtIss` (signer unresolved or no key), `BadJwtLexiconMethod` (`lxm` is not the method). (Today: a generic `Unauthorized`.)
+- Left as is: group DID documents keep their `#atgrp` entry. Nothing sends to it after this task. Removing it means auditing `internal/hive` and `typescript/internal/src/atprotoDirectory.ts`, which reads it, and is not needed to match the reference on the wire.
+
+- [ ] **Step 1: Check the callers.** `grep -rn "#atgrp" --include=*.ts --include=*.tsx --include=*.go . | grep -v external/` shows no caller building `<groupDid>#atgrp` (when this plan was written the app was the only one). Check `typescript/apps/brain`, `typescript/habitat` and the MCP server for a proxied call that names a group as its target.
+- [ ] **Step 2: Write the failing tests:**
+
+```go
+func TestServiceAuth_AcceptsInstanceDID(t *testing.T)            // aud "did:web:pear.test" and "did:web:pear.test#atgrp"
+func TestServiceAuth_RefusesGroupAudience(t *testing.T)          // aud "<hosted group did>" and "<group did>#atgrp" → 401 BadJwtAudience
+func TestServiceAuth_RefusalNames(t *testing.T)                  // table: missing → AuthMissing; garbage → BadJwt; wrong lxm → BadJwtLexiconMethod; unknown iss → BadJwtIss
+func TestServiceAuth_RefusalHasNoWWWAuthenticate(t *testing.T)
+```
+
+- [ ] **Step 3: Run** `go test ./internal/authn/ -run TestServiceAuth -v`. Expected: FAIL.
+- [ ] **Step 4: Implement.** Drop the hosted-group branch of the audience check (keep the instance's legacy DID while `legacyDID` is in use). Map each rejection to its name.
+- [ ] **Step 5: Run** `go test ./internal/... -v`, the Go integration suite, and the app's e2e bed (Task 10, Step 3). Expected: PASS.
+- [ ] **Step 6: Commit** `pear: accept service auth for the host alone, as the reference group host does`.
