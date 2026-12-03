@@ -6,7 +6,7 @@
 
 **Architecture:** Every XRPC call is `Xrpc.asUser(did)` (the user's PDS), `Xrpc.asGroup(org)` (the group's PDS), or either with `.proxyTo(service)` (forwarded by that PDS, e.g. to the group host). Calls are made by a `UserHost` or `GroupHost` Durable Object, one per DID, so a session's token refresh happens in one place; `GroupHost` also runs the group's pear stream while members are active. D1 is an index for data that is awkward to fetch live, kept current by the stream; group-scoped calls are authorized from the indexed memberships, with one authoritative check against the group's host when a user enters a group.
 
-**Tech Stack:** TypeScript, Effect 4.1.7, `@atproto/lex` 0.8.0 (`Client`, `xrpcSafe`, generated `api` schemas), `@atproto/oauth-client`, Cloudflare Workers + Durable Objects (RPC) + D1/drizzle, TanStack Start, `@habitat-network/jetstream`, vitest (`@cloudflare/vitest-pool-workers`).
+**Tech Stack:** TypeScript, Effect 4.1.7, `@atproto/lex` 0.8.0 (`Client`, `xrpcSafe`, generated `api` schemas), `@atproto/oauth-client`, Cloudflare Workers + Durable Objects (RPC) + D1/drizzle, TanStack Start, `@habitat-network/jetstream`, vitest 5 with `@effect/vitest` and `@cloudflare/vitest-plugin`.
 
 **Spec:** None written. The design is the user's direction in the planning conversation, recorded in "Design" below. Where this plan says "decision", it is the planner's call, not something the user stated. The plan was checked against `external/effect`, `external/atproto`, `external/atproto-proposals` (0016), `external/atgrp-spec`, `external/group-host`, `external/jetstream-spaces` and pear's Go code; what that changed, and what it could not settle, is in "Checked against the references".
 
@@ -43,7 +43,7 @@
 
 **Scope this makes explicit**
 - The plan targets groups hosted by pear. `<groupDid>#atgrp` is a pear convention: the atgrp spec defines no service id, and the reference group host publishes `#atgrp` on the host's DID, not the group's. `groupService` is the single place to change that. The stream (`network.habitat.space.subscribe`) is also pear's; the reference host pushes changes instead.
-- A group whose DID document predates the rename and carries only `#habitat` could not be proxied to with `#atgrp` (pear's proxy answered 400 "service not found", though its service-auth check already accepts such a group). Fixed in Task 0.
+- A group whose DID document predates the rename and carries only `#habitat` could not be proxied to with `#atgrp` (pear's proxy answered 400 "service not found", though its service-auth check already accepts such a group). Fixed in Task 0A.
 - On a reference PDS, `Atproto-Proxy` affects only methods the PDS does not implement; `com.atproto.space.*` is always served locally. Pear forwards anything. The app proxies only `network.habitat.*` and `org.atgrp.*`, where both behave the same.
 
 **Accepted, with the reference's wording**
@@ -51,7 +51,7 @@
 - Nothing on pear's stream reports lost read access, a writer's removal, account deactivation, or deletion of a space the group does not own. The index can keep showing such records. Pear keeps delete tombstones in its compacted log, so record deletes (membership deletes included) do arrive after any gap.
 
 **Open: could not be settled from the code**
-- **Proxied 401 and sign-out: fixed in Task 0.** Pear's proxy copied the upstream's response headers, so an upstream `WWW-Authenticate: Bearer error="invalid_token"` reached the member's `OAuthSession`, which refreshes, retries, and on a second such answer deletes the member's session, below `classify`. The reference PDS forwards no such header. Whether a pear handler sends it for a rejected service-auth token was not traced to the end; the fix does not depend on the answer.
+- **Proxied 401 and sign-out: fixed in Task 0A.** Pear's proxy copied the upstream's response headers, so an upstream `WWW-Authenticate: Bearer error="invalid_token"` reached the member's `OAuthSession`, which refreshes, retries, and on a second such answer deletes the member's session, below `classify`. The reference PDS forwards no such header. Whether a pear handler sends it for a rejected service-auth token was not traced to the end; the fix does not depend on the answer.
 - Whether a member's scopes let them mint a delegation token for a group's members space at a non-pear PDS (the unconnected-group reads need it). Pear checks no scope there; today's code relies on that.
 - Pear's access-token lifetime, which sets how often the stream reconnects.
 - `@effect/platform-cloudflare` has an experimental cluster-entity mapping onto Durable Objects, the Effect-native form of "one actor per DID". Not used: it is experimental, needs Schema-serialized messages, and it is unclear whether it can hold the stream's long-lived socket.
@@ -91,25 +91,26 @@ Deleted: `sessions.ts`, `sessionHost.ts`, `habitatClient.ts`, `spaceReads.ts`, `
 - Effects are run only through a `ManagedRuntime`: `runEffect`/`runHandler` in `effect/run.ts`, and `objectRuntime(env)` inside a Durable Object. No bare `Effect.runPromise` / `runSync` / `runFork`.
 - Log with `Effect.log*`, not `console.*`. Durations are `Duration` inputs (`"5 minutes"`), time comes from `Clock`.
 - XRPC payloads are validated by the lex schemas; anything else that crosses a boundary (an XRPC error body, a Durable Object RPC payload) is decoded with `Schema`, not hand-written predicates.
-- Two deliberate departures from LLMS.md, for legibility: `PdsTransport` exposes a Promise `fetch` because it is exactly lex's `Agent.fetchHandler` seam between two Promise APIs (a Durable Object stub and lex); and test fakes stay in `test/fake*.ts`, as the app's are today, not as `layerTest` statics. Tests keep `runtime.runPromiseExit`; adding `@effect/vitest` is not part of this plan.
+- One deliberate departure from LLMS.md, for legibility: `PdsTransport` exposes a Promise `fetch` because it is exactly lex's `Agent.fetchHandler` seam between two Promise APIs (a Durable Object stub and lex).
+- Tests use `@effect/vitest` (Task 0B): `it.effect` for anything that runs an Effect, `layer(L)("name", (it) => ...)` for a layer shared by a block, `TestClock.adjust` (from `effect/testing`) for time, `assert` from `@effect/vitest`. A failure is asserted with `Effect.flip` or `Effect.exit`, never try/catch. Fakes are layers, in `test/fake*.ts`. No `Effect.runPromise*` in `test/` for tests this plan writes or ports; tests it does not touch stay as they are.
 - No `as never`, no untyped XRPC by NSID string, no raw `fetch` to an `/xrpc/` path. Every method is a generated schema from `api` (or lex's own, for `uploadBlob`).
 - No proxy is set anywhere except `XrpcClient.proxyTo`.
 - The stream is best effort: entering a group, reads, and writes must not fail because the stream is stopped, failing, or behind. A write then returns `indexed: false`.
-- Each task leaves `pnpm --filter app test` green; commit after each task.
+- Each task leaves `pnpm --filter app test` green; commit after each task. The `it(...)` lines in the tasks below are test names and assertions; write each as `it.effect` unless it runs no Effect.
 - Run commands from the repo root. One test file: `pnpm --filter app exec vitest run test/<name>.test.ts`. Types: `pnpm --filter app exec tsc --noEmit`.
-- Do not change lexicons or other `typescript/` packages except where a task says so (Task 3 adds one callback to `typescript/jetstream`). Pear changes are only those in Task 0; Go code there follows the repo's `go-tdd` skill.
+- Do not change lexicons or other `typescript/` packages except where a task says so (Task 3 adds one callback to `typescript/jetstream`). Pear changes are only those in Task 0A; Go code there follows the repo's `go-tdd` skill.
 
 ## Review Focus
 
 1. **Concurrent calls while a token is expiring.** Twenty simultaneous calls as one DID, with the stored token about to expire, cause exactly one refresh. (The other path, twenty calls each answered `401 invalid_token`, is serialized by the library but refreshes once per call; that is correct, just not one.) Test in Task 2.
-2. **A proxied call answered 401.** The result is a `HabitatError` with status 403, and the member stays signed in, including when the upstream's 401 carried `WWW-Authenticate: Bearer error="invalid_token"`. `classify` covers the first half (test in Task 1); pear's proxy no longer forwarding that header covers the second (test in Task 0, and an app-side test in Task 2 that the session survives when no such header arrives).
+2. **A proxied call answered 401.** The result is a `HabitatError` with status 403, and the member stays signed in, including when the upstream's 401 carried `WWW-Authenticate: Bearer error="invalid_token"`. `classify` covers the first half (test in Task 1); pear's proxy no longer forwarding that header covers the second (test in Task 0A, and an app-side test in Task 2 that the session survives when no such header arrives).
 3. **Stream unreachable.** With `GroupHost.touch()` rejecting or pear's `subscribe` refusing, `enterOrg`, `requireOrg` and a page's server functions still succeed, and an indexed write returns `indexed: false`. Tests in Tasks 3 and 5.
 4. **Membership changes.** A removed member is refused once the stream indexes the removal, and at the latest when they next enter the group (`enterOrg` deletes the stale row). A member who joined a moment ago, with no row yet, is admitted through the fallback check. Tests in Task 5.
 5. **The group's session lapses.** A member's request fails with `OrgNotConnected` (redirect to `/organizations`), never by clearing the member's cookie; the stream stops without retry storms. Tests in Tasks 2 and 5.
 
 ---
 
-### Task 0: Pear's service proxy (Go)
+### Task 0A: Pear's service proxy (Go)
 
 Independent of the app tasks; land it first so the app's proxied calls behave as Tasks 1 and 2 assume.
 
@@ -149,6 +150,38 @@ func TestServiceProxyServiceNotFound_Returns400(t *testing.T)   // existing: sti
 - A refused space read is answered `SpaceNotFound` (`internal/pearserver/fail.go`, `ErrDenied`). That hides whether a space exists; the app handles it (Tasks 4 and 5) instead of pear changing it.
 - Pear does not enforce account `space:` scopes or check a scope in `getDelegationToken`, and its stream does not recheck the group session's authorizer. Enforcing these would refuse reads the app makes today as a member (`network.habitat.authMember` grants no read), so it needs the permission sets changed first: a separate piece of work. The app plan does not rely on any of the three.
 - The group session reading any pear-hosted repo in a space it can read. The app stops using this (decision 8); pear need not change.
+
+---
+
+### Task 0B: Effect test harness
+
+**Files:**
+- Modify: `typescript/apps/app/package.json`, `typescript/apps/app/vitest.config.ts`, `pnpm-lock.yaml`, and whichever test files the codemod rewrites
+- Create: `typescript/apps/app/test/effectHarness.test.ts`
+
+**Why the dependency changes:** `@effect/vitest` 4.1.7 requires vitest 5; the app is on vitest 4 because `@cloudflare/vitest-pool-workers` (0.23.0, its last release, now deprecated) requires vitest ^4.1. Its successor `@cloudflare/vitest-plugin` 1.10.3 accepts vitest 5. A throwaway project with vitest 5.1.2, `@effect/vitest` 4.1.7, `effect` 4.1.7 and `@cloudflare/vitest-plugin` 1.10.3 ran `it.effect`, `TestClock`, `layer(...)` and a Durable Object RPC call inside workerd with no peer warnings. The app's own suite has not been run on that combination; Step 4 is where that is found out.
+
+**Interfaces:**
+- Produces: `devDependencies` of the app: `"vitest": "catalog:"` (the workspace catalog's `^5.0.3`), `"@effect/vitest": "^4.1.7"`, `"@cloudflare/vitest-plugin": "^1.10.3"`; `@cloudflare/vitest-pool-workers` removed. `typescript/apps/brain` also uses the old pool and is not touched.
+
+- [ ] **Step 1: Write the failing test** `test/effectHarness.test.ts`:
+
+```ts
+import { assert, describe, it, layer } from "@effect/vitest";
+import { TestClock } from "effect/testing";
+
+it.effect("runs an Effect in workerd", ...)            // assert.strictEqual(yield* Effect.succeed(1), 1)
+it.effect("TestClock drives sleeps", ...)              // fork Effect.sleep("5 minutes"), TestClock.adjust("5 minutes"), join
+it.effect("reaches D1 through the Database layer", ...) // provide Database.layer + AppEnv; select from connected_orgs returns []
+layer(Database.layer.pipe(Layer.provideMerge(AppEnv.layer)))("a shared layer", (it) => {
+  it.effect("is built once for the block", ...)
+});
+```
+
+- [ ] **Step 2: Run** `pnpm --filter app exec vitest run test/effectHarness.test.ts`. Expected: FAIL, `@effect/vitest` not found.
+- [ ] **Step 3: Change the dependencies** as above, run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` in `typescript/apps/app`, then `pnpm install`. Keep `vitest.config.ts`'s `tanstackStart()` plugin, aliases, `readD1Migrations` and `setupFiles` as they are apart from the import path.
+- [ ] **Step 4: Run** `pnpm --filter app test`. Expected: every existing test and the new file PASS. If the new plugin breaks existing tests in a way that is not a mechanical import change, stop and report: the fallback is to stay on vitest 4.1 with the old pool and add `@effect/vitest` under a pnpm `peerDependencyRules.allowedVersions` entry, a combination that also passed the same throwaway test.
+- [ ] **Step 5: Commit** `app: test with @effect/vitest on vitest 5`.
 
 ---
 
@@ -206,7 +239,7 @@ export function fakeTransport(handler: (req: {
 - Blobs are read with `client.call(com.atproto.space.getBlob.main, { params: { space, repo, cid } })`; there is no `getBlob` method.
 - `classify` rules, in order: `XrpcResponseError` whose `error` is `SessionUnavailable` → `SessionExpired`; `XrpcAuthenticationError` (any 401) → `SessionExpired` when not proxied, `HabitatError` 403 when proxied; other `XrpcResponseError` → `HabitatError` with its `status`, `error`, `message`; `XrpcInternalError` whose `cause` is a `LexValidationError` → `HabitatError` 400 `InvalidRequest` (lex wraps request-validation failures this way; today's bare `instanceof LexValidationError` branch likely never fires); anything else → `HabitatError` status 0.
 
-- [ ] **Step 1: Write the failing tests** in `test/xrpcClient.test.ts`, each running an Effect with `Xrpc.layer` over `fakeTransport`:
+- [ ] **Step 1: Write the failing tests** in `test/xrpcClient.test.ts`, as `it.effect` tests providing `Xrpc.layer` over `fakeTransport`:
 
 ```ts
 it("asUser sends to the user's transport with no proxy header", ...)
@@ -323,7 +356,7 @@ export const groupStream: (opts: {
   readonly fetch: PdsSession["fetch"];      // the host's own session; no hop to another object
   readonly indexer: LexIndexer;
   readonly cursor: { get: () => Promise<number | undefined>; set: (seq: number) => Promise<void> };
-  readonly lastUsed: () => number;
+  readonly lastUsed: Ref.Ref<number>;       // millis from Clock.currentTimeMillis, set by touch()
 }) => Effect.Effect<void, StreamStopped, Scope.Scope>;   // replay({snapshot:true}) then live, raced against idle; StreamStopped is a Schema.TaggedError with cause
 // effect: the request side
 export class GroupHosts extends Context.Service<GroupHosts, {
@@ -349,7 +382,7 @@ export const deleteRecordIndexed: (org: DidString, writer: XrpcClient, target: R
 it("touch starts the stream and returns before catch-up finishes", ...)   // snapshot handler blocked on a latch; touch() resolves; isRunning() === true
 it("a second touch shares the running stream", ...)                        // one subscribe upgrade seen
 it("catches up from the saved cursor via getSnapshot, then follows live", ...) // cursor() advances; rows in D1
-it("stops after IDLE without a touch and restarts on the next", ...)    // fake timers
+it("stops after IDLE without a touch and restarts on the next", ...)    // TestClock.adjust(IDLE)
 it("touch on an unconnected group does nothing", ...)
 it("a FutureCursor info frame clears the cursor and replays the snapshot from 0", ...)
 it("an ExpiredToken close reconnects with a refreshed token and the last seq", ...)
@@ -359,6 +392,8 @@ it("awaitRecord answers false when subscribe is refused or the group is unconnec
 it("putRecordIndexed writes with the given client and reports indexed", ...)   // fakeTransport sees the writer's { as, did }
 it("deleteRecordIndexed of a missing record makes no wait and answers indexed: true", ...)
 ```
+
+  A Durable Object runs on its own runtime and clock, which a test's `TestClock` does not reach. So the lifecycle tests (idle stop, snapshot then live, FutureCursor, ExpiredToken) run the `groupStream` Effect directly under `it.effect` with a fake jetstream service; the tests that go through the `GroupHost` stub cover only `touch` and `awaitRecord` wiring and never wait on time.
 
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -589,7 +624,7 @@ export const objectRuntime: (env: Env) => <A, E>(name: string, effect: Effect.Ef
 - [ ] **Step 1: Write failing tests:** two runs get different `GroupAccess` and `SpaceCredentials` instances and the same `Xrpc`; a run that makes no credential read builds no OAuth client.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Delete and rewire.** `grep -rn "Habitat\b\|SpaceReads\|spaceRepo\|sessionAgent" typescript/apps/app/src typescript/apps/app/test` prints nothing but the product name in comments and strings.
-- [ ] **Step 4: Run** `pnpm --filter app test`, `pnpm --filter app exec tsc --noEmit`, `npx oxlint typescript/apps/app`. Expected: all PASS.
+- [ ] **Step 4: Run** `pnpm --filter app test`, `pnpm --filter app exec tsc --noEmit`, `npx oxlint typescript/apps/app`. Expected: all PASS. `grep -rn "Effect.runPromise" typescript/apps/app/test` lists only test files this plan never touched.
 - [ ] **Step 5: Commit** `app: remove the Habitat service and SpaceReads`.
 
 ---
