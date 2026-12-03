@@ -5,6 +5,7 @@ import {
   FieldLabel,
   Input,
 } from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { useForm } from "react-hook-form";
@@ -14,6 +15,7 @@ import { useForm } from "react-hook-form";
 // page is served same-origin by pear under /ui/, so it calls the loginMember
 // XRPC endpoint directly and follows the returned OAuth callback URL.
 export const Route = createFileRoute("/login/habitat")({
+  head: () => pageTitle("Sign in"),
   validateSearch: z.object({
     handle: z.string().default(""),
   }),

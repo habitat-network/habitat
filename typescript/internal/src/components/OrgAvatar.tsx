@@ -9,6 +9,10 @@ export interface OrgAvatarProps {
   className?: string;
 }
 
+// OrgAvatar shows a group's avatar image, or while it loads (or when the
+// group has none, or it fails) one generated from the group's DID. Both fill
+// the circle: the image is cropped to it, and the generated one is drawn at
+// the avatar's own size.
 export function OrgAvatar({
   did,
   name,
@@ -20,7 +24,7 @@ export function OrgAvatar({
     <Avatar size={size} className={className}>
       <AvatarImage src={avatarUrl} alt={name || did} />
       <AvatarFallback>
-        <BoringAvatar name={did} variant="marble" />
+        <BoringAvatar name={did} variant="marble" size="100%" />
       </AvatarFallback>
     </Avatar>
   );

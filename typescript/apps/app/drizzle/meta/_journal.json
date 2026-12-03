@@ -50,6 +50,20 @@
       "when": 1796098230589,
       "tag": "0006_conscious_supreme_intelligence",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796259398713,
+      "tag": "0007_drop_manage_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796331115964,
+      "tag": "0008_doc_creator",
+      "breakpoints": true
     }
   ]
 }

@@ -3,7 +3,7 @@ import type { DidString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
 import { isConnectedOrg } from "@/db";
-import { BadRequest } from "@/server/effect/errors";
+import { BadRequest, OrgNotConnected } from "@/server/effect/errors";
 import {
   currentMember,
   myOrgs,
@@ -11,7 +11,7 @@ import {
 } from "@/server/effect/member";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { asManager, Database } from "@/server/effect/services";
+import { Database, Habitat } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import {
   listRepoRecords,
@@ -24,6 +24,7 @@ import {
   leaveAtgrp,
   putGroupRecord,
 } from "@/server/groupWrites";
+import { requireCan } from "@/server/groupAuthz";
 import { groupSnapshot } from "@/server/groupSnapshot";
 import {
   disconnectGroup,
@@ -44,6 +45,7 @@ import {
 export interface GroupSummary {
   did: string;
   name: string | null;
+  avatarUrl: string | null;
   // Whether an admin has connected the group to this app (it holds the
   // group's own session), which docs and files need.
   connected: boolean;
@@ -76,6 +78,7 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
       return orgs.map((org, n): GroupSummary => ({
         did: org,
         name: names.get(org)?.name ?? null,
+        avatarUrl: names.get(org)?.avatarUrl ?? null,
         connected: names.get(org)?.connected ?? false,
         admin: admin[n],
       }));
@@ -93,9 +96,6 @@ export const disconnectOrg = createServerFn({ method: "POST" })
 export interface GroupView extends GroupProfile {
   did: string;
   connected: boolean;
-  // Whether the member has connected a group session to manage it with (see
-  // asManager). Management controls need one.
-  managing: boolean;
   // The signed-in member's roles in the group.
   myRoles: string[];
   // What the member's roles let them manage, so pages can hide controls the
@@ -113,31 +113,36 @@ export const getGroup = createServerFn({ method: "GET" })
     orgFn("groups.get", ({ did, org }) =>
       Effect.gen(function* () {
         // Nothing about a group is shown until the app holds its credential.
+        // Restoring it here is what notices one that no longer refreshes:
+        // the app forgets it, and the member is sent to connect the group
+        // again.
         yield* requireConnected(org);
+        const habitat = yield* Habitat;
+        yield* habitat
+          .status(org)
+          .pipe(
+            Effect.catchTag("SessionExpired", () =>
+              Effect.fail(new OrgNotConnected({ org })),
+            ),
+          );
         const db = yield* Database;
         const snapshot = yield* groupSnapshot(did, org);
         // What the member may do comes from their membership, confirmed or
         // not, and the roles it names, so no confirmation is read.
-        const [profile, connected, memberships, roles, managing] =
-          yield* Effect.all(
-            [
-              readGroupProfile(did, org),
-              Effect.promise(() => isConnectedOrg(db, org)),
-              snapshot.memberships,
-              snapshot.roles,
-              asManager(did, org).pipe(
-                Effect.as(true),
-                Effect.catchTag("NotManaging", () => Effect.succeed(false)),
-              ),
-            ],
-            { concurrency: "unbounded" },
-          );
+        const [profile, connected, memberships, roles] = yield* Effect.all(
+          [
+            readGroupProfile(did, org),
+            Effect.promise(() => isConnectedOrg(db, org)),
+            snapshot.memberships,
+            snapshot.roles,
+          ],
+          { concurrency: "unbounded" },
+        );
         const access = atgrp.access(org, did, memberships, roles);
         return {
           did: org,
           ...profile,
           connected,
-          managing,
           myRoles: access.roles,
           can: groupCapabilities(org, access),
         } satisfies GroupView;
@@ -160,6 +165,7 @@ export interface InviteView {
   id: string;
   org: string;
   orgName: string | null;
+  orgAvatarUrl: string | null;
   createdAt: string;
   // The invite record's key in the member's inbox, which joining redeems.
   // It admits the member with the group's default roles.
@@ -179,14 +185,15 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
           ),
         ),
       );
-      const names = yield* Effect.forEach(
+      const profiles = yield* Effect.forEach(
         invites,
-        (i) => readGroupProfile(did, i.org).pipe(Effect.map((p) => p.name)),
+        (i) => readGroupProfile(did, i.org),
         { concurrency: 8 },
       );
       return invites.map((i, n): InviteView => ({
         ...i,
-        orgName: names[n] ?? null,
+        orgName: profiles[n].name,
+        orgAvatarUrl: profiles[n].avatarUrl,
       }));
     }),
   ),
@@ -212,12 +219,14 @@ const listInboxInvites = Effect.fn("listInboxInvites")(function* (
       const expires = value.expiresAt;
       return typeof expires !== "string" || Date.parse(expires) > now;
     })
-    .map(({ org, rkey, value }): Omit<InviteView, "orgName"> => ({
-      id: `${space}/${org}/${atgrp.INVITE_COLLECTION}/${rkey}`,
-      org,
-      createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
-      invite: rkey,
-    }));
+    .map(
+      ({ org, rkey, value }): Omit<InviteView, "orgName" | "orgAvatarUrl"> => ({
+        id: `${space}/${org}/${atgrp.INVITE_COLLECTION}/${rkey}`,
+        org,
+        createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
+        invite: rkey,
+      }),
+    );
 });
 
 interface InboxInvite {
@@ -287,6 +296,7 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
   .handler(
     orgFn("groups.updateProfile", ({ did, org }, data) =>
       Effect.gen(function* () {
+        yield* requireCan(did, org, "editAbout");
         const current =
           (yield* readRepoRecordIfReadable(
             did,
@@ -297,7 +307,6 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
           )) ?? {};
         const { $type: _, ...rest } = current as Record<string, unknown>;
         yield* putGroupRecord(
-          did,
           org,
           atgrp.metaSpace(org),
           atgrpLex.atgrp.about.main,
@@ -312,23 +321,35 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
     ),
   );
 
-// getMyGroupProfile is how the member appears in the group: their profile
-// (display name, handle, avatar), for the sidebar and a doc's cursors.
+// getMyGroupProfile is how the member appears: their profile (display
+// name, handle, avatar), for the sidebar and a doc's cursors. With a group
+// it checks they belong to it first; with an empty org (no group open) it
+// just returns their own Bluesky profile.
 export const getMyGroupProfile = createServerFn({ method: "GET" })
   .validator(orgInput())
-  .handler(
-    orgFn("groups.getMyProfile", ({ did }) =>
-      Effect.gen(function* () {
-        const p = (yield* getProfiles([did])).get(did);
-        return {
-          displayName: p?.displayName ?? "",
-          bio: p?.bio ?? "",
-          handle: p?.handle ?? null,
-          avatarUrl: p?.avatarUrl ?? null,
-        };
-      }),
-    ),
+  .handler(({ data }) =>
+    data.org
+      ? orgFn("groups.getMyProfile", ({ did, org }) => myProfile(did, org))({
+          data,
+        })
+      : runEffect(
+          "groups.getMyProfile",
+          Effect.flatMap(currentMember, (did) => myProfile(did)),
+        ),
   );
+
+const myProfile = Effect.fn("myProfile")(function* (
+  did: DidString,
+  org?: string,
+) {
+  const p = (yield* getProfiles(did, [did], org)).get(did);
+  return {
+    displayName: p?.displayName ?? "",
+    bio: p?.bio ?? "",
+    handle: p?.handle ?? null,
+    avatarUrl: p?.avatarUrl ?? null,
+  };
+});
 
 // leaveGroup removes the member from the group.
 export const leaveGroup = createServerFn({ method: "POST" })

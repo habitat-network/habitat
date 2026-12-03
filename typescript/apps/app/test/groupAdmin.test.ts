@@ -53,9 +53,6 @@ const MEMBERSHIPS = [
 const revoked: string[] = [];
 const oauth = {
   revoke: vi.fn(async (did: string) => void revoked.push(`group:${did}`)),
-  forManager: (member: string) => ({
-    revoke: async (did: string) => void revoked.push(`${member}:${did}`),
-  }),
 };
 
 function run<A, E>(effect: Effect.Effect<A, E, any>) {

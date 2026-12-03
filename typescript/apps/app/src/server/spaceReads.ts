@@ -1,6 +1,11 @@
-import type { DidString, SpaceRef } from "@atproto/syntax";
-import type { com } from "api";
-import { Context, Duration, Effect, Layer, LayerMap } from "effect";
+import type {
+  DidString,
+  NsidString,
+  RecordKeyString,
+  SpaceRef,
+} from "@atproto/syntax";
+import { com } from "api";
+import { Cache, Context, Duration, Effect, Layer, LayerMap } from "effect";
 import {
   CredentialError,
   Credentials,
@@ -14,26 +19,32 @@ import {
   parseSpaceRef,
   spaceSyncConfigLayer,
 } from "internal/spaceSync";
+import { isConnectedOrg } from "@/db";
 import { HabitatError, SessionExpired } from "./effect/errors";
-import { Habitat, OAuth } from "./effect/services";
+import { AppEnv, Database, Habitat, OAuth } from "./effect/services";
 
-// Reads of space records at the host of the repo that holds them, which for a
-// member on another PDS is that PDS rather than the group's Habitat instance:
-// a member's own records (their confirmation of a membership) live in their
-// own repo, and an invite a group wrote into someone's inbox lives in the
-// group's. Each read carries a space credential the space's authority issues
-// against a delegation token from the reading DID's PDS, so it reads what
-// that DID may read.
+// Reads of space records, made with an OAuth session wherever one can make
+// them. Every space the app reads is hosted by a group or by the member
+// themselves, and pear accepts an OAuth token for its space reads, so a read
+// of a repo at the space authority's own host is made as the authority: the
+// group's one session (once an admin has connected it), or the member's own
+// for their own spaces. The app checks what each member may see before it
+// reads on their behalf (./groupAuthz.ts); pear checks the session's own
+// access again.
 //
-// The reads go through internal/spaceSync's SpaceClient, built once per
-// (request, DID): the DIDs' documents are resolved once per request, and a
-// space's credential (and the delegation token behind it) is minted once per
-// reader, however many records it reads there.
+// A space credential is minted only where no session can read:
+// listWriters, which takes nothing else; a repo on a host other than the
+// authority's (a member on an outside PDS, whose PDS accepts an OAuth token
+// only from its own account for its own repo); and a group the app holds no
+// session for. The credential is issued by the space's authority against a
+// delegation token from the reading DID's PDS, and goes through
+// internal/spaceSync's SpaceClient, built once per (request, DID), so a
+// space's credential is minted once per reader however many reads use it.
 
 // SpaceReadError is how a space read fails: SessionExpired when the reader's
-// own session has lapsed (minting the delegation token needs it), otherwise
-// a HabitatError like the instance's own answer. A record that isn't there or
-// can't be read by the caller is a 4xx (see readRepoRecordIfReadable).
+// own session has lapsed, otherwise a HabitatError like the host's own
+// answer. A record that isn't there or can't be read by the caller is a 4xx
+// (see readRepoRecordIfReadable).
 export type SpaceReadError = HabitatError | SessionExpired;
 
 type ListedRecord =
@@ -41,8 +52,8 @@ type ListedRecord =
 type Writer = com.atproto.space.listWriters.$OutputBody["repos"][number];
 
 export interface SpaceReadsService {
-  // getRecord reads one record from repo's own host as did, or undefined if
-  // the repo has no such record.
+  // getRecord reads one record from repo as did, or undefined if the repo
+  // has no such record.
   readonly getRecord: (
     did: string,
     space: string,
@@ -50,8 +61,7 @@ export interface SpaceReadsService {
     collection: string,
     rkey: string,
   ) => Effect.Effect<Record<string, unknown> | undefined, SpaceReadError>;
-  // listRecords lists all of a repo's records in a collection from the
-  // repo's own host, as did.
+  // listRecords lists all of a repo's records in a collection, as did.
   readonly listRecords: (
     did: string,
     space: string,
@@ -59,11 +69,12 @@ export interface SpaceReadsService {
     collection: string,
   ) => Effect.Effect<ReadonlyArray<ListedRecord>, SpaceReadError>;
   // listWriters lists the space's writers, from the authority's host, as did.
+  // It always takes a space credential.
   readonly listWriters: (
     did: string,
     space: string,
   ) => Effect.Effect<ReadonlyArray<Writer>, SpaceReadError>;
-  // getBlob reads a blob from repo's own host as did, checked against cid.
+  // getBlob reads a blob from repo as did, checked against cid.
   readonly getBlob: (
     did: string,
     space: string,
@@ -76,32 +87,107 @@ export class SpaceReads extends Context.Service<
   SpaceReads,
   SpaceReadsService
 >()("app/SpaceReads") {
-  // layer keeps one SpaceClient per reading DID for as long as the layer
-  // lives (a request; see RequestLayer in ./effect/layers.ts).
+  // layer keeps one SpaceClient per reading DID, and which groups are
+  // connected, for as long as the layer lives (a request; see RequestLayer
+  // in ./effect/layers.ts).
   static readonly layer = Layer.effect(
     SpaceReads,
     Effect.gen(function* () {
+      const env = yield* AppEnv;
+      const db = yield* Database;
+      const habitat = yield* Habitat;
+      const identity = yield* Identity;
       const readers = yield* LayerMap.make(readerLayer, {
         idleTimeToLive: Duration.infinity,
       });
-      // read runs f with the SpaceClient that reads as did, and the space
-      // parsed, in a span named for the read.
+      const connected = yield* Cache.make({
+        capacity: 64,
+        lookup: (org: string) => Effect.promise(() => isConnectedOrg(db, org)),
+      });
+      const instance = originOf(env.APP_HABITAT_URL);
+
+      // sessionFor is the DID whose OAuth session reads repo in ref for did,
+      // or undefined when only a space credential can: the space's
+      // authority, when the app holds its session (it is did, or a group an
+      // admin connected) and repo lives at the authority's host, which is
+      // this Habitat instance (an outside PDS serves an OAuth token only its
+      // own account's repo).
+      const sessionFor = (did: string, ref: SpaceRef, repo: string) =>
+        Effect.gen(function* () {
+          const authority = ref.spaceDid as string;
+          if (authority !== did && !(yield* Cache.get(connected, authority))) {
+            return undefined;
+          }
+          const host = (d: string) =>
+            identity
+              .resolve(d as DidString)
+              .pipe(Effect.map((r) => originOf(r.pds)));
+          const [authorityHost, repoHost] = yield* Effect.all(
+            [
+              host(authority),
+              repo === authority ? host(authority) : host(repo),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const atInstance =
+            instance !== undefined && authorityHost === instance;
+          return atInstance && repoHost === authorityHost
+            ? authority
+            : undefined;
+        }).pipe(
+          // A DID that doesn't resolve is left to the credential read, which
+          // reports it.
+          Effect.catchTag("IdentityError", () => Effect.succeed(undefined)),
+        );
+
+      // read makes a read with an OAuth session where sessionFor finds one,
+      // and with did's space credential otherwise, in a span named for the
+      // read. A group session that has lapsed falls back to the credential
+      // too, so a broken group connection doesn't fail a member's read.
       const read = <A>(
         name: string,
         did: string,
         space: string,
+        repo: string | undefined,
         attributes: Record<string, string>,
-        f: (
-          client: SpaceClient["Service"],
-          ref: SpaceRef,
-        ) => Effect.Effect<A, SpaceCallError>,
+        f: {
+          session?: (
+            as: string,
+            ref: SpaceRef,
+          ) => Effect.Effect<A, HabitatError | SessionExpired>;
+          credential: (
+            client: SpaceClient["Service"],
+            ref: SpaceRef,
+          ) => Effect.Effect<A, SpaceCallError>;
+        },
       ) =>
         Effect.gen(function* () {
-          const ref = yield* parseSpaceRef(space);
-          return yield* f(yield* SpaceClient, ref);
+          const ref = yield* parseSpaceRef(space).pipe(
+            Effect.mapError(spaceReadFailure),
+          );
+          const viaCredential = Effect.gen(function* () {
+            return yield* f.credential(yield* SpaceClient, ref);
+          }).pipe(
+            Effect.provide(readers.get(did)),
+            Effect.mapError(spaceReadFailure),
+          );
+          const as =
+            f.session && repo !== undefined
+              ? yield* sessionFor(did, ref, repo)
+              : undefined;
+          if (as === undefined || !f.session) {
+            yield* Effect.annotateCurrentSpan("via", "credential");
+            return yield* viaCredential;
+          }
+          yield* Effect.annotateCurrentSpan("via", "session");
+          return yield* f
+            .session(as, ref)
+            .pipe(
+              Effect.catchTag("SessionExpired", (e) =>
+                e.did === did ? Effect.fail(e) : viaCredential,
+              ),
+            );
         }).pipe(
-          Effect.provide(readers.get(did)),
-          Effect.mapError(spaceReadFailure),
           Effect.withSpan(`SpaceReads.${name}`, {
             attributes: { did, space, ...attributes },
           }),
@@ -113,40 +199,115 @@ export class SpaceReads extends Context.Service<
             "getRecord",
             did,
             space,
+            repo,
             { repo, collection, rkey },
-            (client, ref) =>
-              client
-                .getRecord(ref, repo as DidString, collection, rkey)
-                .pipe(
-                  Effect.map(
-                    (res) =>
-                      res?.body.value as Record<string, unknown> | undefined,
+            {
+              session: (as, ref) =>
+                habitat
+                  .xrpc(as, com.atproto.space.getRecord.main, {
+                    params: {
+                      space: ref.toString(),
+                      repo: repo as DidString,
+                      collection: collection as NsidString,
+                      rkey: rkey as RecordKeyString,
+                    },
+                  })
+                  .pipe(
+                    Effect.map(
+                      (body) =>
+                        body.value as Record<string, unknown> | undefined,
+                    ),
+                    Effect.catchTag("HabitatError", (e) =>
+                      e.error === "RecordNotFound"
+                        ? Effect.succeed(undefined)
+                        : Effect.fail(e),
+                    ),
                   ),
-                ),
+              credential: (client, ref) =>
+                client
+                  .getRecord(ref, repo as DidString, collection, rkey)
+                  .pipe(
+                    Effect.map(
+                      (res) =>
+                        res?.body.value as Record<string, unknown> | undefined,
+                    ),
+                  ),
+            },
           ),
         listRecords: (did, space, repo, collection) =>
-          read("listRecords", did, space, { repo, collection }, (client, ref) =>
-            allPages((cursor) =>
-              client
-                .listRecords(ref, repo as DidString, collection, cursor)
-                .pipe(Effect.map((page) => [page.records, page.cursor])),
-            ),
+          read(
+            "listRecords",
+            did,
+            space,
+            repo,
+            { repo, collection },
+            {
+              session: (as, ref) =>
+                allPages((cursor) =>
+                  habitat
+                    .xrpc(as, com.atproto.space.listRecords.main, {
+                      params: {
+                        space: ref.toString(),
+                        repo: repo as DidString,
+                        collection: collection as NsidString,
+                        limit: 1000,
+                        cursor,
+                      },
+                    })
+                    .pipe(Effect.map((page) => [page.records, page.cursor])),
+                ),
+              credential: (client, ref) =>
+                allPages((cursor) =>
+                  client
+                    .listRecords(ref, repo as DidString, collection, cursor)
+                    .pipe(Effect.map((page) => [page.records, page.cursor])),
+                ),
+            },
           ),
         listWriters: (did, space) =>
-          read("listWriters", did, space, {}, (client, ref) =>
-            allPages((cursor) =>
-              client
-                .listWriters(ref, cursor)
-                .pipe(Effect.map((page) => [page.repos, page.cursor])),
-            ),
+          read(
+            "listWriters",
+            did,
+            space,
+            undefined,
+            {},
+            {
+              credential: (client, ref) =>
+                allPages((cursor) =>
+                  client
+                    .listWriters(ref, cursor)
+                    .pipe(Effect.map((page) => [page.repos, page.cursor])),
+                ),
+            },
           ),
         getBlob: (did, space, repo, cid) =>
-          read("getBlob", did, space, { repo, cid }, (client, ref) =>
-            client.getBlob(ref, repo as DidString, cid),
+          read(
+            "getBlob",
+            did,
+            space,
+            repo,
+            { repo, cid },
+            {
+              session: (as, ref) =>
+                habitat.getBlob(as, ref.toString(), repo, cid),
+              credential: (client, ref) =>
+                client.getBlob(ref, repo as DidString, cid),
+            },
           ),
       });
     }),
   ).pipe(Layer.provide(sharedLayer()));
+}
+
+// originOf is url's origin, or undefined for none or one that doesn't
+// parse.
+function originOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 // sharedLayer is what every reader in a request shares: the config, the

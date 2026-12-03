@@ -1,0 +1,26 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.docs.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Who created a collaborative document, and when. Written once by the docs server when the doc is created, under the literal key 'self' in the doc's space. The record itself is written by the doc's owner (usually the org), so createdBy names the member behind it. Docs created before this record existed have none.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["createdBy", "createdAt"],
+        "properties": {
+          "createdBy": {
+            "type": "string",
+            "format": "did",
+            "description": "The member who created the doc."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    }
+  }
+}

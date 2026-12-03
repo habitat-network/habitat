@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { useMutation } from "@tanstack/react-query";
 import { Button, Field, FieldLabel, Input } from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
 // Instance admin settings page (migrated from internal/instance/home.html).
@@ -13,6 +14,7 @@ type LoaderData = Settings & { frontendDomain: string };
 type FormValues = { instanceName: string; orgCreationPolicy: string };
 
 export const Route = createFileRoute("/admin/")({
+  head: () => pageTitle("Instance settings"),
   loader: async (): Promise<LoaderData> => {
     const [configRes, settingsRes] = await Promise.all([
       fetch("/admin/config"),
@@ -72,8 +74,10 @@ function AdminHomePage() {
 
   return (
     <main className="w-80 rounded-[0.625rem] border border-border bg-card p-8 shadow-sm">
-      <h1 className="mb-1 text-xl font-semibold">Habitat</h1>
-      <p className="mb-6 text-sm text-muted-foreground">Instance settings</p>
+      <h1 className="mb-1 text-xl font-semibold">Instance settings</h1>
+      <p className="mb-6 text-sm text-muted-foreground">
+        Manage this Habitat instance
+      </p>
 
       {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
       {success && <p className="mb-4 text-sm text-green-700">{success}</p>}

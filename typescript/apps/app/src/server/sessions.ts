@@ -7,9 +7,8 @@ import type { Agent } from "@atproto/lex";
 // a SessionAgent is an @atproto/lex Agent whose requests are made by the
 // session's SessionHost.
 //
-// The app's own sessions are keyed by DID. A group session a member
-// authorized (see managerNamespace) is a separate session of the same DID,
-// so it has its own host.
+// Sessions are keyed by DID: a member's own, and a group's one session,
+// which an admin connected and the app uses on every member's behalf.
 
 // A SessionAgent calls as one session.
 export interface SessionAgent extends Agent {
@@ -30,30 +29,14 @@ export class SessionUnavailable extends Error {
   override readonly name = "SessionUnavailable";
 }
 
-// managerNamespace is where the group sessions a member authorized are kept.
-export function managerNamespace(member: string): string {
-  return `manage:${member}`;
+// hostName names the SessionHost of did's session.
+export function hostName(did: string): string {
+  return `|${did}`;
 }
 
-// hostName names the SessionHost of a session.
-export function hostName(did: string, manager?: string): string {
-  return `${manager ? managerNamespace(manager) : ""}|${did}`;
-}
-
-// parseHostName is hostName's inverse: the session a host was named for.
-export function parseHostName(name: string): {
-  did: string;
-  manager?: string;
-} {
-  const bar = name.indexOf("|");
-  const namespace = name.slice(0, bar);
-  const prefix = managerNamespace("");
-  return {
-    did: name.slice(bar + 1),
-    manager: namespace.startsWith(prefix)
-      ? namespace.slice(prefix.length)
-      : undefined,
-  };
+// parseHostName is hostName's inverse: the DID a host was named for.
+export function parseHostName(name: string): string {
+  return name.slice(name.indexOf("|") + 1);
 }
 
 // A request the Worker side sends its host is for this origin when its
@@ -65,15 +48,12 @@ export const HOST_ORIGIN = "https://session.invalid";
 // message), as opposed to an answer from the server the call was for.
 export const HOST_UNAVAILABLE = "x-session-unavailable";
 
-// sessionAgent is the Agent for did's session (the one manager authorized,
-// if given).
+// sessionAgent is the Agent for did's session.
 export function sessionAgent(
   env: Pick<Env, "SESSIONS">,
   did: string,
-  manager?: string,
 ): SessionAgent {
-  const host = () =>
-    env.SESSIONS.get(env.SESSIONS.idFromName(hostName(did, manager)));
+  const host = () => env.SESSIONS.get(env.SESSIONS.idFromName(hostName(did)));
   return {
     did: did as Agent["did"],
     async fetchHandler(path, init) {

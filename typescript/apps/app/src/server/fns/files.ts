@@ -24,14 +24,14 @@ export interface FileView extends FileSummary {
 export const listFiles = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
-    orgFn("files.list", ({ org }) =>
+    orgFn("files.list", ({ did, org }) =>
       Effect.gen(function* () {
         const db = yield* Database;
         const rows = yield* Effect.promise(() => filesForOrg(db, org));
         const uploaders = [
           ...new Set(rows.flatMap((r) => (r.uploadedBy ? [r.uploadedBy] : []))),
         ];
-        const profiles = yield* getProfiles(uploaders);
+        const profiles = yield* getProfiles(did, uploaders, org);
         return rows.map((r): FileView => {
           const p = r.uploadedBy ? profiles.get(r.uploadedBy) : undefined;
           return { ...r, uploaderName: p?.displayName || p?.handle || null };

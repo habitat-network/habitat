@@ -32,8 +32,8 @@ type Policy =
       $type: "network.habitat.relationspace.policy";
     });
 
-// spaceRepo is did's own repo, written through habitat (the app's sessions,
-// or a manager's: see asManager) as did.
+// spaceRepo is did's own repo, written through habitat as did (a member's
+// own session, or a group's one session).
 export function spaceRepo(
   habitat: HabitatService,
   did: DidString,

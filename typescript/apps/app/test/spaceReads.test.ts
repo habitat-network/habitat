@@ -1,10 +1,15 @@
 import type { DidString } from "@atproto/syntax";
+import { env } from "cloudflare:workers";
 import { Cause, Effect, Exit, Layer, Option } from "effect";
+import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { publicIdentityResolver } from "internal/spaceSync";
+import { getDb, upsertConnectedOrg } from "@/db";
 import { HabitatError, SessionExpired } from "@/server/effect/errors";
 import {
+  AppEnv,
+  Database,
   Habitat,
   type HabitatService,
   OAuth,
@@ -24,7 +29,10 @@ import {
 // Space reads against a fake network of PDSes and a PLC directory (the
 // spaceSync package's own test double), with real credentials and
 // signatures. Each DID's delegation token comes from its own Habitat
-// session, which here either mints one or fails as a test says.
+// session, which here either mints one or fails as a test says. A read the
+// app can make with an OAuth session instead (the space's authority, at the
+// Habitat instance) is recorded in sessionReads and answered from the fake
+// network's own records.
 
 const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
@@ -40,6 +48,9 @@ interface World {
   delegations: Map<string, number>;
   // failDelegation makes did's session fail with error instead.
   failDelegation: Map<string, HabitatError | SessionExpired>;
+  // sessionReads lists the reads made with an OAuth session, as
+  // "did nsid repo".
+  sessionReads: string[];
 }
 
 async function world(): Promise<World> {
@@ -56,10 +67,12 @@ async function world(): Promise<World> {
     space: space.id,
     delegations: new Map(),
     failDelegation: new Map(),
+    sessionReads: [],
   };
 }
 
-function layer(w: World) {
+// layer is SpaceReads over w, with instance as the Habitat instance's URL.
+function layer(w: World, instance = "https://pear.test") {
   const habitat = {
     call: (did: string, nsid: string, _method: string, payload: unknown) => {
       expect(nsid).toBe("com.atproto.space.getDelegationToken");
@@ -72,6 +85,14 @@ function layer(w: World) {
         Effect.map((token) => ({ token })),
       );
     },
+    xrpc: (
+      did: string,
+      method: { nsid: string },
+      options: { params: { repo: string } },
+    ) => {
+      w.sessionReads.push(`${did} ${method.nsid} ${options.params.repo}`);
+      return Effect.succeed({ value: { text: "via session" } });
+    },
   } as unknown as HabitatService;
   const oauth = {
     identityResolver: publicIdentityResolver(PLC_URL),
@@ -81,13 +102,18 @@ function layer(w: World) {
       Layer.mergeAll(
         Layer.succeed(Habitat, habitat),
         Layer.succeed(OAuth, oauth),
+        Layer.succeed(AppEnv, { ...env, APP_HABITAT_URL: instance } as Env),
+        Layer.succeed(Database, getDb(env)),
       ),
     ),
   );
 }
 
-const run = <A, E>(w: World, effect: Effect.Effect<A, E, SpaceReads>) =>
-  Effect.runPromiseExit(effect.pipe(Effect.provide(layer(w))));
+const run = <A, E>(
+  w: World,
+  effect: Effect.Effect<A, E, SpaceReads>,
+  instance?: string,
+) => Effect.runPromiseExit(effect.pipe(Effect.provide(layer(w, instance))));
 
 const failure = <A, E>(exit: Exit.Exit<A, E>) =>
   Exit.isFailure(exit)
@@ -185,5 +211,91 @@ describe("space reads", () => {
       ),
     );
     expect(failure(exit)).toBe(down);
+  });
+
+  it("reads the authority's own repo as the authority, at the instance, with no credential", async () => {
+    const w = await world();
+    const exit = await run(
+      w,
+      readRepoRecordIfReadable(
+        w.alice.did,
+        w.space,
+        w.alice.did,
+        "com.example.post",
+        "1",
+      ),
+      w.alice.pds,
+    );
+    expect(Exit.isSuccess(exit) && exit.value).toEqual({ text: "via session" });
+    expect(w.sessionReads).toEqual([
+      `${w.alice.did} com.atproto.space.getRecord ${w.alice.did}`,
+    ]);
+    expect(w.delegations.size).toBe(0);
+  });
+
+  it("reads a connected group's repo as the group on a member's behalf", async () => {
+    const w = await world();
+    await upsertConnectedOrg(getDb(env), {
+      orgDid: w.alice.did,
+      name: "alice",
+      connectedBy: w.bob.did,
+    });
+    const exit = await run(
+      w,
+      readRepoRecordIfReadable(
+        w.bob.did,
+        w.space,
+        w.alice.did,
+        "com.example.post",
+        "1",
+      ),
+      w.alice.pds,
+    );
+    expect(Exit.isSuccess(exit) && exit.value).toEqual({ text: "via session" });
+    expect(w.sessionReads).toEqual([
+      `${w.alice.did} com.atproto.space.getRecord ${w.alice.did}`,
+    ]);
+    expect(w.delegations.size).toBe(0);
+  });
+
+  it("reads a repo on another host with a credential, even in a connected group's space", async () => {
+    const w = await world();
+    await upsertConnectedOrg(getDb(env), {
+      orgDid: w.alice.did,
+      name: "alice",
+      connectedBy: w.bob.did,
+    });
+    // bob's repo is on bob's own PDS, which takes no token of alice's.
+    const auth: (string | null)[] = [];
+    server.use(
+      http.get(
+        `${w.bob.pds}/xrpc/com.atproto.space.getRecord`,
+        ({ request }) => {
+          auth.push(request.headers.get("authorization"));
+          return HttpResponse.json({
+            uri: `${w.space}/${w.bob.did}/com.example.post/1`,
+            cid: "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm",
+            value: { text: "hi" },
+          });
+        },
+      ),
+    );
+    const exit = await run(
+      w,
+      readRepoRecordIfReadable(
+        w.alice.did,
+        w.space,
+        w.bob.did,
+        "com.example.post",
+        "1",
+      ),
+      w.alice.pds,
+    );
+    expect(failure(exit)).toBeUndefined();
+    expect(Exit.isSuccess(exit) && exit.value).toEqual({ text: "hi" });
+    expect(w.sessionReads).toEqual([]);
+    expect(auth).toHaveLength(1);
+    expect(auth[0]).not.toMatch(/^DPoP /);
+    expect(Object.fromEntries(w.delegations)).toEqual({ [w.alice.did]: 1 });
   });
 });

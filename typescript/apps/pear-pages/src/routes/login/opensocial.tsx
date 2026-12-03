@@ -1,4 +1,11 @@
-import { Button, Field, FieldLabel, Input } from "internal/components/ui";
+import {
+  Button,
+  Field,
+  FieldDescription,
+  FieldLabel,
+  Input,
+} from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute } from "@tanstack/react-router";
 import { Unplug } from "lucide-react";
 import { useState } from "react";
@@ -16,6 +23,12 @@ type OpensocialLoginInfo = {
   clientName: string;
   clientUri: string;
   logoUri: string;
+  // Who to prefill as the member signing in: the account the app said is
+  // signed in, or whoever last signed in through pear. Empty for no one.
+  member?: string;
+  // Set when the app named the member: they can't change it, and pear
+  // signs in that account.
+  memberFixed?: boolean;
 };
 
 // Opensocial org sign-in page. pear's authorization endpoint redirects here
@@ -24,6 +37,7 @@ type OpensocialLoginInfo = {
 // same endpoint verifies their admin membership and, on success, redirects
 // on to their PDS to complete the login.
 export const Route = createFileRoute("/login/opensocial")({
+  head: () => pageTitle("Sign in"),
   loader: async (): Promise<OpensocialLoginInfo> => {
     const res = await fetch("/oauth/opensocial");
     if (!res.ok) throw new Error("Failed to load org profile");
@@ -33,7 +47,8 @@ export const Route = createFileRoute("/login/opensocial")({
 });
 
 function OpensocialLoginPage() {
-  const { orgProfile, clientName, clientUri, logoUri } = Route.useLoaderData();
+  const { orgProfile, clientName, clientUri, logoUri, member, memberFixed } =
+    Route.useLoaderData();
   const orgName = orgProfile.name || orgProfile.displayName || "this group";
   const [submitting, setSubmitting] = useState(false);
 
@@ -75,11 +90,18 @@ function OpensocialLoginPage() {
             <FieldLabel>Handle</FieldLabel>
             <Input
               placeholder="handle"
-              autoFocus
+              autoFocus={!member}
               name="handle"
               required
-              readOnly={submitting}
+              defaultValue={member ?? ""}
+              readOnly={submitting || memberFixed}
+              className={memberFixed ? "text-muted-foreground" : undefined}
             />
+            {memberFixed && (
+              <FieldDescription>
+                The account you're signed in to {clientInfo} with.
+              </FieldDescription>
+            )}
           </Field>
           <Button type="submit" disabled={submitting}>
             {submitting ? "Continuing..." : "Continue"}

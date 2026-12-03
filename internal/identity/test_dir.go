@@ -3,7 +3,6 @@ package identity
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -26,6 +25,8 @@ const (
 // These identities only exist for the passthrough login (see
 // login.NewPassthroughProvider). Each publishes a signing key derived from the
 // host key (see TestSigningKey) so service auth minted for it can be verified,
+// and a KEM key derived the same way (see TestKEMKey) so MACs about its space
+// repos can be verified,
 // and names this pear as its PDS so a regular atproto OAuth flow for it (e.g.
 // an admin signing in inside an opensocial org login) runs against pear, which
 // signs it in through the passthrough. Every other identifier goes to the
@@ -61,17 +62,37 @@ func TestSigningKey(
 	hostKey atcrypto.PrivateKeyExportable,
 	did syntax.DID,
 ) (*atcrypto.PrivateKeyP256, error) {
+	return deriveTestKey("habitat-test-did-signing-key-v1", hostKey, did)
+}
+
+// TestKEMKey deterministically derives the #atproto_kem key of a
+// did:web:*.test identity from hostKey, the same way as TestSigningKey but
+// under its own label so the two keys are independent. .test identities name
+// pear as their PDS, so syncers key MACs about their space repos to their own
+// #atproto_kem (see spacecommit.KEMKeys) and it must be published.
+func TestKEMKey(
+	hostKey atcrypto.PrivateKeyExportable,
+	did syntax.DID,
+) (*atcrypto.PrivateKeyP256, error) {
+	return deriveTestKey("habitat-test-did-kem-key-v1", hostKey, did)
+}
+
+func deriveTestKey(
+	label string,
+	hostKey atcrypto.PrivateKeyExportable,
+	did syntax.DID,
+) (*atcrypto.PrivateKeyP256, error) {
 	for i := range 16 {
 		// A uniformly random 32-byte string is a valid P-256 scalar with
 		// overwhelming probability; the counter only guards the remainder.
 		h := sha256.Sum256(
-			fmt.Appendf(nil, "habitat-test-did-signing-key-v1/%d/%s/%x", i, did, hostKey.Bytes()),
+			fmt.Appendf(nil, "%s/%d/%s/%x", label, i, did, hostKey.Bytes()),
 		)
 		if key, err := atcrypto.ParsePrivateBytesP256(h[:]); err == nil {
 			return key, nil
 		}
 	}
-	return nil, errors.New("derive test signing key: no valid scalar")
+	return nil, fmt.Errorf("derive %s: no valid scalar", label)
 }
 
 // testHandleDID returns the did:web DID a .test handle resolves to.
@@ -108,9 +129,18 @@ func (d *TestDirectory) identity(
 	if err != nil {
 		return nil, fmt.Errorf("test signing public key: %w", err)
 	}
+	kem, err := TestKEMKey(d.hostKey, id)
+	if err != nil {
+		return nil, err
+	}
+	kemPub, err := kem.PublicKey()
+	if err != nil {
+		return nil, fmt.Errorf("test kem public key: %w", err)
+	}
 	return did.New(id).
 		Handle(handle).
 		AtprotoKey(pub.Multibase()).
+		ATProtoKEMKey(kemPub.Multibase()).
 		ATProtoPDS("https://" + d.domain).
 		Build(), nil
 }

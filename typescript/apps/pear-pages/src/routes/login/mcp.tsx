@@ -5,6 +5,7 @@ import {
   FieldLabel,
   Input,
 } from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { useForm } from "react-hook-form";
@@ -18,6 +19,7 @@ import { useForm } from "react-hook-form";
 // regular Habitat login flow does and returns the URL to send the browser to
 // next.
 export const Route = createFileRoute("/login/mcp")({
+  head: () => pageTitle("Sign in"),
   validateSearch: z.object({
     client_name: z.string().default(""),
     login_hint: z.string().default(""),

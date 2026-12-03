@@ -72,7 +72,11 @@ beforeEach(async () => {
 describe("groupNames", () => {
   it("reads an org.atgrp group's name from its about record", async () => {
     const names = await run("Legacy name", "Atgrp name");
-    expect(names.get(ORG)).toEqual({ name: "Atgrp name", connected: true });
+    expect(names.get(ORG)).toEqual({
+      name: "Atgrp name",
+      avatarUrl: null,
+      connected: true,
+    });
   });
 
   it("falls back to the cached name when the profile has none", async () => {
@@ -89,6 +93,10 @@ describe("groupNames", () => {
         ),
       ),
     );
-    expect(names.get(ORG)).toEqual({ name: "Old name", connected: true });
+    expect(names.get(ORG)).toEqual({
+      name: "Old name",
+      avatarUrl: null,
+      connected: true,
+    });
   });
 });

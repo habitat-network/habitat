@@ -13,14 +13,14 @@ import {
 } from "@atproto/lex";
 import type { OAuthClient } from "@atproto/oauth-client";
 import { Context, Effect, Layer, Predicate } from "effect";
-import { getDb, orgConnectedBy, type Db } from "@/db";
+import { getDb, type Db } from "@/db";
 import { createOAuthClient } from "@/server/oauth";
 import {
   sessionAgent,
   SessionUnavailable,
   type SessionAgent,
 } from "@/server/sessions";
-import { HabitatError, messageOf, NotManaging, SessionExpired } from "./errors";
+import { HabitatError, messageOf, SessionExpired } from "./errors";
 
 export { messageOf };
 
@@ -56,11 +56,6 @@ export interface OAuthService {
   // identityResolver resolves a handle or DID the way sign-in does, so the
   // test bed's direct resolution (APP_HANDLE_RESOLVER) applies everywhere.
   readonly identityResolver: OAuthClient["identityResolver"];
-  // forManager is the client whose sessions are the group sessions member
-  // authorized (see createOAuthClient), for finishing or revoking one.
-  readonly forManager: (
-    member: string,
-  ) => Pick<OAuthClient, "callback" | "revoke">;
 }
 
 export class OAuth extends Context.Service<OAuth, OAuthService>()("app/OAuth") {
@@ -77,7 +72,6 @@ export class OAuth extends Context.Service<OAuth, OAuthService>()("app/OAuth") {
         get identityResolver() {
           return get().identityResolver;
         },
-        forManager: (member) => createOAuthClient(env, member),
       });
     }),
   );
@@ -139,9 +133,6 @@ export interface HabitatService {
     repo: string,
     cid: string,
   ) => Effect.Effect<Uint8Array, HabitatError | SessionExpired>;
-  // forManager is the same service calling through the group sessions
-  // member authorized (see asManager) instead of the app's own sessions.
-  readonly forManager: (member: string) => HabitatService;
 }
 
 export class Habitat extends Context.Service<Habitat, HabitatService>()(
@@ -155,38 +146,11 @@ export class Habitat extends Context.Service<Habitat, HabitatService>()(
   );
 }
 
-// asManager returns a Habitat that calls as org through the group session
-// member authorized (see createOAuthClient), the way the app writes an
-// org.atgrp group's records on a member's behalf. The group's own session
-// counts when it was made through member: they connected the group, or
-// created it. It fails with NotManaging when the member has neither, or it
-// can't be restored.
-export const asManager = Effect.fn("asManager")(function* (
-  member: string,
-  org: string,
-) {
-  const habitat = yield* Habitat;
-  const managing = habitat.forManager(member);
-  const restored = yield* managing.status(org).pipe(
-    Effect.as(true),
-    Effect.orElseSucceed(() => false),
-  );
-  if (restored) return managing;
-  const db = yield* Database;
-  const connectedBy = yield* Effect.promise(() => orgConnectedBy(db, org));
-  if (connectedBy !== member) return yield* new NotManaging({ org });
-  yield* habitat
-    .status(org)
-    .pipe(Effect.mapError(() => new NotManaging({ org })));
-  return habitat;
-});
-
 // makeHabitat builds the service from the Worker's bindings. Its calls are
 // made by the SessionHosts of the sessions they're made as (see sessions.ts):
-// the app's own sessions, or with a manager the group sessions that member
-// authorized (forManager). Habitat.layer provides the app's.
-export function makeHabitat(env: Env, manager?: string): HabitatService {
-  const session = (did: string) => sessionAgent(env, did, manager);
+// a member's own, or a group's one session.
+export function makeHabitat(env: Env): HabitatService {
+  const session = (did: string) => sessionAgent(env, did);
 
   const status = Effect.fn("Habitat.status")(function* (did: string) {
     const res = yield* Effect.promise(() => session(did).status());
@@ -318,7 +282,6 @@ export function makeHabitat(env: Env, manager?: string): HabitatService {
     call: callNsid,
     uploadBlob,
     getBlob,
-    forManager: (member) => makeHabitat(env, member),
   };
   return service;
 }

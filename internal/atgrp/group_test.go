@@ -101,3 +101,25 @@ func TestCreateGroupRejectsBadInput(t *testing.T) {
 	})
 	require.Error(t, err)
 }
+
+func TestProvisionerGroupHandleAvailable(t *testing.T) {
+	p, _, _ := newProvisioner(t)
+	ctx := t.Context()
+
+	available, err := p.GroupHandleAvailable(ctx, "gardeners")
+	require.NoError(t, err)
+	require.True(t, available)
+
+	_, err = p.CreateGroup(ctx, CreateGroupInput{
+		Handle:  "gardeners",
+		Creator: creator,
+		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+	})
+	require.NoError(t, err)
+	available, err = p.GroupHandleAvailable(ctx, "gardeners")
+	require.NoError(t, err)
+	require.False(t, available)
+
+	_, err = p.GroupHandleAvailable(ctx, "a.b")
+	require.ErrorIs(t, err, identity.ErrInvalidHandle)
+}

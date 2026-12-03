@@ -31,26 +31,47 @@ export class ChalkApp {
   }
 
   /**
-   * Creates an org.atgrp group with a unique handle, with `creator` as its
-   * admin, and lands on its files. Create on the Organizations page asks
-   * pear to create it (prompt=create): pear's create-group page takes the
-   * group's name and handle and the creator's own handle, the creator signs
-   * in at their PDS and approves the app, and the app comes back holding the
-   * group's own session, so the group is linked from the start.
+   * Creates an org.atgrp group with a unique handle (or `handle`), with
+   * `creator` as its admin, and lands on its files. Create on the
+   * Organizations page asks pear to create it (prompt=create): pear's
+   * create-group page takes the group's name and handle, with the creator
+   * already filled in (the app names them, so it can't be changed), the
+   * creator signs in at their PDS and approves the app, and the app comes
+   * back holding the group's own session, so the group is linked from the
+   * start.
    */
-  async createGroup(name: string, creator: PdsAccount) {
+  async createGroup(name: string, creator: PdsAccount, handle?: string) {
+    await this.openCreateGroupForm(creator);
+    await this.submitCreateGroupForm(name, handle);
+    await this.pdsSignIn(creator);
+    await this.page.getByRole("button", { name: "Authorize" }).click();
+    await this.page.waitForURL(/chalk\.[^/]+\/g\/[^/]+\/?$/);
+    await this.landed();
+  }
+
+  /**
+   * Starts creating a group from the Organizations page, up to pear's
+   * create-group form, and expects the form to name `creator` as the one
+   * creating it, without letting them change it.
+   */
+  async openCreateGroupForm(creator: PdsAccount) {
     const { page } = this;
     await page.goto(`${CHALK_ORIGIN}/organizations`);
     await page.getByRole("button", { name: "Create", exact: true }).click();
     await page.waitForURL(`${PEAR_ORIGIN}/**`);
+    const you = page.getByLabel("Your handle");
+    await expect(you).toHaveValue(creator.handle);
+    await expect(you).not.toBeEditable();
+  }
+
+  /** Fills in and submits pear's create-group form. */
+  async submitCreateGroupForm(name: string, handle?: string) {
+    const { page } = this;
     await page.getByLabel("Group name").fill(name);
-    await page.getByLabel("Group handle").fill(`g${Date.now().toString(36)}`);
-    await page.getByLabel("Your handle").fill(creator.handle);
+    await page
+      .getByLabel("Group handle")
+      .fill(handle ?? `g${Date.now().toString(36)}`);
     await page.getByRole("button", { name: "Create group" }).click();
-    await this.pdsSignIn(creator);
-    await page.getByRole("button", { name: "Authorize" }).click();
-    await page.waitForURL(/chalk\.[^/]+\/g\/[^/]+\/?$/);
-    await this.landed();
   }
 
   /** The DID of the group whose page the browser is on. */
@@ -108,26 +129,13 @@ export class ChalkApp {
   async invite(who: string) {
     const { page } = this;
     await page.getByRole("button", { name: "Invite" }).click();
-    await page.getByLabel("Handle or DID").fill(who);
-    await page.getByRole("button", { name: "Send invite" }).click();
+    const field = page.getByLabel("Handle or DID");
+    await field.fill(who);
+    // Submit from the field, as a keyboard user would: the field suggests
+    // Bluesky accounts, and while suggestions are open they cover the
+    // dialog's buttons and hide them from the accessibility tree.
+    await field.press("Enter");
     await expect(page.getByText(`Invited ${who}`)).toBeVisible();
-  }
-
-  /**
-   * Has the member approve the app to manage the group (the "Manage group"
-   * banner): pear's group sign-in, then the member's PDS. Members who created
-   * the group already hold such a session and never see the banner.
-   */
-  async manageGroup(account: PdsAccount) {
-    const { page } = this;
-    await page.getByRole("button", { name: "Manage group" }).click();
-    // pear's group sign-in asks which admin is signing in.
-    await page.waitForURL(`${PEAR_ORIGIN}/**`);
-    await page.getByLabel("Handle").fill(account.handle);
-    await page.getByRole("button", { name: "Continue" }).click();
-    await this.pdsSignIn(account);
-    await page.getByRole("button", { name: "Authorize" }).click();
-    await this.landed();
   }
 
   /** The doc editor (tiptap). */

@@ -84,6 +84,16 @@ func (s *store) mintIdentity(ctx context.Context, handle string) (*identity.Iden
 	return s.identity(row), nil
 }
 
+// handleAvailable reports whether no identity holds the internal handle.
+func (s *store) handleAvailable(ctx context.Context, internalHandle string) (bool, error) {
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&ident{}).
+		Where("handle = ?", internalHandle).Count(&n).Error; err != nil {
+		return false, err
+	}
+	return n == 0, nil
+}
+
 // getMemberByHandle fetches the member via handle (with member namespace stripped already) from the store
 func (s *store) getIdentityByHandle(
 	ctx context.Context,

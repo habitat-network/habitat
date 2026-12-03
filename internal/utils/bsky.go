@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/bluesky-social/indigo/api/bsky"
 	"github.com/bluesky-social/indigo/atproto/atclient"
@@ -10,7 +11,10 @@ import (
 )
 
 const (
-	host = "https://public.api.bsky.app"
+	// PublicAppView is Bluesky's public AppView, which serves anyone's
+	// profile and social graph without authentication.
+	PublicAppView = "https://public.api.bsky.app"
+	host          = PublicAppView
 )
 
 func FetchFollowers(ctx context.Context, did syntax.DID) ([]syntax.DID, error) {
@@ -33,16 +37,25 @@ func FetchFollowers(ctx context.Context, did syntax.DID) ([]syntax.DID, error) {
 const maxBskyProfilesPerCall = 25
 
 // FetchProfiles batch-fetches public Bluesky profiles for dids from the
-// public appview, chunking the request to respect its per-call actor limit.
-// dids with no Bluesky account are simply absent from the result.
+// AppView at appView (PublicAppView if empty) over httpClient (the default
+// if nil), chunking the request to respect its per-call actor limit. dids
+// with no Bluesky account are simply absent from the result.
 func FetchProfiles(
 	ctx context.Context,
+	appView string,
+	httpClient *http.Client,
 	dids []syntax.DID,
 ) ([]*bsky.ActorDefs_ProfileViewDetailed, error) {
 	if len(dids) == 0 {
 		return nil, nil
 	}
-	client := atclient.NewAPIClient(host)
+	if appView == "" {
+		appView = PublicAppView
+	}
+	client := atclient.NewAPIClient(appView)
+	if httpClient != nil {
+		client.Client = httpClient
+	}
 
 	var profiles []*bsky.ActorDefs_ProfileViewDetailed
 	for chunkStart := 0; chunkStart < len(dids); chunkStart += maxBskyProfilesPerCall {

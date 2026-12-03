@@ -30,7 +30,7 @@ test.afterEach(async ({ accounts }) => {
 });
 
 const suffix = Date.now().toString(36);
-const group = { did: "", name: `E2E Group ${suffix}` };
+const group = { did: "", name: `E2E Group ${suffix}`, handle: `g${suffix}` };
 const doc = {
   title: `Notes ${suffix}`,
   body: "Written by dave, read by erin.",
@@ -84,7 +84,7 @@ async function upload(page: Page, f: { name: string; body: string }) {
 
 test("dave creates a group and is its admin", async ({ accounts }) => {
   const dave = await accounts.as("dave");
-  await dave.app.createGroup(group.name, dave.account);
+  await dave.app.createGroup(group.name, dave.account, group.handle);
   group.did = dave.app.groupDid();
   expect(group.did).toMatch(/^did:web:/);
 
@@ -94,6 +94,17 @@ test("dave creates a group and is its admin", async ({ accounts }) => {
   ).toBeVisible();
   await expect(dave.page.getByText("admin, member")).toBeVisible();
   await dave.app.expectClean();
+});
+
+test("a taken handle keeps dave on the form", async ({ accounts }) => {
+  const dave = await accounts.as("dave");
+  await dave.app.openCreateGroupForm(dave.account);
+  await dave.app.submitCreateGroupForm("Another group", group.handle);
+  // pear sends him back to the form, as he filled it in, before any sign-in.
+  await expect(dave.page.getByText("That handle is taken")).toBeVisible();
+  expect(new URL(dave.page.url()).pathname).toBe("/ui/login/create-group");
+  await expect(dave.page.getByLabel("Group name")).toHaveValue("Another group");
+  await expect(dave.page.getByLabel("Group handle")).toHaveValue(group.handle);
 });
 
 test("the roster lists dave", async ({ accounts }) => {
@@ -178,12 +189,11 @@ test("members open the group's Home, and show as their own profiles", async ({
     await member.app.expectClean();
   }
 
-  // The roster names members by their own public atproto profile, read from
-  // their own PDS, since the group keeps no profile of a member.
+  // The roster names members by their Bluesky profile, which Habitat reads
+  // from the AppView. The test bed's PDS isn't indexed there, so members
+  // show by their handle.
   await erin.app.openGroup(group.did, "members");
-  const row = erin.page.getByRole("row", {
-    name: new RegExp(dave.account.displayName),
-  });
+  const row = erin.page.getByRole("row", { name: dave.account.handle });
   await expect(row).toBeVisible();
   await expect(row).toContainText(/admin/i);
   await erin.app.expectClean();
@@ -335,10 +345,9 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   const frank = await accounts.as("frank");
   const dave = await accounts.as("dave");
 
-  // erin's admin role came from dave; to invite she approves the app to
-  // manage the group for her, with the roles she holds.
-  await erin.app.openGroup(group.did, "members");
-  await erin.app.manageGroup(erin.account);
+  // erin's admin role came from dave. The app writes the invite through
+  // the group's one session, which dave connected, after checking that
+  // erin's own roles let her invite.
   await erin.app.openGroup(group.did, "members");
   await erin.app.invite(PDS_ACCOUNTS.frank.handle);
 

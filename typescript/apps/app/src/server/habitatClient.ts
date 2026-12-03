@@ -2,17 +2,13 @@ import type { OAuthSession } from "@atproto/oauth-client";
 import type { DidString } from "@atproto/syntax";
 
 // OAuthAppState rides through the OAuth round-trip in the `state` param and
-// tells /oauth/callback which flow just finished: a member signing in, or a
-// signed-in member connecting an org (see startOrgConnect in functions.ts).
-//
-// "manage" is a member authorizing a session for an org.atgrp group, which
-// the app then writes the group's records with on that member's behalf.
+// tells /oauth/callback which flow just finished: a member signing in, or
+// an admin connecting a group (see startGroupConnect in fns/auth.ts).
 // "create" is a member creating an org.atgrp group (prompt=create), whose
 // session the app keeps as the group's own.
 export type OAuthAppState =
   | { kind: "member" }
   | { kind: "org"; orgDid: string; memberDid: DidString }
-  | { kind: "manage"; orgDid: string; memberDid: DidString }
   | { kind: "create"; memberDid: DidString };
 
 // instanceProxy returns the Atproto-Proxy target that routes a Habitat

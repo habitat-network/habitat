@@ -1,4 +1,4 @@
-import { AtUri, SpaceRef, type DidString } from "@atproto/syntax";
+import { AtUri, isValidDid, SpaceRef, type DidString } from "@atproto/syntax";
 import {
   getBlobCidString,
   isBlobRef,
@@ -20,6 +20,7 @@ import {
   docByUri,
   getDb,
   mirroredRecordUris,
+  setDocCreator,
   upsertComment,
   upsertCommentReply,
   upsertDoc,
@@ -43,16 +44,18 @@ const LENIENT = { strict: false };
 
 const CRDT_COLLECTION = network.habitat.docs.crdt.$nsid;
 const MARKDOWN_COLLECTION = network.habitat.docs.markdown.$nsid;
+const INFO_COLLECTION = network.habitat.docs.info.$nsid;
 const USER_RELATION_COLLECTION =
   network.habitat.relationship.userRelation.$nsid;
 const SPACE_RELATION_COLLECTION =
   network.habitat.relationship.spaceRelation.$nsid;
 
 // The collections the doc mirror indexes: crdt state, rendered markdown,
-// comments and replies, and the sharing grants.
+// who created the doc, comments and replies, and the sharing grants.
 const DOC_COLLECTIONS = [
   CRDT_COLLECTION,
   MARKDOWN_COLLECTION,
+  INFO_COLLECTION,
   COMMENT_COLLECTION,
   COMMENT_REPLY_COLLECTION,
   USER_RELATION_COLLECTION,
@@ -166,6 +169,10 @@ export class DocSink {
       await handleMarkdown(env, this.run, spaceRef, value);
       return;
     }
+    if (collection === INFO_COLLECTION) {
+      await handleInfo(env, this.run, spaceRef, authorDid, value);
+      return;
+    }
     if (collection !== CRDT_COLLECTION) return;
     const blob = value?.blob;
     if (!isBlobRef(blob)) return;
@@ -222,7 +229,14 @@ async function indexUnknownDoc(
   const ownerDid = await run("docs.sink.docOwner", docOwner(spaceRef));
   const doc = { spaceUri, docId: spaceUri, ownerDid, title };
   await upsertDoc(getDb(env), doc);
-  return { docId: doc.docId, uri: spaceUri, ownerDid, title: doc.title };
+  return {
+    docId: doc.docId,
+    uri: spaceUri,
+    ownerDid,
+    title: doc.title,
+    createdBy: null,
+    createdAt: null,
+  };
 }
 
 const docOwner = (spaceRef: SpaceRef) =>
@@ -265,6 +279,35 @@ async function handleMarkdown(
     ownerDid: doc.ownerDid,
     title,
   });
+}
+
+// handleInfo takes who created a doc, and when, from its
+// network.habitat.docs.info record, which createDoc writes once as the doc's
+// owner. Only the space authority's own record counts: a doc space's other
+// writers are members publishing their edits, and one of them claiming to
+// be the creator isn't the docs server saying so. A doc this deployment
+// hasn't seen yet is indexed here, since the record can arrive before the
+// doc's others. A delete, or a record that doesn't name a DID and a valid
+// time, changes nothing.
+async function handleInfo(
+  env: Env,
+  run: ObjectRuntime,
+  spaceRef: SpaceRef,
+  authorDid: string,
+  value: LexMap | null,
+): Promise<void> {
+  if (authorDid !== spaceRef.spaceDid) return;
+  const createdBy = value?.createdBy;
+  const createdAt =
+    typeof value?.createdAt === "string" ? Date.parse(value.createdAt) : NaN;
+  if (typeof createdBy !== "string" || !isValidDid(createdBy)) return;
+  if (Number.isNaN(createdAt)) return;
+  const db = getDb(env);
+  const spaceUri = spaceRef.toString();
+  if (!(await docByUri(db, spaceUri))) {
+    await indexUnknownDoc(env, run, spaceRef);
+  }
+  await setDocCreator(db, spaceUri, { createdBy, createdAt });
 }
 
 // handleUserRelation mirrors a network.habitat.relationship.userRelation
