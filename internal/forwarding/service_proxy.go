@@ -2,7 +2,6 @@ package forwarding
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,11 +11,9 @@ import (
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
-	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
@@ -30,11 +27,10 @@ var hopByHopHeaders = []string{
 // session and forwards the request to the specified service using a service
 // auth JWT signed on the caller's behalf.
 type serviceProxy struct {
-	validator        authn.RequestValidator
-	hive             hive.Hive
-	dir              identity.Directory
-	httpClient       *http.Client
-	pdsClientFactory pdsoauth.HttpClientFactory
+	validator  authn.RequestValidator
+	hive       hive.Hive
+	dir        identity.Directory
+	httpClient *http.Client
 }
 
 // NewServiceProxy constructs a ServiceProxy, which is a MiddlewareFunc and intercepts requests that have atproto-proxy in the headers.
@@ -45,14 +41,12 @@ func NewServiceProxy(
 	validator authn.RequestValidator,
 	hive hive.Hive,
 	dir identity.Directory,
-	clientFactory pdsoauth.HttpClientFactory,
 ) func(http.Handler) http.Handler /* type of mux.MiddlewareFunc */ {
 	sp := &serviceProxy{
-		validator:        validator,
-		hive:             hive,
-		dir:              dir,
-		httpClient:       httpx.NewClient(),
-		pdsClientFactory: clientFactory,
+		validator:  validator,
+		hive:       hive,
+		dir:        dir,
+		httpClient: httpx.NewClient(),
 	}
 
 	// Requests carrying an Atproto-Proxy header on an XRPC path are intercepted and
@@ -121,26 +115,27 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		return
 	}
 
-	// Habitat owns user signing keys, so it signs service auth tokens on behalf
-	// of users — the same role a PDS fills when calling com.atproto.server.getServiceAuth.
-	var token string
+	// Habitat owns hosted users' signing keys, so it signs service auth tokens
+	// on their behalf, the same role a PDS fills when calling
+	// com.atproto.server.getServiceAuth. A user whose account lives on another
+	// PDS proxies through that PDS instead, so pear refuses to act for them.
 	privKey, err := s.hive.PrivateKeyForDID(ctx, credInfo.Subject)
 	if errors.Is(err, identity.ErrDIDNotFound) {
-		token, err = s.fetchRemoteServiceAuth(ctx, credInfo, proxyHeader, nsid)
-		if err != nil {
-			httpx.WriteServerError(ctx, w,
-				fmt.Errorf("failed to fetch remote service auth: %w", err))
-			return
-		}
+		slog.WarnContext(ctx, "[service proxy]: refused proxied call for an account pear doesn't host",
+			"did", credInfo.Subject, "proxy", proxyHeader, "nsid", nsid)
+		httpx.WriteError(ctx, w, "AccountNotHosted", fmt.Sprintf(
+			"%s is not hosted here; send Atproto-Proxy calls through the account's own PDS",
+			credInfo.Subject,
+		), http.StatusForbidden)
+		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to sign service auth: %w", err))
 		return
-	} else {
-		token, err = utils.ServiceAuthToken(privKey, credInfo.Subject, proxyHeader, &nsid, nil)
-		if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to sign service auth: %w", err))
-			return
-		}
+	}
+	token, err := utils.ServiceAuthToken(privKey, credInfo.Subject, proxyHeader, &nsid, nil)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to sign service auth: %w", err))
+		return
 	}
 
 	base, err := url.Parse(svc.URL)
@@ -225,51 +220,4 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 			)
 		}
 	}
-}
-
-func (s *serviceProxy) fetchRemoteServiceAuth(
-	ctx context.Context,
-	credInfo *authn.CredentialInfo,
-	proxyHeader string, nsid syntax.NSID,
-) (string, error) {
-	slog.WarnContext(ctx, "fetching remove service auth", "proxy", proxyHeader, "nsid", nsid)
-	pdsClient, err := s.pdsClientFactory.NewClient(ctx, credInfo.Subject)
-	if err != nil {
-		return "", fmt.Errorf("failed to create PDS client: %w", err)
-	}
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		"/xrpc/com.atproto.server.getServiceAuth?"+url.Values{
-			"aud": {proxyHeader},
-			"lxm": {nsid.String()},
-		}.Encode(),
-		http.NoBody,
-	)
-	slog.WarnContext(ctx, "fetching remove service auth", "req", req.URL.String())
-	if err != nil {
-		return "", fmt.Errorf("failed to build service auth request: %w", err)
-	}
-	resp, err := pdsClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("failed to get service auth: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	var serviceAuth struct {
-		Token   string
-		Error   string
-		Message string
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&serviceAuth); err != nil {
-		return "", fmt.Errorf("failed to decode service auth: %w", err)
-	}
-	if serviceAuth.Token == "" {
-		return "", fmt.Errorf(
-			"failed to fetch remove service auth: %s %s",
-			serviceAuth.Error,
-			serviceAuth.Message,
-		)
-	}
-	slog.WarnContext(ctx, "fetched remove service auth", "token", serviceAuth.Token)
-	return serviceAuth.Token, nil
 }
