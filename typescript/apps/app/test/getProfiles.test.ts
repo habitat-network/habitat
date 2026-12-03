@@ -33,31 +33,54 @@ const run = (dids: string[]) =>
 
 afterEach(() => vi.unstubAllGlobals());
 
+const appViewUrl = "/xrpc/app.bsky.actor.getProfiles";
+
 describe("getProfiles", () => {
-  it("reads Bluesky profiles from the AppView, and the rest from their PDS", async () => {
+  it("reads the profile on the person's own PDS first", async () => {
     const fetch = vi.fn(async (input: string | URL) => {
       const url = new URL(String(input));
-      if (url.pathname === "/xrpc/app.bsky.actor.getProfiles") {
-        expect(url.searchParams.getAll("actors")).toEqual([BSKY, LOCAL]);
-        return Response.json({
-          profiles: [
-            {
-              did: BSKY,
-              handle: "bsky.example",
-              displayName: "Bluesky Person",
-              avatar: "https://cdn.bsky.app/avatar.jpg",
-            },
-          ],
-        });
-      }
       if (url.origin === PDS) {
         return Response.json({ value: { displayName: "Local Person" } });
       }
-      return new Response(null, { status: 404 });
+      return new Response(null, { status: 500 });
     });
     vi.stubGlobal("fetch", fetch);
 
-    const profiles = await run([BSKY, LOCAL]);
+    const profiles = await run([LOCAL]);
+    expect(profiles.get(LOCAL)).toMatchObject({
+      handle: "local.example",
+      displayName: "Local Person",
+    });
+    expect(
+      fetch.mock.calls.some(
+        ([input]) => new URL(String(input)).pathname === appViewUrl,
+      ),
+    ).toBe(false);
+  });
+
+  it("falls back to the Bluesky profile when the PDS has none", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const url = new URL(String(input));
+        if (url.pathname === appViewUrl) {
+          expect(url.searchParams.getAll("actors")).toEqual([BSKY]);
+          return Response.json({
+            profiles: [
+              {
+                did: BSKY,
+                handle: "bsky.example",
+                displayName: "Bluesky Person",
+                avatar: "https://cdn.bsky.app/avatar.jpg",
+              },
+            ],
+          });
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+
+    const profiles = await run([BSKY]);
     expect(profiles.get(BSKY)).toEqual({
       did: BSKY,
       handle: "bsky.example",
@@ -65,25 +88,14 @@ describe("getProfiles", () => {
       bio: undefined,
       avatarUrl: "https://cdn.bsky.app/avatar.jpg",
     });
-    expect(profiles.get(LOCAL)).toMatchObject({
-      handle: "local.example",
-      displayName: "Local Person",
-    });
   });
 
-  it("falls back to the PDS when the AppView is down", async () => {
+  it("shows the handle when neither has a profile", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: string | URL) =>
-        new URL(String(input)).origin === PDS
-          ? Response.json({ value: { displayName: "From PDS" } })
-          : new Response(null, { status: 502 }),
-      ),
+      vi.fn(async () => new Response(null, { status: 502 })),
     );
     const profiles = await run([BSKY]);
-    expect(profiles.get(BSKY)).toMatchObject({
-      handle: "bsky.example",
-      displayName: "From PDS",
-    });
+    expect(profiles.get(BSKY)).toEqual({ did: BSKY, handle: "bsky.example" });
   });
 });

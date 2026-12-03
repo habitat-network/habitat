@@ -9,7 +9,7 @@ import { UserAvatar } from "internal";
 import { Button, Textarea, toast } from "internal/components/ui";
 import { X } from "lucide-react";
 import { commentsQuery } from "@/lib/queries/docs";
-import { useHabitatActors } from "@/hooks/useHabitatActors";
+import { useProfiles } from "@/hooks/useProfiles";
 import {
   createComment,
   createReply,
@@ -85,7 +85,7 @@ export function CommentSidebar({
       ]),
     [comments],
   );
-  const getActor = useHabitatActors(authorDids);
+  const getActor = useProfiles(org, authorDids);
 
   // One compose box at a time: the pending thread's or the active thread's
   // reply, so both share the field.

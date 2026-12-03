@@ -17,10 +17,7 @@ import {
   type ShareDialogRole,
 } from "internal";
 import { Button, toast } from "internal/components/ui";
-import {
-  identityResolverUrl,
-  useHabitatActors,
-} from "@/hooks/useHabitatActors";
+import { identityResolverUrl, useProfiles } from "@/hooks/useProfiles";
 import { HelpDialog } from "@/components/docs/HelpDialog";
 import {
   CommentSidebar,
@@ -121,11 +118,11 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
 
     const accessQueryKey = docAccessQuery(org, uri).queryKey;
     // listDocAccess only returns DIDs and the tier each one holds;
-    // resolving DIDs to handles/avatars for display is useActors's job.
+    // resolving DIDs to handles/avatars for display is useProfiles's job.
     const { data: access } = useSuspenseQuery(docAccessQuery(org, uri));
-    // Memoized so useActors' query key doesn't churn on every render.
+    // Memoized so useProfiles' query key doesn't churn on every render.
     const accessDids = useMemo(() => access.map((a) => a.did), [access]);
-    const getActor = useHabitatActors(accessDids);
+    const getActor = useProfiles(org, accessDids);
     // Not memoized: getActor's identity never changes, but what it returns
     // does once a profile resolves, so a memo would keep showing bare DIDs.
     const grantees: ShareDialogGrantee[] = access.map((a) => ({

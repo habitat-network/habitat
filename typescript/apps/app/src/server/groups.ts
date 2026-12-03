@@ -110,19 +110,23 @@ export interface ProfileView {
 }
 
 // getProfiles fetches people's profiles. A group has no profile record of
-// its own for a member, so each person is shown as their own public atproto
-// identity: their Bluesky profile from the public AppView, else (an account
-// the AppView hasn't indexed, such as one on a Habitat-hosted PDS) the
-// app.bsky.actor.profile record on their own PDS. Anyone left without a
-// profile is shown by the handle their DID document claims, not their DID.
+// its own for a member, so each person is shown as their own atproto
+// identity: the app.bsky.actor.profile record on their own PDS (which is
+// where a Habitat-hosted account keeps it), falling back to their Bluesky
+// profile from the public AppView when that read finds nothing. Anyone left
+// without a profile is shown by the handle their DID document claims, not
+// their DID.
 export const getProfiles = Effect.fn("getProfiles")(function* (
   dids: readonly string[],
 ) {
   const profiles = new Map<string, ProfileView>();
   if (dids.length === 0) return profiles;
-  yield* appViewProfiles(dids, profiles);
-  yield* atgrpProfiles(
-    dids.filter((d) => !profiles.has(d)),
+  yield* atgrpProfiles(dids, profiles);
+  yield* appViewProfiles(
+    dids.filter((d) => {
+      const p = profiles.get(d);
+      return !p?.displayName && !p?.avatarUrl;
+    }),
     profiles,
   );
   const resolver = (yield* OAuth).identityResolver;
@@ -153,9 +157,9 @@ export const getProfiles = Effect.fn("getProfiles")(function* (
 export const PUBLIC_APPVIEW = "https://public.api.bsky.app";
 
 // appViewProfiles reads profiles from the public AppView, 25 at a time (its
-// limit for app.bsky.actor.getProfiles). Accounts it doesn't know are left
-// out of profiles; a failed request leaves its whole batch out, for the
-// fallbacks to fill.
+// limit for app.bsky.actor.getProfiles), over what profiles already holds
+// for them. Accounts it doesn't know, and a failed request's whole batch,
+// are left as they were.
 const appViewProfiles = Effect.fn("appViewProfiles")(function* (
   dids: readonly string[],
   profiles: Map<string, ProfileView>,
@@ -176,7 +180,15 @@ const appViewProfiles = Effect.fn("appViewProfiles")(function* (
         const body = (await res.json()) as { profiles?: AppViewProfile[] };
         for (const p of body.profiles ?? []) {
           if (!batch.includes(p.did)) continue;
-          profiles.set(p.did, appViewProfileView(p));
+          const known = profiles.get(p.did);
+          const view = appViewProfileView(p);
+          profiles.set(p.did, {
+            ...view,
+            handle:
+              known?.handle && known.handle !== p.did
+                ? known.handle
+                : view.handle,
+          });
         }
       }).pipe(
         Effect.catch((e) =>

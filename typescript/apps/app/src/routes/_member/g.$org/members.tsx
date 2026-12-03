@@ -42,13 +42,12 @@ import {
   toast,
 } from "internal/components/ui";
 import { MailPlus, MoreVertical } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   EmptyState,
   PageBody,
   PageHeader,
 } from "@/components/shell/PageHeader";
-import { useHabitatActors } from "@/hooks/useHabitatActors";
 import { groupLabel, groupQuery } from "@/lib/queries/groups";
 import {
   groupInvitesQuery,
@@ -93,10 +92,6 @@ function MembersPage() {
   const { data: group } = useSuspenseQuery(groupQuery(org));
   const { data: members } = useSuspenseQuery(membersQuery(org));
   const { data: invites } = useSuspenseQuery(groupInvitesQuery(org));
-  // The server reads invitees' profiles; this fills in any it couldn't
-  // (bsky's public profile, else a handle resolved through Habitat).
-  const inviteeDids = useMemo(() => invites.map((i) => i.invitee), [invites]);
-  const getInvitee = useHabitatActors(inviteeDids);
   const { data: roles } = useSuspenseQuery(rolesQuery(org));
   const { can } = group;
 
@@ -173,9 +168,8 @@ function MembersPage() {
                   </TableHeader>
                   <TableBody>
                     {invites.map((i) => {
-                      const actor = getInvitee(i.invitee);
-                      const handle = i.inviteeHandle ?? actor.handle;
-                      const name = i.inviteeName ?? actor.displayName;
+                      const handle = i.inviteeHandle ?? undefined;
+                      const name = i.inviteeName ?? undefined;
                       return (
                         <TableRow key={i.id}>
                           <TableCell className="max-w-0 pl-5">
@@ -185,7 +179,7 @@ function MembersPage() {
                                   did: i.invitee,
                                   handle,
                                   displayName: name || undefined,
-                                  avatar: i.inviteeAvatarUrl ?? actor.avatar,
+                                  avatar: i.inviteeAvatarUrl ?? undefined,
                                 }}
                                 size="sm"
                               />
