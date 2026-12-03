@@ -140,6 +140,8 @@ it("indexes a doc absent from the index under its owner relation", async () => {
     uri: UNKNOWN_URI,
     ownerDid: CAROL,
     title: "Untitled",
+    createdBy: null,
+    createdAt: null,
   });
   const listCall = fetchMock.mock.calls.find((c) =>
     String(c[0]).includes("relationship.listRelations"),
@@ -201,12 +203,58 @@ it("indexes a doc absent from the index under its markdown record's title", asyn
     uri: UNKNOWN_URI,
     ownerDid: CAROL,
     title: "Launch notes",
+    createdBy: null,
+    createdAt: null,
   });
 });
 
 it("ignores a markdown delete", async () => {
   await apply(MARKDOWN_RECORD, null);
   expect((await docByUri(getDb(env), URI))?.title).toBe("Untitled");
+});
+
+const INFO_RECORD = `${URI}/${OWNER}/network.habitat.docs.info/self`;
+const CREATED_AT = "2026-12-03T20:00:00.000Z";
+
+it("records a doc's creator from its info record", async () => {
+  await apply(INFO_RECORD, { createdBy: CAROL, createdAt: CREATED_AT });
+  const doc = await docByUri(getDb(env), URI);
+  expect(doc?.createdBy).toBe(CAROL);
+  expect(doc?.createdAt).toBe(Date.parse(CREATED_AT));
+  expect(doc?.title).toBe("Untitled");
+});
+
+it("keeps a doc's creator when its title changes", async () => {
+  await apply(INFO_RECORD, { createdBy: CAROL, createdAt: CREATED_AT });
+  await apply(MARKDOWN_RECORD, { title: "Renamed", content: "Renamed" });
+  const doc = await docByUri(getDb(env), URI);
+  expect(doc?.title).toBe("Renamed");
+  expect(doc?.createdBy).toBe(CAROL);
+});
+
+it("ignores an info record a member wrote to their own repo", async () => {
+  await apply(`${URI}/${CAROL}/network.habitat.docs.info/self`, {
+    createdBy: CAROL,
+    createdAt: CREATED_AT,
+  });
+  expect((await docByUri(getDb(env), URI))?.createdBy).toBeNull();
+});
+
+it("ignores an info record without a valid creator or time", async () => {
+  await apply(INFO_RECORD, { createdBy: "carol", createdAt: CREATED_AT });
+  await apply(INFO_RECORD, { createdBy: CAROL, createdAt: "yesterday" });
+  expect((await docByUri(getDb(env), URI))?.createdBy).toBeNull();
+});
+
+it("indexes a doc absent from the index from its info record", async () => {
+  fetchMock.mockImplementation(fakePds());
+  await apply(`${UNKNOWN_URI}/${OWNER}/network.habitat.docs.info/self`, {
+    createdBy: CAROL,
+    createdAt: CREATED_AT,
+  });
+  const doc = await docByUri(getDb(env), UNKNOWN_URI);
+  expect(doc?.title).toBe("Untitled");
+  expect(doc?.createdBy).toBe(CAROL);
 });
 
 it("ignores a record with no blob reference", async () => {
@@ -226,7 +274,14 @@ it("records a doc_access grant from a userRelation record", async () => {
   await apply(RELATION_RECORD, { subject: BOB, relation: "writer" });
   const rows = await docsFor(getDb(env), BOB);
   expect(rows).toEqual([
-    { docId: URI, uri: URI, ownerDid: OWNER, title: "Untitled" },
+    {
+      docId: URI,
+      uri: URI,
+      ownerDid: OWNER,
+      title: "Untitled",
+      createdBy: null,
+      createdAt: null,
+    },
   ]);
 });
 
@@ -256,6 +311,8 @@ const ORG_DOC_SUMMARY = {
   uri: ORG_DOC,
   ownerDid: ORG,
   title: "Org doc",
+  createdBy: null,
+  createdAt: null,
 };
 
 async function seedOrgDoc() {
@@ -309,7 +366,14 @@ const COMMENTS_RELATION_RECORD = `at:space/${OWNER}/network.habitat.docs.comment
 it("files a comments-space grant under the doc space", async () => {
   await apply(COMMENTS_RELATION_RECORD, { subject: BOB, relation: "writer" });
   expect(await docsFor(getDb(env), BOB)).toEqual([
-    { docId: URI, uri: URI, ownerDid: OWNER, title: "Untitled" },
+    {
+      docId: URI,
+      uri: URI,
+      ownerDid: OWNER,
+      title: "Untitled",
+      createdBy: null,
+      createdAt: null,
+    },
   ]);
 });
 

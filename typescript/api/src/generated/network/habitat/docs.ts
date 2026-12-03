@@ -7,6 +7,7 @@ export * as commentReply from "./docs/commentReply.js";
 export * as comments from "./docs/comments.js";
 export * as crdt from "./docs/crdt.js";
 export * as createDoc from "./docs/createDoc.js";
+export * as info from "./docs/info.js";
 export * as listDocs from "./docs/listDocs.js";
 export * as markdown from "./docs/markdown.js";
 export * as updateDoc from "./docs/updateDoc.js";

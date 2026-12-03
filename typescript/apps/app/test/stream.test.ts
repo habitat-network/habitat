@@ -9,6 +9,7 @@ describe("appIndexer", () => {
       "network.habitat.docs.comment",
       "network.habitat.docs.commentReply",
       "network.habitat.docs.crdt",
+      "network.habitat.docs.info",
       "network.habitat.docs.markdown",
       "network.habitat.drop.file",
       "network.habitat.relationship.spaceRelation",
