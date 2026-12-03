@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
 import { Badge, Button, Spinner } from "internal/components/ui";
@@ -14,6 +14,7 @@ import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { SearchBar } from "@/components/search/SearchBar";
 import { EmptyState, PageHeader } from "@/components/shell/PageHeader";
 import { cn } from "@/lib/cn";
+import { mcpServersQuery } from "@/lib/queries/mcp";
 import { resultLink } from "@/lib/searchLinks";
 import {
   backendLabel,
@@ -26,8 +27,9 @@ import { searchGroup, type SearchResultView } from "@/server/fns/mcp";
 
 // Search runs one query across the group's Habitat records and every MCP
 // server the member has connected (pear's network.habitat.mcp.search).
-// Every backend (one search tool) belongs to a source, the datasource the
-// group configured (Habitat's records, or an MCP server). The left column
+// Every backend (one search tool) belongs to a datasource: Habitat's
+// records, or one of the group's MCP servers, whose known connector the app
+// finds from the tool's id (lib/searchSources). The left column
 // filters by source and, within a source with several tools, by tool; the
 // middle lists results, each marked with its source; and the right previews
 // the selected one.
@@ -59,7 +61,13 @@ function SearchPage() {
   // The latest page has every backend's current status.
   const backends = pages.at(-1)?.backends ?? [];
   const shown = results.filter((r) => !hidden.has(r.backend));
-  const sources = groupBySource(backends);
+  // The group's MCP servers, for their descriptions and custom servers'
+  // names. Search works without them.
+  const servers = useQuery(mcpServersQuery(org));
+  const sources = groupBySource(
+    backends,
+    (servers.data ?? []).map((s) => s.server),
+  );
   const sourceOf = new Map(
     sources.flatMap((g) =>
       g.backends.map((b) => [b.id, { group: g, backend: b }] as const),
@@ -107,7 +115,7 @@ function SearchPage() {
           )}
           {sources.map((g) => (
             <SourceFilter
-              key={g.source.id}
+              key={g.id}
               group={g}
               hidden={hidden}
               onToggle={toggle}

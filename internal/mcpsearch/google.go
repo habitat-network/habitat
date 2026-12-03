@@ -56,10 +56,9 @@ var _ Provider = (*calendarProvider)(nil)
 func newCalendarProvider(serverURL string) *calendarProvider {
 	p := &calendarProvider{now: time.Now}
 	p.ToolProvider = &ToolProvider{
-		Name:  "google-calendar-events",
-		URL:   serverURL,
-		Tool:  "list_events",
-		Finds: "Events",
+		Name: "google-calendar-events",
+		URL:  serverURL,
+		Tool: "list_events",
 		Args: func(q Query) map[string]any {
 			// The tool takes local times without an offset or a Z.
 			const layout = "2006-01-02T15:04:05"
@@ -144,10 +143,9 @@ const gmailMaxPageSize = 50
 
 func newGmailProvider(serverURL string) *gmailProvider {
 	return &gmailProvider{&ToolProvider{
-		Name:  "gmail-threads",
-		URL:   serverURL,
-		Tool:  "search_threads",
-		Finds: "Emails",
+		Name: "gmail-threads",
+		URL:  serverURL,
+		Tool: "search_threads",
 		Args: func(q Query) map[string]any {
 			// The query is Gmail search syntax, in which plain words match
 			// anywhere in a message.

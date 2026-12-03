@@ -134,11 +134,6 @@ func mcpSearchOutput(page fedsearch.Page) habitat.NetworkHabitatMcpSearchOutput 
 		out.Backends[i] = habitat.NetworkHabitatMcpSearchBackend{
 			Id: string(b.ID), Kind: string(b.Kind), Name: b.Name, Status: string(b.Status),
 			Count: int64(b.Count), ElapsedMs: b.Elapsed.Milliseconds(), Cursor: b.Cursor,
-			Label: b.Label,
-			Source: habitat.NetworkHabitatMcpSearchSource{
-				Id: b.Source.ID, Name: b.Source.Name, Server: b.Source.Server,
-				Description: b.Source.Description, Connector: b.Source.Connector,
-			},
 		}
 		if b.Error != nil {
 			out.Backends[i].ErrorCode, out.Backends[i].Error = string(b.Error.Code), b.Error.Message

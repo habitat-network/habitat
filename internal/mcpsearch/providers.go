@@ -14,10 +14,9 @@ func DefaultProviders() []Provider {
 	return []Provider{
 		// https://developers.google.com/workspace/drive/api/reference/mcp/tools_list/search_files
 		&ToolProvider{
-			Name:  "google-drive-files",
-			URL:   mcpgateway.PresetURL(mcpgateway.PresetGoogleDrive),
-			Tool:  "search_files",
-			Finds: "Files",
+			Name: "google-drive-files",
+			URL:  mcpgateway.PresetURL(mcpgateway.PresetGoogleDrive),
+			Tool: "search_files",
 			Args: func(q Query) map[string]any {
 				return map[string]any{
 					"query":    "fullText contains " + driveQuote(q.Text),
@@ -32,10 +31,9 @@ func DefaultProviders() []Provider {
 		// https://docs.slack.dev/ai/slack-mcp-server/. Slack answers with a
 		// markdown report, which slackProvider splits into messages.
 		&slackProvider{&ToolProvider{
-			Name:  "slack-messages",
-			URL:   mcpgateway.PresetURL(mcpgateway.PresetSlack),
-			Tool:  "slack_search_public_and_private",
-			Finds: "Messages",
+			Name: "slack-messages",
+			URL:  mcpgateway.PresetURL(mcpgateway.PresetSlack),
+			Tool: "slack_search_public_and_private",
 			Args: func(q Query) map[string]any {
 				return map[string]any{"query": q.Text}
 			},

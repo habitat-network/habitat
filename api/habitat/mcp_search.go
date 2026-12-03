@@ -6,18 +6,16 @@ import "encoding/json"
 
 // NetworkHabitatMcpSearchBackend represents a backend object
 type NetworkHabitatMcpSearchBackend struct {
-	LexiconTypeID string                        `json:"$type"`
-	Count         int64                         `json:"count"`
-	Cursor        string                        `json:"cursor,omitempty"`
-	ElapsedMs     int64                         `json:"elapsedMs,omitempty"`
-	Error         string                        `json:"error,omitempty"`
-	ErrorCode     string                        `json:"errorCode,omitempty"`
-	Id            string                        `json:"id"`
-	Kind          string                        `json:"kind"`
-	Label         string                        `json:"label,omitempty"`
-	Name          string                        `json:"name"`
-	Source        NetworkHabitatMcpSearchSource `json:"source"`
-	Status        string                        `json:"status"`
+	LexiconTypeID string `json:"$type"`
+	Count         int64  `json:"count"`
+	Cursor        string `json:"cursor,omitempty"`
+	ElapsedMs     int64  `json:"elapsedMs,omitempty"`
+	Error         string `json:"error,omitempty"`
+	ErrorCode     string `json:"errorCode,omitempty"`
+	Id            string `json:"id"`
+	Kind          string `json:"kind"`
+	Name          string `json:"name"`
+	Status        string `json:"status"`
 }
 
 // MarshalJSON sets $type to "network.habitat.mcp.search#backend" before encoding.
@@ -75,22 +73,5 @@ type NetworkHabitatMcpSearchResult struct {
 func (t NetworkHabitatMcpSearchResult) MarshalJSON() ([]byte, error) {
 	t.LexiconTypeID = "network.habitat.mcp.search#result"
 	type alias NetworkHabitatMcpSearchResult
-	return json.Marshal(alias(t))
-}
-
-// NetworkHabitatMcpSearchSource represents a source object
-type NetworkHabitatMcpSearchSource struct {
-	LexiconTypeID string `json:"$type"`
-	Connector     string `json:"connector,omitempty"`
-	Description   string `json:"description,omitempty"`
-	Id            string `json:"id"`
-	Name          string `json:"name"`
-	Server        string `json:"server,omitempty"`
-}
-
-// MarshalJSON sets $type to "network.habitat.mcp.search#source" before encoding.
-func (t NetworkHabitatMcpSearchSource) MarshalJSON() ([]byte, error) {
-	t.LexiconTypeID = "network.habitat.mcp.search#source"
-	type alias NetworkHabitatMcpSearchSource
 	return json.Marshal(alias(t))
 }

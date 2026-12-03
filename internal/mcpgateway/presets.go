@@ -1,10 +1,6 @@
 package mcpgateway
 
-import (
-	"errors"
-	"maps"
-	"slices"
-)
+import "errors"
 
 // Preset names a known MCP connector. Adding one uses the connector's fixed
 // URL and auth type, and for an OAuth connector the client pear holds for it,
@@ -100,11 +96,6 @@ func (s *store) applyPreset(ns *NewServer) error {
 	}
 	ns.ClientID, ns.ClientSecret = client.ID, client.Secret
 	return nil
-}
-
-// Presets lists every known preset, sorted.
-func Presets() []Preset {
-	return slices.Sorted(maps.Keys(presetServers))
 }
 
 // PresetURL returns the fixed URL of a known preset's server, or "" for an

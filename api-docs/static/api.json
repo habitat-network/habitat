@@ -9190,51 +9190,12 @@
           "value": {}
         }
       },
-      "network.habitat.mcp.search.source": {
-        "type": "object",
-        "description": "A datasource configured for the org: Habitat's records, or one of the org's MCP servers.",
-        "required": [
-          "id",
-          "name"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "description": "Identifies the source within the org: records, or mcp: and the MCP server's id."
-          },
-          "name": {
-            "type": "string",
-            "description": "The source's configured name, such as the MCP server's name."
-          },
-          "server": {
-            "type": "string",
-            "description": "The MCP server's id (as in network.habitat.mcp.listServers), for an MCP source."
-          },
-          "description": {
-            "type": "string",
-            "description": "The source's configured description."
-          },
-          "connector": {
-            "type": "string",
-            "description": "The known connector the source is (see network.habitat.mcp.addServer's preset), matched by the server's URL, so a client can show its brand. Omitted for Habitat records and for a custom server.",
-            "enum": [
-              "google-drive",
-              "google-cloud",
-              "google-calendar",
-              "gmail",
-              "slack",
-              "github"
-            ]
-          }
-        }
-      },
       "network.habitat.mcp.search.backend": {
         "type": "object",
         "required": [
           "id",
           "kind",
           "name",
-          "source",
           "status",
           "count"
         ],
@@ -9254,13 +9215,6 @@
           "name": {
             "type": "string",
             "description": "Display name."
-          },
-          "source": {
-            "$ref": "#/components/schemas/network.habitat.mcp.search.source"
-          },
-          "label": {
-            "type": "string",
-            "description": "What the backend finds within its source, such as Messages or Files, to show next to the source's name."
           },
           "status": {
             "type": "string",

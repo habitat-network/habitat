@@ -51,38 +51,12 @@ type Backend interface {
 	Kind() Kind
 	// Name is a display name, such as "Slack messages".
 	Name() string
-	// Source is the configured datasource the backend searches, such as the
-	// org's Slack MCP server. Several backends (one per search tool) can
-	// share a source.
-	Source() Source
-	// Label says what the backend finds within its source, such as
-	// "Messages", for a client that shows it next to the source's name.
-	Label() string
 	// Search returns the backend's results for q, most relevant first by the
 	// backend's own ranking, and at most q.Limit of them. It blocks until the
 	// backend answers or ctx is done, runs as the caller, and returns only
 	// what the caller may read. Return an error wrapping [ErrNotConnected]
 	// when the caller has no usable connection to the backend.
 	Search(ctx context.Context, q Query) ([]Result, error)
-}
-
-// Source is a datasource configured for an org that backends search: Habitat
-// records, or one of the org's MCP servers.
-type Source struct {
-	// ID identifies the source within an org, such as "records" or
-	// "mcp:slack".
-	ID string `json:"id"`
-	// Name is the source's configured name, such as an MCP server's name.
-	Name string `json:"name"`
-	// Server is the MCP server's id, for a source that is one of the org's
-	// MCP servers.
-	Server string `json:"server,omitempty"`
-	// Description is the source's configured description, if any.
-	Description string `json:"description,omitempty"`
-	// Connector is the known connector the source is, such as "slack" (an
-	// mcpgateway preset), so a client can show its brand. Empty for a custom
-	// source.
-	Connector string `json:"connector,omitempty"`
 }
 
 // Resolver lists the backends of one kind that a caller can search in an org.
@@ -163,15 +137,10 @@ type BackendError struct {
 
 // BackendState is how one backend of a search stands.
 type BackendState struct {
-	ID   BackendID `json:"id"`
-	Kind Kind      `json:"kind"`
-	Name string    `json:"name"`
-	// Source is the datasource the backend searches. For a resolver that
-	// failed before listing its backends, it is named after the kind.
-	Source Source `json:"source"`
-	// Label says what the backend finds within its source.
-	Label  string `json:"label,omitempty"`
-	Status Status `json:"status"`
+	ID     BackendID `json:"id"`
+	Kind   Kind      `json:"kind"`
+	Name   string    `json:"name"`
+	Status Status    `json:"status"`
 	// Error is set for every status but pending and ok.
 	Error *BackendError `json:"error,omitempty"`
 	// Count is how many results the backend returned, once ok.

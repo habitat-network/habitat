@@ -33,20 +33,14 @@ func TestMcpSearchOutputMapsPage(t *testing.T) {
 			{
 				BackendState: fedsearch.BackendState{
 					ID: "records", Kind: "records", Name: "Habitat records",
-					Source: fedsearch.Source{ID: "records", Name: "Habitat"}, Label: "Records",
 					Status: fedsearch.StatusOK, Count: 1, Elapsed: 30 * time.Millisecond,
 				},
 				Cursor: "c1",
 			},
 			{BackendState: fedsearch.BackendState{
-				ID:   "mcp:slack/slack-messages",
-				Kind: "mcp",
-				Name: "slack",
-				Source: fedsearch.Source{
-					ID: "mcp:slack", Name: "slack", Server: "slack",
-					Description: "Team chat", Connector: "slack",
-				},
-				Label:  "Messages",
+				ID:     "mcp:slack/slack-messages",
+				Kind:   "mcp",
+				Name:   "slack",
 				Status: fedsearch.StatusError,
 				Error: &fedsearch.BackendError{
 					Code:    fedsearch.CodeUpstreamError,
@@ -72,16 +66,11 @@ func TestMcpSearchOutputMapsPage(t *testing.T) {
 		Backends: []habitat.NetworkHabitatMcpSearchBackend{
 			{
 				Id: "records", Kind: "records", Name: "Habitat records", Status: "ok",
-				Count: 1, ElapsedMs: 30, Cursor: "c1", Label: "Records",
-				Source: habitat.NetworkHabitatMcpSearchSource{Id: "records", Name: "Habitat"},
+				Count: 1, ElapsedMs: 30, Cursor: "c1",
 			},
 			{
 				Id: "mcp:slack/slack-messages", Kind: "mcp", Name: "slack", Status: "error",
-				ErrorCode: "upstream_error", Error: "rate limited", Label: "Messages",
-				Source: habitat.NetworkHabitatMcpSearchSource{
-					Id: "mcp:slack", Name: "slack", Server: "slack",
-					Description: "Team chat", Connector: "slack",
-				},
+				ErrorCode: "upstream_error", Error: "rate limited",
 			},
 		},
 		Cursor:  "next",

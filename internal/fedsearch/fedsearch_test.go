@@ -38,10 +38,6 @@ type fakeBackend struct {
 func (b *fakeBackend) ID() BackendID { return b.id }
 func (b *fakeBackend) Kind() Kind    { return "fake" }
 func (b *fakeBackend) Name() string  { return "Fake " + string(b.id) }
-func (b *fakeBackend) Label() string { return "Things" }
-func (b *fakeBackend) Source() Source {
-	return Source{ID: "fake:" + string(b.id), Name: "Fake " + string(b.id)}
-}
 
 func (b *fakeBackend) Search(ctx context.Context, q Query) ([]Result, error) {
 	if b.panics {
@@ -424,9 +420,6 @@ func TestServiceResumesAfterRestart(t *testing.T) {
 	require.Equal(t, []string{"1"}, titles(page.Results))
 	require.Equal(t, StatusError, statusOf(t, page, "hung").Status)
 	require.Equal(t, CodeInterrupted, statusOf(t, page, "hung").Error.Code)
-	require.Equal(t, Source{ID: "fake:hung", Name: "Fake hung"}, statusOf(t, page, "hung").Source,
-		"a backend's source survives a restart")
-	require.Equal(t, "Things", statusOf(t, page, "hung").Label)
 	require.Empty(t, page.Cursor)
 
 	_, err = restarted.Continue(ctx, "did:plc:someone-else", page.Backends[0].Cursor, 1, 0)

@@ -33,10 +33,6 @@ type fakeBackend struct {
 func (b *fakeBackend) ID() fedsearch.BackendID { return b.id }
 func (b *fakeBackend) Kind() fedsearch.Kind    { return "fake" }
 func (b *fakeBackend) Name() string            { return string(b.id) }
-func (b *fakeBackend) Label() string           { return "Things" }
-func (b *fakeBackend) Source() fedsearch.Source {
-	return fedsearch.Source{ID: string(b.id), Name: string(b.id)}
-}
 
 func (b *fakeBackend) Search(context.Context, fedsearch.Query) ([]fedsearch.Result, error) {
 	b.calls++
