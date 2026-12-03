@@ -16,8 +16,14 @@ function stub(env: Env, org: string) {
 // followOrg is called on a request made against org: it makes sure the
 // org's stream is running (catching D1 up first if it wasn't). Calls share
 // the org's single Durable Object, so there is one connection per org.
-export async function followOrg(env: Env, org: string): Promise<FollowState> {
-  return stub(env, org).follow(org);
+// A stream that just failed isn't started again for a while; retry starts
+// it regardless (see OrgStream.follow).
+export async function followOrg(
+  env: Env,
+  org: string,
+  retry = false,
+): Promise<FollowState> {
+  return stub(env, org).follow(org, retry);
 }
 
 // OrgStreams is the org streams as a service, for Effects: what requireOrg
@@ -29,6 +35,7 @@ export class OrgStreams extends Context.Service<
     // reached.
     readonly follow: (
       org: string,
+      options?: { readonly retry?: boolean },
     ) => Effect.Effect<FollowState, Cause.UnknownError>;
     // awaitRecord waits for uri to be indexed at cid (or deleted when cid
     // is null), answering false when it wasn't in time.
@@ -44,7 +51,8 @@ export class OrgStreams extends Context.Service<
     Effect.gen(function* () {
       const env = yield* AppEnv;
       return OrgStreams.of({
-        follow: (org) => Effect.tryPromise(() => followOrg(env, org)),
+        follow: (org, options) =>
+          Effect.tryPromise(() => followOrg(env, org, options?.retry)),
         awaitRecord: (org, uri, cid) =>
           Effect.tryPromise(() => stub(env, org).awaitRecord(org, uri, cid)),
       });

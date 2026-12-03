@@ -274,9 +274,15 @@ it("says when D1 may be behind: the catch-up failed", async () => {
   snapshotStatus = 400;
   expect(await followOrg(env, ORG)).toBe("behind");
   expect(socket).toBeUndefined();
-  // The failed run is dropped, so the next request tries again.
+  expect(snapshotUrls).toHaveLength(1);
+  // The next request doesn't redo the failing catch-up (a refused session
+  // costs a token refresh on each try): it answers at once.
   snapshotStatus = 200;
-  expect(await followOrg(env, ORG)).toBe("live");
+  expect(await followOrg(env, ORG)).toBe("behind");
+  expect(snapshotUrls).toHaveLength(1);
+  // Connecting the group again starts it regardless.
+  expect(await followOrg(env, ORG, true)).toBe("live");
+  expect(snapshotUrls).toHaveLength(2);
 }, 30_000);
 
 it("clears a keepalive alarm left by the previous version", async () => {

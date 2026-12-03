@@ -283,8 +283,9 @@ const connectOrg = Effect.fn("connectOrg")(function* (
       connectedBy: member,
     }),
   );
+  // A stream that failed on the group's earlier session starts again now.
   yield* streams
-    .follow(org)
+    .follow(org, { retry: true })
     .pipe(Effect.catch((e) => Effect.logWarning("following group failed", e)));
 });
 

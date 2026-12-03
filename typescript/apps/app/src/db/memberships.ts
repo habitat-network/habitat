@@ -65,6 +65,19 @@ export async function upsertMembership(
   await upsertMembershipStatement(db, row);
 }
 
+// deleteMembership removes memberDid's row in orgDid.
+export async function deleteMembership(
+  db: Db,
+  orgDid: string,
+  memberDid: string,
+): Promise<void> {
+  await db
+    .delete(memberships)
+    .where(
+      and(eq(memberships.orgDid, orgDid), eq(memberships.memberDid, memberDid)),
+    );
+}
+
 // reconcileMemberships makes a member's rows equal the groups pear confirmed
 // for them: the bootstrap at sign-in, before (and alongside) the syncer
 // keeping them current.

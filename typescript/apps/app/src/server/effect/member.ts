@@ -5,9 +5,11 @@ import type { AppSessionData } from "@/server/session";
 import { NotAMember, NotSignedIn } from "./errors";
 import {
   connectedOrgNames,
+  deleteMembership,
   isMemberOf,
   orgsOf,
   reconcileMemberships,
+  upsertMembership,
 } from "@/db";
 import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable } from "@/server/spaceReads";
@@ -35,11 +37,39 @@ export const currentMember = Effect.gen(function* () {
   return session.data.did as DidString;
 });
 
+// membershipIn reads did's own membership record in org's org.atgrp members
+// space, which the group writes and is the authority on whether did belongs
+// to it: null when there is none (never a member, left, or removed) or did
+// may not read it. Any other failure (the group's host down) must not read
+// as "not a member", so it fails.
+const membershipIn = Effect.fn("membershipIn")(function* (
+  did: DidString,
+  org: string,
+) {
+  const space = atgrp.membersSpace(org);
+  const value = yield* readRepoRecordIfReadable(
+    did,
+    space,
+    org,
+    atgrp.MEMBERSHIP_COLLECTION,
+    did,
+  );
+  if (value === undefined) return null;
+  const roles = (value as { roles?: unknown }).roles;
+  return {
+    orgDid: org,
+    space,
+    roles: Array.isArray(roles)
+      ? roles.filter((x): x is string => typeof x === "string")
+      : [],
+  };
+});
+
 // confirmedMemberships asks pear which groups did belongs to, with the
 // roles it holds in each. pear's listSpaces returns every members space the
 // member ever wrote into, which includes groups they've left or been removed
-// from, so each candidate is confirmed by reading the member's own
-// membership record in the group's org.atgrp members space.
+// from, so each candidate is confirmed by its membership record
+// (membershipIn).
 const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
   did: DidString,
 ) {
@@ -54,30 +84,7 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
   ];
   const found = yield* Effect.forEach(
     candidates,
-    (org) =>
-      readRepoRecordIfReadable(
-        did,
-        atgrp.membersSpace(org),
-        org,
-        atgrp.MEMBERSHIP_COLLECTION,
-        did,
-      ).pipe(
-        // No record for them, or no access: not a member. Any other
-        // failure (the group's host down) must not read as "left every
-        // group", so it fails.
-        Effect.map((value) => {
-          const roles = (value as { roles?: unknown } | undefined)?.roles;
-          return value === undefined
-            ? null
-            : {
-                orgDid: org,
-                space: atgrp.membersSpace(org),
-                roles: Array.isArray(roles)
-                  ? roles.filter((x): x is string => typeof x === "string")
-                  : [],
-              };
-        }),
-      ),
+    (org) => membershipIn(did, org),
     { concurrency: 8 },
   );
   return found.filter((f) => f !== null);
@@ -137,7 +144,10 @@ export const myOrgs = Effect.fn("myOrgs")(function* () {
 // trusted only when the stream is "live". When it may be behind (the
 // catch-up failed or is slow), the group isn't connected (no stream keeps
 // its rows current, so a removed member would stay in them forever), or the
-// member isn't in it (joined since the last sync), pear is asked instead.
+// member isn't in it (joined since the last sync), the member's membership
+// record in this one group is read instead, and its row brought in line.
+// That read is in the group's members space, so the space credential it
+// mints is the one the function's own roster and role reads reuse.
 export const requireOrg = Effect.fn("requireOrg")(function* (org: string) {
   const did = yield* currentMember;
   const db = yield* Database;
@@ -154,10 +164,17 @@ export const requireOrg = Effect.fn("requireOrg")(function* (org: string) {
   const synced =
     state === "live" && (yield* Effect.promise(() => isMemberOf(db, org, did)));
   if (!synced) {
-    const orgs = yield* refreshMemberships();
-    if (!orgs.includes(org as DidString)) {
-      return yield* new NotAMember({ org });
-    }
+    const found = yield* membershipIn(did, org);
+    yield* Effect.promise(() =>
+      found
+        ? upsertMembership(db, {
+            orgDid: org,
+            memberDid: did,
+            roles: found.roles,
+          })
+        : deleteMembership(db, org, did),
+    );
+    if (!found) return yield* new NotAMember({ org });
   }
   return { did, org: org as DidString };
 });

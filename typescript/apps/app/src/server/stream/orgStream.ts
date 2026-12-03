@@ -30,6 +30,13 @@ const IDLE_MS = 5 * 60_000;
 // whatever D1 already has. The catch-up itself isn't cut short.
 const CATCH_UP_WAIT_MS = 10_000;
 
+// How long after a stream fails to start (its session refused, pear down)
+// follow() answers "behind" at once rather than starting it again. Without it
+// every request against the org redoes the failing catch-up (a refused
+// session costs a token refresh and its discovery, ~0.5s) before falling
+// back.
+const RETRY_AFTER_MS = 60_000;
+
 // What follow() found: "live" once D1 is caught up to the stream's tip,
 // "behind" if the catch-up failed or is still running after
 // CATCH_UP_WAIT_MS (D1 may be stale), "unconnected" for an org this
@@ -50,16 +57,21 @@ export class OrgStream extends DurableObject<Env> {
   private org: string | undefined;
   private run: Run | undefined;
   private lastUsed = 0;
+  // Until when a failed stream isn't started again (see RETRY_AFTER_MS).
+  private failedUntil = 0;
 
   // follow makes sure org's stream is running, and waits (up to
   // CATCH_UP_WAIT_MS) for the catch-up. Idempotent: callers share one run.
-  async follow(org: string): Promise<FollowState> {
+  // A stream that failed in the last RETRY_AFTER_MS answers "behind" without
+  // starting again, unless retry is set (the group was just connected).
+  async follow(org: string, retry = false): Promise<FollowState> {
     if (this.org && this.org !== org) {
       throw new Error(`OrgStream for ${this.org} asked to follow ${org}`);
     }
     this.org = org;
     this.touch();
     if (!this.run) {
+      if (!retry && Date.now() < this.failedUntil) return "behind";
       if (!(await isConnectedOrg(getDb(this.env), org))) return "unconnected";
       // Another call may have started it while D1 was read.
       this.run ??= this.start(org);
@@ -120,8 +132,9 @@ export class OrgStream extends DurableObject<Env> {
   }
 
   // stopStream closes the stream now, as the idle timeout does. The next
-  // follow() catches up again.
+  // follow() catches up again, even after a failure.
   async stopStream(): Promise<void> {
+    this.failedUntil = 0;
     const run = this.run;
     this.run = undefined;
     if (run) await Effect.runPromise(Fiber.interrupt(run.fiber));
@@ -145,6 +158,11 @@ export class OrgStream extends DurableObject<Env> {
           Effect.sync(() => {
             if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
               console.warn("[orgStream] stream stopped", org, exit.cause);
+              // One that never caught up can't start (its session refused,
+              // say); one that dropped after starts again on the next call.
+              if (!Deferred.isDoneUnsafe(caughtUp)) {
+                this.failedUntil = Date.now() + RETRY_AFTER_MS;
+              }
             }
             // Unfinished waiters learn the stream is over.
             const stopped = Exit.isFailure(exit)
