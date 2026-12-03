@@ -19,8 +19,12 @@ const (
 	clientKeyID = "habitat"
 )
 
-// Scopes are what pear asks of a member's PDS.
-var Scopes = []string{"atproto", "transition:generic"}
+// Scopes are what pear asks of a member's PDS. Pear signs members in at their
+// PDS only to learn who they are (for example, the creator of a new group), so
+// it asks for "atproto" alone: the session proves the account's DID and grants
+// no repo writes or rpc: methods. Apps that act in a member's repo sign the
+// member in at their PDS themselves, with their own scopes.
+var Scopes = []string{"atproto"}
 
 // Config configures pear's atproto OAuth client.
 type Config struct {
