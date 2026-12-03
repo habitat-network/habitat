@@ -64,21 +64,12 @@ type FGA struct {
 //
 // goose providers include every Go migration registered globally with
 // goose.AddMigrationContext unless told not to, and pear's migrations register
-// themselves that way. Without WithDisableGlobalRegistry, this provider ran
-// pear's Go migrations against the shared database and recorded them in
-// fga_goose_db_version, so a pear migration merged with an older version than
-// one already deployed failed FGA startup as an out-of-order migration.
-//
-// Databases set up before that fix still hold pear's versions in
-// fga_goose_db_version, all far above OpenFGA's own (1, 2, ...). goose ignores
-// recorded versions it has no migration for, but a later OpenFGA upgrade would
-// add versions below them, so out-of-order migrations are allowed here: OpenFGA
-// numbers its migrations in sequence, so this only lets those new ones apply.
+// themselves that way, so without WithDisableGlobalRegistry this provider ran
+// pear's Go migrations against the shared database.
 func migrationOptions() []goose.ProviderOption {
 	return []goose.ProviderOption{
 		goose.WithTableName("fga_goose_db_version"),
 		goose.WithDisableGlobalRegistry(true),
-		goose.WithAllowOutofOrder(true),
 	}
 }
 

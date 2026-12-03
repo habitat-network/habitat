@@ -115,27 +115,3 @@ func TestDialectOfPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, goose.DialectPostgres, dialect)
 }
-
-func TestUpAppliesOutOfOrderMigrations(t *testing.T) {
-	db := newSqlite(t)
-	create := func(table string) *fstest.MapFile {
-		return &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE " + table +
-			" (id INTEGER PRIMARY KEY);\n\n-- +goose Down\nDROP TABLE " + table + ";\n")}
-	}
-	require.NoError(t, Up(t.Context(), db, fstest.MapFS{
-		"20260101000000_a.sql": create("a"),
-		"20260103000000_c.sql": create("c"),
-	}))
-
-	// A branch merged after 20260103000000 deployed brings an older version.
-	// It is applied, along with anything newer, instead of failing startup.
-	require.NoError(t, Up(t.Context(), db, fstest.MapFS{
-		"20260101000000_a.sql": create("a"),
-		"20260102000000_b.sql": create("b"),
-		"20260103000000_c.sql": create("c"),
-		"20260104000000_d.sql": create("d"),
-	}))
-	for _, table := range []string{"a", "b", "c", "d"} {
-		require.True(t, db.Migrator().HasTable(table), table)
-	}
-}
