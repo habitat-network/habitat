@@ -24,7 +24,7 @@ export async function searchActorsTypeahead(
     signal?: AbortSignal;
   } = {},
 ): Promise<Actor[]> {
-  const query = q.trim().replace(/^@/, "");
+  const query = q.trim();
   if (!query) return [];
   const params = new URLSearchParams({ q: query, limit: String(limit) });
   const resolve = looksResolvable(query)

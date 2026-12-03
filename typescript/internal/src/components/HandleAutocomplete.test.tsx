@@ -98,9 +98,26 @@ describe("HandleAutocomplete", () => {
   it("keeps a typed handle that matches no suggestion", async () => {
     render(<Harness />);
     type("zed.example.com");
-    await screen.findByText(/No matching accounts/);
+    await waitFor(() => expect(resolves).toEqual(["zed.example.com"]));
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Searching")).toBeNull(),
+    );
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(input().value).toBe("zed.example.com");
-    expect(resolves).toEqual(["zed.example.com"]);
+  });
+
+  it("says when nothing matches a partial query", async () => {
+    render(<Harness />);
+    type("zz");
+    await screen.findByText(/No matching accounts/);
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("leaves out the account whose handle is already typed", async () => {
+    render(<Harness />);
+    type("alice.test");
+    await screen.findByText("alex.test");
+    expect(screen.queryByText("Alice")).toBeNull();
   });
 
   it("shows an error when the typeahead fails, and keeps the input", async () => {
@@ -110,6 +127,7 @@ describe("HandleAutocomplete", () => {
     render(<Harness />);
     type("al");
     await screen.findByText(/Couldn't load suggestions/);
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(input().value).toBe("al");
   });
 });

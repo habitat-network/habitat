@@ -4,11 +4,9 @@ import type { ComponentProps } from "react";
 import {
   Autocomplete,
   AutocompleteContent,
-  AutocompleteEmpty,
   AutocompleteInput,
   AutocompleteItem,
   AutocompleteList,
-  AutocompleteStatus,
 } from "./ui/autocomplete";
 import { Spinner } from "./ui/spinner";
 import { UserAvatar } from "./UserAvatar";
@@ -33,6 +31,11 @@ type HandleAutocompleteProps = {
 // actorValue is what picking an actor puts in the input.
 const actorValue = (a: Actor) => a.handle ?? a.did;
 
+// looksComplete is whether q reads as a whole handle or DID, which needs no
+// suggestion to be invited.
+const looksComplete = (q: string) =>
+  q.startsWith("did:") || /^[^.\s]+(\.[^.\s]+)+$/.test(q);
+
 // HandleAutocomplete is a handle input that suggests accounts from bsky's
 // actor typeahead as you type. It stays a plain text field: a handle or DID
 // typed in full works without picking a suggestion.
@@ -42,7 +45,7 @@ export function HandleAutocomplete({
   identityResolverUrl,
   ...inputProps
 }: HandleAutocompleteProps) {
-  const query = value.trim().replace(/^@/, "");
+  const query = value.trim();
   const debounced = useDebounce(query, DEBOUNCE_MS);
   const {
     data: suggestions = [],
@@ -57,10 +60,27 @@ export function HandleAutocomplete({
     retry: false,
   });
   // Suggestions for an older query are hidden until the current one lands,
-  // so the list never offers accounts that don't match what's typed.
+  // so the list never offers accounts that don't match what's typed. An
+  // account whose handle is already typed in full is left out: there's
+  // nothing left to pick.
   const pending = query.length > 0 && (query !== debounced || isFetching);
-  const items = pending || isError ? [] : suggestions;
-  const status = !query ? null : pending ? "loading" : isError ? "error" : null;
+  const items =
+    pending || isError
+      ? []
+      : suggestions.filter((a) => actorValue(a) !== query);
+  // The popup only opens when there's something to pick. While it's open,
+  // the rest of the dialog is hidden from assistive tech and partly covered,
+  // so loading, empty and error states show inline instead, and a typed
+  // handle can be submitted straight away.
+  const hint = !query
+    ? null
+    : pending
+      ? null
+      : isError
+        ? "Couldn't load suggestions. You can still type a full handle."
+        : items.length === 0 && !looksComplete(query)
+          ? "No matching accounts. You can still type a full handle or DID."
+          : null;
 
   return (
     <Autocomplete
@@ -70,24 +90,22 @@ export function HandleAutocomplete({
       onValueChange={(v) => onValueChange(v)}
       itemToStringValue={actorValue}
     >
-      <AutocompleteInput autoComplete="off" {...inputProps} />
-      {query && (
+      <div className="relative">
+        <AutocompleteInput autoComplete="off" {...inputProps} />
+        {pending && (
+          <Spinner
+            aria-label="Searching"
+            className="text-muted-foreground absolute top-1/2 right-3 -translate-y-1/2"
+          />
+        )}
+      </div>
+      {hint && (
+        <p role="status" className="text-muted-foreground px-3 text-xs">
+          {hint}
+        </p>
+      )}
+      {items.length > 0 && (
         <AutocompleteContent>
-          <AutocompleteStatus>
-            {status === "loading" && (
-              <>
-                <Spinner aria-hidden />
-                Searching…
-              </>
-            )}
-            {status === "error" &&
-              "Couldn't load suggestions. You can still type a full handle."}
-          </AutocompleteStatus>
-          {!status && (
-            <AutocompleteEmpty>
-              No matching accounts. You can still type a full handle or DID.
-            </AutocompleteEmpty>
-          )}
           <AutocompleteList>
             {(actor: Actor) => (
               <AutocompleteItem key={actor.did} value={actor}>

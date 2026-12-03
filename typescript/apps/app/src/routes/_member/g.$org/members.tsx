@@ -362,9 +362,8 @@ function RevokeButton({ org, id }: { org: string; id: string }) {
 
 type InviteFormValues = { invitee: string };
 
-// inviteeOf is the handle or DID to invite. A leading "@" is dropped, since
-// people often type handles that way.
-const inviteeOf = (v: InviteFormValues) => v.invitee.trim().replace(/^@/, "");
+// inviteeOf is the handle or DID to invite.
+const inviteeOf = (v: InviteFormValues) => v.invitee.trim();
 
 // InviteDialog invites someone. An invite carries no roles: they join with
 // the group's default roles.
