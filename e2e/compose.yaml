@@ -162,6 +162,10 @@ services:
       PDS_DATA_DIRECTORY: /pds
       PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
       PDS_DID_PLC_URL: http://plc:2582
+      # Every lexicon (space types, permission sets) resolves from the test
+      # bed's own authority account, which publishes this checkout's lexicons/
+      # (harness/lexicons.ts; the DID is fixed by its key), not through DNS.
+      PDS_LEXICON_AUTHORITY_DID: did:plc:zxl3d3wqblzzfduckntf6eoa
       PDS_SERVICE_HANDLE_DOMAINS: .pds.habitat-e2e.dev
       PDS_INVITE_REQUIRED: "false"
       PDS_RATE_LIMITS_ENABLED: "false"

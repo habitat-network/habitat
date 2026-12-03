@@ -219,6 +219,12 @@ importers:
 
   e2e:
     devDependencies:
+      '@atproto/crypto':
+        specifier: 'catalog:'
+        version: 0.5.9
+      '@atproto/lex-cbor':
+        specifier: ^0.1.11
+        version: 0.1.11
       '@playwright/test':
         specifier: ^1.60.0
         version: 1.65.2

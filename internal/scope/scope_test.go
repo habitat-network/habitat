@@ -423,3 +423,25 @@ func TestScopeWritesIn(t *testing.T) {
 	}
 	require.True(t, All().WritesIn(forum))
 }
+
+func TestScopeHabitatPermissionSets(t *testing.T) {
+	doc := spaceURI(group, "network.habitat.docs", "d1")
+	drop := spaceURI(group, "network.habitat.drop", "f1")
+	comments := spaceURI(group, "network.habitat.docs.comments", "d1")
+
+	groupSet := Granted([]string{"include:network.habitat.authGroup"}, group)
+	require.True(t, groupSet.AllowsRecord(drop, "network.habitat.drop.file", ActionCreate))
+	require.True(t, groupSet.AllowsRecord(doc, "network.habitat.docs.markdown", ActionUpdate))
+	require.True(t, groupSet.AllowsManage(drop, ActionCreate))
+	require.True(t, groupSet.Allows(RPC{Method: "network.habitat.mcp.listServers", Aud: Any}))
+	require.False(t, groupSet.AllowsRecord(doc, "network.habitat.drop.file", ActionCreate))
+
+	member := Granted([]string{"include:network.habitat.authMember"}, alice)
+	require.True(t, member.AllowsRecord(comments, "network.habitat.docs.comment", ActionCreate))
+	require.True(t, member.AllowsRecord(doc, "network.habitat.docs.crdt", ActionUpdate))
+	listRelations := RPC{Method: "network.habitat.relationship.listRelations", Aud: Any}
+	require.True(t, member.Allows(listRelations))
+	require.False(t, member.AllowsRecord(doc, "network.habitat.docs.markdown", ActionUpdate))
+	require.False(t, member.AllowsRecord(drop, "network.habitat.drop.file", ActionCreate))
+	require.False(t, member.AllowsManage(doc, ActionCreate))
+}
