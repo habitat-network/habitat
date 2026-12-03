@@ -10,7 +10,7 @@ import {
 } from "@/server/effect/member";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { connectFlow } from "@/server/fns/auth";
+import { connectFlow } from "@/server/authorize";
 import { Habitat } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import {
