@@ -34,3 +34,4 @@ export * from "./bubble";
 export * from "./message";
 export * from "./message-scroller";
 export * from "./code-block";
+export * from "./accordion";

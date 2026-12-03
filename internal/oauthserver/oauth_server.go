@@ -814,8 +814,11 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		c, _ := requester.GetClient().(clientDisplay)
+		described, spaceTypes := scope.Describe(scopes)
 		httpx.WriteJSON(ctx, w, map[string]any{
 			"scopes":     scopes,
+			"described":  described,
+			"spaceTypes": spaceTypes,
 			"clientId":   requester.GetClient().GetID(),
 			"clientName": c.displayName(),
 			"clientUri":  c.displayURI(),

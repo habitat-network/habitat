@@ -151,11 +151,27 @@ func expandSpace(perm auth.Permission, self syntax.DID) []Scope {
 // permissionSets and declaredCollections come from the lexicons bundled with
 // Habitat (org.atgrp's and Habitat's own network.habitat ones): the permission
 // sets include: scopes name, and the collections each space type declares.
-var permissionSets, declaredCollections = loadDeclarations()
+// permissionSetInfo and spaceTitles keep their display text for [Describe].
+var (
+	bundled             = loadDeclarations()
+	permissionSets      = bundled.sets
+	declaredCollections = bundled.collections
+)
 
-func loadDeclarations() (map[string][]lexicon.SchemaPermission, map[string][]string) {
-	sets := make(map[string][]lexicon.SchemaPermission)
-	collections := make(map[string][]string)
+type declarations struct {
+	sets        map[string][]lexicon.SchemaPermission
+	collections map[string][]string
+	setInfo     map[string]lexicon.SchemaPermissionSet
+	spaceTitles map[string]string
+}
+
+func loadDeclarations() declarations {
+	d := declarations{
+		sets:        make(map[string][]lexicon.SchemaPermission),
+		collections: make(map[string][]string),
+		setInfo:     make(map[string]lexicon.SchemaPermissionSet),
+		spaceTitles: make(map[string]string),
+	}
 	for _, bundle := range []fs.FS{lexicons.AtgrpPermissions, lexicons.HabitatPermissions} {
 		err := fs.WalkDir(bundle, ".", func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
@@ -169,20 +185,24 @@ func loadDeclarations() (map[string][]lexicon.SchemaPermission, map[string][]str
 				ID   string `json:"id"`
 				Defs struct {
 					Main struct {
-						Type        string                     `json:"type"`
-						Permissions []lexicon.SchemaPermission `json:"permissions"`
-						Collections []string                   `json:"collections"`
+						lexicon.SchemaPermissionSet
+						Collections []string `json:"collections"`
 					} `json:"main"`
 				} `json:"defs"`
 			}
 			if err := json.Unmarshal(raw, &doc); err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}
-			switch doc.Defs.Main.Type {
+			main := doc.Defs.Main
+			switch main.Type {
 			case "permission-set":
-				sets[doc.ID] = doc.Defs.Main.Permissions
+				d.sets[doc.ID] = main.Permissions
+				d.setInfo[doc.ID] = main.SchemaPermissionSet
 			case "space":
-				collections[doc.ID] = doc.Defs.Main.Collections
+				d.collections[doc.ID] = main.Collections
+				if main.Title != nil {
+					d.spaceTitles[doc.ID] = *main.Title
+				}
 			default:
 				return fmt.Errorf("unexpected permission declaration %s", doc.ID)
 			}
@@ -192,5 +212,5 @@ func loadDeclarations() (map[string][]lexicon.SchemaPermission, map[string][]str
 			panic(err)
 		}
 	}
-	return sets, collections
+	return d
 }
