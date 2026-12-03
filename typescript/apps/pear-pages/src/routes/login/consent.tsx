@@ -10,12 +10,24 @@ import {
   Separator,
 } from "internal/components/ui";
 import { pageTitle } from "@/components/Brand";
+import { ScopeAccordion } from "@/components/ScopeAccordion";
+import {
+  fallbackDescribed,
+  sectionsFor,
+  signsIn,
+  type DescribedScope,
+  type SpaceTypes,
+} from "@/components/scopes";
 import { createFileRoute } from "@tanstack/react-router";
-import { ChevronDown, ShieldAlert } from "lucide-react";
-import { useState } from "react";
+import { ChevronDown, ShieldAlert, UserRound } from "lucide-react";
+import { useMemo, useState } from "react";
 
 type ConsentInfo = {
   scopes: string[];
+  // described and spaceTypes resolve the scopes for display; see
+  // scope.Describe.
+  described?: DescribedScope[];
+  spaceTypes?: SpaceTypes;
   clientId: string;
   clientName: string;
   clientUri: string;
@@ -44,52 +56,11 @@ function hostname(uri: string): string | undefined {
   }
 }
 
-// humanizeScope turns a Habitat OAuth scope string into a short human
-// readable label and, when useful, a longer description — the same role the
-// atproto PDS OAuth consent screen's scope descriptions play, translating
-// wire-format scopes (e.g. "space:org.atgrp.space?action=create") into
-// something a person can decide about.
-function humanizeScope(scope: string): { title: string; description: string } {
-  if (scope === "atproto") {
-    return {
-      title: "Your atproto account",
-      description: "Sign in and act as you.",
-    };
-  }
-
-  const [resource, rest] = scope.split(/:(.*)/s);
-  if (resource && rest !== undefined) {
-    const [namespace, query] = rest.split("?");
-    const actions = query
-      ? Array.from(new URLSearchParams(query).getAll("action"))
-      : [];
-
-    const resourceLabel = resource === "space" ? "your spaces" : resource;
-    const namespaceLabel =
-      !namespace || namespace === "*"
-        ? undefined
-        : (namespace.split(".").pop() ?? namespace);
-
-    const actionsLabel = actions.length
-      ? actions.map((a) => a[0].toUpperCase() + a.slice(1)).join(" and ")
-      : "Full access to";
-
-    return {
-      title: namespaceLabel
-        ? `${actionsLabel} ${namespaceLabel} records`
-        : `${actionsLabel} ${resourceLabel}`,
-      description: namespaceLabel
-        ? `${actionsLabel} records of type "${namespace}" in ${resourceLabel}.`
-        : `${actionsLabel} ${resourceLabel}.`,
-    };
-  }
-
-  return { title: scope, description: "" };
-}
-
 function ConsentPage() {
   const {
     scopes,
+    described,
+    spaceTypes,
     clientId,
     clientName,
     clientUri,
@@ -98,6 +69,11 @@ function ConsentPage() {
     policyUri,
   } = Route.useLoaderData();
   const [showDetails, setShowDetails] = useState(false);
+  const describedScopes = described ?? fallbackDescribed(scopes);
+  const sections = useMemo(
+    () => sectionsFor(describedScopes),
+    [describedScopes],
+  );
 
   const displayName = clientName || hostname(clientId) || clientId;
   const idHost = hostname(clientId);
@@ -139,17 +115,22 @@ function ConsentPage() {
             {displayName} is asking for permission to:
           </p>
 
-          <ul className="flex flex-col gap-2">
-            {scopes.map((s: string) => {
-              const { title } = humanizeScope(s);
-              return (
-                <li key={s} className="flex items-start gap-2 text-sm">
-                  <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-foreground/50" />
-                  {title}
-                </li>
-              );
-            })}
-          </ul>
+          {signsIn(describedScopes) && (
+            <div className="flex items-center gap-3 px-4 text-sm">
+              <UserRound
+                className="size-5 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">Your account</span>
+                <span className="text-xs text-muted-foreground">
+                  Identify you by your account.
+                </span>
+              </div>
+            </div>
+          )}
+
+          <ScopeAccordion sections={sections} spaceTypes={spaceTypes ?? {}} />
 
           {(tosUri || policyUri) && (
             <p className="text-xs text-muted-foreground">
