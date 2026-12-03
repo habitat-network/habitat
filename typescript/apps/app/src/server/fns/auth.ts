@@ -82,11 +82,12 @@ export const startGroupConnect = createServerFn({ method: "POST" })
           org,
           "Only an admin of this group can connect it. Ask an admin to connect it.",
         );
-        return yield* authorize(org, {
+        const { redirectUrl } = yield* authorize(org, {
           kind: "org",
           orgDid: org,
           memberDid: did,
         });
+        return { redirectUrl: withLoginHint(redirectUrl, did) };
       }),
     ),
   );
@@ -112,11 +113,12 @@ export const startCreateGroup = createServerFn({ method: "POST" }).handler(() =>
 );
 
 // withLoginHint names the signed-in member on the authorize URL, so pear's
-// create-group page prefills them as the creator instead of asking for their
-// handle again. The OAuth client can't put it in the pushed request: it sets
-// login_hint only from the account it resolved, and a group create starts
-// from pear's URL because the group doesn't exist yet. It is only a prefill;
-// pear still signs the member in as themselves.
+// create-group and group sign-in pages fill them in as the one signing in
+// instead of asking for their handle again. The OAuth client can't put it
+// in the pushed request: it sets login_hint only from the account it
+// resolved, which is the group for a connect, and a group create starts
+// from pear's URL because the group doesn't exist yet. pear still signs the
+// member in as themselves.
 function withLoginHint(redirectUrl: string, did: string): string {
   const url = new URL(redirectUrl);
   url.searchParams.set("login_hint", did);

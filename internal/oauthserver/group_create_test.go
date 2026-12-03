@@ -34,15 +34,22 @@ const testCreator = syntax.DID("did:web:example.did.com")
 
 // fakeCreator creates testGroup with its creator as the one member, who
 // holds whatever they ask for, unless its handle is taken.
+// takenLater is taken by the time CreateGroup runs, as if someone else took
+// it while the creator was signing in.
 type fakeCreator struct {
-	taken   string
-	created []atgrp.CreateGroupInput
+	taken      string
+	takenLater string
+	created    []atgrp.CreateGroupInput
+}
+
+func (f *fakeCreator) GroupHandleAvailable(_ context.Context, handle string) (bool, error) {
+	return handle != f.taken, nil
 }
 
 func (f *fakeCreator) CreateGroup(
 	_ context.Context, in atgrp.CreateGroupInput,
 ) (syntax.DID, error) {
-	if in.Handle == f.taken {
+	if in.Handle == f.taken || in.Handle == f.takenLater {
 		return "", hive.ErrNotCreated
 	}
 	f.created = append(f.created, in)
@@ -81,8 +88,40 @@ type createGroupRun struct {
 	// token is the access token the client got, if any.
 	token  string
 	server *OAuthServer
-	// prefilled is the creator the create-group page was told to prefill.
-	prefilled string
+	// prefilled is the creator the create-group page was told to prefill,
+	// and prefillFixed whether it may change it.
+	prefilled    string
+	prefillFixed bool
+	// sentBack is the create-group page pear sent the browser back to, if
+	// it did.
+	sentBack *createGroupPage
+	// groupsAtSignIn is how many groups existed when the creator was sent to
+	// sign in, if they were.
+	groupsAtSignIn int
+	signedIn       bool
+}
+
+// createGroupPage is what GET /oauth/create-group describes.
+type createGroupPage struct {
+	Creator      string
+	CreatorFixed bool
+	Form         map[string]string
+	Error        *formError
+}
+
+// signInRecorder notes how many groups existed when a sign-in started.
+type signInRecorder struct {
+	*login_testutil.PassthroughProvider
+	creator *fakeCreator
+	run     *createGroupRun
+}
+
+func (p signInRecorder) Authorize(
+	ctx context.Context, loginHint string,
+) (string, string, string, error) {
+	p.run.signedIn = true
+	p.run.groupsAtSignIn = len(p.creator.created)
+	return p.PassthroughProvider.Authorize(ctx, loginHint)
 }
 
 // runCreateGroup drives an authorization request with prompt=create, and
@@ -97,9 +136,10 @@ func runCreateGroup(
 	key, err := encrypt.ParseKey(secret)
 	require.NoError(t, err)
 	pds := login_testutil.NewPassthroughProvider(t)
+	run := &createGroupRun{}
 	oauthServer, err := NewOAuthServer(
 		key,
-		&login.Router{Pds: pds},
+		&login.Router{Pds: signInRecorder{pds, creator, run}},
 		pdsoauth.NewDummyDirectory("http://pds.url"),
 		dbtestutil.NewDB(t, Models()),
 		keyval_testutil.New(t),
@@ -113,7 +153,6 @@ func runCreateGroup(
 	)
 	require.NoError(t, err)
 
-	var prefilled string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/oauth/authorize":
@@ -124,15 +163,21 @@ func runCreateGroup(
 			oauthServer.HandleToken(w, r)
 		case createGroupPath:
 			// The pear-pages create-group page: describe the client, then
-			// submit the form.
+			// submit the form, unless pear sent the page back with an error.
 			get := httptest.NewRequest(http.MethodGet, "/oauth/create-group", http.NoBody)
 			get.AddCookie(r.Cookies()[0])
 			rec := httptest.NewRecorder()
 			oauthServer.HandleCreateGroup(rec, get)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-			var described struct{ Creator string }
+			var described createGroupPage
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &described))
-			prefilled = described.Creator
+			if described.Error != nil {
+				run.sentBack = &described
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			run.prefilled = described.Creator
+			run.prefillFixed = described.CreatorFixed
 			post := httptest.NewRequest(
 				http.MethodPost, "/oauth/create-group", strings.NewReader(form.Encode()),
 			)
@@ -161,7 +206,6 @@ func runCreateGroup(
 		},
 		Scopes: []string{"atproto"},
 	}
-	var token string
 	client := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/client-metadata.json":
@@ -178,7 +222,7 @@ func runCreateGroup(
 				ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(verifier),
 			)
 			require.NoError(t, err)
-			token = tok.AccessToken
+			run.token = tok.AccessToken
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -197,13 +241,10 @@ func runCreateGroup(
 	body, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
 	require.NoError(t, res.Body.Close())
-	return createGroupRun{
-		status:    res.StatusCode,
-		body:      string(body),
-		token:     token,
-		server:    oauthServer,
-		prefilled: prefilled,
-	}
+	run.status = res.StatusCode
+	run.body = string(body)
+	run.server = oauthServer
+	return *run
 }
 
 func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
@@ -246,21 +287,64 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.Equal(t, testGroup, subject)
 	})
 
-	t.Run("refuses a taken handle", func(t *testing.T) {
-		creator := &fakeCreator{taken: "gardeners"}
+	t.Run("creates the group only after the creator signs in", func(t *testing.T) {
+		creator := &fakeCreator{}
 		run := runCreateGroup(t, creator, "", form)
-		require.Equal(t, http.StatusConflict, run.status)
-		require.Empty(t, run.token)
-		require.Empty(t, creator.created)
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		require.True(t, run.signedIn)
+		require.Zero(t, run.groupsAtSignIn)
+		require.Len(t, creator.created, 1)
 	})
 
-	t.Run("refuses an invalid handle before sign-in", func(t *testing.T) {
+	t.Run("sends a taken handle back to the form before sign-in", func(t *testing.T) {
+		creator := &fakeCreator{taken: "gardeners"}
+		run := runCreateGroup(t, creator, "", form)
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		require.False(t, run.signedIn)
+		require.Empty(t, run.token)
+		require.Empty(t, creator.created)
+		require.NotNil(t, run.sentBack)
+		require.Equal(t, errHandleTaken, run.sentBack.Error)
+		// What they entered is still there to fix.
+		require.Equal(t, map[string]string{
+			"displayName": "Gardeners",
+			"handle":      "gardeners",
+			"description": "We grow things",
+			"creator":     "alice.example.com",
+		}, run.sentBack.Form)
+	})
+
+	t.Run("sends a handle taken during sign-in back to the form", func(t *testing.T) {
+		creator := &fakeCreator{takenLater: "gardeners"}
+		run := runCreateGroup(t, creator, "", form)
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		require.True(t, run.signedIn)
+		require.Empty(t, run.token)
+		require.Empty(t, creator.created)
+		require.NotNil(t, run.sentBack)
+		require.Equal(t, errHandleTaken, run.sentBack.Error)
+		require.Equal(t, "gardeners", run.sentBack.Form["handle"])
+	})
+
+	t.Run("sends an invalid handle back to the form", func(t *testing.T) {
 		bad := url.Values{"creator": {"alice.example.com"}, "handle": {"a.b"}, "displayName": {"X"}}
 		creator := &fakeCreator{}
 		run := runCreateGroup(t, creator, "", bad)
-		require.Equal(t, http.StatusBadRequest, run.status)
+		require.False(t, run.signedIn)
 		require.Empty(t, run.token)
 		require.Empty(t, creator.created)
+		require.NotNil(t, run.sentBack)
+		require.Equal(t, "handle", run.sentBack.Error.Field)
+	})
+
+	t.Run("sends an unknown creator back to the form", func(t *testing.T) {
+		bad := url.Values{"creator": {"not a handle"}, "handle": {"gardeners"}, "displayName": {"X"}}
+		creator := &fakeCreator{}
+		run := runCreateGroup(t, creator, "", bad)
+		require.False(t, run.signedIn)
+		require.Empty(t, creator.created)
+		require.NotNil(t, run.sentBack)
+		require.Equal(t, "creator", run.sentBack.Error.Field)
 	})
 
 	t.Run("prefills the creator the client hinted, by handle", func(t *testing.T) {
@@ -269,7 +353,20 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.Equal(t, http.StatusOK, run.status, run.body)
 		// The dummy directory gives every DID this handle.
 		require.Equal(t, "example.handle.com", run.prefilled)
+		require.True(t, run.prefillFixed)
 		require.Len(t, creator.created, 1)
+	})
+
+	t.Run("signs in the hinted creator whatever the form says", func(t *testing.T) {
+		creator := &fakeCreator{}
+		other := url.Values{
+			"creator": {"not a handle"}, "handle": {"gardeners"}, "displayName": {"Gardeners"},
+		}
+		run := runCreateGroup(t, creator, testCreator.String(), other)
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		require.Nil(t, run.sentBack)
+		require.Len(t, creator.created, 1)
+		require.Equal(t, testCreator, creator.created[0].Creator)
 	})
 
 	t.Run("ignores a hint that is no handle or DID", func(t *testing.T) {
@@ -277,6 +374,7 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		run := runCreateGroup(t, creator, "not a handle", form)
 		require.Equal(t, http.StatusOK, run.status, run.body)
 		require.Empty(t, run.prefilled)
+		require.False(t, run.prefillFixed)
 	})
 }
 
@@ -287,4 +385,26 @@ func TestAsksToCreate(t *testing.T) {
 		r.Form = url.Values{"prompt": {prompt}}
 		require.Equal(t, want, asksToCreate(r), prompt)
 	}
+}
+
+func TestSignInHintForGroupSignIn(t *testing.T) {
+	o := &OAuthServer{
+		directory: pdsoauth.NewDummyDirectory("http://pds.url"),
+		loginHint: &loginHintCookie{},
+	}
+	requester := fosite.NewAuthorizeRequest()
+	hintFor := func(loginHint string) signInHint {
+		r := httptest.NewRequest(
+			http.MethodGet, "/oauth/authorize?login_hint="+url.QueryEscape(loginHint), http.NoBody,
+		)
+		return o.signInHintFor(r, requester, testGroup)
+	}
+
+	// The app connecting a group names the member signing in for it.
+	require.Equal(t, signInHint{
+		Display: "example.handle.com", DID: testCreator, Fixed: true,
+	}, hintFor(testCreator.String()))
+	// A hint naming the group itself says nothing about the member.
+	require.Equal(t, signInHint{}, hintFor(testGroup.String()))
+	require.Equal(t, signInHint{}, hintFor(""))
 }

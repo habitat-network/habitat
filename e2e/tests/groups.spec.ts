@@ -30,7 +30,7 @@ test.afterEach(async ({ accounts }) => {
 });
 
 const suffix = Date.now().toString(36);
-const group = { did: "", name: `E2E Group ${suffix}` };
+const group = { did: "", name: `E2E Group ${suffix}`, handle: `g${suffix}` };
 const doc = {
   title: `Notes ${suffix}`,
   body: "Written by dave, read by erin.",
@@ -84,7 +84,7 @@ async function upload(page: Page, f: { name: string; body: string }) {
 
 test("dave creates a group and is its admin", async ({ accounts }) => {
   const dave = await accounts.as("dave");
-  await dave.app.createGroup(group.name, dave.account);
+  await dave.app.createGroup(group.name, dave.account, group.handle);
   group.did = dave.app.groupDid();
   expect(group.did).toMatch(/^did:web:/);
 
@@ -94,6 +94,17 @@ test("dave creates a group and is its admin", async ({ accounts }) => {
   ).toBeVisible();
   await expect(dave.page.getByText("admin, member")).toBeVisible();
   await dave.app.expectClean();
+});
+
+test("a taken handle keeps dave on the form", async ({ accounts }) => {
+  const dave = await accounts.as("dave");
+  await dave.app.openCreateGroupForm(dave.account);
+  await dave.app.submitCreateGroupForm("Another group", group.handle);
+  // pear sends him back to the form, as he filled it in, before any sign-in.
+  await expect(dave.page.getByText("That handle is taken")).toBeVisible();
+  expect(new URL(dave.page.url()).pathname).toBe("/ui/login/create-group");
+  await expect(dave.page.getByLabel("Group name")).toHaveValue("Another group");
+  await expect(dave.page.getByLabel("Group handle")).toHaveValue(group.handle);
 });
 
 test("the roster lists dave", async ({ accounts }) => {

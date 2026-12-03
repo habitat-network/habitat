@@ -2,6 +2,7 @@ package oauthserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/gorilla/sessions"
 	"github.com/ory/fosite"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
@@ -19,6 +21,9 @@ import (
 
 // GroupCreator creates Atmosphere Groups, for prompt=create.
 type GroupCreator interface {
+	// GroupHandleAvailable reports whether CreateGroup could still take
+	// handle, without reserving it.
+	GroupHandleAvailable(ctx context.Context, handle string) (bool, error)
 	CreateGroup(ctx context.Context, in atgrp.CreateGroupInput) (syntax.DID, error)
 }
 
@@ -30,6 +35,65 @@ type pendingGroup struct {
 	Handle      string `json:"h"`
 	DisplayName string `json:"n"`
 	Description string `json:"d,omitempty"`
+}
+
+// createGroupForm is what the create-group page last submitted and, when
+// pear sent the page back instead of on to sign in, why. The page shows it
+// so the person can fix the form and try again rather than land on an
+// error.
+type createGroupForm struct {
+	Group   pendingGroup `json:"g"`
+	Creator string       `json:"c,omitempty"`
+	Error   *formError   `json:"e,omitempty"`
+}
+
+// formError is a problem with one field of a form, worded for the person
+// filling it in.
+type formError struct {
+	// Field is the form field's name, or empty for the form as a whole.
+	Field   string `json:"field,omitempty"`
+	Message string `json:"message"`
+}
+
+var (
+	errHandleTaken = &formError{
+		Field: "handle", Message: "That handle is taken. Try another one.",
+	}
+	errHandleInvalid = &formError{
+		Field:   "handle",
+		Message: "Use letters, digits and dashes only, starting with a letter or digit.",
+	}
+)
+
+func loadCreateGroupForm(session *sessions.Session) (createGroupForm, bool) {
+	raw, ok := session.Values[createGroupFormCookie].(string)
+	if !ok {
+		return createGroupForm{}, false
+	}
+	var form createGroupForm
+	if err := json.Unmarshal([]byte(raw), &form); err != nil {
+		return createGroupForm{}, false
+	}
+	return form, true
+}
+
+// sendBackToCreateGroup returns the person to the create-group page with
+// form, whose Error says what to fix.
+func sendBackToCreateGroup(
+	w http.ResponseWriter, r *http.Request, session *sessions.Session, form createGroupForm,
+) {
+	ctx := r.Context()
+	b, err := json.Marshal(form)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, err)
+		return
+	}
+	session.Values[createGroupFormCookie] = string(b)
+	if err := session.Save(r, w); err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
+		return
+	}
+	http.Redirect(w, r, createGroupPath, http.StatusSeeOther)
 }
 
 // asksToCreate reports whether the client asked to create a group: the
@@ -68,13 +132,26 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.Method == http.MethodGet {
 		c, _ := requester.GetClient().(clientDisplay)
-		hint, _ := session.Values[creatorHintCookie].(string)
-		httpx.WriteJSON(ctx, w, map[string]any{
-			"clientName": c.displayName(),
-			"clientUri":  c.displayURI(),
-			"logoUri":    c.logoURI(),
-			"creator":    hint,
-		})
+		hint := loadSignInHint(session)
+		out := map[string]any{
+			"clientName":   c.displayName(),
+			"clientUri":    c.displayURI(),
+			"logoUri":      c.logoURI(),
+			"creator":      hint.Display,
+			"creatorFixed": hint.Fixed,
+		}
+		if form, ok := loadCreateGroupForm(session); ok {
+			out["form"] = map[string]string{
+				"displayName": form.Group.DisplayName,
+				"handle":      form.Group.Handle,
+				"description": form.Group.Description,
+				"creator":     form.Creator,
+			}
+			if form.Error != nil {
+				out["error"] = form.Error
+			}
+		}
+		httpx.WriteJSON(ctx, w, out)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -82,23 +159,57 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	group := pendingGroup{
-		Handle:      strings.ToLower(strings.TrimSpace(r.FormValue("handle"))),
-		DisplayName: strings.TrimSpace(r.FormValue("displayName")),
-		Description: strings.TrimSpace(r.FormValue("description")),
+	form := createGroupForm{
+		Group: pendingGroup{
+			Handle:      strings.ToLower(strings.TrimSpace(r.FormValue("handle"))),
+			DisplayName: strings.TrimSpace(r.FormValue("displayName")),
+			Description: strings.TrimSpace(r.FormValue("description")),
+		},
+		Creator: strings.TrimSpace(r.FormValue("creator")),
 	}
-	if !validGroupHandle(group.Handle) {
-		httpx.WriteInvalidRequest(ctx, w, "invalid group handle", identity.ErrInvalidHandle)
+	hint := loadSignInHint(session)
+	if hint.Fixed {
+		// The client named who is creating the group: that's who signs in.
+		form.Creator = hint.Display
+	}
+	if !validGroupHandle(form.Group.Handle) {
+		form.Error = errHandleInvalid
+		sendBackToCreateGroup(w, r, session, form)
 		return
 	}
-	if group.DisplayName == "" {
-		httpx.WriteInvalidRequest(ctx, w, "the group needs a name", nil)
+	if form.Group.DisplayName == "" {
+		form.Error = &formError{Field: "displayName", Message: "The group needs a name."}
+		sendBackToCreateGroup(w, r, session, form)
 		return
 	}
-	creator, err := o.resolveLoginHint(ctx, strings.TrimSpace(r.FormValue("creator")))
-	if err != nil || creator == "" {
-		httpx.WriteInvalidRequest(ctx, w, "failed to resolve your handle", err)
+	// Check the handle now so a taken one is caught before the creator goes
+	// off to sign in. Nothing is held: the group is only made once they have
+	// signed in, and a handle taken in between sends them back here too.
+	available, err := o.groupCreator.GroupHandleAvailable(ctx, form.Group.Handle)
+	switch {
+	case errors.Is(err, identity.ErrInvalidHandle):
+		form.Error = errHandleInvalid
+		sendBackToCreateGroup(w, r, session, form)
 		return
+	case err != nil:
+		httpx.WriteServerError(ctx, w, err)
+		return
+	case !available:
+		form.Error = errHandleTaken
+		sendBackToCreateGroup(w, r, session, form)
+		return
+	}
+	creator := hint.DID
+	if !hint.Fixed {
+		creator, err = o.resolveLoginHint(ctx, form.Creator)
+		if err != nil || creator == "" {
+			form.Error = &formError{
+				Field:   "creator",
+				Message: "We couldn't find that account. Check your handle and try again.",
+			}
+			sendBackToCreateGroup(w, r, session, form)
+			return
+		}
 	}
 	// Until the group exists the request is the creator's, which also binds
 	// the creator's sign-in to it.
@@ -116,10 +227,16 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 		Subject:          creator,
 		GroupAuthorizer:  creator,
 		ProviderStateKey: providerStateKey,
-		Create:           &group,
+		Create:           &form.Group,
 	}); err != nil {
 		httpx.WriteServerError(ctx, w, err)
 		return
+	}
+	// Keep what was entered, for if the creator comes back to the form, but
+	// not the error it no longer has.
+	form.Error = nil
+	if b, err := json.Marshal(form); err == nil {
+		session.Values[createGroupFormCookie] = string(b)
 	}
 	if err := session.Save(r, w); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
@@ -128,43 +245,86 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, redirectURL, http.StatusSeeOther)
 }
 
-// creatorHint is who the create-group page prefills as the group's creator,
-// as a handle where one resolves, else a DID, or empty for no one. It is the
-// login_hint on the authorize URL (an app that started the request from
-// pear's URL can't put one in its pushed request, since the account doesn't
-// exist yet), else the one the request was pushed with, else whoever last
-// signed in through pear. Only a handle or DID is taken, never a work email,
-// which would provision an identity. It is a prefill and nothing more: the
-// creator still signs in as themselves before the group is made.
-func (o *OAuthServer) creatorHint(r *http.Request, requester fosite.AuthorizeRequester) string {
+// signInHint is who a sign-in page prefills as the person signing in: the
+// creator on the create-group page, or the member who signs in for a group
+// on the group sign-in page.
+type signInHint struct {
+	// Display is what the page shows: a handle where one resolves, else a
+	// DID. Empty for no one.
+	Display string `json:"v,omitempty"`
+	// DID is set when Fixed.
+	DID syntax.DID `json:"d,omitempty"`
+	// Fixed is set when the client named the person: the page doesn't let
+	// them change it, and pear signs in that account whatever the form says.
+	// A hint pear only remembered from an earlier sign-in can be changed.
+	Fixed bool `json:"f,omitempty"`
+}
+
+func loadSignInHint(session *sessions.Session) signInHint {
+	var hint signInHint
+	if raw, ok := session.Values[signInHintCookie].(string); ok {
+		_ = json.Unmarshal([]byte(raw), &hint)
+	}
+	return hint
+}
+
+func saveSignInHint(session *sessions.Session, hint signInHint) error {
+	if hint == (signInHint{}) {
+		delete(session.Values, signInHintCookie)
+		return nil
+	}
+	b, err := json.Marshal(hint)
+	if err != nil {
+		return err
+	}
+	session.Values[signInHintCookie] = string(b)
+	return nil
+}
+
+// signInHintFor works out the signInHint for requester. group is the group
+// being signed into, or empty for a prompt=create request.
+//
+// The client names the person with login_hint on the authorize URL. For a
+// group create that's the only place it can (the account doesn't exist yet,
+// so it can't push one), though one it pushed counts too. For a group
+// sign-in the pushed hint is the group itself, so only a login_hint on the
+// URL that names someone else is the member's. Without one, it is whoever
+// last signed in through pear, which they can change. Only a handle or DID
+// is taken, never a work email, which would provision an identity. It is a
+// prefill and nothing more: the person still signs in as themselves.
+func (o *OAuthServer) signInHintFor(
+	r *http.Request, requester fosite.AuthorizeRequester, group syntax.DID,
+) signInHint {
 	ctx := r.Context()
 	hint := r.URL.Query().Get("login_hint")
-	if hint == "" {
+	if hint == "" && group == "" {
 		hint = requester.GetSession().GetSubject()
 	}
-	if hint == "" {
-		if remembered, ok := o.loginHint.read(r); ok && !asksForAccount(requester) {
-			if remembered.Handle != "" {
-				return remembered.Handle
+	if atid, err := syntax.ParseAtIdentifier(hint); err == nil {
+		id, err := o.directory.Lookup(ctx, atid)
+		switch {
+		case err != nil && atid.IsDID():
+			// Unresolved now, but a DID still names one account.
+			did, _ := atid.AsDID()
+			if did != group {
+				return signInHint{Display: did.String(), DID: did, Fixed: true}
 			}
-			return remembered.DID.String()
+		case err != nil:
+		case id.DID == group:
+		case id.Handle.IsInvalidHandle():
+			return signInHint{Display: id.DID.String(), DID: id.DID, Fixed: true}
+		default:
+			return signInHint{Display: id.Handle.String(), DID: id.DID, Fixed: true}
 		}
-		return ""
 	}
-	atid, err := syntax.ParseAtIdentifier(hint)
-	if err != nil {
-		return ""
+	if remembered, ok := o.loginHint.read(r); ok && !asksForAccount(requester) &&
+		remembered.DID != group {
+		if remembered.Handle != "" {
+			return signInHint{Display: remembered.Handle}
+		}
+		return signInHint{Display: remembered.DID.String()}
 	}
-	id, err := o.directory.Lookup(ctx, atid)
-	if err != nil {
-		// Unresolved: still prefill what the client named, and let the form
-		// say so if it doesn't resolve on submit either.
-		return atid.String()
-	}
-	if id.Handle.IsInvalidHandle() {
-		return id.DID.String()
-	}
-	return id.Handle.String()
+	return signInHint{}
 }
 
 // validGroupHandle is the group handle CreateGroup takes: one lowercase
@@ -180,11 +340,13 @@ func validGroupHandle(handle string) bool {
 // completeGroupCreate finishes the creator's sign-in for a prompt=create
 // login, creates the group with them as its admin, and points the
 // authorization request at the new group. It returns the updated request,
-// or false once it has written an error.
+// or false once it has written a response: an error, or, when the handle
+// was taken while the creator was signing in, the create-group page again.
 func (o *OAuthServer) completeGroupCreate(
 	ctx context.Context,
 	w http.ResponseWriter,
 	r *http.Request,
+	cookie *sessions.Session,
 	hop loginHop,
 ) (fosite.AuthorizeRequester, bool) {
 	creator := hop.GroupAuthorizer
@@ -203,17 +365,27 @@ func (o *OAuthServer) completeGroupCreate(
 			Description: hop.Create.Description,
 		},
 	})
+	sendBack := func(e *formError) {
+		form, _ := loadCreateGroupForm(cookie)
+		form.Group = *hop.Create
+		form.Error = e
+		sendBackToCreateGroup(w, r, cookie, form)
+	}
 	switch {
 	case errors.Is(err, hive.ErrNotCreated):
-		httpx.WriteError(ctx, w, "HandleTaken", "that group handle is taken", http.StatusConflict)
+		sendBack(errHandleTaken)
 		return nil, false
-	case errors.Is(err, identity.ErrInvalidHandle), errors.Is(err, atgrp.ErrInvalidRecord):
-		httpx.WriteInvalidRequest(ctx, w, "invalid group", err)
+	case errors.Is(err, identity.ErrInvalidHandle):
+		sendBack(errHandleInvalid)
+		return nil, false
+	case errors.Is(err, atgrp.ErrInvalidRecord):
+		sendBack(&formError{Message: "pear couldn't create the group: " + err.Error()})
 		return nil, false
 	case err != nil:
 		httpx.WriteServerError(ctx, w, fmt.Errorf("create group: %w", err))
 		return nil, false
 	}
+	delete(cookie.Values, createGroupFormCookie)
 	if err := o.storage.UpdatePARSessionSubject(ctx, hop.RequestKey, group); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
 		return nil, false
