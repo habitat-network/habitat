@@ -133,7 +133,6 @@ const STATUS: Record<AppError["_tag"], number> = {
   HabitatError: 502,
   NotAMember: 404,
   OrgNotConnected: 409,
-  NotManaging: 409,
   Forbidden: 403,
   NotFound: 404,
   BadRequest: 400,

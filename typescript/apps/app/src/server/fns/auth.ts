@@ -14,7 +14,6 @@ import { confirm, ensureInbox } from "@/server/groupWrites";
 import { readGroupProfile, requireGroupAdmin } from "@/server/groups";
 import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
-import { DrizzleStateStore } from "internal/oauthClient";
 import { scopeFor } from "@/server/oauth";
 import { OrgStreams } from "@/server/stream";
 
@@ -68,10 +67,10 @@ export const startLogin = createServerFn({ method: "POST" })
     ),
   );
 
-// startGroupConnect begins the OAuth flow for the group's own identity,
-// which only an admin may: pear narrows the group's session to the roles of
-// the member who authorizes it, and every member's file and app reads go
-// through it, so a session a plain member authorized could read nothing.
+// startGroupConnect begins the OAuth flow for the group's one session,
+// which only an admin may: the session serves every member (the app checks
+// each one's roles before writing for them, see groupAuthz.ts), and pear
+// narrows it to the roles of the member who authorizes it.
 // pear asks the admin to approve it, then redirects back to /oauth/callback.
 export const startGroupConnect = createServerFn({ method: "POST" })
   .validator(orgInput())
@@ -85,24 +84,6 @@ export const startGroupConnect = createServerFn({ method: "POST" })
         );
         return yield* authorize(org, {
           kind: "org",
-          orgDid: org,
-          memberDid: did,
-        });
-      }),
-    ),
-  );
-
-// startManageConnect begins the OAuth flow by which a member authorizes a
-// session for an org.atgrp group, so the app can write the group's records
-// on their behalf. pear asks them to approve it and limits it to what their
-// roles allow.
-export const startManageConnect = createServerFn({ method: "POST" })
-  .validator(orgInput())
-  .handler(
-    orgFn("auth.startManageConnect", ({ did, org }) =>
-      Effect.gen(function* () {
-        return yield* authorize(org, {
-          kind: "manage",
           orgDid: org,
           memberDid: did,
         });
@@ -142,24 +123,6 @@ function withLoginHint(redirectUrl: string, did: string): string {
   return url.toString();
 }
 
-// pendingAppState reads which flow an OAuth callback belongs to before the
-// callback is handled, because a member's group session has to be stored
-// apart from everyone else's (createOAuthClient's manager).
-const pendingAppState = Effect.fn("pendingAppState")(function* (
-  params: Record<string, string>,
-) {
-  const env = yield* AppEnv;
-  const db = yield* Database;
-  const key = params.state;
-  if (!key) return undefined;
-  const pending = yield* Effect.tryPromise(() =>
-    new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY).get(key),
-  ).pipe(Effect.orElseSucceed(() => undefined));
-  return pending?.appState
-    ? (JSON.parse(pending.appState) as OAuthAppState)
-    : undefined;
-});
-
 // completeOAuth finishes whichever flow just redirected back to
 // /oauth/callback and says where to send the browser next.
 //
@@ -185,10 +148,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
       "auth.completeOAuth",
       Effect.gen(function* () {
         const session = yield* CurrentSession;
-        const pending = yield* pendingAppState(data.params);
-        const app = yield* OAuth;
-        const oauth =
-          pending?.kind === "manage" ? app.forManager(pending.memberDid) : app;
+        const oauth = yield* OAuth;
         const { session: oauthSession, state } = yield* Effect.tryPromise({
           try: () => oauth.callback(new URLSearchParams(data.params)),
           catch: (cause) =>
@@ -226,19 +186,6 @@ export const completeOAuth = createServerFn({ method: "POST" })
             by: appState.memberDid,
           });
           return { to: `/g/${encodeURIComponent(org)}/files` };
-        }
-        if (appState.kind === "manage") {
-          if (oauthSession.did !== appState.orgDid) {
-            return yield* new Forbidden({
-              message:
-                "You signed in as a different identity than the group you're managing",
-            });
-          }
-          yield* Effect.logInfo("group management connected", {
-            org: appState.orgDid,
-            by: appState.memberDid,
-          });
-          return { to: `/g/${encodeURIComponent(appState.orgDid)}` };
         }
         if (oauthSession.did !== appState.orgDid) {
           return yield* new Forbidden({

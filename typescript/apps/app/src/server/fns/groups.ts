@@ -24,6 +24,7 @@ import {
   leaveAtgrp,
   putGroupRecord,
 } from "@/server/groupWrites";
+import { requireCan } from "@/server/groupAuthz";
 import { groupSnapshot } from "@/server/groupSnapshot";
 import {
   disconnectGroup,
@@ -289,6 +290,7 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
   .handler(
     orgFn("groups.updateProfile", ({ did, org }, data) =>
       Effect.gen(function* () {
+        yield* requireCan(did, org, "editAbout");
         const current =
           (yield* readRepoRecordIfReadable(
             did,
@@ -299,7 +301,6 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
           )) ?? {};
         const { $type: _, ...rest } = current as Record<string, unknown>;
         yield* putGroupRecord(
-          did,
           org,
           atgrp.metaSpace(org),
           atgrpLex.atgrp.about.main,

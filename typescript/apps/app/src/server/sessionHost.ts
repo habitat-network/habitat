@@ -7,7 +7,6 @@ import { messageOf } from "./effect/errors";
 import {
   HOST_ORIGIN,
   HOST_UNAVAILABLE,
-  managerNamespace,
   parseHostName,
   type SessionStatus,
 } from "./sessions";
@@ -23,13 +22,12 @@ import {
 export class SessionHost extends DurableObject<Env> {
   // The session this host is for, read off the name it was addressed by.
   private readonly did: string;
-  private readonly manager: string | undefined;
   private client: Promise<OAuthClient>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     if (!ctx.id.name) throw new Error("a SessionHost needs a name");
-    ({ did: this.did, manager: this.manager } = parseHostName(ctx.id.name));
+    this.did = parseHostName(ctx.id.name);
     this.client = this.newClient();
   }
 
@@ -38,7 +36,7 @@ export class SessionHost extends DurableObject<Env> {
   // class) doesn't evaluate it until a session is used.
   private async newClient(): Promise<OAuthClient> {
     const { createOAuthClient } = await import("./oauth");
-    return createOAuthClient(this.env, this.manager);
+    return createOAuthClient(this.env);
   }
 
   // restore restores the session, refreshing it if it's about to expire. A
@@ -53,7 +51,6 @@ export class SessionHost extends DurableObject<Env> {
       this.client = this.newClient();
       console.warn("forgetting a session that failed to restore", {
         did: this.did,
-        manager: this.manager,
         reason: messageOf(err),
       });
       await this.forget();
@@ -66,13 +63,10 @@ export class SessionHost extends DurableObject<Env> {
   // never been connected.
   private async forget() {
     const db = getDb(this.env);
-    const store = new DrizzleSessionStore(
-      db,
-      this.env.APP_CREDENTIALS_KEY,
-      this.manager ? managerNamespace(this.manager) : undefined,
+    await new DrizzleSessionStore(db, this.env.APP_CREDENTIALS_KEY).del(
+      this.did,
     );
-    await store.del(this.did);
-    if (!this.manager) await deleteConnectedOrg(db, this.did);
+    await deleteConnectedOrg(db, this.did);
   }
 
   // status says whether the session can be restored: its issuer if so, or
