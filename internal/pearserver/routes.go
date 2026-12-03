@@ -17,6 +17,10 @@ func (p *PearServer) registerRoutes() {
 	// Groups
 	p.router.HandleFunc("/xrpc/network.habitat.group.createGroup", p.CreateGroup)
 
+	// Profiles
+	p.router.HandleFunc("/xrpc/network.habitat.actor.getProfiles", p.GetProfiles).
+		Methods(http.MethodGet)
+
 	// Atmosphere Groups
 	p.router.HandleFunc("/xrpc/org.atgrp.requestJoin", p.AtgrpRequestJoin)
 	p.router.HandleFunc("/xrpc/org.atgrp.leaveGroup", p.AtgrpLeaveGroup)

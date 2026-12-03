@@ -178,12 +178,11 @@ test("members open the group's Home, and show as their own profiles", async ({
     await member.app.expectClean();
   }
 
-  // The roster names members by their own public atproto profile, read from
-  // their own PDS, since the group keeps no profile of a member.
+  // The roster names members by their Bluesky profile, which Habitat reads
+  // from the AppView. The test bed's PDS isn't indexed there, so members
+  // show by their handle.
   await erin.app.openGroup(group.did, "members");
-  const row = erin.page.getByRole("row", {
-    name: new RegExp(dave.account.displayName),
-  });
+  const row = erin.page.getByRole("row", { name: dave.account.handle });
   await expect(row).toBeVisible();
   await expect(row).toContainText(/admin/i);
   await erin.app.expectClean();

@@ -50,6 +50,7 @@ export interface PendingInviteView {
   invitee: string;
   inviteeHandle: string | null;
   inviteeName: string | null;
+  inviteeAvatarUrl: string | null;
 }
 
 // listGroupInvites lists the invites the group has sent that haven't been
@@ -73,7 +74,7 @@ export const listGroupInvites = createServerFn({ method: "GET" })
         );
         const members = new Set(memberships.map((m) => m.did));
         const pending = invitees.filter((invitee) => !members.has(invitee));
-        const profiles = yield* getProfiles(pending);
+        const profiles = yield* getProfiles(did, pending, org);
         return pending.map((invitee): PendingInviteView => {
           const p = profiles.get(invitee);
           return {
@@ -81,6 +82,7 @@ export const listGroupInvites = createServerFn({ method: "GET" })
             invitee,
             inviteeHandle: p?.handle ?? null,
             inviteeName: p?.displayName ?? null,
+            inviteeAvatarUrl: p?.avatarUrl ?? null,
           };
         });
       }),

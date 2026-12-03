@@ -104,6 +104,7 @@ const MEMBER_BLOB_SCOPE = "blob:application/octet-stream";
 // because a group's own host (a did:web that varies) serves the same methods
 // as the instance.
 const RPC_METHODS = [
+  "network.habitat.actor.getProfiles",
   "network.habitat.listConnectedApps",
   "network.habitat.mcp.addServer",
   "network.habitat.mcp.debug",

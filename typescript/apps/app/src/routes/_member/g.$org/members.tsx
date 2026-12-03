@@ -41,16 +41,13 @@ import {
   toast,
 } from "internal/components/ui";
 import { MailPlus, MoreVertical } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   EmptyState,
   PageBody,
   PageHeader,
 } from "@/components/shell/PageHeader";
-import {
-  identityResolverUrl,
-  useHabitatActors,
-} from "@/hooks/useHabitatActors";
+import { identityResolverUrl } from "@/hooks/useProfiles";
 import { groupLabel, groupQuery } from "@/lib/queries/groups";
 import {
   groupInvitesQuery,
@@ -95,10 +92,6 @@ function MembersPage() {
   const { data: group } = useSuspenseQuery(groupQuery(org));
   const { data: members } = useSuspenseQuery(membersQuery(org));
   const { data: invites } = useSuspenseQuery(groupInvitesQuery(org));
-  // Invitees aren't members yet, so pear has no group profile for them;
-  // resolve their handles the way the doc share dialog does.
-  const inviteeDids = useMemo(() => invites.map((i) => i.invitee), [invites]);
-  const getInvitee = useHabitatActors(inviteeDids);
   const { data: roles } = useSuspenseQuery(rolesQuery(org));
   const { can } = group;
 
@@ -175,8 +168,8 @@ function MembersPage() {
                   </TableHeader>
                   <TableBody>
                     {invites.map((i) => {
-                      const handle =
-                        i.inviteeHandle ?? getInvitee(i.invitee).handle;
+                      const handle = i.inviteeHandle ?? undefined;
+                      const name = i.inviteeName ?? undefined;
                       return (
                         <TableRow key={i.id}>
                           <TableCell className="max-w-0 pl-5">
@@ -185,13 +178,14 @@ function MembersPage() {
                                 actor={{
                                   did: i.invitee,
                                   handle,
-                                  displayName: i.inviteeName ?? undefined,
+                                  displayName: name || undefined,
+                                  avatar: i.inviteeAvatarUrl ?? undefined,
                                 }}
                                 size="sm"
                               />
                               <div className="min-w-0">
                                 <p className="truncate font-medium">
-                                  {i.inviteeName || handle || i.invitee}
+                                  {name || handle || i.invitee}
                                 </p>
                                 {handle && (
                                   <p className="truncate text-xs text-muted-foreground">

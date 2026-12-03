@@ -1,9 +1,16 @@
 import type { DidString } from "@atproto/syntax";
+import { network } from "api";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
 import { connectedOrgNames, deleteConnectedOrg, isConnectedOrg } from "@/db";
 import { Forbidden, HabitatError, OrgNotConnected } from "./effect/errors";
-import { AppEnv, Database, OAuth, type CallOptions } from "./effect/services";
+import {
+  AppEnv,
+  Database,
+  Habitat,
+  OAuth,
+  type CallOptions,
+} from "./effect/services";
 import { groupAvatarUrl } from "@/lib/groupAvatar";
 import { groupSnapshot } from "./groupSnapshot";
 import { readRepoRecordIfReadable } from "./spaceReads";
@@ -95,7 +102,11 @@ export const listMembers = Effect.fn("listMembers")(function* (
   org: string,
 ) {
   const members = yield* roster(did, org);
-  const profiles = yield* getProfiles(members.map((m) => m.did));
+  const profiles = yield* getProfiles(
+    did,
+    members.map((m) => m.did),
+    org,
+  );
   return members.map((m): MemberView => {
     const profile = profiles.get(m.did);
     return {
@@ -117,107 +128,64 @@ export interface ProfileView {
   avatarUrl?: string;
 }
 
-// getProfiles fetches members' profiles. A group has no profile record of
-// its own for a member, so each member is shown as their own public atproto
-// identity. Anyone left without a profile is shown by the handle their DID
-// document claims, not their DID.
+// getProfiles reads people's profiles from Habitat's
+// network.habitat.actor.getProfiles, as did: their handle and public
+// Bluesky profile, which pear resolves (the app holds no profile logic of its
+// own). With org, the call goes to the group's Habitat instance, which checks
+// did belongs to it; without, to this app's. If pear can't be reached the
+// map comes back empty, and callers show people by their DID.
 export const getProfiles = Effect.fn("getProfiles")(function* (
+  did: string,
   dids: readonly string[],
+  org?: string,
 ) {
   const profiles = new Map<string, ProfileView>();
-  if (dids.length === 0) return profiles;
-  yield* atgrpProfiles(dids, profiles);
-  const resolver = (yield* OAuth).identityResolver;
+  const unique = [...new Set(dids)];
+  if (unique.length === 0) return profiles;
+  const habitat = yield* Habitat;
+  const proxy = org ? viaGroup(org) : yield* viaInstance;
+  const batches: string[][] = [];
+  for (let i = 0; i < unique.length; i += MAX_PROFILES_PER_CALL) {
+    batches.push(unique.slice(i, i + MAX_PROFILES_PER_CALL));
+  }
   yield* Effect.forEach(
-    dids,
-    (d) => {
-      const known = profiles.get(d);
-      if (known && known.handle && known.handle !== d) return Effect.void;
-      return Effect.tryPromise(() => resolver.resolve(d)).pipe(
-        Effect.map((ident) => {
-          if (!ident.handle || ident.handle === "handle.invalid") return;
-          profiles.set(d, {
-            ...known,
-            did: d as DidString,
-            handle: ident.handle,
-          });
-        }),
-        Effect.catch(() => Effect.void),
-      );
-    },
-    { concurrency: 8, discard: true },
+    batches,
+    (batch) =>
+      habitat
+        .xrpc(
+          did,
+          network.habitat.actor.getProfiles.main,
+          {
+            params: {
+              dids: batch as DidString[],
+              ...(org ? { org: org as DidString } : {}),
+            },
+          },
+          proxy,
+        )
+        .pipe(
+          Effect.map(({ profiles: views }) => {
+            for (const v of views) {
+              profiles.set(v.did, {
+                did: v.did as DidString,
+                handle: v.handle && v.handle !== v.did ? v.handle : undefined,
+                displayName: v.displayName || undefined,
+                bio: v.bio || undefined,
+                avatarUrl: v.avatarUrl || undefined,
+              });
+            }
+          }),
+          Effect.catchTag("HabitatError", (e) =>
+            Effect.logWarning("reading profiles from Habitat failed", e),
+          ),
+        ),
+    { concurrency: 4, discard: true },
   );
   return profiles;
 });
 
-// atgrpProfiles shows each member as their own atproto identity. The
-// org.atgrp spec has no per-group member profile: a member is their DID, with
-// the handle its document claims and the app.bsky.actor.profile record in
-// their own repo, read from their own PDS (public data, so it needs no space
-// credential). A member with no such record keeps just their handle.
-const atgrpProfiles = Effect.fn("atgrpProfiles")(function* (
-  dids: readonly string[],
-  profiles: Map<string, ProfileView>,
-) {
-  const resolver = (yield* OAuth).identityResolver;
-  yield* Effect.forEach(
-    dids,
-    (d) =>
-      Effect.tryPromise(async () => {
-        const ident = await resolver.resolve(d);
-        const view: ProfileView = {
-          did: d as DidString,
-          handle:
-            ident.handle && ident.handle !== "handle.invalid"
-              ? ident.handle
-              : d,
-        };
-        const pds = ident.didDoc?.service?.find(
-          (s) => s.id === "#atproto_pds" || s.id.endsWith("#atproto_pds"),
-        )?.serviceEndpoint;
-        if (typeof pds === "string") {
-          Object.assign(view, await publicProfile(pds, d));
-        }
-        profiles.set(d, view);
-      }).pipe(
-        Effect.catch((e) =>
-          Effect.logWarning("reading a member's profile failed", e),
-        ),
-      ),
-    { concurrency: 8, discard: true },
-  );
-});
-
-// publicProfile reads the member's app.bsky.actor.profile record from their
-// PDS, or nothing if they have none.
-async function publicProfile(pds: string, did: string) {
-  const url = new URL("/xrpc/com.atproto.repo.getRecord", pds);
-  url.searchParams.set("repo", did);
-  url.searchParams.set("collection", "app.bsky.actor.profile");
-  url.searchParams.set("rkey", "self");
-  const res = await fetch(url);
-  if (!res.ok) return {};
-  const { value } = (await res.json()) as {
-    value?: {
-      displayName?: unknown;
-      description?: unknown;
-      avatar?: { ref?: { $link?: unknown } };
-    };
-  };
-  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-  const cid = value?.avatar?.ref?.$link;
-  const avatar =
-    typeof cid === "string"
-      ? new URL("/xrpc/com.atproto.sync.getBlob", pds)
-      : undefined;
-  avatar?.searchParams.set("did", did);
-  avatar?.searchParams.set("cid", String(cid));
-  return {
-    displayName: text(value?.displayName),
-    bio: text(value?.description),
-    avatarUrl: avatar?.toString(),
-  };
-}
+// MAX_PROFILES_PER_CALL is getProfiles' limit on dids, from its lexicon.
+const MAX_PROFILES_PER_CALL = 100;
 
 export interface RoleView {
   id: string;

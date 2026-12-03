@@ -38,7 +38,7 @@ export interface AppView extends AppSummary {
 export const listApps = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
-    orgFn("apps.list", ({ org }) =>
+    orgFn("apps.list", ({ did, org }) =>
       Effect.gen(function* () {
         const db = yield* Database;
         const env = yield* AppEnv;
@@ -46,7 +46,7 @@ export const listApps = createServerFn({ method: "GET" })
         const deployers = [
           ...new Set(rows.flatMap((r) => (r.updatedBy ? [r.updatedBy] : []))),
         ];
-        const profiles = yield* getProfiles(deployers);
+        const profiles = yield* getProfiles(did, deployers, org);
         return rows.map((r): AppView => {
           const p = r.updatedBy ? profiles.get(r.updatedBy) : undefined;
           return {

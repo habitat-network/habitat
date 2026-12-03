@@ -67,8 +67,11 @@ type TestServer struct {
 	// WebhookClient confirms registrations; the default reaches loopback so
 	// tests can use httptest servers as endpoints.
 	WebhookClient *http.Client
-	Hive          hive.Hive
-	HostKey       atcrypto.PrivateKeyExportable
+	// BskyAppView is where getProfiles reads Bluesky profiles. The default
+	// refuses connections, so tests never reach the real AppView.
+	BskyAppView string
+	Hive        hive.Hive
+	HostKey     atcrypto.PrivateKeyExportable
 	// HostKEMKey keys commit MACs for repo owners hive does not manage;
 	// derived from HostKey unless set.
 	HostKEMKey       *atcrypto.PrivateKeyP256
@@ -169,6 +172,14 @@ func WithLLMModelFactory(factory llmgateway.ModelFactory) utils.Opt[TestServer] 
 func WithPDSForwarding(f *forwarding.PDSForwarding) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		o.PDSForwarding = f
+	}
+}
+
+// WithBskyAppView points getProfiles at an AppView, such as an httptest
+// server.
+func WithBskyAppView(url string) utils.Opt[TestServer] {
+	return func(o *TestServer) {
+		o.BskyAppView = url
 	}
 }
 
@@ -357,6 +368,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		Groups:           groups,
 		NotifyStore:      ts.NotifyStore,
 		WebhookClient:    cmp.Or(ts.WebhookClient, http.DefaultClient),
+		BskyAppView:      cmp.Or(ts.BskyAppView, "http://127.0.0.1:1"),
 		ClientMetadata:   clientmetadata.NewResolver(),
 		MCPGatewayStore:  mcpGatewayStore,
 		LLMStore:         ts.LLMStore,
