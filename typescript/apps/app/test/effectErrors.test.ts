@@ -7,6 +7,7 @@ import {
   userMessage,
 } from "@/server/effect/errors";
 import { toHabitatError } from "@/server/effect/services";
+import { SessionUnavailable } from "@/server/sessions";
 
 const MEMBER = "did:web:alice.example";
 
@@ -31,6 +32,19 @@ describe("toHabitatError", () => {
     const proxied = toHabitatError(MEMBER, nsid, denied, true);
     expect(proxied).toBeInstanceOf(HabitatError);
     expect(proxied).toMatchObject({ status: 403, nsid });
+  });
+
+  it("reports a session that can't be restored as expired, however the client wrapped it", () => {
+    const unavailable = new SessionUnavailable("no session");
+    const wrapped = new Error("Unexpected fetchHandler() error", {
+      cause: unavailable,
+    });
+    for (const cause of [unavailable, wrapped]) {
+      expect(toHabitatError(MEMBER, "x.y.z", cause)).toMatchObject({
+        _tag: "SessionExpired",
+        did: MEMBER,
+      });
+    }
   });
 
   it("uses status 0 when the request never got an answer", () => {

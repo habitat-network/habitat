@@ -97,9 +97,7 @@ function FilesPage() {
   });
   const { uploads, add, dismiss } = useUploads(org);
   const input = useRef<HTMLInputElement>(null);
-  const connected = group.connected;
-  // Dropping files only uploads once the group is connected.
-  const dragging = useWindowDrop((f) => connected && add(f));
+  const dragging = useWindowDrop(add);
   const name = groupLabel(group);
 
   const newDoc = useMutation({
@@ -159,18 +157,11 @@ function FilesPage() {
             <LayoutGrid />
           </ToggleGroupItem>
         </ToggleGroup>
-        <Button
-          variant="outline"
-          disabled={!connected}
-          onClick={() => input.current?.click()}
-        >
+        <Button variant="outline" onClick={() => input.current?.click()}>
           <UploadIcon data-icon="inline-start" />
           Upload
         </Button>
-        <Button
-          disabled={!connected || newDoc.isPending}
-          onClick={() => newDoc.mutate()}
-        >
+        <Button disabled={newDoc.isPending} onClick={() => newDoc.mutate()}>
           <Plus data-icon="inline-start" />
           New doc
         </Button>
@@ -218,9 +209,8 @@ function FilesPage() {
           <UploadTray uploads={uploads} onDismiss={dismiss} />
           {items.length === 0 ? (
             <EmptyState icon={<UploadIcon />} title="Nothing here yet">
-              {connected
-                ? "Create a doc, or drag files anywhere onto this page to upload them."
-                : "Docs and files can be added once the group is connected."}
+              Create a doc, or drag files anywhere onto this page to upload
+              them.
             </EmptyState>
           ) : view === "list" ? (
             <Card className="overflow-hidden p-0">
@@ -254,7 +244,7 @@ function FilesPage() {
         )}
       </div>
 
-      <DropOverlay visible={dragging && connected} orgName={name} />
+      <DropOverlay visible={dragging} orgName={name} />
     </div>
   );
 }

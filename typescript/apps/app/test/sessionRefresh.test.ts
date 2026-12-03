@@ -5,9 +5,9 @@ import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { DrizzleSessionStore } from "internal/oauthClient";
-import { getDb, isConnectedOrg, upsertConnectedOrg } from "@/db";
+import { getDb, isConnected, upsertGroupConnection } from "@/db";
 import { oauthSessions } from "@/db/schema";
-import { sessionAgent } from "@/server/sessions";
+import { memberNamespace, sessionAgent } from "@/server/sessions";
 
 // The session host with the real OAuth client (no fakeOAuth here) against a
 // fake pear: identity, authorization server metadata, a token endpoint that
@@ -15,6 +15,7 @@ import { sessionAgent } from "@/server/sessions";
 
 const PEAR = env.APP_HABITAT_URL;
 const DID = "did:plc:abcdefghijklmnopqrstuvwx";
+const MEMBER = "did:web:member.test";
 
 let refreshes: string[];
 // The refresh token pear currently accepts; using any other fails, as a
@@ -104,22 +105,35 @@ beforeEach(async () => {
   refusal = undefined;
   const db = getDb(env);
   await db.delete(oauthSessions);
-  await new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY).set(DID, {
-    dpopKey: await JoseKey.generate(["ES256"]),
-    authMethod: { method: "none" },
-    tokenSet: {
-      iss: PEAR,
-      sub: DID,
-      aud: PEAR,
-      scope: "atproto",
-      access_token: "access-0",
-      refresh_token: "refresh-0",
-      token_type: "DPoP",
-      // Expired, so the next call refreshes.
-      expires_at: new Date(Date.now() - 60_000).toISOString(),
-    },
-  } as Session);
+  await storeSession(db, DID);
 });
+
+// storeSession stores a session of DID whose access token has expired, as
+// DID's own or (with namespace) the one a member approved for it.
+async function storeSession(
+  db: ReturnType<typeof getDb>,
+  did: string,
+  namespace?: string,
+) {
+  await new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY, namespace).set(
+    did,
+    {
+      dpopKey: await JoseKey.generate(["ES256"]),
+      authMethod: { method: "none" },
+      tokenSet: {
+        iss: PEAR,
+        sub: DID,
+        aud: PEAR,
+        scope: "atproto",
+        access_token: "access-0",
+        refresh_token: "refresh-0",
+        token_type: "DPoP",
+        // Expired, so the next call refreshes.
+        expires_at: new Date(Date.now() - 60_000).toISOString(),
+      },
+    } as Session,
+  );
+}
 
 it("refreshes an expired session once, however many calls race for it", async () => {
   const agent = sessionAgent(env, DID);
@@ -142,22 +156,32 @@ it("keeps using the rotated tokens on later calls", async () => {
 });
 
 // A session that fails to refresh is no credential at all: the host forgets
-// it, and a group whose own session it was is disconnected, as if it had
-// never been connected.
+// it, and a member's session of a group takes their connection with it, as
+// if they had never connected it.
 it.each([
   { status: 400, error: "invalid_scope" },
   { status: 401, error: "invalid_client" },
   { status: 500, error: "server_error" },
 ])("forgets a session whose refresh fails with $error", async (refused) => {
   const db = getDb(env);
-  await upsertConnectedOrg(db, {
-    orgDid: DID,
-    name: "group",
-    connectedBy: "did:web:admin.test",
-  });
   refusal = refused;
   const status = await sessionAgent(env, DID).status();
   expect(status).toHaveProperty("unavailable");
   expect(await db.select().from(oauthSessions)).toEqual([]);
-  expect(await isConnectedOrg(db, DID)).toBe(false);
+});
+
+it("disconnects a member from a group whose session of it fails to refresh", async () => {
+  const db = getDb(env);
+  await db.delete(oauthSessions);
+  await storeSession(db, DID, memberNamespace(MEMBER));
+  await upsertGroupConnection(db, {
+    orgDid: DID,
+    memberDid: MEMBER,
+    name: "group",
+  });
+  refusal = { status: 400, error: "invalid_grant" };
+  const status = await sessionAgent(env, DID, MEMBER).status();
+  expect(status).toHaveProperty("unavailable");
+  expect(await db.select().from(oauthSessions)).toEqual([]);
+  expect(await isConnected(db, DID, MEMBER)).toBe(false);
 });

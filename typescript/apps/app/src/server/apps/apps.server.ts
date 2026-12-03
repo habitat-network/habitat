@@ -5,7 +5,8 @@ import { deleteRecordIndexed, putRecordIndexed } from "../stream";
 import { APP_COLLECTION } from "./sink";
 
 // Calls the app makes against the Habitat instance to deploy Apps, each
-// with the group's own session: an app belongs to the group, like a file.
+// as the group through the member's session of it: an app belongs to the
+// group, like a file.
 
 // APP_SPACE_TYPE is the type of the space each deployed app lives in (see
 // createGroupSpace).

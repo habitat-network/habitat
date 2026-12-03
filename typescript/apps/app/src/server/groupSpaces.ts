@@ -9,8 +9,8 @@ import { spaceRepo } from "./pear/spaceRepo";
 // members space that a doc is shared with when it's shared with the whole
 // group.
 
-// createGroupSpace creates a space of spaceType owned by org, with the
-// group's own session. Its policy grants the group's member role read.
+// createGroupSpace creates a space of spaceType owned by org, as the group
+// through the member's session of it. Its policy grants the group's member role read.
 export const createGroupSpace = Effect.fn("createGroupSpace")(function* (
   org: DidString,
   spaceType: NsidString,

@@ -124,7 +124,7 @@ const SPACE_RELATIONS: {
 // owner has — so a non-owner being the first to comment on a doc shared
 // with them would otherwise fail both steps and leave them unable to
 // comment at all. A group's doc is owned by the group, so its comments space
-// is created with the group's own session.
+// is created as the group, through the member's session of it.
 export const ensureCommentsSpace = Effect.fn("docs.ensureCommentsSpace")(
   function* (docId: string, ownerDid: DidString) {
     const doc = parseSpaceRef(docId);

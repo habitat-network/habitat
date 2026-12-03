@@ -1,10 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { Jetstream, type Runner } from "@habitat-network/jetstream";
 import { Deferred, Effect, Exit, Fiber } from "effect";
-import { getDb, isConnectedOrg } from "@/db";
+import { connectedMembers, getDb } from "@/db";
 
 // OrgStream follows one org's spaces through pear's
-// network.habitat.space.subscribe, with the org's own OAuth session, and
+// network.habitat.space.subscribe, acting for a member who connected it (the
+// session of the org they approved), and
 // keeps the app's D1 mirror and doc rooms in step with it. One Durable
 // Object per org, so there is exactly one runner, one socket and one cursor
 // per org across every isolate.
@@ -60,9 +61,14 @@ export class OrgStream extends DurableObject<Env> {
     this.org = org;
     this.touch();
     if (!this.run) {
-      if (!(await isConnectedOrg(getDb(this.env), org))) return "unconnected";
+      // The stream runs on the session of the member who connected the
+      // group most recently. If that session stops refreshing, SessionHost
+      // forgets it, the stream stops, and the next follow picks the next
+      // member.
+      const [member] = await connectedMembers(getDb(this.env), org);
+      if (!member) return "unconnected";
       // Another call may have started it while D1 was read.
-      this.run ??= this.start(org);
+      this.run ??= this.start(org, member);
     }
     const { caughtUp } = this.run;
     return Effect.runPromise(
@@ -134,10 +140,10 @@ export class OrgStream extends DurableObject<Env> {
   // start begins following org. Everything it needs, and everything it
   // owns (the session, the runner, the socket), lives in one fiber's scope:
   // it ends when the stream stops, fails, or goes idle.
-  private start(org: string): Run {
+  private start(org: string, member: string): Run {
     const caughtUp = Effect.runSync(Deferred.make<void, unknown>());
     const runner = Effect.runSync(Deferred.make<Runner, unknown>());
-    const stream = this.stream(org, caughtUp, runner);
+    const stream = this.stream(org, member, caughtUp, runner);
     const idle = this.untilIdle();
     const fiber = Effect.runFork(
       Effect.raceFirst(stream, idle).pipe(
@@ -176,6 +182,7 @@ export class OrgStream extends DurableObject<Env> {
 
   private stream(
     org: string,
+    member: string,
     caughtUp: Deferred.Deferred<void, unknown>,
     ready: Deferred.Deferred<Runner, unknown>,
   ): Effect.Effect<void, unknown> {
@@ -188,7 +195,7 @@ export class OrgStream extends DurableObject<Env> {
         Effect.promise(() => import("./appIndexer")),
         Effect.promise(async () => {
           const { sessionAgent } = await import("../sessions");
-          const session = sessionAgent(env, org);
+          const session = sessionAgent(env, org, member);
           return (input: string, init?: RequestInit) =>
             session.fetchHandler(input, init);
         }),
@@ -201,7 +208,7 @@ export class OrgStream extends DurableObject<Env> {
             service: env.APP_HABITAT_URL,
             mode: "spaces",
             fetch,
-          }).runner(appIndexer(env), {
+          }).runner(appIndexer(env, member), {
             // A replay is a burst of events: write them a group at a time.
             batch: { size: 50, window: "20 millis" },
             cursor: {

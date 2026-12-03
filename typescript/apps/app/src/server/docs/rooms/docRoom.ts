@@ -11,7 +11,7 @@ import { objectRuntime } from "@/server/effect/layers";
 import { Habitat } from "@/server/effect/services";
 import { spaceRepo } from "@/server/pear/spaceRepo";
 import { renderDoc } from "@/lib/render";
-import { docByUri, getDb, upsertDoc } from "@/db";
+import { connectedMembers, docByUri, getDb, upsertDoc } from "@/db";
 
 // The outer wire-protocol byte y-websocket's WebsocketProvider (client)
 // wraps every message in — see y-websocket/src/y-websocket.js. This DO
@@ -83,6 +83,9 @@ interface StoredDoc {
 
 interface PendingFlush {
   kind: "member" | "owner";
+  // Whose edit this flush saves: the member whose repo a member flush
+  // writes, and the latest editor an owner republish acts for ("" when the
+  // edit wasn't a member's).
   memberDid: string;
   firstPushAt: number;
   idleDeadline: number;
@@ -145,8 +148,9 @@ export function syncReplies(
 
 export class DocRoom extends DurableObject<Env> {
   private ydoc = new Y.Doc();
-  // How the room calls pear: outside a request, with its own runtime.
-  private readonly run = objectRuntime(this.env);
+  // How the room calls pear: outside a request, with its own runtime,
+  // acting for the member whose edit it's saving.
+  private readonly runtime = objectRuntime(this.env);
   private id: DocIdentity | undefined;
   // Ephemeral (cursor-position-style) presence, not persisted — a
   // hibernation eviction re-running the constructor is expected to reset
@@ -287,7 +291,7 @@ export class DocRoom extends DurableObject<Env> {
           ? origin
           : undefined;
     if (memberDid) await this.schedule("member", memberDid);
-    await this.schedule("owner", "");
+    await this.schedule("owner", memberDid ?? "");
   }
 
   // fetch handles a WebSocket upgrade for a live subscriber, accepted via
@@ -441,12 +445,14 @@ export class DocRoom extends DurableObject<Env> {
     kind: "member" | "owner",
     memberDid: string,
   ): Promise<void> {
-    const key = pendingKey(kind, memberDid);
+    // One owner republish covers every editor's changes, so it has one key,
+    // and acts for the latest editor.
+    const key = pendingKey(kind, kind === "owner" ? "" : memberDid);
     const now = Date.now();
     const existing = await this.ctx.storage.get<PendingFlush>(key);
     await this.ctx.storage.put<PendingFlush>(key, {
       kind,
-      memberDid,
+      memberDid: memberDid || existing?.memberDid || "",
       firstPushAt: existing?.firstPushAt ?? now,
       idleDeadline: now + DocRoom.IDLE_MS,
     });
@@ -486,7 +492,9 @@ export class DocRoom extends DurableObject<Env> {
       // are safe to repeat: uploadBlob is content-addressed, and pear's
       // PutRecord skips a write that doesn't change the record's CID.
       if (entry.kind === "member") await this.flushMember(entry.memberDid);
-      if (entry.kind === "owner") await this.republishCanonical();
+      if (entry.kind === "owner") {
+        await this.republishCanonical(entry.memberDid);
+      }
       // Re-read rather than deleting blind: an edit arriving while the
       // flush above was awaiting the network will have re-scheduled this
       // same key with a later deadline, and that new entry must not be
@@ -506,7 +514,7 @@ export class DocRoom extends DurableObject<Env> {
   // missing everything that predates this batch.
   private async flushMember(memberDid: string): Promise<void> {
     if (!this.id) return;
-    await this.run(
+    await this.runtime.as(memberDid)(
       "DocRoom.flushMember",
       publish(memberDid, this.id.spaceUri, Y.encodeStateAsUpdateV2(this.ydoc)),
     );
@@ -519,11 +527,19 @@ export class DocRoom extends DurableObject<Env> {
   // notifyWrite it would cause) when a write does not change the record's
   // CID (see internal/spaces/store.go), so a no-op republish produces no
   // synced change.
-  private async republishCanonical(): Promise<void> {
+  //
+  // It acts for editor, the member whose edit it saves: a group's doc is
+  // written through the session of the group they approved. With no editor
+  // (a remote edit), a group's doc is written acting for a member who
+  // connected the group, and a person's doc as that person.
+  private async republishCanonical(editor: string): Promise<void> {
     const ownerDid = this.id?.ownerDid;
     if (!this.id || !ownerDid) return;
     const rendered = renderDoc(this.ydoc);
-    await this.run(
+    const [connected] = editor
+      ? [editor]
+      : await connectedMembers(getDb(this.env), ownerDid);
+    await this.runtime.as(connected ?? ownerDid)(
       "DocRoom.republish",
       publish(
         ownerDid,

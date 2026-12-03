@@ -8,44 +8,42 @@ import {
 import * as api from "api";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
-import { asManager, Habitat } from "./effect/services";
+import { Habitat } from "./effect/services";
 import { viaGroup } from "./groups";
 import { spaceRepo, unless } from "./pear/spaceRepo";
 
 // Writes to an org.atgrp group. The group's own records (its about, roles,
 // memberships, and the invites it sends) are written as the group, through
-// the group session the managing member authorized: pear narrows that
-// session to the member's roles and checks every write again. A member's
-// own records (their confirmation, their inbox) are written as the member.
+// the session the signed-in member approved when they connected it: pear
+// narrows that session to the member's roles and checks every write again.
+// A member's own records (their confirmation, their inbox) are written as
+// the member.
 
-// groupRepo is the group's own repo, written through the group session
-// member authorized.
-const groupRepo = (member: DidString, org: DidString) =>
-  asManager(member, org).pipe(Effect.map((h) => spaceRepo(h, org)));
+// groupRepo is the group's own repo.
+const groupRepo = (org: DidString) =>
+  Habitat.pipe(Effect.map((h) => spaceRepo(h, org)));
 
 // putGroupRecord creates or replaces one of the group's records.
 export const putGroupRecord = Effect.fn("putGroupRecord")(function* <
   R extends l.RecordSchema,
 >(
-  member: DidString,
   org: DidString,
   space: SpaceRefString,
   schema: R,
   rkey: string,
   value: Omit<l.InferInput<R>, "$type">,
 ) {
-  const repo = yield* groupRepo(member, org);
+  const repo = yield* groupRepo(org);
   yield* repo.put(schema, { space, rkey }, value);
 });
 
 // writeInvite writes the group's invite into invitee's inbox, under a key
 // pear picks.
 export const writeInvite = Effect.fn("writeInvite")(function* (
-  member: DidString,
   org: DidString,
   invitee: string,
 ) {
-  const repo = yield* groupRepo(member, org);
+  const repo = yield* groupRepo(org);
   yield* repo.create(api.org.atgrp.invite.main, atgrp.inboxSpace(invitee), {
     createdAt: currentDatetimeString(),
   });
@@ -54,13 +52,12 @@ export const writeInvite = Effect.fn("writeInvite")(function* (
 // deleteGroupRecord deletes one of the group's records. A record that's
 // already gone is the outcome asked for.
 export const deleteGroupRecord = Effect.fn("deleteGroupRecord")(function* (
-  member: DidString,
   org: DidString,
   space: SpaceRefString,
   schema: l.RecordSchema,
   rkey: string,
 ) {
-  const repo = yield* groupRepo(member, org);
+  const repo = yield* groupRepo(org);
   yield* repo.delete(schema, { space, rkey }).pipe(unless("RecordNotFound"));
 });
 
@@ -68,11 +65,10 @@ export const deleteGroupRecord = Effect.fn("deleteGroupRecord")(function* (
 // read, such as an invitee's inbox: this revokes the group's invite there
 // without knowing its key. Nothing there is already the outcome asked for.
 export const clearGroupRecords = Effect.fn("clearGroupRecords")(function* (
-  member: DidString,
   org: DidString,
   space: SpaceRefString,
 ) {
-  const repo = yield* groupRepo(member, org);
+  const repo = yield* groupRepo(org);
   yield* repo.clear(space).pipe(unless("SpaceNotFound"));
 });
 

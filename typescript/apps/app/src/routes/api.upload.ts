@@ -15,7 +15,8 @@ import { MAX_FILE_BYTES, formatBytes } from "@/lib/files";
 // server function so the browser can stream the body and report progress.
 //
 // The file gets its own group space (readable by every member), its blob,
-// and the record naming it, all written with the group's own session. The
+// and the record naming it, all written as the group through the member's session
+// of it. The
 // list is only ever filled in from the group's stream, so this returns once
 // the stream has indexed the new record; if that took too long, syncError
 // says so.

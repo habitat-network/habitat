@@ -13,14 +13,14 @@ import {
 } from "@atproto/lex";
 import type { OAuthClient } from "@atproto/oauth-client";
 import { Context, Effect, Layer, Predicate } from "effect";
-import { getDb, orgConnectedBy, type Db } from "@/db";
+import { getDb, isConnected, type Db } from "@/db";
 import { createOAuthClient } from "@/server/oauth";
 import {
   sessionAgent,
   SessionUnavailable,
   type SessionAgent,
 } from "@/server/sessions";
-import { HabitatError, messageOf, NotManaging, SessionExpired } from "./errors";
+import { HabitatError, messageOf, SessionExpired } from "./errors";
 
 export { messageOf };
 
@@ -56,9 +56,9 @@ export interface OAuthService {
   // identityResolver resolves a handle or DID the way sign-in does, so the
   // test bed's direct resolution (APP_HANDLE_RESOLVER) applies everywhere.
   readonly identityResolver: OAuthClient["identityResolver"];
-  // forManager is the client whose sessions are the group sessions member
-  // authorized (see createOAuthClient), for finishing or revoking one.
-  readonly forManager: (
+  // forMember is the client whose sessions are the group sessions member
+  // approved (see createOAuthClient), for finishing or revoking one.
+  readonly forMember: (
     member: string,
   ) => Pick<OAuthClient, "callback" | "revoke">;
 }
@@ -77,7 +77,7 @@ export class OAuth extends Context.Service<OAuth, OAuthService>()("app/OAuth") {
         get identityResolver() {
           return get().identityResolver;
         },
-        forManager: (member) => createOAuthClient(env, member),
+        forMember: (member) => createOAuthClient(env, member),
       });
     }),
   );
@@ -92,9 +92,22 @@ export interface CallOptions {
   readonly proxy?: string;
 }
 
-// Habitat makes calls to the Habitat instance as a specific DID (a member,
-// or a group a member has connected), using the OAuth session the app holds
-// for it. It is the app's one XRPC client: every failure is typed at the
+// ActingMember is the member the app acts for: the signed-in member in a
+// request, or whoever a Durable Object's background work runs as. It decides
+// which session a call as a group goes through (see makeHabitat). did is
+// read at each call, so a sign-in mid-request takes effect at once.
+export class ActingMember extends Context.Service<
+  ActingMember,
+  { readonly did: () => string | undefined }
+>()("app/ActingMember") {
+  // as acts for member.
+  static readonly as = (member: string) =>
+    Layer.succeed(ActingMember, ActingMember.of({ did: () => member }));
+}
+
+// Habitat makes calls to the Habitat instance as a specific DID: the acting
+// member themselves, or a group, which is always called through the session
+// the acting member approved when they connected it. It is the app's one XRPC client: every failure is typed at the
 // source, SessionExpired when pear no longer accepts the session,
 // HabitatError (with the HTTP status and XRPC error name) for anything else.
 export interface HabitatService {
@@ -139,9 +152,6 @@ export interface HabitatService {
     repo: string,
     cid: string,
   ) => Effect.Effect<Uint8Array, HabitatError | SessionExpired>;
-  // forManager is the same service calling through the group sessions
-  // member authorized (see asManager) instead of the app's own sessions.
-  readonly forManager: (member: string) => HabitatService;
 }
 
 export class Habitat extends Context.Service<Habitat, HabitatService>()(
@@ -150,43 +160,49 @@ export class Habitat extends Context.Service<Habitat, HabitatService>()(
   static readonly layer = Layer.effect(
     Habitat,
     Effect.gen(function* () {
-      return makeHabitat(yield* AppEnv);
+      return makeHabitat(
+        yield* AppEnv,
+        yield* Database,
+        (yield* ActingMember).did,
+      );
     }),
   );
 }
 
-// asManager returns a Habitat that calls as org through the group session
-// member authorized (see createOAuthClient), the way the app writes an
-// org.atgrp group's records on a member's behalf. The group's own session
-// counts when it was made through member: they connected the group, or
-// created it. It fails with NotManaging when the member has neither, or it
-// can't be restored.
-export const asManager = Effect.fn("asManager")(function* (
-  member: string,
-  org: string,
-) {
-  const habitat = yield* Habitat;
-  const managing = habitat.forManager(member);
-  const restored = yield* managing.status(org).pipe(
-    Effect.as(true),
-    Effect.orElseSucceed(() => false),
-  );
-  if (restored) return managing;
-  const db = yield* Database;
-  const connectedBy = yield* Effect.promise(() => orgConnectedBy(db, org));
-  if (connectedBy !== member) return yield* new NotManaging({ org });
-  yield* habitat
-    .status(org)
-    .pipe(Effect.mapError(() => new NotManaging({ org })));
-  return habitat;
-});
-
 // makeHabitat builds the service from the Worker's bindings. Its calls are
-// made by the SessionHosts of the sessions they're made as (see sessions.ts):
-// the app's own sessions, or with a manager the group sessions that member
-// authorized (forManager). Habitat.layer provides the app's.
-export function makeHabitat(env: Env, manager?: string): HabitatService {
-  const session = (did: string) => sessionAgent(env, did, manager);
+// made by the SessionHosts of the sessions they're made as (see sessions.ts).
+// A call as a group the acting member has connected goes through the session
+// of the group they approved: that is the app's one way of calling as a
+// group, so pear checks every such call against the roles of the member it's
+// made for. Any other call is made with did's own session (the acting member
+// themselves, mostly). A group the member hasn't connected has no session
+// of its own, so a call as it fails SessionExpired.
+export function makeHabitat(
+  env: Env,
+  db: Db,
+  actingMember: () => string | undefined,
+): HabitatService {
+  // Whether the member has connected a group, read once per DID: the
+  // service lives for one request or one background run.
+  const connections = new Map<string, Promise<boolean>>();
+  const connectedAs = (did: string, member: string) => {
+    const key = `${member}|${did}`;
+    let found = connections.get(key);
+    if (!found) {
+      found = isConnected(db, did, member);
+      connections.set(key, found);
+    }
+    return found;
+  };
+  const session = (did: string) => {
+    const member = actingMember();
+    if (!member || member === did) return sessionAgent(env, did);
+    return sessionAgent(
+      env,
+      did,
+      connectedAs(did, member).then((c) => (c ? member : undefined)),
+    );
+  };
 
   const status = Effect.fn("Habitat.status")(function* (did: string) {
     const res = yield* Effect.promise(() => session(did).status());
@@ -318,7 +334,6 @@ export function makeHabitat(env: Env, manager?: string): HabitatService {
     call: callNsid,
     uploadBlob,
     getBlob,
-    forManager: (member) => makeHabitat(env, member),
   };
   return service;
 }
@@ -397,8 +412,16 @@ export function toHabitatError(
   if (cause instanceof SessionExpired || cause instanceof HabitatError) {
     return cause;
   }
-  if (cause instanceof SessionUnavailable) {
-    return new SessionExpired({ did, message: messageOf(cause) });
+  // The typed client wraps what the session's fetchHandler threw.
+  const unavailable =
+    cause instanceof SessionUnavailable
+      ? cause
+      : Predicate.hasProperty(cause, "cause") &&
+          cause.cause instanceof SessionUnavailable
+        ? cause.cause
+        : undefined;
+  if (unavailable) {
+    return new SessionExpired({ did, message: messageOf(unavailable) });
   }
   if (cause instanceof XrpcError) {
     const status = Predicate.hasProperty(cause, "status")

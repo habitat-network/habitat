@@ -14,7 +14,8 @@ test.skip(
 // not through the Habitat instance's identity resolver.
 //
 //   dave   creates the group, so he is its admin
-//   erin   is invited, accepts, and works with dave on files, docs and apps
+//   erin   is invited, joins (connecting the group), and works with dave on
+//          files, docs and apps
 //   frank  is invited and the invite revoked; later invited again, joins, leaves
 //
 // The tests build on one another (serial) and share the group through `group`.
@@ -121,8 +122,9 @@ test("erin sees the invite and accepts it", async ({ accounts }) => {
   // erin has no group yet.
   const erin = await accounts.as("erin");
   await expectInvite(erin.page, group.name);
-  await erin.page.getByRole("button", { name: "Accept" }).click();
-  await erin.page.waitForURL(/\/g\/[^/]+\/files/);
+  // Joining connects the group for her: she approves the app to act as the
+  // group for her, with what her roles allow.
+  await erin.app.acceptInvite(group.name, erin.account);
   expect(erin.app.groupDid()).toBe(group.did);
   await erin.app.expectClean();
 
@@ -335,16 +337,15 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   const frank = await accounts.as("frank");
   const dave = await accounts.as("dave");
 
-  // erin's admin role came from dave; to invite she approves the app to
-  // manage the group for her, with the roles she holds.
-  await erin.app.openGroup(group.did, "members");
-  await erin.app.manageGroup(erin.account);
+  // erin's admin role came from dave after she connected the group, and the
+  // app's session of it holds only what her roles allowed then: to invite
+  // she connects it again, with the roles she holds now.
+  await erin.app.reconnectGroup(group.did, erin.account);
   await erin.app.openGroup(group.did, "members");
   await erin.app.invite(PDS_ACCOUNTS.frank.handle);
 
   await expectInvite(frank.page, group.name);
-  await frank.page.getByRole("button", { name: "Accept" }).click();
-  await frank.page.waitForURL(/\/g\/[^/]+\/files/);
+  await frank.app.acceptInvite(group.name, frank.account);
   await expect(frank.page.getByRole("link", { name: file.name })).toBeVisible({
     timeout: 15_000,
   });

@@ -50,6 +50,20 @@
       "when": 1796098230589,
       "tag": "0006_conscious_supreme_intelligence",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796257084276,
+      "tag": "0007_group_connections",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796257084990,
+      "tag": "0008_drop_connected_orgs",
+      "breakpoints": true
     }
   ]
 }

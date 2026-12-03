@@ -62,6 +62,6 @@ export function spaceDeletedEvent(space: string): SpaceEvent {
 // indexEvents runs events through the app's indexer, in order, as the
 // stream does.
 export async function indexEvents(...events: SpaceEvent[]): Promise<void> {
-  const indexer = appIndexer(env);
+  const indexer = appIndexer(env, "did:plc:member");
   for (const event of events) await Effect.runPromise(indexer.handle(event));
 }

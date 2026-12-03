@@ -38,7 +38,10 @@ const run = <A, E>(effect: Effect.Effect<A, E, Habitat | Database>) =>
     effect.pipe(
       Effect.provide(
         Layer.mergeAll(
-          Layer.succeed(Habitat, makeHabitat(env)),
+          Layer.succeed(
+            Habitat,
+            makeHabitat(env, getDb(env), () => undefined),
+          ),
           Layer.succeed(Database, getDb(cfEnv)),
         ),
       ),

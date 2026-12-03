@@ -4,7 +4,7 @@ import { Effect, Layer, Logger, ManagedRuntime } from "effect";
 import { GroupSnapshots } from "@/server/groupSnapshot";
 import { SpaceReads } from "@/server/spaceReads";
 import { OrgStreams } from "@/server/stream";
-import { AppEnv, Database, Habitat, OAuth } from "./services";
+import { ActingMember, AppEnv, Database, Habitat, OAuth } from "./services";
 
 // How the app's services are wired. Two lifetimes:
 //
@@ -66,7 +66,9 @@ export const ObservabilityLayer = Layer.mergeAll(
 // doesn't reach: a Durable Object builds one for its lifetime. Like a
 // request's run, each run gets the request services afresh, so nothing
 // session-scoped outlives it, and logs and spans as a request's do. A run
-// rejects with the typed failure itself (SessionExpired, HabitatError).
+// acts for a member (as(member), ActingMember): calls as a group go through
+// the session that member approved. A run rejects with the typed failure
+// itself (SessionExpired, HabitatError).
 export function objectRuntime(env: Env) {
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(Database.layer, OrgStreams.layer, ObservabilityLayer).pipe(
@@ -74,13 +76,22 @@ export function objectRuntime(env: Env) {
     ),
   );
   type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>;
-  return <A, E>(
-    name: string,
-    effect: Effect.Effect<A, E, Services | RequestServices>,
-  ): Promise<A> =>
-    runtime.runPromise(
-      effect.pipe(Effect.withSpan(name), provideRequestServices),
-    );
+  return {
+    as:
+      (member: string) =>
+      <A, E>(
+        name: string,
+        effect: Effect.Effect<A, E, Services | RequestServices>,
+      ): Promise<A> =>
+        runtime.runPromise(
+          effect.pipe(
+            Effect.withSpan(name, { attributes: { member } }),
+            provideRequestServices,
+            Effect.provide(ActingMember.as(member)),
+          ),
+        ),
+  };
 }
 
-export type ObjectRuntime = ReturnType<typeof objectRuntime>;
+// ObjectRuntime runs Effects outside a request, acting for one member.
+export type ObjectRuntime = ReturnType<ReturnType<typeof objectRuntime>["as"]>;

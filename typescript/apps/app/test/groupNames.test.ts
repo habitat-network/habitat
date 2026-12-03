@@ -1,8 +1,8 @@
 import { env } from "cloudflare:test";
 import { Effect, Layer } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
-import { getDb, upsertConnectedOrg } from "@/db";
-import { connectedOrgs } from "@/db/schema";
+import { getDb, upsertGroupConnection } from "@/db";
+import { groupConnections } from "@/db/schema";
 import {
   Database,
   Habitat,
@@ -61,11 +61,11 @@ const run = (profileName: string | null, atgrpName?: string) => {
 };
 
 beforeEach(async () => {
-  await getDb(env).delete(connectedOrgs);
-  await upsertConnectedOrg(getDb(env), {
+  await getDb(env).delete(groupConnections);
+  await upsertGroupConnection(getDb(env), {
     orgDid: ORG,
+    memberDid: MEMBER,
     name: "Old name",
-    connectedBy: MEMBER,
   });
 });
 

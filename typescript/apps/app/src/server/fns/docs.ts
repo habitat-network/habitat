@@ -151,7 +151,7 @@ export const createDoc = createServerFn({ method: "POST" })
   .handler(
     orgFn("docs.create", ({ did, org }) =>
       Effect.gen(function* () {
-        // Sharing an org doc goes through the group's own session.
+        // Sharing an org doc goes through the member's session of the group.
         yield* requireConnected(org);
         const habitat = yield* Habitat;
         const env = yield* AppEnv;

@@ -9,5 +9,6 @@ export type Db = ReturnType<typeof getDb>;
 
 export * from "./docs";
 export * from "./files";
+export * from "./connections";
 export * from "./memberships";
 export * from "./apps";

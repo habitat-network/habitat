@@ -1,5 +1,5 @@
 import type { DidString } from "@atproto/syntax";
-import { appByHost, type AppRow, getDb } from "@/db";
+import { appByHost, type AppRow, connectedMembers, getDb } from "@/db";
 import { appHostOf, runUrl } from "@/lib/apps";
 import { getSpaceBlob } from "../blobs";
 import { decodeBundle } from "./apps.server";
@@ -121,12 +121,27 @@ export async function runApp(
     );
   }
   // The bundle is read as the group itself: an app's record and code are
-  // always in the group's own repo (the sink skips any other writer).
-  const resolved: RunnerDeps = deps ?? {
-    getBlob: (space, repo, cid) => getSpaceBlob(env, space, repo, cid),
-  };
+  // always in the group's own repo (the sink skips any other writer). No one
+  // is signed in here, so it's read acting for a member who has connected
+  // the group, as the group's stream is.
+  let resolved = deps;
+  if (!resolved) {
+    const [member] = await connectedMembers(db, app.orgDid);
+    if (!member) {
+      return page(
+        503,
+        "App unavailable",
+        "No one in this app's group has connected it to Habitat.",
+      );
+    }
+    resolved = {
+      getBlob: (space, repo, cid) =>
+        getSpaceBlob(env, member, space, repo, cid),
+    };
+  }
+  const blobs = resolved;
   const worker = env.LOADER.get(workerName(app), () =>
-    workerCode(env, app, resolved),
+    workerCode(env, app, blobs),
   );
   try {
     return await worker.getEntrypoint().fetch(request);
