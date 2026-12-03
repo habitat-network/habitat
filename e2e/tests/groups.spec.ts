@@ -335,10 +335,9 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   const frank = await accounts.as("frank");
   const dave = await accounts.as("dave");
 
-  // erin's admin role came from dave; to invite she approves the app to
-  // manage the group for her, with the roles she holds.
-  await erin.app.openGroup(group.did, "members");
-  await erin.app.manageGroup(erin.account);
+  // erin's admin role came from dave. The app writes the invite through
+  // the group's one session, which dave connected, after checking that
+  // erin's own roles let her invite.
   await erin.app.openGroup(group.did, "members");
   await erin.app.invite(PDS_ACCOUNTS.frank.handle);
 

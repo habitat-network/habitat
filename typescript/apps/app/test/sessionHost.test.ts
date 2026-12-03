@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { sessionAgent, SessionUnavailable } from "../src/server/sessions";
-import { TEST_DID_HEADER, TEST_MANAGER_HEADER, managers } from "./fakeOAuth";
+import { missingSessions, TEST_DID_HEADER } from "./fakeOAuth";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -12,7 +12,7 @@ const ORG = "did:web:org.example";
 
 const server = setupServer();
 beforeEach(() => {
-  managers.clear();
+  missingSessions.clear();
   server.listen({ onUnhandledRequest: "error" });
 });
 afterEach(() => {
@@ -57,21 +57,9 @@ describe("sessionAgent", () => {
     expect(res.status).toBe(400);
   });
 
-  it("uses the group session a member authorized when given a manager", async () => {
-    managers.add(`${MEMBER}|${ORG}`);
-    let manager: string | null = null;
-    server.use(
-      http.get("http://pds.test/xrpc/x.y.z", ({ request }) => {
-        manager = request.headers.get(TEST_MANAGER_HEADER);
-        return HttpResponse.json({});
-      }),
-    );
-    await sessionAgent(env, ORG, MEMBER).fetchHandler("/xrpc/x.y.z");
-    expect(manager).toBe(MEMBER);
-  });
-
   it("rejects with SessionUnavailable when there is no such session", async () => {
-    const agent = sessionAgent(env, ORG, MEMBER);
+    missingSessions.add(ORG);
+    const agent = sessionAgent(env, ORG);
     await expect(agent.fetchHandler("/xrpc/x.y.z")).rejects.toBeInstanceOf(
       SessionUnavailable,
     );

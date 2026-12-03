@@ -116,6 +116,10 @@ export async function runEffect<A>(
         throw redirect({ to: "/login" });
       }
       throw new Error(userMessage(error.value));
+    case "OrgNotConnected":
+      // The group's credential is gone (never connected, or forgotten when
+      // it failed to refresh): Organizations is where it's connected again.
+      throw redirect({ to: "/organizations" });
     case "Redirect":
       throw redirect({ href: error.value.to });
     default:
@@ -129,7 +133,6 @@ const STATUS: Record<AppError["_tag"], number> = {
   HabitatError: 502,
   NotAMember: 404,
   OrgNotConnected: 409,
-  NotManaging: 409,
   Forbidden: 403,
   NotFound: 404,
   BadRequest: 400,

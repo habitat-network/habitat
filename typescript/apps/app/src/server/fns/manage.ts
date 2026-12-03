@@ -9,7 +9,14 @@ import { Effect, Schema } from "effect";
 import * as atgrp from "internal/atgrp";
 import { BadRequest } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
-import { asManager, OAuth } from "@/server/effect/services";
+import { Habitat, OAuth } from "@/server/effect/services";
+import {
+  groupAccess,
+  requireAssignable,
+  requireCan,
+  requireCanAssignEntries,
+} from "@/server/groupAuthz";
+import { groupCapabilities } from "@/server/groups";
 import {
   clearGroupRecords,
   deleteGroupRecord,
@@ -57,24 +64,12 @@ export const listGroupInvites = createServerFn({ method: "GET" })
   .handler(
     orgFn("members.listInvites", ({ did, org }) =>
       Effect.gen(function* () {
+        // Pending invites are for members whose roles may invite.
+        const access = yield* groupAccess(did, org);
+        if (!groupCapabilities(org, access).invite) return [];
         const snapshot = yield* groupSnapshot(did, org);
         const [invitees, memberships] = yield* Effect.all(
-          [
-            // A member who isn't managing the group, or whose roles can't
-            // invite, has no group session to list with, and sees no
-            // pending invites.
-            listInvitedInboxes(did, org).pipe(
-              Effect.catchTag("NotManaging", () =>
-                Effect.succeed([] as string[]),
-              ),
-              Effect.catchTag("HabitatError", (e) =>
-                e.status === 403
-                  ? Effect.succeed([] as string[])
-                  : Effect.fail(e),
-              ),
-            ),
-            snapshot.memberships,
-          ],
+          [listInvitedInboxes(org), snapshot.memberships],
           { concurrency: "unbounded" },
         );
         const members = new Set(memberships.map((m) => m.did));
@@ -97,10 +92,9 @@ export const listGroupInvites = createServerFn({ method: "GET" })
 // listInvitedInboxes returns the owners of the inbox spaces the group has
 // written an invite into, as the group.
 const listInvitedInboxes = Effect.fn("listInvitedInboxes")(function* (
-  member: string,
   org: string,
 ) {
-  const habitat = yield* asManager(member, org);
+  const habitat = yield* Habitat;
   const { spaces } = yield* habitat.xrpc(
     org,
     com.atproto.space.listSpaces.main,
@@ -121,6 +115,7 @@ export const inviteMember = createServerFn({ method: "POST" })
   .handler(
     orgFn("members.invite", ({ did, org }, input) =>
       Effect.gen(function* () {
+        yield* requireCan(did, org, "invite");
         const oauth = yield* OAuth;
         const who = input.invitee.trim().replace(/^@/, "");
         const { did: invitee } = yield* Effect.tryPromise({
@@ -129,7 +124,7 @@ export const inviteMember = createServerFn({ method: "POST" })
         });
         const snapshot = yield* groupSnapshot(did, org);
         const [memberships, invited] = yield* Effect.all(
-          [snapshot.memberships, listInvitedInboxes(did, org)],
+          [snapshot.memberships, listInvitedInboxes(org)],
           { concurrency: "unbounded" },
         );
         if (memberships.some((m) => m.did === invitee)) {
@@ -138,7 +133,7 @@ export const inviteMember = createServerFn({ method: "POST" })
           });
         }
         if (invited.includes(invitee)) return { id: invitee };
-        yield* writeInvite(did, org, invitee).pipe(
+        yield* writeInvite(org, invitee).pipe(
           Effect.mapError((e) =>
             e._tag === "HabitatError" && e.error === "SpaceNotFound"
               ? new BadRequest({
@@ -160,13 +155,16 @@ export const revokeInvite = createServerFn({ method: "POST" })
   .validator(orgInput({ id: Schema.String }))
   .handler(
     orgFn("members.revokeInvite", ({ did, org }, { id }) =>
-      clearGroupRecords(did, org, atgrp.inboxSpace(id)),
+      Effect.gen(function* () {
+        yield* requireCan(did, org, "invite");
+        yield* clearGroupRecords(org, atgrp.inboxSpace(id));
+      }),
     ),
   );
 
 // assignRoles sets a member's full role set: it rewrites their membership
-// record as the group, keeping when they joined. pear checks the change
-// against the roles the manager's own roles may assign.
+// record as the group, keeping when they joined. Each role they gain or
+// lose must be one the member's own roles may assign.
 export const assignRoles = createServerFn({ method: "POST" })
   .validator(
     orgInput({ member: Schema.String, roles: Schema.Array(Schema.String) }),
@@ -174,6 +172,7 @@ export const assignRoles = createServerFn({ method: "POST" })
   .handler(
     orgFn("members.assignRoles", ({ did, org }, { member, roles }) =>
       Effect.gen(function* () {
+        const access = yield* requireCan(did, org, "assignRoles");
         const snapshot = yield* groupSnapshot(did, org);
         const current = (yield* snapshot.memberships).find(
           (m) => m.did === member,
@@ -186,8 +185,12 @@ export const assignRoles = createServerFn({ method: "POST" })
             message: "Give them at least one role",
           });
         }
+        const changed = [
+          ...roles.filter((r) => !current.roles.includes(r)),
+          ...current.roles.filter((r) => !roles.includes(r)),
+        ];
+        yield* requireAssignable(access, changed);
         yield* putGroupRecord(
-          did,
           org,
           atgrp.membersSpace(org),
           atgrpLex.atgrp.membership.main,
@@ -234,8 +237,8 @@ export const getRolesAndPermissions = createServerFn({ method: "GET" })
 // putRole creates or renames a role, and sets its permissions and the roles
 // it may assign when given: it writes an org.atgrp.role record as the
 // group, keeping what the input leaves out (whether it's a default role, its
-// permissions and canAssign). pear only lets a manager grant what their own
-// roles hold.
+// permissions and canAssign). The member's roles must let them edit roles
+// and assign this one, and any role they add to its canAssign list.
 export const putRole = createServerFn({ method: "POST" })
   .validator(
     orgInput({
@@ -255,10 +258,17 @@ export const putRole = createServerFn({ method: "POST" })
             message: "Role ids are at least 3 lowercase letters or dashes",
           });
         }
+        const access = yield* requireCan(did, org, "editRoles");
+        yield* requireAssignable(access, [role]);
         const snapshot = yield* groupSnapshot(did, org);
         const existing = (yield* snapshot.roles).find((r) => r.id === role);
+        if (input.canAssign) {
+          yield* requireCanAssignEntries(
+            access,
+            input.canAssign.filter((e) => !existing?.canAssign.includes(e)),
+          );
+        }
         yield* putGroupRecord(
-          did,
           org,
           atgrp.membersSpace(org),
           atgrpLex.atgrp.role.main,
@@ -281,12 +291,15 @@ export const deleteRole = createServerFn({ method: "POST" })
   .validator(orgInput({ role: Schema.String }))
   .handler(
     orgFn("roles.delete", ({ did, org }, { role }) =>
-      deleteGroupRecord(
-        did,
-        org,
-        atgrp.membersSpace(org),
-        atgrpLex.atgrp.role.main,
-        role,
-      ),
+      Effect.gen(function* () {
+        const access = yield* requireCan(did, org, "editRoles");
+        yield* requireAssignable(access, [role]);
+        yield* deleteGroupRecord(
+          org,
+          atgrp.membersSpace(org),
+          atgrpLex.atgrp.role.main,
+          role,
+        );
+      }),
     ),
   );

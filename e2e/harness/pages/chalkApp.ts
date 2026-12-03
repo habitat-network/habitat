@@ -108,26 +108,13 @@ export class ChalkApp {
   async invite(who: string) {
     const { page } = this;
     await page.getByRole("button", { name: "Invite" }).click();
-    await page.getByLabel("Handle or DID").fill(who);
-    await page.getByRole("button", { name: "Send invite" }).click();
+    const field = page.getByLabel("Handle or DID");
+    await field.fill(who);
+    // Submit from the field, as a keyboard user would: the field suggests
+    // Bluesky accounts, and while suggestions are open they cover the
+    // dialog's buttons and hide them from the accessibility tree.
+    await field.press("Enter");
     await expect(page.getByText(`Invited ${who}`)).toBeVisible();
-  }
-
-  /**
-   * Has the member approve the app to manage the group (the "Manage group"
-   * banner): pear's group sign-in, then the member's PDS. Members who created
-   * the group already hold such a session and never see the banner.
-   */
-  async manageGroup(account: PdsAccount) {
-    const { page } = this;
-    await page.getByRole("button", { name: "Manage group" }).click();
-    // pear's group sign-in asks which admin is signing in.
-    await page.waitForURL(`${PEAR_ORIGIN}/**`);
-    await page.getByLabel("Handle").fill(account.handle);
-    await page.getByRole("button", { name: "Continue" }).click();
-    await this.pdsSignIn(account);
-    await page.getByRole("button", { name: "Authorize" }).click();
-    await this.landed();
   }
 
   /** The doc editor (tiptap). */

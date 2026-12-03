@@ -418,40 +418,25 @@ export const requireGroupAdmin = Effect.fn("requireGroupAdmin")(function* (
   if (!(yield* isAdminOf(did, org))) return yield* new Forbidden({ message });
 });
 
-// disconnectGroup takes org out of this app: it revokes the group's own
-// session (the one an admin connected, which docs and files use), forgets
-// the group as connected, and revokes the session did authorized to manage
-// it with, if any. While the group is connected only an admin may, since
-// the connection serves every member; any admin may, so the group can be
+// disconnectGroup takes org out of this app: it revokes the group's one
+// session and forgets the group as connected. Only an admin may, since the
+// connection serves every member; any admin may, so the group can be
 // reconnected when the one who connected it has left or lost the role.
-// Other members' manage sessions are theirs to revoke and are left alone.
 export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
   did: string,
   org: string,
 ) {
   const oauth = yield* OAuth;
   const db = yield* Database;
-  const connected = yield* Effect.promise(() => isConnectedOrg(db, org));
-  if (connected) {
-    yield* requireGroupAdmin(
-      did,
-      org,
-      "Only an admin of this group can disconnect it.",
-    );
-  }
-  const revoke = (manager?: string) =>
-    Effect.tryPromise(() =>
-      (manager ? oauth.forManager(manager) : oauth).revoke(org),
-    ).pipe(
-      // A session that's already gone is what was asked for.
-      Effect.catch((e) =>
-        Effect.logWarning("revoking group session failed", e),
-      ),
-    );
-  yield* revoke(did);
-  if (connected) {
-    yield* revoke();
-    yield* Effect.promise(() => deleteConnectedOrg(db, org));
-  }
+  yield* requireGroupAdmin(
+    did,
+    org,
+    "Only an admin of this group can disconnect it.",
+  );
+  yield* Effect.tryPromise(() => oauth.revoke(org)).pipe(
+    // A session that's already gone is what was asked for.
+    Effect.catch((e) => Effect.logWarning("revoking group session failed", e)),
+  );
+  yield* Effect.promise(() => deleteConnectedOrg(db, org));
   yield* Effect.logInfo("group disconnected", { org, by: did });
 });

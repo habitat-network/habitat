@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { OAuthClient } from "@atproto/oauth-client";
+import { DrizzleSessionStore } from "internal/oauthClient";
+import { deleteConnectedOrg, getDb } from "@/db";
 import { instanceProxy } from "./habitatClient";
 import { messageOf } from "./effect/errors";
 import {
@@ -20,13 +22,12 @@ import {
 export class SessionHost extends DurableObject<Env> {
   // The session this host is for, read off the name it was addressed by.
   private readonly did: string;
-  private readonly manager: string | undefined;
   private client: Promise<OAuthClient>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     if (!ctx.id.name) throw new Error("a SessionHost needs a name");
-    ({ did: this.did, manager: this.manager } = parseHostName(ctx.id.name));
+    this.did = parseHostName(ctx.id.name);
     this.client = this.newClient();
   }
 
@@ -35,20 +36,37 @@ export class SessionHost extends DurableObject<Env> {
   // class) doesn't evaluate it until a session is used.
   private async newClient(): Promise<OAuthClient> {
     const { createOAuthClient } = await import("./oauth");
-    return createOAuthClient(this.env, this.manager);
+    return createOAuthClient(this.env);
   }
 
   // restore restores the session, refreshing it if it's about to expire. A
   // restore that fails starts the client over: it dedupes restores through a
   // map of pending promises, and a fresh one is the surest way to be rid of
-  // one that was left behind.
+  // one that was left behind. It also forgets the session: one that can't
+  // be restored is no credential, and signing in again is the way back.
   private async restore() {
     try {
       return await (await this.client).restore(this.did);
     } catch (err) {
       this.client = this.newClient();
+      console.warn("forgetting a session that failed to restore", {
+        did: this.did,
+        reason: messageOf(err),
+      });
+      await this.forget();
       throw err;
     }
+  }
+
+  // forget deletes the session's credential. A group's own session is what
+  // makes it connected, so the group is disconnected too, as if it had
+  // never been connected.
+  private async forget() {
+    const db = getDb(this.env);
+    await new DrizzleSessionStore(db, this.env.APP_CREDENTIALS_KEY).del(
+      this.did,
+    );
+    await deleteConnectedOrg(db, this.did);
   }
 
   // status says whether the session can be restored: its issuer if so, or

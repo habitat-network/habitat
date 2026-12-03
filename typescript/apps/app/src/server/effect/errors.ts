@@ -63,14 +63,6 @@ export class OrgNotConnected extends Schema.TaggedError<OrgNotConnected>()(
   { org: Schema.String },
 ) {}
 
-// NotManaging: managing an org.atgrp group is done with a group session the
-// member authorized themselves (pear limits it to their roles), and they
-// haven't authorized one in this app yet, or it lapsed.
-export class NotManaging extends Schema.TaggedError<NotManaging>()(
-  "NotManaging",
-  { org: Schema.String },
-) {}
-
 export class Forbidden extends Schema.TaggedError<Forbidden>()("Forbidden", {
   message: Schema.String,
 }) {}
@@ -95,7 +87,6 @@ export type AppError =
   | HabitatError
   | NotAMember
   | OrgNotConnected
-  | NotManaging
   | Forbidden
   | NotFound
   | BadRequest
@@ -118,8 +109,6 @@ export function userMessage(error: AppError): string {
       return "You aren't a member of that group";
     case "OrgNotConnected":
       return "An admin needs to connect this group to the app first";
-    case "NotManaging":
-      return "Connect to manage this group first";
     case "Forbidden":
     case "NotFound":
     case "BadRequest":
