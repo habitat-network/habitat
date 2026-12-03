@@ -15,21 +15,27 @@ import { getDb } from "@/db";
 // proxies, requested per flow rather than all at sign-in. There is no
 // "transition:generic": it grants every repo write and every rpc method.
 //
+// Habitat's own permissions (network.habitat.*) come from two published
+// permission sets rather than a list of scopes, the same way org.atgrp's do:
+//
 //   - MEMBER_SCOPE, at ordinary sign-in: org.atgrp's participation set (read
 //     the group's meta and members, write the member's own confirmation,
-//     read and create their inbox), plus the few records a member writes in a
-//     group's doc spaces (comments, and their CRDT edits). No other space
-//     writes and no space management.
+//     read and create their inbox) and Habitat's member set
+//     (network.habitat.authMember: Habitat's methods, plus the few records a
+//     member writes in a group's doc spaces, comments and their CRDT edits).
+//     No other space writes and no space management.
 //   - GROUP_SCOPE, only when an admin connects a group, or a member creates
-//     one: also writes and manages the group's spaces, since the group's
-//     docs, files, apps and membership are written through that session.
+//     one: Habitat's group set (network.habitat.authGroup: Habitat's methods,
+//     and writing and managing the group's docs, comments, files and apps),
+//     plus org.atgrp's membership spaces, since the group's membership is
+//     written through that session.
 //
-// Every write names its space type (GROUP_SPACE_TYPES), so the consent screen
-// lists the kinds of space the app writes rather than "every space". The PDS
-// resolves each type as a lexicon through its NSID authority
-// (`_lexicon.atgrp.org`, `_lexicon.habitat.network`,
-// `_lexicon.docs.habitat.network`) and refuses sign-in ("Unable to retrieve
-// space declarations") when one of them doesn't resolve.
+// The PDS resolves each set, and each space type named outside one, as a
+// lexicon through its NSID authority (`_lexicon.atgrp.org`,
+// `_lexicon.habitat.network`, `_lexicon.docs.habitat.network`), shows a set's
+// title on the consent screen, and refuses sign-in when one doesn't resolve
+// ("Unable to retrieve space declarations"). Pear, the host of a group's
+// account, expands the sets from the copies bundled with it (lexicons/).
 //
 // The registered client metadata lists the union (CLIENT_SCOPE): pear refuses
 // a request, or a refresh of a session, outside what the client registered.
@@ -50,94 +56,56 @@ const MEMBER_GROUP_SET = "include:org.atgrp.authParticipate";
 const MEMBER_MEMBERS_READ_SELF =
   "space:org.atgrp.members?authority=*&action=read_self";
 
-const DOCS_SPACE_TYPE = "network.habitat.docs";
-const COMMENTS_SPACE_TYPE = "network.habitat.docs.comments";
+// Habitat's permission sets (lexicons/network/habitat/auth*.json). Both grant
+// the network.habitat.* XRPC methods the app calls through the member's PDS,
+// which proxies them to the Habitat instance or to a group's host
+// (Atproto-Proxy), with any audience, since a group's own host (a did:web
+// that varies) serves the same methods as the instance. A new method or space
+// type the app needs goes in the set, which must then be published again.
+const MEMBER_HABITAT_SET = "include:network.habitat.authMember";
+const GROUP_HABITAT_SET = "include:network.habitat.authGroup";
 
-// MEMBER_WRITES are the records a member writes under their own DID in a
-// group's spaces, by space type. Confirming or leaving a group and accepting
-// an invite are covered by MEMBER_GROUP_SET.
-export const MEMBER_WRITES: Record<string, string[]> = {
-  [COMMENTS_SPACE_TYPE]: [
-    "network.habitat.docs.comment",
-    "network.habitat.docs.commentReply",
-  ],
-  // A doc room publishes a member's edits to their own repo as a crdt record
-  // whose state is a blob (see DocRoom.flushMember).
-  [DOCS_SPACE_TYPE]: ["network.habitat.docs.crdt"],
-};
+// The CRDT state a member uploads to their own PDS. A PDS serves
+// com.atproto.repo.uploadBlob itself, so it needs a blob: scope for it (a
+// permission set can't hold one).
+const MEMBER_BLOB_SCOPE = "blob:application/octet-stream";
 
 const WRITE_ACTIONS = "action=create&action=update&action=delete";
 
-const MEMBER_WRITE_SCOPES = Object.entries(MEMBER_WRITES).map(
-  ([spaceType, collections]) =>
-    `space:${spaceType}?authority=*&${collections.map((c) => `collection=${c}`).join("&")}&${WRITE_ACTIONS}`,
-);
-
-// GROUP_SPACE_TYPES are the types of the spaces a group session creates and
-// writes: org.atgrp's membership spaces, and the app's docs (with their
-// comments), files (drop) and deployed apps.
-export const GROUP_SPACE_TYPES = [
+// ATGRP_SPACE_TYPES are org.atgrp's membership spaces, which a group session
+// creates and writes. They are outside Habitat's namespace, so Habitat's set
+// can't name them.
+const ATGRP_SPACE_TYPES = [
   "org.atgrp.meta",
   "org.atgrp.members",
   "org.atgrp.inbox",
-  DOCS_SPACE_TYPE,
-  COMMENTS_SPACE_TYPE,
-  "network.habitat.drop",
-  "network.habitat.apps",
 ];
 
-const GROUP_WRITE_SCOPES = GROUP_SPACE_TYPES.map(
+const ATGRP_WRITE_SCOPES = ATGRP_SPACE_TYPES.map(
   (t) =>
     `space:${t}?authority=*&collection=*&${WRITE_ACTIONS}&manage=create&manage=update&manage=delete`,
 );
 
-// The CRDT state a member uploads to their own PDS. A PDS serves
-// com.atproto.repo.uploadBlob itself, so it needs a blob: scope for it.
-const MEMBER_BLOB_SCOPE = "blob:application/octet-stream";
-
-// RPC_METHODS are the XRPC methods the app calls through the member's PDS,
-// which proxies them to the Habitat instance or to a group's host
-// (Atproto-Proxy). A PDS only proxies a method the session holds an rpc:
-// scope for ("transition:generic" would grant every method at once), and the
-// spaces alpha PDS refuses a proxied call without one: `Missing required
-// scope "rpc:network.habitat.mcp.listServers?aud=..."`. The audience is any,
-// because a group's own host (a did:web that varies) serves the same methods
-// as the instance.
-const RPC_METHODS = [
-  "network.habitat.listConnectedApps",
-  "network.habitat.mcp.addServer",
-  "network.habitat.mcp.debug",
-  "network.habitat.mcp.disconnectServer",
-  "network.habitat.mcp.listServers",
-  "network.habitat.mcp.removeServer",
-  "network.habitat.mcp.search",
-  "network.habitat.mcp.startAuthorization",
-  "network.habitat.mcp.updateServer",
-  "network.habitat.relationship.checkUserRelation",
-  "network.habitat.relationship.deleteRelation",
-  "network.habitat.relationship.listRelations",
-  "network.habitat.relationship.setSpaceRelation",
-  "network.habitat.relationship.setUserRelation",
-  "org.atgrp.leaveGroup",
-  "org.atgrp.requestJoin",
-];
-
-const RPC_SCOPES = RPC_METHODS.map((m) => `rpc:${m}?aud=*`);
+// org.atgrp methods the group session calls through the PDS. A member's own
+// session gets them from MEMBER_GROUP_SET.
+const ATGRP_RPC_SCOPES = ["org.atgrp.leaveGroup", "org.atgrp.requestJoin"].map(
+  (m) => `rpc:${m}?aud=*`,
+);
 
 export const MEMBER_SCOPE = [
   "atproto",
-  ...RPC_SCOPES,
+  MEMBER_HABITAT_SET,
   MEMBER_GROUP_SET,
   MEMBER_MEMBERS_READ_SELF,
   MEMBER_BLOB_SCOPE,
-  ...MEMBER_WRITE_SCOPES,
 ].join(" ");
 
 export const GROUP_SCOPE = [
   "atproto",
-  ...RPC_SCOPES,
+  GROUP_HABITAT_SET,
+  ...ATGRP_RPC_SCOPES,
   READ_SPACES,
-  ...GROUP_WRITE_SCOPES,
+  ...ATGRP_WRITE_SCOPES,
 ].join(" ");
 
 export const CLIENT_SCOPE = [

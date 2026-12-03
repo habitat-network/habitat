@@ -10,10 +10,6 @@
  * seeds them on every run; see harness/seed.ts for why there is no data snapshot.
  */
 
-import { readFile } from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
 export const PDS_HANDLE_DOMAIN = "pds.habitat-e2e.dev";
 
 /**
@@ -55,54 +51,6 @@ export const PDS_ACCOUNTS = {
     password: "frank-e2e-password",
   },
 } as const;
-
-/**
- * The DIDs that publish the lexicons whose space types the app names in its
- * OAuth scopes: org.atgrp's (lex.atgrp.org, found through `_lexicon.atgrp.org`)
- * and Habitat's own network.habitat space types (`_lexicon.habitat.network`
- * and `_lexicon.docs.habitat.network`). The PDS resolves a space type named in
- * a scope by fetching its lexicon from the publishing DID's repo, and it
- * resolves the DID in the test bed's local PLC directory, which has never
- * heard of it. Replaying each DID's operation log (a copy of
- * https://plc.directory/<did>/log, signed by its own keys) into the local
- * directory makes it resolve there: the DID is the hash of the first
- * operation, so the same DID comes out. Idempotent: an operation the directory
- * already has is skipped.
- */
-export const LEXICON_AUTHORITIES = {
-  "did:plc:4pt2cnpyvfgn5b7uxwn2shwv": "atgrp-lexicon-authority-plc-log.json",
-  "did:plc:v3amhno5wvyfams6aioqqj66": "habitat-lexicon-authority-plc-log.json",
-} as const;
-
-export async function seedLexiconAuthorities(plcAddress: string) {
-  for (const [did, file] of Object.entries(LEXICON_AUTHORITIES)) {
-    await seedPlcLog(plcAddress, did, file);
-  }
-}
-
-async function seedPlcLog(plcAddress: string, did: string, file: string) {
-  const base = `http://${plcAddress}`;
-  const log = JSON.parse(
-    await readFile(
-      path.join(path.dirname(fileURLToPath(import.meta.url)), "../pds", file),
-      "utf8",
-    ),
-  ) as unknown[];
-  // Only the operations the directory is missing, in order.
-  const have = await fetch(`${base}/${did}/log`);
-  const known = have.ok ? ((await have.json()) as unknown[]).length : 0;
-  for (const op of log.slice(known)) {
-    const res = await fetch(`${base}/${did}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(op),
-    });
-    if (!res.ok)
-      throw new Error(
-        `seeding ${did} in the PLC directory ${res.status}: ${await res.text()}`,
-      );
-  }
-}
 
 export type PdsAccountName = keyof typeof PDS_ACCOUNTS;
 

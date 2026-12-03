@@ -1,5 +1,5 @@
-// Package lexicons exposes the local Atmosphere Groups declarations needed
-// to evaluate group permissions, without fetching mutable lexicons at runtime.
+// Package lexicons exposes the local permission sets and space declarations
+// needed to evaluate scopes, without fetching mutable lexicons at runtime.
 package lexicons
 
 import "embed"
@@ -9,3 +9,10 @@ import "embed"
 //
 //go:embed org/atgrp/auth*.json org/atgrp/meta.json org/atgrp/members.json org/atgrp/inbox.json
 var AtgrpPermissions embed.FS
+
+// HabitatPermissions contains Habitat's own permission sets (the ones the
+// Habitat app requests with include:) and the declarations of the space types
+// they name.
+//
+//go:embed network/habitat/auth*.json network/habitat/docs.json network/habitat/docs/comments.json network/habitat/drop.json network/habitat/apps.json
+var HabitatPermissions embed.FS

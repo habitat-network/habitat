@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 
@@ -147,44 +148,48 @@ func expandSpace(perm auth.Permission, self syntax.DID) []Scope {
 	return out
 }
 
-// permissionSets and declaredCollections come from the org.atgrp lexicons
-// bundled with Habitat: the permission sets include: scopes name, and the
-// collections each space type declares.
+// permissionSets and declaredCollections come from the lexicons bundled with
+// Habitat (org.atgrp's and Habitat's own network.habitat ones): the permission
+// sets include: scopes name, and the collections each space type declares.
 var permissionSets, declaredCollections = loadDeclarations()
 
 func loadDeclarations() (map[string][]lexicon.SchemaPermission, map[string][]string) {
-	dir := "org/atgrp"
-	entries, err := lexicons.AtgrpPermissions.ReadDir(dir)
-	if err != nil {
-		panic(err)
-	}
 	sets := make(map[string][]lexicon.SchemaPermission)
 	collections := make(map[string][]string)
-	for _, entry := range entries {
-		raw, err := lexicons.AtgrpPermissions.ReadFile(dir + "/" + entry.Name())
+	for _, bundle := range []fs.FS{lexicons.AtgrpPermissions, lexicons.HabitatPermissions} {
+		err := fs.WalkDir(bundle, ".", func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			raw, err := fs.ReadFile(bundle, path)
+			if err != nil {
+				return err
+			}
+			var doc struct {
+				ID   string `json:"id"`
+				Defs struct {
+					Main struct {
+						Type        string                     `json:"type"`
+						Permissions []lexicon.SchemaPermission `json:"permissions"`
+						Collections []string                   `json:"collections"`
+					} `json:"main"`
+				} `json:"defs"`
+			}
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			switch doc.Defs.Main.Type {
+			case "permission-set":
+				sets[doc.ID] = doc.Defs.Main.Permissions
+			case "space":
+				collections[doc.ID] = doc.Defs.Main.Collections
+			default:
+				return fmt.Errorf("unexpected permission declaration %s", doc.ID)
+			}
+			return nil
+		})
 		if err != nil {
 			panic(err)
-		}
-		var doc struct {
-			ID   string `json:"id"`
-			Defs struct {
-				Main struct {
-					Type        string                     `json:"type"`
-					Permissions []lexicon.SchemaPermission `json:"permissions"`
-					Collections []string                   `json:"collections"`
-				} `json:"main"`
-			} `json:"defs"`
-		}
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			panic(err)
-		}
-		switch doc.Defs.Main.Type {
-		case "permission-set":
-			sets[doc.ID] = doc.Defs.Main.Permissions
-		case "space":
-			collections[doc.ID] = doc.Defs.Main.Collections
-		default:
-			panic("unexpected group permission declaration " + doc.ID)
 		}
 	}
 	return sets, collections

@@ -4,8 +4,9 @@
 //   - space: scopes of atproto permissioned data (proposal 0016),
 //     space:<type>[?authority=<did>][&skey=<key>][&collection=<nsid>...][&action=<action>...][&manage=<op>...]
 //   - rpc: scopes, rpc:<method>?aud=<did#service> or rpc?lxm=<method>...&aud=...
-//   - include: scopes naming an org.atgrp permission set published with the
-//     lexicons, expanded to the space: and rpc: scopes it declares
+//   - include: scopes naming an org.atgrp or network.habitat permission set
+//     published with the lexicons, expanded to the space: and rpc: scopes it
+//     declares
 //
 // A raw scope parses into one [Scope] per operation it grants. Splitting
 // compound grants lets two grants together cover the actions or collections
