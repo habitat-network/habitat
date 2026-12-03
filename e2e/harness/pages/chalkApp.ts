@@ -108,8 +108,12 @@ export class ChalkApp {
   async invite(who: string) {
     const { page } = this;
     await page.getByRole("button", { name: "Invite" }).click();
-    await page.getByLabel("Handle or DID").fill(who);
-    await page.getByRole("button", { name: "Send invite" }).click();
+    const field = page.getByLabel("Handle or DID");
+    await field.fill(who);
+    // Submit from the field, as a keyboard user would: the field suggests
+    // Bluesky accounts, and while suggestions are open they cover the
+    // dialog's buttons and hide them from the accessibility tree.
+    await field.press("Enter");
     await expect(page.getByText(`Invited ${who}`)).toBeVisible();
   }
 
