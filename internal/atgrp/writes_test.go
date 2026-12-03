@@ -488,8 +488,10 @@ func TestUpdateSpacePolicyAsChecksTheAuthorizer(t *testing.T) {
 }
 
 func TestCreateAndDeleteSpaceAsCheckTheAuthorizer(t *testing.T) {
-	s, _ := canonicalMembers(t)
+	s, repo := canonicalMembers(t)
 	ctx := t.Context()
+	// A member role that grants nothing group-wide.
+	putTestRole(t, repo, MemberRole, atgrp_api.OrgAtgrpRole{DisplayName: "Member", Default: true})
 	admit(t, s, member, MemberRole)
 	scopes := []string{"space:*?collection=*&manage=create&manage=delete"}
 	policy := spaces.Policy{Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{
