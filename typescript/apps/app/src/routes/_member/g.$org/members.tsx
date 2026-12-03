@@ -93,8 +93,8 @@ function MembersPage() {
   const { data: group } = useSuspenseQuery(groupQuery(org));
   const { data: members } = useSuspenseQuery(membersQuery(org));
   const { data: invites } = useSuspenseQuery(groupInvitesQuery(org));
-  // Invitees aren't members yet, so pear has no group profile for them;
-  // resolve their handles the way the doc share dialog does.
+  // The server reads invitees' profiles; this fills in any it couldn't
+  // (bsky's public profile, else a handle resolved through Habitat).
   const inviteeDids = useMemo(() => invites.map((i) => i.invitee), [invites]);
   const getInvitee = useHabitatActors(inviteeDids);
   const { data: roles } = useSuspenseQuery(rolesQuery(org));
@@ -173,8 +173,9 @@ function MembersPage() {
                   </TableHeader>
                   <TableBody>
                     {invites.map((i) => {
-                      const handle =
-                        i.inviteeHandle ?? getInvitee(i.invitee).handle;
+                      const actor = getInvitee(i.invitee);
+                      const handle = i.inviteeHandle ?? actor.handle;
+                      const name = i.inviteeName ?? actor.displayName;
                       return (
                         <TableRow key={i.id}>
                           <TableCell className="max-w-0 pl-5">
@@ -183,13 +184,14 @@ function MembersPage() {
                                 actor={{
                                   did: i.invitee,
                                   handle,
-                                  displayName: i.inviteeName ?? undefined,
+                                  displayName: name || undefined,
+                                  avatar: i.inviteeAvatarUrl ?? actor.avatar,
                                 }}
                                 size="sm"
                               />
                               <div className="min-w-0">
                                 <p className="truncate font-medium">
-                                  {i.inviteeName || handle || i.invitee}
+                                  {name || handle || i.invitee}
                                 </p>
                                 {handle && (
                                   <p className="truncate text-xs text-muted-foreground">

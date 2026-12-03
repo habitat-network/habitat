@@ -109,16 +109,22 @@ export interface ProfileView {
   avatarUrl?: string;
 }
 
-// getProfiles fetches members' profiles. A group has no profile record of
-// its own for a member, so each member is shown as their own public atproto
-// identity. Anyone left without a profile is shown by the handle their DID
-// document claims, not their DID.
+// getProfiles fetches people's profiles. A group has no profile record of
+// its own for a member, so each person is shown as their own public atproto
+// identity: their Bluesky profile from the public AppView, else (an account
+// the AppView hasn't indexed, such as one on a Habitat-hosted PDS) the
+// app.bsky.actor.profile record on their own PDS. Anyone left without a
+// profile is shown by the handle their DID document claims, not their DID.
 export const getProfiles = Effect.fn("getProfiles")(function* (
   dids: readonly string[],
 ) {
   const profiles = new Map<string, ProfileView>();
   if (dids.length === 0) return profiles;
-  yield* atgrpProfiles(dids, profiles);
+  yield* appViewProfiles(dids, profiles);
+  yield* atgrpProfiles(
+    dids.filter((d) => !profiles.has(d)),
+    profiles,
+  );
   const resolver = (yield* OAuth).identityResolver;
   yield* Effect.forEach(
     dids,
@@ -141,6 +147,65 @@ export const getProfiles = Effect.fn("getProfiles")(function* (
   );
   return profiles;
 });
+
+// PUBLIC_APPVIEW is Bluesky's public AppView, which serves anyone's
+// profile without authentication.
+export const PUBLIC_APPVIEW = "https://public.api.bsky.app";
+
+// appViewProfiles reads profiles from the public AppView, 25 at a time (its
+// limit for app.bsky.actor.getProfiles). Accounts it doesn't know are left
+// out of profiles; a failed request leaves its whole batch out, for the
+// fallbacks to fill.
+const appViewProfiles = Effect.fn("appViewProfiles")(function* (
+  dids: readonly string[],
+  profiles: Map<string, ProfileView>,
+) {
+  const unique = [...new Set(dids)];
+  const batches: string[][] = [];
+  for (let i = 0; i < unique.length; i += 25) {
+    batches.push(unique.slice(i, i + 25));
+  }
+  yield* Effect.forEach(
+    batches,
+    (batch) =>
+      Effect.tryPromise(async () => {
+        const url = new URL("/xrpc/app.bsky.actor.getProfiles", PUBLIC_APPVIEW);
+        for (const d of batch) url.searchParams.append("actors", d);
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`AppView getProfiles: ${res.status}`);
+        const body = (await res.json()) as { profiles?: AppViewProfile[] };
+        for (const p of body.profiles ?? []) {
+          if (!batch.includes(p.did)) continue;
+          profiles.set(p.did, appViewProfileView(p));
+        }
+      }).pipe(
+        Effect.catch((e) =>
+          Effect.logWarning("reading profiles from the AppView failed", e),
+        ),
+      ),
+    { concurrency: 4, discard: true },
+  );
+});
+
+interface AppViewProfile {
+  did: string;
+  handle?: string;
+  displayName?: string;
+  description?: string;
+  avatar?: string;
+}
+
+function appViewProfileView(p: AppViewProfile): ProfileView {
+  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const handle = text(p.handle);
+  return {
+    did: p.did as DidString,
+    handle: handle && handle !== "handle.invalid" ? handle : undefined,
+    displayName: text(p.displayName),
+    bio: text(p.description),
+    avatarUrl: text(p.avatar),
+  };
+}
 
 // atgrpProfiles shows each member as their own atproto identity. The
 // org.atgrp spec has no per-group member profile: a member is their DID, with

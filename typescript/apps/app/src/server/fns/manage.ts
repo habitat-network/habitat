@@ -43,6 +43,7 @@ export interface PendingInviteView {
   invitee: string;
   inviteeHandle: string | null;
   inviteeName: string | null;
+  inviteeAvatarUrl: string | null;
 }
 
 // listGroupInvites lists the invites the group has sent that haven't been
@@ -86,6 +87,7 @@ export const listGroupInvites = createServerFn({ method: "GET" })
             invitee,
             inviteeHandle: p?.handle ?? null,
             inviteeName: p?.displayName ?? null,
+            inviteeAvatarUrl: p?.avatarUrl ?? null,
           };
         });
       }),

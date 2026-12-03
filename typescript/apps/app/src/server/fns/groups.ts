@@ -312,23 +312,30 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
     ),
   );
 
-// getMyGroupProfile is how the member appears in the group: their profile
-// (display name, handle, avatar), for the sidebar and a doc's cursors.
+// getMyGroupProfile is how the member appears: their profile (display
+// name, handle, avatar), for the sidebar and a doc's cursors. With a group
+// it checks they belong to it first; with an empty org (no group open) it
+// just returns their own Bluesky profile.
 export const getMyGroupProfile = createServerFn({ method: "GET" })
   .validator(orgInput())
-  .handler(
-    orgFn("groups.getMyProfile", ({ did }) =>
-      Effect.gen(function* () {
-        const p = (yield* getProfiles([did])).get(did);
-        return {
-          displayName: p?.displayName ?? "",
-          bio: p?.bio ?? "",
-          handle: p?.handle ?? null,
-          avatarUrl: p?.avatarUrl ?? null,
-        };
-      }),
-    ),
+  .handler(({ data }) =>
+    data.org
+      ? orgFn("groups.getMyProfile", ({ did }) => myProfile(did))({ data })
+      : runEffect(
+          "groups.getMyProfile",
+          Effect.flatMap(currentMember, myProfile),
+        ),
   );
+
+const myProfile = Effect.fn("myProfile")(function* (did: DidString) {
+  const p = (yield* getProfiles([did])).get(did);
+  return {
+    displayName: p?.displayName ?? "",
+    bio: p?.bio ?? "",
+    handle: p?.handle ?? null,
+    avatarUrl: p?.avatarUrl ?? null,
+  };
+});
 
 // leaveGroup removes the member from the group.
 export const leaveGroup = createServerFn({ method: "POST" })
