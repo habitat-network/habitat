@@ -182,9 +182,7 @@ test("members open the group's Home, and show as their own profiles", async ({
   // from the AppView. The test bed's PDS isn't indexed there, so members
   // show by their handle.
   await erin.app.openGroup(group.did, "members");
-  const row = erin.page.getByRole("row", {
-    name: new RegExp(dave.account.handle.replace(/\./g, "\\.")),
-  });
+  const row = erin.page.getByRole("row", { name: dave.account.handle });
   await expect(row).toBeVisible();
   await expect(row).toContainText(/admin/i);
   await erin.app.expectClean();
