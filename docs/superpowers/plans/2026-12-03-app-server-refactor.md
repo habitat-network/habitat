@@ -6,9 +6,9 @@
 
 **Architecture:** Every XRPC call is `Xrpc.asUser(did)` (the user's PDS), `Xrpc.asGroup(org)` (the group's PDS), or either with `.proxyTo(service)` (forwarded by that PDS, e.g. to the group host). Calls are made by a `UserHost` or `GroupHost` Durable Object, one per DID, so a session's token refresh happens in one place; `GroupHost` also runs the group's pear stream while members are active. D1 is an index for data that is awkward to fetch live, kept current by the stream; group-scoped calls are authorized from the indexed memberships, with one authoritative check against the group's host when a user enters a group.
 
-**Tech Stack:** TypeScript, Effect 4.1.7, `@atproto/lex` (`xrpc()` + generated `api` schemas), `@atproto/oauth-client`, Cloudflare Workers + Durable Objects (RPC) + D1/drizzle, TanStack Start, `@habitat-network/jetstream`, vitest (`@cloudflare/vitest-pool-workers`).
+**Tech Stack:** TypeScript, Effect 4.1.7, `@atproto/lex` 0.8.0 (`Client`, `xrpcSafe`, generated `api` schemas), `@atproto/oauth-client`, Cloudflare Workers + Durable Objects (RPC) + D1/drizzle, TanStack Start, `@habitat-network/jetstream`, vitest (`@cloudflare/vitest-pool-workers`).
 
-**Spec:** None written. The design is the user's direction in the planning conversation, recorded in "Design" below. Where this plan says "decision", it is the planner's call, not something the user stated.
+**Spec:** None written. The design is the user's direction in the planning conversation, recorded in "Design" below. Where this plan says "decision", it is the planner's call, not something the user stated. The plan was checked against `external/effect`, `external/atproto`, `external/atproto-proposals` (0016), `external/atgrp-spec`, `external/group-host`, `external/jetstream-spaces` and pear's Go code; what that changed, and what it could not settle, is in "Checked against the references".
 
 ## Design
 
@@ -25,14 +25,36 @@
 
 ### Decisions (planner's calls)
 
-1. **One client, destination in the call.** `Xrpc.asUser(did)` / `Xrpc.asGroup(org)` return an `XrpcClient`; `.proxyTo(service)` returns a client that sends `Atproto-Proxy`. Nothing adds a proxy header implicitly (today `SessionHost` does for `network.habitat.*`). A `network.habitat.*` or `org.atgrp.*` method called on `asUser` without `proxyTo` is a defect (`Effect.die`), so the omission fails in tests rather than in production for members on an outside PDS.
-2. **Typed only.** The engine is `@atproto/lex`'s `xrpc(agent, method, options)`. The untyped `Habitat.call` is deleted; its one user (`com.atproto.space.getDelegationToken`) has a generated schema. `uploadBlob` and `getBlob` are the two byte-level methods on the client.
+1. **One client, destination in the call.** `Xrpc.asUser(did)` / `Xrpc.asGroup(org)` return an `XrpcClient`; `.proxyTo(service)` returns a client whose calls carry that service. `XrpcClient` is a thin Effect facade over `@atproto/lex`'s `Client`: the destination is `Client`'s own `service` option, which lex turns into `Atproto-Proxy`, so the app writes no header code. Nothing adds a proxy implicitly (today `SessionHost` does for `network.habitat.*`). A `network.habitat.*` or `org.atgrp.*` method called on `asUser` without `proxyTo` is a defect (`Effect.die`), so the omission fails in tests rather than in production for members on an outside PDS.
+2. **Typed only, non-throwing.** Calls go through `client.xrpcSafe(method, options)`, which returns a response or a typed failure instead of throwing; `classify` maps lex's failure classes to the app's errors. The untyped `Habitat.call` and the raw-fetch byte helpers are deleted: `com.atproto.space.getDelegationToken` and `com.atproto.space.getBlob` have generated schemas (a `*/*` output comes back as `Uint8Array`), and uploads use `Client.uploadBlob(bytes, { encoding })`, whose `com.atproto.repo.uploadBlob` schema ships with lex. `Client`'s `com.atproto.repo.*` record helpers are not used: space records need a `space` parameter, so `spaceRecords` (Task 4) is the app's own.
 3. **Two Durable Object classes, Workers RPC.** `UserHost` (replaces `SessionHost`) and `GroupHost` (replaces `SessionHost` for groups plus `OrgStream`). Both use a shared `PdsSession` for restore-and-fetch. The Worker talks to them with RPC methods, not a synthetic `fetch` to `https://session.invalid`. An unusable session is answered as an ordinary XRPC error response (`401 {"error":"SessionUnavailable"}`), so there is one error path.
 4. **Membership: checked on entry, enforced from the index.** `enterOrg` runs when a user switches to a group (the `g.$org` layout's `getGroup`): it reads the member's membership record from the group's PDS, makes their `memberships` row match (upsert or delete), and starts the stream. `requireOrg`, the gate on every other group-scoped call, reads only the `memberships` row; when there is no row it falls back to the `enterOrg` check once before refusing, so a member who just joined is not locked out by a lagging index. Both call `GroupHost.touch()`, which returns at once and never waits for catch-up. Accepted consequence: a member removed while the stream is down keeps access until the stream catches up or they next enter the group.
 5. **Indexed writes wait for the stream.** `putRecordIndexed` / `deleteRecordIndexed` make the write with the client the caller names, then wait on `GroupHost.awaitRecord` for the stream to index it. `indexed: false` means the write was made but not seen in time (the runner's 15-second write timeout, or no stream); it is never an error.
 6. **What is indexed:** docs (state, markdown, info, comments, grants), files and apps (one space each, so listing is many calls), and memberships (to list "my groups" and to authorize group-scoped calls). Not indexed: blobs, a group's roster and roles, its profile.
-7. **The credential route** is `SpaceCredentials.as(did)`, used in exactly three places: `listWriters`; a blob in a repo the space's authority does not host; and reads of a group the app holds no session for (membership bootstrap, names on the Organizations page, the admin check before connecting). The third case was found while planning and is not in the user's "option 2" wording.
-8. **One read rule, no host resolution.** Reading repo R in a space of group G as member M: R is G → `asGroup(G)` (credential as M when G is not connected); R is M → `asUser(M)`; otherwise the index, or for blobs the credential route. `spaceReads.ts`'s per-read PDS resolution goes away.
+7. **The credential route** is `SpaceCredentials.as(reader)`, used in exactly four places: `listWriters` (it takes nothing else, on every host); reading the inviting groups' invite records in a member's own inbox, as the member; a blob in a repo the space's authority does not host; and reads of a group the app holds no session for (membership bootstrap, names on the Organizations page, the admin check before connecting). The second and fourth were found while planning and are not in the user's "option 2" wording.
+8. **One read rule, no host resolution.** By who wrote the record:
+   - **The group's own repo, in a space the group is the authority of** → `asGroup(G)` (the credential as the member when G is not connected). Not for spaces G writes into but does not own (a member's inbox): pear refuses G there.
+   - **The member's own repo, in org.atgrp spaces** (their confirmation, their inbox) → `asUser(M)`. The member's scopes grant no read on docs, comments, files or apps spaces, so their own records there come from the index.
+   - **Anyone else's repo** → the index; for blobs, the credential route.
+
+   This drops something today's code does: reading a pear-hosted member's records live through the group's session. That works only because pear serves any pear-hosted repo to a session that can read the space; the proposal and the reference PDS serve an OAuth session its own repo only. Those reads now come from the index.
+
+### Checked against the references
+
+**Scope this makes explicit**
+- The plan targets groups hosted by pear. `<groupDid>#atgrp` is a pear convention: the atgrp spec defines no service id, and the reference group host publishes `#atgrp` on the host's DID, not the group's. `groupService` is the single place to change that. The stream (`network.habitat.space.subscribe`) is also pear's; the reference host pushes changes instead.
+- A group whose DID document predates the rename and carries only `#habitat` cannot be proxied to with `#atgrp` (pear's proxy answers 400 "service not found").
+- On a reference PDS, `Atproto-Proxy` affects only methods the PDS does not implement; `com.atproto.space.*` is always served locally. Pear forwards anything. The app proxies only `network.habitat.*` and `org.atgrp.*`, where both behave the same.
+
+**Accepted, with the reference's wording**
+- Enforcing group-scoped calls from the index (the user's decision). The atgrp spec says "The application is responsible for checking each member's permissions before using the group session on their behalf" (`spec.md:106`) and is silent on freshness. The host only ever checks the connecting admin. So while the stream is down, a removed member can still read group data the app fetches as the group, until the stream catches up or they next enter the group.
+- Nothing on pear's stream reports lost read access, a writer's removal, account deactivation, or deletion of a space the group does not own. The index can keep showing such records. Pear keeps delete tombstones in its compacted log, so record deletes (membership deletes included) do arrive after any gap.
+
+**Open: could not be settled from the code**
+- **Proxied 401 and sign-out.** Pear's proxy copies the upstream's response headers. If a group host answers a proxied call with `WWW-Authenticate: Bearer error="invalid_token"`, the member's `OAuthSession` refreshes, retries, and on a second such answer deletes the member's session, below `classify`. The reference PDS does not forward that header. Whether a group host ever sends it for a rejected service-auth token was not determined. The clean fix is in pear (`internal/forwarding/service_proxy.go`: drop `WWW-Authenticate` from forwarded responses), which is outside this plan. Task 2 pins the current behavior with a test.
+- Whether a member's scopes let them mint a delegation token for a group's members space at a non-pear PDS (the unconnected-group reads need it). Pear checks no scope there; today's code relies on that.
+- Pear's access-token lifetime, which sets how often the stream reconnects.
+- `@effect/platform-cloudflare` has an experimental cluster-entity mapping onto Durable Objects, the Effect-native form of "one actor per DID". Not used: it is experimental, needs Schema-serialized messages, and it is unclear whether it can hold the stream's long-lived socket.
 
 ### Target layout (`typescript/apps/app/src/server/`)
 
@@ -61,19 +83,26 @@ Deleted: `sessions.ts`, `sessionHost.ts`, `habitatClient.ts`, `spaceReads.ts`, `
 
 ## Global Constraints
 
-- Effect code follows `external/effect/LLMS.md` (per `typescript/AGENTS.md`). The submodule may be empty: run `git submodule update --init external/effect` first.
-- Services are `Context.Service` classes with a static `layer`; functions are `Effect.fn("name")`; errors are tagged and appear in the error channel; `Effect.runPromise`/`runFork` appear only in Durable Object methods and `effect/run.ts`.
-- No `as never`, no untyped XRPC by NSID string. Every method comes from `api`.
-- No proxy header is added anywhere except `XrpcClient.proxyTo`.
+- Effect code follows `external/effect/LLMS.md` (per `typescript/AGENTS.md`). Run `git submodule update --init external/effect` first. The submodule is at 4.2.0 and the app pins 4.1.7; the 4.2.0 changelog renames or removes nothing this plan uses.
+- Services are `Context.Service` classes with a static `layer`, built with `Layer.effect(X, Effect.gen(...))` returning `X.of({...})`; get one with `yield* X`.
+- Functions that are worth a span are `Effect.fn("Module.name")`, named after the function; internal and hot-path helpers are `Effect.fnUntraced`. No `.pipe` on an `Effect.fn` (pass combinators as further arguments). No function that only wraps and returns `Effect.gen`.
+- Errors are `Schema.TaggedError` (as `effect/errors.ts` already is), raised with `return yield* new Err(...)`, with a `cause: Schema.Defect()` field where they wrap another failure. No `unknown` error channels.
+- Fallible I/O (D1, Durable Object stubs, lex) is `Effect.tryPromise` with a tagged error; `Effect.promise` only where a rejection really is a defect.
+- Effects are run only through a `ManagedRuntime`: `runEffect`/`runHandler` in `effect/run.ts`, and `objectRuntime(env)` inside a Durable Object. No bare `Effect.runPromise` / `runSync` / `runFork`.
+- Log with `Effect.log*`, not `console.*`. Durations are `Duration` inputs (`"5 minutes"`), time comes from `Clock`.
+- XRPC payloads are validated by the lex schemas; anything else that crosses a boundary (an XRPC error body, a Durable Object RPC payload) is decoded with `Schema`, not hand-written predicates.
+- Two deliberate departures from LLMS.md, for legibility: `PdsTransport` exposes a Promise `fetch` because it is exactly lex's `Agent.fetchHandler` seam between two Promise APIs (a Durable Object stub and lex); and test fakes stay in `test/fake*.ts`, as the app's are today, not as `layerTest` statics. Tests keep `runtime.runPromiseExit`; adding `@effect/vitest` is not part of this plan.
+- No `as never`, no untyped XRPC by NSID string, no raw `fetch` to an `/xrpc/` path. Every method is a generated schema from `api` (or lex's own, for `uploadBlob`).
+- No proxy is set anywhere except `XrpcClient.proxyTo`.
 - The stream is best effort: entering a group, reads, and writes must not fail because the stream is stopped, failing, or behind. A write then returns `indexed: false`.
 - Each task leaves `pnpm --filter app test` green; commit after each task.
 - Run commands from the repo root. One test file: `pnpm --filter app exec vitest run test/<name>.test.ts`. Types: `pnpm --filter app exec tsc --noEmit`.
-- Do not change pear, lexicons, or `typescript/internal` except where a task says so.
+- Do not change pear, lexicons, or other `typescript/` packages except where a task says so (Task 3 adds one callback to `typescript/jetstream`).
 
 ## Review Focus
 
-1. **Concurrent calls while a token is expiring.** Twenty simultaneous calls as one DID cause exactly one refresh. Test in Task 2.
-2. **A proxied call answered 401.** The member's own session was fine; the result is a `HabitatError` with status 403, not a sign-out. Test in Task 1.
+1. **Concurrent calls while a token is expiring.** Twenty simultaneous calls as one DID, with the stored token about to expire, cause exactly one refresh. (The other path, twenty calls each answered `401 invalid_token`, is serialized by the library but refreshes once per call; that is correct, just not one.) Test in Task 2.
+2. **A proxied call answered 401.** The result is a `HabitatError` with status 403, not a sign-out. Test in Task 1. This holds in `classify`; see the open risk on `WWW-Authenticate` in "Checked against the references" for the case below it. A second test in Task 2 pins today's behavior for a proxied 401 that carries `WWW-Authenticate: Bearer error="invalid_token"`.
 3. **Stream unreachable.** With `GroupHost.touch()` rejecting or pear's `subscribe` refusing, `enterOrg`, `requireOrg` and a page's server functions still succeed, and an indexed write returns `indexed: false`. Tests in Tasks 3 and 5.
 4. **Membership changes.** A removed member is refused once the stream indexes the removal, and at the latest when they next enter the group (`enterOrg` deletes the stale row). A member who joined a moment ago, with no row yet, is admitted through the fallback check. Tests in Task 5.
 5. **The group's session lapses.** A member's request fails with `OrgNotConnected` (redirect to `/organizations`), never by clearing the member's cookie; the stream stops without retry storms. Tests in Tasks 2 and 5.
@@ -92,32 +121,32 @@ Deleted: `sessions.ts`, `sessionHost.ts`, `habitatClient.ts`, `spaceReads.ts`, `
 
 ```ts
 // xrpc/transport.ts
-export type PdsFetch = (path: string, init?: RequestInit) => Promise<Response>;
-export type SessionStatus = { issuer?: string } | { unavailable: string };
-export interface PdsHost { readonly fetch: PdsFetch; readonly status: () => Promise<SessionStatus> }
+export type PdsFetch = (path: `/${string}`, init: RequestInit) => Promise<Response>;   // lex's FetchHandler
+export interface PdsHost {
+  readonly fetch: PdsFetch;
+  readonly status: Effect.Effect<{ issuer?: string }, SessionExpired>;
+}
 export class PdsTransport extends Context.Service<PdsTransport, {
   readonly user: (did: DidString) => PdsHost;
   readonly group: (org: DidString) => PdsHost;
 }>()("app/PdsTransport") {}
 
-// xrpc/routes.ts
-export type ServiceRef = `${DidString}#${string}`;
-export const groupService: (org: DidString) => ServiceRef;            // `${org}#atgrp`
-export const instanceService: Effect.Effect<ServiceRef, never, AppEnv>; // did:web:<APP_HABITAT_URL host>#atgrp
+// xrpc/routes.ts — Service is lex's `${DidString}#${string}`
+export const groupService: (org: DidString) => Service;            // `${org}#atgrp`; the one place this convention lives
+export const instanceService: Effect.Effect<Service, never, AppEnv>; // did:web:<APP_HABITAT_URL host>#atgrp
+
+// xrpc/errors.ts
+export type CallError = HabitatError | SessionExpired;
+export const classify: (did: DidString, proxied: boolean, failure: XrpcFailure) => CallError;  // XrpcFailure is lex's
 
 // xrpc/client.ts
-export type XrpcFailure = HabitatError | SessionExpired;
 export interface XrpcClient {
   readonly did: DidString;
   readonly call: <const M extends Query | Procedure>(
     method: Main<M>, options?: XrpcOptions<M>,
-  ) => Effect.Effect<XrpcResponse<M>["body"], XrpcFailure>;
-  readonly uploadBlob: (bytes: Uint8Array, mimeType: string) =>
-    Effect.Effect<{ blob: LexValue; cid: string }, XrpcFailure>;
-  readonly getBlob: (space: SpaceRefString, repo: DidString, cid: string) =>
-    Effect.Effect<Uint8Array, XrpcFailure>;
-  readonly proxyTo: (service: ServiceRef) => XrpcClient;
-  // whether the session behind this client is usable, with its authorization server
+  ) => Effect.Effect<XrpcResponseBody<M>, CallError>;
+  readonly uploadBlob: (bytes: Uint8Array, mimeType: string) => Effect.Effect<BlobRef, CallError>;  // always the session's own PDS, never proxied
+  readonly proxyTo: (service: Service) => XrpcClient;
   readonly status: Effect.Effect<{ issuer?: string }, SessionExpired>;
 }
 export class Xrpc extends Context.Service<Xrpc, {
@@ -127,9 +156,12 @@ export class Xrpc extends Context.Service<Xrpc, {
 
 // test/fakeTransport.ts
 export function fakeTransport(handler: (req: {
-  as: "user" | "group"; did: string; path: string; init?: RequestInit;
+  as: "user" | "group"; did: string; path: string; init: RequestInit;
 }) => Response | Promise<Response>): Layer.Layer<PdsTransport>;
 ```
+
+- Blobs are read with `client.call(com.atproto.space.getBlob.main, { params: { space, repo, cid } })`; there is no `getBlob` method.
+- `classify` rules, in order: `XrpcResponseError` whose `error` is `SessionUnavailable` → `SessionExpired`; `XrpcAuthenticationError` (any 401) → `SessionExpired` when not proxied, `HabitatError` 403 when proxied; other `XrpcResponseError` → `HabitatError` with its `status`, `error`, `message`; `XrpcInternalError` whose `cause` is a `LexValidationError` → `HabitatError` 400 `InvalidRequest` (lex wraps request-validation failures this way; today's bare `instanceof LexValidationError` branch likely never fires); anything else → `HabitatError` status 0.
 
 - [ ] **Step 1: Write the failing tests** in `test/xrpcClient.test.ts`, each running an Effect with `Xrpc.layer` over `fakeTransport`:
 
@@ -146,13 +178,15 @@ it("a 401 SessionUnavailable body is SessionExpired even when proxied", ...)
 it("an XRPC error keeps its status and error name", ...)      // 404 {error:"RecordNotFound"} → status 404, error "RecordNotFound"
 it("a network.habitat method on asUser without proxyTo is a defect", ...)
 // Exit is a failure whose cause is a die mentioning "proxyTo"
-it("uploadBlob posts the bytes with the mime type; getBlob returns the bytes", ...)
+it("uploadBlob posts the bytes with the mime type as content-type and is never proxied", ...)  // also on a proxyTo client
+it("a */* query output comes back as a Uint8Array", ...)   // com.atproto.space.getBlob
+it("a params validation failure is HabitatError 400 InvalidRequest and sends nothing", ...)
 it("status fails SessionExpired when the host reports unavailable", ...)
 ```
 
 - [ ] **Step 2: Run** `pnpm --filter app exec vitest run test/xrpcClient.test.ts`. Expected: FAIL, modules not found.
 
-- [ ] **Step 3: Implement.** `xrpc/errors.ts` holds the two error classes and `classify(did, nsid, cause | {status, body}, proxied)`, lifted from today's `failure` and `toHabitatError` in `effect/services.ts` with the `SessionUnavailable` rule added. `client.ts` builds an `@atproto/lex` `Agent` (`{ did, fetchHandler }`) from the transport's `PdsFetch`, calls lex `xrpc()` inside `Effect.tryPromise`, and wraps each call in a span `Xrpc.call` with attributes `did`, `nsid`, `as`, `proxy`. `proxyTo` returns a new client; clients are immutable.
+- [ ] **Step 3: Implement.** `client.ts` builds one lex `Client` per `XrpcClient`: `new Client({ did, fetchHandler: host.fetch }, { service })`. `call` is `Effect.promise(() => client.xrpcSafe(method, options))`, then `success` → body, otherwise `Effect.fail(classify(...))`, in a span `Xrpc.call` with attributes `did`, `nsid`, `as`, `proxy`. `proxyTo` builds a new `Client` from the same agent; clients are immutable. `uploadBlob` is `client.uploadBlob(bytes, { encoding: mimeType })` (lex forces `service: null` there).
 
 - [ ] **Step 4: Run the test file.** Expected: PASS.
 
@@ -169,7 +203,7 @@ it("status fails SessionExpired when the host reports unavailable", ...)
 - Test: `test/hosts.test.ts` (port `sessionHost.test.ts` and `sessionRefresh.test.ts`)
 
 **Interfaces:**
-- Consumes: `PdsTransport`, `PdsHost`, `PdsFetch`, `Xrpc` (Task 1). `SessionStatus` is defined in `xrpc/transport.ts` in Task 1 and re-exported here.
+- Consumes: `PdsTransport`, `PdsHost`, `PdsFetch`, `Xrpc` (Task 1).
 - Produces:
 
 ```ts
@@ -180,10 +214,11 @@ export interface HostRequest {
   readonly headers: Record<string, string>;
   readonly body?: Uint8Array;
 }
+export type SessionStatus = { _tag: "Usable"; issuer?: string } | { _tag: "Unavailable"; reason: string };   // crosses RPC as plain data
 export class PdsSession {
   constructor(env: Env, did: string, onForget: () => Promise<void>);
   send(req: HostRequest): Promise<Response>;   // 401 {"error":"SessionUnavailable","message"} when it can't restore
-  fetch(input: string, init?: RequestInit): Promise<Response>; // absolute URLs too; for the stream
+  fetch(input: string, init?: RequestInit): Promise<Response>; // absolute URLs too, for the stream only: the token and DPoP proof go to whatever host is named, so only APP_HABITAT_URL
   status(): Promise<SessionStatus>;
 }
 // hosts/userHost.ts — one per user DID, named by the DID
@@ -194,6 +229,7 @@ export class GroupHost extends DurableObject<Env> { send(...); status(...) }  //
 PdsTransport.layer: Layer.Layer<PdsTransport, never, AppEnv>  // user → env.USER_HOST, group → env.GROUP_HOST
 ```
 
+- The old `SessionHost` and the new hosts must never both be live for one DID: this task removes `SessionHost` in the same deploy that adds them.
 - wrangler: bindings `USER_HOST` → `UserHost`, `GROUP_HOST` → `GroupHost`; remove `SESSIONS` and `ORG_STREAM`. Migration `v4`: `new_sqlite_classes: ["UserHost"]`, `renamed_classes: [{ from: "OrgStream", to: "GroupHost" }]`, `deleted_classes: ["SessionHost"]`. `GroupHost` keeps `OrgStream`'s object names (the org DID), so saved cursors survive. Sessions live in D1, so `SessionHost` has no state to move.
 - `PdsSession` carries over today's `restore`/`forget` behavior from `sessionHost.ts` (a failed restore rebuilds the OAuth client and forgets the session). `GroupHost`'s `onForget` also deletes the `connected_orgs` row; `UserHost`'s does not.
 - `Habitat` shim: `xrpc(did, m, o, call)` picks `asGroup(did)` when `did` has a `connected_orgs` row, else `asUser(did)`, and applies `call.proxy`; for `network.habitat.*` with no proxy it applies `instanceService` (preserving old implicit behavior until Task 9 deletes the shim). Mark it `@deprecated`.
@@ -202,7 +238,8 @@ PdsTransport.layer: Layer.Layer<PdsTransport, never, AppEnv>  // user → env.US
 
 ```ts
 it("UserHost.send makes the call with the restored session", ...)
-it("twenty concurrent sends during an expiring token refresh once", ...)   // Review Focus 1: fake token endpoint hit count === 1
+it("twenty concurrent sends with the stored token about to expire refresh once", ...)   // Review Focus 1: fake token endpoint hit count === 1
+it("a proxied 401 carrying WWW-Authenticate invalid_token: records what the session does", ...)  // Review Focus 2: assert whether the session survives; see the open risk
 it("a session that cannot be restored answers 401 SessionUnavailable and is forgotten", ...)
 it("GroupHost forgetting its session deletes the connected_orgs row; UserHost does not touch it", ...) // Review Focus 5
 it("no Atproto-Proxy header is added by a host", ...)   // send a network.habitat.* path; upstream sees none
@@ -218,6 +255,7 @@ it("no Atproto-Proxy header is added by a host", ...)   // send a network.habita
 ### Task 3: The group stream inside `GroupHost`
 
 **Files:**
+- Modify (outside the app): `typescript/jetstream/src/Jetstream.ts`, `typescript/jetstream/src/Runner.ts` (surface `#info` frames through `onInfo`)
 - Create: `src/server/hosts/groupStream.ts`, `src/server/index/indexer.ts`, `src/server/index/domain.ts`, `src/server/index/writes.ts` (moved from `stream/appIndexer.ts`, `stream/domain.ts`, `stream/index.ts`)
 - Modify: `src/server/hosts/groupHost.ts`, `src/server/effect/layers.ts`, `src/server/effect/member.ts` (`OrgStreams.follow` → `GroupHosts.touch`; `requireOrg` treats the stream as not live until Task 5 replaces it), `src/server/files/files.server.ts`, `src/server/apps/apps.server.ts` (new `putRecordIndexed` / `deleteRecordIndexed` signatures)
 - Delete: `src/server/stream/` (all four files)
@@ -236,14 +274,14 @@ export class GroupHost extends DurableObject<Env> {
   stopStream(): Promise<void>;
 }
 // hosts/groupStream.ts
-export const IDLE_MS = 5 * 60_000;
+export const IDLE: Duration.Input = "5 minutes";
 export const groupStream: (opts: {
   readonly service: string;                 // APP_HABITAT_URL
   readonly fetch: PdsSession["fetch"];      // the host's own session; no hop to another object
   readonly indexer: LexIndexer;
   readonly cursor: { get: () => Promise<number | undefined>; set: (seq: number) => Promise<void> };
   readonly lastUsed: () => number;
-}) => Effect.Effect<void, unknown, Scope.Scope>;   // replay({snapshot:true}) then live, raced against idle
+}) => Effect.Effect<void, StreamStopped, Scope.Scope>;   // replay({snapshot:true}) then live, raced against idle; StreamStopped is a Schema.TaggedError with cause
 // effect: the request side
 export class GroupHosts extends Context.Service<GroupHosts, {
   readonly touch: (org: DidString) => Effect.Effect<void>;   // failures logged and swallowed
@@ -254,12 +292,13 @@ export class GroupHosts extends Context.Service<GroupHosts, {
 export interface RecordTarget { space: SpaceRefString; repo: DidString; collection: NsidString; rkey: string }
 export const awaitIndexed: (org: DidString, uri: string, cid: string | null) => Effect.Effect<boolean, never, GroupHosts>;
 export const putRecordIndexed: (org: DidString, writer: XrpcClient, input: RecordTarget & { record: LexMap }) =>
-  Effect.Effect<{ uri: string; cid: string; indexed: boolean }, XrpcFailure, GroupHosts>;
+  Effect.Effect<{ uri: string; cid: string; indexed: boolean }, CallError, GroupHosts>;
 export const deleteRecordIndexed: (org: DidString, writer: XrpcClient, target: RecordTarget) =>
-  Effect.Effect<{ indexed: boolean }, XrpcFailure, GroupHosts>;   // a record that isn't there: { indexed: true }, nothing to wait for
+  Effect.Effect<{ indexed: boolean }, CallError, GroupHosts>;   // a record that isn't there: { indexed: true }, nothing to wait for
 ```
 
-- The stream is one scoped fiber, as today: runner acquired with `Effect.acquireRelease`, raced against the idle timer, forgotten on exit so the next `touch()` rebuilds it with a fresh session. Batch `{ size: 50, window: "20 millis" }` and the `"cursor"` storage key are unchanged. There is no alarm and no retry loop: a stream that fails stays down until the next `touch()`.
+- The stream is one scoped fiber, as today: runner acquired with `Effect.acquireRelease`, raced against the idle timer, forgotten on exit so the next `touch()` rebuilds it with a fresh session. Batch `{ size: 50, window: "20 millis" }` and the `"cursor"` storage key are unchanged. There is no alarm and no retry loop of the app's own: a stream that fails stays down until the next `touch()`. Reconnecting after pear closes the socket with `ExpiredToken` stays inside the jetstream client, as today; it is a normal reconnect, not a failure. The cursor is saved only after the batch's D1 writes succeed.
+- **FutureCursor.** If pear answers a saved cursor with an `#info FutureCursor` frame (its log was reset), the stream would silently start at the live tip and miss deletes, including membership deletes. The host must clear the cursor and replay the snapshot from 0. The jetstream client only logs that frame today, so this task adds an `onInfo` callback to `typescript/jetstream`'s runner options (the one permitted change outside the app).
 
 - [ ] **Step 1: Write failing tests:**
 
@@ -267,8 +306,10 @@ export const deleteRecordIndexed: (org: DidString, writer: XrpcClient, target: R
 it("touch starts the stream and returns before catch-up finishes", ...)   // snapshot handler blocked on a latch; touch() resolves; isRunning() === true
 it("a second touch shares the running stream", ...)                        // one subscribe upgrade seen
 it("catches up from the saved cursor via getSnapshot, then follows live", ...) // cursor() advances; rows in D1
-it("stops after IDLE_MS without a touch and restarts on the next", ...)    // fake timers
+it("stops after IDLE without a touch and restarts on the next", ...)    // fake timers
 it("touch on an unconnected group does nothing", ...)
+it("a FutureCursor info frame clears the cursor and replays the snapshot from 0", ...)
+it("an ExpiredToken close reconnects with a refreshed token and the last seq", ...)
 it("touch resolves when subscribe is refused", ...)                        // Review Focus 3
 it("awaitRecord answers true once the runner indexes the write, and for a delete with cid null", ...)
 it("awaitRecord answers false when subscribe is refused or the group is unconnected", ...)  // Review Focus 3
@@ -298,35 +339,35 @@ it("deleteRecordIndexed of a missing record makes no wait and answers indexed: t
 export interface RecordAt { readonly space: SpaceRefString; readonly rkey: string }
 export interface SpaceRecords {                      // reads and writes of `repo`, made by `client`
   readonly get: <R extends l.RecordSchema>(schema: R, at: RecordAt) =>
-    Effect.Effect<l.Infer<R> | undefined, XrpcFailure>;            // RecordNotFound → undefined
+    Effect.Effect<l.InferOutput<R> | undefined, CallError>;      // RecordNotFound → undefined, and nothing else
   readonly list: <R extends l.RecordSchema>(schema: R, space: SpaceRefString) =>
-    Effect.Effect<ReadonlyArray<{ rkey: string; cid: string; value: l.Infer<R> }>, XrpcFailure>; // all pages, limit 1000, stops on a repeated cursor
+    Effect.Effect<ReadonlyArray<{ rkey: string; cid: string; value: l.InferOutput<R> }>, CallError>; // all pages, limit 1000, stops on a repeated cursor
   readonly put: <R extends l.RecordSchema>(schema: R, at: RecordAt, value: Omit<l.InferInput<R>, "$type">) =>
-    Effect.Effect<{ uri: string; cid: string }, XrpcFailure>;
+    Effect.Effect<{ uri: string; cid: string }, CallError>;
   readonly create: <R extends l.RecordSchema>(schema: R, space: SpaceRefString, value: Omit<l.InferInput<R>, "$type">) =>
-    Effect.Effect<{ uri: string; cid: string }, XrpcFailure>;
-  readonly delete: (schema: { $type: NsidString }, at: RecordAt) => Effect.Effect<void, XrpcFailure>;  // RecordNotFound is success
-  readonly clear: (space: SpaceRefString) => Effect.Effect<void, XrpcFailure>;                          // SpaceNotFound is success
+    Effect.Effect<{ uri: string; cid: string }, CallError>;
+  readonly delete: (schema: { $type: NsidString }, at: RecordAt) => Effect.Effect<void, CallError>;  // RecordNotFound is success
+  readonly clear: (space: SpaceRefString) => Effect.Effect<void, CallError>;                          // SpaceNotFound is success
   readonly putRaw: (collection: NsidString, at: RecordAt, record: LexMap) =>
-    Effect.Effect<{ uri: string; cid: string }, XrpcFailure>;      // DocRoom's crdt record only
+    Effect.Effect<{ uri: string; cid: string }, CallError>;      // DocRoom's crdt record only
 }
 export const spaceRecords: (client: XrpcClient, repo?: DidString) => SpaceRecords;   // repo defaults to client.did
 export const createSpace: (client: XrpcClient, spaceType: NsidString, policy: Policy, skey?: string) =>
-  Effect.Effect<SpaceRefString, XrpcFailure>;
-export const ifReadable: <A>(self: Effect.Effect<A, XrpcFailure>) => Effect.Effect<A | undefined, XrpcFailure>; // any 4xx HabitatError → undefined
+  Effect.Effect<SpaceRefString, CallError>;
+export const ifReadable: <A>(self: Effect.Effect<A, CallError>) => Effect.Effect<A | undefined, CallError>; // any 4xx HabitatError → undefined. Display paths only: pear answers a refused read as SpaceNotFound (400), so this cannot tell "absent" from "refused"; never use it to decide membership or to delete index rows
 
-// xrpc/credential.ts — the narrow route; see Design decision 7 for the only three permitted uses
+// xrpc/credential.ts — the narrow route; see Design decision 7 for the only four permitted uses
 export interface CredentialReads {
   readonly records: (repo: DidString) => Pick<SpaceRecords, "get" | "list">;
-  readonly listWriters: (space: SpaceRefString) => Effect.Effect<ReadonlyArray<Writer>, XrpcFailure>;
-  readonly getBlob: (space: SpaceRefString, repo: DidString, cid: string) => Effect.Effect<Uint8Array, XrpcFailure>;
+  readonly listWriters: (space: SpaceRefString) => Effect.Effect<ReadonlyArray<Writer>, CallError>;
+  readonly getBlob: (space: SpaceRefString, repo: DidString, cid: string) => Effect.Effect<Uint8Array, CallError>;
 }
 export class SpaceCredentials extends Context.Service<SpaceCredentials, {
   readonly as: (reader: XrpcClient) => CredentialReads;    // the delegation token is minted with `reader`
 }>()("app/SpaceCredentials") { static readonly layer: Layer.Layer<SpaceCredentials, never, Xrpc | OAuth> }
 ```
 
-- `SpaceCredentials` wraps `internal/spaceSync`'s `SpaceClient` exactly as `spaceReads.ts` does today (`LayerMap` of readers keyed by `reader.did`, shared `Identity`, `requestRetries: 0`, `spaceReadFailure` mapping), with the delegation minted by `reader.call(com.atproto.space.getDelegationToken.main, { params: { space } })`. It contains no session-or-credential branching.
+- `SpaceCredentials` wraps `internal/spaceSync`'s `SpaceClient` exactly as `spaceReads.ts` does today (a `LayerMap.Service` of readers keyed by `reader.did`, shared `Identity`, `requestRetries: 0`, `spaceReadFailure` mapping), with the delegation minted by `reader.call(com.atproto.space.getDelegationToken.main, { params: { space } })`. It contains no session-or-credential branching.
 
 - [ ] **Step 1: Write failing tests:** `get` returns `undefined` on `RecordNotFound`; `list` follows cursors and stops on a repeat; `put`/`create` send `repo`, `collection`, `$type`; `delete`/`clear` treat the named errors as success; `ifReadable` maps 403 to `undefined` and rethrows 502 and `SessionExpired`; credential reads mint one delegation per (reader, space) for several reads; an expired reader session surfaces as `SessionExpired`, a refused credential as `HabitatError` 403.
 - [ ] **Step 2: Run both files.** Expected: FAIL.
@@ -356,19 +397,19 @@ export const groupRecords: (org: DidString, reader: DidString) =>
 
 // group/access.ts — cached for the request
 export class GroupAccess extends Context.Service<GroupAccess, {
-  readonly membership: (org: DidString, did: DidString) => Effect.Effect<atgrp.Membership | undefined, XrpcFailure>; // one getRecord, rkey = did
-  readonly roles: (org: DidString, reader: DidString) => Effect.Effect<ReadonlyArray<atgrp.Role>, XrpcFailure>;
-  readonly roster: (org: DidString, reader: DidString) => Effect.Effect<ReadonlyArray<atgrp.Membership>, XrpcFailure>;
-  readonly access: (org: DidString, did: DidString) => Effect.Effect<atgrp.Access, XrpcFailure>;   // from membership + roles
+  readonly membership: (org: DidString, did: DidString) => Effect.Effect<atgrp.Membership | undefined, CallError>; // one getRecord, rkey = did
+  readonly roles: (org: DidString, reader: DidString) => Effect.Effect<ReadonlyArray<atgrp.Role>, CallError>;
+  readonly roster: (org: DidString, reader: DidString) => Effect.Effect<ReadonlyArray<atgrp.Membership>, CallError>;
+  readonly access: (org: DidString, did: DidString) => Effect.Effect<atgrp.Access, CallError>;   // from the live membership record + roles, never the indexed row
 }>()("app/GroupAccess") { static readonly layer }
-export const requireCan: (did, org, capability: keyof GroupCapabilities) => Effect<atgrp.Access, Forbidden | XrpcFailure, GroupAccess>;
-export const requireGroupAdmin: (did, org, message: string) => Effect<void, Forbidden | XrpcFailure, GroupAccess>;
+export const requireCan: (did, org, capability: keyof GroupCapabilities) => Effect<atgrp.Access, Forbidden | CallError, GroupAccess>;
+export const requireGroupAdmin: (did, org, message: string) => Effect<void, Forbidden | CallError, GroupAccess>;
 export { requireAssignable, requireCanAssignEntries, groupCapabilities, isGroupAdmin, roleView };  // unchanged logic
 
 // group/gate.ts
 export interface OrgContext { readonly did: DidString; readonly org: DidString }
-export const enterOrg: (org: string) => Effect<OrgContext, NotSignedIn | NotAMember | OrgNotConnected | XrpcFailure, ...>;   // authoritative; on switching to a group
-export const requireOrg: (org: string) => Effect<OrgContext, NotSignedIn | NotAMember | OrgNotConnected | XrpcFailure, ...>; // from the index; every other call
+export const enterOrg: (org: string) => Effect<OrgContext, NotSignedIn | NotAMember | OrgNotConnected | CallError, ...>;   // authoritative; on switching to a group
+export const requireOrg: (org: string) => Effect<OrgContext, NotSignedIn | NotAMember | OrgNotConnected | CallError, ...>; // from the index; every other call
 export const myOrgs: Effect<DidString[], ...>;               // D1 memberships rows; bootstraps when there are none
 export const refreshMemberships: Effect<DidString[], ...>;   // listSpaces at the user's PDS, each confirmed through groupRecords
 
@@ -381,10 +422,12 @@ export const putGroupRecord, deleteGroupRecord, clearGroupRecords, writeInvite, 
 export const requireConnected, disconnectGroup;
 ```
 
-- `enterOrg` in full: `currentMember`; validate `org` as a DID; `requireConnected(org)`; `GroupHosts.touch(org)`; `GroupAccess.membership(org, did)` (one `getRecord` as the group); present → upsert the member's `memberships` row with its roles; absent → delete the row and fail `NotAMember`. A `SessionExpired` whose `did` is `org` becomes `OrgNotConnected`.
+- `enterOrg` in full: `currentMember`; validate `org` as a DID; `requireConnected(org)`; `GroupHosts.touch(org)`; `GroupAccess.membership(org, did)` (one `getRecord` as the group); present → upsert the member's `memberships` row with its roles; `RecordNotFound` → delete the row and fail `NotAMember`. Any other failure (pear down, `SpaceNotFound`, a 5xx) fails the call and leaves the row alone: pear reports a refused read as `SpaceNotFound`, so treating it as "not a member" would evict every member when the connecting admin loses their roles. A `SessionExpired` whose `did` is `org` becomes `OrgNotConnected`.
 - `requireOrg` in full: `currentMember`; validate `org`; `GroupHosts.touch(org)`; `isMemberOf(db, org, did)` → admit with no call to pear. No row → run `enterOrg(org)` and return its result. It does not check `connected_orgs` on the fast path: a function that calls as the group fails `OrgNotConnected` from the call itself.
 - `orgFn.ts` gains `enterOrgFn(name, f)`, identical to `orgFn` but gated by `enterOrg`. Only `getGroup` in `fns/groups.ts` uses it: the `g.$org` layout loads it through `groupQuery(org)`, so it runs when the user switches to a group. Set that query's `staleTime` so it does not rerun on navigation within the group.
-- Routing in this module: group's own records → `asGroup(org)`; a member's own records (`confirm`, `unconfirm`, `ensureInbox`) → `asUser(did)`; `org.atgrp.requestJoin` / `leaveGroup` and `getProfiles` with an org → `asUser(did).proxyTo(groupService(org))`; `getProfiles` without an org → `asUser(did).proxyTo(yield* instanceService)`.
+- `memberships.roles` in D1 is display-only; capabilities always come from `GroupAccess.access`.
+- Behavior this task does not change, though the spec differs: the roster lists every membership, where the spec's roster is confirmed members only (`spec.md:210`); and `refreshMemberships` finds groups through `listSpaces` at the user's PDS, which misses a member who has a membership but never wrote a confirmation.
+- Routing in this module: group's own records in the group's own spaces → `asGroup(org)`; invites into a member's inbox are written with `asGroup(org)` but never read back with it; a member's own records (`confirm`, `unconfirm`, `ensureInbox`) → `asUser(did)`; `org.atgrp.requestJoin` / `leaveGroup` and `getProfiles` with an org → `asUser(did).proxyTo(groupService(org))`; `getProfiles` without an org → `asUser(did).proxyTo(yield* instanceService)`.
 - `myOrgs` no longer re-asks pear because a group is unconnected. Call `refreshMemberships` from the OAuth callback (`fns/auth.ts`) and the Organizations page's loader.
 
 - [ ] **Step 1: Write failing tests** in `test/groupGate.test.ts`:
@@ -394,6 +437,7 @@ describe("enterOrg", () => {
   it("admits a member with one getRecord as the group and upserts their memberships row", ...)
   it("refuses a removed member and deletes their stale memberships row", ...)   // Review Focus 4
   it("succeeds when GroupHosts.touch fails", ...)                               // Review Focus 3
+  it("a SpaceNotFound or 5xx answer fails the call and keeps the memberships row", ...)
   it("an unconnected group fails OrgNotConnected", ...)
   it("the group's lapsed session fails OrgNotConnected, not SessionExpired for the member", ...) // Review Focus 5
 });
@@ -424,10 +468,10 @@ it("getGroup is gated by enterOrg; another group function by requireOrg", ...)
 **Interfaces:**
 - Consumes: Tasks 1, 4, 5. Produces nothing new.
 
-- Replace every `habitat.xrpc(did, m, o, viaGroup(org))` with `xrpc.asUser(did).proxyTo(groupService(org)).call(m, o)`, every `viaInstance` with `instanceService`, and every as-group call with `xrpc.asGroup(org)`. `fns/groups.ts`'s pending-invites listing uses `SpaceCredentials.as(xrpc.asGroup(org)).listWriters(space)` (permitted use 1).
+- Replace every `habitat.xrpc(did, m, o, viaGroup(org))` with `xrpc.asUser(did).proxyTo(groupService(org)).call(m, o)`, every `viaInstance` with `instanceService`, and every as-group call with `xrpc.asGroup(org)`. `fns/groups.ts`'s `listInboxRecords` reads the member's own inbox: `const reads = SpaceCredentials.as(xrpc.asUser(did))`, then `reads.listWriters(inbox)` and, for each inviting group, `reads.records(group).list(invite schema, inbox)` (permitted uses 1 and 2). The group cannot read a member's inbox. `fns/manage.ts`'s `listInvitedInboxes` stays `listSpaces` as the group.
 - `fns/auth.ts` keeps using `OAuth` for authorize/callback/revoke. `Habitat.status(did)` (in `fns/mcp.ts` and `fns/groups.ts`) becomes `xrpc.asUser(did).status` or `xrpc.asGroup(org).status`.
 
-- [ ] **Step 1: Write failing tests** in `test/fnsRouting.test.ts`, one per representative function, asserting `{ as, did, proxy }` seen by `fakeTransport`: MCP `addServer` → user + `groupService(org)`; create group → user + `instanceService`; update group about → group, no proxy; join → user + group proxy, then user with no proxy for the confirmation.
+- [ ] **Step 1: Write failing tests** in `test/fnsRouting.test.ts`, one per representative function, asserting `{ as, did, proxy }` seen by `fakeTransport`: MCP `addServer` → user + `groupService(org)`; create group → user + `instanceService`; update group about → group, no proxy; join → user + group proxy, then user with no proxy for the confirmation; listing the member's invites → every request is `as: "user"`, none as the group.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Port the files.**
 - [ ] **Step 4: Run** `pnpm --filter app test`. Expected: PASS. `grep -rn "viaGroup\|viaInstance" typescript/apps/app/src` prints nothing.
@@ -441,7 +485,7 @@ it("getGroup is gated by enterOrg; another group function by requireOrg", ...)
 - Modify: `src/server/fns/docs.ts`, `src/server/docs/docs.server.ts`, `src/server/docs/comments.server.ts`, `src/server/docs/sink.ts`, `src/server/docs/rooms/docRoom.ts`, `src/routes/ws.$docId.ts`
 - Test: existing `doc*.test.ts`, `comments*.test.ts`, `setDocTitle.test.ts`
 
-- `DocRoom.publish(did, ...)`: `const client = did === ownerDid ? xrpc.asGroup(did) : xrpc.asUser(did)`; then `client.uploadBlob` and `spaceRecords(client).putRaw` / `.put`. The room knows `ownerDid` (the group); make the choice at the one call site rather than inside a helper.
+- `DocRoom.publish(did, ...)`: `const client = did === ownerDid ? xrpc.asGroup(did) : xrpc.asUser(did)`; then `client.uploadBlob` (which returns a `BlobRef`; there is no separate `cid`, use `getBlobCidString(blob)` where one is needed) and `spaceRecords(client).putRaw` / `.put`. The room knows `ownerDid` (the group); make the choice at the one call site rather than inside a helper.
 - `docsDomain` takes the blob reader as an Effect service requirement instead of the `SinkDeps.getBlob` promise callback; delete `SinkDeps`.
 - Relationship grants (`network.habitat.relationship.*`) → `asUser(did).proxyTo(groupService(org))`.
 - The functions' existing direct D1 writes after a pear write (`upsertDoc`, `upsertDocAccess`, ...) stay as they are.
@@ -466,13 +510,13 @@ it("getGroup is gated by enterOrg; another group function by requireOrg", ...)
 ```ts
 // blobs.ts
 export const readSpaceBlob: (space: SpaceRefString, repo: DidString, cid: string) =>
-  Effect.Effect<Uint8Array, XrpcFailure, Xrpc | SpaceCredentials>;
+  Effect.Effect<Uint8Array, CallError, Xrpc | SpaceCredentials>;
 ```
 
-- `readSpaceBlob`: `asGroup(authority).getBlob(...)`; on a 404 with `repo !== authority`, `SpaceCredentials.as(asGroup(authority)).getBlob(...)` (permitted use 2). Delete `getSpaceBlob`; `apps/runner.ts` runs the Effect on an `objectRuntime`.
-- Indexed writes keep `putRecordIndexed` / `deleteRecordIndexed` (Task 3) and name their writer: `xrpc.asUser(did)` for a member's record, `xrpc.asGroup(org)` for the group's. Functions keep returning `indexed`.
+- `readSpaceBlob`: `asGroup(authority).call(com.atproto.space.getBlob.main, ...)`; on a 404 with `repo !== authority`, `SpaceCredentials.as(asGroup(authority)).getBlob(...)` (permitted use 3). Delete `getSpaceBlob`; `apps/runner.ts` runs the Effect on an `objectRuntime`.
+- Indexed writes keep `putRecordIndexed` / `deleteRecordIndexed` (Task 3) and name their writer. File and app records live in the group's repo and are written with `xrpc.asGroup(org)`, as today (`files.server.ts` passes `orgDid`); the member's scopes cover neither. Functions keep returning `indexed`.
 
-- [ ] **Step 1: Write failing tests:** uploading a file writes with the member's client and returns `indexed: true` once the stream delivers it, and `indexed: false` (not an error) with no stream; deploying an app writes as the group; `readSpaceBlob` falls back to the credential only on 404 for a non-authority repo.
+- [ ] **Step 1: Write failing tests:** uploading a file writes as the group and returns `indexed: true` once the stream delivers it, and `indexed: false` (not an error) with no stream; deploying an app writes as the group; `readSpaceBlob` falls back to the credential only on 404 for a non-authority repo.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Port.**
 - [ ] **Step 4: Run** `pnpm --filter app test`. Expected: PASS. `grep -rn "OrgStreams\|getSpaceBlob" typescript/apps/app/src` prints nothing.
@@ -510,7 +554,7 @@ export const objectRuntime: (env: Env) => <A, E>(name: string, effect: Effect.Ef
 ### Task 10: Document and verify end to end
 
 **Files:**
-- Modify: `typescript/apps/app/README.md` (add "How the server talks to atproto": the three destinations with one example each, the two hosts, the stream's lifecycle, what is indexed and why, the three permitted credential uses), `wrangler.jsonc` comments, `e2e/` only if it names a removed binding
+- Modify: `typescript/apps/app/README.md` (add "How the server talks to atproto": the three destinations with one example each, the two hosts, the stream's lifecycle, what is indexed and why, the four permitted credential uses), `wrangler.jsonc` comments, `e2e/` only if it names a removed binding
 
 - [ ] **Step 1: Write the README section** from the Design section above; keep it under 80 lines.
 - [ ] **Step 2: Run the whole suite:** `pnpm --filter app test` and `pnpm --filter app build`. Expected: PASS.
