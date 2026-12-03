@@ -146,16 +146,25 @@ func TestServer_GetProfiles(t *testing.T) {
 		require.Equal(t, "Bluesky Person", out.Profiles[0].DisplayName)
 
 		outsider := newProfileServer(t, alice, creator)
-		require.Equal(t, http.StatusUnauthorized, client.Query(outsider.Server.GetProfiles, query, &out))
+		require.Equal(
+			t,
+			http.StatusUnauthorized,
+			client.Query(outsider.Server.GetProfiles, query, &out),
+		)
 	})
 
 	t.Run("refuses more than 100 dids", func(t *testing.T) {
 		ts := newProfileServer(t, alice, nil)
 		dids := make([]string, 101)
 		for i := range dids {
-			dids[i] = syntax.DID("did:plc:x" + string(rune('a'+i%26)) + string(rune('a'+i/26))).String()
+			dids[i] = syntax.DID("did:plc:x" + string(rune('a'+i%26)) + string(rune('a'+i/26))).
+				String()
 		}
 		var out habitat.NetworkHabitatActorGetProfilesOutput
-		require.Equal(t, http.StatusBadRequest, client.Query(ts.Server.GetProfiles, url.Values{"dids": dids}, &out))
+		require.Equal(
+			t,
+			http.StatusBadRequest,
+			client.Query(ts.Server.GetProfiles, url.Values{"dids": dids}, &out),
+		)
 	})
 }
