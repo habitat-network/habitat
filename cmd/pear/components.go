@@ -487,6 +487,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		webhookClient := httpx.NewClient()
 		app.WebhookClient = webhookClient
 		notifier.WithWebhookClient(webhookClient)
+		// getProfiles reads profile records from members' PDSes, which on a
+		// test bed are on its private network too.
+		app.ProfileClient = httpx.NewClient()
 	}
 	return app, nil
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"time"
 
 	"github.com/bluesky-social/indigo/api/bsky"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -20,6 +21,11 @@ import (
 
 // maxProfileDids is getProfiles' limit on dids, from its lexicon.
 const maxProfileDids = 100
+
+// appViewTimeout bounds getProfiles' wait for the AppView, which only
+// enriches the profiles, so a slow or unreachable one doesn't hold up the
+// response.
+const appViewTimeout = 5 * time.Second
 
 // profileReadConcurrency bounds getProfiles' concurrent identity lookups and
 // PDS reads.
@@ -89,7 +95,9 @@ func (p *PearServer) buildProfileViews(
 	ctx context.Context,
 	dids []syntax.DID,
 ) []habitat.NetworkHabitatActorGetProfilesProfileView {
-	bskyProfiles, err := utils.FetchProfiles(ctx, p.bskyAppView, p.profileClient, dids)
+	appViewCtx, cancel := context.WithTimeout(ctx, appViewTimeout)
+	defer cancel()
+	bskyProfiles, err := utils.FetchProfiles(appViewCtx, p.bskyAppView, p.profileClient, dids)
 	if err != nil {
 		slog.WarnContext(ctx, "fetch bluesky profiles", "err", err)
 	}
