@@ -5,7 +5,6 @@ import {
   createOAuthClient as buildOAuthClient,
 } from "internal/oauthClient";
 import { getDb } from "@/db";
-import { managerNamespace } from "./sessions";
 
 // The app is a plain atproto OAuth client of the Habitat instance. Members
 // sign in with their own handle, and the resulting session is stored under
@@ -21,7 +20,7 @@ import { managerNamespace } from "./sessions";
 //     read and create their inbox), plus the few records a member writes in a
 //     group's doc spaces (comments, and their CRDT edits). No other space
 //     writes and no space management.
-//   - GROUP_SCOPE, only when a member connects or manages a group, or creates
+//   - GROUP_SCOPE, only when an admin connects a group, or a member creates
 //     one: also writes and manages the group's spaces, since the group's
 //     docs, files, apps and membership are written through that session.
 //
@@ -146,7 +145,7 @@ export const CLIENT_SCOPE = [
 ].join(" ");
 
 // scopeFor is the scope a sign-in flow asks for.
-export function scopeFor(kind: "member" | "org" | "manage" | "create") {
+export function scopeFor(kind: "member" | "org" | "create") {
   return kind === "member" ? MEMBER_SCOPE : GROUP_SCOPE;
 }
 
@@ -158,21 +157,16 @@ export function clientMetadata(baseUrl: string) {
   });
 }
 
-// createOAuthClient is the app's OAuth client. With a manager, its sessions
-// are the group sessions that member authorized: an org.atgrp group signs
-// in through one of its members, and pear limits each such session to what
-// that member's roles allow, so the app keeps one per member beside the
-// group's own (the one an admin connected for background work).
-export function createOAuthClient(env: Env, manager?: string) {
+// createOAuthClient is the app's OAuth client. Its sessions are members'
+// own and each group's one session, which an admin connected (pear limits
+// it to that admin's roles) and the app uses on every member's behalf after
+// checking their roles itself (see requireCan).
+export function createOAuthClient(env: Env) {
   const db = getDb(env);
   return buildOAuthClient({
     clientMetadata: clientMetadata(env.APP_BASE_URL),
     stateStore: new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY),
-    sessionStore: new DrizzleSessionStore(
-      db,
-      env.APP_CREDENTIALS_KEY,
-      manager ? managerNamespace(manager) : undefined,
-    ),
+    sessionStore: new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY),
     habitatUrl: env.APP_HABITAT_URL,
     directIdentity: env.APP_HANDLE_RESOLVER
       ? {

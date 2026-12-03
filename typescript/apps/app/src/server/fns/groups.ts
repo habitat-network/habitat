@@ -3,7 +3,7 @@ import type { DidString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
 import { isConnectedOrg } from "@/db";
-import { BadRequest } from "@/server/effect/errors";
+import { BadRequest, OrgNotConnected } from "@/server/effect/errors";
 import {
   currentMember,
   myOrgs,
@@ -11,7 +11,7 @@ import {
 } from "@/server/effect/member";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { asManager, Database } from "@/server/effect/services";
+import { Database, Habitat } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import {
   listRepoRecords,
@@ -24,6 +24,7 @@ import {
   leaveAtgrp,
   putGroupRecord,
 } from "@/server/groupWrites";
+import { requireCan } from "@/server/groupAuthz";
 import { groupSnapshot } from "@/server/groupSnapshot";
 import {
   disconnectGroup,
@@ -93,9 +94,6 @@ export const disconnectOrg = createServerFn({ method: "POST" })
 export interface GroupView extends GroupProfile {
   did: string;
   connected: boolean;
-  // Whether the member has connected a group session to manage it with (see
-  // asManager). Management controls need one.
-  managing: boolean;
   // The signed-in member's roles in the group.
   myRoles: string[];
   // What the member's roles let them manage, so pages can hide controls the
@@ -113,31 +111,36 @@ export const getGroup = createServerFn({ method: "GET" })
     orgFn("groups.get", ({ did, org }) =>
       Effect.gen(function* () {
         // Nothing about a group is shown until the app holds its credential.
+        // Restoring it here is what notices one that no longer refreshes:
+        // the app forgets it, and the member is sent to connect the group
+        // again.
         yield* requireConnected(org);
+        const habitat = yield* Habitat;
+        yield* habitat
+          .status(org)
+          .pipe(
+            Effect.catchTag("SessionExpired", () =>
+              Effect.fail(new OrgNotConnected({ org })),
+            ),
+          );
         const db = yield* Database;
         const snapshot = yield* groupSnapshot(did, org);
         // What the member may do comes from their membership, confirmed or
         // not, and the roles it names, so no confirmation is read.
-        const [profile, connected, memberships, roles, managing] =
-          yield* Effect.all(
-            [
-              readGroupProfile(did, org),
-              Effect.promise(() => isConnectedOrg(db, org)),
-              snapshot.memberships,
-              snapshot.roles,
-              asManager(did, org).pipe(
-                Effect.as(true),
-                Effect.catchTag("NotManaging", () => Effect.succeed(false)),
-              ),
-            ],
-            { concurrency: "unbounded" },
-          );
+        const [profile, connected, memberships, roles] = yield* Effect.all(
+          [
+            readGroupProfile(did, org),
+            Effect.promise(() => isConnectedOrg(db, org)),
+            snapshot.memberships,
+            snapshot.roles,
+          ],
+          { concurrency: "unbounded" },
+        );
         const access = atgrp.access(org, did, memberships, roles);
         return {
           did: org,
           ...profile,
           connected,
-          managing,
           myRoles: access.roles,
           can: groupCapabilities(org, access),
         } satisfies GroupView;
@@ -287,6 +290,7 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
   .handler(
     orgFn("groups.updateProfile", ({ did, org }, data) =>
       Effect.gen(function* () {
+        yield* requireCan(did, org, "editAbout");
         const current =
           (yield* readRepoRecordIfReadable(
             did,
@@ -297,7 +301,6 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
           )) ?? {};
         const { $type: _, ...rest } = current as Record<string, unknown>;
         yield* putGroupRecord(
-          did,
           org,
           atgrp.metaSpace(org),
           atgrpLex.atgrp.about.main,

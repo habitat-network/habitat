@@ -113,23 +113,6 @@ export class ChalkApp {
     await expect(page.getByText(`Invited ${who}`)).toBeVisible();
   }
 
-  /**
-   * Has the member approve the app to manage the group (the "Manage group"
-   * banner): pear's group sign-in, then the member's PDS. Members who created
-   * the group already hold such a session and never see the banner.
-   */
-  async manageGroup(account: PdsAccount) {
-    const { page } = this;
-    await page.getByRole("button", { name: "Manage group" }).click();
-    // pear's group sign-in asks which admin is signing in.
-    await page.waitForURL(`${PEAR_ORIGIN}/**`);
-    await page.getByLabel("Handle").fill(account.handle);
-    await page.getByRole("button", { name: "Continue" }).click();
-    await this.pdsSignIn(account);
-    await page.getByRole("button", { name: "Authorize" }).click();
-    await this.landed();
-  }
-
   /** The doc editor (tiptap). */
   editor() {
     return this.page.locator(".ProseMirror");
