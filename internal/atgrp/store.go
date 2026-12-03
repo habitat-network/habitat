@@ -29,12 +29,6 @@ const (
 
 const adminSpacePermissions = "space:*?collection=*&manage=create&manage=update&manage=delete"
 
-// memberSpacePermissions is what the built-in member role holds: everything
-// in every group space, the same as an admin. A member's group session can
-// then create the group's docs and files and write in them. Roles and
-// memberships stay with canAssign, which the member role doesn't hold.
-const memberSpacePermissions = adminSpacePermissions
-
 // adminPermissions are the admin role's group-wide permissions: everything in
 // every group space, member management, and Habitat's own configuration
 // methods.
@@ -137,11 +131,7 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 			CanAssign:   []string{wildcard},
 			Permissions: adminPermissions(),
 		}},
-		{MemberRole, atgrp_api.OrgAtgrpRole{
-			DisplayName: "Member",
-			Default:     true,
-			Permissions: []string{memberSpacePermissions},
-		}},
+		{MemberRole, atgrp_api.OrgAtgrpRole{DisplayName: "Member", Default: true}},
 	}
 	writes := make([]spaces.Write, 0, len(builtins)+1)
 	for _, builtin := range builtins {
@@ -427,45 +417,6 @@ func (s *Store) DefaultRoles(ctx context.Context, group syntax.DID) ([]string, e
 		return nil, fmt.Errorf("%w: too many default roles", ErrInvalidRecord)
 	}
 	return roles, nil
-}
-
-// GrantMemberSpacePermissions adds memberSpacePermissions to group's member
-// role, for groups bootstrapped before the member role held it, and
-// reconciles every space's writers for the new grant. A role that already
-// holds it is left as it is, so this is safe to run again.
-func (s *Store) GrantMemberSpacePermissions(ctx context.Context, group syntax.DID) error {
-	return s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
-		tx2 := s.WithTx(tx)
-		role, err := tx2.getRole(ctx, group, MemberRole)
-		if err != nil {
-			return fmt.Errorf("read member role: %w", err)
-		}
-		if slices.Contains(role.Permissions, memberSpacePermissions) {
-			return nil
-		}
-		role.Permissions = append(role.Permissions, memberSpacePermissions)
-		value, err := spaces.MarshalRecord(role)
-		if err != nil {
-			return err
-		}
-		_, err = tx2.spaces.ApplyWrites(ctx, MembersSpace(group), group, []spaces.Write{{
-			Action: spaces.WriteUpdate, Collection: RoleCollection,
-			Rkey: syntax.RecordKey(MemberRole), Value: value,
-		}})
-		if err != nil {
-			return fmt.Errorf("write member role: %w", err)
-		}
-		uris, err := tx2.spaces.ListSpaces(ctx, group, &group, nil)
-		if err != nil {
-			return err
-		}
-		for _, uri := range uris {
-			if err := tx2.reconcileSpaceWriters(ctx, uri); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 func (s *Store) getRole(

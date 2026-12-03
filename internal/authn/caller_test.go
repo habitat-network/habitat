@@ -109,16 +109,6 @@ func setupHost(t *testing.T) host {
 	})
 	require.NoError(t, err)
 
-	// A member role that grants nothing group-wide (the built-in one holds
-	// every space), so a plain member holds only what a space's policy grants.
-	_, _, err = store.PutRecord(
-		ctx, atgrp.MembersSpace(group), group, atgrp.RoleCollection, atgrp.MemberRole,
-		spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpRole{
-			DisplayName: "Member", Default: true,
-		}),
-	)
-	require.NoError(t, err)
-
 	// A role whose holders read spaces of any authority, not only the
 	// group's own as the built-in admin role does.
 	_, _, err = store.PutRecord(

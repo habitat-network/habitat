@@ -124,7 +124,6 @@ func TestServer_GroupSpacesCheckTheSession(t *testing.T) {
 		},
 	)
 	require.NoError(t, err)
-	withoutMemberPermissions(t, ts.SpaceStore, group)
 	plain := syntax.DID("did:plc:plain")
 	_, err = atgrp.NewStore(ts.DB, ts.SpaceStore).CreateMembership(
 		t.Context(), group, plain, []string{atgrp.MemberRole},
@@ -233,7 +232,6 @@ func TestServer_GroupSessionReads(t *testing.T) {
 		},
 	)
 	require.NoError(t, err)
-	withoutMemberPermissions(t, ts.SpaceStore, group)
 	plain := syntax.DID("did:plc:plain")
 	_, err = groups.CreateMembership(ctx, group, plain, []string{atgrp.MemberRole})
 	require.NoError(t, err)
@@ -324,18 +322,4 @@ func TestServer_GroupSessionReads(t *testing.T) {
 	// The group's account never reads without a member behind it.
 	session.Caller = authn.Account{DID: group}
 	require.False(t, reads(t), "the group's bare account")
-}
-
-// withoutMemberPermissions makes group's member role grant nothing
-// group-wide (the built-in one holds every space), so a plain member holds
-// only what a space's policy grants.
-func withoutMemberPermissions(t *testing.T, store *spaces.Store, group syntax.DID) {
-	t.Helper()
-	_, _, err := store.PutRecord(
-		t.Context(), atgrp.MembersSpace(group), group, atgrp.RoleCollection, atgrp.MemberRole,
-		spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpRole{
-			DisplayName: "Member", Default: true,
-		}),
-	)
-	require.NoError(t, err)
 }

@@ -6,18 +6,14 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 func TestSessionPermissionsAreTokenAndLiveRolesTogether(t *testing.T) {
-	s, repo := canonicalMembers(t)
+	s, _ := canonicalMembers(t)
 	ctx := t.Context()
-	// A member role that grants nothing group-wide, so the member holds only
-	// what each space's policy grants.
-	putTestRole(t, repo, MemberRole, atgrp_api.OrgAtgrpRole{DisplayName: "Member", Default: true})
 	admit(t, s, member, MemberRole)
 	members := MembersSpace(testGroup)
 	docs, err := s.CreateSpace(ctx, testGroup, docsType, "docs", spaces.Policy{
