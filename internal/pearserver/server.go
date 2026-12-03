@@ -77,7 +77,12 @@ type PearServer struct {
 	// triggers. Endpoints are caller-supplied, so by default it only connects
 	// to public addresses; insecureWebhooks additionally allows http, and is set
 	// only when the client was overridden (tests).
-	webhookClient    *http.Client
+	webhookClient *http.Client
+	// bskyAppView and profileClient are where and how getProfiles reads
+	// Bluesky profiles. profileClient only reaches public addresses unless
+	// overridden (tests), since PDS endpoints come from DID documents.
+	bskyAppView      string
+	profileClient    *http.Client
 	insecureWebhooks bool
 	mcpGatewayStore  mcpgateway.Store
 	// fedSearch answers mcp.search over Habitat records and members'
@@ -145,6 +150,11 @@ func New(app *pearapp.App) *PearServer {
 		searcher:              app.Searcher,
 		searchConfig:          app.SearchConfig,
 		remoteSync:            app.RemoteSync,
+		bskyAppView:           app.BskyAppView,
+		profileClient:         app.ProfileClient,
+	}
+	if ps.profileClient == nil {
+		ps.profileClient = httpx.NewPublicClient()
 	}
 	spaceEvents := app.SpaceEvents
 	if spaceEvents == nil {

@@ -323,15 +323,20 @@ export const getMyGroupProfile = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(({ data }) =>
     data.org
-      ? orgFn("groups.getMyProfile", ({ did }) => myProfile(did))({ data })
+      ? orgFn("groups.getMyProfile", ({ did, org }) => myProfile(did, org))({
+          data,
+        })
       : runEffect(
           "groups.getMyProfile",
-          Effect.flatMap(currentMember, myProfile),
+          Effect.flatMap(currentMember, (did) => myProfile(did)),
         ),
   );
 
-const myProfile = Effect.fn("myProfile")(function* (did: DidString) {
-  const p = (yield* getProfiles([did])).get(did);
+const myProfile = Effect.fn("myProfile")(function* (
+  did: DidString,
+  org?: string,
+) {
+  const p = (yield* getProfiles(did, [did], org)).get(did);
   return {
     displayName: p?.displayName ?? "",
     bio: p?.bio ?? "",

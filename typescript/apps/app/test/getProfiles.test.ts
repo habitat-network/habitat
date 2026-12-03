@@ -1,101 +1,88 @@
+import { env } from "cloudflare:test";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { OAuth } from "@/server/effect/services";
+import { describe, expect, it, vi } from "vitest";
+import { HabitatError } from "@/server/effect/errors";
+import { AppEnv, Habitat } from "@/server/effect/services";
 import { getProfiles } from "@/server/groups";
 
-const BSKY = "did:plc:bsky";
-const LOCAL = "did:web:local.example";
-const PDS = "https://pds.local.example";
+const ME = "did:plc:me";
+const ORG = "did:web:org.example";
+const ALICE = "did:plc:alice";
+const BOB = "did:plc:bob";
 
-// An identity resolver that knows LOCAL's PDS and handle.
-const oauth = {
-  identityResolver: {
-    resolve: async (did: string) => ({
-      did,
-      handle: did === LOCAL ? "local.example" : "bsky.example",
-      didDoc: {
-        service: [
-          {
-            id: "#atproto_pds",
-            type: "AtprotoPersonalDataServer",
-            serviceEndpoint: PDS,
-          },
-        ],
-      },
-    }),
-  },
-} as unknown as OAuth["Service"];
-
-const run = (dids: string[]) =>
-  Effect.runPromise(
-    getProfiles(dids).pipe(Effect.provideService(OAuth, oauth)),
+// A pear whose network.habitat.actor.getProfiles answers with answer.
+function run(
+  dids: string[],
+  org: string | undefined,
+  answer: Effect.Effect<unknown, HabitatError>,
+) {
+  const xrpc = vi.fn(() => answer);
+  const result = Effect.runPromise(
+    getProfiles(ME, dids, org).pipe(
+      Effect.provideService(Habitat, { xrpc } as never),
+      Effect.provideService(AppEnv, env as Env),
+    ),
   );
-
-afterEach(() => vi.unstubAllGlobals());
-
-const appViewUrl = "/xrpc/app.bsky.actor.getProfiles";
+  return { xrpc, result };
+}
 
 describe("getProfiles", () => {
-  it("reads the profile on the person's own PDS first", async () => {
-    const fetch = vi.fn(async (input: string | URL) => {
-      const url = new URL(String(input));
-      if (url.origin === PDS) {
-        return Response.json({ value: { displayName: "Local Person" } });
-      }
-      return new Response(null, { status: 500 });
-    });
-    vi.stubGlobal("fetch", fetch);
-
-    const profiles = await run([LOCAL]);
-    expect(profiles.get(LOCAL)).toMatchObject({
-      handle: "local.example",
-      displayName: "Local Person",
-    });
-    expect(
-      fetch.mock.calls.some(
-        ([input]) => new URL(String(input)).pathname === appViewUrl,
-      ),
-    ).toBe(false);
-  });
-
-  it("falls back to the Bluesky profile when the PDS has none", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL) => {
-        const url = new URL(String(input));
-        if (url.pathname === appViewUrl) {
-          expect(url.searchParams.getAll("actors")).toEqual([BSKY]);
-          return Response.json({
-            profiles: [
-              {
-                did: BSKY,
-                handle: "bsky.example",
-                displayName: "Bluesky Person",
-                avatar: "https://cdn.bsky.app/avatar.jpg",
-              },
-            ],
-          });
-        }
-        return new Response(null, { status: 404 });
+  it("asks Habitat for the profiles, through the group's instance", async () => {
+    const { xrpc, result } = run(
+      [ALICE, BOB, ALICE],
+      ORG,
+      Effect.succeed({
+        profiles: [
+          {
+            did: ALICE,
+            handle: "alice.example",
+            displayName: "Alice",
+            avatarUrl: "https://cdn.example/alice.jpg",
+          },
+          { did: BOB, handle: BOB },
+        ],
       }),
     );
-
-    const profiles = await run([BSKY]);
-    expect(profiles.get(BSKY)).toEqual({
-      did: BSKY,
-      handle: "bsky.example",
-      displayName: "Bluesky Person",
+    const profiles = await result;
+    expect(profiles.get(ALICE)).toEqual({
+      did: ALICE,
+      handle: "alice.example",
+      displayName: "Alice",
       bio: undefined,
-      avatarUrl: "https://cdn.bsky.app/avatar.jpg",
+      avatarUrl: "https://cdn.example/alice.jpg",
     });
+    // pear answers a DID without a handle with the DID itself.
+    expect(profiles.get(BOB)?.handle).toBeUndefined();
+    const [as, , options, call] = xrpc.mock.calls[0] as unknown[];
+    expect(as).toBe(ME);
+    expect(options).toEqual({ params: { dids: [ALICE, BOB], org: ORG } });
+    expect(call).toEqual({ proxy: ORG });
   });
 
-  it("shows the handle when neither has a profile", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 502 })),
+  it("without an org, asks this app's instance", async () => {
+    const { xrpc, result } = run(
+      [ALICE],
+      undefined,
+      Effect.succeed({ profiles: [] }),
     );
-    const profiles = await run([BSKY]);
-    expect(profiles.get(BSKY)).toEqual({ did: BSKY, handle: "bsky.example" });
+    await result;
+    const [, , options, call] = xrpc.mock.calls[0] as unknown[];
+    expect(options).toEqual({ params: { dids: [ALICE] } });
+    expect((call as { proxy: string }).proxy).toMatch(/^did:web:/);
+  });
+
+  it("shows no one's profile when Habitat fails", async () => {
+    const { result } = run(
+      [ALICE],
+      ORG,
+      Effect.fail(
+        new HabitatError({
+          nsid: "network.habitat.actor.getProfiles",
+          status: 502,
+          message: "bad gateway",
+        }),
+      ),
+    );
+    expect((await result).size).toBe(0);
   });
 });

@@ -1,0 +1,76 @@
+{
+    "lexicon": 1,
+    "id": "network.habitat.actor.getProfiles",
+    "defs": {
+        "main": {
+            "type": "query",
+            "description": "Get people's profiles as Habitat shows them: each one's handle, and their public Bluesky profile (from the public AppView, else the app.bsky.actor.profile record on their own PDS). Without org, any signed-in caller may ask about anyone. With org, the caller must be a member of that group, and only its members are returned.",
+            "parameters": {
+                "type": "params",
+                "required": [
+                    "dids"
+                ],
+                "properties": {
+                    "org": {
+                        "type": "string",
+                        "format": "did",
+                        "description": "DID of a group the people belong to. Omit it to look anyone up."
+                    },
+                    "dids": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "format": "did"
+                        },
+                        "maxLength": 100,
+                        "description": "DIDs of the people whose profiles to fetch."
+                    }
+                }
+            },
+            "output": {
+                "encoding": "application/json",
+                "schema": {
+                    "type": "object",
+                    "required": [
+                        "profiles"
+                    ],
+                    "properties": {
+                        "profiles": {
+                            "type": "array",
+                            "items": {
+                                "type": "ref",
+                                "ref": "network.habitat.actor.getProfiles#profileView"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "profileView": {
+            "type": "object",
+            "required": [
+                "did",
+                "handle"
+            ],
+            "properties": {
+                "did": {
+                    "type": "string",
+                    "format": "did"
+                },
+                "handle": {
+                    "type": "string",
+                    "description": "The handle the DID document claims, or the DID if it has none."
+                },
+                "displayName": {
+                    "type": "string"
+                },
+                "bio": {
+                    "type": "string"
+                },
+                "avatarUrl": {
+                    "type": "string"
+                }
+            }
+        }
+    }
+}

@@ -74,7 +74,7 @@ export const listGroupInvites = createServerFn({ method: "GET" })
         );
         const members = new Set(memberships.map((m) => m.did));
         const pending = invitees.filter((invitee) => !members.has(invitee));
-        const profiles = yield* getProfiles(pending);
+        const profiles = yield* getProfiles(did, pending, org);
         return pending.map((invitee): PendingInviteView => {
           const p = profiles.get(invitee);
           return {
