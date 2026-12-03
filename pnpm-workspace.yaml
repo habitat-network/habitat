@@ -69,3 +69,7 @@ minimumReleaseAgeExclude:
   - '@tanstack/query-devtools@5.108.0'
   - '@tanstack/react-query-devtools@5.108.0'
   - '@tanstack/react-query@5.108.0'
+
+peerDependencyRules:
+  allowedVersions:
+    '@effect/vitest>vitest': '^4.1.0'
