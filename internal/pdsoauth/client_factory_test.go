@@ -105,7 +105,7 @@ func TestAppClientMetadata(t *testing.T) {
 	require.NoError(t, m.Validate(m.ClientID))
 	require.True(t, m.IsConfidential())
 	require.Equal(t, "private_key_jwt", m.TokenEndpointAuthMethod)
-	require.Equal(t, "atproto transition:generic", m.Scope)
+	require.Equal(t, "atproto", m.Scope)
 	require.Equal(t, []string{"https://pear.example.com/oauth-callback"}, m.RedirectURIs)
 	require.Len(t, m.JWKS.Keys, 1)
 	require.True(t, m.DPoPBoundAccessTokens)
