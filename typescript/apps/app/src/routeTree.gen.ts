@@ -15,6 +15,7 @@ import { Route as DotwellKnownDidDotjsonRouteImport } from './routes/[.]well-kno
 import { Route as MemberIndexRouteImport } from './routes/_member/index'
 import { Route as MemberOrganizationsRouteImport } from './routes/_member/organizations'
 import { Route as ApiDownloadRouteImport } from './routes/api.download'
+import { Route as ApiGroupAvatarRouteImport } from './routes/api.group-avatar'
 import { Route as ApiUploadRouteImport } from './routes/api.upload'
 import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
 import { Route as OauthClientMetadataDotjsonRouteImport } from './routes/oauth.client-metadata[.]json'
@@ -59,6 +60,11 @@ const MemberOrganizationsRoute = MemberOrganizationsRouteImport.update({
 const ApiDownloadRoute = ApiDownloadRouteImport.update({
   id: '/api/download',
   path: '/api/download',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiGroupAvatarRoute = ApiGroupAvatarRouteImport.update({
+  id: '/api/group-avatar',
+  path: '/api/group-avatar',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiUploadRoute = ApiUploadRouteImport.update({
@@ -149,6 +155,7 @@ export interface FileRoutesByFullPath {
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
   '/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
+  '/api/group-avatar': typeof ApiGroupAvatarRoute
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
@@ -171,6 +178,7 @@ export interface FileRoutesByTo {
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
   '/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
+  '/api/group-avatar': typeof ApiGroupAvatarRoute
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
@@ -195,6 +203,7 @@ export interface FileRoutesById {
   '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
   '/_member/organizations': typeof MemberOrganizationsRoute
   '/api/download': typeof ApiDownloadRoute
+  '/api/group-avatar': typeof ApiGroupAvatarRoute
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
@@ -221,6 +230,7 @@ export interface FileRouteTypes {
     | '/.well-known/did.json'
     | '/organizations'
     | '/api/download'
+    | '/api/group-avatar'
     | '/api/upload'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
@@ -243,6 +253,7 @@ export interface FileRouteTypes {
     | '/.well-known/did.json'
     | '/organizations'
     | '/api/download'
+    | '/api/group-avatar'
     | '/api/upload'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
@@ -266,6 +277,7 @@ export interface FileRouteTypes {
     | '/.well-known/did.json'
     | '/_member/organizations'
     | '/api/download'
+    | '/api/group-avatar'
     | '/api/upload'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
@@ -290,6 +302,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   DotwellKnownDidDotjsonRoute: typeof DotwellKnownDidDotjsonRoute
   ApiDownloadRoute: typeof ApiDownloadRoute
+  ApiGroupAvatarRoute: typeof ApiGroupAvatarRoute
   ApiUploadRoute: typeof ApiUploadRoute
   OauthCallbackRoute: typeof OauthCallbackRoute
   OauthClientMetadataDotjsonRoute: typeof OauthClientMetadataDotjsonRoute
@@ -338,6 +351,13 @@ declare module '@tanstack/react-router' {
       path: '/api/download'
       fullPath: '/api/download'
       preLoaderRoute: typeof ApiDownloadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/group-avatar': {
+      id: '/api/group-avatar'
+      path: '/api/group-avatar'
+      fullPath: '/api/group-avatar'
+      preLoaderRoute: typeof ApiGroupAvatarRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/upload': {
@@ -507,6 +527,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   DotwellKnownDidDotjsonRoute: DotwellKnownDidDotjsonRoute,
   ApiDownloadRoute: ApiDownloadRoute,
+  ApiGroupAvatarRoute: ApiGroupAvatarRoute,
   ApiUploadRoute: ApiUploadRoute,
   OauthCallbackRoute: OauthCallbackRoute,
   OauthClientMetadataDotjsonRoute: OauthClientMetadataDotjsonRoute,

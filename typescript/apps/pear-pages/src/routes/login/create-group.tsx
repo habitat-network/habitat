@@ -7,6 +7,7 @@ import {
   Input,
   Textarea,
 } from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 
@@ -44,6 +45,7 @@ type CreateGroupInfo = {
 // signing in, brings them back here with the form as they left it and the
 // problem shown on its field.
 export const Route = createFileRoute("/login/create-group")({
+  head: () => pageTitle("Create a group"),
   loader: async (): Promise<CreateGroupInfo> => {
     const res = await fetch("/oauth/create-group");
     if (!res.ok) throw new Error("This sign-in request has expired");

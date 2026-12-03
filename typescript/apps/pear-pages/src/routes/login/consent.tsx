@@ -9,6 +9,7 @@ import {
   CollapsibleTrigger,
   Separator,
 } from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute } from "@tanstack/react-router";
 import { ChevronDown, ShieldAlert } from "lucide-react";
 import { useState } from "react";
@@ -24,6 +25,7 @@ type ConsentInfo = {
 };
 
 export const Route = createFileRoute("/login/consent")({
+  head: () => pageTitle("Authorize access"),
   loader: async (): Promise<ConsentInfo> => {
     const res = await fetch("/oauth/consent");
     if (!res.ok) throw new Error("Failed to load consent request");

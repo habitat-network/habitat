@@ -1,4 +1,5 @@
 import { Button, Field, FieldLabel, Input } from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
@@ -7,6 +8,7 @@ import { z } from "zod";
 // password, creates a session cookie and redirects. On failure pear redirects
 // back here with an `error` search param.
 export const Route = createFileRoute("/admin/login")({
+  head: () => pageTitle("Admin sign in"),
   validateSearch: z.object({
     error: z.string().default(""),
   }),
@@ -18,7 +20,7 @@ function AdminLoginPage() {
 
   return (
     <main className="w-80 rounded-[0.625rem] border border-border bg-card p-8 shadow-sm">
-      <h1 className="mb-1 text-xl font-semibold">Habitat</h1>
+      <h1 className="mb-1 text-xl font-semibold">Admin sign in</h1>
       <p className="mb-6 text-sm text-muted-foreground">
         Sign in to manage this instance
       </p>

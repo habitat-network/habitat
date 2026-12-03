@@ -45,6 +45,10 @@
       "import": "./src/spaceSync/drizzle/index.ts",
       "default": "./src/spaceSync/drizzle/index.ts"
     },
+    "./brand": {
+      "types": "./src/brand.ts",
+      "import": "./src/brand.ts"
+    },
     "./styles.css": "./src/styles.css",
     "./oauthClient": {
       "types": "./src/oauthClient/index.ts",
