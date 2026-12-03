@@ -124,7 +124,7 @@ Independent of the app tasks; land it first so the app's proxied calls behave as
 - Produces, for a request carrying `Atproto-Proxy: <did>#<service>`:
   - **Header parse**: 400 `InvalidRequest` for no `#`, an empty DID, an empty service id, a second `#`, or a space.
   - **Protected methods**: every `com.atproto.admin.*` and the fifteen in `proxy.rs`'s `PROTECTED` are refused, 400 `InvalidToken` "Bad token method".
-  - **The token pear signs**: `iss` the caller, `aud` the target's **bare DID** (today: the whole `did#service` header), `lxm` the method, expiring in 60 seconds.
+  - **The token pear signs**: `iss` the caller, `aud` the target's full `did#service` (unchanged from before), `lxm` the method, expiring in 60 seconds.
   - **Request headers sent on**: only `accept-encoding` (`identity` when absent), `accept-language`, `atproto-accept-labelers`, `x-bsky-topics`, every `x-atproto-*`, and for a POST its `content-type` and `content-encoding` (today: every header but a deny-list, so cookies and anything else the caller sent go upstream).
   - **Answer passed back**: a success is streamed with `atproto-repo-rev`, `atproto-content-labelers`, `retry-after` and its `content-*` headers, nothing else. A failure is rebuilt as `{"error","message"}` JSON: the upstream's `error`/`message` when its body is JSON, else the status's XRPC name (`proxy.rs` `NAMES`); status unchanged except 500 → 502; only the three named headers. So `WWW-Authenticate` never comes back.
   - **Unchanged**: pear still proxies to itself, and still proxies a method it implements.
@@ -132,7 +132,7 @@ Independent of the app tasks; land it first so the app's proxied calls behave as
 - [ ] **Step 1: Write the failing tests**, modeled on `TestServiceProxyIntegration_ForwardsWithServiceAuth`:
 
 ```go
-func TestServiceProxy_TokenAudienceIsBareDID(t *testing.T)        // upstream decodes the JWT: aud == "did:web:host.test", lxm == nsid, exp-iat <= 60
+func TestServiceProxy_TokenAudienceIncludesService(t *testing.T)  // upstream decodes the JWT: aud == "did:web:host.test#<service>", lxm == nsid, exp-iat <= 60
 func TestServiceProxy_SendsOnlyAllowedRequestHeaders(t *testing.T) // Cookie, X-Custom dropped; Accept-Language, X-Atproto-Foo, Content-Type (POST) kept
 func TestServiceProxy_PassesBackOnlyAllowedHeaders(t *testing.T)   // success: Content-Type, Retry-After, Atproto-Repo-Rev kept; Set-Cookie, X-Custom dropped
 func TestServiceProxy_UpstreamFailureIsRebuilt(t *testing.T)
@@ -145,7 +145,7 @@ func TestServiceProxyMalformedHeader_Returns400(t *testing.T)      // existing; 
 ```
 
 - [ ] **Step 2: Run** `go test ./internal/forwarding/ -run 'TestServiceProxy' -v`. Expected: the new cases FAIL.
-- [ ] **Step 3: Implement** in `service_proxy.go`: replace the header clone with the allow-list, the response copy loop with the two answer paths, and pass the bare DID as the token's audience. Pear's own receiving side already accepts a bare instance DID (`internal/authn/service_auth.go`, its `!found` branch); the `TestServiceProxyIntegration_*` tests that proxy pear to itself must still pass.
+- [ ] **Step 3: Implement** in `service_proxy.go`: replace the header clone with the allow-list, the response copy loop with the two answer paths. Pear's own receiving side accepts `did#service` (`internal/authn/service_auth.go`, its `found` branch); the `TestServiceProxyIntegration_*` tests that proxy pear to itself must still pass.
 - [ ] **Step 4: Run** `go test ./internal/forwarding/ ./internal/authn/ ./internal/pearserver/ -v`, `golangci-lint run ./internal/forwarding/`, and the Go integration suite under `integration/`. Expected: PASS.
 - [ ] **Step 5: Commit** `pear: forward proxied calls the way the reference PDS does`.
 
