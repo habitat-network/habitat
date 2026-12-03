@@ -32,7 +32,6 @@ import {
   Settings,
   Shield,
   Plug,
-  UserRound,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -123,7 +122,6 @@ export function AppSidebar({
       <SidebarFooter>
         <MemberCard
           member={member}
-          org={currentOrg}
           displayName={myProfile?.displayName || null}
           avatarUrl={myProfile?.avatarUrl ?? null}
           roles={group?.myRoles ?? []}
@@ -268,13 +266,11 @@ function GroupSwitcher({
 // MemberCard is the signed-in member, as the current group sees them.
 function MemberCard({
   member,
-  org,
   displayName,
   avatarUrl,
   roles,
 }: {
   member: Member;
-  org: string | null;
   displayName: string | null;
   avatarUrl: string | null;
   roles: string[];
@@ -312,23 +308,6 @@ function MemberCard({
             }
           />
           <DropdownMenuContent side="top" align="start" className="min-w-56">
-            {org && (
-              <>
-                <DropdownMenuItem
-                  render={
-                    <Link
-                      to="/g/$org/settings"
-                      params={{ org }}
-                      hash="profile"
-                    />
-                  }
-                >
-                  <UserRound />
-                  Your profile in this group
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            )}
             <DropdownMenuItem
               onClick={async () => {
                 await signOut();
