@@ -74,11 +74,10 @@ export interface MemberView {
   updatedAt: string | null;
 }
 
-// roster is the group's confirmed members.
+// roster is the group's members, as its membership records list them.
 export const roster = Effect.fn("roster")(function* (did: string, org: string) {
   const snapshot = yield* groupSnapshot(did, org);
-  const memberships = yield* snapshot.confirmedMemberships;
-  return memberships.filter((m) => m.confirmed);
+  return yield* snapshot.memberships;
 });
 
 // listMembers reads the group's roster and each member's profile.
