@@ -26,8 +26,17 @@ export interface DocSummary {
   uri: string;
   ownerDid: string;
   title: string;
+  // The member who created the doc, and when (ms since the epoch), from its
+  // network.habitat.docs.info record. Null for a doc created before that
+  // record existed: its owner is the group, not the member behind it, so
+  // there is nothing to fall back on.
+  createdBy: string | null;
+  createdAt: number | null;
 }
 
+// upsertDoc records or updates a doc's row. createdBy and createdAt are
+// only written when given, so the title updates that most callers make
+// never clear a creator the doc's info record already set.
 export async function upsertDoc(
   db: Db,
   doc: {
@@ -35,9 +44,15 @@ export async function upsertDoc(
     docId: string;
     ownerDid: string;
     title: string;
+    createdBy?: string;
+    createdAt?: number;
   },
 ): Promise<void> {
   const now = Date.now();
+  const creator = {
+    ...(doc.createdBy !== undefined ? { createdBy: doc.createdBy } : {}),
+    ...(doc.createdAt !== undefined ? { createdAt: doc.createdAt } : {}),
+  };
   await db
     .insert(docs)
     .values({ ...doc, updatedAt: now })
@@ -48,8 +63,20 @@ export async function upsertDoc(
         ownerDid: doc.ownerDid,
         title: doc.title,
         updatedAt: now,
+        ...creator,
       },
     });
+}
+
+// setDocCreator records who created a doc and when, leaving the rest of its
+// row (and its place in the list, updatedAt) as it is. A doc without a row
+// is left alone; the caller indexes it first.
+export async function setDocCreator(
+  db: Db,
+  spaceUri: string,
+  creator: { createdBy: string; createdAt: number },
+): Promise<void> {
+  await db.update(docs).set(creator).where(eq(docs.spaceUri, spaceUri));
 }
 
 function toSummary(r: typeof docs.$inferSelect): DocSummary {
@@ -58,6 +85,8 @@ function toSummary(r: typeof docs.$inferSelect): DocSummary {
     uri: r.spaceUri,
     ownerDid: r.ownerDid,
     title: r.title,
+    createdBy: r.createdBy,
+    createdAt: r.createdAt,
   };
 }
 
@@ -95,6 +124,8 @@ export async function docsFor(
       ownerDid: docs.ownerDid,
       title: docs.title,
       updatedAt: docs.updatedAt,
+      createdBy: docs.createdBy,
+      createdAt: docs.createdAt,
     })
     .from(docs)
     .leftJoin(

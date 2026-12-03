@@ -43,6 +43,8 @@ it("returns a subject's docs newest first", async () => {
       uri: URI,
       ownerDid: ALICE,
       title: "Untitled",
+      createdBy: null,
+      createdAt: null,
     },
   ]);
 });
@@ -105,6 +107,8 @@ const orgDocSummary = {
   uri: ORG_DOC,
   ownerDid: ORG,
   title: "Org doc",
+  createdBy: null,
+  createdAt: null,
 };
 
 it("personal mode excludes an org's docs even with a personal grant", async () => {
@@ -143,7 +147,14 @@ it("personal mode keeps another person's doc shared with the subject", async () 
   // ALICE is a person, not a connected org, so her doc stays listed.
   await upsertConnectedOrg(db, { orgDid: ORG, name: "Org", connectedBy: BOB });
   expect(await docsFor(db, BOB)).toEqual([
-    { docId: URI, uri: URI, ownerDid: ALICE, title: "Untitled" },
+    {
+      docId: URI,
+      uri: URI,
+      ownerDid: ALICE,
+      title: "Untitled",
+      createdBy: null,
+      createdAt: null,
+    },
   ]);
 });
 

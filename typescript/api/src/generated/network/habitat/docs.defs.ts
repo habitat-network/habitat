@@ -5,6 +5,7 @@
 import { l } from "@atproto/lex";
 import * as DocsCrdt from "./docs/crdt.defs.js";
 import * as DocsMarkdown from "./docs/markdown.defs.js";
+import * as DocsInfo from "./docs/info.defs.js";
 
 const $nsid = "network.habitat.docs";
 
@@ -13,7 +14,7 @@ type $nsid = typeof $nsid;
 export { $nsid };
 
 /** A collaborative document. Each doc is its own space, owned by the member or group that created it. Access is decided by the space's relations (network.habitat.relationspace). Comments live in a companion space of type network.habitat.docs.comments with the same owner and space key. */
-const main = /*#__PURE__*/ l.space("any", $nsid, [/*#__PURE__*/ l.typedRef(() => DocsCrdt.main),/*#__PURE__*/ l.typedRef(() => DocsMarkdown.main)]);
+const main = /*#__PURE__*/ l.space("any", $nsid, [/*#__PURE__*/ l.typedRef(() => DocsCrdt.main),/*#__PURE__*/ l.typedRef(() => DocsMarkdown.main),/*#__PURE__*/ l.typedRef(() => DocsInfo.main)]);
 
 export { main };
 

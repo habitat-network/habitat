@@ -9,7 +9,8 @@
       "title": "Document",
       "collections": [
         "network.habitat.docs.crdt",
-        "network.habitat.docs.markdown"
+        "network.habitat.docs.markdown",
+        "network.habitat.docs.info"
       ]
     }
   }

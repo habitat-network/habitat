@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import {
+  currentDatetimeString,
   isSpaceRefString,
   isValidDid,
   type DidString,
@@ -45,7 +46,8 @@ import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, Habitat } from "@/server/effect/services";
 import { groupMembersSpace } from "@/server/groupSpaces";
-import { requireConnected } from "@/server/groups";
+import { getProfiles, requireConnected } from "@/server/groups";
+import { spaceRepo } from "@/server/pear/spaceRepo";
 
 // Docs: Chalk's collaborative documents. Each doc is its own space owned by
 // the group, edited live through its DocRoom (a Durable Object holding the
@@ -132,20 +134,38 @@ const requireDocInGroup = Effect.fn("docs.requireDocInGroup")(function* (
   return doc;
 });
 
+// DocView is a listed doc with its creator's name, for the file explorer.
+// creatorName is null when the doc has no recorded creator (one created
+// before docs recorded it) or the creator has no profile name.
+export interface DocView extends DocSummary {
+  creatorName: string | null;
+}
+
+// listDocs returns the docs the member can open in the group, with who
+// created each, resolved the same way as an upload's uploader.
 export const listDocs = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
     orgFn("docs.list", ({ did, org }) =>
       Effect.gen(function* () {
         const db = yield* Database;
-        return yield* Effect.promise(() => docsFor(db, did, org));
+        const rows = yield* Effect.promise(() => docsFor(db, did, org));
+        const creators = rows.flatMap((r) =>
+          r.createdBy ? [r.createdBy] : [],
+        );
+        const profiles = yield* getProfiles(did, creators, org);
+        return rows.map((r): DocView => {
+          const p = r.createdBy ? profiles.get(r.createdBy) : undefined;
+          return { ...r, creatorName: p?.displayName || p?.handle || null };
+        });
       }),
     ),
   );
 
 // createDoc creates a doc in the group: its space (owned by the group), a
-// manager grant for its creator, its comments space, and the local rows
-// that make it show up in the creator's list before the syncer catches up.
+// record of who created it, a manager grant for its creator, its comments
+// space, and the local rows that make it show up in the creator's list
+// before the syncer catches up.
 export const createDoc = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
@@ -168,6 +188,15 @@ export const createDoc = createServerFn({ method: "POST" })
           body: { subject: did, relation: "manager", space: uri },
         });
 
+        // The group writes every record in the doc's space, so the space
+        // itself can't say which member created it: the info record does.
+        const createdAt = currentDatetimeString();
+        yield* spaceRepo(habitat, org).put(
+          network.habitat.docs.info.main,
+          { space: uri, rkey: "self" },
+          { createdBy: did, createdAt },
+        );
+
         // The comments space exists from the start, so the doc can be
         // shared with commenters right away.
         yield* ensureCommentsSpace(uri, ownerDid);
@@ -177,6 +206,8 @@ export const createDoc = createServerFn({ method: "POST" })
             docId: uri,
             ownerDid,
             title: "Untitled",
+            createdBy: did,
+            createdAt: Date.parse(createdAt),
           });
           await upsertDocAccess(db, {
             uri,
