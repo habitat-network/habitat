@@ -151,10 +151,6 @@ func New(app *pearapp.App) *PearServer {
 		searchConfig:          app.SearchConfig,
 		remoteSync:            app.RemoteSync,
 		bskyAppView:           app.BskyAppView,
-		profileClient:         app.ProfileClient,
-	}
-	if ps.profileClient == nil {
-		ps.profileClient = httpx.NewPublicClient()
 	}
 	spaceEvents := app.SpaceEvents
 	if spaceEvents == nil {

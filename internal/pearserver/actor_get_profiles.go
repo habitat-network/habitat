@@ -2,11 +2,9 @@ package pearserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 
@@ -27,17 +25,14 @@ const maxProfileDids = 100
 // response.
 const appViewTimeout = 5 * time.Second
 
-// profileReadConcurrency bounds getProfiles' concurrent identity lookups and
-// PDS reads.
+// profileReadConcurrency bounds getProfiles' concurrent identity lookups.
 const profileReadConcurrency = 8
 
 // GetProfiles implements network.habitat.actor.getProfiles: the profiles of
 // the people in dids, as Habitat shows them. Each one has the handle their
 // DID document claims (resolved through pear's directory, which knows
-// Habitat-hosted identities), and their public Bluesky profile: from the
-// AppView, else the app.bsky.actor.profile record on their own PDS for an
-// account the AppView hasn't indexed. Someone with neither is just their
-// handle.
+// Habitat-hosted identities), and their public Bluesky profile from the
+// AppView. Someone the AppView doesn't know is just their handle.
 //
 // Any signed-in caller may look anyone up. With org, the caller must be a
 // member of that group.
@@ -89,15 +84,14 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 }
 
 // buildProfileViews resolves dids' profiles. Every lookup only enriches a
-// view, so a failed one (the AppView or a PDS down, an identity that won't
-// resolve) leaves that person with less rather than failing the request.
+// view, so a failed one (the AppView down, an identity that won't resolve) leaves that person with less rather than failing the request.
 func (p *PearServer) buildProfileViews(
 	ctx context.Context,
 	dids []syntax.DID,
 ) []habitat.NetworkHabitatActorGetProfilesProfileView {
 	appViewCtx, cancel := context.WithTimeout(ctx, appViewTimeout)
 	defer cancel()
-	bskyProfiles, err := utils.FetchProfiles(appViewCtx, p.bskyAppView, p.profileClient, dids)
+	bskyProfiles, err := utils.FetchProfiles(appViewCtx, p.bskyAppView, nil, dids)
 	if err != nil {
 		slog.WarnContext(ctx, "fetch bluesky profiles", "err", err)
 	}
@@ -123,7 +117,7 @@ func (p *PearServer) buildProfileViews(
 }
 
 // profileView is did's profile: its handle, and fromAppView if the AppView
-// had one, else the profile record on its PDS.
+// had one.
 func (p *PearServer) profileView(
 	ctx context.Context,
 	did syntax.DID,
@@ -141,71 +135,8 @@ func (p *PearServer) profileView(
 		view.DisplayName = deref(fromAppView.DisplayName)
 		view.Bio = deref(fromAppView.Description)
 		view.AvatarUrl = deref(fromAppView.Avatar)
-		return view
-	}
-	if err != nil {
-		return view
-	}
-	pds := ident.PDSEndpoint()
-	if pds == "" {
-		return view
-	}
-	record, err := p.readPDSProfile(ctx, pds, did)
-	if err != nil {
-		slog.DebugContext(ctx, "read profile record", "did", did, "err", err)
-		return view
-	}
-	view.DisplayName = deref(record.DisplayName)
-	view.Bio = deref(record.Description)
-	if record.Avatar != nil && record.Avatar.Ref.Defined() {
-		blob, err := url.Parse(pds)
-		if err == nil {
-			blob = blob.JoinPath("/xrpc/com.atproto.sync.getBlob")
-			blob.RawQuery = url.Values{
-				"did": {did.String()},
-				"cid": {record.Avatar.Ref.String()},
-			}.Encode()
-			view.AvatarUrl = blob.String()
-		}
 	}
 	return view
-}
-
-// readPDSProfile reads did's app.bsky.actor.profile record from its PDS.
-func (p *PearServer) readPDSProfile(
-	ctx context.Context,
-	pds string,
-	did syntax.DID,
-) (*bsky.ActorProfile, error) {
-	u, err := url.Parse(pds)
-	if err != nil {
-		return nil, fmt.Errorf("parse pds endpoint: %w", err)
-	}
-	u = u.JoinPath("/xrpc/com.atproto.repo.getRecord")
-	u.RawQuery = url.Values{
-		"repo":       {did.String()},
-		"collection": {"app.bsky.actor.profile"},
-		"rkey":       {"self"},
-	}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
-	if err != nil {
-		return nil, err
-	}
-	res, err := p.profileClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("getRecord: %s", res.Status)
-	}
-	var out struct {
-		Value bsky.ActorProfile `json:"value"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(nil, res.Body, 1<<20)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("decode profile record: %w", err)
-	}
-	return &out.Value, nil
 }
 
 func deref(s *string) string {

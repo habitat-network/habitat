@@ -3551,7 +3551,7 @@
           "network.habitat.actor"
         ],
         "summary": "network.habitat.actor.getProfiles",
-        "description": "Get people's profiles as Habitat shows them: each one's handle, and their public Bluesky profile (from the public AppView, else the app.bsky.actor.profile record on their own PDS). Without org, any signed-in caller may ask about anyone. With org, the caller must be a member of that group, and only its members are returned.",
+        "description": "Get people's profiles as Habitat shows them: each one's handle, and their public Bluesky profile from the AppView (just the handle for someone it doesn't know). Without org, any signed-in caller may ask about anyone. With org, the caller must be a member of that group.",
         "operationId": "network.habitat.actor.getProfiles",
         "security": [
           {

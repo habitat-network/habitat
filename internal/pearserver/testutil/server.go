@@ -369,7 +369,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		NotifyStore:      ts.NotifyStore,
 		WebhookClient:    cmp.Or(ts.WebhookClient, http.DefaultClient),
 		BskyAppView:      cmp.Or(ts.BskyAppView, "http://127.0.0.1:1"),
-		ProfileClient:    http.DefaultClient,
 		ClientMetadata:   clientmetadata.NewResolver(),
 		MCPGatewayStore:  mcpGatewayStore,
 		LLMStore:         ts.LLMStore,

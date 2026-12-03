@@ -19,7 +19,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"profiles":/*#__PURE__*/ l.a
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** Get people's profiles as Habitat shows them: each one's handle, and their public Bluesky profile (from the public AppView, else the app.bsky.actor.profile record on their own PDS). Without org, any signed-in caller may ask about anyone. With org, the caller must be a member of that group, and only its members are returned. */
+/** Get people's profiles as Habitat shows them: each one's handle, and their public Bluesky profile from the AppView (just the handle for someone it doesn't know). Without org, any signed-in caller may ask about anyone. With org, the caller must be a member of that group. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };

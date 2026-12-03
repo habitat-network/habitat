@@ -19,10 +19,8 @@ import (
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
-const avatarCID = "bafkreibme22gw2h7y2h7tg2fhqotaqjucnbc24deqo72b6mkl2egezxhvy"
-
-// profileFixtures serves a fake AppView that knows bskyUser, and a fake PDS
-// holding localUser's profile record, which the AppView doesn't know.
+// profileFixtures serves a fake AppView that knows bskyUser but not
+// localUser, and a directory that knows both.
 func profileFixtures(t *testing.T) (appView string, dir *identity.MockDirectory) {
 	t.Helper()
 	appViewSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,28 +40,6 @@ func profileFixtures(t *testing.T) (appView string, dir *identity.MockDirectory)
 	}))
 	t.Cleanup(appViewSrv.Close)
 
-	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if r.URL.Path != "/xrpc/com.atproto.repo.getRecord" || q.Get("repo") != localUser.String() {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"value": map[string]any{
-				"$type":       "app.bsky.actor.profile",
-				"displayName": "Local Person",
-				"description": "Hosted on Habitat",
-				"avatar": map[string]any{
-					"$type":    "blob",
-					"ref":      map[string]any{"$link": avatarCID},
-					"mimeType": "image/jpeg",
-					"size":     1234,
-				},
-			},
-		})
-	}))
-	t.Cleanup(pds.Close)
-
 	d := identity.NewMockDirectory()
 	for did, handle := range map[syntax.DID]string{
 		bskyUser:  "bsky.example",
@@ -73,7 +49,7 @@ func profileFixtures(t *testing.T) (appView string, dir *identity.MockDirectory)
 			DID:    did,
 			Handle: syntax.Handle(handle),
 			Services: map[string]identity.ServiceEndpoint{
-				"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: pds.URL},
+				"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: "https://pds.example"},
 			},
 		})
 	}
@@ -111,7 +87,7 @@ func TestServer_GetProfiles(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	unknown := syntax.DID("did:plc:unknown")
 
-	t.Run("without an org, reads the AppView, then the PDS, then the handle", func(t *testing.T) {
+	t.Run("without an org, reads the AppView, else just the handle", func(t *testing.T) {
 		ts := newProfileServer(t, alice, nil)
 		var out habitat.NetworkHabitatActorGetProfilesOutput
 		code := client.Query(ts.Server.GetProfiles, url.Values{
@@ -126,10 +102,8 @@ func TestServer_GetProfiles(t *testing.T) {
 		require.Equal(t, "https://cdn.bsky.app/avatar.jpg", bsky.AvatarUrl)
 
 		require.Equal(t, "local.example", local.Handle)
-		require.Equal(t, "Local Person", local.DisplayName)
-		require.Equal(t, "Hosted on Habitat", local.Bio)
-		require.Contains(t, local.AvatarUrl, "/xrpc/com.atproto.sync.getBlob?")
-		require.Contains(t, local.AvatarUrl, "cid="+avatarCID)
+		require.Empty(t, local.DisplayName)
+		require.Empty(t, local.AvatarUrl)
 
 		require.Equal(t, unknown.String(), none.Handle)
 		require.Empty(t, none.DisplayName)
