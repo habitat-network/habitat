@@ -14,5 +14,7 @@ var AtgrpPermissions embed.FS
 // Habitat app requests with include:) and the declarations of the space types
 // they name.
 //
-//go:embed network/habitat/auth*.json network/habitat/docs.json network/habitat/docs/comments.json network/habitat/drop.json network/habitat/apps.json
+//go:embed network/habitat/auth*.json network/habitat/docs.json
+//go:embed network/habitat/docs/comments.json
+//go:embed network/habitat/drop.json network/habitat/apps.json
 var HabitatPermissions embed.FS

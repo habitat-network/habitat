@@ -439,7 +439,8 @@ func TestScopeHabitatPermissionSets(t *testing.T) {
 	member := Granted([]string{"include:network.habitat.authMember"}, alice)
 	require.True(t, member.AllowsRecord(comments, "network.habitat.docs.comment", ActionCreate))
 	require.True(t, member.AllowsRecord(doc, "network.habitat.docs.crdt", ActionUpdate))
-	require.True(t, member.Allows(RPC{Method: "network.habitat.relationship.listRelations", Aud: Any}))
+	listRelations := RPC{Method: "network.habitat.relationship.listRelations", Aud: Any}
+	require.True(t, member.Allows(listRelations))
 	require.False(t, member.AllowsRecord(doc, "network.habitat.docs.markdown", ActionUpdate))
 	require.False(t, member.AllowsRecord(drop, "network.habitat.drop.file", ActionCreate))
 	require.False(t, member.AllowsManage(doc, ActionCreate))
