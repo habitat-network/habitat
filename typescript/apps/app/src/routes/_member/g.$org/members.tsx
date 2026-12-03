@@ -6,7 +6,7 @@ import {
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Controller, useForm } from "react-hook-form";
 import { z } from "zod";
-import { HandleAutocomplete, UserAvatar } from "internal";
+import { HandleCombobox, UserAvatar } from "internal";
 import {
   Badge,
   Button,
@@ -431,7 +431,7 @@ function InviteDialog({ org }: { org: string }) {
               control={control}
               rules={{ validate: (v) => v.trim().length > 0 }}
               render={({ field }) => (
-                <HandleAutocomplete
+                <HandleCombobox
                   id="invitee"
                   autoFocus
                   placeholder="Search by name or handle"

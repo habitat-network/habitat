@@ -9,7 +9,7 @@ export type { UserAvatarProps } from "./components/UserAvatar";
 export { OrgAvatar } from "./components/OrgAvatar";
 export type { OrgAvatarProps } from "./components/OrgAvatar";
 export { default as UserCombobox } from "./components/UserCombobox";
-export { HandleAutocomplete } from "./components/HandleAutocomplete";
+export { HandleCombobox } from "./components/HandleCombobox";
 export type { Actor } from "./types/Actor";
 export { actorLabel } from "./types/Actor";
 export { AppHeader } from "./components/AppHeader";

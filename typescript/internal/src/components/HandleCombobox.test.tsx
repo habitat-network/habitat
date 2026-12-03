@@ -10,7 +10,7 @@ import { HttpResponse, http } from "msw";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { server } from "../test/msw";
-import { HandleAutocomplete } from "./HandleAutocomplete";
+import { HandleCombobox } from "./HandleCombobox";
 
 const TYPEAHEAD =
   "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead";
@@ -46,7 +46,7 @@ function Harness({ onValue }: { onValue?: (v: string) => void }) {
   const [value, setValue] = useState("");
   return (
     <QueryClientProvider client={new QueryClient()}>
-      <HandleAutocomplete
+      <HandleCombobox
         aria-label="Invitee"
         identityResolverUrl="https://pear.test"
         value={value}
@@ -69,7 +69,7 @@ function type(value: string) {
   fireEvent.input(input(), { target: { value }, inputType: "insertText" });
 }
 
-describe("HandleAutocomplete", () => {
+describe("HandleCombobox", () => {
   it("suggests accounts from the bsky typeahead and fills the picked handle", async () => {
     render(<Harness />);
     type("al");

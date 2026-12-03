@@ -2,12 +2,12 @@ import { useDebounce } from "@uidotdev/usehooks";
 import { useQuery } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
 import {
-  Autocomplete,
-  AutocompleteContent,
-  AutocompleteInput,
-  AutocompleteItem,
-  AutocompleteList,
-} from "./ui/autocomplete";
+  Combobox,
+  ComboboxContent,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "./ui/combobox";
 import { Spinner } from "./ui/spinner";
 import { UserAvatar } from "./UserAvatar";
 import { type Actor, actorLabel } from "../types/Actor";
@@ -15,7 +15,7 @@ import { searchActorsTypeahead } from "../bskyPublicApi";
 
 const DEBOUNCE_MS = 250;
 
-type HandleAutocompleteProps = {
+type HandleComboboxProps = {
   // The text in the input: whatever was typed, or the handle of a picked
   // suggestion (its DID when it has no handle).
   value: string;
@@ -24,7 +24,7 @@ type HandleAutocompleteProps = {
   // know (see searchActorsTypeahead).
   identityResolverUrl?: string;
 } & Omit<
-  ComponentProps<typeof AutocompleteInput>,
+  ComponentProps<typeof ComboboxInput>,
   "value" | "onChange" | "defaultValue"
 >;
 
@@ -36,15 +36,15 @@ const actorValue = (a: Actor) => a.handle ?? a.did;
 const looksComplete = (q: string) =>
   q.startsWith("did:") || /^[^.\s]+(\.[^.\s]+)+$/.test(q);
 
-// HandleAutocomplete is a handle input that suggests accounts from bsky's
+// HandleCombobox is a handle input that suggests accounts from bsky's
 // actor typeahead as you type. It stays a plain text field: a handle or DID
 // typed in full works without picking a suggestion.
-export function HandleAutocomplete({
+export function HandleCombobox({
   value,
   onValueChange,
   identityResolverUrl,
   ...inputProps
-}: HandleAutocompleteProps) {
+}: HandleComboboxProps) {
   const query = value.trim();
   const debounced = useDebounce(query, DEBOUNCE_MS);
   const {
@@ -83,32 +83,46 @@ export function HandleAutocomplete({
           : null;
 
   return (
-    <Autocomplete
+    <Combobox<Actor>
       items={items}
       filter={null}
-      value={value}
-      onValueChange={(v) => onValueChange(v)}
-      itemToStringValue={actorValue}
+      // The field's value is its text, not a picked actor. Combobox resets
+      // its input to the selected item's label when it closes, which would
+      // wipe a handle typed by hand, so only typing changes the text here
+      // and a picked actor is written in through onValueChange.
+      value={null}
+      inputValue={value}
+      onInputValueChange={(v, { reason }) => {
+        if (reason === "input-change") onValueChange(v);
+      }}
+      onValueChange={(actor) => {
+        if (actor) onValueChange(actorValue(actor));
+      }}
+      itemToStringLabel={actorValue}
     >
-      <div className="relative">
-        <AutocompleteInput autoComplete="off" {...inputProps} />
+      <ComboboxInput
+        autoComplete="off"
+        showTrigger={false}
+        className="w-full"
+        {...inputProps}
+      >
         {pending && (
           <Spinner
             aria-label="Searching"
             className="text-muted-foreground absolute top-1/2 right-3 -translate-y-1/2"
           />
         )}
-      </div>
+      </ComboboxInput>
       {hint && (
         <p role="status" className="text-muted-foreground px-3 text-xs">
           {hint}
         </p>
       )}
       {items.length > 0 && (
-        <AutocompleteContent>
-          <AutocompleteList>
+        <ComboboxContent>
+          <ComboboxList>
             {(actor: Actor) => (
-              <AutocompleteItem key={actor.did} value={actor}>
+              <ComboboxItem key={actor.did} value={actor}>
                 <UserAvatar actor={actor} size="sm" />
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate font-medium">
@@ -120,11 +134,11 @@ export function HandleAutocomplete({
                     </span>
                   )}
                 </span>
-              </AutocompleteItem>
+              </ComboboxItem>
             )}
-          </AutocompleteList>
-        </AutocompleteContent>
+          </ComboboxList>
+        </ComboboxContent>
       )}
-    </Autocomplete>
+    </Combobox>
   );
 }
