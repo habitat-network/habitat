@@ -41,6 +41,7 @@
     "@tiptap/react": "^3.28.0",
     "@tiptap/starter-kit": "^3.28.0",
     "@tiptap/y-tiptap": "^3.0.7",
+    "@yornaath/batshit": "^0.14.0",
     "acorn": "8.19.0",
     "api": "workspace:*",
     "drizzle-kit": "^0.31.9",
