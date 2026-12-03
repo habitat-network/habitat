@@ -79,7 +79,9 @@ type PearServer struct {
 	// only when the client was overridden (tests).
 	webhookClient    *http.Client
 	insecureWebhooks bool
-	mcpGatewayStore  mcpgateway.Store
+	// bskyAppView is where getProfiles reads Bluesky profiles.
+	bskyAppView     string
+	mcpGatewayStore mcpgateway.Store
 	// fedSearch answers mcp.search over Habitat records and members'
 	// connected MCP servers.
 	fedSearch *fedsearch.Service
@@ -145,6 +147,7 @@ func New(app *pearapp.App) *PearServer {
 		searcher:              app.Searcher,
 		searchConfig:          app.SearchConfig,
 		remoteSync:            app.RemoteSync,
+		bskyAppView:           app.BskyAppView,
 	}
 	spaceEvents := app.SpaceEvents
 	if spaceEvents == nil {

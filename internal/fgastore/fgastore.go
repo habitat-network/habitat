@@ -59,6 +59,20 @@ type FGA struct {
 	storeID string
 }
 
+// migrationOptions configures the goose provider that applies OpenFGA's own
+// schema migrations.
+//
+// goose providers include every Go migration registered globally with
+// goose.AddMigrationContext unless told not to, and pear's migrations register
+// themselves that way, so without WithDisableGlobalRegistry this provider ran
+// pear's Go migrations against the shared database.
+func migrationOptions() []goose.ProviderOption {
+	return []goose.ProviderOption{
+		goose.WithTableName("fga_goose_db_version"),
+		goose.WithDisableGlobalRegistry(true),
+	}
+}
+
 func NewPostgres(ctx context.Context, uri string) (*FGA, error) {
 	db, err := goose.OpenDBWithDriver("pgx", uri)
 	if err != nil {
@@ -78,7 +92,7 @@ func NewPostgres(ctx context.Context, uri string) (*FGA, error) {
 		goose.DialectPostgres,
 		db,
 		pgFS,
-		goose.WithTableName("fga_goose_db_version"),
+		migrationOptions()...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("fgastore migration provider: %w", err)
@@ -119,7 +133,7 @@ func NewSQLite(ctx context.Context, uri string) (*FGA, error) {
 		goose.DialectSQLite3,
 		db,
 		sqliteFS,
-		goose.WithTableName("fga_goose_db_version"),
+		migrationOptions()...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("fgastore migration provider: %w", err)

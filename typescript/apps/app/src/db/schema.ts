@@ -32,6 +32,11 @@ export const docs = sqliteTable(
     ownerDid: text("owner_did").notNull(),
     title: text("title").notNull(),
     updatedAt: integer("updated_at").notNull(),
+    // Who created the doc and when (ms since the epoch), from its
+    // network.habitat.docs.info record. Null for docs created before that
+    // record existed, and until it syncs in.
+    createdBy: text("created_by"),
+    createdAt: integer("created_at"),
   },
   (t) => [index("docs_owner_updated").on(t.ownerDid, t.updatedAt)],
 );

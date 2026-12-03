@@ -47,7 +47,7 @@ import { formatBytes, MAX_FILE_BYTES } from "@/lib/files";
 import { docsQuery } from "@/lib/queries/docs";
 import { filesQuery } from "@/lib/queries/files";
 import { groupLabel, groupQuery } from "@/lib/queries/groups";
-import { createDoc, type DocSummary } from "@/server/fns/docs";
+import { createDoc, type DocView } from "@/server/fns/docs";
 import { deleteFile, type FileView } from "@/server/fns/files";
 
 // Files is the group's workspace: its collaborative docs (from chalk) and
@@ -76,7 +76,7 @@ export const Route = createFileRoute("/_member/g/$org/files")({
 const POLL_MS = 10_000;
 
 type Item =
-  | { kind: "doc"; id: string; name: string; doc: DocSummary }
+  | { kind: "doc"; id: string; name: string; doc: DocView }
   | { kind: "file"; id: string; name: string; file: FileView };
 
 function FilesPage() {
@@ -298,6 +298,24 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
 });
 
+// addedBy names who added an item: a file's uploader or a doc's creator, by
+// profile name, else by DID. A doc created before docs recorded their
+// creator has neither.
+function addedBy(item: Item): string {
+  const name =
+    item.kind === "file"
+      ? (item.file.uploaderName ?? item.file.uploadedBy)
+      : (item.doc.creatorName ?? item.doc.createdBy);
+  return name ?? "—";
+}
+
+// formatAdded formats when an item was added, or "—" for a doc that doesn't
+// say.
+function formatAdded(item: Item, format: (d: Date) => string): string {
+  const at = item.kind === "file" ? item.file.createdAt : item.doc.createdAt;
+  return at === null ? "—" : format(new Date(at));
+}
+
 export function downloadUrl(org: string, uri: string) {
   return `/api/download?${new URLSearchParams({ org, uri })}`;
 }
@@ -393,14 +411,10 @@ function ItemTable({
               {item.kind === "doc" ? "Doc" : "Upload"}
             </TableCell>
             <TableCell className="hidden max-w-48 truncate text-muted-foreground md:table-cell">
-              {item.kind === "file"
-                ? (item.file.uploaderName ?? item.file.uploadedBy ?? "—")
-                : "—"}
+              {addedBy(item)}
             </TableCell>
             <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell">
-              {item.kind === "file"
-                ? dateFormat.format(new Date(item.file.createdAt))
-                : "—"}
+              {formatAdded(item, (d) => dateFormat.format(d))}
             </TableCell>
             <TableCell className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
               {item.kind === "file" ? formatBytes(item.file.size) : "—"}
@@ -550,16 +564,18 @@ function DetailsPanel({
             <dt className="text-muted-foreground">Size</dt>
             <dd>{formatBytes(item.file.size)}</dd>
             <dt className="text-muted-foreground">Added</dt>
-            <dd>{new Date(item.file.createdAt).toLocaleString()}</dd>
+            <dd>{formatAdded(item, (d) => d.toLocaleString())}</dd>
             <dt className="text-muted-foreground">Added by</dt>
-            <dd className="truncate">
-              {item.file.uploaderName ?? item.file.uploadedBy ?? "—"}
-            </dd>
+            <dd className="truncate">{addedBy(item)}</dd>
             <dt className="text-muted-foreground">Access</dt>
             <dd>Every member</dd>
           </>
         ) : (
           <>
+            <dt className="text-muted-foreground">Created</dt>
+            <dd>{formatAdded(item, (d) => d.toLocaleString())}</dd>
+            <dt className="text-muted-foreground">Created by</dt>
+            <dd className="truncate">{addedBy(item)}</dd>
             <dt className="text-muted-foreground">Owner</dt>
             <dd className="truncate">
               {item.doc.ownerDid === org ? "The group" : item.doc.ownerDid}

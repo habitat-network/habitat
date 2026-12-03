@@ -3545,6 +3545,126 @@
         }
       }
     },
+    "/network.habitat.actor.getProfiles": {
+      "get": {
+        "tags": [
+          "network.habitat.actor"
+        ],
+        "summary": "network.habitat.actor.getProfiles",
+        "description": "Get people's profiles as Habitat shows them: each one's handle, and their public Bluesky profile from the AppView (just the handle for someone it doesn't know). Without org, any signed-in caller may ask about anyone. With org, the caller must be a member of that group.",
+        "operationId": "network.habitat.actor.getProfiles",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of a group the people belong to. Omit it to look anyone up.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "DID of a group the people belong to. Omit it to look anyone up.",
+              "format": "did"
+            }
+          },
+          {
+            "name": "dids",
+            "in": "query",
+            "description": "DIDs of the people whose profiles to fetch.",
+            "required": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "did"
+              },
+              "maxItems": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "profiles"
+                  ],
+                  "properties": {
+                    "profiles": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.actor.getProfiles.profileView"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/network.habitat.admin.getSettings": {
       "get": {
         "tags": [
@@ -8585,6 +8705,32 @@
           }
         }
       },
+      "network.habitat.actor.getProfiles.profileView": {
+        "type": "object",
+        "required": [
+          "did",
+          "handle"
+        ],
+        "properties": {
+          "did": {
+            "type": "string",
+            "format": "did"
+          },
+          "handle": {
+            "type": "string",
+            "description": "The handle the DID document claims, or the DID if it has none."
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "bio": {
+            "type": "string"
+          },
+          "avatarUrl": {
+            "type": "string"
+          }
+        }
+      },
       "network.habitat.apps.app": {
         "type": "object",
         "required": [
@@ -9566,6 +9712,9 @@
     },
     {
       "name": "com.atproto.space"
+    },
+    {
+      "name": "network.habitat.actor"
     },
     {
       "name": "network.habitat.admin"

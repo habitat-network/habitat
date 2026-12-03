@@ -27,6 +27,10 @@ export interface McpConnector {
   memberAuth: "oauth" | "token";
   // Link to the provider's own documentation.
   docsUrl: string;
+  // The connector's search tools that pear searches, by their provider id
+  // (mcpsearch.ProviderID in Go, the part after the "/" in a search
+  // backend's id), with what each finds.
+  searchTools?: Record<string, string>;
 }
 
 export const MCP_CONNECTORS: McpConnector[] = [
@@ -34,6 +38,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
     id: "google-drive",
     icon: "google-drive.svg",
     preset: "google-drive",
+    searchTools: { "google-drive-files": "Files" },
     memberAuth: "oauth",
     name: "Google Drive",
     description: "Search and read files in each member's Google Drive.",
@@ -56,6 +61,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
     id: "google-calendar",
     icon: "google-calendar.svg",
     preset: "google-calendar",
+    searchTools: { "google-calendar-events": "Events" },
     memberAuth: "oauth",
     name: "Google Calendar",
     description: "Search and read events in each member's Google Calendar.",
@@ -67,6 +73,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
     id: "gmail",
     icon: "gmail.svg",
     preset: "gmail",
+    searchTools: { "gmail-threads": "Emails" },
     memberAuth: "oauth",
     name: "Gmail",
     description: "Search and read email in each member's Gmail.",
@@ -77,6 +84,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
     id: "slack",
     icon: "slack.svg",
     preset: "slack",
+    searchTools: { "slack-messages": "Messages" },
     memberAuth: "oauth",
     name: "Slack",
     description: "Search and read messages, channels, and files in Slack.",

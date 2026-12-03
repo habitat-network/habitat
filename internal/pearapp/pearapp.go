@@ -60,6 +60,9 @@ type App struct {
 	// registrations with (and allows http endpoints); nil uses a client that
 	// only reaches public addresses.
 	WebhookClient *http.Client
+	// BskyAppView is the AppView getProfiles falls back to for Bluesky
+	// profiles; empty uses Bluesky's public one.
+	BskyAppView   string
 	BlobBucket    *blob.Bucket
 	BlobStore     spaces.BlobStore
 	SpacesStore   *spaces.Store

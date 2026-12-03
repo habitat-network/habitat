@@ -13,6 +13,7 @@
           "resource": "rpc",
           "aud": "*",
           "lxm": [
+            "network.habitat.actor.getProfiles",
             "network.habitat.listConnectedApps",
             "network.habitat.mcp.addServer",
             "network.habitat.mcp.debug",

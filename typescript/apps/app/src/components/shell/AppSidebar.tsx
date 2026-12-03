@@ -67,10 +67,8 @@ export function AppSidebar({
     ...groupMemberCountQuery(currentOrg ?? ""),
     enabled: currentOrg !== null,
   });
-  const { data: myProfile } = useQuery({
-    ...myGroupProfileQuery(currentOrg ?? ""),
-    enabled: currentOrg !== null,
-  });
+  // Outside a group, the member's own Bluesky profile.
+  const { data: myProfile } = useQuery(myGroupProfileQuery(currentOrg ?? ""));
 
   const groupItems: NavItem[] = currentOrg
     ? [
