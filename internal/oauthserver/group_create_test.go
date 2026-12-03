@@ -338,7 +338,11 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 	})
 
 	t.Run("sends an unknown creator back to the form", func(t *testing.T) {
-		bad := url.Values{"creator": {"not a handle"}, "handle": {"gardeners"}, "displayName": {"X"}}
+		bad := url.Values{
+			"creator":     {"not a handle"},
+			"handle":      {"gardeners"},
+			"displayName": {"X"},
+		}
 		creator := &fakeCreator{}
 		run := runCreateGroup(t, creator, "", bad)
 		require.False(t, run.signedIn)
