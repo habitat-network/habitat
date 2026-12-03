@@ -29,6 +29,15 @@ const habitatLogoSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="32" heigh
 	`<path d="m603.43665 85.537454v33.866656c0 4.69052 3.77615 8.46667 8.46667 8.46667h8.46667c4.69052 0 8.46666 3.77614 8.46666 8.46667v33.86666h8.46667v-42.33333-16.93333c0-14.071576-11.32842-25.399996-25.4-25.399996z"/>` +
 	`</g></svg>`
 
+// The mark is a constant, so the template may trust it as markup and as a URL.
+var (
+	habitatLogoHTML = template.HTML(habitatLogoSVG) //nolint:gosec // a constant
+	// habitatLogoFavicon is the mark as a data: URL for the page's icon.
+	habitatLogoFavicon = template.URL( //nolint:gosec // a constant
+		"data:image/svg+xml," + url.PathEscape(habitatLogoSVG),
+	)
+)
+
 var mcpOAuthCallbackPage = template.Must(template.New("callback").Parse(`<!doctype html>
 <html lang="en">
 <head>
@@ -111,8 +120,7 @@ func (p *PearServer) McpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		Favicon     template.URL
 	}{
 		status == http.StatusOK, message, mcpOAuthCallbackMessageType,
-		template.HTML(habitatLogoSVG),                                        //nolint:gosec // a constant
-		template.URL("data:image/svg+xml," + url.PathEscape(habitatLogoSVG)), //nolint:gosec // a constant
+		habitatLogoHTML, habitatLogoFavicon,
 	}); err != nil {
 		slog.ErrorContext(ctx, "render mcp oauth callback", "err", err)
 	}
