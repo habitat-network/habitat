@@ -152,7 +152,11 @@ function OrganizationsPage() {
                 {invites.map((i) => (
                   <Item key={i.id} variant="outline">
                     <ItemMedia>
-                      <OrgAvatar did={i.org} name={i.orgName ?? undefined} />
+                      <OrgAvatar
+                        did={i.org}
+                        name={i.orgName ?? undefined}
+                        avatarUrl={i.orgAvatarUrl ?? undefined}
+                      />
                     </ItemMedia>
                     <ItemContent>
                       <ItemTitle>{i.orgName ?? i.org}</ItemTitle>
@@ -192,7 +196,11 @@ function OrganizationsPage() {
               {groups.map((g) => (
                 <Item key={g.did} variant="outline">
                   <ItemMedia>
-                    <OrgAvatar did={g.did} name={g.name ?? undefined} />
+                    <OrgAvatar
+                      did={g.did}
+                      name={g.name ?? undefined}
+                      avatarUrl={g.avatarUrl ?? undefined}
+                    />
                   </ItemMedia>
                   <ItemContent>
                     <ItemTitle>

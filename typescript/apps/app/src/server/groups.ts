@@ -4,6 +4,7 @@ import * as atgrp from "internal/atgrp";
 import { connectedOrgNames, deleteConnectedOrg, isConnectedOrg } from "@/db";
 import { Forbidden, HabitatError, OrgNotConnected } from "./effect/errors";
 import { AppEnv, Database, OAuth, type CallOptions } from "./effect/services";
+import { groupAvatarUrl } from "@/lib/groupAvatar";
 import { groupSnapshot } from "./groupSnapshot";
 import { readRepoRecordIfReadable } from "./spaceReads";
 
@@ -31,9 +32,12 @@ export const viaInstance = Effect.gen(function* () {
 export interface GroupProfile {
   name: string | null;
   description: string | null;
+  // Where the browser loads the group's avatar, or null when it has none
+  // (it's shown its generated one).
+  avatarUrl: string | null;
 }
 
-// readGroupProfile reads a group's name and description from its
+// readGroupProfile reads a group's name, description and avatar from its
 // org.atgrp.about record, which anyone may read. A profile that isn't there,
 // or that the group's host fails to answer for, comes back empty rather than
 // failing the page around it. An expired session still fails, so the member
@@ -56,12 +60,17 @@ export const readGroupProfile = Effect.fn("readGroupProfile")(function* (
     ),
   );
   if (about === undefined) {
-    return { name: null, description: null } satisfies GroupProfile;
+    return {
+      name: null,
+      description: null,
+      avatarUrl: null,
+    } satisfies GroupProfile;
   }
   const a = atgrp.readAbout(about);
   return {
     name: a.displayName,
     description: a.description,
+    avatarUrl: a.avatarCid ? groupAvatarUrl(org, a.avatarCid) : null,
   } satisfies GroupProfile;
 });
 
@@ -254,7 +263,8 @@ export function groupCapabilities(
   };
 }
 
-// groupNames resolves display names for groups: the group's profile, else
+// groupNames resolves display names (and avatars) for groups: the group's
+// profile, else
 // the name cached when it was connected. The cache is only a snapshot from
 // connect time, so it must not win over the profile or a rename would never
 // show.
@@ -264,7 +274,10 @@ export const groupNames = Effect.fn("groupNames")(function* (
 ) {
   const db = yield* Database;
   const cached = yield* Effect.promise(() => connectedOrgNames(db, [...orgs]));
-  const names = new Map<string, { name: string | null; connected: boolean }>();
+  const names = new Map<
+    string,
+    { name: string | null; avatarUrl: string | null; connected: boolean }
+  >();
   yield* Effect.forEach(
     orgs,
     (org) =>
@@ -273,6 +286,7 @@ export const groupNames = Effect.fn("groupNames")(function* (
         const fallback = cached.get(org);
         names.set(org, {
           name: profile.name ?? fallback ?? null,
+          avatarUrl: profile.avatarUrl,
           connected: fallback !== undefined,
         });
       }),

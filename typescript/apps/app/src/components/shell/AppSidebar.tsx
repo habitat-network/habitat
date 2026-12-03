@@ -220,6 +220,7 @@ function GroupSwitcher({
                   <OrgAvatar
                     did={current.did}
                     name={current.name ?? undefined}
+                    avatarUrl={current.avatarUrl ?? undefined}
                   />
                 ) : (
                   <div className="flex size-8 items-center justify-center rounded-full bg-muted">
@@ -248,7 +249,12 @@ function GroupSwitcher({
                   key={g.did}
                   render={<Link to="/g/$org" params={{ org: g.did }} />}
                 >
-                  <OrgAvatar did={g.did} name={g.name ?? undefined} size="sm" />
+                  <OrgAvatar
+                    did={g.did}
+                    name={g.name ?? undefined}
+                    avatarUrl={g.avatarUrl ?? undefined}
+                    size="sm"
+                  />
                   <span className="truncate">{groupLabel(g)}</span>
                 </DropdownMenuItem>
               ))}

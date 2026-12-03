@@ -51,6 +51,7 @@ describe("readGroupProfile", () => {
     expect(Exit.isSuccess(exit) && exit.value).toEqual({
       name: null,
       description: null,
+      avatarUrl: null,
     });
   });
 
@@ -66,6 +67,7 @@ describe("readGroupProfile", () => {
     expect(Exit.isSuccess(exit) && exit.value).toEqual({
       name: null,
       description: null,
+      avatarUrl: null,
     });
   });
 });
