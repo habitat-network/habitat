@@ -9,7 +9,6 @@ import { fileByUri, getDb, upsertConnectedOrg } from "@/db";
 import { connectedOrgs, files } from "@/db/schema";
 import { putFileRecord, deleteFileRecord } from "@/server/files/files.server";
 import { IsolateLayer, RequestLayer } from "@/server/effect/layers";
-import { followOrg } from "@/server/stream";
 import type { OrgStream } from "@/server/stream/orgStream";
 import { TEST_DID_HEADER } from "./fakeOAuth";
 import { hostName } from "@/server/sessions";
@@ -175,6 +174,9 @@ function sendFromStream(frame: string) {
 
 const host = () => env.SESSIONS.get(env.SESSIONS.idFromName(hostName(ORG)));
 const stub = () => env.ORG_STREAM.get(env.ORG_STREAM.idFromName(ORG));
+// follow is what a write waiting for its own event asks (awaitRecord).
+const followOrg = (_env: Env, org: string) =>
+  env.ORG_STREAM.get(env.ORG_STREAM.idFromName(org)).follow(org);
 
 afterEach(() => stub().stopStream());
 
@@ -274,15 +276,20 @@ it("says when D1 may be behind: the catch-up failed", async () => {
   snapshotStatus = 400;
   expect(await followOrg(env, ORG)).toBe("behind");
   expect(socket).toBeUndefined();
-  expect(snapshotUrls).toHaveLength(1);
-  // The next request doesn't redo the failing catch-up (a refused session
-  // costs a token refresh on each try): it answers at once.
+  // The failed run is dropped, so the next request tries again.
   snapshotStatus = 200;
-  expect(await followOrg(env, ORG)).toBe("behind");
+  expect(await followOrg(env, ORG)).toBe("live");
+}, 30_000);
+
+it("wakes without waiting for the catch-up", async () => {
+  // A request against the org only wakes the stream: it returns before
+  // anything is asked of pear, and D1 catches up behind it.
+  await stub().wake(ORG);
+  expect(await stub().isRunning()).toBe(true);
+  await until(
+    async () => (await fileByUri(getDb(env), URI))?.name === "notes.txt",
+  );
   expect(snapshotUrls).toHaveLength(1);
-  // Connecting the group again starts it regardless.
-  expect(await followOrg(env, ORG, true)).toBe("live");
-  expect(snapshotUrls).toHaveLength(2);
 }, 30_000);
 
 it("clears a keepalive alarm left by the previous version", async () => {

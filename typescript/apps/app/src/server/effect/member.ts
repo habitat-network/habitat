@@ -5,11 +5,9 @@ import type { AppSessionData } from "@/server/session";
 import { NotAMember, NotSignedIn } from "./errors";
 import {
   connectedOrgNames,
-  deleteMembership,
   isMemberOf,
   orgsOf,
   reconcileMemberships,
-  upsertMembership,
 } from "@/db";
 import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable } from "@/server/spaceReads";
@@ -55,13 +53,17 @@ const membershipIn = Effect.fn("membershipIn")(function* (
     did,
   );
   if (value === undefined) return null;
-  const roles = (value as { roles?: unknown }).roles;
+  const { roles, createdAt } = value as {
+    roles?: unknown;
+    createdAt?: unknown;
+  };
   return {
     orgDid: org,
     space,
     roles: Array.isArray(roles)
       ? roles.filter((x): x is string => typeof x === "string")
       : [],
+    createdAt: typeof createdAt === "string" ? createdAt : null,
   };
 });
 
@@ -91,90 +93,62 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
 });
 
 // refreshMemberships is the bootstrap: it asks pear which groups the member
-// belongs to and makes their rows in the memberships table match. Every
-// later change (a member removed, a role changed) to a connected group's
-// roster arrives through the group's stream instead of being re-asked, so
-// this also makes sure each connected group's stream is running.
+// belongs to and makes their rows in the memberships table match. It runs
+// when the member signs in, joins or creates a group. Every later change (a
+// member removed, a role changed) to a connected group's roster arrives
+// through the group's stream instead of being re-asked, so this also wakes
+// each connected group's stream.
 export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
   const did = yield* currentMember;
   const db = yield* Database;
-  const streams = yield* OrgStreams;
   const found = yield* confirmedMemberships(did);
   yield* Effect.promise(() => reconcileMemberships(db, did, found));
-  yield* Effect.tryPromise(() =>
-    connectedOrgNames(
-      db,
-      found.map((f) => f.orgDid),
-    ),
-  ).pipe(
-    Effect.flatMap((connected) =>
-      Effect.forEach([...connected.keys()], (org) => streams.follow(org), {
-        concurrency: "unbounded",
-        discard: true,
-      }),
-    ),
-    Effect.catch((e) => Effect.logWarning("following groups failed", e)),
-  );
+  yield* wakeConnected(found.map((f) => f.orgDid));
   return found.map((f) => f.orgDid as DidString);
 });
 
-// myOrgs lists the groups the member belongs to, as last synced; a member
-// with none yet (just signed in, or just joined) is bootstrapped from pear.
-// A group this deployment isn't connected to has no stream keeping its
-// rows current (a removal would never reach them), so while the member
-// holds any such group pear is asked again.
+// wakeConnected wakes the streams of those of orgs this deployment is
+// connected to, without waiting for them.
+const wakeConnected = Effect.fn("wakeConnected")(function* (
+  orgs: readonly string[],
+) {
+  const db = yield* Database;
+  const streams = yield* OrgStreams;
+  const connected = yield* Effect.promise(() =>
+    connectedOrgNames(db, [...orgs]),
+  );
+  yield* Effect.forEach([...connected.keys()], (org) => streams.wake(org), {
+    discard: true,
+  });
+});
+
+// myOrgs lists the groups the member belongs to, as last synced (see
+// refreshMemberships for how the list starts). Opening the app wakes each
+// connected group's stream, which brings the rows up to date behind the
+// answer.
 export const myOrgs = Effect.fn("myOrgs")(function* () {
   const did = yield* currentMember;
   const db = yield* Database;
   const orgs = yield* Effect.promise(() => orgsOf(db, did));
-  if (orgs.length === 0) return yield* refreshMemberships();
-  const connected = yield* Effect.promise(() => connectedOrgNames(db, orgs));
-  if (orgs.some((org) => !connected.has(org)))
-    return yield* refreshMemberships();
+  yield* wakeConnected(orgs);
   return orgs as DidString[];
 });
 
 // requireOrg checks the signed-in member belongs to org, the gate every
-// group-scoped server function starts with.
-//
-// It's also the request made "against" org that starts the org's event
-// stream if it isn't running (see ../stream/orgStream.ts), and the stream
-// runs first: the synced memberships table only answers once it's caught
-// up, so a member removed while the stream was idle is refused. D1 is
-// trusted only when the stream is "live". When it may be behind (the
-// catch-up failed or is slow), the group isn't connected (no stream keeps
-// its rows current, so a removed member would stay in them forever), or the
-// member isn't in it (joined since the last sync), the member's membership
-// record in this one group is read instead, and its row brought in line.
-// That read is in the group's members space, so the space credential it
-// mints is the one the function's own roster and role reads reuse.
+// group-scoped server function starts with. It reads the memberships table
+// alone, as last synced, so the app is eventually consistent: a member
+// removed is refused once the group's stream has delivered the removal. It
+// never waits on the stream: it wakes it, and the stream catches D1 up in
+// the background. A stream that can't start because pear refuses the
+// group's session disconnects the group (see SessionHost), and the
+// member's next request is sent to reconnect it.
 export const requireOrg = Effect.fn("requireOrg")(function* (org: string) {
   const did = yield* currentMember;
   const db = yield* Database;
   const streams = yield* OrgStreams;
-  const state = yield* streams
-    .follow(org)
-    .pipe(
-      Effect.catch((e) =>
-        Effect.logWarning("following group failed", e).pipe(
-          Effect.as("behind" as const),
-        ),
-      ),
-    );
-  const synced =
-    state === "live" && (yield* Effect.promise(() => isMemberOf(db, org, did)));
-  if (!synced) {
-    const found = yield* membershipIn(did, org);
-    yield* Effect.promise(() =>
-      found
-        ? upsertMembership(db, {
-            orgDid: org,
-            memberDid: did,
-            roles: found.roles,
-          })
-        : deleteMembership(db, org, did),
-    );
-    if (!found) return yield* new NotAMember({ org });
+  yield* streams.wake(org);
+  if (!(yield* Effect.promise(() => isMemberOf(db, org, did)))) {
+    return yield* new NotAMember({ org });
   }
   return { did, org: org as DidString };
 });

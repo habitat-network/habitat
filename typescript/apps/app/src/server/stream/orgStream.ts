@@ -9,12 +9,13 @@ import { getDb, isConnectedOrg } from "@/db";
 // Object per org, so there is exactly one runner, one socket and one cursor
 // per org across every isolate.
 //
-// It has no alarm. A request made against the org calls follow(), which
-// catches D1 up over getSnapshot from the saved cursor and then keeps the
-// live WebSocket open; concurrent calls share one catch-up. Each call marks
-// the object as used; after IDLE_MS without one the stream is stopped and
-// the socket closed, and the next request catches up again. The open
-// outbound socket is what keeps the object resident meanwhile.
+// It has no alarm. A request made against the org calls wake(), which
+// starts the stream without waiting: it catches D1 up over getSnapshot from
+// the saved cursor and then keeps the live WebSocket open. Reads only ever
+// query D1, so the app is eventually consistent. Each call marks the object
+// as used; after IDLE_MS without one the stream is stopped and the socket
+// closed, and the next request starts it again. The open outbound socket is
+// what keeps the object resident meanwhile.
 //
 // It only follows and waits: a write is made by its caller, through the
 // typed Habitat service with the writer's own session, and then awaited
@@ -26,16 +27,9 @@ const CURSOR_KEY = "cursor";
 // How long without a request before the stream is closed.
 const IDLE_MS = 5 * 60_000;
 
-// How long a request waits for the first catch-up before carrying on with
-// whatever D1 already has. The catch-up itself isn't cut short.
+// How long awaitRecord waits for the first catch-up. The catch-up itself
+// isn't cut short.
 const CATCH_UP_WAIT_MS = 10_000;
-
-// How long after a stream fails to start (its session refused, pear down)
-// follow() answers "behind" at once rather than starting it again. Without it
-// every request against the org redoes the failing catch-up (a refused
-// session costs a token refresh and its discovery, ~0.5s) before falling
-// back.
-const RETRY_AFTER_MS = 60_000;
 
 // What follow() found: "live" once D1 is caught up to the stream's tip,
 // "behind" if the catch-up failed or is still running after
@@ -57,25 +51,38 @@ export class OrgStream extends DurableObject<Env> {
   private org: string | undefined;
   private run: Run | undefined;
   private lastUsed = 0;
-  // Until when a failed stream isn't started again (see RETRY_AFTER_MS).
-  private failedUntil = 0;
-
-  // follow makes sure org's stream is running, and waits (up to
-  // CATCH_UP_WAIT_MS) for the catch-up. Idempotent: callers share one run.
-  // A stream that failed in the last RETRY_AFTER_MS answers "behind" without
-  // starting again, unless retry is set (the group was just connected).
-  async follow(org: string, retry = false): Promise<FollowState> {
+  // ensure starts org's stream unless it's running or the org isn't
+  // connected.
+  private async ensure(org: string): Promise<"running" | "unconnected"> {
     if (this.org && this.org !== org) {
       throw new Error(`OrgStream for ${this.org} asked to follow ${org}`);
     }
     this.org = org;
     this.touch();
     if (!this.run) {
-      if (!retry && Date.now() < this.failedUntil) return "behind";
       if (!(await isConnectedOrg(getDb(this.env), org))) return "unconnected";
       // Another call may have started it while D1 was read.
       this.run ??= this.start(org);
     }
+    return "running";
+  }
+
+  // wake starts org's stream if it isn't running, and returns without
+  // waiting for it to catch up. It's what a request against the org calls:
+  // reads come from D1 as last synced, and the stream brings D1 up to date
+  // behind them.
+  async wake(org: string): Promise<void> {
+    await this.ensure(org);
+  }
+
+  // follow makes sure org's stream is running, and waits (up to
+  // CATCH_UP_WAIT_MS) for the catch-up. Only awaitRecord needs it (a write
+  // waiting for its own event); reads never wait on the stream. Idempotent:
+  // callers share one run.
+  async follow(org: string): Promise<FollowState> {
+    const state = await this.ensure(org);
+    if (state === "unconnected") return state;
+    if (!this.run) return "behind";
     const { caughtUp } = this.run;
     return Effect.runPromise(
       Deferred.await(caughtUp).pipe(
@@ -132,9 +139,8 @@ export class OrgStream extends DurableObject<Env> {
   }
 
   // stopStream closes the stream now, as the idle timeout does. The next
-  // follow() catches up again, even after a failure.
+  // follow() catches up again.
   async stopStream(): Promise<void> {
-    this.failedUntil = 0;
     const run = this.run;
     this.run = undefined;
     if (run) await Effect.runPromise(Fiber.interrupt(run.fiber));
@@ -158,11 +164,6 @@ export class OrgStream extends DurableObject<Env> {
           Effect.sync(() => {
             if (Exit.isFailure(exit) && !Exit.hasInterrupts(exit)) {
               console.warn("[orgStream] stream stopped", org, exit.cause);
-              // One that never caught up can't start (its session refused,
-              // say); one that dropped after starts again on the next call.
-              if (!Deferred.isDoneUnsafe(caughtUp)) {
-                this.failedUntil = Date.now() + RETRY_AFTER_MS;
-              }
             }
             // Unfinished waiters learn the stream is over.
             const stopped = Exit.isFailure(exit)

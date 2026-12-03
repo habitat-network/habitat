@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { Effect, Exit } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
-import { getDb, isMemberOf } from "@/db";
-import { memberships } from "@/db/schema";
+import { getDb, upsertConnectedOrg } from "@/db";
+import { connectedOrgs, memberships } from "@/db/schema";
 import { upsertMembershipStatement } from "@/db/memberships";
 import { NotAMember } from "@/server/effect/errors";
 import { CurrentSession, myOrgs, requireOrg } from "@/server/effect/member";
@@ -11,49 +11,29 @@ import { OrgStreams } from "@/server/stream";
 import { fakeSpaceReads } from "./fakeSpaceReads";
 
 const ORG = "did:web:org.example";
+const OTHER = "did:web:other.example";
 const MEMBER = "did:plc:member";
 
-// A deployment whose org stream answers `state` for every group, and groups
-// that hold a membership record for the member when listed in `pearSpaces`
-// (which pear's listSpaces also lists).
-function run<A>(
-  effect: Effect.Effect<A, unknown, any>,
-  opts: { state: "live" | "behind" | "unconnected"; pearSpaces: string[] },
-) {
-  const calls = { listSpaces: 0 };
-  const habitat = {
-    xrpc: () => {
-      calls.listSpaces++;
-      return Effect.succeed({
-        spaces: opts.pearSpaces.map((org) => ({
-          space: `at:space/${org}/org.atgrp.members/self`,
-        })),
-      });
-    },
+// run runs effect as MEMBER against a pear that must not be asked anything
+// (reads come from D1 alone), counting the streams it wakes.
+function run<A>(effect: Effect.Effect<A, unknown, any>) {
+  const calls = { pear: 0, woken: [] as string[] };
+  const ask = () => {
+    calls.pear++;
+    return Effect.die(new Error("pear was asked"));
   };
   return Effect.runPromiseExit(
     effect.pipe(
-      // The membership record is read from the group's host with a space
-      // credential.
-      Effect.provide(
-        fakeSpaceReads({
-          getRecord: (_did, _space, repo) =>
-            Effect.succeed(
-              opts.pearSpaces.includes(repo)
-                ? { roles: ["member"] }
-                : undefined,
-            ),
-        }),
-      ),
+      Effect.provide(fakeSpaceReads({ getRecord: ask, listRecords: ask })),
       Effect.provideService(
         OrgStreams,
         OrgStreams.of({
-          follow: () => Effect.succeed(opts.state),
+          wake: (org) => Effect.sync(() => void calls.woken.push(org)),
           awaitRecord: () => Effect.succeed(true),
         }),
       ),
       Effect.provideService(Database, getDb(env)),
-      Effect.provideService(Habitat, habitat as never),
+      Effect.provideService(Habitat, { xrpc: ask, call: ask } as never),
       Effect.provideService(CurrentSession, {
         data: { did: MEMBER },
         update: () => Effect.void,
@@ -63,64 +43,46 @@ function run<A>(
   ).then((exit) => ({ exit, calls }));
 }
 
-describe("a removed member of a group this deployment isn't connected to", () => {
+describe("reading memberships", () => {
   const db = getDb(env);
   beforeEach(async () => {
     await db.delete(memberships);
-    // Synced while they were still a member; no stream ever deletes the row.
+    await db.delete(connectedOrgs);
     await upsertMembershipStatement(db, {
       orgDid: ORG,
       memberDid: MEMBER,
       roles: ["member"],
     });
+    await upsertConnectedOrg(db, {
+      orgDid: ORG,
+      name: "Org",
+      connectedBy: MEMBER,
+    });
   });
 
-  it("is refused by requireOrg, not let in on the stale row", async () => {
-    const { exit } = await run(requireOrg(ORG), {
-      state: "unconnected",
-      pearSpaces: [],
-    });
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(JSON.stringify(exit)).toContain(new NotAMember({ org: ORG })._tag);
-    // The stale row is gone too.
-    expect(await isMemberOf(db, ORG, MEMBER)).toBe(false);
-  });
-
-  it("no longer sees the group in their list", async () => {
-    const { exit } = await run(myOrgs(), {
-      state: "unconnected",
-      pearSpaces: [],
-    });
-    expect(Exit.isSuccess(exit) && exit.value).toEqual([]);
-  });
-
-  it("still gets in while the group's record says they belong", async () => {
-    const { exit, calls } = await run(requireOrg(ORG), {
-      state: "unconnected",
-      pearSpaces: [ORG],
-    });
+  it("lets a member in on their synced row, and wakes the stream", async () => {
+    const { exit, calls } = await run(requireOrg(ORG));
     expect(Exit.isSuccess(exit)).toBe(true);
-    // Only this group's record is read: pear isn't asked for every group
-    // the member is in.
-    expect(calls.listSpaces).toBe(0);
+    expect(calls).toEqual({ pear: 0, woken: [ORG] });
   });
 
-  it("is let in, and synced, when they joined since the last sync", async () => {
-    await db.delete(memberships);
-    const { exit, calls } = await run(requireOrg(ORG), {
-      state: "live",
-      pearSpaces: [ORG],
-    });
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(calls.listSpaces).toBe(0);
-    expect(await isMemberOf(db, ORG, MEMBER)).toBe(true);
+  it("refuses someone with no row, without asking pear", async () => {
+    const { exit, calls } = await run(requireOrg(OTHER));
+    expect(JSON.stringify(exit)).toContain(new NotAMember({ org: OTHER })._tag);
+    expect(calls.pear).toBe(0);
   });
 
-  it("is let in on the synced row when the stream is live", async () => {
-    const { exit } = await run(requireOrg(ORG), {
-      state: "live",
-      pearSpaces: [],
+  it("lists the member's groups from D1 and wakes the connected ones", async () => {
+    await upsertMembershipStatement(db, {
+      orgDid: OTHER,
+      memberDid: MEMBER,
+      roles: ["member"],
     });
-    expect(Exit.isSuccess(exit)).toBe(true);
+    const { exit, calls } = await run(myOrgs());
+    expect(Exit.isSuccess(exit) && [...exit.value].sort()).toEqual([
+      ORG,
+      OTHER,
+    ]);
+    expect(calls).toEqual({ pear: 0, woken: [ORG] });
   });
 });

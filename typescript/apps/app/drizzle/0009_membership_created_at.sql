@@ -1,0 +1,1 @@
+ALTER TABLE `memberships` ADD `created_at` text;

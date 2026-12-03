@@ -18,6 +18,7 @@ import {
 import { readGroupProfile } from "@/server/groups";
 import { GroupSnapshots } from "@/server/groupSnapshot";
 import { fakeSpaceReads } from "./fakeSpaceReads";
+import { seedMemberships } from "./seedMemberships";
 
 // Setting and clearing a group's avatar: an image blob in its about record,
 // written as the group for a member whose roles may edit its profile.
@@ -62,6 +63,9 @@ const MEMBERSHIPS = [
   { rkey: ADMIN, value: { roles: ["admin", "member"] } },
   { rkey: MEMBER, value: { roles: ["member"] } },
 ];
+
+// The roster comes from D1, where the group's stream syncs it.
+beforeEach(() => seedMemberships(ORG, MEMBERSHIPS));
 
 // What the group's host holds and was asked to do, per test.
 let about: Record<string, unknown> | undefined;

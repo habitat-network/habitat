@@ -214,10 +214,8 @@ export const completeOAuth = createServerFn({ method: "POST" })
   );
 
 // connectOrg records that the app holds org's own session, made through
-// member, and starts following the group's stream: it replays every record
-// the group can read into D1, then follows it live. Following is
-// best-effort, since a hiccup there shouldn't fail the connect (the cron
-// run starts it anyway).
+// member, and wakes the group's stream: it replays every record the group
+// can read into D1 in the background, then follows it live.
 const connectOrg = Effect.fn("connectOrg")(function* (
   org: string,
   member: string,
@@ -232,10 +230,7 @@ const connectOrg = Effect.fn("connectOrg")(function* (
       connectedBy: member,
     }),
   );
-  // A stream that failed on the group's earlier session starts again now.
-  yield* streams
-    .follow(org, { retry: true })
-    .pipe(Effect.catch((e) => Effect.logWarning("following group failed", e)));
+  yield* streams.wake(org);
 });
 
 export interface Member {

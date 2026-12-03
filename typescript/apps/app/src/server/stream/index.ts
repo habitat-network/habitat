@@ -1,10 +1,8 @@
 import type { DidString, NsidString, SpaceRefString } from "@atproto/syntax";
 import { com } from "api";
+import { waitUntil } from "cloudflare:workers";
 import { type Cause, Context, Effect, Layer } from "effect";
 import { AppEnv, Habitat } from "../effect/services";
-import type { FollowState } from "./orgStream";
-
-export type { FollowState };
 
 // The request side of the org streams (see orgStream.ts). Each org's stream
 // lives in its own OrgStream Durable Object; these helpers reach it.
@@ -13,17 +11,17 @@ function stub(env: Env, org: string) {
   return env.ORG_STREAM.get(env.ORG_STREAM.idFromName(org));
 }
 
-// followOrg is called on a request made against org: it makes sure the
-// org's stream is running (catching D1 up first if it wasn't). Calls share
-// the org's single Durable Object, so there is one connection per org.
-// A stream that just failed isn't started again for a while; retry starts
-// it regardless (see OrgStream.follow).
-export async function followOrg(
-  env: Env,
-  org: string,
-  retry = false,
-): Promise<FollowState> {
-  return stub(env, org).follow(org, retry);
+// wakeOrg starts org's stream in the background (see OrgStream.wake): the
+// request doesn't wait for it, and waitUntil keeps the call alive after the
+// response is sent.
+export function wakeOrg(env: Env, org: string): void {
+  waitUntil(
+    stub(env, org)
+      .wake(org)
+      .catch((err: unknown) =>
+        console.warn("[orgStream] waking group failed", org, err),
+      ),
+  );
 }
 
 // OrgStreams is the org streams as a service, for Effects: what requireOrg
@@ -31,12 +29,8 @@ export async function followOrg(
 export class OrgStreams extends Context.Service<
   OrgStreams,
   {
-    // follow is followOrg: it fails only when the Durable Object can't be
-    // reached.
-    readonly follow: (
-      org: string,
-      options?: { readonly retry?: boolean },
-    ) => Effect.Effect<FollowState, Cause.UnknownError>;
+    // wake is wakeOrg: it starts the stream without waiting for it.
+    readonly wake: (org: string) => Effect.Effect<void>;
     // awaitRecord waits for uri to be indexed at cid (or deleted when cid
     // is null), answering false when it wasn't in time.
     readonly awaitRecord: (
@@ -51,8 +45,7 @@ export class OrgStreams extends Context.Service<
     Effect.gen(function* () {
       const env = yield* AppEnv;
       return OrgStreams.of({
-        follow: (org, options) =>
-          Effect.tryPromise(() => followOrg(env, org, options?.retry)),
+        wake: (org) => Effect.sync(() => wakeOrg(env, org)),
         awaitRecord: (org, uri, cid) =>
           Effect.tryPromise(() => stub(env, org).awaitRecord(org, uri, cid)),
       });

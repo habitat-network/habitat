@@ -150,9 +150,8 @@ export const getGroup = createServerFn({ method: "GET" })
     ),
   );
 
-// getGroupMemberCount counts the group's members for the sidebar badge. It's
-// its own function because the count needs every member's confirmation read
-// from their PDS.
+// getGroupMemberCount counts the group's members for the sidebar badge, from
+// the memberships table.
 export const getGroupMemberCount = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(

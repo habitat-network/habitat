@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { Cause, Effect, Exit, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { getDb } from "@/db";
 import { Forbidden } from "@/server/effect/errors";
 import { Database } from "@/server/effect/services";
@@ -13,6 +13,7 @@ import {
 import { GroupSnapshots } from "@/server/groupSnapshot";
 import * as atgrp from "internal/atgrp";
 import { fakeSpaceReads } from "./fakeSpaceReads";
+import { seedMemberships } from "./seedMemberships";
 
 // The app's checks before it writes as a group for a member, through the
 // group's one session (which an admin connected).
@@ -54,6 +55,9 @@ const MEMBERSHIPS = [
   { rkey: MEMBER, value: { roles: ["member"] } },
   { rkey: MANAGER, value: { roles: ["manager", "member"] } },
 ];
+
+// The roster comes from D1, where the group's stream syncs it.
+beforeEach(() => seedMemberships(ORG, MEMBERSHIPS));
 
 function run<A, E>(effect: Effect.Effect<A, E, any>) {
   const layer = GroupSnapshots.layer.pipe(

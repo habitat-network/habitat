@@ -7,6 +7,8 @@ export interface MembershipRow {
   orgDid: string;
   memberDid: string;
   roles: string[];
+  // The membership record's createdAt, when it has one.
+  createdAt?: string | null;
 }
 
 // orgsOf lists the groups a member currently belongs to, as last synced.
@@ -42,11 +44,40 @@ export async function memberDidsOf(db: Db, orgDid: string): Promise<string[]> {
   return rows.map((r) => r.memberDid);
 }
 
+// membershipsOf lists a group's membership rows, as last synced.
+export async function membershipsOf(
+  db: Db,
+  orgDid: string,
+): Promise<MembershipRow[]> {
+  const rows = await db
+    .select()
+    .from(memberships)
+    .where(eq(memberships.orgDid, orgDid));
+  return rows.map((r) => ({
+    orgDid: r.orgDid,
+    memberDid: r.memberDid,
+    roles: parseRoles(r.roles),
+    createdAt: r.createdAt,
+  }));
+}
+
+function parseRoles(json: string): string[] {
+  try {
+    const roles: unknown = JSON.parse(json);
+    return Array.isArray(roles)
+      ? roles.filter((r): r is string => typeof r === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export function upsertMembershipStatement(db: Db, row: MembershipRow) {
   const values = {
     orgDid: row.orgDid,
     memberDid: row.memberDid,
     roles: JSON.stringify(row.roles),
+    createdAt: row.createdAt ?? null,
     updatedAt: Date.now(),
   };
   return db
@@ -54,7 +85,11 @@ export function upsertMembershipStatement(db: Db, row: MembershipRow) {
     .values(values)
     .onConflictDoUpdate({
       target: [memberships.orgDid, memberships.memberDid],
-      set: { roles: values.roles, updatedAt: values.updatedAt },
+      set: {
+        roles: values.roles,
+        createdAt: values.createdAt,
+        updatedAt: values.updatedAt,
+      },
     });
 }
 
@@ -65,26 +100,17 @@ export async function upsertMembership(
   await upsertMembershipStatement(db, row);
 }
 
-// deleteMembership removes memberDid's row in orgDid.
-export async function deleteMembership(
-  db: Db,
-  orgDid: string,
-  memberDid: string,
-): Promise<void> {
-  await db
-    .delete(memberships)
-    .where(
-      and(eq(memberships.orgDid, orgDid), eq(memberships.memberDid, memberDid)),
-    );
-}
-
 // reconcileMemberships makes a member's rows equal the groups pear confirmed
 // for them: the bootstrap at sign-in, before (and alongside) the syncer
 // keeping them current.
 export async function reconcileMemberships(
   db: Db,
   memberDid: string,
-  confirmed: readonly { orgDid: string; roles: string[] }[],
+  confirmed: readonly {
+    orgDid: string;
+    roles: string[];
+    createdAt?: string | null;
+  }[],
 ): Promise<void> {
   const keep = confirmed.map((c) => c.orgDid);
   await db.batch([

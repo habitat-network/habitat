@@ -44,9 +44,9 @@ export class SessionHost extends DurableObject<Env> {
   // map of pending promises, and a fresh one is the surest way to be rid of
   // one that was left behind. It also forgets the session: one that can't
   // be restored is no credential, and signing in again is the way back.
-  private async restore() {
+  private async restore(refresh: "auto" | true = "auto") {
     try {
-      return await (await this.client).restore(this.did);
+      return await (await this.client).restore(this.did, refresh);
     } catch (err) {
       this.client = this.newClient();
       console.warn("forgetting a session that failed to restore", {
@@ -109,7 +109,7 @@ export class SessionHost extends DurableObject<Env> {
     }
 
     const hasBody = request.method !== "GET" && request.method !== "HEAD";
-    return session.fetchHandler(target, {
+    const res = await session.fetchHandler(target, {
       method: request.method,
       // A plain object: the session's fetch takes it as is.
       headers: Object.fromEntries(headers),
@@ -117,5 +117,30 @@ export class SessionHost extends DurableObject<Env> {
         ? (new Uint8Array(await request.arrayBuffer()) as BodyInit)
         : undefined,
     });
+    if (!isInvalidToken(res)) return res;
+    // The server refused the access token, and the session's own retry
+    // (a refresh, then the call again) didn't get past it. The client keeps
+    // a session whose refresh was refused with anything but invalid_grant,
+    // so it would be refused again on every call: refresh once more, and a
+    // session that can't be refreshed is forgotten (see restore), which
+    // disconnects a group.
+    try {
+      await this.restore(true);
+    } catch (err) {
+      return new Response(messageOf(err), {
+        status: 401,
+        headers: { [HOST_UNAVAILABLE]: "1" },
+      });
+    }
+    return res;
   }
+}
+
+// isInvalidToken is RFC 6750's answer to an access token the server won't
+// take: a 401 whose WWW-Authenticate says error="invalid_token".
+function isInvalidToken(res: Response): boolean {
+  return (
+    res.status === 401 &&
+    /error="invalid_token"/.test(res.headers.get("www-authenticate") ?? "")
+  );
 }

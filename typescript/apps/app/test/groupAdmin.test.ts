@@ -9,6 +9,7 @@ import { GroupSnapshots } from "@/server/groupSnapshot";
 import { disconnectGroup, requireGroupAdmin } from "@/server/groups";
 import * as atgrp from "internal/atgrp";
 import { fakeSpaceReads } from "./fakeSpaceReads";
+import { seedMemberships } from "./seedMemberships";
 
 const ORG = "did:web:org.example";
 const CONNECTOR = "did:plc:connector";
@@ -49,6 +50,9 @@ const MEMBERSHIPS = [
   { rkey: MEMBER, value: { roles: ["member"] } },
   { rkey: MANAGER, value: { roles: ["manager", "member"] } },
 ];
+
+// The roster comes from D1, where the group's stream syncs it.
+beforeEach(() => seedMemberships(ORG, MEMBERSHIPS));
 
 const revoked: string[] = [];
 const oauth = {

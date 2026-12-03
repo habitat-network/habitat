@@ -238,6 +238,8 @@ export const memberships = sqliteTable(
     memberDid: text("member_did").notNull(),
     // A JSON array of role ids.
     roles: text("roles").notNull(),
+    // The membership record's createdAt, when it has one.
+    createdAt: text("created_at"),
     updatedAt: integer("updated_at").notNull(),
   },
   (t) => [

@@ -353,11 +353,11 @@ export class DocRoom extends DurableObject<Env> {
     const org = SpaceRef.parse(this.id.spaceUri).spaceDid;
     const stream = this.env.ORG_STREAM.get(this.env.ORG_STREAM.idFromName(org));
     this.ctx.waitUntil(
-      stream.follow(org).then(
-        () => {},
-        (err: unknown) =>
+      stream
+        .wake(org)
+        .catch((err: unknown) =>
           console.warn("[docRoom] keeping group stream open failed", err),
-      ),
+        ),
     );
   }
   private static readonly STREAM_TOUCH_MS = 60_000;

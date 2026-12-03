@@ -34,10 +34,12 @@ export function membersDomain(db: Db): Domain {
       const org = new AtUri(event.space).spaceDid as DidString;
       if (event.did !== org) return Effect.void;
       return Effect.tryPromise(async () => {
+        const createdAt = (event.record as { createdAt?: unknown }).createdAt;
         await upsertMembershipStatement(db, {
           orgDid: org,
           memberDid: event.rkey,
           roles: rolesOf(event.record),
+          createdAt: typeof createdAt === "string" ? createdAt : null,
         });
       });
     },

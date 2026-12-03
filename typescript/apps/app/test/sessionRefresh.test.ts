@@ -92,6 +92,16 @@ const server = setupServer(
   http.get(`${PEAR}/xrpc/x.y.z`, ({ request }) =>
     HttpResponse.json({ auth: request.headers.get("authorization") }),
   ),
+  // Refuses every access token, as pear does one it no longer accepts.
+  http.get(`${PEAR}/xrpc/refused.call`, () =>
+    HttpResponse.json(
+      { error: "Unauthorized" },
+      {
+        status: 401,
+        headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' },
+      },
+    ),
+  ),
 );
 
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
@@ -158,6 +168,34 @@ it.each([
   refusal = refused;
   const status = await sessionAgent(env, DID).status();
   expect(status).toHaveProperty("unavailable");
+  expect(await db.select().from(oauthSessions)).toEqual([]);
+  expect(await isConnectedOrg(db, DID)).toBe(false);
+});
+
+// The access token hasn't expired, but pear refuses it, and refuses the
+// refresh too: the session is no credential, so the host forgets it on the
+// spot (disconnecting a group), rather than paying for the refused refresh
+// on every later call.
+it("forgets a session pear refuses before it expires", async () => {
+  const db = getDb(env);
+  const store = new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY);
+  const stored = await store.get(DID);
+  await store.set(DID, {
+    ...stored!,
+    tokenSet: {
+      ...stored!.tokenSet,
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  });
+  await upsertConnectedOrg(db, {
+    orgDid: DID,
+    name: "group",
+    connectedBy: "did:web:admin.test",
+  });
+  refusal = { status: 400, error: "invalid_request" };
+  await expect(
+    sessionAgent(env, DID).fetchHandler("/xrpc/refused.call"),
+  ).rejects.toThrow();
   expect(await db.select().from(oauthSessions)).toEqual([]);
   expect(await isConnectedOrg(db, DID)).toBe(false);
 });
