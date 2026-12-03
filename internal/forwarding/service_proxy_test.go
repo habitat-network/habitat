@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 
@@ -73,6 +74,191 @@ func TestServiceProxyMalformedHeader_Returns400(t *testing.T) {
 	sp(neverNext(t)).ServeHTTP(w, r)
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	for name, header := range map[string]string{
+		"empty did":        "#atproto_labeler",
+		"empty service id": "did:web:labeler.example.com#",
+		"second hash":      "did:web:labeler.example.com#a#b",
+		"space":            "did:web:labeler.example.com#atproto labeler",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
+			r.Header.Set("Atproto-Proxy", header)
+			sp(neverNext(t)).ServeHTTP(w, r)
+
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.Contains(t, w.Body.String(), "InvalidRequest")
+		})
+	}
+}
+
+func TestServiceProxy_ProtectedMethod_Returns400(t *testing.T) {
+	sp := NewServiceProxy(
+		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		nil,
+		identity.NewMockDirectory(),
+		nil,
+	)
+
+	for _, method := range []string{
+		"com.atproto.server.getSession",
+		"com.atproto.admin.getAccountInfo",
+	} {
+		t.Run(method, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/xrpc/"+method, http.NoBody)
+			r.Header.Set("Atproto-Proxy", "did:web:labeler.example.com#atproto_labeler")
+			sp(neverNext(t)).ServeHTTP(w, r)
+
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.Equal(t, "InvalidToken", body["error"])
+			require.Equal(t, "Bad token method", body["message"])
+		})
+	}
+}
+
+// proxyTo runs one request through a serviceProxy whose target is upstream,
+// and returns the response seen by the caller.
+func proxyTo(
+	t *testing.T,
+	upstream http.HandlerFunc,
+	req func(r *http.Request),
+	method string,
+	nsid string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	h := newTestServiceProxyHive(t)
+	callerID, err := h.MintIdentity(context.Background(), "alice", "org")
+	require.NoError(t, err)
+
+	target := httptest.NewServer(upstream)
+	t.Cleanup(target.Close)
+
+	const targetDID = "did:web:host.test"
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID:      syntax.DID(targetDID),
+		Services: map[string]identity.ServiceEndpoint{"svc": {URL: target.URL}},
+	})
+	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, nil)
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(method, "/xrpc/"+nsid, strings.NewReader(`{}`))
+	r.Header.Set("Atproto-Proxy", targetDID+"#svc")
+	req(r)
+	sp(neverNext(t)).ServeHTTP(w, r)
+	return w
+}
+
+func TestServiceProxy_TokenAudienceIsBareDID(t *testing.T) {
+	var token string
+	w := proxyTo(t, func(w http.ResponseWriter, r *http.Request) {
+		token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}, func(*http.Request) {}, http.MethodGet, "app.bsky.feed.getTimeline")
+	require.Equal(t, http.StatusOK, w.Code)
+
+	claims := &jwt.MapClaims{}
+	_, _, err := jwt.NewParser(jwt.WithoutClaimsValidation()).ParseUnverified(token, claims)
+	require.NoError(t, err)
+	aud, err := claims.GetAudience()
+	require.NoError(t, err)
+	require.Equal(t, jwt.ClaimStrings{"did:web:host.test"}, aud)
+	require.Equal(t, "app.bsky.feed.getTimeline", (*claims)["lxm"])
+	exp, err := claims.GetExpirationTime()
+	require.NoError(t, err)
+	iat, err := claims.GetIssuedAt()
+	require.NoError(t, err)
+	require.LessOrEqual(t, exp.Sub(iat.Time), 60*time.Second)
+}
+
+func TestServiceProxy_SendsOnlyAllowedRequestHeaders(t *testing.T) {
+	var got http.Header
+	w := proxyTo(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}, func(r *http.Request) {
+		r.Header.Set("Cookie", "session=secret")
+		r.Header.Set("X-Custom", "nope")
+		r.Header.Set("Accept-Language", "en")
+		r.Header.Set("X-Atproto-Foo", "bar")
+		r.Header.Set("Content-Type", "application/json")
+	}, http.MethodPost, "app.bsky.feed.sendThing")
+	require.Equal(t, http.StatusOK, w.Code)
+
+	require.Empty(t, got.Get("Cookie"))
+	require.Empty(t, got.Get("X-Custom"))
+	require.Equal(t, "en", got.Get("Accept-Language"))
+	require.Equal(t, "bar", got.Get("X-Atproto-Foo"))
+	require.Equal(t, "application/json", got.Get("Content-Type"))
+	require.Equal(t, "identity", got.Get("Accept-Encoding"))
+}
+
+func TestServiceProxy_PassesBackOnlyAllowedHeaders(t *testing.T) {
+	w := proxyTo(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "5")
+		w.Header().Set("Atproto-Repo-Rev", "rev1")
+		w.Header().Set("Set-Cookie", "a=b")
+		w.Header().Set("X-Custom", "nope")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}, func(*http.Request) {}, http.MethodGet, "app.bsky.feed.getTimeline")
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "application/json", w.Header().Get("Content-Type"))
+	require.Equal(t, "5", w.Header().Get("Retry-After"))
+	require.Equal(t, "rev1", w.Header().Get("Atproto-Repo-Rev"))
+	require.Empty(t, w.Header().Get("Set-Cookie"))
+	require.Empty(t, w.Header().Get("X-Custom"))
+	require.JSONEq(t, `{"ok":true}`, w.Body.String())
+}
+
+func TestServiceProxy_UpstreamFailureIsRebuilt(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		status  int
+		body    string
+	}{
+		{
+			name: "json error is kept and WWW-Authenticate dropped",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"BadJwtAudience","message":"m"}`))
+			},
+			status: http.StatusUnauthorized,
+			body:   `{"error":"BadJwtAudience","message":"m"}`,
+		},
+		{
+			name: "non-json body takes the status name",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte("nope"))
+			},
+			status: http.StatusUnauthorized,
+			body:   `{"error":"AuthenticationRequired","message":"AuthenticationRequired"}`,
+		},
+		{
+			name: "500 becomes 502",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+			status: http.StatusBadGateway,
+			body:   `{"error":"InternalServerError","message":"InternalServerError"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := proxyTo(t, tt.handler, func(*http.Request) {}, http.MethodGet,
+				"app.bsky.feed.getTimeline")
+			require.Equal(t, tt.status, w.Code)
+			require.JSONEq(t, tt.body, w.Body.String())
+			require.Empty(t, w.Header().Get("WWW-Authenticate"))
+		})
+	}
 }
 
 func TestServiceProxyAuthFails_Returns401(t *testing.T) {
