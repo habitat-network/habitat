@@ -29,7 +29,6 @@ import {
   FolderOpen,
   Home,
   LogOut,
-  Search,
   Settings,
   Shield,
   Plug,
@@ -47,7 +46,7 @@ import {
   myGroupProfileQuery,
 } from "@/lib/queries/groups";
 
-// AppSidebar is the app's navigation: the group switcher, search, and the
+// AppSidebar is the app's navigation: the group switcher and the
 // two sections of the design (Workspace and Manage are about the current
 // group).
 export function AppSidebar({
@@ -78,7 +77,6 @@ export function AppSidebar({
     ? [
         { to: "/g/$org", label: "Home", icon: Home },
         { to: "/g/$org/files", label: "Files", icon: FolderOpen },
-        { to: "/g/$org/search", label: "Search", icon: Search },
         // Apps is a dev-only section while it's being built.
         ...(import.meta.env.DEV
           ? [{ to: "/g/$org/apps" as const, label: "Apps", icon: AppWindow }]
@@ -139,7 +137,6 @@ export function AppSidebar({
 type GroupPath =
   | "/g/$org"
   | "/g/$org/files"
-  | "/g/$org/search"
   | "/g/$org/apps"
   | "/g/$org/members"
   | "/g/$org/roles"
@@ -249,7 +246,7 @@ function GroupSwitcher({
               {groups.map((g) => (
                 <DropdownMenuItem
                   key={g.did}
-                  render={<Link to="/g/$org/files" params={{ org: g.did }} />}
+                  render={<Link to="/g/$org" params={{ org: g.did }} />}
                 >
                   <OrgAvatar did={g.did} name={g.name ?? undefined} size="sm" />
                   <span className="truncate">{groupLabel(g)}</span>
@@ -316,16 +313,22 @@ function MemberCard({
           />
           <DropdownMenuContent side="top" align="start" className="min-w-56">
             {org && (
-              <DropdownMenuItem
-                render={
-                  <Link to="/g/$org/settings" params={{ org }} hash="profile" />
-                }
-              >
-                <UserRound />
-                Your profile in this group
-              </DropdownMenuItem>
+              <>
+                <DropdownMenuItem
+                  render={
+                    <Link
+                      to="/g/$org/settings"
+                      params={{ org }}
+                      hash="profile"
+                    />
+                  }
+                >
+                  <UserRound />
+                  Your profile in this group
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
             )}
-            <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={async () => {
                 await signOut();

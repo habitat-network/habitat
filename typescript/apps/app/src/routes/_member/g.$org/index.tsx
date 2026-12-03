@@ -3,7 +3,7 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   Button,
   Card,
@@ -28,11 +28,12 @@ import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { mcpServerDisplay, sortMcpServers } from "@/lib/mcpConnectors";
 import { McpConnectCard } from "@/components/mcp/McpConnectCard";
 import { mcpServersQuery, orgMcpUrlQuery } from "@/lib/queries/mcp";
+import { SearchBar } from "@/components/search/SearchBar";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
 import { connectMcpServer, type McpServerView } from "@/server/fns/mcp";
 
-// The org's index: Home — the group's AI-facing servers its members
-// haven't connected yet.
+// The org's index: Home — search across the group, and the group's
+// AI-facing servers its members haven't connected yet.
 
 export const Route = createFileRoute("/_member/g/$org/")({
   loader: ({ context, params }) =>
@@ -45,6 +46,7 @@ export const Route = createFileRoute("/_member/g/$org/")({
 
 function HomePage() {
   const { org } = Route.useParams();
+  const navigate = useNavigate();
 
   const queryClient = useQueryClient();
   const { data } = useSuspenseQuery(mcpServersQuery(org));
@@ -76,6 +78,15 @@ function HomePage() {
         description="Connect your group's AI clients to its servers."
       />
       <PageBody className="flex max-w-3xl flex-col gap-6">
+        <SearchBar
+          onSearch={(q) =>
+            void navigate({
+              to: "/g/$org/search",
+              params: { org },
+              search: { q: q || undefined },
+            })
+          }
+        />
         <Card size="sm">
           <Collapsible open={open} onOpenChange={setUserOpen} className="px-2">
             <CollapsibleTrigger

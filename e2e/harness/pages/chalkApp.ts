@@ -49,7 +49,7 @@ export class ChalkApp {
     await page.getByRole("button", { name: "Create group" }).click();
     await this.pdsSignIn(creator);
     await page.getByRole("button", { name: "Authorize" }).click();
-    await page.waitForURL(/chalk\.[^/]+\/g\/[^/]+\/files/);
+    await page.waitForURL(/chalk\.[^/]+\/g\/[^/]+\/?$/);
     await this.landed();
   }
 

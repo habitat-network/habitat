@@ -8,6 +8,6 @@ export const Route = createFileRoute("/_member/")({
     const groups = await context.queryClient.ensureQueryData(myGroupsQuery);
     const first = groups.find((g) => g.connected);
     if (!first) throw redirect({ to: "/organizations" });
-    throw redirect({ to: "/g/$org/files", params: { org: first.did } });
+    throw redirect({ to: "/g/$org", params: { org: first.did } });
   },
 });

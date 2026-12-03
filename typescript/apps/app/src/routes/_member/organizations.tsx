@@ -69,7 +69,7 @@ function OrganizationsPage() {
       acceptInvite({ data: { org: i.org, invite: i.invite } }),
     onSuccess: async (_, { org }) => {
       await refresh(org);
-      await navigate({ to: "/g/$org/files", params: { org } });
+      await navigate({ to: "/g/$org", params: { org } });
     },
     onError: (e) =>
       toast.add({
@@ -198,7 +198,7 @@ function OrganizationsPage() {
                     <ItemTitle>
                       {g.connected ? (
                         <Link
-                          to="/g/$org/files"
+                          to="/g/$org"
                           params={{ org: g.did }}
                           className="hover:underline"
                         >

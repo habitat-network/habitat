@@ -24,7 +24,7 @@ test("a member deploys the example app and loads it", async ({
     await chalk.createGroup("E2E Apps", grace);
     // A group is connected before its pages open; an unconnected one would
     // have sent the member to Organizations.
-    await expect(page).toHaveURL(/\/g\/[^/]+\//);
+    await expect(page).toHaveURL(/\/g\/[^/]+\/?$/);
     await chalk.expectClean();
   });
 
