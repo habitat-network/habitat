@@ -1,4 +1,5 @@
 import { Button, Field, FieldLabel, Input } from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute } from "@tanstack/react-router";
 import { Unplug } from "lucide-react";
 import { useState } from "react";
@@ -24,6 +25,7 @@ type OpensocialLoginInfo = {
 // same endpoint verifies their admin membership and, on success, redirects
 // on to their PDS to complete the login.
 export const Route = createFileRoute("/login/opensocial")({
+  head: () => pageTitle("Sign in"),
   loader: async (): Promise<OpensocialLoginInfo> => {
     const res = await fetch("/oauth/opensocial");
     if (!res.ok) throw new Error("Failed to load org profile");

@@ -1,4 +1,5 @@
 import { Button, Field, FieldLabel, Input } from "internal/components/ui";
+import { pageTitle } from "@/components/Brand";
 import { createFileRoute } from "@tanstack/react-router";
 
 // OAuth disambiguation page. pear's authorization endpoint redirects here when
@@ -7,6 +8,7 @@ import { createFileRoute } from "@tanstack/react-router";
 // to /oauth/authorize with the same parameters plus the entered handle, which
 // lets pear resolve the account and route the login.
 export const Route = createFileRoute("/login/disambiguate")({
+  head: () => pageTitle("Sign in"),
   component: DisambiguatePage,
 });
 
