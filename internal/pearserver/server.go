@@ -77,11 +77,11 @@ type PearServer struct {
 	// triggers. Endpoints are caller-supplied, so by default it only connects
 	// to public addresses; insecureWebhooks additionally allows http, and is set
 	// only when the client was overridden (tests).
-	webhookClient *http.Client
-	// bskyAppView is where getProfiles reads Bluesky profiles.
-	bskyAppView      string
+	webhookClient    *http.Client
 	insecureWebhooks bool
-	mcpGatewayStore  mcpgateway.Store
+	// bskyAppView is where getProfiles reads Bluesky profiles.
+	bskyAppView     string
+	mcpGatewayStore mcpgateway.Store
 	// fedSearch answers mcp.search over Habitat records and members'
 	// connected MCP servers.
 	fedSearch *fedsearch.Service
