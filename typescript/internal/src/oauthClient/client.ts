@@ -53,18 +53,22 @@ export const CALLBACK_PATH = "/oauth/callback";
 export const CLIENT_METADATA_PATH = "/oauth/client-metadata.json";
 
 // clientMetadata builds the app's atproto OAuth client metadata document,
-// served at CLIENT_METADATA_PATH (its URL is the client_id).
+// served at CLIENT_METADATA_PATH (its URL is the client_id). callbackPaths
+// are the paths it registers as redirect URIs, CALLBACK_PATH unless given;
+// the first is where a flow that names none returns.
 export function clientMetadata(options: {
   baseUrl: string;
   name: string;
   scope: string;
+  callbackPaths?: readonly [string, ...string[]];
 }): OAuthClientMetadataInput {
   const origin = trimTrailingSlashes(options.baseUrl);
+  const [first, ...rest] = options.callbackPaths ?? [CALLBACK_PATH];
   return {
     client_id: `${origin}${CLIENT_METADATA_PATH}`,
     client_name: options.name,
     client_uri: origin,
-    redirect_uris: [`${origin}${CALLBACK_PATH}`],
+    redirect_uris: [`${origin}${first}`, ...rest.map((p) => `${origin}${p}`)],
     scope: options.scope,
     grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],
