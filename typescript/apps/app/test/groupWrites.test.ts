@@ -11,9 +11,8 @@ import {
   leaveGroup,
   groupRepo,
 } from "@/server/group/writes";
-import { Xrpc } from "@/server/xrpc/client";
 import { bodyOf, FakePear, nsidOf } from "./fakeGroup";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 // Writes to a group: its own records as the group, a member's own records as
 // the member, and joining and leaving proxied to the group host.
@@ -23,8 +22,7 @@ const MEMBER = "did:web:alice.example" as DidString;
 const META = `at:space/${ORG}/org.atgrp.meta/self` as const;
 
 const layer = (pear: FakePear) =>
-  Xrpc.layer.pipe(
-    Layer.provide(fakeTransport(pear.handle)),
+  fakeXrpc(pear.handle).pipe(
     Layer.provideMerge(Layer.succeed(AppEnv, env as Env)),
   );
 

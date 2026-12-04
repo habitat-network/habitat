@@ -1,5 +1,5 @@
 import type { CidString, DidString } from "@atproto/syntax";
-import { Exit, Cause, Effect, Layer } from "effect";
+import { Exit, Cause, Effect } from "effect";
 import { assert, describe, it } from "@effect/vitest";
 import * as atgrp from "internal/atgrp";
 import { com, network } from "api";
@@ -7,7 +7,7 @@ import { SessionExpired } from "@/server/xrpc/errors";
 import { Xrpc } from "@/server/xrpc/client";
 import { AppEnv } from "@/server/effect/services";
 import { HabitatError } from "@/server/effect/errors";
-import { fakeTransport, type FakeRequest } from "./fakeTransport";
+import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
 const USER: DidString = "did:plc:user123456789abcdefghij";
 const ORG: DidString = "did:plc:org1234567890abcdefghij";
@@ -25,10 +25,7 @@ const run = <A, E>(
   effect: Effect.Effect<A, E, Xrpc | AppEnv>,
   handler: (req: FakeRequest) => Response | Promise<Response>,
 ) =>
-  effect.pipe(
-    Effect.provide(Xrpc.layer.pipe(Layer.provide(fakeTransport(handler)))),
-    Effect.provide(AppEnv.layer),
-  );
+  effect.pipe(Effect.provide(fakeXrpc(handler)), Effect.provide(AppEnv.layer));
 
 const listSpaces = com.atproto.space.listSpaces.main;
 const proxyHeader = (req: FakeRequest) =>
@@ -312,16 +309,12 @@ describe("Xrpc", () => {
         assert.strictEqual(error.did, USER);
       }).pipe(
         Effect.provide(
-          Xrpc.layer.pipe(
-            Layer.provide(
-              fakeTransport(
-                () => json({}),
-                (as, did) =>
-                  as === "user"
-                    ? Effect.fail(new SessionExpired({ did, message: "gone" }))
-                    : Effect.succeed({ issuer: "https://pds.test" }),
-              ),
-            ),
+          fakeXrpc(
+            () => json({}),
+            (as, did) =>
+              as === "user"
+                ? Effect.fail(new SessionExpired({ did, message: "gone" }))
+                : Effect.succeed({ issuer: "https://pds.test" }),
           ),
         ),
       ),

@@ -2,10 +2,9 @@ import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { readSpaceBlob } from "@/server/blobs";
-import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { FakePear, nsidOf } from "./fakeGroup";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 // Reading a blob out of a space: as the space's group, falling back to the
 // group's space credential only when pear lacks a blob another repo wrote.
@@ -20,7 +19,7 @@ let credentialReads: string[] = [];
 
 const layer = (pear: FakePear) =>
   Layer.mergeAll(
-    Xrpc.layer.pipe(Layer.provide(fakeTransport(pear.handle))),
+    fakeXrpc(pear.handle),
     Layer.succeed(
       SpaceCredentials,
       SpaceCredentials.of({

@@ -9,7 +9,7 @@ import { listInboxInvites } from "@/server/group/invites";
 import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { bodyOf, FakePear, nsidOf } from "./fakeGroup";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 // Where the server functions' calls go: pear's own methods as the member,
 // proxied to the group host and naming the group; the member's inbox read
@@ -38,8 +38,7 @@ describe("MCP calls", () => {
         });
       }).pipe(
         Effect.provide(
-          Xrpc.layer.pipe(
-            Layer.provide(fakeTransport(pear.handle)),
+          fakeXrpc(pear.handle).pipe(
             Layer.provideMerge(Layer.succeed(AppEnv, env as Env)),
           ),
         ),
@@ -96,7 +95,7 @@ describe("listing the member's invites", () => {
       const invites = yield* listInboxInvites(MEMBER).pipe(
         Effect.provide(
           Layer.mergeAll(
-            Xrpc.layer.pipe(Layer.provide(fakeTransport(pear.handle))),
+            fakeXrpc(pear.handle),
             Layer.succeed(SpaceCredentials, credentials),
           ),
         ),

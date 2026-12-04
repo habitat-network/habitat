@@ -10,11 +10,10 @@ import { AppEnv, CurrentSession, Database } from "@/server/effect/services";
 import { GroupAccess } from "@/server/group/access";
 import { enterOrg, refreshMemberships, requireOrg } from "@/server/group/gate";
 import { GroupHosts } from "@/server/hosts/groupHosts";
-import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { delEvent, indexEvents } from "./events";
 import { FakePear, holdGroup, MEMBER_ROLE, nsidOf } from "./fakeGroup";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 // The group gate: enterOrg checks membership with the group's host as the
 // member enters a group; requireOrg admits from the memberships index,
@@ -60,7 +59,7 @@ const layer = ({ pear, touchFails, lapsed }: Setup) => {
       get: () => groupHost,
     },
   } as unknown as Env);
-  const transport = fakeTransport((req) =>
+  const xrpc = fakeXrpc((req) =>
     lapsed && req.as === "group"
       ? Response.json(
           { error: "SessionUnavailable", message: "gone" },
@@ -68,7 +67,6 @@ const layer = ({ pear, touchFails, lapsed }: Setup) => {
         )
       : pear.handle(req),
   );
-  const xrpc = Xrpc.layer.pipe(Layer.provide(transport));
   const credentials = Layer.succeed(
     SpaceCredentials,
     SpaceCredentials.of({

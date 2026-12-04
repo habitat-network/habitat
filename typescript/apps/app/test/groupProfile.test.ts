@@ -12,11 +12,10 @@ import {
   groupNames,
   readGroupProfile,
 } from "@/server/group/profile";
-import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { SessionExpired } from "@/server/xrpc/errors";
 import { FakePear, nsidOf } from "./fakeGroup";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 // A group's profile and names, read as the connected group, and people's
 // profiles from the group host's getProfiles, proxied by the member's PDS.
@@ -37,7 +36,7 @@ beforeEach(async () => {
 });
 
 const layer = (pear: FakePear) => {
-  const xrpc = Xrpc.layer.pipe(Layer.provide(fakeTransport(pear.handle)));
+  const xrpc = fakeXrpc(pear.handle);
   return Layer.mergeAll(
     xrpc,
     Layer.succeed(Database, db),

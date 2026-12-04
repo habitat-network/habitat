@@ -1,8 +1,8 @@
 import type { DidString, SpaceRefString } from "@atproto/syntax";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { Xrpc } from "@/server/xrpc/client";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 const { deleteRecordIndexed } = vi.hoisted(() => ({
   deleteRecordIndexed: vi.fn(),
@@ -21,11 +21,7 @@ const ORG = "did:web:org.example" as DidString;
 // never reaches a transport here (the indexed writes are mocked).
 const runWithXrpc = <A, E>(effect: Effect.Effect<A, E, Xrpc>) =>
   Effect.runPromise(
-    effect.pipe(
-      Effect.provide(
-        Xrpc.layer.pipe(Layer.provide(fakeTransport(() => new Response()))),
-      ),
-    ),
+    effect.pipe(Effect.provide(fakeXrpc(() => new Response()))),
   );
 const SPACE = `at:space/${ORG}/network.habitat.drop/3kfile` as SpaceRefString;
 

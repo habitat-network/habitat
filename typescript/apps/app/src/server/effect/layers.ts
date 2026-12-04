@@ -5,7 +5,6 @@ import { GroupAccess } from "@/server/group/access";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Xrpc } from "@/server/xrpc/client";
-import { PdsTransport } from "@/server/xrpc/transport";
 import { AppEnv, Database, OAuth } from "./services";
 
 // How the app's services are wired. Two lifetimes:
@@ -28,16 +27,11 @@ import { AppEnv, Database, OAuth } from "./services";
 // credentials minted with the request's sessions, for the request, and
 // GroupAccess the groups' rosters and roles read for it.
 
-// XrpcLayer reaches the session hosts; it holds nothing per request.
-export const XrpcLayer = Xrpc.layer.pipe(
-  Layer.provideMerge(PdsTransport.layer),
-);
+// AppLayer is the services that hold no in-flight state, over an AppEnv:
+// Xrpc reaches the session hosts, and holds nothing per request.
+const AppLayer = Layer.mergeAll(Database.layer, GroupHosts.layer, Xrpc.layer);
 
-export const IsolateLayer = Layer.mergeAll(
-  Database.layer,
-  GroupHosts.layer,
-  XrpcLayer,
-).pipe(Layer.provideMerge(AppEnv.layer));
+export const IsolateLayer = AppLayer.pipe(Layer.provideMerge(AppEnv.layer));
 
 export const RequestLayer = GroupAccess.layer.pipe(
   Layer.provideMerge(SpaceCredentials.layer),
@@ -77,12 +71,9 @@ export const ObservabilityLayer = Layer.mergeAll(
 // rejects with the typed failure itself (SessionExpired, HabitatError).
 export function objectRuntime(env: Env) {
   const runtime = ManagedRuntime.make(
-    Layer.mergeAll(
-      Database.layer,
-      GroupHosts.layer,
-      XrpcLayer,
-      ObservabilityLayer,
-    ).pipe(Layer.provideMerge(Layer.succeed(AppEnv, env))),
+    Layer.mergeAll(AppLayer, ObservabilityLayer).pipe(
+      Layer.provideMerge(Layer.succeed(AppEnv, env)),
+    ),
   );
   type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>;
   const run = <A, E>(

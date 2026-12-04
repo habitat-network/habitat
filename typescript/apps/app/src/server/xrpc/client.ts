@@ -14,7 +14,7 @@ import type { DidString } from "@atproto/syntax";
 import { Context, Effect, Layer, Predicate } from "effect";
 import { AppEnv } from "@/server/effect/services";
 import { classify, type CallError, type SessionExpired } from "./errors";
-import { PdsTransport, type PdsHost } from "./transport";
+import { type PdsHost, type PdsHosts, sessionHosts } from "./transport";
 
 // XrpcClient makes calls as one DID, to the destination its constructor
 // named: the DID's own PDS (asUser) or the group's (asGroup), optionally
@@ -47,20 +47,25 @@ export class Xrpc extends Context.Service<
     readonly asGroup: (org: DidString) => XrpcClient;
   }
 >()("app/Xrpc") {
-  static readonly layer = Layer.effect(
-    Xrpc,
-    Effect.gen(function* () {
-      const transport = yield* PdsTransport;
-      const env = yield* AppEnv;
-      // The one proxy target: the instance's own #atgrp service.
-      const host =
-        `did:web:${new URL(env.APP_HABITAT_URL).host}#atgrp` as Service;
-      return Xrpc.of({
-        asUser: (did) => makeClient(did, "user", transport.user(did), host),
-        asGroup: (org) => makeClient(org, "group", transport.group(org), host),
-      });
-    }),
-  );
+  // layerWith reaches each session's PDS through hosts: the session
+  // Durable Objects live (layer), a fake in tests.
+  static readonly layerWith = (hosts: (env: Env) => PdsHosts) =>
+    Layer.effect(
+      Xrpc,
+      Effect.gen(function* () {
+        const env = yield* AppEnv;
+        const pds = hosts(env);
+        // The one proxy target: the instance's own #atgrp service.
+        const host =
+          `did:web:${new URL(env.APP_HABITAT_URL).host}#atgrp` as Service;
+        return Xrpc.of({
+          asUser: (did) => makeClient(did, "user", pds.user(did), host),
+          asGroup: (org) => makeClient(org, "group", pds.group(org), host),
+        });
+      }),
+    );
+
+  static readonly layer = Xrpc.layerWith(sessionHosts);
 }
 
 // A method the Habitat instance serves, not the PDS: a member's session

@@ -1,7 +1,7 @@
 import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { assert, describe, it } from "@effect/vitest";
 import { org } from "api";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { Xrpc } from "@/server/xrpc/client";
 import {
   catchWhen,
@@ -10,7 +10,7 @@ import {
   SessionExpired,
 } from "@/server/xrpc/errors";
 import { spaceRecords } from "@/server/xrpc/records";
-import { fakeTransport, type FakeRequest } from "./fakeTransport";
+import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
 // spaceRecords over a fake transport: what each call sends, and how the
 // host's answers come back.
@@ -38,14 +38,10 @@ const withRecords = <A, E>(
       return yield* f(spaceRecords(xrpc.asGroup(ORG)));
     }).pipe(
       Effect.provide(
-        Xrpc.layer.pipe(
-          Layer.provide(
-            fakeTransport((req) => {
-              seen.push(req);
-              return handler(req);
-            }),
-          ),
-        ),
+        fakeXrpc((req) => {
+          seen.push(req);
+          return handler(req);
+        }),
       ),
     );
     return { result, seen };

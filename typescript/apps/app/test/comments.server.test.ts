@@ -15,9 +15,8 @@ import {
   COMMENT_REPLY_COLLECTION,
 } from "../src/server/docs/comments.server";
 import { Effect, Layer } from "effect";
-import { XrpcLayer } from "../src/server/effect/layers";
 import { AppEnv, Database } from "../src/server/effect/services";
-import type { Xrpc } from "../src/server/xrpc/client";
+import { Xrpc } from "../src/server/xrpc/client";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -39,7 +38,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, Xrpc | AppEnv | Database>) =>
   Effect.runPromise(
     effect.pipe(
       Effect.provide(
-        Layer.mergeAll(Layer.succeed(Database, getDb(cfEnv)), XrpcLayer).pipe(
+        Layer.mergeAll(Layer.succeed(Database, getDb(cfEnv)), Xrpc.layer).pipe(
           Layer.provideMerge(Layer.succeed(AppEnv, env)),
         ),
       ),

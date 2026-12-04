@@ -1,12 +1,12 @@
 // Test stand-ins for a group: its access (roles and memberships, as
 // GroupAccess reads them) and a pear that serves and records space records
-// over fakeTransport.
+// over fakeXrpc.
 
 import type { DidString } from "@atproto/syntax";
 import { Effect, Layer } from "effect";
 import * as atgrp from "internal/atgrp";
 import { GroupAccess } from "@/server/group/access";
-import type { FakeRequest } from "./fakeTransport";
+import type { FakeRequest } from "./fakeXrpc";
 
 export const CID =
   "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";

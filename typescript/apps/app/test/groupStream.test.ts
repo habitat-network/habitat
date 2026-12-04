@@ -30,7 +30,7 @@ import { appIndexer } from "@/server/index/indexer";
 import { deleteRecordIndexed, putRecordIndexed } from "@/server/index/writes";
 import { Xrpc } from "@/server/xrpc/client";
 import { TEST_DID_HEADER } from "./fakeOAuth";
-import { fakeTransport, type FakeRequest } from "./fakeTransport";
+import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -269,7 +269,7 @@ describe("indexed writes", () => {
     awaited: unknown[][],
   ) =>
     Layer.mergeAll(
-      Xrpc.layer.pipe(Layer.provide(fakeTransport(handler))),
+      fakeXrpc(handler),
       Layer.succeed(
         GroupHosts,
         GroupHosts.of({

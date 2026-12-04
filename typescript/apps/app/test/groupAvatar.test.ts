@@ -12,10 +12,9 @@ import {
   readGroupAvatar,
   setGroupAvatar,
 } from "@/server/groupAvatar";
-import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { bodyOf, FakePear, fakeGroupAccess, nsidOf } from "./fakeGroup";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 // Setting and clearing a group's avatar: an image blob in its about record,
 // written as the group for a member whose roles may edit its profile.
@@ -131,7 +130,7 @@ beforeEach(async () => {
 function run<A, E>(effect: Effect.Effect<A, E, any>) {
   const layer = Layer.mergeAll(
     fakeGroupAccess({ roles: ROLES, memberships: MEMBERSHIPS }),
-    Xrpc.layer.pipe(Layer.provide(fakeTransport((req) => pear.handle(req)))),
+    fakeXrpc((req) => pear.handle(req)),
     Layer.succeed(
       SpaceCredentials,
       SpaceCredentials.of({

@@ -7,14 +7,13 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll } from "vitest";
 import { publicIdentityResolver } from "internal/spaceSync";
 import { OAuth, type OAuthService } from "@/server/effect/services";
-import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import {
   type FakeAccount,
   FakeNetwork,
   PLC_URL,
 } from "../../../internal/src/spaceSync/test/fakeNetwork";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 // The credential route against a fake network of PDSes and a PLC directory
 // (the spaceSync package's own test double), with real credentials and
@@ -66,25 +65,21 @@ const world = Effect.fnUntraced(function* () {
 const layer = (w: World) =>
   SpaceCredentials.layer.pipe(
     Layer.provideMerge(
-      Xrpc.layer.pipe(
-        Layer.provide(
-          fakeTransport(async ({ did, path }) => {
-            const url = new URL(path, "https://pds.test");
-            assert.strictEqual(
-              url.pathname,
-              "/xrpc/com.atproto.space.getDelegationToken",
-            );
-            const refusal = w.refuse.get(did);
-            if (refusal) return refusal();
-            w.delegations.set(did, (w.delegations.get(did) ?? 0) + 1);
-            const token = await w.net.delegationToken(
-              w.net.accounts.get(did)!,
-              url.searchParams.get("space")!,
-            );
-            return Response.json({ token });
-          }),
-        ),
-      ),
+      fakeXrpc(async ({ did, path }) => {
+        const url = new URL(path, "https://pds.test");
+        assert.strictEqual(
+          url.pathname,
+          "/xrpc/com.atproto.space.getDelegationToken",
+        );
+        const refusal = w.refuse.get(did);
+        if (refusal) return refusal();
+        w.delegations.set(did, (w.delegations.get(did) ?? 0) + 1);
+        const token = await w.net.delegationToken(
+          w.net.accounts.get(did)!,
+          url.searchParams.get("space")!,
+        );
+        return Response.json({ token });
+      }),
     ),
     Layer.provide(
       Layer.succeed(OAuth, {

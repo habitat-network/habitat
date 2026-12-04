@@ -9,7 +9,6 @@ import { connectedOrgs } from "@/db/schema";
 import { Database } from "@/server/effect/services";
 import { GroupAccess, groupAccess } from "@/server/group/access";
 import { groupRecords } from "@/server/group/reader";
-import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { org as lex } from "api";
 import {
@@ -19,7 +18,7 @@ import {
   MEMBER_ROLE,
   nsidOf,
 } from "./fakeGroup";
-import { fakeTransport } from "./fakeTransport";
+import { fakeXrpc } from "./fakeXrpc";
 
 // GroupAccess over the group's own records, read through groupRecords: as
 // the group when it's connected, with the reader's credential when not.
@@ -50,7 +49,7 @@ const group = () =>
 const credentialReads: string[] = [];
 
 const layer = (pear: FakePear) => {
-  const xrpc = Xrpc.layer.pipe(Layer.provide(fakeTransport(pear.handle)));
+  const xrpc = fakeXrpc(pear.handle);
   const credentials = Layer.succeed(
     SpaceCredentials,
     SpaceCredentials.of({
