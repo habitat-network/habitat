@@ -40,7 +40,9 @@ export const readSpaceBlob = Effect.fn("readSpaceBlob")(function* (
       catchWhen(
         (e) => isNotFound(e) && repo !== authority,
         () =>
-          SpaceCredentials.use((c) => c.as(group).getBlob(space, repo, cid)),
+          SpaceCredentials.use((c) =>
+            c.asGroup(authority).getBlob(space, repo, cid),
+          ),
       ),
     );
 });

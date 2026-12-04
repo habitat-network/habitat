@@ -45,7 +45,10 @@ const layer = (pear: FakePear) => {
     Layer.succeed(
       SpaceCredentials,
       SpaceCredentials.of({
-        as: () => {
+        asUser: () => {
+          throw new Error("the group is connected");
+        },
+        asGroup: () => {
           throw new Error("the group is connected");
         },
       }),
@@ -87,12 +90,15 @@ describe("readGroupProfile", () => {
             Layer.succeed(
               SpaceCredentials,
               SpaceCredentials.of({
-                as: (reader) => ({
+                asGroup: () => {
+                  throw new Error("unused");
+                },
+                asUser: (reader) => ({
                   records: () => ({
                     get: () =>
                       Effect.fail(
                         new SessionExpired({
-                          did: reader.did,
+                          did: reader,
                           message: "gone",
                         }),
                       ),

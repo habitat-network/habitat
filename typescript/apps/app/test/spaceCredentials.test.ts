@@ -97,13 +97,12 @@ const layer = (w: World) =>
 const asReader = <A, E>(
   w: World,
   f: (
-    as: (did: string) => ReturnType<SpaceCredentials["Service"]["as"]>,
+    as: (did: string) => ReturnType<SpaceCredentials["Service"]["asUser"]>,
   ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
-    const xrpc = yield* Xrpc;
     const credentials = yield* SpaceCredentials;
-    return yield* f((did) => credentials.as(xrpc.asUser(did as DidString)));
+    return yield* f((did) => credentials.asUser(did as DidString));
   }).pipe(Effect.provide(layer(w)));
 
 describe("SpaceCredentials", () => {

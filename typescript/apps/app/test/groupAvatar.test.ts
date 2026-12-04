@@ -135,7 +135,10 @@ function run<A, E>(effect: Effect.Effect<A, E, any>) {
     Layer.succeed(
       SpaceCredentials,
       SpaceCredentials.of({
-        as: () => {
+        asUser: () => {
+          throw new Error("the group is connected");
+        },
+        asGroup: () => {
           throw new Error("the group is connected");
         },
       }),

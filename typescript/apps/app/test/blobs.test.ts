@@ -24,14 +24,17 @@ const layer = (pear: FakePear) =>
     Layer.succeed(
       SpaceCredentials,
       SpaceCredentials.of({
-        as: (reader) => ({
+        asUser: () => {
+          throw new Error("unused");
+        },
+        asGroup: (org) => ({
           records: () => {
             throw new Error("unused");
           },
           listWriters: () => Effect.die("unused"),
           getBlob: (_space, repo) =>
             Effect.sync(() => {
-              credentialReads.push(`${reader.did} ${repo}`);
+              credentialReads.push(`${org} ${repo}`);
               return new Uint8Array([9]);
             }),
         }),

@@ -2,7 +2,6 @@ import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
-import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { ensureInbox } from "./writes";
 
@@ -60,8 +59,7 @@ const listInboxRecords = Effect.fn("listInboxRecords")(function* (
 ) {
   // The group can't read the member's inbox, so both reads are the
   // member's, with their space credential.
-  const xrpc = yield* Xrpc;
-  const reads = (yield* SpaceCredentials).as(xrpc.asUser(did));
+  const reads = (yield* SpaceCredentials).asUser(did);
   const writers = yield* reads.listWriters(space);
   const groups = writers.flatMap((r) =>
     "data" in r && r.repo !== did ? [r.repo as DidString] : [],

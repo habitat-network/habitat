@@ -1,7 +1,7 @@
 import type { l } from "@atproto/lex";
 import type { DidString, SpaceRef, SpaceRefString } from "@atproto/syntax";
 import { com } from "api";
-import { Context, Duration, Effect, Layer, LayerMap } from "effect";
+import { Cache, Context, Effect, Layer } from "effect";
 import {
   CredentialError,
   Credentials,
@@ -16,14 +16,20 @@ import {
   spaceSyncConfigLayer,
 } from "internal/spaceSync";
 import { OAuth } from "@/server/effect/services";
-import type { XrpcClient } from "./client";
+import { Xrpc, type XrpcClient } from "./client";
 import {
   type CallError,
   HabitatError,
   isUnavailable,
   SessionExpired,
 } from "./errors";
-import { allPages, type ListedRecord, type SpaceRecords } from "./records";
+import {
+  allPages,
+  parseRecord,
+  parseRecords,
+  type RecordAt,
+  type SpaceRecords,
+} from "./records";
 
 // The space-credential route: reads made with a space credential the
 // space's authority issues against a delegation token from the reader's
@@ -62,25 +68,28 @@ export interface CredentialReads {
 export class SpaceCredentials extends Context.Service<
   SpaceCredentials,
   {
-    // as reads with reader's credential, its delegation token minted with
-    // reader.
-    readonly as: (reader: XrpcClient) => CredentialReads;
+    // asUser reads with did's credential, its delegation token minted with
+    // their session.
+    readonly asUser: (did: DidString) => CredentialReads;
+    // asGroup reads with the group's credential, minted with its session.
+    readonly asGroup: (org: DidString) => CredentialReads;
   }
 >()("app/SpaceCredentials") {
   static readonly layer = Layer.effect(
     SpaceCredentials,
     Effect.gen(function* () {
-      // The client each reader's delegations are minted with: the latest
-      // one asked for, by DID.
-      const clients = new Map<string, XrpcClient>();
-      const readers = yield* LayerMap.make(
-        (did: string) => readerLayer(() => clients.get(did)!),
-        { idleTimeToLive: Duration.infinity },
-      );
+      const xrpc = yield* Xrpc;
+      // Each reader's SpaceClient, built once for the layer's lifetime.
+      const clients = yield* Cache.make({
+        capacity: 64,
+        lookup: ([as, did]: readonly ["user" | "group", DidString]) =>
+          Layer.build(
+            readerLayer(as === "user" ? xrpc.asUser(did) : xrpc.asGroup(did)),
+          ).pipe(Effect.map(Context.get(SpaceClient))),
+      });
 
-      const as = (reader: XrpcClient): CredentialReads => {
-        clients.set(reader.did, reader);
-        // read makes one read with reader's SpaceClient.
+      const reads = (as: "user" | "group", did: DidString): CredentialReads => {
+        // read makes one read with the reader's SpaceClient.
         const read = <A>(
           name: string,
           space: SpaceRefString,
@@ -92,21 +101,17 @@ export class SpaceCredentials extends Context.Service<
         ): Effect.Effect<A, CallError> =>
           Effect.gen(function* () {
             const ref = yield* parseSpaceRef(space);
-            return yield* f(yield* SpaceClient, ref);
+            return yield* f(yield* Cache.get(clients, [as, did]), ref);
           }).pipe(
-            Effect.provide(readers.get(reader.did)),
             Effect.mapError(spaceReadFailure),
             Effect.withSpan(`SpaceCredentials.${name}`, {
-              attributes: { did: reader.did, space, ...attributes },
+              attributes: { did, space, ...attributes },
             }),
           );
 
         return {
           records: (repo) => ({
-            get: <R extends l.RecordSchema>(
-              schema: R,
-              at: { space: SpaceRefString; rkey: string },
-            ) =>
+            get: <R extends l.RecordSchema>(schema: R, at: RecordAt) =>
               read(
                 "getRecord",
                 at.space,
@@ -114,20 +119,9 @@ export class SpaceCredentials extends Context.Service<
                 (client, ref) =>
                   client.getRecord(ref, repo, schema.$type, at.rkey),
               ).pipe(
-                Effect.flatMap((res) => {
-                  if (!res) return Effect.succeed(undefined);
-                  const parsed = schema.safeParse(res.body.value);
-                  return parsed.success
-                    ? Effect.succeed(parsed.value as l.InferOutput<R>)
-                    : Effect.fail(
-                        new HabitatError({
-                          nsid: "com.atproto.space.getRecord",
-                          status: 502,
-                          error: "InvalidRecord",
-                          message: `${res.body.uri} is not a valid ${schema.$type}: ${parsed.reason.message}`,
-                        }),
-                      );
-                }),
+                Effect.flatMap((res) =>
+                  res ? parseRecord(schema, res.body) : Effect.undefined,
+                ),
               ),
             list: <R extends l.RecordSchema>(
               schema: R,
@@ -148,20 +142,7 @@ export class SpaceCredentials extends Context.Service<
                       ),
                   ),
               ).pipe(
-                Effect.map((records) => {
-                  const out: ListedRecord<l.InferOutput<R>>[] = [];
-                  for (const record of records) {
-                    const parsed = schema.safeParse(record.value);
-                    if (parsed.success) {
-                      out.push({
-                        rkey: record.rkey,
-                        cid: record.cid,
-                        value: parsed.value as l.InferOutput<R>,
-                      });
-                    }
-                  }
-                  return out;
-                }),
+                Effect.flatMap((records) => parseRecords(schema, records)),
               ),
           }),
           listWriters: (space) =>
@@ -181,7 +162,10 @@ export class SpaceCredentials extends Context.Service<
         };
       };
 
-      return SpaceCredentials.of({ as });
+      return SpaceCredentials.of({
+        asUser: (did) => reads("user", did),
+        asGroup: (org) => reads("group", org),
+      });
     }),
   ).pipe(Layer.provide(sharedLayer()));
 }
@@ -213,7 +197,7 @@ function sharedLayer() {
 // readerLayer is the SpaceClient that reads as one reader. It is built
 // fresh, so its credential cache and delegation source are the reader's
 // alone, while the DID documents it resolves come from the shared Identity.
-function readerLayer(reader: () => XrpcClient) {
+function readerLayer(reader: XrpcClient) {
   return Layer.fresh(
     SpaceClient.layer.pipe(
       Layer.provide(Credentials.layer),
@@ -225,12 +209,12 @@ function readerLayer(reader: () => XrpcClient) {
 // delegationAs mints delegation tokens with the reader's own session. A
 // failure keeps the call's error as its cause, so spaceReadFailure can hand
 // it back: an expired session still signs the member out.
-function delegationAs(reader: () => XrpcClient) {
+function delegationAs(reader: XrpcClient) {
   return Layer.succeed(
     DelegationSource,
     DelegationSource.of({
       issue: (space) =>
-        reader()
+        reader
           .call(com.atproto.space.getDelegationToken.main, {
             params: { space: space as SpaceRefString },
           })

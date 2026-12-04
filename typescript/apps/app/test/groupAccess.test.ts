@@ -54,16 +54,19 @@ const layer = (pear: FakePear) => {
   const credentials = Layer.succeed(
     SpaceCredentials,
     SpaceCredentials.of({
-      as: (reader) => ({
+      asGroup: () => {
+        throw new Error("unused");
+      },
+      asUser: (reader) => ({
         records: (repo) => ({
           get: () =>
             Effect.sync(() => {
-              credentialReads.push(`${reader.did} get ${repo}`);
+              credentialReads.push(`${reader} get ${repo}`);
               return undefined;
             }),
           list: () =>
             Effect.sync(() => {
-              credentialReads.push(`${reader.did} list ${repo}`);
+              credentialReads.push(`${reader} list ${repo}`);
               return [];
             }),
         }),

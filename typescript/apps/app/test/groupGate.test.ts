@@ -72,7 +72,10 @@ const layer = ({ pear, touchFails, lapsed }: Setup) => {
   const credentials = Layer.succeed(
     SpaceCredentials,
     SpaceCredentials.of({
-      as: () => {
+      asUser: () => {
+        throw new Error("no credential reads in the gate's tests");
+      },
+      asGroup: () => {
         throw new Error("no credential reads in the gate's tests");
       },
     }),

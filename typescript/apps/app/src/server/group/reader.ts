@@ -32,7 +32,7 @@ const fromGroup = Effect.fn("fromGroup")(function* <A>(
   const xrpc = yield* Xrpc;
   const credentials = yield* SpaceCredentials;
   const fallback = Effect.suspend(() =>
-    withCredential(credentials.as(xrpc.asUser(reader))),
+    withCredential(credentials.asUser(reader)),
   );
   const connected = yield* Effect.promise(() => isConnectedOrg(db, org));
   if (!connected) return yield* fallback;

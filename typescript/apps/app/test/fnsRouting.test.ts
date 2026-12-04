@@ -6,7 +6,7 @@ import { Effect, Layer } from "effect";
 import * as atgrp from "internal/atgrp";
 import { AppEnv } from "@/server/effect/services";
 import { listInboxInvites } from "@/server/group/invites";
-import { Xrpc, type XrpcClient } from "@/server/xrpc/client";
+import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { bodyOf, FakePear, nsidOf } from "./fakeGroup";
 import { fakeTransport } from "./fakeTransport";
@@ -61,9 +61,12 @@ describe("listing the member's invites", () => {
         nsid === "com.atproto.space.createSpace"
           ? Response.json({ error: "SpaceAlreadyExists" }, { status: 400 })
           : undefined;
-      const readers: XrpcClient[] = [];
+      const readers: DidString[] = [];
       const credentials = SpaceCredentials.of({
-        as: (reader) => {
+        asGroup: () => {
+          throw new Error("unused");
+        },
+        asUser: (reader) => {
           readers.push(reader);
           return {
             listWriters: () =>
@@ -102,10 +105,7 @@ describe("listing the member's invites", () => {
         invites.map((i) => [i.org, i.invite]),
         [[ORG, "3inv"]],
       );
-      assert.deepStrictEqual(
-        readers.map((r) => r.did),
-        [MEMBER],
-      );
+      assert.deepStrictEqual(readers, [MEMBER]);
       assert.isTrue(pear.requests.length > 0);
       assert.isTrue(pear.requests.every((r) => r.as === "user"));
     }),

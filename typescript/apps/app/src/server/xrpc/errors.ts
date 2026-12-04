@@ -78,10 +78,8 @@ export const catchWhen =
   <A, E, R>(
     self: Effect.Effect<A, E, R>,
   ): Effect.Effect<A | A2, E | E2, R | R2> =>
-    Effect.catch(
-      self,
-      (e): Effect.Effect<A2, E | E2, R2> =>
-        e instanceof HabitatError && when(e) ? f(e) : Effect.fail(e),
+    Effect.catch(self, (e): Effect.Effect<A2, E | E2, R2> =>
+      e instanceof HabitatError && when(e) ? f(e) : Effect.fail(e),
     );
 
 // unless reads the host answering with the XRPC error called name as

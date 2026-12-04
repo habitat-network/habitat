@@ -118,16 +118,7 @@ export function spaceRecords(
           ),
         );
       if (!body) return undefined;
-      const parsed = schema.safeParse(body.value);
-      if (!parsed.success) {
-        return yield* new HabitatError({
-          nsid: space.getRecord.main.nsid,
-          status: 502,
-          error: "InvalidRecord",
-          message: `${body.uri} is not a valid ${schema.$type}: ${parsed.reason.message}`,
-        });
-      }
-      return parsed.value as l.InferOutput<R>;
+      return yield* parseRecord(schema, body);
     }),
 
     list: Effect.fnUntraced(function* <R extends l.RecordSchema>(
@@ -147,26 +138,7 @@ export function spaceRecords(
           })
           .pipe(Effect.map((page) => [page.records, page.cursor] as const)),
       );
-      const out: ListedRecord<l.InferOutput<R>>[] = [];
-      for (const record of records) {
-        const parsed = schema.safeParse(record.value);
-        if (parsed.success) {
-          out.push({
-            rkey: record.rkey,
-            cid: record.cid,
-            value: parsed.value as l.InferOutput<R>,
-          });
-        } else {
-          yield* Effect.logWarning("skipping an invalid record").pipe(
-            Effect.annotateLogs({
-              collection: schema.$type,
-              rkey: record.rkey,
-              reason: parsed.reason.message,
-            }),
-          );
-        }
-      }
-      return out;
+      return yield* parseRecords(schema, records);
     }),
 
     put: (schema, at, value) =>
@@ -226,6 +198,59 @@ export const createSpace = (
       body: { spaceType, policy: policy as KnownPolicy, skey },
     })
     .pipe(Effect.map((out) => out.space as SpaceRefString));
+
+// parseRecord checks a record a host answered with against its schema: one
+// that doesn't match is the host's fault, so the read fails.
+export const parseRecord = <R extends l.RecordSchema>(
+  schema: R,
+  body: { readonly uri: string; readonly value: unknown },
+): Effect.Effect<l.InferOutput<R>, HabitatError> => {
+  const parsed = schema.safeParse(body.value);
+  return parsed.success
+    ? Effect.succeed(parsed.value as l.InferOutput<R>)
+    : Effect.fail(
+        new HabitatError({
+          nsid: space.getRecord.main.nsid,
+          status: 502,
+          error: "InvalidRecord",
+          message: `${body.uri} is not a valid ${schema.$type}: ${parsed.reason.message}`,
+        }),
+      );
+};
+
+// parseRecords keeps the listed records that match the schema, and logs
+// the rest.
+export const parseRecords = Effect.fnUntraced(function* <
+  R extends l.RecordSchema,
+>(
+  schema: R,
+  records: ReadonlyArray<{
+    readonly rkey: string;
+    readonly cid: string;
+    readonly value?: unknown;
+  }>,
+) {
+  const out: ListedRecord<l.InferOutput<R>>[] = [];
+  for (const record of records) {
+    const parsed = schema.safeParse(record.value);
+    if (parsed.success) {
+      out.push({
+        rkey: record.rkey,
+        cid: record.cid,
+        value: parsed.value as l.InferOutput<R>,
+      });
+    } else {
+      yield* Effect.logWarning("skipping an invalid record").pipe(
+        Effect.annotateLogs({
+          collection: schema.$type,
+          rkey: record.rkey,
+          reason: parsed.reason.message,
+        }),
+      );
+    }
+  }
+  return out;
+});
 
 // allPages follows a listing's cursor to its end, stopping if a host
 // repeats one.
