@@ -3,9 +3,6 @@ import { org as lex } from "api";
 import { Cache, Context, Effect, Layer } from "effect";
 import * as atgrp from "internal/atgrp";
 import { Forbidden } from "@/server/effect/errors";
-import { Database } from "@/server/effect/services";
-import { Xrpc } from "@/server/xrpc/client";
-import { SpaceCredentials } from "@/server/xrpc/credential";
 import type { CallError } from "@/server/xrpc/errors";
 import { groupRecords } from "./reader";
 
@@ -49,64 +46,46 @@ export class GroupAccess extends Context.Service<
   }
 >()("app/GroupAccess") {
   // layer keeps each read for as long as the layer lives (a request; see
-  // RequestLayer in ../effect/layers.ts).
+  // RequestLayer in ../effect/layers.ts), keyed by [org, did].
   static readonly layer = Layer.effect(
     GroupAccess,
     Effect.gen(function* () {
-      const services = yield* Effect.context<
-        Database | Xrpc | SpaceCredentials
-      >();
-      const provide = <A, E>(
-        effect: Effect.Effect<A, E, Database | Xrpc | SpaceCredentials>,
-      ) => Effect.provide(effect, services);
-      const cache = <A>(lookup: (key: string) => Effect.Effect<A, CallError>) =>
-        Cache.make({ capacity: 64, lookup });
-
-      const memberships = yield* cache((key) => {
-        const [org, did] = key.split(" ") as [DidString, DidString];
-        return provide(
-          Effect.gen(function* () {
-            const records = yield* groupRecords(org, did);
-            const value = yield* records.get(lex.atgrp.membership.main, {
-              space: atgrp.membersSpace(org),
-              rkey: did,
-            });
-            if (!value) return undefined;
-            return atgrp.readMemberships([{ rkey: did, value }], [])[0];
-          }),
-        );
+      const memberships = yield* Cache.make({
+        capacity: 64,
+        lookup: Effect.fnUntraced(function* ([org, did]: Key) {
+          const value = yield* groupRecords(org, did).get(
+            lex.atgrp.membership.main,
+            { space: atgrp.membersSpace(org), rkey: did },
+          );
+          if (!value) return undefined;
+          return atgrp.readMemberships([{ rkey: did, value }], [])[0];
+        }),
       });
-      const roles = yield* cache((key) => {
-        const [org, reader] = key.split(" ") as [DidString, DidString];
-        return provide(
-          Effect.gen(function* () {
-            const records = yield* groupRecords(org, reader);
-            const list = yield* records.list(
-              lex.atgrp.role.main,
-              atgrp.membersSpace(org),
-            );
-            return list.map((r) => atgrp.readRole(r));
-          }),
-        );
+      const roles = yield* Cache.make({
+        capacity: 64,
+        lookup: Effect.fnUntraced(function* ([org, reader]: Key) {
+          const list = yield* groupRecords(org, reader).list(
+            lex.atgrp.role.main,
+            atgrp.membersSpace(org),
+          );
+          return list.map((r) => atgrp.readRole(r));
+        }),
       });
-      const rosters = yield* cache((key) => {
-        const [org, reader] = key.split(" ") as [DidString, DidString];
-        return provide(
-          Effect.gen(function* () {
-            const records = yield* groupRecords(org, reader);
-            const list = yield* records.list(
-              lex.atgrp.membership.main,
-              atgrp.membersSpace(org),
-            );
-            return atgrp.readMemberships(list, []);
-          }),
-        );
+      const rosters = yield* Cache.make({
+        capacity: 64,
+        lookup: Effect.fnUntraced(function* ([org, reader]: Key) {
+          const list = yield* groupRecords(org, reader).list(
+            lex.atgrp.membership.main,
+            atgrp.membersSpace(org),
+          );
+          return atgrp.readMemberships(list, []);
+        }),
       });
 
       const service = GroupAccess.of({
-        membership: (org, did) => Cache.get(memberships, `${org} ${did}`),
-        roles: (org, reader) => Cache.get(roles, `${org} ${reader}`),
-        roster: (org, reader) => Cache.get(rosters, `${org} ${reader}`),
+        membership: (org, did) => Cache.get(memberships, [org, did]),
+        roles: (org, reader) => Cache.get(roles, [org, reader]),
+        roster: (org, reader) => Cache.get(rosters, [org, reader]),
         access: Effect.fn("GroupAccess.access")(function* (org, did) {
           const [mine, all] = yield* Effect.all(
             [service.membership(org, did), service.roles(org, did)],
@@ -119,6 +98,8 @@ export class GroupAccess extends Context.Service<
     }),
   );
 }
+
+type Key = readonly [org: DidString, did: DidString];
 
 // GroupCapabilities are the management controls a member's roles allow,
 // read straight from the permissions their roles grant (Atmosphere Groups

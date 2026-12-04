@@ -128,8 +128,7 @@ describe("GroupAccess", () => {
 
 describe("groupRecords", () => {
   const readAbout = Effect.gen(function* () {
-    const records = yield* groupRecords(ORG, MEMBER);
-    return yield* records.get(lex.atgrp.about.main, {
+    return yield* groupRecords(ORG, MEMBER).get(lex.atgrp.about.main, {
       space: atgrp.metaSpace(ORG),
       rkey: "self",
     });

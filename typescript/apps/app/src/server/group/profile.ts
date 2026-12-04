@@ -34,9 +34,8 @@ export const readAboutRecord = Effect.fn("readAboutRecord")(function* (
   did: DidString,
   org: DidString,
 ) {
-  const records = yield* groupRecords(org, did);
   // For display only: a refused read looks like a missing space here.
-  return yield* records
+  return yield* groupRecords(org, did)
     .get(lex.atgrp.about.main, { space: atgrp.metaSpace(org), rkey: "self" })
     .pipe(catchWhen(isRefusal, () => Effect.succeed(undefined)));
 });

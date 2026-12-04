@@ -130,8 +130,7 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
     candidates,
     (org) =>
       Effect.gen(function* () {
-        const records = yield* groupRecords(org, did);
-        const record = yield* records
+        const record = yield* groupRecords(org, did)
           .get(lex.atgrp.membership.main, {
             space: atgrp.membersSpace(org),
             rkey: did,
