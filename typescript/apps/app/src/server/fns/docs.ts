@@ -41,12 +41,13 @@ import {
   type DocRole,
 } from "@/server/docs/docs.server";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
-import { currentMember } from "@/server/effect/member";
+import { currentMember } from "@/server/effect/services";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, Habitat } from "@/server/effect/services";
-import { groupMembersSpace } from "@/server/groupSpaces";
-import { getProfiles, requireConnected } from "@/server/groups";
+import { groupMembersSpace } from "@/server/group/writes";
+import { requireConnected } from "@/server/group/connection";
+import { getProfiles } from "@/server/group/profile";
 import { spaceRepo } from "@/server/pear/spaceRepo";
 
 // Docs: Chalk's collaborative documents. Each doc is its own space owned by

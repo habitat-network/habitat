@@ -8,7 +8,7 @@ import {
   provideRequestServices,
   type RequestServices,
 } from "./layers";
-import { CurrentSession } from "./member";
+import { CurrentSession } from "./services";
 
 // The bridge between TanStack Start and Effect. Server functions and server
 // routes describe their work as Effects over the app's services; runEffect

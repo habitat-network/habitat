@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { Cause, Effect, Exit, Layer } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 import { getDb } from "@/db";
 import { Forbidden } from "@/server/effect/errors";
@@ -9,10 +9,8 @@ import {
   requireAssignable,
   requireCan,
   requireCanAssignEntries,
-} from "@/server/groupAuthz";
-import { GroupSnapshots } from "@/server/groupSnapshot";
-import * as atgrp from "internal/atgrp";
-import { fakeSpaceReads } from "./fakeSpaceReads";
+} from "@/server/group/access";
+import { fakeGroupAccess } from "./fakeGroup";
 
 // The app's checks before it writes as a group for a member, through the
 // group's one session (which an admin connected).
@@ -56,20 +54,7 @@ const MEMBERSHIPS = [
 ];
 
 function run<A, E>(effect: Effect.Effect<A, E, any>) {
-  const layer = GroupSnapshots.layer.pipe(
-    Layer.provide(
-      fakeSpaceReads({
-        listRecords: (_did, _space, _repo, collection) =>
-          Effect.succeed(
-            collection === atgrp.ROLE_COLLECTION
-              ? ROLES
-              : collection === atgrp.MEMBERSHIP_COLLECTION
-                ? MEMBERSHIPS
-                : [],
-          ),
-      }),
-    ),
-  );
+  const layer = fakeGroupAccess({ roles: ROLES, memberships: MEMBERSHIPS });
   return Effect.runPromiseExit(
     effect.pipe(
       Effect.provide(layer),

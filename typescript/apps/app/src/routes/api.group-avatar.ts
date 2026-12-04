@@ -3,14 +3,15 @@ import { isValidDid, type DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { AVATAR_MAX_BYTES, groupAvatarUrl } from "@/lib/groupAvatar";
 import { BadRequest, HabitatError } from "@/server/effect/errors";
-import { currentMember, requireOrg } from "@/server/effect/member";
+import { currentMember } from "@/server/effect/services";
+import { requireOrg } from "@/server/group/gate";
 import { runHandler } from "@/server/effect/run";
 import {
   clearGroupAvatar,
   readGroupAvatar,
   setGroupAvatar,
 } from "@/server/groupAvatar";
-import { requireConnected } from "@/server/groups";
+import { requireConnected } from "@/server/group/connection";
 
 // A group's avatar (see ../server/groupAvatar.ts).
 //

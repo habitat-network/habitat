@@ -6,7 +6,8 @@ import { deleteFileRecord } from "@/server/files/files.server";
 import { NotFound } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { Database } from "@/server/effect/services";
-import { getProfiles, requireConnected } from "@/server/groups";
+import { requireConnected } from "@/server/group/connection";
+import { getProfiles } from "@/server/group/profile";
 
 // Files: Drop's shared file bucket. Each uploaded file is its own group
 // space (type network.habitat.drop, readable by every member) holding one

@@ -3,7 +3,7 @@ import { Cause, Effect, Exit, Layer } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
 import * as atgrp from "internal/atgrp";
 import { getDb } from "@/db";
-import { avatarProblem, groupAvatarUrl, imageType } from "@/lib/groupAvatar";
+import { avatarProblem, imageType } from "@/lib/groupAvatar";
 import { BadRequest, Forbidden, HabitatError } from "@/server/effect/errors";
 import {
   Database,
@@ -15,8 +15,9 @@ import {
   readGroupAvatar,
   setGroupAvatar,
 } from "@/server/groupAvatar";
-import { readGroupProfile } from "@/server/groups";
-import { GroupSnapshots } from "@/server/groupSnapshot";
+import { Xrpc } from "@/server/xrpc/client";
+import { bodyOf, FakePear, fakeGroupAccess } from "./fakeGroup";
+import { fakeTransport } from "./fakeTransport";
 import { fakeSpaceReads } from "./fakeSpaceReads";
 
 // Setting and clearing a group's avatar: an image blob in its about record,
@@ -66,7 +67,10 @@ const MEMBERSHIPS = [
 // What the group's host holds and was asked to do, per test.
 let about: Record<string, unknown> | undefined;
 let uploads: { did: string; mimeType: string; bytes: number }[];
-let writes: { did: string; body: Record<string, unknown> }[];
+let pear: FakePear;
+// writes are the records written through pear: as whom, and the body.
+const writes = () =>
+  pear.requests.map((r) => ({ did: r.did, body: bodyOf(r) }));
 let blobs: Map<string, Uint8Array>;
 
 beforeEach(() => {
@@ -76,7 +80,7 @@ beforeEach(() => {
     description: "We grow things",
   };
   uploads = [];
-  writes = [];
+  pear = new FakePear();
   blobs = new Map();
 });
 
@@ -88,23 +92,12 @@ const habitat = {
       cid: CID,
     });
   },
-  xrpc: (did: string, _method: unknown, options?: { body?: unknown }) => {
-    writes.push({ did, body: options?.body as Record<string, unknown> });
-    return Effect.succeed({ uri: "at://x", cid: CID });
-  },
 } as unknown as HabitatService;
 
 const reads = fakeSpaceReads({
   getRecord: (_did, _space, _repo, collection) =>
     Effect.succeed(collection === atgrp.ABOUT_COLLECTION ? about : undefined),
-  listRecords: (_did, _space, _repo, collection) =>
-    Effect.succeed(
-      collection === atgrp.ROLE_COLLECTION
-        ? ROLES
-        : collection === atgrp.MEMBERSHIP_COLLECTION
-          ? MEMBERSHIPS
-          : [],
-    ),
+  listRecords: () => Effect.succeed([]),
   getBlob: (_did, space, repo, cid) =>
     space === atgrp.metaSpace(ORG) && repo === ORG && blobs.has(cid)
       ? Effect.succeed(blobs.get(cid)!)
@@ -119,9 +112,10 @@ const reads = fakeSpaceReads({
 
 function run<A, E>(effect: Effect.Effect<A, E, any>) {
   const layer = Layer.mergeAll(
-    GroupSnapshots.layer.pipe(Layer.provide(reads)),
+    fakeGroupAccess({ roles: ROLES, memberships: MEMBERSHIPS }),
     reads,
     Layer.succeed(Habitat, habitat),
+    Xrpc.layer.pipe(Layer.provide(fakeTransport((req) => pear.handle(req)))),
   );
   return Effect.runPromiseExit(
     effect.pipe(
@@ -169,7 +163,7 @@ describe("setGroupAvatar", () => {
     expect(uploads).toEqual([
       { did: ORG, mimeType: "image/png", bytes: PNG.byteLength },
     ]);
-    expect(writes).toEqual([
+    expect(writes()).toEqual([
       {
         did: ORG,
         body: {
@@ -197,7 +191,7 @@ describe("setGroupAvatar", () => {
     const exit = await run(setGroupAvatar(MEMBER, ORG, PNG));
     expect(failure(exit)).toBeInstanceOf(Forbidden);
     expect(uploads).toEqual([]);
-    expect(writes).toEqual([]);
+    expect(writes()).toEqual([]);
   });
 
   it("refuses a file that isn't a PNG, JPEG or WebP image", async () => {
@@ -220,7 +214,7 @@ describe("clearGroupAvatar", () => {
     about = { ...about, avatar: blobRef(OLD_CID) };
     const exit = await run(clearGroupAvatar(ADMIN, ORG));
     expect(Exit.isSuccess(exit)).toBe(true);
-    expect(writes.map((w) => w.body.record)).toEqual([
+    expect(writes().map((w) => w.body.record)).toEqual([
       {
         $type: atgrp.ABOUT_COLLECTION,
         displayName: "Gardeners",
@@ -231,14 +225,14 @@ describe("clearGroupAvatar", () => {
 
   it("writes nothing when there's no avatar", async () => {
     expect(Exit.isSuccess(await run(clearGroupAvatar(ADMIN, ORG)))).toBe(true);
-    expect(writes).toEqual([]);
+    expect(writes()).toEqual([]);
   });
 
   it("refuses a member whose roles can't edit the profile", async () => {
     about = { ...about, avatar: blobRef(OLD_CID) };
     const exit = await run(clearGroupAvatar(MEMBER, ORG));
     expect(failure(exit)).toBeInstanceOf(Forbidden);
-    expect(writes).toEqual([]);
+    expect(writes()).toEqual([]);
   });
 });
 
@@ -256,24 +250,5 @@ describe("readGroupAvatar", () => {
     blobs.set(CID, GIF);
     const exit = await run(readGroupAvatar(MEMBER, ORG, CID));
     expect(failure(exit)).toBeInstanceOf(BadRequest);
-  });
-});
-
-describe("readGroupProfile", () => {
-  it("links the avatar the about record names", async () => {
-    about = { ...about, avatar: blobRef(OLD_CID) };
-    const exit = await run(readGroupProfile(MEMBER, ORG));
-    expect(exit).toMatchObject({
-      _tag: "Success",
-      value: { avatarUrl: groupAvatarUrl(ORG, OLD_CID) },
-    });
-  });
-
-  it("has no avatar when the record names none", async () => {
-    const exit = await run(readGroupProfile(MEMBER, ORG));
-    expect(exit).toMatchObject({
-      _tag: "Success",
-      value: { avatarUrl: null },
-    });
   });
 });

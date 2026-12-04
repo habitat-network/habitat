@@ -18,8 +18,9 @@ import {
 import { BadRequest, NotFound } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { AppEnv, Database, Habitat } from "@/server/effect/services";
-import { createGroupSpace } from "@/server/groupSpaces";
-import { getProfiles, requireConnected } from "@/server/groups";
+import { createGroupSpace } from "@/server/group/writes";
+import { requireConnected } from "@/server/group/connection";
+import { getProfiles } from "@/server/group/profile";
 
 // Apps: code a member uploads, which the app runs in a sandboxed Dynamic
 // Worker at its own URL (src/server/apps/runner.ts). Each app is its own

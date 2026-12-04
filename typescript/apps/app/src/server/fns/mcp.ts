@@ -2,12 +2,15 @@ import { createServerFn } from "@tanstack/react-start";
 import { network } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
-import { currentMember } from "@/server/effect/member";
+import { currentMember } from "@/server/effect/services";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Habitat } from "@/server/effect/services";
-import { viaGroup } from "@/server/groups";
 import { orgMcpUrl } from "@/server/mcp";
+
+// viaGroup proxies a call to the group's #atgrp service, as the Habitat shim
+// takes it. Task 6 of the app refactor moves these calls to Xrpc.
+const viaGroup = (org: string) => ({ proxy: org });
 
 // MCP servers: the tools members' agents can call inside the group, served
 // through pear's MCP gateway. Adding, editing and removing a server needs a

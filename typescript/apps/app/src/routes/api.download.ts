@@ -3,7 +3,7 @@ import type { DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { fileByUri } from "@/db";
 import { BadRequest, HabitatError, NotFound } from "@/server/effect/errors";
-import { requireOrg } from "@/server/effect/member";
+import { requireOrg } from "@/server/group/gate";
 import { runHandler } from "@/server/effect/run";
 import { Database, messageOf } from "@/server/effect/services";
 import { readSpaceBlob } from "@/server/blobs";

@@ -3,26 +3,32 @@ import {
   currentDatetimeString,
   SpaceRef,
   type DidString,
+  type NsidString,
   type SpaceRefString,
 } from "@atproto/syntax";
 import * as api from "api";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
-import { Habitat } from "./effect/services";
-import { viaGroup } from "./groups";
-import { spaceRepo, unless } from "./pear/spaceRepo";
+import { Xrpc } from "@/server/xrpc/client";
+import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
+import { groupHostService } from "@/server/xrpc/routes";
 
 // Writes to an org.atgrp group. The group's own records (its about, roles,
 // memberships, and the invites it sends) are written as the group, through
 // its one session in this app, which an admin connected. That session
 // serves every member, so a caller checks first that the member asking may
-// make the write (see groupAuthz.ts); pear checks it again against the
+// make the write (see ./access.ts); pear checks it again against the
 // connecting admin's roles. A member's own records (their confirmation,
-// their inbox) are written as the member.
+// their inbox) are written as the member. Joining and leaving are the group
+// host's own methods, proxied there by the member's PDS.
 
 // groupRepo is the group's own repo, written through its session.
 const groupRepo = (org: DidString) =>
-  Habitat.pipe(Effect.map((h) => spaceRepo(h, org)));
+  Xrpc.useSync((xrpc) => spaceRecords(xrpc.asGroup(org)));
+
+// memberRepo is the member's own repo, written through their session.
+const memberRepo = (did: DidString) =>
+  Xrpc.useSync((xrpc) => spaceRecords(xrpc.asUser(did)));
 
 // putGroupRecord creates or replaces one of the group's records.
 export const putGroupRecord = Effect.fn("putGroupRecord")(function* <
@@ -39,7 +45,7 @@ export const putGroupRecord = Effect.fn("putGroupRecord")(function* <
 });
 
 // writeInvite writes the group's invite into invitee's inbox, under a key
-// pear picks.
+// pear picks. The group can write there but never read it back.
 export const writeInvite = Effect.fn("writeInvite")(function* (
   org: DidString,
   invitee: string,
@@ -55,11 +61,11 @@ export const writeInvite = Effect.fn("writeInvite")(function* (
 export const deleteGroupRecord = Effect.fn("deleteGroupRecord")(function* (
   org: DidString,
   space: SpaceRefString,
-  schema: l.RecordSchema,
+  schema: { readonly $type: NsidString },
   rkey: string,
 ) {
   const repo = yield* groupRepo(org);
-  yield* repo.delete(schema, { space, rkey }).pipe(unless("RecordNotFound"));
+  yield* repo.delete(schema, { space, rkey });
 });
 
 // clearGroupRecords deletes every record the group holds in a space it can't
@@ -70,20 +76,40 @@ export const clearGroupRecords = Effect.fn("clearGroupRecords")(function* (
   space: SpaceRefString,
 ) {
   const repo = yield* groupRepo(org);
-  yield* repo.clear(space).pipe(unless("SpaceNotFound"));
+  yield* repo.clear(space);
 });
+
+// createGroupSpace creates a space of spaceType owned by org, with the
+// group's own session. Its policy grants the group's member role read.
+export const createGroupSpace = Effect.fn("createGroupSpace")(function* (
+  org: DidString,
+  spaceType: NsidString,
+) {
+  const xrpc = yield* Xrpc;
+  return yield* createSpace(xrpc.asGroup(org), spaceType, {
+    $type: "org.atgrp.policy",
+    grants: [{ role: atgrp.MEMBER_ROLE, read: true }],
+  });
+});
+
+// groupMembersSpace is the space whose readers are everyone in the group:
+// naming it as a spaceRelation's subject, with subjectRole reader, shares a
+// space with the whole group (see internal/perms CheckUserHasSpaceRole).
+export function groupMembersSpace(org: string): SpaceRefString {
+  return atgrp.membersSpace(org);
+}
 
 // ensureInbox creates the member's org.atgrp inbox, where groups write their
 // invites: anyone may write to it and only the member may read it. One that
 // already exists is left as it is.
 export const ensureInbox = Effect.fn("ensureInbox")(function* (did: DidString) {
-  yield* spaceRepo(yield* Habitat, did)
-    .createSpace(
-      atgrp.INBOX_SPACE_TYPE,
-      { $type: "com.atproto.memberspace.policy", publicWrite: true },
-      "self",
-    )
-    .pipe(unless("SpaceAlreadyExists"));
+  const xrpc = yield* Xrpc;
+  yield* createSpace(
+    xrpc.asUser(did),
+    atgrp.INBOX_SPACE_TYPE,
+    { $type: "com.atproto.memberspace.policy", publicWrite: true },
+    "self",
+  ).pipe(Effect.asVoid, unless("SpaceAlreadyExists"));
 });
 
 // confirm writes the member's confirmation of their membership in org, which
@@ -92,7 +118,8 @@ export const confirm = Effect.fn("confirm")(function* (
   did: DidString,
   org: string,
 ) {
-  yield* spaceRepo(yield* Habitat, did).put(
+  const repo = yield* memberRepo(did);
+  yield* repo.put(
     api.org.atgrp.confirmation.main,
     { space: atgrp.membersSpace(org), rkey: "self" },
     { createdAt: currentDatetimeString() },
@@ -104,49 +131,47 @@ export const unconfirm = Effect.fn("unconfirm")(function* (
   did: DidString,
   org: string,
 ) {
-  yield* spaceRepo(yield* Habitat, did)
-    .delete(api.org.atgrp.confirmation.main, {
-      space: atgrp.membersSpace(org),
-      rkey: "self",
-    })
-    .pipe(unless("RecordNotFound"));
+  const repo = yield* memberRepo(did);
+  yield* repo.delete(api.org.atgrp.confirmation.main, {
+    space: atgrp.membersSpace(org),
+    rkey: "self",
+  });
 });
 
-// joinAtgrp redeems an invite in the member's inbox (org.atgrp.requestJoin,
-// which pear answers with service auth) and confirms the membership it
-// creates.
-export const joinAtgrp = Effect.fn("joinAtgrp")(function* (
+// joinGroup redeems an invite in the member's inbox (org.atgrp.requestJoin,
+// served by the group host) and confirms the membership it creates.
+export const joinGroup = Effect.fn("joinGroup")(function* (
   did: DidString,
   org: DidString,
   inviteRkey: string,
 ) {
-  const habitat = yield* Habitat;
+  const xrpc = yield* Xrpc;
+  const host = yield* groupHostService;
   const invite = SpaceRef.parse(atgrp.inboxSpace(did)).recordUri(
     org,
     api.org.atgrp.invite.$nsid,
     inviteRkey,
   );
-  yield* habitat.xrpc(
-    did,
-    api.org.atgrp.requestJoin.main,
-    { body: { group: org, invite: invite.toString() } },
-    viaGroup(org),
-  );
+  yield* xrpc
+    .asUser(did)
+    .proxyTo(host)
+    .call(api.org.atgrp.requestJoin.main, {
+      body: { group: org, invite: invite.toString() },
+    });
   yield* confirm(did, org);
 });
 
-// leaveAtgrp deletes the member's membership (org.atgrp.leaveGroup), then
-// their confirmation.
-export const leaveAtgrp = Effect.fn("leaveAtgrp")(function* (
+// leaveGroup deletes the member's membership (org.atgrp.leaveGroup, served
+// by the group host), then their confirmation.
+export const leaveGroup = Effect.fn("leaveGroup")(function* (
   did: DidString,
   org: DidString,
 ) {
-  const habitat = yield* Habitat;
-  yield* habitat.xrpc(
-    did,
-    api.org.atgrp.leaveGroup.main,
-    { body: { group: org } },
-    viaGroup(org),
-  );
+  const xrpc = yield* Xrpc;
+  const host = yield* groupHostService;
+  yield* xrpc
+    .asUser(did)
+    .proxyTo(host)
+    .call(api.org.atgrp.leaveGroup.main, { body: { group: org } });
   yield* unconfirm(did, org);
 });

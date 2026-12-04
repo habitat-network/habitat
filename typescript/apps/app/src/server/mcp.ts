@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { requireOrg } from "@/server/effect/member";
+import { requireOrg } from "@/server/group/gate";
 import { AppEnv } from "@/server/effect/services";
 
 // orgMcpUrl is the org's MCP endpoint on the Habitat instance (pear's

@@ -18,7 +18,8 @@ import { createOAuthClient } from "@/server/oauth";
 import { Xrpc } from "@/server/xrpc/client";
 import { groupHostService } from "@/server/xrpc/routes";
 import { PdsTransport } from "@/server/xrpc/transport";
-import { HabitatError, messageOf, SessionExpired } from "./errors";
+import type { AppSessionData } from "@/server/session";
+import { HabitatError, messageOf, NotSignedIn, SessionExpired } from "./errors";
 
 export { messageOf };
 
@@ -389,3 +390,22 @@ export function toHabitatError(
   }
   return new HabitatError({ nsid, status: 0, message: messageOf(cause) });
 }
+
+// CurrentSession is the request's session cookie: what runEffect (./run.ts)
+// reads off the request before running a server function's Effect.
+export class CurrentSession extends Context.Service<
+  CurrentSession,
+  {
+    readonly data: AppSessionData;
+    readonly update: (patch: Partial<AppSessionData>) => Effect.Effect<void>;
+    readonly clear: Effect.Effect<void>;
+  }
+>()("app/CurrentSession") {}
+
+// currentMember is the signed-in member's DID, failing with NotSignedIn when
+// the request has no session.
+export const currentMember = Effect.gen(function* () {
+  const session = yield* CurrentSession;
+  if (!session.data.did) return yield* new NotSignedIn();
+  return session.data.did as DidString;
+});
