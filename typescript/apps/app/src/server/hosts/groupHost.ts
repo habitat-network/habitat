@@ -20,21 +20,14 @@ import { PdsSession, type HostRequest, type SessionStatus } from "./pdsSession";
 // outbound socket is what keeps the object resident meanwhile. It replaced
 // OrgStream: same objects.
 //
-// The cursor lives in a SQL table rather than under a KV key, so it can be
-// read and edited in the dashboard's Data Studio, which is making KV data
-// read-only. Cursors saved under the old KV key are dropped rather than
-// carried over: the stream replays from 0, which the sinks handle (they're
-// idempotent), and the replay re-indexes everything in the at:space/ form.
+// The cursor's key is versioned. Bumping it makes every group's stream replay
+// from 0, which the sinks handle (they're idempotent). v2 re-indexed every
+// record in the at:space/ form, after rows still in the spaces alpha's
+// at://{did}/space/... form were deleted from D1. The previous key is
+// deleted so it doesn't linger.
 
-const LEGACY_CURSOR_KEY = "cursor";
-
-// The cursor is the one row of stream_cursor.
-const CursorTable = {
-  create:
-    "CREATE TABLE IF NOT EXISTS stream_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL)",
-  get: "SELECT seq FROM stream_cursor WHERE id = 1",
-  set: "INSERT INTO stream_cursor (id, seq) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET seq = excluded.seq",
-} as const;
+const CURSOR_KEY = "cursor:v2";
+const PREVIOUS_CURSOR_KEY = "cursor";
 
 // A stream that is running or starting.
 interface Run {
@@ -59,22 +52,9 @@ export class GroupHost extends DurableObject<Env> {
       deleteConnectedOrg(getDb(env), did),
     );
     this.run = objectRuntime(env);
-    const storage = ctx.storage;
-    void ctx.blockConcurrencyWhile(async () => {
-      storage.sql.exec(CursorTable.create);
-      await storage.delete(LEGACY_CURSOR_KEY);
-    });
-  }
-
-  private getCursor(): number | undefined {
-    const [row] = this.ctx.storage.sql
-      .exec<{ seq: number }>(CursorTable.get)
-      .toArray();
-    return row?.seq;
-  }
-
-  private setCursor(seq: number): void {
-    this.ctx.storage.sql.exec(CursorTable.set, seq);
+    void ctx.blockConcurrencyWhile(() =>
+      ctx.storage.delete(PREVIOUS_CURSOR_KEY),
+    );
   }
 
   send(req: HostRequest): Promise<Response> {
@@ -134,7 +114,7 @@ export class GroupHost extends DurableObject<Env> {
 
   // cursor is the seq the stream resumes from, for diagnostics and tests.
   async cursor(): Promise<number | undefined> {
-    return this.getCursor();
+    return this.ctx.storage.get<number>(CURSOR_KEY);
   }
 
   // isRunning reports whether a stream is open, for tests.
@@ -157,9 +137,8 @@ export class GroupHost extends DurableObject<Env> {
   // reconnected.
   private start(): Run {
     const { env, did, lastUsed } = this;
+    const storage = this.ctx.storage;
     const session = this.session;
-    const getCursor = () => this.getCursor();
-    const setCursor = (seq: number) => this.setCursor(seq);
     const runner = Deferred.makeUnsafe<RunnerClient>();
     const program = Effect.gen(function* () {
       // Loaded here rather than at the top so the Worker entry (which
@@ -175,8 +154,8 @@ export class GroupHost extends DurableObject<Env> {
         fetch: (input, init) => session.fetch(input, init),
         indexer: appIndexer(env),
         cursor: {
-          get: async () => getCursor(),
-          set: async (seq) => setCursor(seq),
+          get: () => storage.get<number>(CURSOR_KEY),
+          set: (seq) => storage.put(CURSOR_KEY, seq),
         },
         lastUsed,
         runner,
