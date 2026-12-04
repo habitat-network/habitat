@@ -20,11 +20,7 @@ import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { Database } from "@/server/effect/services";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
-import {
-  DOCS_SPACE_TYPE,
-  groupAtHost,
-  RELATION_SPACE_POLICY,
-} from "./docs.server";
+import { DOCS_SPACE_TYPE, RELATION_SPACE_POLICY } from "./docs.server";
 
 // memberRecords is the member's own repo: their comments and replies.
 const memberRecords = (did: DidString) =>
@@ -140,7 +136,7 @@ export const ensureCommentsSpace = Effect.fn("docs.ensureCommentsSpace")(
     const spaceUri = commentsSpaceUri(docId);
     if (!doc || !spaceUri) return undefined;
     const xrpc = yield* Xrpc;
-    const group = yield* groupAtHost(ownerDid);
+    const group = (yield* Xrpc).asGroup(ownerDid).atHost;
 
     // Already exists is the common case on every call after the first.
     yield* createSpace(

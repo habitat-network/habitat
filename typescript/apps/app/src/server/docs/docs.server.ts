@@ -8,7 +8,6 @@ import { Effect } from "effect";
 import { isRefusal } from "@/server/effect/errors";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace } from "@/server/xrpc/records";
-import { groupHostService } from "@/server/xrpc/routes";
 import { commentsSpaceUri } from "./comments.server";
 
 // Server-only helpers for docs: creating doc spaces, resolving a member's
@@ -24,16 +23,6 @@ export const RELATION_SPACE_POLICY = {
 export const CRDT_COLLECTION = "network.habitat.docs.crdt";
 
 const relationship = network.habitat.relationship;
-
-// groupAtHost is the group's session calling the group host: grants on a
-// doc are written and listed by the group, which owns the doc's spaces.
-// Every relationship call names the space, and so the group.
-export const groupAtHost = Effect.fn("docs.groupAtHost")(function* (
-  org: DidString,
-) {
-  const xrpc = yield* Xrpc;
-  return xrpc.asGroup(org).proxyTo(yield* groupHostService);
-});
 
 // createDocSpace creates the underlying space for a new doc in org, as the
 // group, with the session an admin connected. Access comes from the doc's
@@ -67,8 +56,7 @@ const checkRelation = Effect.fn("docs.checkRelation")(function* (
   const xrpc = yield* Xrpc;
   return yield* xrpc
     .asUser(did)
-    .proxyTo(yield* groupHostService)
-    .call(relationship.checkUserRelation.main, {
+    .atHost.call(relationship.checkUserRelation.main, {
       params: { subject: did, relation, space },
     })
     .pipe(
@@ -146,7 +134,7 @@ export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
   space: SpaceRefString,
   filter: { subjectDid?: DidString; relation?: string } = {},
 ) {
-  const group = yield* groupAtHost(org);
+  const group = (yield* Xrpc).asGroup(org).atHost;
   return yield* group
     .call(relationship.listRelations.main, {
       params: { space, subjectType: "user", ...filter },
@@ -185,7 +173,7 @@ export const deleteUserGrant = Effect.fn("docs.deleteUserGrant")(function* (
 ) {
   const [relation] = yield* listUserGrants(org, space, { subjectDid });
   if (!relation) return undefined;
-  const group = yield* groupAtHost(org);
+  const group = (yield* Xrpc).asGroup(org).atHost;
   yield* group.call(relationship.deleteRelation.main, {
     body: { uri: relation.uri },
   });

@@ -4,6 +4,7 @@
 // answers the hosts' status check; by default each host reports a session.
 
 import { Effect, Layer } from "effect";
+import { AppEnv } from "@/server/effect/services";
 import { PdsTransport } from "@/server/xrpc/transport";
 import type { PdsHost } from "@/server/xrpc/transport";
 import type { SessionExpired } from "@/server/xrpc/errors";
@@ -22,13 +23,17 @@ export function fakeTransport(
     did: string,
   ) => Effect.Effect<{ issuer?: string }, SessionExpired> = () =>
     Effect.succeed({ issuer: "https://pds.test" }),
-): Layer.Layer<PdsTransport> {
+): Layer.Layer<PdsTransport | AppEnv> {
   const host = (as: "user" | "group", did: string): PdsHost => ({
     fetch: async (path, init) => handler({ as, did, path, init }),
     status: status(as, did),
   });
-  return Layer.succeed(PdsTransport, {
-    user: (did) => host("user", did),
-    group: (org) => host("group", org),
-  });
+  // AppEnv comes along: Xrpc reads the group host's address from it.
+  return Layer.merge(
+    Layer.succeed(PdsTransport, {
+      user: (did) => host("user", did),
+      group: (org) => host("group", org),
+    }),
+    AppEnv.layer,
+  );
 }

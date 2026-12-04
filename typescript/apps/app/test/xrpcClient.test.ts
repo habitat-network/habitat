@@ -5,7 +5,6 @@ import * as atgrp from "internal/atgrp";
 import { com, network } from "api";
 import { SessionExpired } from "@/server/xrpc/errors";
 import { Xrpc } from "@/server/xrpc/client";
-import { groupHostService } from "@/server/xrpc/routes";
 import { AppEnv } from "@/server/effect/services";
 import { HabitatError } from "@/server/effect/errors";
 import { fakeTransport, type FakeRequest } from "./fakeTransport";
@@ -75,15 +74,14 @@ describe("Xrpc", () => {
   });
 
   it.effect(
-    "proxyTo sets Atproto-Proxy and leaves the original client unproxied",
+    "atHost sets Atproto-Proxy to the group host and leaves the original client unproxied",
     () => {
       const seen: FakeRequest[] = [];
       return Effect.gen(function* () {
         const xrpc = yield* Xrpc;
-        const service = yield* groupHostService;
-        assert.strictEqual(service, "did:web:pear.habitat.network#atgrp");
+        const service = "did:web:pear.habitat.network#atgrp";
         const user = xrpc.asUser(USER);
-        const proxied = user.proxyTo(service);
+        const proxied = user.atHost;
         yield* proxied.call(listSpaces, { params: {} });
         yield* user.call(listSpaces, { params: {} });
         assert.strictEqual(proxyHeader(seen[0]), service);
@@ -115,10 +113,7 @@ describe("Xrpc", () => {
     Effect.gen(function* () {
       const xrpc = yield* Xrpc;
       const error = yield* Effect.flip(
-        xrpc
-          .asUser(USER)
-          .proxyTo(yield* groupHostService)
-          .call(listSpaces, { params: {} }),
+        xrpc.asUser(USER).atHost.call(listSpaces, { params: {} }),
       );
       assert.strictEqual(error._tag, "HabitatError");
       assert.instanceOf(error, HabitatError);
@@ -147,10 +142,7 @@ describe("Xrpc", () => {
       Effect.gen(function* () {
         const xrpc = yield* Xrpc;
         const error = yield* Effect.flip(
-          xrpc
-            .asUser(USER)
-            .proxyTo(yield* groupHostService)
-            .call(listSpaces, { params: {} }),
+          xrpc.asUser(USER).atHost.call(listSpaces, { params: {} }),
         );
         assert.strictEqual(error._tag, "SessionExpired");
         assert.instanceOf(error, SessionExpired);
@@ -180,7 +172,7 @@ describe("Xrpc", () => {
   );
 
   it.effect(
-    "a network.habitat method on asUser without proxyTo is a defect",
+    "a network.habitat method on asUser without atHost is a defect",
     () => {
       let sent = 0;
       return Effect.gen(function* () {
@@ -193,7 +185,7 @@ describe("Xrpc", () => {
         assert.isTrue(Exit.isFailure(exit));
         if (Exit.isFailure(exit)) {
           assert.isTrue(Cause.hasDies(exit.cause));
-          assert.include(Cause.pretty(exit.cause), "proxyTo");
+          assert.include(Cause.pretty(exit.cause), ".atHost");
         }
         assert.strictEqual(sent, 0);
       }).pipe((e) =>
@@ -205,7 +197,7 @@ describe("Xrpc", () => {
     },
   );
 
-  it.effect("asGroup may call a network.habitat method without proxyTo", () =>
+  it.effect("asGroup may call a network.habitat method without atHost", () =>
     Effect.gen(function* () {
       const xrpc = yield* Xrpc;
       const body = yield* xrpc
@@ -235,9 +227,7 @@ describe("Xrpc", () => {
         const user = xrpc.asUser(USER);
         const ref = yield* user.uploadBlob(bytes, "image/png");
         assert.strictEqual(ref.mimeType, "image/png");
-        yield* user
-          .proxyTo(yield* groupHostService)
-          .uploadBlob(bytes, "image/png");
+        yield* user.atHost.uploadBlob(bytes, "image/png");
         assert.strictEqual(seen.length, 2);
         for (const req of seen) {
           assert.strictEqual(req.as, "user");

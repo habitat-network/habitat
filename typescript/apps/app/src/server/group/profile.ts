@@ -8,7 +8,6 @@ import { groupAvatarUrl } from "@/lib/groupAvatar";
 import { Database } from "@/server/effect/services";
 import { Xrpc } from "@/server/xrpc/client";
 import { ifReadable } from "@/server/xrpc/records";
-import { groupHostService } from "@/server/xrpc/routes";
 import { GroupAccess } from "./access";
 import { groupRecords } from "./reader";
 
@@ -160,7 +159,7 @@ export const getProfiles = Effect.fn("getProfiles")(function* (
   const unique = [...new Set(dids)];
   if (unique.length === 0) return profiles;
   const xrpc = yield* Xrpc;
-  const client = xrpc.asUser(did).proxyTo(yield* groupHostService);
+  const client = xrpc.asUser(did).atHost;
   const batches: string[][] = [];
   for (let i = 0; i < unique.length; i += MAX_PROFILES_PER_CALL) {
     batches.push(unique.slice(i, i + MAX_PROFILES_PER_CALL));

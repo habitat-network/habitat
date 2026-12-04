@@ -6,7 +6,6 @@ import { Effect, Layer } from "effect";
 import * as atgrp from "internal/atgrp";
 import { AppEnv } from "@/server/effect/services";
 import { listInboxInvites } from "@/server/group/invites";
-import { gateway } from "@/server/mcp";
 import { Xrpc, type XrpcClient } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { bodyOf, FakePear, nsidOf } from "./fakeGroup";
@@ -33,7 +32,7 @@ describe("MCP calls", () => {
             })
           : undefined;
       yield* Effect.gen(function* () {
-        const mcp = yield* gateway(MEMBER);
+        const mcp = (yield* Xrpc).asUser(MEMBER).atHost;
         yield* mcp.call(network.habitat.mcp.addServer.main, {
           body: { org: ORG, name: "Docs", authType: "manual" },
         });

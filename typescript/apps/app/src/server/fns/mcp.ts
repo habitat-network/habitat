@@ -6,9 +6,8 @@ import { currentMember } from "@/server/effect/services";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv } from "@/server/effect/services";
-import { gateway, orgMcpUrl } from "@/server/mcp";
+import { orgMcpUrl } from "@/server/mcp";
 import { Xrpc } from "@/server/xrpc/client";
-import { groupHostService } from "@/server/xrpc/routes";
 
 // MCP servers: the tools members' agents can call inside the group, served
 // through pear's MCP gateway. Adding, editing and removing a server needs a
@@ -46,7 +45,7 @@ export const listMcpServers = createServerFn({ method: "GET" })
   .handler(
     orgFn("mcp.list", ({ did, org }) =>
       Effect.gen(function* () {
-        const mcp = yield* gateway(did);
+        const mcp = (yield* Xrpc).asUser(did).atHost;
         const { servers } = yield* mcp.call(
           network.habitat.mcp.listServers.main,
           { params: { org } },
@@ -87,7 +86,7 @@ export const addMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.add", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const mcp = yield* gateway(did);
+        const mcp = (yield* Xrpc).asUser(did).atHost;
         const { org: _org, url, ...input } = data;
         const { server } = yield* mcp.call(network.habitat.mcp.addServer.main, {
           body: { org, ...input, url: url as Uri | undefined },
@@ -109,7 +108,7 @@ export const updateMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.update", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const mcp = yield* gateway(did);
+        const mcp = (yield* Xrpc).asUser(did).atHost;
         const { server } = yield* mcp.call(
           network.habitat.mcp.updateServer.main,
           {
@@ -131,7 +130,7 @@ export const removeMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.remove", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const mcp = yield* gateway(did);
+        const mcp = (yield* Xrpc).asUser(did).atHost;
         yield* mcp.call(network.habitat.mcp.removeServer.main, {
           body: { org, id: data.id },
         });
@@ -150,7 +149,7 @@ export const connectMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.connect", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const mcp = yield* gateway(did);
+        const mcp = (yield* Xrpc).asUser(did).atHost;
         const out = yield* mcp.call(
           network.habitat.mcp.startAuthorization.main,
           { body: { org, id: data.id, token: data.token } },
@@ -189,7 +188,7 @@ export const disconnectMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.disconnect", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const mcp = yield* gateway(did);
+        const mcp = (yield* Xrpc).asUser(did).atHost;
         yield* mcp.call(network.habitat.mcp.disconnectServer.main, {
           body: { org, id: data.id },
         });
@@ -216,7 +215,7 @@ export const listMcpTools = createServerFn({ method: "GET" })
   .handler(
     orgFn("mcp.tools", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const mcp = yield* gateway(did);
+        const mcp = (yield* Xrpc).asUser(did).atHost;
         const out = yield* mcp.call(network.habitat.mcp.debug.main, {
           body: { org, id: data.id, method: "tools/list" },
         });
@@ -258,7 +257,7 @@ export const searchGroup = createServerFn({ method: "POST" })
   .handler(
     orgFn("search.query", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const mcp = yield* gateway(did);
+        const mcp = (yield* Xrpc).asUser(did).atHost;
         const page = yield* mcp.call(network.habitat.mcp.search.main, {
           validateResponse: false,
           body: data.cursor
@@ -308,8 +307,7 @@ export const listConnectedApps = createServerFn({ method: "GET" }).handler(() =>
         return [];
       const { apps } = yield* xrpc
         .asUser(did)
-        .proxyTo(yield* groupHostService)
-        .call(network.habitat.listConnectedApps.main);
+        .atHost.call(network.habitat.listConnectedApps.main);
       return apps;
     }),
   ),

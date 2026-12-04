@@ -29,7 +29,9 @@ function run<A>(
           ? Effect.succeed({ allowed: answer })
           : Effect.fail(answer);
       },
-      proxyTo: (service: string) => client(as, did, service),
+      get atHost() {
+        return client(as, did, "host");
+      },
     }) as unknown as XrpcClient;
   const xrpc = Xrpc.of({
     asUser: (did) => client("user", did),
@@ -70,7 +72,7 @@ describe("hasDocAccess", () => {
   it("asks the group host as the member", async () => {
     await run(hasDocAccess(MEMBER, DOC), true);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatch(/^user did:plc:alice did:web:.*#atgrp$/);
+    expect(calls[0]).toBe("user did:plc:alice host");
   });
 
   it("answers what pear answers", async () => {

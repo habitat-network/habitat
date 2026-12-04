@@ -11,7 +11,6 @@ import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
-import { groupHostService } from "@/server/xrpc/routes";
 
 // Writes to an org.atgrp group. The group's own records (its about, roles,
 // memberships, and the invites it sends) are written as the group, through
@@ -146,18 +145,14 @@ export const joinGroup = Effect.fn("joinGroup")(function* (
   inviteRkey: string,
 ) {
   const xrpc = yield* Xrpc;
-  const host = yield* groupHostService;
   const invite = SpaceRef.parse(atgrp.inboxSpace(did)).recordUri(
     org,
     api.org.atgrp.invite.$nsid,
     inviteRkey,
   );
-  yield* xrpc
-    .asUser(did)
-    .proxyTo(host)
-    .call(api.org.atgrp.requestJoin.main, {
-      body: { group: org, invite: invite.toString() },
-    });
+  yield* xrpc.asUser(did).atHost.call(api.org.atgrp.requestJoin.main, {
+    body: { group: org, invite: invite.toString() },
+  });
   yield* confirm(did, org);
 });
 
@@ -168,10 +163,8 @@ export const leaveGroup = Effect.fn("leaveGroup")(function* (
   org: DidString,
 ) {
   const xrpc = yield* Xrpc;
-  const host = yield* groupHostService;
   yield* xrpc
     .asUser(did)
-    .proxyTo(host)
-    .call(api.org.atgrp.leaveGroup.main, { body: { group: org } });
+    .atHost.call(api.org.atgrp.leaveGroup.main, { body: { group: org } });
   yield* unconfirm(did, org);
 });
