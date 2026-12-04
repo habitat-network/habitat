@@ -79,21 +79,19 @@ export const startLogin = createServerFn({ method: "POST" })
 export const startGroupConnect = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
-    orgFn("auth.startGroupConnect", ({ did, org }) =>
-      Effect.gen(function* () {
-        yield* requireGroupAdmin(
-          did,
-          org,
-          "Only an admin of this group can connect it. Ask an admin to connect it.",
-        );
-        const { redirectUrl } = yield* authorize(org, {
-          kind: "org",
-          orgDid: org,
-          memberDid: did,
-        });
-        return { redirectUrl: withLoginHint(redirectUrl, did) };
-      }),
-    ),
+    orgFn("auth.startGroupConnect", function* ({ did, org }) {
+      yield* requireGroupAdmin(
+        did,
+        org,
+        "Only an admin of this group can connect it. Ask an admin to connect it.",
+      );
+      const { redirectUrl } = yield* authorize(org, {
+        kind: "org",
+        orgDid: org,
+        memberDid: did,
+      });
+      return { redirectUrl: withLoginHint(redirectUrl, did) };
+    }),
   );
 
 // startCreateGroup begins creating an org.atgrp group: pear's create-group

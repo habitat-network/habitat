@@ -148,20 +148,16 @@ export interface DocView extends DocSummary {
 export const listDocs = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
-    orgFn("docs.list", ({ did, org }) =>
-      Effect.gen(function* () {
-        const db = yield* Database;
-        const rows = yield* Effect.promise(() => docsFor(db, did, org));
-        const creators = rows.flatMap((r) =>
-          r.createdBy ? [r.createdBy] : [],
-        );
-        const profiles = yield* getProfiles(did, creators, org);
-        return rows.map((r): DocView => {
-          const p = r.createdBy ? profiles.get(r.createdBy) : undefined;
-          return { ...r, creatorName: p?.displayName || p?.handle || null };
-        });
-      }),
-    ),
+    orgFn("docs.list", function* ({ did, org }) {
+      const db = yield* Database;
+      const rows = yield* Effect.promise(() => docsFor(db, did, org));
+      const creators = rows.flatMap((r) => (r.createdBy ? [r.createdBy] : []));
+      const profiles = yield* getProfiles(did, creators, org);
+      return rows.map((r): DocView => {
+        const p = r.createdBy ? profiles.get(r.createdBy) : undefined;
+        return { ...r, creatorName: p?.displayName || p?.handle || null };
+      });
+    }),
   );
 
 // createDoc creates a doc in the group: its space (owned by the group), a
@@ -171,74 +167,70 @@ export const listDocs = createServerFn({ method: "GET" })
 export const createDoc = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
-    orgFn("docs.create", ({ did, org }) =>
-      Effect.gen(function* () {
-        // Sharing an org doc goes through the group's own session.
-        yield* requireConnected(org);
-        const xrpc = yield* Xrpc;
-        const group = (yield* Xrpc).asGroup(org).atHost;
-        const env = yield* AppEnv;
-        const db = yield* Database;
-        const ownerDid = org;
+    orgFn("docs.create", function* ({ did, org }) {
+      // Sharing an org doc goes through the group's own session.
+      yield* requireConnected(org);
+      const xrpc = yield* Xrpc;
+      const group = (yield* Xrpc).asGroup(org).atHost;
+      const env = yield* AppEnv;
+      const db = yield* Database;
+      const ownerDid = org;
 
-        const uri = yield* createDocSpace(org);
-        yield* Effect.annotateCurrentSpan({ doc: uri });
+      const uri = yield* createDocSpace(org);
+      yield* Effect.annotateCurrentSpan({ doc: uri });
 
-        // An org doc space is created with no roles, so its creator holds
-        // nothing on it yet. The group owns the space, so its
-        // session can grant them manager.
-        yield* group.call(relationship.setUserRelation.main, {
-          body: { subject: did, relation: "manager", space: uri },
+      // An org doc space is created with no roles, so its creator holds
+      // nothing on it yet. The group owns the space, so its
+      // session can grant them manager.
+      yield* group.call(relationship.setUserRelation.main, {
+        body: { subject: did, relation: "manager", space: uri },
+      });
+
+      // The group writes every record in the doc's space, so the space
+      // itself can't say which member created it: the info record does.
+      const createdAt = currentDatetimeString();
+      yield* spaceRecords(xrpc.asGroup(org)).put(
+        network.habitat.docs.info.main,
+        { space: uri, rkey: "self" },
+        { createdBy: did, createdAt },
+      );
+
+      // The comments space exists from the start, so the doc can be
+      // shared with commenters right away.
+      yield* ensureCommentsSpace(uri, ownerDid);
+      yield* Effect.promise(async () => {
+        await upsertDoc(db, {
+          spaceUri: uri,
+          docId: uri,
+          ownerDid,
+          title: "Untitled",
+          createdBy: did,
+          createdAt: Date.parse(createdAt),
         });
-
-        // The group writes every record in the doc's space, so the space
-        // itself can't say which member created it: the info record does.
-        const createdAt = currentDatetimeString();
-        yield* spaceRecords(xrpc.asGroup(org)).put(
-          network.habitat.docs.info.main,
-          { space: uri, rkey: "self" },
-          { createdBy: did, createdAt },
-        );
-
-        // The comments space exists from the start, so the doc can be
-        // shared with commenters right away.
-        yield* ensureCommentsSpace(uri, ownerDid);
-        yield* Effect.promise(async () => {
-          await upsertDoc(db, {
-            spaceUri: uri,
-            docId: uri,
-            ownerDid,
-            title: "Untitled",
-            createdBy: did,
-            createdAt: Date.parse(createdAt),
-          });
-          await upsertDocAccess(db, {
-            uri,
-            spaceUri: uri,
-            subjectDid: did,
-            relation: "manager",
-          });
-          // Record the room's identity now, so the owner-republish alarm
-          // knows the owner before the syncer delivers it.
-          await env.DOC.get(env.DOC.idFromName(uri)).seedIdentity({
-            spaceUri: uri,
-            ownerDid,
-          });
+        await upsertDocAccess(db, {
+          uri,
+          spaceUri: uri,
+          subjectDid: did,
+          relation: "manager",
         });
-        yield* Effect.logInfo("created doc", { doc: uri });
-        return { docId: uri, uri };
-      }),
-    ),
+        // Record the room's identity now, so the owner-republish alarm
+        // knows the owner before the syncer delivers it.
+        await env.DOC.get(env.DOC.idFromName(uri)).seedIdentity({
+          spaceUri: uri,
+          ownerDid,
+        });
+      });
+      yield* Effect.logInfo("created doc", { doc: uri });
+      return { docId: uri, uri };
+    }),
   );
 
 export const getDocRole = createServerFn({ method: "GET" })
   .validator(orgInput(DocFields))
   .handler(
-    orgFn("docs.role", ({ did }, data) =>
-      Effect.gen(function* () {
-        return yield* roleOn(did, data.docId);
-      }),
-    ),
+    orgFn("docs.role", function* ({ did }, data) {
+      return yield* roleOn(did, data.docId);
+    }),
   );
 
 // getDocInitialState returns the doc's current Yjs state so the editor
@@ -247,28 +239,28 @@ export const getDocRole = createServerFn({ method: "GET" })
 export const getDocInitialState = createServerFn({ method: "GET" })
   .validator(orgInput(DocFields))
   .handler(
-    orgFn("docs.initialState", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        yield* requireDocInGroup(org, data.docId);
-        if (!(yield* roleOn(did, data.docId))) {
-          return yield* new Forbidden({
-            message: "You don't have access to this doc",
-          });
-        }
-        const env = yield* AppEnv;
-        return yield* Effect.promise(() =>
-          env.DOC.get(env.DOC.idFromName(data.docId)).snapshot(),
-        );
-      }),
-    ),
+    orgFn("docs.initialState", function* ({ did, org }, data) {
+      yield* requireDocInGroup(org, data.docId);
+      if (!(yield* roleOn(did, data.docId))) {
+        return yield* new Forbidden({
+          message: "You don't have access to this doc",
+        });
+      }
+      const env = yield* AppEnv;
+      return yield* Effect.promise(() =>
+        env.DOC.get(env.DOC.idFromName(data.docId)).snapshot(),
+      );
+    }),
   );
 
 export const getDocSummary = createServerFn({ method: "GET" })
   .validator(orgInput(DocFields))
   .handler(
-    orgFn("docs.summary", ({ org }, { docId }) =>
-      requireDocInGroup(org, docId).pipe(Effect.map((doc) => doc ?? null)),
-    ),
+    orgFn("docs.summary", function* ({ org }, { docId }) {
+      return yield* requireDocInGroup(org, docId).pipe(
+        Effect.map((doc) => doc ?? null),
+      );
+    }),
   );
 
 // listDocAccess lists every user with a direct grant on the doc and the
@@ -277,25 +269,23 @@ export const getDocSummary = createServerFn({ method: "GET" })
 export const listDocAccess = createServerFn({ method: "GET" })
   .validator(orgInput(SharedDocFields))
   .handler(
-    orgFn("docs.listAccess", ({ org }, data) =>
-      Effect.gen(function* () {
-        yield* requireDocInGroup(org, data.docId);
-        const perSpace = yield* Effect.forEach(
-          grantSpaces(data.docId),
-          ({ space, onComments }) =>
-            listUserGrants(org, space).pipe(
-              Effect.map((relations) =>
-                relations.flatMap((r) => {
-                  const role = relationToRole(r.relation, onComments);
-                  return role ? [{ did: r.subject, role }] : [];
-                }),
-              ),
+    orgFn("docs.listAccess", function* ({ org }, data) {
+      yield* requireDocInGroup(org, data.docId);
+      const perSpace = yield* Effect.forEach(
+        grantSpaces(data.docId),
+        ({ space, onComments }) =>
+          listUserGrants(org, space).pipe(
+            Effect.map((relations) =>
+              relations.flatMap((r) => {
+                const role = relationToRole(r.relation, onComments);
+                return role ? [{ did: r.subject, role }] : [];
+              }),
             ),
-          { concurrency: "unbounded" },
-        );
-        return perSpace.flat();
-      }),
-    ),
+          ),
+        { concurrency: "unbounded" },
+      );
+      return perSpace.flat();
+    }),
   );
 
 const ShareFields = {
@@ -309,72 +299,68 @@ const ShareFields = {
 export const shareDoc = createServerFn({ method: "POST" })
   .validator(orgInput(ShareFields))
   .handler(
-    orgFn("docs.share", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        yield* requireDocInGroup(org, data.docId);
-        const role = (yield* roleOn(did, data.docId)) ?? null;
-        if (role !== "editor") {
-          return yield* new Forbidden({
-            message: "Only editors can share this doc",
-          });
-        }
-        const group = (yield* Xrpc).asGroup(org).atHost;
-        const db = yield* Database;
-        const { relation, onComments } = ROLE_TO_GRANT[data.role];
-        const spaces = grantSpaces(data.docId);
-        const space = spaces.find((s) => s.onComments === onComments)?.space;
-        if (!space) return yield* new BadRequest({ message: "Invalid doc" });
+    orgFn("docs.share", function* ({ did, org }, data) {
+      yield* requireDocInGroup(org, data.docId);
+      const role = (yield* roleOn(did, data.docId)) ?? null;
+      if (role !== "editor") {
+        return yield* new Forbidden({
+          message: "Only editors can share this doc",
+        });
+      }
+      const group = (yield* Xrpc).asGroup(org).atHost;
+      const db = yield* Database;
+      const { relation, onComments } = ROLE_TO_GRANT[data.role];
+      const spaces = grantSpaces(data.docId);
+      const space = spaces.find((s) => s.onComments === onComments)?.space;
+      if (!space) return yield* new BadRequest({ message: "Invalid doc" });
 
-        if (onComments) yield* ensureCommentsSpace(data.docId, org);
-        const { uri } = yield* group.call(relationship.setUserRelation.main, {
-          body: { subject: data.subjectDid, relation, space },
+      if (onComments) yield* ensureCommentsSpace(data.docId, org);
+      const { uri } = yield* group.call(relationship.setUserRelation.main, {
+        body: { subject: data.subjectDid, relation, space },
+      });
+      // Clear the grant on the other space, written after the new one so
+      // the subject is never briefly without access.
+      const stale = spaces.find((s) => s.space !== space);
+      const staleUri = stale
+        ? yield* deleteUserGrant(org, stale.space, data.subjectDid)
+        : undefined;
+      // Update the mirror now rather than waiting on the syncer, so the
+      // doc shows up in the subject's list right away.
+      yield* Effect.promise(async () => {
+        if (staleUri) await deleteDocAccess(db, staleUri);
+        await upsertDocAccess(db, {
+          uri,
+          spaceUri: data.docId,
+          subjectDid: data.subjectDid,
+          relation,
         });
-        // Clear the grant on the other space, written after the new one so
-        // the subject is never briefly without access.
-        const stale = spaces.find((s) => s.space !== space);
-        const staleUri = stale
-          ? yield* deleteUserGrant(org, stale.space, data.subjectDid)
-          : undefined;
-        // Update the mirror now rather than waiting on the syncer, so the
-        // doc shows up in the subject's list right away.
-        yield* Effect.promise(async () => {
-          if (staleUri) await deleteDocAccess(db, staleUri);
-          await upsertDocAccess(db, {
-            uri,
-            spaceUri: data.docId,
-            subjectDid: data.subjectDid,
-            relation,
-          });
-        });
-        yield* Effect.logInfo("shared doc", {
-          doc: data.docId,
-          subject: data.subjectDid,
-          role: data.role,
-        });
-      }),
-    ),
+      });
+      yield* Effect.logInfo("shared doc", {
+        doc: data.docId,
+        subject: data.subjectDid,
+        role: data.role,
+      });
+    }),
   );
 
 export const revokeDocAccess = createServerFn({ method: "POST" })
   .validator(orgInput({ ...SharedDocFields, subjectDid: Did }))
   .handler(
-    orgFn("docs.revoke", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        yield* requireDocInGroup(org, data.docId);
-        if ((yield* roleOn(did, data.docId)) !== "editor") {
-          return yield* new Forbidden({
-            message: "Only editors can change who has access",
-          });
-        }
-        const db = yield* Database;
-        // Sweep both spaces: leaving a stale grant on either would keep
-        // access alive.
-        for (const { space } of grantSpaces(data.docId)) {
-          const uri = yield* deleteUserGrant(org, space, data.subjectDid);
-          if (uri) yield* Effect.promise(() => deleteDocAccess(db, uri));
-        }
-      }),
-    ),
+    orgFn("docs.revoke", function* ({ did, org }, data) {
+      yield* requireDocInGroup(org, data.docId);
+      if ((yield* roleOn(did, data.docId)) !== "editor") {
+        return yield* new Forbidden({
+          message: "Only editors can change who has access",
+        });
+      }
+      const db = yield* Database;
+      // Sweep both spaces: leaving a stale grant on either would keep
+      // access alive.
+      for (const { space } of grantSpaces(data.docId)) {
+        const uri = yield* deleteUserGrant(org, space, data.subjectDid);
+        if (uri) yield* Effect.promise(() => deleteDocAccess(db, uri));
+      }
+    }),
   );
 
 // --- Sharing with the whole group ----------------------------------------
@@ -405,15 +391,13 @@ const groupRelation = Effect.fn("docs.groupRelation")(function* (
 export const getDocOrgAccess = createServerFn({ method: "GET" })
   .validator(orgInput(SharedDocFields))
   .handler(
-    orgFn("docs.groupAccess", ({ org }, data) =>
-      Effect.gen(function* () {
-        const relation = yield* groupRelation(org, data.docId);
-        if (!relation) return null;
-        return relation.relation === "writer"
-          ? ("editor" as const)
-          : ("viewer" as const);
-      }),
-    ),
+    orgFn("docs.groupAccess", function* ({ org }, data) {
+      const relation = yield* groupRelation(org, data.docId);
+      if (!relation) return null;
+      return relation.relation === "writer"
+        ? ("editor" as const)
+        : ("viewer" as const);
+    }),
   );
 
 export const shareDocWithOrg = createServerFn({ method: "POST" })
@@ -424,56 +408,52 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
     }),
   )
   .handler(
-    orgFn("docs.shareWithGroup", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        yield* requireDocInGroup(org, data.docId);
-        if ((yield* roleOn(did, data.docId)) !== "editor") {
-          return yield* new Forbidden({
-            message: "Only editors can share this doc",
-          });
-        }
-        const group = (yield* Xrpc).asGroup(org).atHost;
-        const db = yield* Database;
-        const { uri } = yield* group.call(relationship.setSpaceRelation.main, {
-          body: {
-            subject: atgrp.membersSpace(org),
-            subjectRole: "reader",
-            relation: ORG_ROLE_TO_RELATION[data.role],
-            space: data.docId,
-          },
+    orgFn("docs.shareWithGroup", function* ({ did, org }, data) {
+      yield* requireDocInGroup(org, data.docId);
+      if ((yield* roleOn(did, data.docId)) !== "editor") {
+        return yield* new Forbidden({
+          message: "Only editors can share this doc",
         });
-        yield* Effect.promise(() =>
-          upsertDocOrgAccess(db, {
-            uri,
-            spaceUri: data.docId,
-            orgDid: org,
-            relation: ORG_ROLE_TO_RELATION[data.role],
-          }),
-        );
-      }),
-    ),
+      }
+      const group = (yield* Xrpc).asGroup(org).atHost;
+      const db = yield* Database;
+      const { uri } = yield* group.call(relationship.setSpaceRelation.main, {
+        body: {
+          subject: atgrp.membersSpace(org),
+          subjectRole: "reader",
+          relation: ORG_ROLE_TO_RELATION[data.role],
+          space: data.docId,
+        },
+      });
+      yield* Effect.promise(() =>
+        upsertDocOrgAccess(db, {
+          uri,
+          spaceUri: data.docId,
+          orgDid: org,
+          relation: ORG_ROLE_TO_RELATION[data.role],
+        }),
+      );
+    }),
   );
 
 export const revokeDocOrgAccess = createServerFn({ method: "POST" })
   .validator(orgInput(SharedDocFields))
   .handler(
-    orgFn("docs.unshareWithGroup", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        if ((yield* roleOn(did, data.docId)) !== "editor") {
-          return yield* new Forbidden({
-            message: "Only editors can change who has access",
-          });
-        }
-        const relation = yield* groupRelation(org, data.docId);
-        if (!relation) return;
-        const group = (yield* Xrpc).asGroup(org).atHost;
-        const db = yield* Database;
-        yield* group.call(relationship.deleteRelation.main, {
-          body: { uri: relation.uri },
+    orgFn("docs.unshareWithGroup", function* ({ did, org }, data) {
+      if ((yield* roleOn(did, data.docId)) !== "editor") {
+        return yield* new Forbidden({
+          message: "Only editors can change who has access",
         });
-        yield* Effect.promise(() => deleteDocOrgAccess(db, relation.uri));
-      }),
-    ),
+      }
+      const relation = yield* groupRelation(org, data.docId);
+      if (!relation) return;
+      const group = (yield* Xrpc).asGroup(org).atHost;
+      const db = yield* Database;
+      yield* group.call(relationship.deleteRelation.main, {
+        body: { uri: relation.uri },
+      });
+      yield* Effect.promise(() => deleteDocOrgAccess(db, relation.uri));
+    }),
   );
 
 // --- Comments ------------------------------------------------------------
@@ -488,31 +468,29 @@ export interface CommentsPayload {
 export const listComments = createServerFn({ method: "GET" })
   .validator(orgInput(DocFields))
   .handler(
-    orgFn("docs.listComments", ({ did }, data) =>
-      Effect.gen(function* () {
-        if (!(yield* roleOn(did, data.docId))) {
-          return { comments: [] } satisfies CommentsPayload;
-        }
-        const db = yield* Database;
-        const [comments, replies] = yield* Effect.promise(() =>
-          Promise.all([
-            commentsForDoc(db, data.docId),
-            repliesForDoc(db, data.docId),
-          ]),
-        );
-        const repliesByRoot = new Map<string, CommentReplyView[]>();
-        for (const reply of replies) {
-          const forRoot = repliesByRoot.get(reply.commentUri) ?? [];
-          forRoot.push(toCommentReplyView(reply));
-          repliesByRoot.set(reply.commentUri, forRoot);
-        }
-        return {
-          comments: comments.map((c) =>
-            toCommentView(c, { replies: repliesByRoot.get(c.uri) ?? [] }),
-          ),
-        } satisfies CommentsPayload;
-      }),
-    ),
+    orgFn("docs.listComments", function* ({ did }, data) {
+      if (!(yield* roleOn(did, data.docId))) {
+        return { comments: [] } satisfies CommentsPayload;
+      }
+      const db = yield* Database;
+      const [comments, replies] = yield* Effect.promise(() =>
+        Promise.all([
+          commentsForDoc(db, data.docId),
+          repliesForDoc(db, data.docId),
+        ]),
+      );
+      const repliesByRoot = new Map<string, CommentReplyView[]>();
+      for (const reply of replies) {
+        const forRoot = repliesByRoot.get(reply.commentUri) ?? [];
+        forRoot.push(toCommentReplyView(reply));
+        repliesByRoot.set(reply.commentUri, forRoot);
+      }
+      return {
+        comments: comments.map((c) =>
+          toCommentView(c, { replies: repliesByRoot.get(c.uri) ?? [] }),
+        ),
+      } satisfies CommentsPayload;
+    }),
   );
 
 const requireCommenter = Effect.fn("docs.requireCommenter")(function* (
@@ -538,20 +516,18 @@ export const createComment = createServerFn({ method: "POST" })
     }) => input,
   )
   .handler(
-    orgFn("docs.createComment", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        yield* requireCommenter(did, data.docId);
-        const db = yield* Database;
-        const doc = yield* Effect.promise(() => docByUri(db, data.docId));
-        return yield* writeComment(did, data.docId, {
-          body: data.body,
-          anchorStart: data.anchorStart,
-          anchorEnd: data.anchorEnd,
-          quotedText: data.quotedText,
-          ownerDid: doc && isValidDid(doc.ownerDid) ? doc.ownerDid : org,
-        });
-      }),
-    ),
+    orgFn("docs.createComment", function* ({ did, org }, data) {
+      yield* requireCommenter(did, data.docId);
+      const db = yield* Database;
+      const doc = yield* Effect.promise(() => docByUri(db, data.docId));
+      return yield* writeComment(did, data.docId, {
+        body: data.body,
+        anchorStart: data.anchorStart,
+        anchorEnd: data.anchorEnd,
+        quotedText: data.quotedText,
+        ownerDid: doc && isValidDid(doc.ownerDid) ? doc.ownerDid : org,
+      });
+    }),
   );
 
 export const createReply = createServerFn({ method: "POST" })
@@ -560,15 +536,13 @@ export const createReply = createServerFn({ method: "POST" })
       input,
   )
   .handler(
-    orgFn("docs.createReply", ({ did }, data) =>
-      Effect.gen(function* () {
-        yield* requireCommenter(did, data.docId);
-        return yield* writeReply(did, data.docId, {
-          comment: data.comment,
-          body: data.body,
-        });
-      }),
-    ),
+    orgFn("docs.createReply", function* ({ did }, data) {
+      yield* requireCommenter(did, data.docId);
+      return yield* writeReply(did, data.docId, {
+        comment: data.comment,
+        body: data.body,
+      });
+    }),
   );
 
 const RecordFields = {

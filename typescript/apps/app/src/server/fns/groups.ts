@@ -3,7 +3,7 @@ import type { DidString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
-import { Did, enterOrgFn, orgFn, orgInput } from "@/server/effect/orgFn";
+import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { currentMember } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
@@ -16,7 +16,7 @@ import {
   requireCan,
 } from "@/server/group/access";
 import { disconnectGroup } from "@/server/group/connection";
-import { myOrgs, refreshMemberships } from "@/server/group/gate";
+import { enterOrg, myOrgs, refreshMemberships } from "@/server/group/gate";
 import {
   getProfiles,
   groupNames,
@@ -90,7 +90,9 @@ export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
 export const disconnectOrg = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
-    orgFn("groups.disconnect", ({ did, org }) => disconnectGroup(did, org)),
+    orgFn("groups.disconnect", function* ({ did, org }) {
+      return yield* disconnectGroup(did, org);
+    }),
   );
 
 export interface GroupView extends GroupProfile {
@@ -113,8 +115,9 @@ export interface GroupView extends GroupProfile {
 export const getGroup = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
-    enterOrgFn("groups.get", ({ did, org }) =>
-      Effect.gen(function* () {
+    orgFn(
+      "groups.get",
+      function* ({ did, org }) {
         // What the member may do comes from their membership, confirmed or
         // not, and the roles it names, so no confirmation is read.
         const [profile, access] = yield* Effect.all(
@@ -129,7 +132,8 @@ export const getGroup = createServerFn({ method: "GET" })
           myRoles: access.roles,
           can: groupCapabilities(org, access),
         } satisfies GroupView;
-      }),
+      },
+      enterOrg,
     ),
   );
 
@@ -139,9 +143,11 @@ export const getGroup = createServerFn({ method: "GET" })
 export const getGroupMemberCount = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
-    orgFn("groups.memberCount", ({ did, org }) =>
-      roster(did, org).pipe(Effect.map((members) => members.length)),
-    ),
+    orgFn("groups.memberCount", function* ({ did, org }) {
+      return yield* roster(did, org).pipe(
+        Effect.map((members) => members.length),
+      );
+    }),
   );
 
 export interface InviteView {
@@ -218,23 +224,21 @@ export const acceptInvite = createServerFn({ method: "POST" })
 export const updateGroupProfile = createServerFn({ method: "POST" })
   .validator(orgInput({ name: Schema.String, description: Schema.String }))
   .handler(
-    orgFn("groups.updateProfile", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        yield* requireCan(did, org, "editAbout");
-        const current = yield* readAboutRecord(did, org);
-        const { $type: _, ...rest } = current ?? {};
-        const group = yield* groupRepo(org);
-        yield* group.put(
-          atgrpLex.atgrp.about.main,
-          { space: atgrp.metaSpace(org), rkey: "self" },
-          {
-            ...rest,
-            displayName: data.name.trim(),
-            description: data.description.trim() || undefined,
-          },
-        );
-      }),
-    ),
+    orgFn("groups.updateProfile", function* ({ did, org }, data) {
+      yield* requireCan(did, org, "editAbout");
+      const current = yield* readAboutRecord(did, org);
+      const { $type: _, ...rest } = current ?? {};
+      const group = yield* groupRepo(org);
+      yield* group.put(
+        atgrpLex.atgrp.about.main,
+        { space: atgrp.metaSpace(org), rkey: "self" },
+        {
+          ...rest,
+          displayName: data.name.trim(),
+          description: data.description.trim() || undefined,
+        },
+      );
+    }),
   );
 
 // getMyGroupProfile is how the member appears: their profile (display
@@ -245,7 +249,9 @@ export const getMyGroupProfile = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(({ data }) =>
     data.org
-      ? orgFn("groups.getMyProfile", ({ did, org }) => myProfile(did, org))({
+      ? orgFn("groups.getMyProfile", function* ({ did, org }) {
+          return yield* myProfile(did, org);
+        })({
           data,
         })
       : runEffect(
@@ -271,25 +277,23 @@ const myProfile = Effect.fn("myProfile")(function* (
 export const leaveGroup = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
-    orgFn("groups.leave", ({ did, org }) =>
-      Effect.gen(function* () {
-        yield* leaveGroupAs(did, org).pipe(
-          Effect.mapError((e) =>
-            e._tag === "HabitatError" &&
-            e.status === 400 &&
-            e.detail?.includes("last administrator")
-              ? new BadRequest({
-                  message:
-                    "You're the group's last admin. Make someone else an admin before you leave.",
-                })
-              : e,
-          ),
-        );
-        // The join or leave already took effect; a refresh that fails
-        // shouldn't report it as failed.
-        yield* refreshMemberships().pipe(
-          Effect.catch((e) => Effect.logWarning("listing groups failed", e)),
-        );
-      }),
-    ),
+    orgFn("groups.leave", function* ({ did, org }) {
+      yield* leaveGroupAs(did, org).pipe(
+        Effect.mapError((e) =>
+          e._tag === "HabitatError" &&
+          e.status === 400 &&
+          e.detail?.includes("last administrator")
+            ? new BadRequest({
+                message:
+                  "You're the group's last admin. Make someone else an admin before you leave.",
+              })
+            : e,
+        ),
+      );
+      // The join or leave already took effect; a refresh that fails
+      // shouldn't report it as failed.
+      yield* refreshMemberships().pipe(
+        Effect.catch((e) => Effect.logWarning("listing groups failed", e)),
+      );
+    }),
   );

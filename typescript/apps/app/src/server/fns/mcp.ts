@@ -43,16 +43,14 @@ const ServerFields = { id: Schema.String };
 export const listMcpServers = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
-    orgFn("mcp.list", ({ did, org }) =>
-      Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(did).atHost;
-        const { servers } = yield* mcp.call(
-          network.habitat.mcp.listServers.main,
-          { params: { org } },
-        );
-        return servers;
-      }),
-    ),
+    orgFn("mcp.list", function* ({ did, org }) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const { servers } = yield* mcp.call(
+        network.habitat.mcp.listServers.main,
+        { params: { org } },
+      );
+      return servers;
+    }),
   );
 
 // getOrgMcpUrl is the org's MCP endpoint on the Habitat instance, which MCP
@@ -84,17 +82,15 @@ export const addMcpServer = createServerFn({ method: "POST" })
     }),
   )
   .handler(
-    orgFn("mcp.add", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(did).atHost;
-        const { org: _org, url, ...input } = data;
-        const { server } = yield* mcp.call(network.habitat.mcp.addServer.main, {
-          body: { org, ...input, url: url as Uri | undefined },
-        });
-        yield* Effect.logInfo("added MCP server", { org, id: server.id });
-        return server;
-      }),
-    ),
+    orgFn("mcp.add", function* ({ did, org }, data) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const { org: _org, url, ...input } = data;
+      const { server } = yield* mcp.call(network.habitat.mcp.addServer.main, {
+        body: { org, ...input, url: url as Uri | undefined },
+      });
+      yield* Effect.logInfo("added MCP server", { org, id: server.id });
+      return server;
+    }),
   );
 
 export const updateMcpServer = createServerFn({ method: "POST" })
@@ -106,37 +102,33 @@ export const updateMcpServer = createServerFn({ method: "POST" })
     }),
   )
   .handler(
-    orgFn("mcp.update", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(did).atHost;
-        const { server } = yield* mcp.call(
-          network.habitat.mcp.updateServer.main,
-          {
-            body: {
-              org,
-              id: data.id,
-              description: data.description,
-              url: data.url as Uri | undefined,
-            },
+    orgFn("mcp.update", function* ({ did, org }, data) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const { server } = yield* mcp.call(
+        network.habitat.mcp.updateServer.main,
+        {
+          body: {
+            org,
+            id: data.id,
+            description: data.description,
+            url: data.url as Uri | undefined,
           },
-        );
-        return server;
-      }),
-    ),
+        },
+      );
+      return server;
+    }),
   );
 
 export const removeMcpServer = createServerFn({ method: "POST" })
   .validator(orgInput(ServerFields))
   .handler(
-    orgFn("mcp.remove", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(did).atHost;
-        yield* mcp.call(network.habitat.mcp.removeServer.main, {
-          body: { org, id: data.id },
-        });
-        yield* Effect.logInfo("removed MCP server", { org, id: data.id });
-      }),
-    ),
+    orgFn("mcp.remove", function* ({ did, org }, data) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      yield* mcp.call(network.habitat.mcp.removeServer.main, {
+        body: { org, id: data.id },
+      });
+      yield* Effect.logInfo("removed MCP server", { org, id: data.id });
+    }),
   );
 
 // connectMcpServer starts connecting the member's own account to a server:
@@ -147,34 +139,31 @@ export const connectMcpServer = createServerFn({ method: "POST" })
     orgInput({ id: Schema.String, token: Schema.optional(Schema.String) }),
   )
   .handler(
-    orgFn("mcp.connect", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(did).atHost;
-        const out = yield* mcp.call(
-          network.habitat.mcp.startAuthorization.main,
-          { body: { org, id: data.id, token: data.token } },
-        );
-        if (data.token) {
-          // pear stores a token without trying it, so try it here: a token
-          // the server doesn't accept, or a server that can't be reached,
-          // shouldn't leave the member shown as connected.
-          const probe = yield* mcp.call(network.habitat.mcp.debug.main, {
-            body: { org, id: data.id, method: "tools/list" },
+    orgFn("mcp.connect", function* ({ did, org }, data) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const out = yield* mcp.call(network.habitat.mcp.startAuthorization.main, {
+        body: { org, id: data.id, token: data.token },
+      });
+      if (data.token) {
+        // pear stores a token without trying it, so try it here: a token
+        // the server doesn't accept, or a server that can't be reached,
+        // shouldn't leave the member shown as connected.
+        const probe = yield* mcp.call(network.habitat.mcp.debug.main, {
+          body: { org, id: data.id, method: "tools/list" },
+        });
+        if (!probe.ok) {
+          yield* mcp
+            .call(network.habitat.mcp.disconnectServer.main, {
+              body: { org, id: data.id },
+            })
+            .pipe(Effect.ignore);
+          return yield* new BadRequest({
+            message: connectFailureMessage(probe.error),
           });
-          if (!probe.ok) {
-            yield* mcp
-              .call(network.habitat.mcp.disconnectServer.main, {
-                body: { org, id: data.id },
-              })
-              .pipe(Effect.ignore);
-            return yield* new BadRequest({
-              message: connectFailureMessage(probe.error),
-            });
-          }
         }
-        return out;
-      }),
-    ),
+      }
+      return out;
+    }),
   );
 
 // connectFailureMessage is what a member is told when a server turned down
@@ -186,14 +175,12 @@ export function connectFailureMessage(error: string | undefined): string {
 export const disconnectMcpServer = createServerFn({ method: "POST" })
   .validator(orgInput(ServerFields))
   .handler(
-    orgFn("mcp.disconnect", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(did).atHost;
-        yield* mcp.call(network.habitat.mcp.disconnectServer.main, {
-          body: { org, id: data.id },
-        });
-      }),
-    ),
+    orgFn("mcp.disconnect", function* ({ did, org }, data) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      yield* mcp.call(network.habitat.mcp.disconnectServer.main, {
+        body: { org, id: data.id },
+      });
+    }),
   );
 
 export interface McpToolView {
@@ -213,35 +200,33 @@ export interface McpToolsView {
 export const listMcpTools = createServerFn({ method: "GET" })
   .validator(orgInput(ServerFields))
   .handler(
-    orgFn("mcp.tools", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(did).atHost;
-        const out = yield* mcp.call(network.habitat.mcp.debug.main, {
-          body: { org, id: data.id, method: "tools/list" },
-        });
-        if (!out.ok || !out.result) {
-          return {
-            tools: [],
-            error: out.error ?? "The server returned no result",
-          } satisfies McpToolsView;
-        }
-        const parsed = JSON.parse(out.result) as {
-          tools?: {
-            name: string;
-            title?: string;
-            description?: string;
-          }[];
-        };
+    orgFn("mcp.tools", function* ({ did, org }, data) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const out = yield* mcp.call(network.habitat.mcp.debug.main, {
+        body: { org, id: data.id, method: "tools/list" },
+      });
+      if (!out.ok || !out.result) {
         return {
-          tools: (parsed.tools ?? []).map((t) => ({
-            name: t.name,
-            title: t.title ?? null,
-            description: t.description ?? null,
-          })),
-          error: null,
+          tools: [],
+          error: out.error ?? "The server returned no result",
         } satisfies McpToolsView;
-      }),
-    ),
+      }
+      const parsed = JSON.parse(out.result) as {
+        tools?: {
+          name: string;
+          title?: string;
+          description?: string;
+        }[];
+      };
+      return {
+        tools: (parsed.tools ?? []).map((t) => ({
+          name: t.name,
+          title: t.title ?? null,
+          description: t.description ?? null,
+        })),
+        error: null,
+      } satisfies McpToolsView;
+    }),
   );
 
 // searchGroup runs one page of a federated search over the group's Habitat
@@ -255,35 +240,33 @@ export const searchGroup = createServerFn({ method: "POST" })
     }),
   )
   .handler(
-    orgFn("search.query", ({ did, org }, data) =>
-      Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(did).atHost;
-        const page = yield* mcp.call(network.habitat.mcp.search.main, {
-          validateResponse: false,
-          body: data.cursor
-            ? { org, cursor: data.cursor }
-            : { org, query: data.query ?? "" },
-        });
-        yield* Effect.logDebug("search", {
-          results: page.results.length,
-          backends: page.backends.map((b) => `${b.id}:${b.status}`),
-        });
-        return {
-          results: page.results.map((r): SearchResultView => ({
-            backend: r.backend,
-            kind: r.kind,
-            id: r.id,
-            title: r.title ?? null,
-            url: r.url ?? null,
-            snippet: r.snippet ?? null,
-            space: r.record?.space ?? null,
-            collection: r.record?.collection ?? null,
-          })),
-          cursor: page.cursor ?? null,
-          backends: page.backends,
-        } satisfies SearchPage;
-      }),
-    ),
+    orgFn("search.query", function* ({ did, org }, data) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const page = yield* mcp.call(network.habitat.mcp.search.main, {
+        validateResponse: false,
+        body: data.cursor
+          ? { org, cursor: data.cursor }
+          : { org, query: data.query ?? "" },
+      });
+      yield* Effect.logDebug("search", {
+        results: page.results.length,
+        backends: page.backends.map((b) => `${b.id}:${b.status}`),
+      });
+      return {
+        results: page.results.map((r): SearchResultView => ({
+          backend: r.backend,
+          kind: r.kind,
+          id: r.id,
+          title: r.title ?? null,
+          url: r.url ?? null,
+          snippet: r.snippet ?? null,
+          space: r.record?.space ?? null,
+          collection: r.record?.collection ?? null,
+        })),
+        cursor: page.cursor ?? null,
+        backends: page.backends,
+      } satisfies SearchPage;
+    }),
   );
 
 // listConnectedApps lists the apps the member has authorized to act for

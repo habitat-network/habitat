@@ -43,6 +43,8 @@ export const getProfiles = createServerFn({ method: "GET" })
       });
     });
     return data.org
-      ? orgFn("profiles.get", ({ did }) => read(did))({ data })
+      ? orgFn("profiles.get", function* ({ did }) {
+          return yield* read(did);
+        })({ data })
       : runEffect("profiles.get", Effect.flatMap(currentMember, read));
   });

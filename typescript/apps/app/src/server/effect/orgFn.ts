@@ -1,14 +1,16 @@
 import { isValidDid, type DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
-import { enterOrg, type OrgContext, requireOrg } from "@/server/group/gate";
-import { type Program, runEffect } from "./run";
+import { type OrgContext, requireOrg } from "@/server/group/gate";
+import type { AppError } from "./errors";
+import { type AppServices, type Program, runEffect } from "./run";
+import type { CurrentSession } from "./services";
 
 // The two halves of a group-scoped server function, which every such
 // function in ../fns is built from:
 //
 //   export const listThings = createServerFn({ method: "GET" })
 //     .validator(orgInput({ kind: Schema.String }))
-//     .handler(orgFn("things.list", ({ did, org }, { kind }) => ...));
+//     .handler(orgFn("things.list", function* ({ did, org }, { kind }) { ... }));
 //
 // orgInput decodes the input, which always names the group. orgFn checks
 // the signed-in member belongs to it (requireOrg, from the memberships index) and runs the function's
@@ -42,28 +44,28 @@ export const orgInput = <
 export type { OrgContext };
 
 // orgFn is a group-scoped server function's handler, named name in logs and
-// spans.
+// spans. Its body is a generator, as Effect.gen takes, given the member and
+// the group. gate is the membership check it starts with: requireOrg (the
+// memberships index) unless the function says otherwise. Only getGroup
+// passes enterOrg, the authoritative check made when the member switches to
+// a group.
 export const orgFn =
   <I extends { readonly org: string }, A>(
     name: string,
-    f: (ctx: OrgContext, input: I) => Program<A>,
+    body: (
+      ctx: OrgContext,
+      input: I,
+    ) => Generator<
+      Effect.Effect<unknown, AppError, AppServices | CurrentSession>,
+      A,
+      never
+    >,
+    gate: (org: string) => Program<OrgContext> = requireOrg,
   ) =>
   ({ data }: { data: I }): Promise<A> =>
     runEffect(
       name,
-      requireOrg(data.org).pipe(Effect.flatMap((ctx) => f(ctx, data))),
-    );
-
-// enterOrgFn is orgFn gated by enterOrg, the authoritative membership check
-// made when the member switches to a group. Only getGroup uses it: the
-// g.$org layout loads it when the member enters the group.
-export const enterOrgFn =
-  <I extends { readonly org: string }, A>(
-    name: string,
-    f: (ctx: OrgContext, input: I) => Program<A>,
-  ) =>
-  ({ data }: { data: I }): Promise<A> =>
-    runEffect(
-      name,
-      enterOrg(data.org).pipe(Effect.flatMap((ctx) => f(ctx, data))),
+      gate(data.org).pipe(
+        Effect.flatMap((ctx) => Effect.gen(() => body(ctx, data))),
+      ),
     );

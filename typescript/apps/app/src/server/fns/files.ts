@@ -25,20 +25,18 @@ export interface FileView extends FileSummary {
 export const listFiles = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
-    orgFn("files.list", ({ did, org }) =>
-      Effect.gen(function* () {
-        const db = yield* Database;
-        const rows = yield* Effect.promise(() => filesForOrg(db, org));
-        const uploaders = [
-          ...new Set(rows.flatMap((r) => (r.uploadedBy ? [r.uploadedBy] : []))),
-        ];
-        const profiles = yield* getProfiles(did, uploaders, org);
-        return rows.map((r): FileView => {
-          const p = r.uploadedBy ? profiles.get(r.uploadedBy) : undefined;
-          return { ...r, uploaderName: p?.displayName || p?.handle || null };
-        });
-      }),
-    ),
+    orgFn("files.list", function* ({ did, org }) {
+      const db = yield* Database;
+      const rows = yield* Effect.promise(() => filesForOrg(db, org));
+      const uploaders = [
+        ...new Set(rows.flatMap((r) => (r.uploadedBy ? [r.uploadedBy] : []))),
+      ];
+      const profiles = yield* getProfiles(did, uploaders, org);
+      return rows.map((r): FileView => {
+        const p = r.uploadedBy ? profiles.get(r.uploadedBy) : undefined;
+        return { ...r, uploaderName: p?.displayName || p?.handle || null };
+      });
+    }),
   );
 
 // deleteFile deletes a file's record, which is all deleting a file takes:
@@ -47,18 +45,16 @@ export const listFiles = createServerFn({ method: "GET" })
 export const deleteFile = createServerFn({ method: "POST" })
   .validator(orgInput({ uri: Schema.String }))
   .handler(
-    orgFn("files.delete", ({ org }, { uri }) =>
-      Effect.gen(function* () {
-        yield* requireConnected(org);
-        const db = yield* Database;
-        const file = yield* Effect.promise(() => fileByUri(db, uri));
-        // A file in another group looks the same as one that doesn't exist.
-        if (!file || file.orgDid !== org) {
-          return yield* new NotFound({ message: "File not found" });
-        }
-        // Returns once the files table no longer lists it.
-        yield* deleteFileRecord(org as DidString, file.space as SpaceRefString);
-        yield* Effect.logInfo("deleted file", { file: uri });
-      }),
-    ),
+    orgFn("files.delete", function* ({ org }, { uri }) {
+      yield* requireConnected(org);
+      const db = yield* Database;
+      const file = yield* Effect.promise(() => fileByUri(db, uri));
+      // A file in another group looks the same as one that doesn't exist.
+      if (!file || file.orgDid !== org) {
+        return yield* new NotFound({ message: "File not found" });
+      }
+      // Returns once the files table no longer lists it.
+      yield* deleteFileRecord(org as DidString, file.space as SpaceRefString);
+      yield* Effect.logInfo("deleted file", { file: uri });
+    }),
   );
