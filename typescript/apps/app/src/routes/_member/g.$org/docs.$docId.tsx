@@ -2,7 +2,7 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import {
   useMutation,
   useQueryClient,
@@ -49,6 +49,7 @@ import {
   shareDoc,
 } from "@/server/fns/docs";
 import { serverFnQueryOptions } from "@/lib/queries/serverFn";
+import { currentSpaceUri } from "@/lib/spaceUri";
 
 const docRoleQueryOptions = serverFnQueryOptions(getDocRole, {
   queryKey: ({ org, docId }) => ["docRole", org, docId],
@@ -75,6 +76,19 @@ function caretColor(did: string): string {
 // through DocRoom, with comment threads and sharing. $docId is the doc's
 // space URI.
 export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
+  // A link from before the move to at:space/ URIs names the doc in the
+  // older at://{did}/space/... form, which the server functions reject, so
+  // it's sent on to the same doc under its current URI.
+  beforeLoad: ({ params }) => {
+    const docId = currentSpaceUri(params.docId);
+    if (docId !== params.docId) {
+      throw redirect({
+        to: "/g/$org/docs/$docId",
+        params: { org: params.org, docId },
+        replace: true,
+      });
+    }
+  },
   loader: async ({ context, params }) => {
     const { org, docId } = params;
     const { queryClient } = context;
