@@ -11,22 +11,21 @@ import (
 	"github.com/go-jose/go-jose/v3/jwt"
 )
 
+// NewServiceAuthMethod accepts service auth addressed to this instance,
+// instanceDID, alone: as the reference group host does, a token's aud must
+// be instanceDID or instanceDID#<service>, never a group the instance hosts.
+// The caller is the token's issuer, resolved through directory; the group a
+// call is about is named in the request.
 func NewServiceAuthMethod(
 	directory identity.Directory,
-	legacyDID syntax.DID,
-	serviceEndpoint string,
+	instanceDID syntax.DID,
 ) *AtprotoServiceAuthMethod {
-	return &AtprotoServiceAuthMethod{
-		dir:             directory,
-		serviceEndpoint: serviceEndpoint,
-		legacyDID:       legacyDID,
-	}
+	return &AtprotoServiceAuthMethod{dir: directory, instanceDID: instanceDID}
 }
 
 type AtprotoServiceAuthMethod struct {
-	dir             identity.Directory
-	serviceEndpoint string
-	legacyDID       syntax.DID
+	dir         identity.Directory
+	instanceDID syntax.DID
 }
 
 var (
@@ -73,69 +72,74 @@ func (p *AtprotoServiceAuthMethod) Authenticate(r *http.Request) (Caller, error)
 	return Service{DID: did}, nil
 }
 
+// The names a refused service auth token is answered with (401, no
+// WWW-Authenticate), as the reference group host names them.
+const (
+	errAuthMissing         = "AuthMissing"
+	errBadJwt              = "BadJwt"
+	errBadJwtAudience      = "BadJwtAudience"
+	errBadJwtIss           = "BadJwtIss"
+	errBadJwtLexiconMethod = "BadJwtLexiconMethod"
+)
+
+// serviceAuthClaims are the claims verify reads before checking the
+// signature.
+type serviceAuthClaims struct {
+	jwt.Claims
+	Lxm string `json:"lxm"`
+}
+
 // verify checks r's service auth token: that it is addressed to this
 // instance, for the method r calls, and signed by its issuer, whose DID it
-// returns. A token that fails is a rejection.
+// returns. A token that fails is a rejection named for why.
 func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 	ctx := r.Context()
-	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !found || token == "" {
+		return "", rejectNamed(errAuthMissing, "no service auth token", nil)
+	}
 	_, nsidStr, _ := strings.Cut(r.URL.Path, "/xrpc/")
 	nsid, err := syntax.ParseNSID(nsidStr)
 	if err != nil {
-		return "", reject(rejectUnauthorized, "failed to parse nsid", err)
+		return "", rejectNamed(errBadJwtLexiconMethod, "failed to parse nsid", err)
 	}
 	jwtToken, err := jwt.ParseSigned(token)
 	if err != nil {
-		return "", reject(rejectUnauthorized, "failed to parse token", err)
+		return "", rejectNamed(errBadJwt, "failed to parse token", err)
 	}
-	claims := jwt.Claims{}
+	claims := serviceAuthClaims{}
 	if err := jwtToken.UnsafeClaimsWithoutVerification(&claims); err != nil {
-		return "", reject(rejectUnauthorized, "failed to parse token", err)
+		return "", rejectNamed(errBadJwt, "failed to parse token", err)
 	}
 	if len(claims.Audience) != 1 {
-		return "", reject(rejectUnauthorized, "invalid aud claim", nil)
+		return "", rejectNamed(errBadJwtAudience, "invalid aud claim", nil)
 	}
-	audienceDIDStr, audienceService, found := strings.Cut(claims.Audience[0], "#")
-	audienceDID, err := syntax.ParseDID(audienceDIDStr)
+	audienceDID, _, _ := strings.Cut(claims.Audience[0], "#")
+	if audienceDID != p.instanceDID.String() {
+		return "", rejectNamed(errBadJwtAudience, "token is not addressed to this host", nil)
+	}
+	if claims.Lxm != nsid.String() {
+		return "", rejectNamed(errBadJwtLexiconMethod, "token is for another method", nil)
+	}
+	issuerDID, _, _ := strings.Cut(claims.Issuer, "#")
+	iss, err := syntax.ParseDID(issuerDID)
 	if err != nil {
-		return "", reject(rejectUnauthorized, "invalid aud did", err)
+		return "", rejectNamed(errBadJwtIss, "invalid iss claim", err)
 	}
-	if !found {
-		// A bare DID is what a PDS puts in the token when it proxies a call
-		// (Atproto-Proxy: <did>#atgrp): the instance's own DID, or an org
-		// it hosts, whose #atgrp service is this instance. An identity whose
-		// DID document still names the older #habitat service (a PLC account
-		// onboarded before the rename) is accepted the same way.
-		if audienceDID != p.legacyDID {
-			audienceID, err := p.dir.LookupDID(ctx, audienceDID)
-			if err != nil {
-				return "", reject(rejectUnauthorized, "failed to lookup audience", err)
-			}
-			ep := audienceID.GetServiceEndpoint("atgrp")
-			if ep == "" {
-				ep = audienceID.GetServiceEndpoint("habitat")
-			}
-			if p.serviceEndpoint != ep {
-				return "", reject(rejectUnauthorized, "invalid aud claim", nil)
-			}
-		}
-	} else {
-		audienceID, err := p.dir.LookupDID(ctx, audienceDID)
-		if err != nil {
-			return "", reject(rejectUnauthorized, "failed to lookup audience", err)
-		}
-		if p.serviceEndpoint != audienceID.GetServiceEndpoint(audienceService) {
-			return "", reject(rejectUnauthorized, "unexpected service endpoint", nil)
-		}
+	issuer, err := p.dir.LookupDID(ctx, iss)
+	if err != nil {
+		return "", rejectNamed(errBadJwtIss, "failed to resolve iss", err)
+	}
+	if _, err := issuer.PublicKey(); err != nil {
+		return "", rejectNamed(errBadJwtIss, "iss has no signing key", err)
 	}
 
-	// Audience is set to the token's own aud claim: we've already checked above
-	// that it's either the legacy DID or resolves to our serviceEndpoint, so this
-	// just satisfies the validator's own (non-optional) aud check.
+	// The audience is the token's own aud claim, checked above, which
+	// satisfies the validator's own (non-optional) aud check.
 	validator := &auth.ServiceAuthValidator{Dir: p.dir, Audience: claims.Audience[0]}
 	did, err := validator.Validate(ctx, token, &nsid)
 	if err != nil {
-		return "", reject(rejectUnauthorized, "failed to validate token", err)
+		return "", rejectNamed(errBadJwt, "failed to validate token", err)
 	}
 	return did, nil
 }
