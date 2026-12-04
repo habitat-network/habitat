@@ -21,7 +21,17 @@ beforeEach(async () => {
   fetchMock.mockImplementation(async (url: unknown) =>
     Response.json(
       String(url).includes("uploadBlob")
-        ? { blob: { ref: { $link: "c" } }, cid: "c" }
+        ? {
+            blob: {
+              $type: "blob",
+              ref: {
+                $link:
+                  "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+              },
+              mimeType: "application/octet-stream",
+              size: 1,
+            },
+          }
         : PUT,
     ),
   );

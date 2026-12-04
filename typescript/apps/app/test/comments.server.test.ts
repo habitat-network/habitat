@@ -15,7 +15,8 @@ import {
   COMMENT_REPLY_COLLECTION,
 } from "../src/server/docs/comments.server";
 import { Effect, Layer } from "effect";
-import { Database, Habitat, makeHabitat } from "../src/server/effect/services";
+import { XrpcLayer } from "../src/server/effect/layers";
+import { AppEnv, Database, Habitat } from "../src/server/effect/services";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -37,9 +38,11 @@ const run = <A, E>(effect: Effect.Effect<A, E, Habitat | Database>) =>
   Effect.runPromise(
     effect.pipe(
       Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(Habitat, makeHabitat(env)),
-          Layer.succeed(Database, getDb(cfEnv)),
+        Habitat.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(Layer.succeed(Database, getDb(cfEnv)), XrpcLayer),
+          ),
+          Layer.provide(Layer.succeed(AppEnv, env)),
         ),
       ),
     ),

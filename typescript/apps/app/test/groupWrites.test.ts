@@ -14,12 +14,8 @@ import {
   vi,
 } from "vitest";
 import { getDb } from "@/db";
-import {
-  AppEnv,
-  Database,
-  Habitat,
-  makeHabitat,
-} from "@/server/effect/services";
+import { XrpcLayer } from "@/server/effect/layers";
+import { AppEnv, Database, Habitat } from "@/server/effect/services";
 import { createGroupSpace } from "@/server/groupSpaces";
 import {
   deleteGroupRecord,
@@ -85,10 +81,11 @@ const run = <A, E>(effect: Effect.Effect<A, E, AppEnv | Database | Habitat>) =>
   Effect.runPromiseExit(
     effect.pipe(
       Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(AppEnv, env),
-          Layer.succeed(Database, getDb(env)),
-          Layer.succeed(Habitat, makeHabitat(env)),
+        Habitat.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(Layer.succeed(Database, getDb(env)), XrpcLayer),
+          ),
+          Layer.provideMerge(Layer.succeed(AppEnv, env)),
         ),
       ),
     ),

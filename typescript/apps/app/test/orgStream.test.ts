@@ -10,14 +10,13 @@ import { connectedOrgs, files } from "@/db/schema";
 import { putFileRecord, deleteFileRecord } from "@/server/files/files.server";
 import { IsolateLayer, RequestLayer } from "@/server/effect/layers";
 import { followOrg } from "@/server/stream";
-import type { OrgStream } from "@/server/stream/orgStream";
+import type { GroupHost } from "@/server/hosts/groupHost";
 import { TEST_DID_HEADER } from "./fakeOAuth";
-import { hostName } from "@/server/sessions";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
 // The group's stream end to end inside workerd: a request against the org
-// (followOrg, on the org's Durable Object) catches D1 up over getSnapshot, then opens pear's subscribe
+// (followOrg, on the org's GroupHost) catches D1 up over getSnapshot, then opens pear's subscribe
 // stream through the group's session (a WebSocket upgrade through fetch, as
 // in production) and indexes what it carries into D1. A write made through
 // it returns only once its event has been indexed. The org's Durable Object
@@ -163,18 +162,17 @@ const run = <A, E>(
   effect: Effect.Effect<A, E, Layer.Success<typeof TestLayer>>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(TestLayer)));
 
-// pear's socket half belongs to the I/O context of the org's session host
-// (the object that made the subscribe call), so events are sent from inside
-// it, a moment after the write's response.
+// pear's socket half belongs to the I/O context of the org's GroupHost (the
+// object that made the subscribe call, with its own session), so events are
+// sent from inside it, a moment after the write's response.
 function sendFromStream(frame: string) {
   setTimeout(
-    () => void runInDurableObject(host(), () => socket?.send(frame)),
+    () => void runInDurableObject(stub(), () => socket?.send(frame)),
     20,
   );
 }
 
-const host = () => env.SESSIONS.get(env.SESSIONS.idFromName(hostName(ORG)));
-const stub = () => env.ORG_STREAM.get(env.ORG_STREAM.idFromName(ORG));
+const stub = () => env.GROUP_HOST.get(env.GROUP_HOST.idFromName(ORG));
 
 afterEach(() => stub().stopStream());
 
@@ -226,7 +224,7 @@ it("catches up on a request, follows live, and writes return once indexed", asyn
 
   // The cursor is kept past the delete's seq, and nothing is scheduled to
   // wake the object.
-  await runInDurableObject(stub(), async (_: OrgStream, state) => {
+  await runInDurableObject(stub(), async (_: GroupHost, state) => {
     expect(await state.storage.get("cursor")).toBe(4);
     expect(await state.storage.getAlarm()).toBeNull();
   });
@@ -280,11 +278,11 @@ it("says when D1 may be behind: the catch-up failed", async () => {
 }, 30_000);
 
 it("clears a keepalive alarm left by the previous version", async () => {
-  await runInDurableObject(stub(), (_: OrgStream, state) =>
+  await runInDurableObject(stub(), (_: GroupHost, state) =>
     state.storage.setAlarm(Date.now() + 30_000),
   );
   expect(await runDurableObjectAlarm(stub())).toBe(true);
-  await runInDurableObject(stub(), async (_: OrgStream, state) => {
+  await runInDurableObject(stub(), async (_: GroupHost, state) => {
     expect(await state.storage.getAlarm()).toBeNull();
   });
   expect(snapshotUrls).toHaveLength(0);
@@ -292,8 +290,8 @@ it("clears a keepalive alarm left by the previous version", async () => {
 
 it("does nothing for an org that isn't connected", async () => {
   expect(await followOrg(env, "did:web:other.example")).toBe("unconnected");
-  const other = env.ORG_STREAM.get(
-    env.ORG_STREAM.idFromName("did:web:other.example"),
+  const other = env.GROUP_HOST.get(
+    env.GROUP_HOST.idFromName("did:web:other.example"),
   );
   expect(await other.isRunning()).toBe(false);
   expect(snapshotUrls).toHaveLength(0);

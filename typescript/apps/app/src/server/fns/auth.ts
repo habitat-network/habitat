@@ -12,9 +12,8 @@ import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
 import { confirm, ensureInbox } from "@/server/groupWrites";
 import { readGroupProfile, requireGroupAdmin } from "@/server/groups";
-import type { OAuthAppState } from "@/server/habitatClient";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
-import { scopeFor } from "@/server/oauth";
+import { scopeFor, type OAuthAppState } from "@/server/oauth";
 import { OrgStreams } from "@/server/stream";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto

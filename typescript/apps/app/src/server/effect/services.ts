@@ -1,25 +1,23 @@
 import { env as workerEnv } from "cloudflare:workers";
 import {
   LexValidationError,
-  xrpc as lexXrpc,
   XrpcError,
-  type Agent,
-  type LexValue,
+  type BlobRef,
   type Main,
   type Procedure,
   type Query,
+  type Service,
   type XrpcOptions,
-  type XrpcResponse,
+  type XrpcResponseBody,
 } from "@atproto/lex";
 import type { OAuthClient } from "@atproto/oauth-client";
+import type { DidString } from "@atproto/syntax";
 import { Context, Effect, Layer, Predicate } from "effect";
-import { getDb, type Db } from "@/db";
+import { getDb, isConnectedOrg, type Db } from "@/db";
 import { createOAuthClient } from "@/server/oauth";
-import {
-  sessionAgent,
-  SessionUnavailable,
-  type SessionAgent,
-} from "@/server/sessions";
+import { Xrpc } from "@/server/xrpc/client";
+import { groupHostService } from "@/server/xrpc/routes";
+import { PdsTransport } from "@/server/xrpc/transport";
 import { HabitatError, messageOf, SessionExpired } from "./errors";
 
 export { messageOf };
@@ -46,9 +44,9 @@ export class Database extends Context.Service<Database, Db>()("app/Database") {
 
 // OAuth is the app's atproto OAuth client of the Habitat instance, for
 // signing in and out and for resolving identities the way sign-in does.
-// Calls made as a signed-in session go through its SessionHost instead (see
-// Habitat). It is request-scoped (see RequestLayer in ./layers.ts), and its
-// client is only built when something uses it.
+// Calls made as a signed-in session go through its UserHost or GroupHost
+// instead (see Xrpc). It is request-scoped (see RequestLayer in
+// ./layers.ts), and its client is only built when something uses it.
 export interface OAuthService {
   readonly authorize: OAuthClient["authorize"];
   readonly callback: OAuthClient["callback"];
@@ -86,14 +84,11 @@ export interface CallOptions {
   readonly proxy?: string;
 }
 
-// Habitat makes calls to the Habitat instance as a specific DID (a member,
-// or a group a member has connected), using the OAuth session the app holds
-// for it. It is the app's one XRPC client: every failure is typed at the
-// source, SessionExpired when pear no longer accepts the session,
+// Habitat makes calls as a specific DID (a member, or a group a member has
+// connected), using the OAuth session the app holds for it. Every failure is
+// typed at the source, SessionExpired when the session can't be used,
 // HabitatError (with the HTTP status and XRPC error name) for anything else.
 export interface HabitatService {
-  // session is the agent that calls as the DID.
-  readonly session: (did: string) => SessionAgent;
   // status checks the app holds a usable session for the DID, answering with
   // the authorization server it signed in at, or failing with SessionExpired.
   readonly status: (
@@ -106,7 +101,7 @@ export interface HabitatService {
     method: Main<M>,
     options?: XrpcOptions<M>,
     call?: CallOptions,
-  ) => Effect.Effect<XrpcResponse<M>["body"], HabitatError | SessionExpired>;
+  ) => Effect.Effect<XrpcResponseBody<M>, HabitatError | SessionExpired>;
   // call is an untyped call by NSID, for methods whose lexicon the api
   // package doesn't generate a schema for, or whose body the app reads
   // loosely on purpose. GET payloads become query parameters.
@@ -122,10 +117,7 @@ export interface HabitatService {
     did: string,
     bytes: Uint8Array,
     mimeType: string,
-  ) => Effect.Effect<
-    { blob: LexValue; cid: string },
-    HabitatError | SessionExpired
-  >;
+  ) => Effect.Effect<{ blob: BlobRef }, HabitatError | SessionExpired>;
   // getBlob reads a blob from a space repo, as the DID.
   readonly getBlob: (
     did: string,
@@ -135,60 +127,85 @@ export interface HabitatService {
   ) => Effect.Effect<Uint8Array, HabitatError | SessionExpired>;
 }
 
+/**
+ * Habitat is a temporary shim over Xrpc, for the callers not yet ported to
+ * it: a call as a DID with a connected_orgs row goes through the group's
+ * host (asGroup), any other through the member's (asUser). A legacy
+ * `call.proxy` is forwarded through proxyTo as `<proxy>#atgrp`; a
+ * network.habitat.* call with none is proxied to groupHostService, as
+ * SessionHost used to do on its own.
+ *
+ * @deprecated Use Xrpc (asUser/asGroup, proxyTo(groupHostService)).
+ */
 export class Habitat extends Context.Service<Habitat, HabitatService>()(
   "app/Habitat",
 ) {
   static readonly layer = Layer.effect(
     Habitat,
     Effect.gen(function* () {
-      return makeHabitat(yield* AppEnv);
+      return makeHabitat(
+        yield* AppEnv,
+        yield* Database,
+        yield* Xrpc,
+        yield* PdsTransport,
+      );
     }),
   );
 }
 
-// makeHabitat builds the service from the Worker's bindings. Its calls are
-// made by the SessionHosts of the sessions they're made as (see sessions.ts):
-// a member's own, or a group's one session.
-export function makeHabitat(env: Env): HabitatService {
-  const session = (did: string) => sessionAgent(env, did);
+function makeHabitat(
+  env: Env,
+  db: Db,
+  xrpc: Xrpc["Service"],
+  transport: PdsTransport["Service"],
+): HabitatService {
+  // asGroup when the DID is a connected group, else asUser.
+  const isGroup = (did: string, nsid: string) =>
+    Effect.tryPromise({
+      try: () => isConnectedOrg(db, did),
+      catch: (cause) => toHabitatError(did, nsid, cause),
+    });
+
+  const clientFor = (did: string, nsid: string, call?: CallOptions) =>
+    Effect.gen(function* () {
+      const as = did as DidString;
+      const client = (yield* isGroup(did, nsid))
+        ? xrpc.asGroup(as)
+        : xrpc.asUser(as);
+      if (call?.proxy) return client.proxyTo(`${call.proxy}#atgrp` as Service);
+      if (nsid.startsWith("network.habitat.")) {
+        return client.proxyTo(
+          yield* groupHostService.pipe(Effect.provideService(AppEnv, env)),
+        );
+      }
+      return client;
+    });
 
   const status = Effect.fn("Habitat.status")(function* (did: string) {
-    const res = yield* Effect.promise(() => session(did).status());
-    if ("unavailable" in res) {
-      return yield* new SessionExpired({
-        did,
-        message: `restoring the OAuth session for ${did} failed: ${res.unavailable}`,
-      });
-    }
-    return res;
+    const as = did as DidString;
+    const group = yield* isGroup(did, "status").pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    return yield* (group ? xrpc.asGroup(as) : xrpc.asUser(as)).status;
   });
 
-  const xrpc = <const M extends Query | Procedure>(
+  const xrpcCall = <const M extends Query | Procedure>(
     did: string,
     method: Main<M>,
     options?: XrpcOptions<M>,
     call?: CallOptions,
   ) =>
     Effect.gen(function* () {
-      const agent: Agent = session(did);
-      const nsid = methodNsid(method);
-      const opts = withProxy(
-        options ?? {},
-        call?.proxy ? `${call.proxy}#atgrp` : undefined,
-      ) as XrpcOptions<M>;
-      const res = yield* Effect.tryPromise({
-        try: () => lexXrpc(agent, method, opts),
-        catch: (cause) => toHabitatError(did, nsid, cause, !!call?.proxy),
-      });
-      return res.body;
+      const client = yield* clientFor(did, methodNsid(method), call);
+      return yield* client.call(method, options);
     }).pipe(
       Effect.withSpan("Habitat.xrpc", {
         attributes: { did, nsid: methodNsid(method) },
       }),
     );
 
-  // fetchXrpc sends one raw request through the DID's session and fails with
-  // the typed error for any non-2xx response.
+  // fetchXrpc sends one raw request as the DID and fails with the typed
+  // error for any non-2xx response.
   const fetchXrpc = (
     did: string,
     nsid: string,
@@ -197,16 +214,21 @@ export function makeHabitat(env: Env): HabitatService {
     call?: CallOptions,
   ) =>
     Effect.gen(function* () {
-      const agent = session(did);
+      const as = did as DidString;
+      const host = (yield* isGroup(did, nsid))
+        ? transport.group(as)
+        : transport.user(as);
       if (call?.proxy) headers["atproto-proxy"] = `${call.proxy}#atgrp`;
-      const path = `/xrpc/${nsid}${init.query ? `?${init.query}` : ""}`;
+      else if (nsid.startsWith("network.habitat.")) {
+        headers["atproto-proxy"] = yield* groupHostService.pipe(
+          Effect.provideService(AppEnv, env),
+        );
+      }
+      const path =
+        `/xrpc/${nsid}${init.query ? `?${init.query}` : ""}` as const;
       const res = yield* Effect.tryPromise({
         try: () =>
-          agent.fetchHandler(path, {
-            method: init.method,
-            body: init.body,
-            headers,
-          }),
+          host.fetch(path, { method: init.method, body: init.body, headers }),
         catch: (cause) => toHabitatError(did, nsid, cause, !!call?.proxy),
       });
       if (!res.ok) {
@@ -250,19 +272,14 @@ export function makeHabitat(env: Env): HabitatService {
       return (text ? JSON.parse(text) : undefined) as T;
     }).pipe(Effect.withSpan("Habitat.call", { attributes: { did, nsid } }));
 
-  const uploadBlob = (did: string, bytes: Uint8Array, mimeType: string) =>
-    Effect.gen(function* () {
-      const res = yield* fetchXrpc(
-        did,
-        "com.atproto.repo.uploadBlob",
-        { method: "POST", body: bytes as BodyInit },
-        { "content-type": mimeType },
-      );
-      return (yield* Effect.promise(() => res.json())) as {
-        blob: LexValue;
-        cid: string;
-      };
-    }).pipe(Effect.withSpan("Habitat.uploadBlob", { attributes: { did } }));
+  const uploadBlob = Effect.fn("Habitat.uploadBlob")(function* (
+    did: string,
+    bytes: Uint8Array,
+    mimeType: string,
+  ) {
+    const client = yield* clientFor(did, "com.atproto.repo.uploadBlob");
+    return { blob: yield* client.uploadBlob(bytes, mimeType) };
+  });
 
   const getBlob = (did: string, space: string, repo: string, cid: string) =>
     Effect.gen(function* () {
@@ -275,15 +292,13 @@ export function makeHabitat(env: Env): HabitatService {
       return new Uint8Array(yield* Effect.promise(() => res.arrayBuffer()));
     }).pipe(Effect.withSpan("Habitat.getBlob", { attributes: { did } }));
 
-  const service: HabitatService = {
-    session,
+  return {
     status,
-    xrpc,
+    xrpc: xrpcCall,
     call: callNsid,
     uploadBlob,
     getBlob,
   };
-  return service;
 }
 
 // methodNsid reads a lexicon method's NSID off its schema, for logs and
@@ -293,16 +308,6 @@ function methodNsid(method: unknown): string {
   return Predicate.hasProperty(main, "nsid") && Predicate.isString(main.nsid)
     ? main.nsid
     : "unknown";
-}
-
-function withProxy<O extends { headers?: HeadersInit }>(
-  options: O,
-  proxy: string | undefined,
-): O {
-  if (!proxy) return options;
-  const headers = new Headers(options.headers);
-  headers.set("atproto-proxy", proxy);
-  return { ...options, headers };
 }
 
 // failure is the typed error for a non-2xx response: a 401 is SessionExpired
@@ -359,9 +364,6 @@ export function toHabitatError(
 ): HabitatError | SessionExpired {
   if (cause instanceof SessionExpired || cause instanceof HabitatError) {
     return cause;
-  }
-  if (cause instanceof SessionUnavailable) {
-    return new SessionExpired({ did, message: messageOf(cause) });
   }
   if (cause instanceof XrpcError) {
     const status = Predicate.hasProperty(cause, "status")
