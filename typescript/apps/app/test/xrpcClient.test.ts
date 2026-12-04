@@ -1,3 +1,4 @@
+import type { CidString, DidString } from "@atproto/syntax";
 import { Exit, Cause, Effect, Layer } from "effect";
 import { assert, describe, it } from "@effect/vitest";
 import * as atgrp from "internal/atgrp";
@@ -9,8 +10,10 @@ import { AppEnv } from "@/server/effect/services";
 import { HabitatError } from "@/server/effect/errors";
 import { fakeTransport, type FakeRequest } from "./fakeTransport";
 
-const USER = "did:plc:user123456789abcdefghij";
-const ORG = "did:plc:org1234567890abcdefghij";
+const USER: DidString = "did:plc:user123456789abcdefghij";
+const ORG: DidString = "did:plc:org1234567890abcdefghij";
+const CID: CidString =
+  "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 const SPACE_TYPE = "network.habitat.inbox";
 
 const json = (body: unknown, status = 200) =>
@@ -20,11 +23,12 @@ const json = (body: unknown, status = 200) =>
   });
 
 const run = <A, E>(
-  effect: Effect.Effect<A, E, Xrpc>,
+  effect: Effect.Effect<A, E, Xrpc | AppEnv>,
   handler: (req: FakeRequest) => Response | Promise<Response>,
 ) =>
   effect.pipe(
     Effect.provide(Xrpc.layer.pipe(Layer.provide(fakeTransport(handler)))),
+    Effect.provide(AppEnv.layer),
   );
 
 const listSpaces = com.atproto.space.listSpaces.main;
@@ -37,7 +41,7 @@ describe("Xrpc", () => {
     return Effect.gen(function* () {
       const xrpc = yield* Xrpc;
       const body = yield* xrpc
-        .asUser(USER as never)
+        .asUser(USER)
         .call(listSpaces, { params: { spaceType: SPACE_TYPE } });
       assert.deepStrictEqual(body, { spaces: [] });
       assert.strictEqual(seen.length, 1);
@@ -59,7 +63,7 @@ describe("Xrpc", () => {
     const seen: FakeRequest[] = [];
     return Effect.gen(function* () {
       const xrpc = yield* Xrpc;
-      yield* xrpc.asGroup(ORG as never).call(listSpaces, { params: {} });
+      yield* xrpc.asGroup(ORG).call(listSpaces, { params: {} });
       assert.strictEqual(seen[0].as, "group");
       assert.strictEqual(seen[0].did, ORG);
     }).pipe((e) =>
@@ -78,7 +82,7 @@ describe("Xrpc", () => {
         const xrpc = yield* Xrpc;
         const service = yield* groupHostService;
         assert.strictEqual(service, "did:web:pear.habitat.network#atgrp");
-        const user = xrpc.asUser(USER as never);
+        const user = xrpc.asUser(USER);
         const proxied = user.proxyTo(service);
         yield* proxied.call(listSpaces, { params: {} });
         yield* user.call(listSpaces, { params: {} });
@@ -97,10 +101,11 @@ describe("Xrpc", () => {
     Effect.gen(function* () {
       const xrpc = yield* Xrpc;
       const error = yield* Effect.flip(
-        xrpc.asUser(USER as never).call(listSpaces, { params: {} }),
+        xrpc.asUser(USER).call(listSpaces, { params: {} }),
       );
       assert.strictEqual(error._tag, "SessionExpired");
-      assert.strictEqual((error as SessionExpired).did, USER);
+      assert.instanceOf(error, SessionExpired);
+      assert.strictEqual(error.did, USER);
     }).pipe((e) =>
       run(e, () => json({ error: "AuthenticationRequired" }, 401)),
     ),
@@ -111,14 +116,28 @@ describe("Xrpc", () => {
       const xrpc = yield* Xrpc;
       const error = yield* Effect.flip(
         xrpc
-          .asUser(USER as never)
-          .proxyTo("did:web:pear.habitat.network#atgrp")
+          .asUser(USER)
+          .proxyTo(yield* groupHostService)
           .call(listSpaces, { params: {} }),
       );
       assert.strictEqual(error._tag, "HabitatError");
-      assert.strictEqual((error as HabitatError).status, 403);
+      assert.instanceOf(error, HabitatError);
+      assert.strictEqual(error.status, 403);
     }).pipe((e) =>
       run(e, () => json({ error: "AuthenticationRequired" }, 401)),
+    ),
+  );
+
+  it.effect("a direct 401 SessionUnavailable body is SessionExpired", () =>
+    Effect.gen(function* () {
+      const xrpc = yield* Xrpc;
+      const error = yield* Effect.flip(
+        xrpc.asGroup(ORG).call(listSpaces, { params: {} }),
+      );
+      assert.instanceOf(error, SessionExpired);
+      assert.strictEqual(error.did, ORG);
+    }).pipe((e) =>
+      run(e, () => json({ error: "SessionUnavailable", message: "gone" }, 401)),
     ),
   );
 
@@ -129,12 +148,13 @@ describe("Xrpc", () => {
         const xrpc = yield* Xrpc;
         const error = yield* Effect.flip(
           xrpc
-            .asUser(USER as never)
-            .proxyTo("did:web:pear.habitat.network#atgrp")
+            .asUser(USER)
+            .proxyTo(yield* groupHostService)
             .call(listSpaces, { params: {} }),
         );
         assert.strictEqual(error._tag, "SessionExpired");
-        assert.strictEqual((error as SessionExpired).did, USER);
+        assert.instanceOf(error, SessionExpired);
+        assert.strictEqual(error.did, USER);
       }).pipe((e) =>
         run(e, () =>
           json({ error: "SessionUnavailable", message: "gone" }, 401),
@@ -146,10 +166,11 @@ describe("Xrpc", () => {
     Effect.gen(function* () {
       const xrpc = yield* Xrpc;
       const error = yield* Effect.flip(
-        xrpc.asGroup(ORG as never).call(listSpaces, { params: {} }),
+        xrpc.asGroup(ORG).call(listSpaces, { params: {} }),
       );
       assert.strictEqual(error._tag, "HabitatError");
-      const habitat = error as HabitatError;
+      assert.instanceOf(error, HabitatError);
+      const habitat = error;
       assert.strictEqual(habitat.status, 404);
       assert.strictEqual(habitat.error, "RecordNotFound");
       assert.strictEqual(habitat.nsid, "com.atproto.space.listSpaces");
@@ -166,7 +187,7 @@ describe("Xrpc", () => {
         const xrpc = yield* Xrpc;
         const exit = yield* Effect.exit(
           xrpc
-            .asUser(USER as never)
+            .asUser(USER)
             .call(network.habitat.admin.getSettings.main, { params: {} }),
         );
         assert.isTrue(Exit.isFailure(exit));
@@ -188,7 +209,7 @@ describe("Xrpc", () => {
     Effect.gen(function* () {
       const xrpc = yield* Xrpc;
       const body = yield* xrpc
-        .asGroup(ORG as never)
+        .asGroup(ORG)
         .call(network.habitat.admin.getSettings.main, { params: {} });
       assert.strictEqual(body.instanceName, "x");
     }).pipe((e) =>
@@ -211,11 +232,11 @@ describe("Xrpc", () => {
       return Effect.gen(function* () {
         const xrpc = yield* Xrpc;
         const bytes = new Uint8Array([1, 2, 3]);
-        const user = xrpc.asUser(USER as never);
+        const user = xrpc.asUser(USER);
         const ref = yield* user.uploadBlob(bytes, "image/png");
         assert.strictEqual(ref.mimeType, "image/png");
         yield* user
-          .proxyTo("did:web:pear.habitat.network#atgrp")
+          .proxyTo(yield* groupHostService)
           .uploadBlob(bytes, "image/png");
         assert.strictEqual(seen.length, 2);
         for (const req of seen) {
@@ -246,12 +267,12 @@ describe("Xrpc", () => {
     Effect.gen(function* () {
       const xrpc = yield* Xrpc;
       const body = yield* xrpc
-        .asUser(USER as never)
+        .asUser(USER)
         .call(com.atproto.space.getBlob.main, {
           params: {
             space: atgrp.membersSpace(ORG),
-            repo: ORG as never,
-            cid: "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku" as never,
+            repo: ORG,
+            cid: CID,
           },
         });
       assert.instanceOf(body, Uint8Array);
@@ -274,7 +295,7 @@ describe("Xrpc", () => {
       return Effect.gen(function* () {
         const xrpc = yield* Xrpc;
         const error = yield* Effect.flip(
-          xrpc.asUser(USER as never).call(listSpaces, { params: { limit: 0 } }),
+          xrpc.asUser(USER).call(listSpaces, { params: { limit: 0 } }),
         );
         assert.strictEqual(error._tag, "HabitatError");
         assert.strictEqual((error as HabitatError).status, 400);
@@ -294,9 +315,9 @@ describe("Xrpc", () => {
     () =>
       Effect.gen(function* () {
         const xrpc = yield* Xrpc;
-        const ok = yield* xrpc.asGroup(ORG as never).status;
+        const ok = yield* xrpc.asGroup(ORG).status;
         assert.deepStrictEqual(ok, { issuer: "https://pds.test" });
-        const error = yield* Effect.flip(xrpc.asUser(USER as never).status);
+        const error = yield* Effect.flip(xrpc.asUser(USER).status);
         assert.strictEqual(error._tag, "SessionExpired");
         assert.strictEqual(error.did, USER);
       }).pipe(

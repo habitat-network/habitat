@@ -4,6 +4,11 @@ import type { SessionExpired } from "./errors";
 
 // PdsFetch sends one request to a PDS as a session: a path on the session's
 // server, like @atproto/lex's FetchHandler.
+//
+// A host whose session can't be used (never signed in, revoked, refused its
+// refresh) answers 401 {"error":"SessionUnavailable","message":...} like any
+// other XRPC error, and never throws for that reason, so `classify` has one
+// error path. A thrown error is a transport failure (status 0).
 export type PdsFetch = (
   path: `/${string}`,
   init: RequestInit,
