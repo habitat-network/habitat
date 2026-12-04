@@ -265,8 +265,8 @@ importers:
         specifier: 'catalog:'
         version: 0.8.0
       '@effect/platform-cloudflare':
-        specifier: 4.1.7
-        version: 4.1.7(effect@4.1.7)
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)
       '@habitat-network/habitat':
         specifier: workspace:*
         version: link:../../habitat
@@ -337,8 +337,8 @@ importers:
         specifier: ^0.45.1
         version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.0
+        version: 4.2.0
       internal:
         specifier: workspace:*
         version: link:../../internal
@@ -392,8 +392,8 @@ importers:
         specifier: ^5.20261129.1
         version: 5.20261201.1
       '@effect/vitest':
-        specifier: ^4.1.7
-        version: 4.1.7(effect@4.1.7)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))
+        specifier: ^4.2.0
+        version: 4.2.0(effect@4.2.0)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))
       '@tailwindcss/typography':
         specifier: 'catalog:'
         version: 0.5.20(tailwindcss@4.3.5)
@@ -492,7 +492,7 @@ importers:
         version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)
       effect:
         specifier: ^4.0.2
-        version: 4.1.7
+        version: 4.2.0
       internal:
         specifier: workspace:*
         version: link:../../internal
@@ -722,7 +722,7 @@ importers:
         version: 0.45.4(@cloudflare/workers-types@5.20261201.1)(@opentelemetry/api@1.10.0)(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)
       effect:
         specifier: ^4.0.2
-        version: 4.1.7
+        version: 4.2.0
       lucide-react:
         specifier: 'catalog:'
         version: 1.86.0(@types/react@19.3.3)(react@19.3.1)
@@ -756,7 +756,7 @@ importers:
     devDependencies:
       '@effect/vitest':
         specifier: ^4.0.2
-        version: 4.1.7(effect@4.1.7)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))
+        version: 4.1.7(effect@4.2.0)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))
       '@tailwindcss/typography':
         specifier: 'catalog:'
         version: 0.5.20(tailwindcss@4.3.5)
@@ -803,8 +803,8 @@ importers:
         specifier: 0.1.11
         version: 0.1.11
       effect:
-        specifier: 4.1.7
-        version: 4.1.7
+        specifier: 4.2.0
+        version: 4.2.0
     devDependencies:
       typescript:
         specifier: 'catalog:'
@@ -2468,24 +2468,30 @@ packages:
   '@drizzle-team/brocli@0.10.2':
     resolution: {integrity: sha512-z33Il7l5dKjUgGULTqBsQBQwckHh5AbIuxhdsIxDDiZAzBOrZO6q9ogcWC65kU382AfynTfgNumVcNIjuIua6w==}
 
-  '@effect/platform-cloudflare@4.1.7':
-    resolution: {integrity: sha512-4FDTHx/y/QGKs4SddabhPIkRvbAHwsLzn0+Lh06AB72YZptf8JztVQCwr4UBFAoi9lFmGrWaKcsrS60Dh4YDRQ==}
+  '@effect/platform-cloudflare@4.2.0':
+    resolution: {integrity: sha512-v71372CYlCp+OV+mogoIm2WTcNr9qjmZwTh35qYiVIVKhSv6wS5/XH9UzNH56/Ivtpcq6EfLYW1wbZxY1HHVwQ==}
     peerDependencies:
       '@alchemy.run/cloudflare': '>=2.0.0-beta.85 <3'
-      effect: ^4.1.7
+      effect: ^4.2.0
     peerDependenciesMeta:
       '@alchemy.run/cloudflare':
         optional: true
 
-  '@effect/sql-sqlite-do@4.1.7':
-    resolution: {integrity: sha512-V3UVSFU9Fkvb2eU4EnD0mAm5E9DwH7miuMxgBvHm2C5w23nSSw+GuBo7oQdJrzSBwX45l+O1L+MJlVgUW2jxgA==}
+  '@effect/sql-sqlite-do@4.2.0':
+    resolution: {integrity: sha512-Z6pniip/9xbgkICSJqdXyVBXOb5kE+m/iusrLViNp5FYH5NwMyCc7kD6miAkbSz/wYG+cL/AHArpFY9FHr8m4A==}
     peerDependencies:
-      effect: ^4.1.7
+      effect: ^4.2.0
 
   '@effect/vitest@4.1.7':
     resolution: {integrity: sha512-4Rj7db3Zol7HtCkuQ2KZ26KrbIWIKAS2rpvH5s3drB1sMZh93nSaK6zXZ6EOtMtWl2CM/flz7tJ8ADaMCRHUWw==}
     peerDependencies:
       effect: ^4.1.7
+      vitest: '>=5.0.0 <6.0.0'
+
+  '@effect/vitest@4.2.0':
+    resolution: {integrity: sha512-Aifs7PrGY+6tSYrUjHsnWsdA/DY3RmPiwom0kIbF4U7pf3KwVPe5OllrBhUTQabdFiS4+trc76rPbPEwQBWIfA==}
+    peerDependencies:
+      effect: ^4.2.0
       vitest: '>=5.0.0 <6.0.0'
 
   '@emnapi/core@1.11.2':
@@ -7419,8 +7425,8 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  effect@4.1.7:
-    resolution: {integrity: sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing==}
+  effect@4.2.0:
+    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
 
   electron-to-chromium@1.5.405:
     resolution: {integrity: sha512-bNglH7lPH5l+yHOes7Zr4VqxhOy4BQ9ZBUX4VdoFgxMpzJk7W1ZoO3Vgd9Pxa9PyjQ76sfm2aKH/nzEcCNRlew==}
@@ -14927,25 +14933,25 @@ snapshots:
 
   '@drizzle-team/brocli@0.10.2': {}
 
-  '@effect/platform-cloudflare@4.1.7(effect@4.1.7)':
+  '@effect/platform-cloudflare@4.2.0(effect@4.2.0)':
     dependencies:
       '@cloudflare/workers-types': 5.20261201.1
-      '@effect/sql-sqlite-do': 4.1.7(effect@4.1.7)
-      effect: 4.1.7
+      '@effect/sql-sqlite-do': 4.2.0(effect@4.2.0)
+      effect: 4.2.0
 
-  '@effect/sql-sqlite-do@4.1.7(effect@4.1.7)':
+  '@effect/sql-sqlite-do@4.2.0(effect@4.2.0)':
     dependencies:
-      effect: 4.1.7
+      effect: 4.2.0
 
-  '@effect/vitest@4.1.7(effect@4.1.7)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))':
+  '@effect/vitest@4.1.7(effect@4.2.0)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))':
     dependencies:
-      effect: 4.1.7
-      vitest: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
-
-  '@effect/vitest@4.1.7(effect@4.1.7)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))':
-    dependencies:
-      effect: 4.1.7
+      effect: 4.2.0
       vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  '@effect/vitest@4.2.0(effect@4.2.0)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))':
+    dependencies:
+      effect: 4.2.0
+      vitest: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
 
   '@emnapi/core@1.11.2':
     dependencies:
@@ -19480,7 +19486,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  effect@4.1.7: {}
+  effect@4.2.0: {}
 
   electron-to-chromium@1.5.405: {}
 

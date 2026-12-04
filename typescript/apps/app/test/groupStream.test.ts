@@ -24,7 +24,6 @@ import { fileByUri, getDb, upsertConnectedOrg } from "@/db";
 import { connectedOrgs, files } from "@/db/schema";
 import { IsolateLayer, RequestLayer } from "@/server/effect/layers";
 import { deleteFileRecord, putFileRecord } from "@/server/files/files.server";
-import type { GroupHost } from "@/server/hosts/groupHost";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import { groupStream, IDLE } from "@/server/hosts/groupStream";
 import { appIndexer } from "@/server/index/indexer";
