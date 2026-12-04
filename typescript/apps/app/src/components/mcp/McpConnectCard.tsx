@@ -100,8 +100,7 @@ export function McpConnectCard({ url }: { url: string }) {
       <CardHeader>
         <CardTitle>MCP server URL</CardTitle>
         <CardDescription>
-          Add this URL to an MCP client to use your group&apos;s data and
-          connected servers.
+          Connect your local agent to Habitat and your other services. Use the following MCP Server URL to connect:
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">

@@ -236,6 +236,21 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
       [ydoc, awareness, role, caretUser],
     );
 
+    // Put the cursor in the doc on open so an editor can start typing. This
+    // runs for each editor instance, not via tiptap's autofocus option: the
+    // editor is rebuilt when its deps settle (e.g. the caret name once
+    // profiles load), and each rebuilt one needs focusing again.
+    // An empty doc has no title (computeTitle takes the first heading or
+    // line), so its first line starts as a heading: what's typed first
+    // becomes the title.
+    useEffect(() => {
+      if (editor && !editor.isDestroyed && editor.isEditable) {
+        const chain = editor.chain().focus("start");
+        if (editor.isEmpty) chain.setNode("heading", { level: 1 });
+        chain.run();
+      }
+    }, [editor]);
+
     // Keep the editor's comment-range highlights in sync with the current
     // comment list (plus any not-yet-created pending selection) whenever
     // either changes. Highlights are computed decorations, not a mutation
@@ -328,7 +343,7 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
         </div>
         <PageHeader
           title={summary?.title || "Untitled"}
-          description={groupLabel(group)}
+          description={"This is a Markdown document. Use the Share button to edit who has access."}
         >
           <div className="flex gap-2">
             {canComment ? (

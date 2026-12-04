@@ -15,12 +15,14 @@ export function SearchBar({
   q = "",
   busy = false,
   autoFocus = false,
+  placeholder = "Search docs, files and connected tools",
   className,
   onSearch,
 }: {
   q?: string;
   busy?: boolean;
   autoFocus?: boolean;
+  placeholder?: string;
   className?: string;
   onSearch: (q: string) => void;
 }) {
@@ -40,7 +42,7 @@ export function SearchBar({
         <InputGroupInput
           autoFocus={autoFocus}
           aria-label="Search"
-          placeholder="Search docs, files and connected tools"
+          placeholder={placeholder}
           {...register("q")}
         />
         <InputGroupAddon align="inline-end">

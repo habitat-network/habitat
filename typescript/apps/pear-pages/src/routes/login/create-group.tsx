@@ -69,7 +69,7 @@ function CreateGroupPage() {
         <p className="font-medium">{client} wants to create a group</p>
       </div>
       <p className="text-sm text-muted-foreground">
-        You'll be its admin. Sign in with your own account to continue.
+        Habitat uses the <a href="https://www.atmospheregroups.org/" className="underline underline-offset-2 hover:text-foreground">open groups standard</a> for AT Protocol. Habitat hosts your group and manages its members and access. You can move to another provider at any time.
       </p>
       <form
         method="POST"
@@ -106,7 +106,8 @@ function CreateGroupPage() {
               <FieldError errors={errorFor("handle")} />
             ) : (
               <FieldDescription>
-                Letters, digits and dashes. It's part of the group's address.
+                Letters, digits and dashes. This shows up as{" "}
+                <span className="whitespace-nowrap">my-group.id.habitat.network</span>
               </FieldDescription>
             )}
           </Field>
@@ -120,6 +121,9 @@ function CreateGroupPage() {
           </Field>
           <Field data-invalid={!!errorFor("creator")}>
             <FieldLabel htmlFor="creator">Your handle</FieldLabel>
+            <p className="text-sm text-muted-foreground">
+              You'll be the group's admin. Sign in with your AT Protocol handle.
+            </p>
             <Input
               id="creator"
               name="creator"
