@@ -100,7 +100,9 @@ export function McpConnectCard({ url }: { url: string }) {
       <CardHeader>
         <CardTitle>MCP server URL</CardTitle>
         <CardDescription>
-          Connect your local agent to Habitat to access unified search and intelligent tool routing on your shared drive and connected services. Use the following MCP Server URL to connect:
+          Connect your local agent to Habitat to access unified search and
+          intelligent tool routing on your shared drive and connected services.
+          Use the following MCP Server URL to connect:
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">

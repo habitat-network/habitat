@@ -343,7 +343,9 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
         </div>
         <PageHeader
           title={summary?.title || "Untitled"}
-          description={"This is a Markdown document. Use the Share button to edit who has access."}
+          description={
+            "This is a Markdown document. Use the Share button to edit who has access."
+          }
         >
           <div className="flex gap-2">
             {canComment ? (

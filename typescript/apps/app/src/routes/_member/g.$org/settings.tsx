@@ -104,7 +104,8 @@ function GroupProfileCard({
       <Card>
         <CardHeader>
           <CardDescription>
-            This is your group's profile describing who you are and the purpose of your group. Customize it here!
+            This is your group's profile describing who you are and the purpose
+            of your group. Customize it here!
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

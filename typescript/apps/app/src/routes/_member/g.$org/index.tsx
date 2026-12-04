@@ -28,9 +28,6 @@ import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { mcpServerDisplay, sortMcpServers } from "@/lib/mcpConnectors";
 import { McpConnectCard } from "@/components/mcp/McpConnectCard";
 import { mcpServersQuery, orgMcpUrlQuery } from "@/lib/queries/mcp";
-import { docsQuery } from "@/lib/queries/docs";
-import { filesQuery } from "@/lib/queries/files";
-import { groupQuery } from "@/lib/queries/groups";
 import { SearchBar } from "@/components/search/SearchBar";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
 import { connectMcpServer, type McpServerView } from "@/server/fns/mcp";
@@ -94,13 +91,30 @@ function HomePage() {
 
   return (
     <>
-      <PageHeader
-        title="Home"
-      />
+      <PageHeader title="Home" />
       <PageBody className="flex max-w-3xl flex-col gap-6">
-        <p>Welcome to your organization's hub for members, data, and apps. Join us on <a href="https://discord.gg/6bhj73CSrr" className="underline underline-offset-2 hover:text-foreground">Discord</a> or <a href="https://calendly.com/arushi-habitat/30min" className="underline underline-offset-2 hover:text-foreground">talk to us</a> about using Habitat for work. </p>
+        <p>
+          Welcome to your organization's hub for members, data, and apps. Join
+          us on{" "}
+          <a
+            href="https://discord.gg/6bhj73CSrr"
+            className="underline underline-offset-2 hover:text-foreground"
+          >
+            Discord
+          </a>{" "}
+          or{" "}
+          <a
+            href="https://calendly.com/arushi-habitat/30min"
+            className="underline underline-offset-2 hover:text-foreground"
+          >
+            talk to us
+          </a>{" "}
+          about using Habitat for work.{" "}
+        </p>
         <SearchBar
-          placeholder={nothingToSearch ? "You have nothing to search!" : undefined}
+          placeholder={
+            nothingToSearch ? "You have nothing to search!" : undefined
+          }
           onSearch={(q) =>
             void navigate({
               to: "/g/$org/search",
@@ -119,7 +133,9 @@ function HomePage() {
               render={<Link to="/g/$org/files" params={{ org }} />}
             >
               Go to files
-              <p className="text-sm text-muted-foreground">A shared drive for collaborative documents and shared context.</p>
+              <p className="text-sm text-muted-foreground">
+                A shared drive for collaborative documents and shared context.
+              </p>
               <ArrowRight />
             </Button>
           ) : (

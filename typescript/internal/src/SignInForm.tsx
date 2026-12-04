@@ -7,7 +7,6 @@ import {
   Card,
   CardContent,
   FieldError,
-  FieldLegend,
   FieldSet,
   Input,
   Tooltip,
@@ -92,7 +91,9 @@ export default function SignInForm({
                         <CircleQuestionMarkIcon className="size-3.5" />
                       </TooltipTrigger>
                       <TooltipContent side="top">
-                        AT Protocol is an internet standard for making data interoperable. We implement it to store data in open formats and make Habitat compatible with other apps.
+                        AT Protocol is an internet standard for making data
+                        interoperable. We implement it to store data in open
+                        formats and make Habitat compatible with other apps.
                       </TooltipContent>
                     </Tooltip>
                   </div>

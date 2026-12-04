@@ -58,7 +58,7 @@ function CreateGroupPage() {
   const { clientName, clientUri, logoUri, creator, creatorFixed, form, error } =
     Route.useLoaderData();
   const [submitting, setSubmitting] = useState(false);
-  const [handle, setHandle] = useState("");
+  const [handle] = useState("");
   const client = clientName || clientUri;
   const errorFor = (field: string) =>
     error && error.field === field ? [error] : undefined;
@@ -67,10 +67,20 @@ function CreateGroupPage() {
     <div className="flex w-full max-w-md flex-col gap-4">
       <div className="flex items-center gap-2">
         {logoUri && <img src={logoUri} alt="" className="h-8 w-8 rounded" />}
-        <p className="font-medium">{client} wants to create an Atmosphere Group</p>
+        <p className="font-medium">
+          {client} wants to create an Atmosphere Group
+        </p>
       </div>
       <p className="text-sm text-muted-foreground">
-        Habitat uses the  <a href="https://www.atmospheregroups.org/" className="underline underline-offset-2 hover:text-foreground">Atmosphere Groups standard</a> to host your group and manages members and access. You can move to another provider at any time.
+        Habitat uses the{" "}
+        <a
+          href="https://www.atmospheregroups.org/"
+          className="underline underline-offset-2 hover:text-foreground"
+        >
+          Atmosphere Groups standard
+        </a>{" "}
+        to host your group and manages members and access. You can move to
+        another provider at any time.
       </p>
       <form
         method="POST"

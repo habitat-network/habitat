@@ -14,7 +14,29 @@ export const Route = createFileRoute("/login")({
           <HabitatLogo size={48} />
           <h1 className="text-2xl font-semibold tracking-tight">Habitat</h1>
           <p className="max-w-sm text-sm text-muted-foreground">
-            To connect your work email, <a href="mailto:hello@habitat.network" className="underline underline-offset-2 hover:text-foreground">reach out</a> and we'll get you setup. Otherwise, you can create an AT Protocol account on <a href="https://bsky.app" className="underline underline-offset-2 hover:text-foreground">Bluesky</a> or another <a href="https://atmosphereaccount.com/hosts" className="underline underline-offset-2 hover:text-foreground">account provider</a>!
+            To connect your work email,{" "}
+            <a
+              href="mailto:hello@habitat.network"
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              reach out
+            </a>{" "}
+            and we'll get you setup. Otherwise, you can create an AT Protocol
+            account on{" "}
+            <a
+              href="https://bsky.app"
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              Bluesky
+            </a>{" "}
+            or another{" "}
+            <a
+              href="https://atmosphereaccount.com/hosts"
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              account provider
+            </a>
+            !
           </p>
         </div>
         <div className="w-full [&>div]:py-10">
@@ -24,7 +46,7 @@ export const Route = createFileRoute("/login")({
               const { redirectUrl } = await startLogin({ data: { handle } });
               window.location.href = redirectUrl;
               // Keep the button in its loading state while the browser navigates.
-              await new Promise(() => { });
+              await new Promise(() => {});
             }}
           />
         </div>

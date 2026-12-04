@@ -106,7 +106,10 @@ function FilesPage() {
   // an upload downloads.
   const open = (item: Item) => {
     if (item.kind === "doc") {
-      void navigate({ to: "/g/$org/docs/$docId", params: { org, docId: item.id } });
+      void navigate({
+        to: "/g/$org/docs/$docId",
+        params: { org, docId: item.id },
+      });
     } else {
       window.location.href = downloadUrl(org, item.id);
     }
@@ -133,19 +136,19 @@ function FilesPage() {
     ...(kind === "uploads"
       ? []
       : docs.map((d): Item => ({
-        kind: "doc",
-        id: d.docId,
-        name: d.title || "Untitled",
-        doc: d,
-      }))),
+          kind: "doc",
+          id: d.docId,
+          name: d.title || "Untitled",
+          doc: d,
+        }))),
     ...(kind === "docs"
       ? []
       : files.map((f): Item => ({
-        kind: "file",
-        id: f.uri,
-        name: f.name,
-        file: f,
-      }))),
+          kind: "file",
+          id: f.uri,
+          name: f.name,
+          file: f,
+        }))),
   ];
   const selected = items.find((i) => i.id === search.selected) ?? null;
   const setSearch = (patch: z.infer<typeof Search>) =>
@@ -155,7 +158,10 @@ function FilesPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="Files"
-        description={name && `Uploads are shared with everyone in ${name}. Documents can have more granular permissions.`}
+        description={
+          name &&
+          `Uploads are shared with everyone in ${name}. Documents can have more granular permissions.`
+        }
       >
         <ToggleGroup
           value={[view]}
