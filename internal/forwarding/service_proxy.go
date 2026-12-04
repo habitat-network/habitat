@@ -2,12 +2,14 @@ package forwarding
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -17,9 +19,82 @@ import (
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
-// hopByHopHeaders are stripped before forwarding per the HTTP/1.1 spec.
-var hopByHopHeaders = []string{
-	"Connection", "Transfer-Encoding", "Te", "Upgrade", "Keep-Alive",
+// protectedMethods are reserved for managing an account directly: never
+// proxied, as in the reference PDS. Every com.atproto.admin.* method is too.
+var protectedMethods = []string{
+	"com.atproto.identity.requestPlcOperationSignature",
+	"com.atproto.identity.signPlcOperation",
+	"com.atproto.identity.updateHandle",
+	"com.atproto.server.activateAccount",
+	"com.atproto.server.confirmEmail",
+	"com.atproto.server.createAppPassword",
+	"com.atproto.server.deactivateAccount",
+	"com.atproto.server.getAccountInviteCodes",
+	"com.atproto.server.getSession",
+	"com.atproto.server.listAppPasswords",
+	"com.atproto.server.requestAccountDelete",
+	"com.atproto.server.requestEmailConfirmation",
+	"com.atproto.server.requestEmailUpdate",
+	"com.atproto.server.revokeAppPassword",
+	"com.atproto.server.updateEmail",
+}
+
+// sentOnHeaders are the request headers (besides x-atproto-* and, for a POST,
+// content-type and content-encoding) passed on to the service.
+var sentOnHeaders = []string{"Accept-Language", "Atproto-Accept-Labelers", "X-Bsky-Topics"}
+
+// passedBackHeaders are the response headers passed back besides content-*.
+var passedBackHeaders = []string{"Atproto-Repo-Rev", "Atproto-Content-Labelers", "Retry-After"}
+
+// failureNames are XRPC's names for a failure status where the service names none.
+var failureNames = map[int]string{
+	400: "InvalidRequest",
+	401: "AuthenticationRequired",
+	403: "Forbidden",
+	404: "XRPCNotSupported",
+	406: "NotAcceptable",
+	413: "PayloadTooLarge",
+	415: "UnsupportedMediaType",
+	429: "RateLimitExceeded",
+	500: "InternalServerError",
+	501: "MethodNotImplemented",
+	502: "UpstreamFailure",
+	503: "NotEnoughResources",
+	504: "UpstreamTimeout",
+}
+
+// failureAtMost caps the bytes of a service's failure read for its error name.
+const failureAtMost = 64 * 1024
+
+func isProtectedMethod(nsid string) bool {
+	lower := strings.ToLower(nsid)
+	if strings.HasPrefix(lower, "com.atproto.admin.") {
+		return true
+	}
+	for _, p := range protectedMethods {
+		if strings.EqualFold(p, lower) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseProxyHeader splits "did#service", refusing the shapes the reference PDS refuses.
+func parseProxyHeader(header string) (did, service string, err error) {
+	did, service, ok := strings.Cut(header, "#")
+	switch {
+	case !ok:
+		return "", "", errors.New("no service id specified in proxy header")
+	case did == "":
+		return "", "", errors.New("no did specified in proxy header")
+	case service == "":
+		return "", "", errors.New("no service id specified in proxy header")
+	case strings.Contains(service, "#"):
+		return "", "", errors.New("invalid proxy header format")
+	case strings.Contains(header, " "):
+		return "", "", errors.New("proxy header cannot contain spaces")
+	}
+	return did, service, nil
 }
 
 // ServiceProxy implements AT Protocol service proxying: when an incoming XRPC
@@ -66,6 +141,10 @@ func NewServiceProxy(
 
 func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader string) {
 	ctx := r.Context()
+	if isProtectedMethod(strings.TrimPrefix(r.URL.Path, "/xrpc/")) {
+		httpx.WriteError(ctx, w, "InvalidToken", "Bad token method", http.StatusBadRequest)
+		return
+	}
 	// Validate the caller's OAuth session before acting on their behalf.
 	credInfo, ok := s.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth),
@@ -74,10 +153,9 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		return
 	}
 
-	// Parse "did#serviceId" — the "#" separator is required by the AT Protocol spec.
-	rawDID, serviceID, ok := strings.Cut(proxyHeader, "#")
-	if !ok {
-		httpx.WriteInvalidRequest(ctx, w, "malformed Atproto-Proxy header: missing #", nil)
+	rawDID, serviceID, err := parseProxyHeader(proxyHeader)
+	if err != nil {
+		httpx.WriteInvalidRequest(ctx, w, err.Error(), err)
 		return
 	}
 
@@ -170,24 +248,8 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		return
 	}
 
-	// Clone headers, then scrub hop-by-hop headers and any headers named in the
-	// Connection value (per RFC 7230 §6.1), then override auth.
-	outReq.Header = r.Header.Clone()
-	for _, h := range strings.Split(outReq.Header.Get("Connection"), ",") {
-		outReq.Header.Del(strings.TrimSpace(h))
-	}
-	for _, h := range hopByHopHeaders {
-		outReq.Header.Del(h)
-	}
+	copyAllowedRequestHeaders(outReq.Header, r)
 	outReq.Header.Set("Authorization", "Bearer "+token)
-	// DPoP proofs are bound to Habitat's endpoint and must not be forwarded.
-	outReq.Header.Del("DPoP")
-	// Strip Atproto-Proxy to prevent the target from attempting further proxying.
-	outReq.Header.Del("Atproto-Proxy")
-	// Habitat-Auth-Method is a client hint that the Authorization header carries
-	// an OAuth token; left in place it would make OAuthServer.CanHandle claim
-	// the newly-minted service-auth JWT above, so it must not be forwarded.
-	outReq.Header.Del("Habitat-Auth-Method")
 
 	resp, err := s.httpClient.Do(outReq)
 	if err != nil {
@@ -202,21 +264,11 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	for key, values := range resp.Header {
-		// The target service, when it's this same pear instance (any
-		// did:web:*.pear.local... org), runs the same CORS middleware the
-		// outer request already passed through — forwarding its
-		// Access-Control-*/Vary headers too would duplicate them on the
-		// response, which browsers treat as an invalid CORS response and
-		// fail the request outright rather than merging or preferring one.
-		if strings.HasPrefix(strings.ToLower(key), "access-control-") ||
-			strings.EqualFold(key, "Vary") {
-			continue
-		}
-		for _, value := range values {
-			w.Header().Add(key, value)
-		}
+	if resp.StatusCode >= http.StatusBadRequest {
+		writeUpstreamFailure(ctx, w, resp)
+		return
 	}
+	copyResponseHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		if utils.ShouldLog(err) {
@@ -227,5 +279,86 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 				err,
 			)
 		}
+	}
+}
+
+// copyAllowedRequestHeaders sends on only what the reference PDS does; notably
+// never cookies, DPoP, Atproto-Proxy or Habitat-Auth-Method.
+func copyAllowedRequestHeaders(dst http.Header, r *http.Request) {
+	if ae := r.Header.Get("Accept-Encoding"); ae != "" {
+		dst.Set("Accept-Encoding", ae)
+	} else {
+		dst.Set("Accept-Encoding", "identity")
+	}
+	names := slices.Clone(sentOnHeaders)
+	if r.Method == http.MethodPost {
+		names = append(names, "Content-Type", "Content-Encoding")
+	}
+	for _, name := range names {
+		if v := r.Header.Get(name); v != "" {
+			dst.Set(name, v)
+		}
+	}
+	for name, values := range r.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-atproto-") {
+			dst[name] = slices.Clone(values)
+		}
+	}
+}
+
+// copyResponseHeaders passes back the named headers and, for a success, the
+// content-* ones. Access-Control-* and Vary are not among them: when the target
+// is this same pear instance its CORS middleware already ran, and duplicates
+// make browsers fail the request.
+func copyResponseHeaders(dst, src http.Header) {
+	for _, name := range passedBackHeaders {
+		for _, v := range src.Values(name) {
+			dst.Add(name, v)
+		}
+	}
+	for name, values := range src {
+		if strings.HasPrefix(strings.ToLower(name), "content-") {
+			for _, v := range values {
+				dst.Add(name, v)
+			}
+		}
+	}
+}
+
+// writeUpstreamFailure answers with the service's error name and message when
+// its body is JSON, else the status's XRPC name; a 500 is reported as 502.
+func writeUpstreamFailure(ctx context.Context, w http.ResponseWriter, resp *http.Response) {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, failureAtMost))
+	var said struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &said)
+	name := said.Error
+	if name == "" {
+		name = failureNames[resp.StatusCode]
+	}
+	if name == "" {
+		name = "Unknown"
+	}
+	message := said.Message
+	if message == "" {
+		message = name
+	}
+	status := resp.StatusCode
+	if status == http.StatusInternalServerError {
+		status = http.StatusBadGateway
+	}
+	for _, n := range passedBackHeaders {
+		for _, v := range resp.Header.Values(n) {
+			w.Header().Add(n, v)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(map[string]string{
+		"error": name, "message": message,
+	}); err != nil {
+		slog.ErrorContext(ctx, "[service proxy]: failed to write failure", "err", err)
 	}
 }
