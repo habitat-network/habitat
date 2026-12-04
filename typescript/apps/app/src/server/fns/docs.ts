@@ -36,6 +36,7 @@ import {
 import {
   createDocSpace,
   deleteUserGrant,
+  groupAtHost,
   docRole,
   listUserGrants,
   type DocRole,
@@ -44,11 +45,12 @@ import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { currentMember } from "@/server/effect/services";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, Database, Habitat } from "@/server/effect/services";
+import { AppEnv, Database } from "@/server/effect/services";
 import { groupMembersSpace } from "@/server/group/writes";
 import { requireConnected } from "@/server/group/connection";
 import { getProfiles } from "@/server/group/profile";
-import { spaceRepo } from "@/server/pear/spaceRepo";
+import { Xrpc } from "@/server/xrpc/client";
+import { spaceRecords } from "@/server/xrpc/records";
 
 // Docs: Chalk's collaborative documents. Each doc is its own space owned by
 // the group, edited live through its DocRoom (a Durable Object holding the
@@ -174,7 +176,8 @@ export const createDoc = createServerFn({ method: "POST" })
       Effect.gen(function* () {
         // Sharing an org doc goes through the group's own session.
         yield* requireConnected(org);
-        const habitat = yield* Habitat;
+        const xrpc = yield* Xrpc;
+        const group = yield* groupAtHost(org);
         const env = yield* AppEnv;
         const db = yield* Database;
         const ownerDid = org;
@@ -185,14 +188,14 @@ export const createDoc = createServerFn({ method: "POST" })
         // An org doc space is created with no roles, so its creator holds
         // nothing on it yet. The group owns the space, so its
         // session can grant them manager.
-        yield* habitat.xrpc(org, relationship.setUserRelation.main, {
+        yield* group.call(relationship.setUserRelation.main, {
           body: { subject: did, relation: "manager", space: uri },
         });
 
         // The group writes every record in the doc's space, so the space
         // itself can't say which member created it: the info record does.
         const createdAt = currentDatetimeString();
-        yield* spaceRepo(habitat, org).put(
+        yield* spaceRecords(xrpc.asGroup(org)).put(
           network.habitat.docs.info.main,
           { space: uri, rkey: "self" },
           { createdBy: did, createdAt },
@@ -316,7 +319,7 @@ export const shareDoc = createServerFn({ method: "POST" })
             message: "Only editors can share this doc",
           });
         }
-        const habitat = yield* Habitat;
+        const group = yield* groupAtHost(org);
         const db = yield* Database;
         const { relation, onComments } = ROLE_TO_GRANT[data.role];
         const spaces = grantSpaces(data.docId);
@@ -324,11 +327,9 @@ export const shareDoc = createServerFn({ method: "POST" })
         if (!space) return yield* new BadRequest({ message: "Invalid doc" });
 
         if (onComments) yield* ensureCommentsSpace(data.docId, org);
-        const { uri } = yield* habitat.xrpc(
-          org,
-          relationship.setUserRelation.main,
-          { body: { subject: data.subjectDid, relation, space } },
-        );
+        const { uri } = yield* group.call(relationship.setUserRelation.main, {
+          body: { subject: data.subjectDid, relation, space },
+        });
         // Clear the grant on the other space, written after the new one so
         // the subject is never briefly without access.
         const stale = spaces.find((s) => s.space !== space);
@@ -392,12 +393,10 @@ const groupRelation = Effect.fn("docs.groupRelation")(function* (
   org: DidString,
   docId: SpaceRefString,
 ) {
-  const habitat = yield* Habitat;
-  const { relations } = yield* habitat.xrpc(
-    org,
-    relationship.listRelations.main,
-    { params: { space: docId, subjectType: "space" } },
-  );
+  const group = yield* groupAtHost(org);
+  const { relations } = yield* group.call(relationship.listRelations.main, {
+    params: { space: docId, subjectType: "space" },
+  });
   const members = groupMembersSpace(org);
   return relations
     .filter((r) => relationship.listRelations.spaceRelationView.isTypeOf(r))
@@ -434,20 +433,16 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
             message: "Only editors can share this doc",
           });
         }
-        const habitat = yield* Habitat;
+        const group = yield* groupAtHost(org);
         const db = yield* Database;
-        const { uri } = yield* habitat.xrpc(
-          org,
-          relationship.setSpaceRelation.main,
-          {
-            body: {
-              subject: groupMembersSpace(org),
-              subjectRole: "reader",
-              relation: ORG_ROLE_TO_RELATION[data.role],
-              space: data.docId,
-            },
+        const { uri } = yield* group.call(relationship.setSpaceRelation.main, {
+          body: {
+            subject: groupMembersSpace(org),
+            subjectRole: "reader",
+            relation: ORG_ROLE_TO_RELATION[data.role],
+            space: data.docId,
           },
-        );
+        });
         yield* Effect.promise(() =>
           upsertDocOrgAccess(db, {
             uri,
@@ -472,9 +467,9 @@ export const revokeDocOrgAccess = createServerFn({ method: "POST" })
         }
         const relation = yield* groupRelation(org, data.docId);
         if (!relation) return;
-        const habitat = yield* Habitat;
+        const group = yield* groupAtHost(org);
         const db = yield* Database;
-        yield* habitat.xrpc(org, relationship.deleteRelation.main, {
+        yield* group.call(relationship.deleteRelation.main, {
           body: { uri: relation.uri },
         });
         yield* Effect.promise(() => deleteDocOrgAccess(db, relation.uri));

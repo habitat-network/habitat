@@ -15,6 +15,17 @@ import {
 } from "../src/db";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
+// The sink reads a crdt blob with readSpaceBlob; getBlob stands in for it.
+vi.mock("../src/server/blobs", async () => {
+  const { Effect } = await import("effect");
+  return {
+    readSpaceBlob: (space: string, repo: string, cid: string) =>
+      Effect.tryPromise({
+        try: () => getBlob(space, repo, cid),
+        catch: (e) => e,
+      }),
+  };
+});
 
 // A well-formed empty Yjs V2 update — `applyRemote` applies the blob's bytes
 // with `Y.applyUpdateV2`, which decodes them, so an arbitrary byte sequence
@@ -30,12 +41,15 @@ const RECORD_CID =
 const BLOB_CID = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 
 const fetchMock = vi.fn();
-// getBlob stands in for the syncer's own getBlob (see sync.ts's newSyncer).
-const getBlob = vi.fn(async () => EMPTY_UPDATE);
+// getBlob stands in for reading the blob out of its space.
+const getBlob = vi.hoisted(() =>
+  vi.fn(async (_space: string, _repo: string, _cid: string) => Uint8Array.of()),
+);
 beforeEach(async () => {
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
-  getBlob.mockClear();
+  getBlob.mockReset();
+  getBlob.mockImplementation(async () => EMPTY_UPDATE);
   await env.DB.exec("DELETE FROM docs");
   await env.DB.exec("DELETE FROM doc_access");
   await env.DB.exec("DELETE FROM doc_org_access");
@@ -53,7 +67,7 @@ beforeEach(async () => {
 // the way the syncer would: values arrive decoded, so the JSON fixtures
 // below ($bytes, $link) are turned into their lex form first.
 async function apply(uri: string, value: unknown, cid = RECORD_CID) {
-  await new DocSink(env, { getBlob }).applyChange({
+  await new DocSink(env).applyChange({
     uri,
     cid,
     value: value === null ? null : (jsonToLex(value as never) as LexMap),
@@ -85,7 +99,7 @@ function crdt(cid: string | undefined) {
     : {};
 }
 
-it("routes a crdt record to its doc room, reading the blob through the syncer", async () => {
+it("routes a crdt record to its doc room, reading its blob from the space", async () => {
   await apply(RECORD, crdt(BLOB_CID));
   expect(getBlob).toHaveBeenCalledWith(URI, "did:web:bob.example", BLOB_CID);
 });

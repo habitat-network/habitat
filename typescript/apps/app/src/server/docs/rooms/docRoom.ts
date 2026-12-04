@@ -8,8 +8,8 @@ import * as decoding from "lib0/decoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as awarenessProtocol from "y-protocols/awareness";
 import { objectRuntime } from "@/server/effect/layers";
-import { Habitat } from "@/server/effect/services";
-import { spaceRepo } from "@/server/pear/spaceRepo";
+import { Xrpc } from "@/server/xrpc/client";
+import { spaceRecords } from "@/server/xrpc/records";
 import { renderDoc } from "@/lib/render";
 import { docByUri, getDb, upsertDoc } from "@/db";
 
@@ -25,9 +25,11 @@ const { crdt, markdown } = network.habitat.docs;
 
 // publish writes the doc's state to did's own repo in space: the merged
 // Yjs state as a blob in its crdt record and, for the owner's canonical
-// copy, the rendered markdown beside it.
+// copy, the rendered markdown beside it. The owner is the group, written
+// with its session; anyone else is a member, written with theirs.
 const publish = Effect.fn("DocRoom.publish")(function* (
   did: string,
+  ownerDid: string | undefined,
   space: string,
   state: Uint8Array,
   rendered?: { title: string; markdown: string },
@@ -37,17 +39,14 @@ const publish = Effect.fn("DocRoom.publish")(function* (
   if (!isValidDid(did) || !isSpaceRefString(space)) {
     return yield* Effect.logWarning("malformed doc", { did, space });
   }
-  const habitat = yield* Habitat;
-  const repo = spaceRepo(habitat, did);
+  const xrpc = yield* Xrpc;
+  const client = did === ownerDid ? xrpc.asGroup(did) : xrpc.asUser(did);
+  const repo = spaceRecords(client);
   const at = { space, rkey: "self" };
-  const { blob } = yield* habitat.uploadBlob(
-    did,
-    state,
-    "application/octet-stream",
-  );
+  const blob = yield* client.uploadBlob(state, "application/octet-stream");
   // The crdt lexicon says its blob is a base64 string, but the record has
   // always carried a blob ref (which the sink reads), so it's written as is.
-  yield* repo.putRecord(crdt.$nsid, at, { blob });
+  yield* repo.putRaw(crdt.$nsid, at, { blob });
   if (rendered) {
     const { title, markdown: content } = rendered;
     yield* repo.put(markdown.main, at, { title, content });
@@ -508,7 +507,12 @@ export class DocRoom extends DurableObject<Env> {
     if (!this.id) return;
     await this.run(
       "DocRoom.flushMember",
-      publish(memberDid, this.id.spaceUri, Y.encodeStateAsUpdateV2(this.ydoc)),
+      publish(
+        memberDid,
+        this.id.ownerDid,
+        this.id.spaceUri,
+        Y.encodeStateAsUpdateV2(this.ydoc),
+      ),
     );
   }
 
@@ -526,6 +530,7 @@ export class DocRoom extends DurableObject<Env> {
     await this.run(
       "DocRoom.republish",
       publish(
+        ownerDid,
         ownerDid,
         this.id.spaceUri,
         Y.encodeStateAsUpdateV2(this.ydoc),

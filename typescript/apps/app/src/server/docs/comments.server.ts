@@ -17,9 +17,18 @@ import {
   type Db,
 } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
-import { Database, Habitat } from "@/server/effect/services";
-import { spaceRepo, unless } from "@/server/pear/spaceRepo";
-import { DOCS_SPACE_TYPE, RELATION_SPACE_POLICY } from "./docs.server";
+import { Database } from "@/server/effect/services";
+import { Xrpc } from "@/server/xrpc/client";
+import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
+import {
+  DOCS_SPACE_TYPE,
+  groupAtHost,
+  RELATION_SPACE_POLICY,
+} from "./docs.server";
+
+// memberRecords is the member's own repo: their comments and replies.
+const memberRecords = (did: DidString) =>
+  Xrpc.useSync((xrpc) => spaceRecords(xrpc.asUser(did)));
 
 // Server-only comment helpers. Only createServerFn-wrapped exports may be
 // statically imported from client-reachable code, so these live apart from
@@ -130,20 +139,25 @@ export const ensureCommentsSpace = Effect.fn("docs.ensureCommentsSpace")(
     const doc = parseSpaceRef(docId);
     const spaceUri = commentsSpaceUri(docId);
     if (!doc || !spaceUri) return undefined;
-    const habitat = yield* Habitat;
+    const xrpc = yield* Xrpc;
+    const group = yield* groupAtHost(ownerDid);
 
     // Already exists is the common case on every call after the first.
-    yield* spaceRepo(habitat, ownerDid)
-      .createSpace(COMMENTS_SPACE_TYPE, RELATION_SPACE_POLICY, doc.skey)
-      .pipe(
-        unless("SpaceAlreadyExists"),
-        Effect.catch((error) =>
-          Effect.logError("creating comments space failed", {
-            space: spaceUri,
-            error,
-          }),
-        ),
-      );
+    yield* createSpace(
+      xrpc.asGroup(ownerDid),
+      COMMENTS_SPACE_TYPE,
+      RELATION_SPACE_POLICY,
+      doc.skey,
+    ).pipe(
+      Effect.asVoid,
+      unless("SpaceAlreadyExists"),
+      Effect.catch((error) =>
+        Effect.logError("creating comments space failed", {
+          space: spaceUri,
+          error,
+        }),
+      ),
+    );
 
     // A no-op re-set doesn't fail, so anything here is a real failure: the
     // space wasn't created above, or the owner session is missing. The
@@ -154,8 +168,8 @@ export const ensureCommentsSpace = Effect.fn("docs.ensureCommentsSpace")(
         const [subject, space] = reversed
           ? [spaceUri, doc.toString()]
           : [doc.toString(), spaceUri];
-        return habitat
-          .xrpc(ownerDid, network.habitat.relationship.setSpaceRelation.main, {
+        return group
+          .call(network.habitat.relationship.setSpaceRelation.main, {
             body: { subject, subjectRole, relation, space },
           })
           .pipe(
@@ -322,7 +336,7 @@ export const writeComment = Effect.fn("docs.writeComment")(function* (
   // No rkey: comment records are keyed "tid" and pear mints one itself, so
   // the returned URI carries the key. The anchors' bytes go on the wire as
   // the lexicon bytes type's JSON form ({"$bytes": "<base64>"}).
-  const { uri, cid } = yield* spaceRepo(yield* Habitat, did).create(
+  const { uri, cid } = yield* (yield* memberRecords(did)).create(
     comment.main,
     spaceUri,
     {
@@ -367,7 +381,7 @@ export const writeReply = Effect.fn("docs.writeReply")(function* (
   }
 
   const createdAt = currentDatetimeString();
-  const { uri } = yield* spaceRepo(yield* Habitat, did).create(
+  const { uri } = yield* (yield* memberRecords(did)).create(
     commentReply.main,
     spaceUri,
     { comment: ref.value, body: opts.body, createdAt },
@@ -405,7 +419,7 @@ const removeRecord = (
     if (!parsed || parsed.repo !== did) {
       return yield* new Forbidden({ message: "forbidden" });
     }
-    yield* spaceRepo(yield* Habitat, did).delete(schema, {
+    yield* (yield* memberRecords(did)).delete(schema, {
       space: parsed.spaceUri,
       rkey: parsed.rkey,
     });

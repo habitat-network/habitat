@@ -6,8 +6,9 @@ import {
 import { network } from "api";
 import { Effect } from "effect";
 import { isRefusal } from "@/server/effect/errors";
-import { Habitat } from "@/server/effect/services";
-import { spaceRepo } from "@/server/pear/spaceRepo";
+import { Xrpc } from "@/server/xrpc/client";
+import { createSpace } from "@/server/xrpc/records";
+import { groupHostService } from "@/server/xrpc/routes";
 import { commentsSpaceUri } from "./comments.server";
 
 // Server-only helpers for docs: creating doc spaces, resolving a member's
@@ -24,6 +25,16 @@ export const CRDT_COLLECTION = "network.habitat.docs.crdt";
 
 const relationship = network.habitat.relationship;
 
+// groupAtHost is the group's session calling the group host: grants on a
+// doc are written and listed by the group, which owns the doc's spaces.
+// Every relationship call names the space, and so the group.
+export const groupAtHost = Effect.fn("docs.groupAtHost")(function* (
+  org: DidString,
+) {
+  const xrpc = yield* Xrpc;
+  return xrpc.asGroup(org).proxyTo(yield* groupHostService);
+});
+
 // createDocSpace creates the underlying space for a new doc in org, as the
 // group, with the session an admin connected. Access comes from the doc's
 // relations: sharing with everyone names the group's members space
@@ -31,7 +42,9 @@ const relationship = network.habitat.relationship;
 export const createDocSpace = Effect.fn("docs.createSpace")(function* (
   org: DidString,
 ) {
-  return yield* spaceRepo(yield* Habitat, org).createSpace(
+  const xrpc = yield* Xrpc;
+  return yield* createSpace(
+    xrpc.asGroup(org),
     DOCS_SPACE_TYPE,
     RELATION_SPACE_POLICY,
   );
@@ -50,9 +63,12 @@ const checkRelation = Effect.fn("docs.checkRelation")(function* (
   relation: "writer" | "reader",
 ) {
   if (!isSpaceRefString(space)) return false;
-  const habitat = yield* Habitat;
-  return yield* habitat
-    .xrpc(did, relationship.checkUserRelation.main, {
+  // Asked as the member: the check answers for the caller.
+  const xrpc = yield* Xrpc;
+  return yield* xrpc
+    .asUser(did)
+    .proxyTo(yield* groupHostService)
+    .call(relationship.checkUserRelation.main, {
       params: { subject: did, relation, space },
     })
     .pipe(
@@ -130,9 +146,9 @@ export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
   space: SpaceRefString,
   filter: { subjectDid?: DidString; relation?: string } = {},
 ) {
-  const habitat = yield* Habitat;
-  return yield* habitat
-    .xrpc(org, relationship.listRelations.main, {
+  const group = yield* groupAtHost(org);
+  return yield* group
+    .call(relationship.listRelations.main, {
       params: { space, subjectType: "user", ...filter },
     })
     .pipe(
@@ -169,8 +185,8 @@ export const deleteUserGrant = Effect.fn("docs.deleteUserGrant")(function* (
 ) {
   const [relation] = yield* listUserGrants(org, space, { subjectDid });
   if (!relation) return undefined;
-  const habitat = yield* Habitat;
-  yield* habitat.xrpc(org, relationship.deleteRelation.main, {
+  const group = yield* groupAtHost(org);
+  yield* group.call(relationship.deleteRelation.main, {
     body: { uri: relation.uri },
   });
   return relation.uri;
