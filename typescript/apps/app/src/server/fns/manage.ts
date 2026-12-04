@@ -28,12 +28,7 @@ import {
   roster,
   type MemberView,
 } from "@/server/group/profile";
-import {
-  clearGroupRecords,
-  deleteGroupRecord,
-  putGroupRecord,
-  writeInvite,
-} from "@/server/group/writes";
+import { groupRepo, writeInvite } from "@/server/group/writes";
 
 // Managing a group: its roster and invites, its roles and what they're
 // allowed to do. The group's records are written as the group through the
@@ -155,7 +150,8 @@ export const revokeInvite = createServerFn({ method: "POST" })
     orgFn("members.revokeInvite", ({ did, org }, { id }) =>
       Effect.gen(function* () {
         yield* requireCan(did, org, "invite");
-        yield* clearGroupRecords(org, atgrp.inboxSpace(id));
+        const group = yield* groupRepo(org);
+        yield* group.clear(atgrp.inboxSpace(id));
       }),
     ),
   );
@@ -185,11 +181,10 @@ export const assignRoles = createServerFn({ method: "POST" })
           ...current.roles.filter((r) => !roles.includes(r)),
         ];
         yield* requireAssignable(access, changed);
-        yield* putGroupRecord(
-          org,
-          atgrp.membersSpace(org),
+        const group = yield* groupRepo(org);
+        yield* group.put(
           atgrpLex.atgrp.membership.main,
-          member,
+          { space: atgrp.membersSpace(org), rkey: member },
           {
             roles: [...roles],
             createdAt:
@@ -263,11 +258,10 @@ export const putRole = createServerFn({ method: "POST" })
             input.canAssign.filter((e) => !existing?.canAssign.includes(e)),
           );
         }
-        yield* putGroupRecord(
-          org,
-          atgrp.membersSpace(org),
+        const group = yield* groupRepo(org);
+        yield* group.put(
           atgrpLex.atgrp.role.main,
-          role,
+          { space: atgrp.membersSpace(org), rkey: role },
           {
             displayName: input.name.trim() || role,
             description: input.description?.trim() || undefined,
@@ -289,12 +283,11 @@ export const deleteRole = createServerFn({ method: "POST" })
       Effect.gen(function* () {
         const access = yield* requireCan(did, org, "editRoles");
         yield* requireAssignable(access, [role]);
-        yield* deleteGroupRecord(
-          org,
-          atgrp.membersSpace(org),
-          atgrpLex.atgrp.role.main,
-          role,
-        );
+        const group = yield* groupRepo(org);
+        yield* group.delete(atgrpLex.atgrp.role.main, {
+          space: atgrp.membersSpace(org),
+          rkey: role,
+        });
       }),
     ),
   );

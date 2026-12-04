@@ -27,7 +27,7 @@ const relationship = network.habitat.relationship;
 // createDocSpace creates the underlying space for a new doc in org, as the
 // group, with the session an admin connected. Access comes from the doc's
 // relations: sharing with everyone names the group's members space
-// (groupMembersSpace).
+// (atgrp.membersSpace).
 export const createDocSpace = Effect.fn("docs.createSpace")(function* (
   org: DidString,
 ) {

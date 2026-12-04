@@ -8,7 +8,7 @@ import { BadRequest, HabitatError } from "./effect/errors";
 import { requireCan } from "./group/access";
 import { readAboutRecord as readAbout } from "./group/profile";
 import { groupBlob } from "./group/reader";
-import { putGroupRecord } from "./group/writes";
+import { groupRepo } from "./group/writes";
 import { Xrpc } from "./xrpc/client";
 
 // A group's avatar is the image blob in its org.atgrp.about record, in the
@@ -32,12 +32,21 @@ const readAboutRecord = Effect.fn("readAboutRecord")(function* (
 // putAbout writes the group's about record. Its displayName is required, so
 // a record that somehow has none gets the group's DID rather than failing
 // the write.
-const putAbout = (org: DidString, value: Record<string, unknown>) =>
-  putGroupRecord(org, atgrp.metaSpace(org), atgrpLex.atgrp.about.main, "self", {
-    ...value,
-    displayName:
-      typeof value.displayName === "string" ? value.displayName : org,
-  });
+const putAbout = Effect.fn("putAbout")(function* (
+  org: DidString,
+  value: Record<string, unknown>,
+) {
+  const group = yield* groupRepo(org);
+  yield* group.put(
+    atgrpLex.atgrp.about.main,
+    { space: atgrp.metaSpace(org), rkey: "self" },
+    {
+      ...value,
+      displayName:
+        typeof value.displayName === "string" ? value.displayName : org,
+    },
+  );
+});
 
 // setGroupAvatar makes bytes the group's avatar: it checks the image is one
 // the about lexicon accepts, uploads it to the group's repo, and points the

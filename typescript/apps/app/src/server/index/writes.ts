@@ -4,23 +4,13 @@ import { com } from "api";
 import { Effect } from "effect";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import type { XrpcClient } from "@/server/xrpc/client";
+import { spaceRecords } from "@/server/xrpc/records";
 
 // Writes that return once the group's stream has indexed them, so D1
 // reflects them with no optimistic update. The write is made with whichever
 // client the caller names (the group, or a member); the wait is on the
 // group's stream (GroupHost.awaitRecord). `indexed: false` means the write
 // was made but not seen in time, or there was no stream: never an error.
-
-// awaitIndexed waits for a write to reach D1 through org's stream: uri at
-// cid, or deleted when cid is null.
-export const awaitIndexed = Effect.fn("index.awaitIndexed")(function* (
-  org: DidString,
-  uri: string,
-  cid: string | null,
-) {
-  const hosts = yield* GroupHosts;
-  return yield* hosts.awaitRecord(org, uri, cid);
-});
 
 // What identifies the record a write is made to.
 export interface RecordTarget {
@@ -37,10 +27,14 @@ export const putRecordIndexed = Effect.fn("index.putRecord")(function* (
   writer: XrpcClient,
   input: RecordTarget & { record: LexMap },
 ) {
-  const { uri, cid } = yield* writer.call(com.atproto.space.putRecord.main, {
-    body: input,
-  });
-  return { uri, cid, indexed: yield* awaitIndexed(org, uri, cid) };
+  const { record, repo, collection, ...at } = input;
+  const { uri, cid } = yield* spaceRecords(writer, repo).putRaw(
+    collection,
+    at,
+    record,
+  );
+  const hosts = yield* GroupHosts;
+  return { uri, cid, indexed: yield* hosts.awaitRecord(org, uri, cid) };
 });
 
 // deleteRecordIndexed deletes a record with writer and waits for the delete
@@ -63,5 +57,6 @@ export const deleteRecordIndexed = Effect.fn("index.deleteRecord")(function* (
     );
   yield* writer.call(com.atproto.space.deleteRecord.main, { body: target });
   if (!found) return { indexed: true };
-  return { indexed: yield* awaitIndexed(org, found, null) };
+  const hosts = yield* GroupHosts;
+  return { indexed: yield* hosts.awaitRecord(org, found, null) };
 });

@@ -6,11 +6,10 @@ import { Effect, Layer } from "effect";
 import { AppEnv } from "@/server/effect/services";
 import {
   createGroupSpace,
-  deleteGroupRecord,
   ensureInbox,
   joinGroup,
   leaveGroup,
-  putGroupRecord,
+  groupRepo,
 } from "@/server/group/writes";
 import { Xrpc } from "@/server/xrpc/client";
 import { bodyOf, FakePear, nsidOf } from "./fakeGroup";
@@ -44,12 +43,17 @@ const answering = (answers: Record<string, () => Response>) => {
   return pear;
 };
 
-describe("putGroupRecord", () => {
+describe("groupRepo", () => {
   it.effect("writes as the group, through its session", () =>
     Effect.gen(function* () {
       const pear = new FakePear();
-      yield* putGroupRecord(ORG, META, org.atgrp.about.main, "self", {
-        displayName: "Gardeners",
+      yield* Effect.gen(function* () {
+        const group = yield* groupRepo(ORG);
+        yield* group.put(
+          org.atgrp.about.main,
+          { space: META, rkey: "self" },
+          { displayName: "Gardeners" },
+        );
       }).pipe(Effect.provide(layer(pear)));
       assert.deepStrictEqual(calls(pear), [
         [
@@ -94,27 +98,6 @@ describe("createGroupSpace", () => {
           },
         ],
       ]);
-    }),
-  );
-});
-
-describe("deleteGroupRecord", () => {
-  it.effect("counts a record that's already gone as deleted", () =>
-    Effect.gen(function* () {
-      const pear = answering({
-        "com.atproto.space.deleteRecord": () =>
-          Response.json({ error: "RecordNotFound" }, { status: 400 }),
-      });
-      yield* deleteGroupRecord(
-        ORG,
-        "at:space/did:web:bob.example/org.atgrp.inbox/self",
-        org.atgrp.invite.main,
-        "3lbmvqmzo2k2a",
-      ).pipe(Effect.provide(layer(pear)));
-      assert.deepStrictEqual(
-        pear.requests.map((r) => [nsidOf(r), r.as]),
-        [["com.atproto.space.deleteRecord", "group"]],
-      );
     }),
   );
 });

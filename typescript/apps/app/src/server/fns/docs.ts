@@ -45,9 +45,9 @@ import { currentMember } from "@/server/effect/services";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, Database } from "@/server/effect/services";
-import { groupMembersSpace } from "@/server/group/writes";
 import { requireConnected } from "@/server/group/connection";
 import { getProfiles } from "@/server/group/profile";
+import * as atgrp from "internal/atgrp";
 import { Xrpc } from "@/server/xrpc/client";
 import { spaceRecords } from "@/server/xrpc/records";
 
@@ -396,7 +396,7 @@ const groupRelation = Effect.fn("docs.groupRelation")(function* (
   const { relations } = yield* group.call(relationship.listRelations.main, {
     params: { space: docId, subjectType: "space" },
   });
-  const members = groupMembersSpace(org);
+  const members = atgrp.membersSpace(org);
   return relations
     .filter((r) => relationship.listRelations.spaceRelationView.isTypeOf(r))
     .find((r) => r.subject === members);
@@ -436,7 +436,7 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
         const db = yield* Database;
         const { uri } = yield* group.call(relationship.setSpaceRelation.main, {
           body: {
-            subject: groupMembersSpace(org),
+            subject: atgrp.membersSpace(org),
             subjectRole: "reader",
             relation: ORG_ROLE_TO_RELATION[data.role],
             space: data.docId,

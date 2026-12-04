@@ -1,10 +1,8 @@
-import type { l } from "@atproto/lex";
 import {
   currentDatetimeString,
   SpaceRef,
   type DidString,
   type NsidString,
-  type SpaceRefString,
 } from "@atproto/syntax";
 import * as api from "api";
 import { Effect } from "effect";
@@ -21,27 +19,14 @@ import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
 // their inbox) are written as the member. Joining and leaving are the group
 // host's own methods, proxied there by the member's PDS.
 
-// groupRepo is the group's own repo, written through its session.
-const groupRepo = (org: DidString) =>
+// groupRepo is the group's own repo, read and written through its session:
+// `(yield* groupRepo(org)).put(schema, { space, rkey }, value)`.
+export const groupRepo = (org: DidString) =>
   Xrpc.useSync((xrpc) => spaceRecords(xrpc.asGroup(org)));
 
 // memberRepo is the member's own repo, written through their session.
 const memberRepo = (did: DidString) =>
   Xrpc.useSync((xrpc) => spaceRecords(xrpc.asUser(did)));
-
-// putGroupRecord creates or replaces one of the group's records.
-export const putGroupRecord = Effect.fn("putGroupRecord")(function* <
-  R extends l.RecordSchema,
->(
-  org: DidString,
-  space: SpaceRefString,
-  schema: R,
-  rkey: string,
-  value: Omit<l.InferInput<R>, "$type">,
-) {
-  const repo = yield* groupRepo(org);
-  yield* repo.put(schema, { space, rkey }, value);
-});
 
 // writeInvite writes the group's invite into invitee's inbox, under a key
 // pear picks. The group can write there but never read it back.
@@ -53,29 +38,6 @@ export const writeInvite = Effect.fn("writeInvite")(function* (
   yield* repo.create(api.org.atgrp.invite.main, atgrp.inboxSpace(invitee), {
     createdAt: currentDatetimeString(),
   });
-});
-
-// deleteGroupRecord deletes one of the group's records. A record that's
-// already gone is the outcome asked for.
-export const deleteGroupRecord = Effect.fn("deleteGroupRecord")(function* (
-  org: DidString,
-  space: SpaceRefString,
-  schema: { readonly $type: NsidString },
-  rkey: string,
-) {
-  const repo = yield* groupRepo(org);
-  yield* repo.delete(schema, { space, rkey });
-});
-
-// clearGroupRecords deletes every record the group holds in a space it can't
-// read, such as an invitee's inbox: this revokes the group's invite there
-// without knowing its key. Nothing there is already the outcome asked for.
-export const clearGroupRecords = Effect.fn("clearGroupRecords")(function* (
-  org: DidString,
-  space: SpaceRefString,
-) {
-  const repo = yield* groupRepo(org);
-  yield* repo.clear(space);
 });
 
 // createGroupSpace creates a space of spaceType owned by org, with the
@@ -90,13 +52,6 @@ export const createGroupSpace = Effect.fn("createGroupSpace")(function* (
     grants: [{ role: atgrp.MEMBER_ROLE, read: true }],
   });
 });
-
-// groupMembersSpace is the space whose readers are everyone in the group:
-// naming it as a spaceRelation's subject, with subjectRole reader, shares a
-// space with the whole group (see internal/perms CheckUserHasSpaceRole).
-export function groupMembersSpace(org: string): SpaceRefString {
-  return atgrp.membersSpace(org);
-}
 
 // ensureInbox creates the member's org.atgrp inbox, where groups write their
 // invites: anyone may write to it and only the member may read it. One that

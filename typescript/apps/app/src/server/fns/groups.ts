@@ -28,7 +28,7 @@ import {
 import {
   joinGroup,
   leaveGroup as leaveGroupAs,
-  putGroupRecord,
+  groupRepo,
 } from "@/server/group/writes";
 
 // Groups as the signed-in member sees them: the ones they belong to, the
@@ -223,11 +223,10 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
         yield* requireCan(did, org, "editAbout");
         const current = yield* readAboutRecord(did, org);
         const { $type: _, ...rest } = current ?? {};
-        yield* putGroupRecord(
-          org,
-          atgrp.metaSpace(org),
+        const group = yield* groupRepo(org);
+        yield* group.put(
           atgrpLex.atgrp.about.main,
-          "self",
+          { space: atgrp.metaSpace(org), rkey: "self" },
           {
             ...rest,
             displayName: data.name.trim(),
