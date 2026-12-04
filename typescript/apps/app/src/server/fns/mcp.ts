@@ -1,5 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { DidString } from "@atproto/syntax";
 import { network } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
@@ -7,16 +6,9 @@ import { currentMember } from "@/server/effect/services";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv } from "@/server/effect/services";
-import { orgMcpUrl } from "@/server/mcp";
+import { gateway, orgMcpUrl } from "@/server/mcp";
 import { Xrpc } from "@/server/xrpc/client";
 import { groupHostService } from "@/server/xrpc/routes";
-
-// gateway is pear's MCP gateway, called as the member through their PDS.
-// Every network.habitat.mcp.* call names its group in its params or body.
-export const gateway = Effect.fn("mcp.gateway")(function* (did: DidString) {
-  const xrpc = yield* Xrpc;
-  return xrpc.asUser(did).proxyTo(yield* groupHostService);
-});
 
 // MCP servers: the tools members' agents can call inside the group, served
 // through pear's MCP gateway. Adding, editing and removing a server needs a

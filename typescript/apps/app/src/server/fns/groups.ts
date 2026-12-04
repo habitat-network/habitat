@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { DidString, SpaceRefString } from "@atproto/syntax";
+import type { DidString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
@@ -7,8 +7,7 @@ import { Did, enterOrgFn, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { currentMember } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
-import { Xrpc } from "@/server/xrpc/client";
-import { SpaceCredentials } from "@/server/xrpc/credential";
+import { listInboxInvites } from "@/server/group/invites";
 import {
   groupAccess,
   groupCapabilities,
@@ -27,7 +26,6 @@ import {
   type GroupProfile,
 } from "@/server/group/profile";
 import {
-  ensureInbox,
   joinGroup,
   leaveGroup as leaveGroupAs,
   putGroupRecord,
@@ -183,76 +181,6 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
     }),
   ),
 );
-
-// listInboxInvites reads the invites in the member's org.atgrp inbox: each
-// group that wrote one has a repo there. It creates the inbox first if the
-// member has none yet, so groups can invite them from then on.
-//
-// The inbox lives on the member's own PDS (pear, for a member it hosts), and
-// each group's repo in it at the group's host, so this reads both directly
-// with a space credential for the inbox: the writers from the PDS, then each
-// group's ops from its host.
-export const listInboxInvites = Effect.fn("listInboxInvites")(function* (
-  did: DidString,
-) {
-  yield* ensureInbox(did);
-  const space = atgrp.inboxSpace(did);
-  const now = Date.now();
-  const invites = yield* listInboxRecords(did, space);
-  return invites
-    .filter(({ value }) => {
-      const expires = value.expiresAt;
-      return typeof expires !== "string" || Date.parse(expires) > now;
-    })
-    .map(
-      ({ org, rkey, value }): Omit<InviteView, "orgName" | "orgAvatarUrl"> => ({
-        id: `${space}/${org}/${atgrp.INVITE_COLLECTION}/${rkey}`,
-        org,
-        createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
-        invite: rkey,
-      }),
-    );
-});
-
-interface InboxInvite {
-  org: string;
-  rkey: string;
-  value: Record<string, unknown>;
-}
-
-// listInboxRecords lists the invites in the member's inbox: the writers from
-// the PDS, then each group's current invite records from its host.
-const listInboxRecords = Effect.fn("listInboxRecords")(function* (
-  did: DidString,
-  space: SpaceRefString,
-) {
-  // The group can't read the member's inbox, so both reads are the
-  // member's, with their space credential.
-  const xrpc = yield* Xrpc;
-  const reads = (yield* SpaceCredentials).as(xrpc.asUser(did));
-  const writers = yield* reads.listWriters(space);
-  const groups = writers.flatMap((r) =>
-    "data" in r && r.repo !== did ? [r.repo as DidString] : [],
-  );
-  const perGroup = yield* Effect.forEach(
-    groups,
-    (org) =>
-      reads
-        .records(org)
-        .list(atgrpLex.atgrp.invite.main, space)
-        .pipe(
-          Effect.map((records) =>
-            records.map((r): InboxInvite => ({
-              org,
-              rkey: r.rkey,
-              value: r.value as Record<string, unknown>,
-            })),
-          ),
-        ),
-    { concurrency: "unbounded" },
-  );
-  return perGroup.flat();
-});
 
 export const acceptInvite = createServerFn({ method: "POST" })
   .validator(
