@@ -5,7 +5,7 @@ import { fileByUri, filesForOrg, type FileSummary } from "@/db";
 import { deleteFileRecord } from "@/server/files/files.server";
 import { NotFound } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
-import { Database } from "@/server/effect/services";
+import { query } from "@/server/effect/services";
 import { requireConnected } from "@/server/group/connection";
 import { getProfiles } from "@/server/group/profile";
 
@@ -26,8 +26,7 @@ export const listFiles = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
     orgFn("files.list", function* ({ did, org }) {
-      const db = yield* Database;
-      const rows = yield* Effect.promise(() => filesForOrg(db, org));
+      const rows = yield* query((db) => filesForOrg(db, org));
       const uploaders = [
         ...new Set(rows.flatMap((r) => (r.uploadedBy ? [r.uploadedBy] : []))),
       ];
@@ -47,8 +46,7 @@ export const deleteFile = createServerFn({ method: "POST" })
   .handler(
     orgFn("files.delete", function* ({ org }, { uri }) {
       yield* requireConnected(org);
-      const db = yield* Database;
-      const file = yield* Effect.promise(() => fileByUri(db, uri));
+      const file = yield* query((db) => fileByUri(db, uri));
       // A file in another group looks the same as one that doesn't exist.
       if (!file || file.orgDid !== org) {
         return yield* new NotFound({ message: "File not found" });

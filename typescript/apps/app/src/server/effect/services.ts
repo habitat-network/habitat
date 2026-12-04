@@ -5,7 +5,7 @@ import { Context, Effect, Layer } from "effect";
 import { getDb, type Db } from "@/db";
 import { createOAuthClient } from "@/server/oauth";
 import type { AppSessionData } from "@/server/session";
-import { messageOf, NotSignedIn } from "./errors";
+import { DatabaseError, messageOf, NotSignedIn } from "./errors";
 
 export { messageOf };
 
@@ -29,6 +29,16 @@ export class Database extends Context.Service<Database, Db>()("app/Database") {
     }),
   );
 }
+
+// query runs a query against the app's D1 database. A query that fails
+// fails with DatabaseError.
+export const query = <A>(run: (db: Db) => Promise<A>) =>
+  Database.use((db) =>
+    Effect.tryPromise({
+      try: () => run(db),
+      catch: (cause) => new DatabaseError({ message: messageOf(cause), cause }),
+    }),
+  );
 
 // OAuth is the app's atproto OAuth client of the Habitat instance, for
 // signing in and out and for resolving identities the way sign-in does.

@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
 import { connectedOrgNames } from "@/db";
 import { groupAvatarUrl } from "@/lib/groupAvatar";
-import { Database } from "@/server/effect/services";
+import { query } from "@/server/effect/services";
 import { Xrpc } from "@/server/xrpc/client";
 import { catchWhen, isRefusal } from "@/server/xrpc/errors";
 import { GroupAccess } from "./access";
@@ -73,8 +73,7 @@ export const groupNames = Effect.fn("groupNames")(function* (
   did: DidString,
   orgs: readonly DidString[],
 ) {
-  const db = yield* Database;
-  const cached = yield* Effect.promise(() => connectedOrgNames(db, [...orgs]));
+  const cached = yield* query((db) => connectedOrgNames(db, [...orgs]));
   const names = new Map<
     string,
     { name: string | null; avatarUrl: string | null; connected: boolean }

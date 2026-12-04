@@ -1,3 +1,4 @@
+import { DateTime, Effect } from "effect";
 import type { LexValue } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
 import type { AppBundle } from "@/lib/apps";
@@ -52,35 +53,34 @@ export interface AppRecordInput {
 // org's repo in the app's space, and returns once the group's stream has
 // indexed it into the apps table, so the runner serves the new version as
 // soon as this returns.
-export function putAppRecord(
+export const putAppRecord = Effect.fn("putAppRecord")(function* (
   orgDid: DidString,
   space: SpaceRefString,
   app: AppRecordInput,
 ) {
-  const now = new Date().toISOString();
-  return Xrpc.use((xrpc) =>
-    putRecordIndexed(orgDid, xrpc.asGroup(orgDid), {
-      space,
-      repo: orgDid,
-      collection: APP_COLLECTION,
-      rkey: "self",
-      record: {
-        $type: APP_COLLECTION,
-        name: app.name,
-        slug: app.slug,
-        ...(app.description ? { description: app.description } : {}),
-        entrypoint: app.entrypoint,
-        code: app.code,
-        version: app.version,
-        compatibilityDate: app.compatibilityDate,
-        createdBy: app.createdBy ?? app.updatedBy,
-        updatedBy: app.updatedBy,
-        createdAt: app.createdAt ?? now,
-        updatedAt: now,
-      },
-    }),
-  );
-}
+  const xrpc = yield* Xrpc;
+  const now = DateTime.formatIso(yield* DateTime.now);
+  return yield* putRecordIndexed(orgDid, xrpc.asGroup(orgDid), {
+    space,
+    repo: orgDid,
+    collection: APP_COLLECTION,
+    rkey: "self",
+    record: {
+      $type: APP_COLLECTION,
+      name: app.name,
+      slug: app.slug,
+      ...(app.description ? { description: app.description } : {}),
+      entrypoint: app.entrypoint,
+      code: app.code,
+      version: app.version,
+      compatibilityDate: app.compatibilityDate,
+      createdBy: app.createdBy ?? app.updatedBy,
+      updatedBy: app.updatedBy,
+      createdAt: app.createdAt ?? now,
+      updatedAt: now,
+    },
+  });
+});
 
 // deleteAppRecord removes an app's record, which takes it offline: the
 // runner no longer finds it, and pear collects the unreferenced code blob.

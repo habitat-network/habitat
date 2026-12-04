@@ -41,10 +41,9 @@ import {
   type DocRole,
 } from "@/server/docs/docs.server";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
-import { currentMember } from "@/server/effect/services";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, Database } from "@/server/effect/services";
+import { AppEnv, currentMember, query } from "@/server/effect/services";
 import { requireConnected } from "@/server/group/connection";
 import { getProfiles } from "@/server/group/profile";
 import * as atgrp from "internal/atgrp";
@@ -122,12 +121,11 @@ const roleOn = docRole;
 
 // requireDocInGroup checks the doc belongs to the group the page is in, so
 // a group's pages can't be pointed at another group's doc.
-const requireDocInGroup = Effect.fn("docs.requireDocInGroup")(function* (
+const requireDocInGroup = Effect.fn("requireDocInGroup")(function* (
   org: string,
   docId: string,
 ) {
-  const db = yield* Database;
-  const doc = yield* Effect.promise(() => docByUri(db, docId));
+  const doc = yield* query((db) => docByUri(db, docId));
   if (doc && doc.ownerDid !== org) {
     return yield* new BadRequest({
       message: "That doc belongs to another group",
@@ -149,8 +147,7 @@ export const listDocs = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
     orgFn("docs.list", function* ({ did, org }) {
-      const db = yield* Database;
-      const rows = yield* Effect.promise(() => docsFor(db, did, org));
+      const rows = yield* query((db) => docsFor(db, did, org));
       const creators = rows.flatMap((r) => (r.createdBy ? [r.createdBy] : []));
       const profiles = yield* getProfiles(did, creators, org);
       return rows.map((r): DocView => {
@@ -173,7 +170,6 @@ export const createDoc = createServerFn({ method: "POST" })
       const xrpc = yield* Xrpc;
       const group = (yield* Xrpc).asGroup(org).atHost;
       const env = yield* AppEnv;
-      const db = yield* Database;
       const ownerDid = org;
 
       const uri = yield* createDocSpace(org);
@@ -198,7 +194,7 @@ export const createDoc = createServerFn({ method: "POST" })
       // The comments space exists from the start, so the doc can be
       // shared with commenters right away.
       yield* ensureCommentsSpace(uri, ownerDid);
-      yield* Effect.promise(async () => {
+      yield* query(async (db) => {
         await upsertDoc(db, {
           spaceUri: uri,
           docId: uri,
@@ -308,7 +304,6 @@ export const shareDoc = createServerFn({ method: "POST" })
         });
       }
       const group = (yield* Xrpc).asGroup(org).atHost;
-      const db = yield* Database;
       const { relation, onComments } = ROLE_TO_GRANT[data.role];
       const spaces = grantSpaces(data.docId);
       const space = spaces.find((s) => s.onComments === onComments)?.space;
@@ -326,7 +321,7 @@ export const shareDoc = createServerFn({ method: "POST" })
         : undefined;
       // Update the mirror now rather than waiting on the syncer, so the
       // doc shows up in the subject's list right away.
-      yield* Effect.promise(async () => {
+      yield* query(async (db) => {
         if (staleUri) await deleteDocAccess(db, staleUri);
         await upsertDocAccess(db, {
           uri,
@@ -353,12 +348,11 @@ export const revokeDocAccess = createServerFn({ method: "POST" })
           message: "Only editors can change who has access",
         });
       }
-      const db = yield* Database;
       // Sweep both spaces: leaving a stale grant on either would keep
       // access alive.
       for (const { space } of grantSpaces(data.docId)) {
         const uri = yield* deleteUserGrant(org, space, data.subjectDid);
-        if (uri) yield* Effect.promise(() => deleteDocAccess(db, uri));
+        if (uri) yield* query((db) => deleteDocAccess(db, uri));
       }
     }),
   );
@@ -374,7 +368,7 @@ const ORG_ROLE_TO_RELATION: Record<"editor" | "viewer", "writer" | "reader"> = {
 
 // groupRelation finds the doc's spaceRelation naming the group's members
 // space, the record behind "share with everyone in the group".
-const groupRelation = Effect.fn("docs.groupRelation")(function* (
+const groupRelation = Effect.fn("groupRelation")(function* (
   org: DidString,
   docId: SpaceRefString,
 ) {
@@ -416,7 +410,6 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
         });
       }
       const group = (yield* Xrpc).asGroup(org).atHost;
-      const db = yield* Database;
       const { uri } = yield* group.call(relationship.setSpaceRelation.main, {
         body: {
           subject: atgrp.membersSpace(org),
@@ -425,7 +418,7 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
           space: data.docId,
         },
       });
-      yield* Effect.promise(() =>
+      yield* query((db) =>
         upsertDocOrgAccess(db, {
           uri,
           spaceUri: data.docId,
@@ -448,11 +441,10 @@ export const revokeDocOrgAccess = createServerFn({ method: "POST" })
       const relation = yield* groupRelation(org, data.docId);
       if (!relation) return;
       const group = (yield* Xrpc).asGroup(org).atHost;
-      const db = yield* Database;
       yield* group.call(relationship.deleteRelation.main, {
         body: { uri: relation.uri },
       });
-      yield* Effect.promise(() => deleteDocOrgAccess(db, relation.uri));
+      yield* query((db) => deleteDocOrgAccess(db, relation.uri));
     }),
   );
 
@@ -472,8 +464,7 @@ export const listComments = createServerFn({ method: "GET" })
       if (!(yield* roleOn(did, data.docId))) {
         return { comments: [] } satisfies CommentsPayload;
       }
-      const db = yield* Database;
-      const [comments, replies] = yield* Effect.promise(() =>
+      const [comments, replies] = yield* query((db) =>
         Promise.all([
           commentsForDoc(db, data.docId),
           repliesForDoc(db, data.docId),
@@ -493,7 +484,7 @@ export const listComments = createServerFn({ method: "GET" })
     }),
   );
 
-const requireCommenter = Effect.fn("docs.requireCommenter")(function* (
+const requireCommenter = Effect.fn("requireCommenter")(function* (
   did: DidString,
   docId: string,
 ) {
@@ -518,8 +509,7 @@ export const createComment = createServerFn({ method: "POST" })
   .handler(
     orgFn("docs.createComment", function* ({ did, org }, data) {
       yield* requireCommenter(did, data.docId);
-      const db = yield* Database;
-      const doc = yield* Effect.promise(() => docByUri(db, data.docId));
+      const doc = yield* query((db) => docByUri(db, data.docId));
       return yield* writeComment(did, data.docId, {
         body: data.body,
         anchorStart: data.anchorStart,

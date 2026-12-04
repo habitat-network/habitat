@@ -17,7 +17,7 @@ import {
   type Db,
 } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
-import { Database } from "@/server/effect/services";
+import { query } from "@/server/effect/services";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
 import { DOCS_SPACE_TYPE, RELATION_SPACE_POLICY } from "./docs.server";
@@ -130,64 +130,65 @@ const SPACE_RELATIONS: {
 // with them would otherwise fail both steps and leave them unable to
 // comment at all. A group's doc is owned by the group, so its comments space
 // is created with the group's own session.
-export const ensureCommentsSpace = Effect.fn("docs.ensureCommentsSpace")(
-  function* (docId: string, ownerDid: DidString) {
-    const doc = parseSpaceRef(docId);
-    const spaceUri = commentsSpaceUri(docId);
-    if (!doc || !spaceUri) return undefined;
-    const xrpc = yield* Xrpc;
-    const group = (yield* Xrpc).asGroup(ownerDid).atHost;
+export const ensureCommentsSpace = Effect.fn("ensureCommentsSpace")(function* (
+  docId: string,
+  ownerDid: DidString,
+) {
+  const doc = parseSpaceRef(docId);
+  const spaceUri = commentsSpaceUri(docId);
+  if (!doc || !spaceUri) return undefined;
+  const xrpc = yield* Xrpc;
+  const group = (yield* Xrpc).asGroup(ownerDid).atHost;
 
-    // Already exists is the common case on every call after the first.
-    yield* createSpace(
-      xrpc.asGroup(ownerDid),
-      COMMENTS_SPACE_TYPE,
-      RELATION_SPACE_POLICY,
-      doc.skey,
-    ).pipe(
-      Effect.asVoid,
-      unless("SpaceAlreadyExists"),
-      Effect.catch((error) =>
-        Effect.logError("creating comments space failed", {
-          space: spaceUri,
-          error,
-        }),
-      ),
-    );
+  // Already exists is the common case on every call after the first.
+  yield* createSpace(
+    xrpc.asGroup(ownerDid),
+    COMMENTS_SPACE_TYPE,
+    RELATION_SPACE_POLICY,
+    doc.skey,
+  ).pipe(
+    Effect.asVoid,
+    unless("SpaceAlreadyExists"),
+    Effect.catch((error) =>
+      Effect.logError("creating comments space failed", {
+        space: spaceUri,
+        error,
+      }),
+    ),
+  );
 
-    // A no-op re-set doesn't fail, so anything here is a real failure: the
-    // space wasn't created above, or the owner session is missing. The
-    // read/write that follows is still the real gate.
-    yield* Effect.forEach(
-      SPACE_RELATIONS,
-      ({ subjectRole, relation, reversed }) => {
-        const [subject, space] = reversed
-          ? [spaceUri, doc.toString()]
-          : [doc.toString(), spaceUri];
-        return group
-          .call(network.habitat.relationship.setSpaceRelation.main, {
-            body: { subject, subjectRole, relation, space },
-          })
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logError("setting comments space relation failed", {
-                subject,
-                subjectRole,
-                space,
-                relation,
-                error,
-              }),
-            ),
-          );
-      },
-      { discard: true },
-    );
+  // A no-op re-set doesn't fail, so anything here is a real failure: the
+  // space wasn't created above, or the owner session is missing. The
+  // read/write that follows is still the real gate.
+  yield* Effect.forEach(
+    SPACE_RELATIONS,
+    ({ subjectRole, relation, reversed }) => {
+      const [subject, space] = reversed
+        ? [spaceUri, doc.toString()]
+        : [doc.toString(), spaceUri];
+      return group
+        .call(network.habitat.relationship.setSpaceRelation.main, {
+          body: { subject, subjectRole, relation, space },
+        })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logError("setting comments space relation failed", {
+              subject,
+              subjectRole,
+              space,
+              relation,
+              error,
+            }),
+          ),
+        );
+    },
+    { discard: true },
+  );
 
-    // No watch needed: the group's stream carries every space the group
-    // owns, this one included, from the moment it exists.
-    return spaceUri;
-  },
-);
+  // No watch needed: the group's stream carries every space the group
+  // owns, this one included, from the moment it exists.
+  return spaceUri;
+});
 
 // docSpaceUriForComments is commentsSpaceUri's inverse: given a comments
 // space's URI, the doc space it belongs to. Used by the sync sink,
@@ -314,7 +315,7 @@ export function toCommentView(
 // before calling this) — pear would reject the write anyway for a
 // non-writer, but checking first turns that into a clear "forbidden"
 // instead of a proxied error.
-export const writeComment = Effect.fn("docs.writeComment")(function* (
+export const writeComment = Effect.fn("writeComment")(function* (
   did: DidString,
   docId: string,
   opts: {
@@ -355,8 +356,7 @@ export const writeComment = Effect.fn("docs.writeComment")(function* (
     quotedText: opts.quotedText ?? null,
     createdAt: Date.parse(createdAt),
   };
-  const db = yield* Database;
-  yield* Effect.promise(() => upsertComment(db, row));
+  yield* query((db) => upsertComment(db, row));
   return toCommentView(row, { replies: [] });
 });
 
@@ -364,7 +364,7 @@ export const writeComment = Effect.fn("docs.writeComment")(function* (
 // the thread's root comment by strongRef (see that lexicon's comment for
 // why replies don't carry their own anchor). Mirrors eagerly into D1 for
 // the same reason writeComment does.
-export const writeReply = Effect.fn("docs.writeReply")(function* (
+export const writeReply = Effect.fn("writeReply")(function* (
   did: DidString,
   docId: string,
   opts: { comment: StrongRef; body: string },
@@ -391,8 +391,7 @@ export const writeReply = Effect.fn("docs.writeReply")(function* (
     body: opts.body,
     createdAt: Date.parse(createdAt),
   };
-  const db = yield* Database;
-  yield* Effect.promise(() => upsertCommentReply(db, row));
+  yield* query((db) => upsertCommentReply(db, row));
   return toCommentReplyView(row);
 });
 
@@ -419,8 +418,7 @@ const removeRecord = (
       space: parsed.spaceUri,
       rkey: parsed.rkey,
     });
-    const db = yield* Database;
-    yield* Effect.promise(() => unmirror(db, uri));
+    yield* query((db) => unmirror(db, uri));
   });
 
 export const removeComment = removeRecord(comment.main, deleteComment);

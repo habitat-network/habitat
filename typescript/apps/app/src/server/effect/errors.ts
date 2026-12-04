@@ -55,6 +55,13 @@ export class Redirect extends Schema.TaggedError<Redirect>()("Redirect", {
   to: Schema.String,
 }) {}
 
+// DatabaseError: a query of the app's D1 database failed. Nothing the
+// member did; they're shown the generic failure.
+export class DatabaseError extends Schema.TaggedError<DatabaseError>()(
+  "DatabaseError",
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
+
 export type AppError =
   | NotSignedIn
   | SessionExpired
@@ -64,6 +71,7 @@ export type AppError =
   | Forbidden
   | NotFound
   | BadRequest
+  | DatabaseError
   | Redirect;
 
 // userMessage is what the browser is told about an expected failure.
@@ -87,6 +95,8 @@ export function userMessage(error: AppError): string {
     case "NotFound":
     case "BadRequest":
       return error.message;
+    case "DatabaseError":
+      return "Something went wrong on our side. Try again.";
     case "Redirect":
       return `Redirecting to ${error.to}`;
   }

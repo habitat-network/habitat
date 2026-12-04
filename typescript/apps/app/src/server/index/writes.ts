@@ -23,7 +23,7 @@ export interface RecordTarget {
 
 // putRecordIndexed writes a record with writer and waits for it to be
 // indexed.
-export const putRecordIndexed = Effect.fn("index.putRecord")(function* (
+export const putRecordIndexed = Effect.fn("putRecordIndexed")(function* (
   org: DidString,
   writer: XrpcClient,
   input: RecordTarget & { record: LexMap },
@@ -41,7 +41,7 @@ export const putRecordIndexed = Effect.fn("index.putRecord")(function* (
 // deleteRecordIndexed deletes a record with writer and waits for the delete
 // to be indexed. Deleting a record that isn't there is not an error, and
 // produces no event to wait for.
-export const deleteRecordIndexed = Effect.fn("index.deleteRecord")(function* (
+export const deleteRecordIndexed = Effect.fn("deleteRecordIndexed")(function* (
   org: DidString,
   writer: XrpcClient,
   target: RecordTarget,

@@ -2,7 +2,7 @@ import type { DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { deleteConnectedOrg, isConnectedOrg } from "@/db";
 import { OrgNotConnected } from "@/server/effect/errors";
-import { Database, OAuth } from "@/server/effect/services";
+import { query, OAuth } from "@/server/effect/services";
 import { requireGroupAdmin } from "./access";
 
 // Whether the app holds a group's own OAuth session: an admin connects it,
@@ -13,8 +13,7 @@ import { requireGroupAdmin } from "./access";
 export const requireConnected = Effect.fn("requireConnected")(function* (
   org: string,
 ) {
-  const db = yield* Database;
-  const connected = yield* Effect.promise(() => isConnectedOrg(db, org));
+  const connected = yield* query((db) => isConnectedOrg(db, org));
   if (!connected) return yield* new OrgNotConnected({ org });
 });
 
@@ -27,7 +26,6 @@ export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
   org: DidString,
 ) {
   const oauth = yield* OAuth;
-  const db = yield* Database;
   yield* requireGroupAdmin(
     did,
     org,
@@ -37,6 +35,6 @@ export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
     // A session that's already gone is what was asked for.
     Effect.catch((e) => Effect.logWarning("revoking group session failed", e)),
   );
-  yield* Effect.promise(() => deleteConnectedOrg(db, org));
+  yield* query((db) => deleteConnectedOrg(db, org));
   yield* Effect.logInfo("group disconnected", { org, by: did });
 });

@@ -3,7 +3,7 @@ import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { com } from "api";
 import { Effect } from "effect";
 import { isConnectedOrg } from "@/db";
-import { Database } from "@/server/effect/services";
+import { query } from "@/server/effect/services";
 import { Xrpc, type XrpcClient } from "@/server/xrpc/client";
 import {
   type CredentialReads,
@@ -28,13 +28,12 @@ const fromGroup = Effect.fn("fromGroup")(function* <A>(
   asGroup: (group: XrpcClient) => Effect.Effect<A, CallError>,
   withCredential: (credential: CredentialReads) => Effect.Effect<A, CallError>,
 ) {
-  const db = yield* Database;
   const xrpc = yield* Xrpc;
   const credentials = yield* SpaceCredentials;
   const fallback = Effect.suspend(() =>
     withCredential(credentials.asUser(reader)),
   );
-  const connected = yield* Effect.promise(() => isConnectedOrg(db, org));
+  const connected = yield* query((db) => isConnectedOrg(db, org));
   if (!connected) return yield* fallback;
   return yield* asGroup(xrpc.asGroup(org)).pipe(
     Effect.catchTag("SessionExpired", (e) =>

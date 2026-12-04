@@ -1,6 +1,6 @@
 import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import * as atgrp from "internal/atgrp";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { ensureInbox } from "./writes";
@@ -30,7 +30,7 @@ export const listInboxInvites = Effect.fn("listInboxInvites")(function* (
 ) {
   yield* ensureInbox(did);
   const space = atgrp.inboxSpace(did);
-  const now = Date.now();
+  const now = yield* Clock.currentTimeMillis;
   const invites = yield* listInboxRecords(did, space);
   return invites
     .filter(({ value }) => {

@@ -10,7 +10,7 @@ import {
   AppEnv,
   CurrentSession,
   currentMember,
-  Database,
+  query,
   OAuth,
   messageOf,
 } from "@/server/effect/services";
@@ -224,10 +224,9 @@ const connectOrg = Effect.fn("connectOrg")(function* (
   org: string,
   member: string,
 ) {
-  const db = yield* Database;
   const hosts = yield* GroupHosts;
   const profile = yield* readGroupProfile(org as DidString, org as DidString);
-  yield* Effect.promise(() =>
+  yield* query((db) =>
     upsertConnectedOrg(db, {
       orgDid: org,
       name: profile.name ?? org,

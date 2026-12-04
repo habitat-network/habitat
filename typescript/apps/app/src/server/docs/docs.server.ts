@@ -28,7 +28,7 @@ const relationship = network.habitat.relationship;
 // group, with the session an admin connected. Access comes from the doc's
 // relations: sharing with everyone names the group's members space
 // (atgrp.membersSpace).
-export const createDocSpace = Effect.fn("docs.createSpace")(function* (
+export const createDocSpace = Effect.fn("createDocSpace")(function* (
   org: DidString,
 ) {
   const xrpc = yield* Xrpc;
@@ -46,7 +46,7 @@ export const createDocSpace = Effect.fn("docs.createSpace")(function* (
 // (isRefusal), and so is a space that isn't one. Anything else (an expired
 // session, pear failing) isn't an answer, so it fails the Effect for the
 // caller to report rather than being shown to the member as "no access".
-const checkRelation = Effect.fn("docs.checkRelation")(function* (
+const checkRelation = Effect.fn("checkRelation")(function* (
   did: DidString,
   space: string,
   relation: "writer" | "reader",
@@ -97,7 +97,7 @@ export type DocRole = "editor" | "commenter" | "viewer";
 // WS route's forbidden response are what actually gate the doc, and pear
 // rejects a write from someone who only holds a lower role regardless of
 // what the client renders.
-export const docRole = Effect.fn("docs.docRole")(function* (
+export const docRole = Effect.fn("docRole")(function* (
   did: DidString,
   docId: string,
 ) {
@@ -127,7 +127,7 @@ export const docRole = Effect.fn("docs.docRole")(function* (
 // rejects any relationship query against a missing space as SpaceNotFound.
 // Without this, every sharing path that also looks at a doc's comments
 // space would fail outright for those docs.
-export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
+export const listUserGrants = Effect.fn("listUserGrants")(function* (
   org: DidString,
   space: SpaceRefString,
   filter: { subjectDid?: DidString; relation?: string } = {},
@@ -162,7 +162,7 @@ export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
 // commenter lives on the comments space while editor and viewer live on
 // the doc space, so changing across that line would otherwise leave the
 // old grant standing alongside the new one.
-export const deleteUserGrant = Effect.fn("docs.deleteUserGrant")(function* (
+export const deleteUserGrant = Effect.fn("deleteUserGrant")(function* (
   org: DidString,
   space: SpaceRefString,
   subjectDid: DidString,

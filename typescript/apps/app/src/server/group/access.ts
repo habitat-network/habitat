@@ -3,6 +3,7 @@ import { org as lex } from "api";
 import { Cache, Context, Effect, Layer } from "effect";
 import * as atgrp from "internal/atgrp";
 import { Forbidden } from "@/server/effect/errors";
+import type { DatabaseError } from "@/server/effect/errors";
 import type { CallError } from "@/server/xrpc/errors";
 import { groupRecords } from "./reader";
 
@@ -26,23 +27,23 @@ export class GroupAccess extends Context.Service<
     readonly membership: (
       org: DidString,
       did: DidString,
-    ) => Effect.Effect<atgrp.Membership | undefined, CallError>;
+    ) => Effect.Effect<atgrp.Membership | undefined, ReadError>;
     // roles is org's role records, read on reader's behalf.
     readonly roles: (
       org: DidString,
       reader: DidString,
-    ) => Effect.Effect<ReadonlyArray<atgrp.Role>, CallError>;
+    ) => Effect.Effect<ReadonlyArray<atgrp.Role>, ReadError>;
     // roster is org's membership records, read on reader's behalf.
     readonly roster: (
       org: DidString,
       reader: DidString,
-    ) => Effect.Effect<ReadonlyArray<atgrp.Membership>, CallError>;
+    ) => Effect.Effect<ReadonlyArray<atgrp.Membership>, ReadError>;
     // access is what did may do in org: their membership record and the
     // roles it names, resolved the way pear resolves them.
     readonly access: (
       org: DidString,
       did: DidString,
-    ) => Effect.Effect<atgrp.Access, CallError>;
+    ) => Effect.Effect<atgrp.Access, ReadError>;
   }
 >()("app/GroupAccess") {
   // layer keeps each read for as long as the layer lives (a request; see
@@ -98,6 +99,9 @@ export class GroupAccess extends Context.Service<
     }),
   );
 }
+
+// ReadError is how a read of the group can fail.
+type ReadError = CallError | DatabaseError;
 
 type Key = readonly [org: DidString, did: DidString];
 

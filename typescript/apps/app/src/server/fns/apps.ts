@@ -17,7 +17,7 @@ import {
 } from "@/server/apps/apps.server";
 import { BadRequest, NotFound } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
-import { AppEnv, Database } from "@/server/effect/services";
+import { AppEnv, query } from "@/server/effect/services";
 import { Xrpc } from "@/server/xrpc/client";
 import { createGroupSpace } from "@/server/group/writes";
 import { requireConnected } from "@/server/group/connection";
@@ -41,9 +41,8 @@ export const listApps = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
     orgFn("apps.list", function* ({ did, org }) {
-      const db = yield* Database;
       const env = yield* AppEnv;
-      const rows = yield* Effect.promise(() => appsForOrg(db, org));
+      const rows = yield* query((db) => appsForOrg(db, org));
       const deployers = [
         ...new Set(rows.flatMap((r) => (r.updatedBy ? [r.updatedBy] : []))),
       ];
@@ -91,11 +90,10 @@ export const deployApp = createServerFn({ method: "POST" })
           }),
       });
 
-      const db = yield* Database;
       const xrpc = yield* Xrpc;
 
       const existing = data.uri
-        ? yield* Effect.promise(() => appByUri(db, data.uri as string))
+        ? yield* query((db) => appByUri(db, data.uri as string))
         : undefined;
       // An app in another group looks the same as one that doesn't exist.
       if (data.uri && (!existing || existing.orgDid !== org)) {
@@ -146,8 +144,7 @@ export const deleteApp = createServerFn({ method: "POST" })
   .handler(
     orgFn("apps.delete", function* ({ org }, data) {
       yield* requireConnected(org);
-      const db = yield* Database;
-      const app = yield* Effect.promise(() => appByUri(db, data.uri));
+      const app = yield* query((db) => appByUri(db, data.uri));
       if (!app || app.orgDid !== org) {
         return yield* new NotFound({ message: "App not found" });
       }

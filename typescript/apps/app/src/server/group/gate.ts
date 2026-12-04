@@ -16,7 +16,7 @@ import {
   upsertMembership,
 } from "@/db";
 import { NotAMember, OrgNotConnected } from "@/server/effect/errors";
-import { currentMember, Database } from "@/server/effect/services";
+import { currentMember, query } from "@/server/effect/services";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { catchWhen, isNotFound } from "@/server/xrpc/errors";
@@ -59,7 +59,6 @@ export const enterOrg = Effect.fn("enterOrg")(function* (org: string) {
   const hosts = yield* GroupHosts;
   yield* hosts.touch(group);
   const xrpc = yield* Xrpc;
-  const db = yield* Database;
   const record = yield* spaceRecords(xrpc.asGroup(group))
     .get(lex.atgrp.membership.main, {
       space: atgrp.membersSpace(group),
@@ -75,10 +74,10 @@ export const enterOrg = Effect.fn("enterOrg")(function* (org: string) {
       ),
     );
   if (!record) {
-    yield* Effect.promise(() => deleteMembership(db, group, did));
+    yield* query((db) => deleteMembership(db, group, did));
     return yield* new NotAMember({ org: group });
   }
-  yield* Effect.promise(() =>
+  yield* query((db) =>
     upsertMembership(db, {
       orgDid: group,
       memberDid: did,
@@ -98,8 +97,7 @@ export const requireOrg = Effect.fn("requireOrg")(function* (org: string) {
   const group = yield* validOrg(org);
   const hosts = yield* GroupHosts;
   yield* hosts.touch(group);
-  const db = yield* Database;
-  if (yield* Effect.promise(() => isMemberOf(db, group, did))) {
+  if (yield* query((db) => isMemberOf(db, group, did))) {
     return { did, org: group } satisfies OrgContext;
   }
   return yield* enterOrg(group);
@@ -112,7 +110,6 @@ export const requireOrg = Effect.fn("requireOrg")(function* (org: string) {
 // group's stream, so this also touches each connected group's stream.
 export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
   const did = yield* currentMember;
-  const db = yield* Database;
   const xrpc = yield* Xrpc;
   const hosts = yield* GroupHosts;
   const body = yield* xrpc.asUser(did).call(com.atproto.space.listSpaces.main, {
@@ -164,11 +161,9 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
   const unknown = found.flatMap(({ org, result }) =>
     result.kind === "unknown" ? [org] : [],
   );
-  yield* Effect.promise(() =>
-    reconcileMemberships(db, did, confirmed, unknown),
-  );
-  const orgs = (yield* Effect.promise(() => orgsOf(db, did))) as DidString[];
-  const connected = yield* Effect.promise(() => connectedOrgNames(db, orgs));
+  yield* query((db) => reconcileMemberships(db, did, confirmed, unknown));
+  const orgs = (yield* query((db) => orgsOf(db, did))) as DidString[];
+  const connected = yield* query((db) => connectedOrgNames(db, orgs));
   yield* Effect.forEach(
     [...connected.keys()],
     (org) => hosts.touch(org as DidString),
@@ -183,8 +178,7 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
 // page refresh it.
 export const myOrgs = Effect.fn("myOrgs")(function* () {
   const did = yield* currentMember;
-  const db = yield* Database;
-  const orgs = yield* Effect.promise(() => orgsOf(db, did));
+  const orgs = yield* query((db) => orgsOf(db, did));
   if (orgs.length === 0) return yield* refreshMemberships();
   return orgs as DidString[];
 });
