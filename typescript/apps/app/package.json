@@ -22,7 +22,7 @@
     "@atproto/lex-json": "^0.1.6",
     "@atproto/oauth-client": "^0.10.0",
     "@atproto/syntax": "catalog:",
-    "@effect/platform-cloudflare": "4.1.7",
+    "@effect/platform-cloudflare": "4.2.0",
     "@habitat-network/habitat": "workspace:*",
     "@habitat-network/jetstream": "workspace:*",
     "@posthog/react": "^1.7.0",
