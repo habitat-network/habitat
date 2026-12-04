@@ -1,7 +1,8 @@
 import { type Agent, type LexValue, xrpc } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { com } from "api";
-import { deleteRecordIndexed, putRecordIndexed } from "../stream";
+import { deleteRecordIndexed, putRecordIndexed } from "../index/writes";
+import { Xrpc } from "../xrpc/client";
 import { FILE_COLLECTION } from "./sink";
 
 // Calls Drop made, and the app now makes, against the Habitat instance, each as a specific OAuth
@@ -31,19 +32,21 @@ export function putFileRecord(
   space: SpaceRefString,
   file: { name: string; blob: LexValue; uploadedBy: DidString },
 ) {
-  return putRecordIndexed(orgDid, orgDid, {
-    space,
-    repo: orgDid,
-    collection: FILE_COLLECTION,
-    rkey: "self",
-    record: {
-      $type: FILE_COLLECTION,
-      name: file.name,
-      file: file.blob,
-      uploadedBy: file.uploadedBy,
-      createdAt: new Date().toISOString(),
-    },
-  });
+  return Xrpc.use((xrpc) =>
+    putRecordIndexed(orgDid, xrpc.asGroup(orgDid), {
+      space,
+      repo: orgDid,
+      collection: FILE_COLLECTION,
+      rkey: "self",
+      record: {
+        $type: FILE_COLLECTION,
+        name: file.name,
+        file: file.blob,
+        uploadedBy: file.uploadedBy,
+        createdAt: new Date().toISOString(),
+      },
+    }),
+  );
 }
 
 // deleteFileRecord removes a file's record from the org's repo in its space,
@@ -52,10 +55,12 @@ export function putFileRecord(
 // it; there's no direct blob deletion. Succeeds whether or not the record
 // was still there.
 export function deleteFileRecord(orgDid: DidString, space: SpaceRefString) {
-  return deleteRecordIndexed(orgDid, orgDid, {
-    space,
-    repo: orgDid,
-    collection: FILE_COLLECTION,
-    rkey: "self",
-  });
+  return Xrpc.use((xrpc) =>
+    deleteRecordIndexed(orgDid, xrpc.asGroup(orgDid), {
+      space,
+      repo: orgDid,
+      collection: FILE_COLLECTION,
+      rkey: "self",
+    }),
+  );
 }

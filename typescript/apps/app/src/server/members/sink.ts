@@ -6,7 +6,7 @@ import {
   MEMBERS_SPACE_TYPE as ATGRP_MEMBERS_SPACE_TYPE,
   MEMBERSHIP_COLLECTION as ATGRP_MEMBERSHIP_COLLECTION,
 } from "internal/atgrp";
-import type { Domain } from "../stream/domain";
+import type { Domain } from "../index/domain";
 import type { Db } from "@/db";
 import { upsertMembershipStatement } from "@/db/memberships";
 import { memberships } from "@/db/schema";

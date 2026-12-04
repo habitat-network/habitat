@@ -3,15 +3,10 @@ import { com } from "api";
 import { Context, Effect } from "effect";
 import type { AppSessionData } from "@/server/session";
 import { NotAMember, NotSignedIn } from "./errors";
-import {
-  connectedOrgNames,
-  isMemberOf,
-  orgsOf,
-  reconcileMemberships,
-} from "@/db";
+import { connectedOrgNames, orgsOf, reconcileMemberships } from "@/db";
 import * as atgrp from "internal/atgrp";
 import { readRepoRecordIfReadable } from "@/server/spaceReads";
-import { OrgStreams } from "@/server/stream";
+import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Database, Habitat } from "./services";
 
 // Request-scoped services: what runEffect (./run.ts) reads off the request
@@ -91,7 +86,7 @@ const confirmedMemberships = Effect.fn("confirmedMemberships")(function* (
 export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
   const did = yield* currentMember;
   const db = yield* Database;
-  const streams = yield* OrgStreams;
+  const hosts = yield* GroupHosts;
   const found = yield* confirmedMemberships(did);
   yield* Effect.promise(() => reconcileMemberships(db, did, found));
   yield* Effect.tryPromise(() =>
@@ -101,10 +96,11 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
     ),
   ).pipe(
     Effect.flatMap((connected) =>
-      Effect.forEach([...connected.keys()], (org) => streams.follow(org), {
-        concurrency: "unbounded",
-        discard: true,
-      }),
+      Effect.forEach(
+        [...connected.keys()],
+        (org) => hosts.touch(org as DidString),
+        { concurrency: "unbounded", discard: true },
+      ),
     ),
     Effect.catch((e) => Effect.logWarning("following groups failed", e)),
   );
@@ -128,36 +124,17 @@ export const myOrgs = Effect.fn("myOrgs")(function* () {
 });
 
 // requireOrg checks the signed-in member belongs to org, the gate every
-// group-scoped server function starts with.
-//
-// It's also the request made "against" org that starts the org's event
-// stream if it isn't running (see ../stream/orgStream.ts), and the stream
-// runs first: the synced memberships table only answers once it's caught
-// up, so a member removed while the stream was idle is refused. D1 is
-// trusted only when the stream is "live". When it may be behind (the
-// catch-up failed or is slow), the group isn't connected (no stream keeps
-// its rows current, so a removed member would stay in them forever), or the
-// member isn't in it (joined since the last sync), pear is asked instead.
+// group-scoped server function starts with. It touches the group's stream
+// (best effort, never waited on), then asks pear: the stream is not trusted
+// to have caught the memberships table up. (The membership index takes over
+// in the group gate.)
 export const requireOrg = Effect.fn("requireOrg")(function* (org: string) {
   const did = yield* currentMember;
-  const db = yield* Database;
-  const streams = yield* OrgStreams;
-  const state = yield* streams
-    .follow(org)
-    .pipe(
-      Effect.catch((e) =>
-        Effect.logWarning("following group failed", e).pipe(
-          Effect.as("behind" as const),
-        ),
-      ),
-    );
-  const synced =
-    state === "live" && (yield* Effect.promise(() => isMemberOf(db, org, did)));
-  if (!synced) {
-    const orgs = yield* refreshMemberships();
-    if (!orgs.includes(org as DidString)) {
-      return yield* new NotAMember({ org });
-    }
+  const hosts = yield* GroupHosts;
+  yield* hosts.touch(org as DidString);
+  const orgs = yield* refreshMemberships();
+  if (!orgs.includes(org as DidString)) {
+    return yield* new NotAMember({ org });
   }
   return { did, org: org as DidString };
 });

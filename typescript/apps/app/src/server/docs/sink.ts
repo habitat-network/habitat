@@ -10,7 +10,7 @@ import { normalizeSpaceUri } from "internal/spaceSync";
 import type { DelEvent, PutEvent } from "@habitat-network/jetstream";
 import { Effect } from "effect";
 import { ATGRP_MEMBERS_SPACE_TYPE } from "../members/sink";
-import type { Domain } from "../stream/domain";
+import type { Domain } from "../index/domain";
 import {
   deleteComment,
   deleteCommentReply,

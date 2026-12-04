@@ -19,7 +19,7 @@ import {
   errorMessage,
 } from "./errors";
 import type { CommitEvent, SpaceEvent } from "./events";
-import type { JetstreamClient } from "./Jetstream";
+import type { JetstreamClient, SubscribeOptions } from "./Jetstream";
 import type { FetchHandler } from "./transport";
 
 /**
@@ -51,6 +51,8 @@ export interface RunnerOptions {
    * event at a time.
    */
   readonly batch?: { readonly size: number; readonly window?: Duration.Input };
+  /** Called with each #info frame the live stream carries (see SubscribeOptions). */
+  readonly onInfo?: SubscribeOptions["onInfo"];
 }
 
 /**
@@ -226,27 +228,31 @@ export class RunnerClient<E = unknown> {
             typeof options.snapshot === "object"
               ? options.snapshot.limit
               : undefined;
-          yield* this.jetstream
-            // afterSeq is exclusive and never negative: seqs start at 1, so
-            // a fresh runner (cursor 0) asks for everything after 0.
-            .snapshot({ after: Math.max(cursor - 1, 0), collections, limit })
-            .pipe(
-              Stream.runForEach((page) =>
-                Effect.gen({ self: this }, function* () {
-                  yield* applyGroups(page.events);
-                  // The page may end past its last event, over events the
-                  // reader can't see: don't scan them again.
-                  cursor = page.plannedThroughSeq + 1;
-                  yield* this.saveCursor(cursor);
-                }),
-              ),
-            );
+          yield* (
+            this.jetstream
+              // afterSeq is exclusive and never negative: seqs start at 1, so
+              // a fresh runner (cursor 0) asks for everything after 0.
+              .snapshot({ after: Math.max(cursor - 1, 0), collections, limit })
+              .pipe(
+                Stream.runForEach((page) =>
+                  Effect.gen({ self: this }, function* () {
+                    yield* applyGroups(page.events);
+                    // The page may end past its last event, over events the
+                    // reader can't see: don't scan them again.
+                    cursor = page.plannedThroughSeq + 1;
+                    yield* this.saveCursor(cursor);
+                  }),
+                ),
+              )
+          );
         }
         options.onCaughtUp?.();
-        yield* this.jetstream.subscribe({ cursor, collections }).pipe(
-          Stream.groupedWithin(size, batch?.window ?? "10 millis"),
-          Stream.runForEach((group) => this.applyAll(group)),
-        );
+        yield* this.jetstream
+          .subscribe({ cursor, collections, onInfo: this.options.onInfo })
+          .pipe(
+            Stream.groupedWithin(size, batch?.window ?? "10 millis"),
+            Stream.runForEach((group) => this.applyAll(group)),
+          );
       });
     },
   );

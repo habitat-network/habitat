@@ -1,7 +1,8 @@
 import type { LexValue } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
 import type { AppBundle } from "@/lib/apps";
-import { deleteRecordIndexed, putRecordIndexed } from "../stream";
+import { deleteRecordIndexed, putRecordIndexed } from "../index/writes";
+import { Xrpc } from "../xrpc/client";
 import { APP_COLLECTION } from "./sink";
 
 // Calls the app makes against the Habitat instance to deploy Apps, each
@@ -57,35 +58,39 @@ export function putAppRecord(
   app: AppRecordInput,
 ) {
   const now = new Date().toISOString();
-  return putRecordIndexed(orgDid, orgDid, {
-    space,
-    repo: orgDid,
-    collection: APP_COLLECTION,
-    rkey: "self",
-    record: {
-      $type: APP_COLLECTION,
-      name: app.name,
-      slug: app.slug,
-      ...(app.description ? { description: app.description } : {}),
-      entrypoint: app.entrypoint,
-      code: app.code,
-      version: app.version,
-      compatibilityDate: app.compatibilityDate,
-      createdBy: app.createdBy ?? app.updatedBy,
-      updatedBy: app.updatedBy,
-      createdAt: app.createdAt ?? now,
-      updatedAt: now,
-    },
-  });
+  return Xrpc.use((xrpc) =>
+    putRecordIndexed(orgDid, xrpc.asGroup(orgDid), {
+      space,
+      repo: orgDid,
+      collection: APP_COLLECTION,
+      rkey: "self",
+      record: {
+        $type: APP_COLLECTION,
+        name: app.name,
+        slug: app.slug,
+        ...(app.description ? { description: app.description } : {}),
+        entrypoint: app.entrypoint,
+        code: app.code,
+        version: app.version,
+        compatibilityDate: app.compatibilityDate,
+        createdBy: app.createdBy ?? app.updatedBy,
+        updatedBy: app.updatedBy,
+        createdAt: app.createdAt ?? now,
+        updatedAt: now,
+      },
+    }),
+  );
 }
 
 // deleteAppRecord removes an app's record, which takes it offline: the
 // runner no longer finds it, and pear collects the unreferenced code blob.
 export function deleteAppRecord(orgDid: DidString, space: SpaceRefString) {
-  return deleteRecordIndexed(orgDid, orgDid, {
-    space,
-    repo: orgDid,
-    collection: APP_COLLECTION,
-    rkey: "self",
-  });
+  return Xrpc.use((xrpc) =>
+    deleteRecordIndexed(orgDid, xrpc.asGroup(orgDid), {
+      space,
+      repo: orgDid,
+      collection: APP_COLLECTION,
+      rkey: "self",
+    }),
+  );
 }
