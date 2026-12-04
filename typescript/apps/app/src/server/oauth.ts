@@ -64,13 +64,6 @@ const MEMBER_MEMBERS_READ_SELF =
 // that varies) serves the same methods as the instance. A new method or space
 // type the app needs goes in the set, which must then be published again.
 const MEMBER_HABITAT_SET = "include:network.habitat.authMember";
-
-// getProfiles is how the app shows anyone, so a member's session asks for it
-// directly as well as through MEMBER_HABITAT_SET: a PDS expands the set from
-// its published record, and a session signed in while that record lacked the
-// method can't call it (`Missing required scope
-// "rpc:network.habitat.actor.getProfiles?aud=..."`).
-const MEMBER_PROFILES_SCOPE = "rpc:network.habitat.actor.getProfiles?aud=*";
 const GROUP_HABITAT_SET = "include:network.habitat.authGroup";
 
 // The CRDT state a member uploads to their own PDS. A PDS serves
@@ -103,7 +96,6 @@ const ATGRP_RPC_SCOPES = ["org.atgrp.leaveGroup", "org.atgrp.requestJoin"].map(
 export const MEMBER_SCOPE = [
   "atproto",
   MEMBER_HABITAT_SET,
-  MEMBER_PROFILES_SCOPE,
   MEMBER_GROUP_SET,
   MEMBER_MEMBERS_READ_SELF,
   MEMBER_BLOB_SCOPE,
