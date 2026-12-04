@@ -1,4 +1,4 @@
-proto= "0.64.1"
+proto= "0.64.2"
 go = "1.27.4"
 golangci-lint = "2.14.0"
 moon = "2.6.8"
