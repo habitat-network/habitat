@@ -203,7 +203,11 @@ export const acceptInvite = createServerFn({ method: "POST" })
               : e,
           ),
         );
-        yield* refreshMemberships();
+        // The join or leave already took effect; a refresh that fails
+        // shouldn't report it as failed.
+        yield* refreshMemberships().pipe(
+          Effect.catch((e) => Effect.logWarning("listing groups failed", e)),
+        );
         yield* Effect.logInfo("joined group", { org: data.org });
       }),
     ),
@@ -282,7 +286,11 @@ export const leaveGroup = createServerFn({ method: "POST" })
               : e,
           ),
         );
-        yield* refreshMemberships();
+        // The join or leave already took effect; a refresh that fails
+        // shouldn't report it as failed.
+        yield* refreshMemberships().pipe(
+          Effect.catch((e) => Effect.logWarning("listing groups failed", e)),
+        );
       }),
     ),
   );

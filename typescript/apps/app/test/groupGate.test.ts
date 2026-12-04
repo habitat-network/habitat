@@ -8,7 +8,7 @@ import { getDb, isMemberOf, upsertConnectedOrg, upsertMembership } from "@/db";
 import { connectedOrgs, memberships } from "@/db/schema";
 import { AppEnv, CurrentSession, Database } from "@/server/effect/services";
 import { GroupAccess } from "@/server/group/access";
-import { enterOrg, requireOrg } from "@/server/group/gate";
+import { enterOrg, refreshMemberships, requireOrg } from "@/server/group/gate";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
@@ -79,7 +79,7 @@ const layer = ({ pear, touchFails, lapsed }: Setup) => {
   );
   return Layer.mergeAll(
     GroupHosts.layer,
-    GroupAccess.layer.pipe(Layer.provide(credentials)),
+    GroupAccess.layer.pipe(Layer.provideMerge(credentials)),
     xrpc,
     Layer.succeed(Database, db),
     Layer.succeed(CurrentSession, {
@@ -271,6 +271,81 @@ describe("requireOrg", () => {
       );
       assert.strictEqual(error._tag, "NotAMember");
       assert.strictEqual(pear.requests.length, 0);
+    }),
+  );
+});
+
+describe("refreshMemberships", () => {
+  const BROKEN = "did:web:broken.example" as DidString;
+  const rowIn = (org: DidString) =>
+    Effect.promise(() => isMemberOf(db, org, MEMBER));
+
+  // The member's PDS lists both groups' members spaces; ORG lists them, and
+  // BROKEN answers its read with `failure`.
+  const twoGroups = (failure: { error: string; status: number }) => {
+    const pear = aMember();
+    pear.other = (req, nsid) => {
+      if (nsid === "com.atproto.space.listSpaces" && req.as === "user") {
+        return Response.json({
+          spaces: [ORG, BROKEN].map((org) => ({
+            space: atgrp.membersSpace(org),
+          })),
+        });
+      }
+      if (req.as === "group" && req.did === BROKEN) {
+        return Response.json(
+          { error: failure.error, message: "x" },
+          { status: failure.status },
+        );
+      }
+      return undefined;
+    };
+    return pear;
+  };
+
+  const seed = Effect.promise(async () => {
+    await upsertConnectedOrg(db, {
+      orgDid: BROKEN,
+      name: "Broken",
+      connectedBy: "did:plc:admin",
+    });
+    await upsertMembership(db, {
+      orgDid: BROKEN,
+      memberDid: MEMBER,
+      roles: ["member"],
+    });
+  });
+
+  for (const failure of [
+    { error: "SpaceNotFound", status: 400 },
+    { error: "InternalServerError", status: 500 },
+  ]) {
+    it.effect(
+      `keeps a group's row and refreshes the rest when its read fails ${failure.status} ${failure.error}`,
+      () =>
+        Effect.gen(function* () {
+          yield* seed;
+          const orgs = yield* refreshMemberships().pipe(
+            Effect.provide(layer({ pear: twoGroups(failure) })),
+          );
+          assert.isTrue(yield* rowIn(ORG));
+          assert.isTrue(yield* rowIn(BROKEN));
+          assert.sameMembers(orgs, [ORG, BROKEN]);
+        }),
+    );
+  }
+
+  it.effect("drops a group whose membership record is gone", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      const orgs = yield* refreshMemberships().pipe(
+        Effect.provide(
+          layer({ pear: twoGroups({ error: "RecordNotFound", status: 400 }) }),
+        ),
+      );
+      assert.isTrue(yield* rowIn(ORG));
+      assert.isFalse(yield* rowIn(BROKEN));
+      assert.deepStrictEqual(orgs, [ORG]);
     }),
   );
 });

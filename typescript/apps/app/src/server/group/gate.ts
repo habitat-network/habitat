@@ -122,6 +122,9 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
       body.spaces.map((s) => SpaceRef.parse(s.space).spaceDid as DidString),
     ),
   ];
+  // Each group is checked on its own, so one group that can't answer (its
+  // host down, a refused read, a deleted space) keeps its row as it was and
+  // doesn't stop the rest from refreshing.
   const found = yield* Effect.forEach(
     candidates,
     (org) =>
@@ -134,8 +137,7 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
           })
           .pipe(
             // A credential the group refuses, or a space that's gone:
-            // they're no longer a member. Any other failure (the group's
-            // host down) must not read as "left every group", so it fails.
+            // they're no longer a member.
             Effect.catchTag("HabitatError", (e) =>
               [403, 404, 410].includes(e.status)
                 ? Effect.succeed(undefined)
@@ -143,29 +145,37 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
             ),
           );
         return record
-          ? {
-              orgDid: org,
-              space: atgrp.membersSpace(org),
-              roles: record.roles,
-            }
-          : null;
-      }),
+          ? ({ kind: "member", roles: record.roles } as const)
+          : ({ kind: "gone" } as const);
+      }).pipe(
+        Effect.catch((e) =>
+          Effect.logWarning("checking a membership failed", { org }, e).pipe(
+            Effect.as({ kind: "unknown" } as const),
+          ),
+        ),
+        Effect.map((result) => ({ org, result })),
+      ),
     { concurrency: 8 },
   );
-  const confirmed = found.filter((f) => f !== null);
-  yield* Effect.promise(() => reconcileMemberships(db, did, confirmed));
-  const connected = yield* Effect.promise(() =>
-    connectedOrgNames(
-      db,
-      confirmed.map((f) => f.orgDid),
-    ),
+  const confirmed = found.flatMap(({ org, result }) =>
+    result.kind === "member"
+      ? [{ orgDid: org, space: atgrp.membersSpace(org), roles: result.roles }]
+      : [],
   );
+  const unknown = found.flatMap(({ org, result }) =>
+    result.kind === "unknown" ? [org] : [],
+  );
+  yield* Effect.promise(() =>
+    reconcileMemberships(db, did, confirmed, unknown),
+  );
+  const orgs = (yield* Effect.promise(() => orgsOf(db, did))) as DidString[];
+  const connected = yield* Effect.promise(() => connectedOrgNames(db, orgs));
   yield* Effect.forEach(
     [...connected.keys()],
     (org) => hosts.touch(org as DidString),
     { concurrency: "unbounded", discard: true },
   );
-  return confirmed.map((f) => f.orgDid);
+  return orgs;
 });
 
 // myOrgs lists the groups the member belongs to, from the memberships
