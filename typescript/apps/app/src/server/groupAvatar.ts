@@ -3,11 +3,13 @@ import { org as atgrpLex } from "api";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
 import { AVATAR_MAX_BYTES, imageType } from "@/lib/groupAvatar";
+import { getBlobCidString } from "@atproto/lex";
 import { BadRequest, HabitatError } from "./effect/errors";
-import { Habitat } from "./effect/services";
 import { requireCan } from "./group/access";
+import { readAboutRecord as readAbout } from "./group/profile";
+import { groupBlob } from "./group/reader";
 import { putGroupRecord } from "./group/writes";
-import { readRepoRecordIfReadable, SpaceReads } from "./spaceReads";
+import { Xrpc } from "./xrpc/client";
 
 // A group's avatar is the image blob in its org.atgrp.about record, in the
 // group's meta space, which anyone may read. Setting or clearing it rewrites
@@ -21,16 +23,10 @@ const readAboutRecord = Effect.fn("readAboutRecord")(function* (
   did: string,
   org: DidString,
 ) {
-  const current =
-    (yield* readRepoRecordIfReadable(
-      did,
-      atgrp.metaSpace(org),
-      org,
-      atgrp.ABOUT_COLLECTION,
-      "self",
-    )) ?? {};
+  const current = yield* readAbout(did as DidString, org);
+  if (!current) return {} as Record<string, unknown>;
   const { $type: _, ...rest } = current;
-  return rest;
+  return rest as Record<string, unknown>;
 });
 
 // putAbout writes the group's about record. Its displayName is required, so
@@ -68,18 +64,11 @@ export const setGroupAvatar = Effect.fn("setGroupAvatar")(function* (
       message: "A group avatar must be a PNG, JPEG or WebP image.",
     });
   }
-  const habitat = yield* Habitat;
+  const xrpc = yield* Xrpc;
   // Like any blob, it must be referenced by a record soon or pear collects
   // it, so the about record is written right after.
-  const { blob } = yield* habitat.uploadBlob(org, bytes, mimeType);
-  const cid = cidOf(blob);
-  if (!cid) {
-    return yield* new HabitatError({
-      nsid: "com.atproto.repo.uploadBlob",
-      status: 502,
-      message: "The group's host answered the upload without a blob.",
-    });
-  }
+  const blob = yield* xrpc.asGroup(org).uploadBlob(bytes, mimeType);
+  const cid = getBlobCidString(blob);
   const current = yield* readAboutRecord(did, org);
   yield* putAbout(org, { ...current, avatar: blob });
   yield* Effect.logInfo("set group avatar", {
@@ -114,17 +103,15 @@ export const readGroupAvatar = Effect.fn("readGroupAvatar")(function* (
   org: DidString,
   cid: string,
 ) {
-  const reads = yield* SpaceReads;
-  const bytes = yield* reads.getBlob(did, atgrp.metaSpace(org), org, cid);
+  const bytes = yield* groupBlob(
+    org,
+    did as DidString,
+    atgrp.metaSpace(org),
+    cid,
+  );
   const mimeType = imageType(bytes);
   if (!mimeType) {
     return yield* new BadRequest({ message: "That blob isn't an image." });
   }
   return { bytes, mimeType };
 });
-
-// cidOf reads the CID from a blob ref in its JSON form.
-function cidOf(blob: unknown): string | undefined {
-  const link = (blob as { ref?: { $link?: unknown } } | undefined)?.ref?.$link;
-  return typeof link === "string" ? link : undefined;
-}

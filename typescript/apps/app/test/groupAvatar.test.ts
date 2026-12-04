@@ -2,23 +2,20 @@ import { env } from "cloudflare:workers";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
 import * as atgrp from "internal/atgrp";
-import { getDb } from "@/db";
+import { getDb, upsertConnectedOrg } from "@/db";
+import { connectedOrgs } from "@/db/schema";
 import { avatarProblem, imageType } from "@/lib/groupAvatar";
-import { BadRequest, Forbidden, HabitatError } from "@/server/effect/errors";
-import {
-  Database,
-  Habitat,
-  type HabitatService,
-} from "@/server/effect/services";
+import { BadRequest, Forbidden } from "@/server/effect/errors";
+import { Database } from "@/server/effect/services";
 import {
   clearGroupAvatar,
   readGroupAvatar,
   setGroupAvatar,
 } from "@/server/groupAvatar";
 import { Xrpc } from "@/server/xrpc/client";
-import { bodyOf, FakePear, fakeGroupAccess } from "./fakeGroup";
+import { SpaceCredentials } from "@/server/xrpc/credential";
+import { bodyOf, FakePear, fakeGroupAccess, nsidOf } from "./fakeGroup";
 import { fakeTransport } from "./fakeTransport";
-import { fakeSpaceReads } from "./fakeSpaceReads";
 
 // Setting and clearing a group's avatar: an image blob in its about record,
 // written as the group for a member whose roles may edit its profile.
@@ -26,6 +23,8 @@ import { fakeSpaceReads } from "./fakeSpaceReads";
 const ORG = "did:web:org.example";
 const ADMIN = "did:plc:admin";
 const MEMBER = "did:plc:member";
+const db = getDb(env);
+const GROUP_CID = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
 const CID = "bafkreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
 const OLD_CID = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 
@@ -66,62 +65,85 @@ const MEMBERSHIPS = [
 
 // What the group's host holds and was asked to do, per test.
 let about: Record<string, unknown> | undefined;
-let uploads: { did: string; mimeType: string; bytes: number }[];
+let blobs: Map<string, Uint8Array>;
 let pear: FakePear;
+
+// uploads are the blobs uploaded through pear: as whom, their type and size.
+const uploads = () =>
+  pear.requests
+    .filter((r) => nsidOf(r) === "com.atproto.repo.uploadBlob")
+    .map((r) => ({
+      did: r.did,
+      mimeType: new Headers(r.init.headers).get("content-type"),
+      bytes: (r.init.body as Uint8Array).byteLength,
+    }));
+
 // writes are the records written through pear: as whom, and the body.
 const writes = () =>
-  pear.requests.map((r) => ({ did: r.did, body: bodyOf(r) }));
-let blobs: Map<string, Uint8Array>;
+  pear.requests
+    .filter((r) => nsidOf(r) === "com.atproto.space.putRecord")
+    .map((r) => ({ did: r.did, body: bodyOf(r) }));
 
-beforeEach(() => {
+beforeEach(async () => {
   about = {
     $type: atgrp.ABOUT_COLLECTION,
     displayName: "Gardeners",
     description: "We grow things",
   };
-  uploads = [];
-  pear = new FakePear();
   blobs = new Map();
-});
-
-const habitat = {
-  uploadBlob: (did: string, bytes: Uint8Array, mimeType: string) => {
-    uploads.push({ did, mimeType, bytes: bytes.byteLength });
-    return Effect.succeed({
-      blob: blobRef(CID, mimeType, bytes.byteLength),
-      cid: CID,
-    });
-  },
-} as unknown as HabitatService;
-
-const reads = fakeSpaceReads({
-  getRecord: (_did, _space, _repo, collection) =>
-    Effect.succeed(collection === atgrp.ABOUT_COLLECTION ? about : undefined),
-  listRecords: () => Effect.succeed([]),
-  getBlob: (_did, space, repo, cid) =>
-    space === atgrp.metaSpace(ORG) && repo === ORG && blobs.has(cid)
-      ? Effect.succeed(blobs.get(cid)!)
-      : Effect.fail(
-          new HabitatError({
-            nsid: "com.atproto.space.getBlob",
-            status: 404,
-            message: "no such blob",
-          }),
-        ),
+  pear = new FakePear();
+  pear.other = (req, nsid) => {
+    const q = new URL(req.path, "https://pear.test").searchParams;
+    switch (nsid) {
+      case "com.atproto.repo.uploadBlob": {
+        const body = req.init.body as Uint8Array;
+        const type = new Headers(req.init.headers).get("content-type")!;
+        return Response.json({ blob: blobRef(CID, type, body.byteLength) });
+      }
+      case "com.atproto.space.getRecord":
+        return about && q.get("collection") === atgrp.ABOUT_COLLECTION
+          ? Response.json({
+              uri: `${atgrp.metaSpace(ORG)}/${ORG}/${atgrp.ABOUT_COLLECTION}/self`,
+              cid: GROUP_CID,
+              value: about,
+            })
+          : undefined;
+      case "com.atproto.space.getBlob": {
+        const bytes = blobs.get(q.get("cid") ?? "");
+        return q.get("space") === atgrp.metaSpace(ORG) &&
+          q.get("repo") === ORG &&
+          bytes
+          ? new Response(bytes as Uint8Array<ArrayBuffer>, {
+              headers: { "content-type": "application/octet-stream" },
+            })
+          : Response.json({ error: "BlobNotFound" }, { status: 400 });
+      }
+    }
+  };
+  await db.delete(connectedOrgs);
+  await upsertConnectedOrg(db, {
+    orgDid: ORG,
+    name: "Org",
+    connectedBy: ADMIN,
+  });
 });
 
 function run<A, E>(effect: Effect.Effect<A, E, any>) {
   const layer = Layer.mergeAll(
     fakeGroupAccess({ roles: ROLES, memberships: MEMBERSHIPS }),
-    reads,
-    Layer.succeed(Habitat, habitat),
     Xrpc.layer.pipe(Layer.provide(fakeTransport((req) => pear.handle(req)))),
+    Layer.succeed(
+      SpaceCredentials,
+      SpaceCredentials.of({
+        as: () => {
+          throw new Error("the group is connected");
+        },
+      }),
+    ),
+    Layer.succeed(Database, db),
   );
   return Effect.runPromiseExit(
-    effect.pipe(
-      Effect.provide(layer),
-      Effect.provideService(Database, getDb(env)),
-    ) as Effect.Effect<A, E, never>,
+    effect.pipe(Effect.provide(layer)) as Effect.Effect<A, E, never>,
   );
 }
 
@@ -160,7 +182,7 @@ describe("setGroupAvatar", () => {
   it("uploads the image as the group and points the about record at it", async () => {
     const exit = await run(setGroupAvatar(ADMIN, ORG, PNG));
     expect(exit).toMatchObject({ _tag: "Success", value: { cid: CID } });
-    expect(uploads).toEqual([
+    expect(uploads()).toEqual([
       { did: ORG, mimeType: "image/png", bytes: PNG.byteLength },
     ]);
     expect(writes()).toEqual([
@@ -184,20 +206,20 @@ describe("setGroupAvatar", () => {
 
   it("uses the type the bytes are, not the one claimed", async () => {
     await run(setGroupAvatar(ADMIN, ORG, JPEG));
-    expect(uploads[0].mimeType).toBe("image/jpeg");
+    expect(uploads()[0].mimeType).toBe("image/jpeg");
   });
 
   it("refuses a member whose roles can't edit the profile", async () => {
     const exit = await run(setGroupAvatar(MEMBER, ORG, PNG));
     expect(failure(exit)).toBeInstanceOf(Forbidden);
-    expect(uploads).toEqual([]);
+    expect(uploads()).toEqual([]);
     expect(writes()).toEqual([]);
   });
 
   it("refuses a file that isn't a PNG, JPEG or WebP image", async () => {
     const exit = await run(setGroupAvatar(ADMIN, ORG, GIF));
     expect(failure(exit)).toBeInstanceOf(BadRequest);
-    expect(uploads).toEqual([]);
+    expect(uploads()).toEqual([]);
   });
 
   it("refuses an image over 2 MB", async () => {
@@ -205,7 +227,7 @@ describe("setGroupAvatar", () => {
     big.set(PNG);
     const exit = await run(setGroupAvatar(ADMIN, ORG, big));
     expect(failure(exit)).toMatchObject({ _tag: "HabitatError", status: 413 });
-    expect(uploads).toEqual([]);
+    expect(uploads()).toEqual([]);
   });
 });
 

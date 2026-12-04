@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { DidString } from "@atproto/syntax";
+import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
@@ -7,7 +7,8 @@ import { Did, enterOrgFn, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { currentMember } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
-import { listRepoRecords, listSpaceWriters } from "@/server/spaceReads";
+import { Xrpc } from "@/server/xrpc/client";
+import { SpaceCredentials } from "@/server/xrpc/credential";
 import {
   groupAccess,
   groupCapabilities,
@@ -191,7 +192,7 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
 // each group's repo in it at the group's host, so this reads both directly
 // with a space credential for the inbox: the writers from the PDS, then each
 // group's ops from its host.
-const listInboxInvites = Effect.fn("listInboxInvites")(function* (
+export const listInboxInvites = Effect.fn("listInboxInvites")(function* (
   did: DidString,
 ) {
   yield* ensureInbox(did);
@@ -222,25 +223,32 @@ interface InboxInvite {
 // listInboxRecords lists the invites in the member's inbox: the writers from
 // the PDS, then each group's current invite records from its host.
 const listInboxRecords = Effect.fn("listInboxRecords")(function* (
-  did: string,
-  space: string,
+  did: DidString,
+  space: SpaceRefString,
 ) {
-  const writers = yield* listSpaceWriters(did, space);
+  // The group can't read the member's inbox, so both reads are the
+  // member's, with their space credential.
+  const xrpc = yield* Xrpc;
+  const reads = (yield* SpaceCredentials).as(xrpc.asUser(did));
+  const writers = yield* reads.listWriters(space);
   const groups = writers.flatMap((r) =>
-    "data" in r && r.repo !== did ? [r.repo] : [],
+    "data" in r && r.repo !== did ? [r.repo as DidString] : [],
   );
   const perGroup = yield* Effect.forEach(
     groups,
     (org) =>
-      listRepoRecords(did, space, org, atgrp.INVITE_COLLECTION).pipe(
-        Effect.map((records) =>
-          records.map((r): InboxInvite => ({
-            org,
-            rkey: r.rkey,
-            value: (r.value ?? {}) as Record<string, unknown>,
-          })),
+      reads
+        .records(org)
+        .list(atgrpLex.atgrp.invite.main, space)
+        .pipe(
+          Effect.map((records) =>
+            records.map((r): InboxInvite => ({
+              org,
+              rkey: r.rkey,
+              value: r.value as Record<string, unknown>,
+            })),
+          ),
         ),
-      ),
     { concurrency: "unbounded" },
   );
   return perGroup.flat();

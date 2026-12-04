@@ -3,13 +3,15 @@ import {
   currentDatetimeString,
   ifDatetimeString,
   SpaceRef,
+  type DidString,
 } from "@atproto/syntax";
 import { com, org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
 import * as atgrp from "internal/atgrp";
 import { BadRequest } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
-import { Habitat, OAuth } from "@/server/effect/services";
+import { OAuth } from "@/server/effect/services";
+import { Xrpc } from "@/server/xrpc/client";
 import {
   groupAccess,
   groupCapabilities,
@@ -91,16 +93,14 @@ export const listGroupInvites = createServerFn({ method: "GET" })
 // listInvitedInboxes returns the owners of the inbox spaces the group has
 // written an invite into, as the group.
 const listInvitedInboxes = Effect.fn("listInvitedInboxes")(function* (
-  org: string,
+  org: DidString,
 ) {
-  const habitat = yield* Habitat;
-  const { spaces } = yield* habitat.xrpc(
-    org,
-    com.atproto.space.listSpaces.main,
-    {
+  const xrpc = yield* Xrpc;
+  const { spaces } = yield* xrpc
+    .asGroup(org)
+    .call(com.atproto.space.listSpaces.main, {
       params: { spaceType: atgrp.INBOX_SPACE_TYPE },
-    },
-  );
+    });
   return spaces.map((s): string => SpaceRef.parse(s.space).spaceDid);
 });
 

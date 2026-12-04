@@ -1,16 +1,22 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { DidString } from "@atproto/syntax";
 import { network } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { currentMember } from "@/server/effect/services";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, Habitat } from "@/server/effect/services";
+import { AppEnv } from "@/server/effect/services";
 import { orgMcpUrl } from "@/server/mcp";
+import { Xrpc } from "@/server/xrpc/client";
+import { groupHostService } from "@/server/xrpc/routes";
 
-// viaGroup proxies a call to the group's #atgrp service, as the Habitat shim
-// takes it. Task 6 of the app refactor moves these calls to Xrpc.
-const viaGroup = (org: string) => ({ proxy: org });
+// gateway is pear's MCP gateway, called as the member through their PDS.
+// Every network.habitat.mcp.* call names its group in its params or body.
+export const gateway = Effect.fn("mcp.gateway")(function* (did: DidString) {
+  const xrpc = yield* Xrpc;
+  return xrpc.asUser(did).proxyTo(yield* groupHostService);
+});
 
 // MCP servers: the tools members' agents can call inside the group, served
 // through pear's MCP gateway. Adding, editing and removing a server needs a
@@ -48,12 +54,10 @@ export const listMcpServers = createServerFn({ method: "GET" })
   .handler(
     orgFn("mcp.list", ({ did, org }) =>
       Effect.gen(function* () {
-        const habitat = yield* Habitat;
-        const { servers } = yield* habitat.xrpc(
-          did,
+        const mcp = yield* gateway(did);
+        const { servers } = yield* mcp.call(
           network.habitat.mcp.listServers.main,
           { params: { org } },
-          viaGroup(org),
         );
         return servers;
       }),
@@ -91,14 +95,11 @@ export const addMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.add", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const habitat = yield* Habitat;
+        const mcp = yield* gateway(did);
         const { org: _org, url, ...input } = data;
-        const { server } = yield* habitat.xrpc(
-          did,
-          network.habitat.mcp.addServer.main,
-          { body: { org, ...input, url: url as Uri | undefined } },
-          viaGroup(org),
-        );
+        const { server } = yield* mcp.call(network.habitat.mcp.addServer.main, {
+          body: { org, ...input, url: url as Uri | undefined },
+        });
         yield* Effect.logInfo("added MCP server", { org, id: server.id });
         return server;
       }),
@@ -116,9 +117,8 @@ export const updateMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.update", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const habitat = yield* Habitat;
-        const { server } = yield* habitat.xrpc(
-          did,
+        const mcp = yield* gateway(did);
+        const { server } = yield* mcp.call(
           network.habitat.mcp.updateServer.main,
           {
             body: {
@@ -128,7 +128,6 @@ export const updateMcpServer = createServerFn({ method: "POST" })
               url: data.url as Uri | undefined,
             },
           },
-          viaGroup(org),
         );
         return server;
       }),
@@ -140,13 +139,10 @@ export const removeMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.remove", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const habitat = yield* Habitat;
-        yield* habitat.xrpc(
-          did,
-          network.habitat.mcp.removeServer.main,
-          { body: { org, id: data.id } },
-          viaGroup(org),
-        );
+        const mcp = yield* gateway(did);
+        yield* mcp.call(network.habitat.mcp.removeServer.main, {
+          body: { org, id: data.id },
+        });
         yield* Effect.logInfo("removed MCP server", { org, id: data.id });
       }),
     ),
@@ -162,31 +158,23 @@ export const connectMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.connect", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const habitat = yield* Habitat;
-        const out = yield* habitat.xrpc(
-          did,
+        const mcp = yield* gateway(did);
+        const out = yield* mcp.call(
           network.habitat.mcp.startAuthorization.main,
           { body: { org, id: data.id, token: data.token } },
-          viaGroup(org),
         );
         if (data.token) {
           // pear stores a token without trying it, so try it here: a token
           // the server doesn't accept, or a server that can't be reached,
           // shouldn't leave the member shown as connected.
-          const probe = yield* habitat.xrpc(
-            did,
-            network.habitat.mcp.debug.main,
-            { body: { org, id: data.id, method: "tools/list" } },
-            viaGroup(org),
-          );
+          const probe = yield* mcp.call(network.habitat.mcp.debug.main, {
+            body: { org, id: data.id, method: "tools/list" },
+          });
           if (!probe.ok) {
-            yield* habitat
-              .xrpc(
-                did,
-                network.habitat.mcp.disconnectServer.main,
-                { body: { org, id: data.id } },
-                viaGroup(org),
-              )
+            yield* mcp
+              .call(network.habitat.mcp.disconnectServer.main, {
+                body: { org, id: data.id },
+              })
               .pipe(Effect.ignore);
             return yield* new BadRequest({
               message: connectFailureMessage(probe.error),
@@ -209,13 +197,10 @@ export const disconnectMcpServer = createServerFn({ method: "POST" })
   .handler(
     orgFn("mcp.disconnect", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const habitat = yield* Habitat;
-        yield* habitat.xrpc(
-          did,
-          network.habitat.mcp.disconnectServer.main,
-          { body: { org, id: data.id } },
-          viaGroup(org),
-        );
+        const mcp = yield* gateway(did);
+        yield* mcp.call(network.habitat.mcp.disconnectServer.main, {
+          body: { org, id: data.id },
+        });
       }),
     ),
   );
@@ -239,13 +224,10 @@ export const listMcpTools = createServerFn({ method: "GET" })
   .handler(
     orgFn("mcp.tools", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const habitat = yield* Habitat;
-        const out = yield* habitat.xrpc(
-          did,
-          network.habitat.mcp.debug.main,
-          { body: { org, id: data.id, method: "tools/list" } },
-          viaGroup(org),
-        );
+        const mcp = yield* gateway(did);
+        const out = yield* mcp.call(network.habitat.mcp.debug.main, {
+          body: { org, id: data.id, method: "tools/list" },
+        });
         if (!out.ok || !out.result) {
           return {
             tools: [],
@@ -284,18 +266,13 @@ export const searchGroup = createServerFn({ method: "POST" })
   .handler(
     orgFn("search.query", ({ did, org }, data) =>
       Effect.gen(function* () {
-        const habitat = yield* Habitat;
-        const page = yield* habitat.xrpc(
-          did,
-          network.habitat.mcp.search.main,
-          {
-            validateResponse: false,
-            body: data.cursor
-              ? { org, cursor: data.cursor }
-              : { org, query: data.query ?? "" },
-          },
-          viaGroup(org),
-        );
+        const mcp = yield* gateway(did);
+        const page = yield* mcp.call(network.habitat.mcp.search.main, {
+          validateResponse: false,
+          body: data.cursor
+            ? { org, cursor: data.cursor }
+            : { org, query: data.query ?? "" },
+        });
         yield* Effect.logDebug("search", {
           results: page.results.length,
           backends: page.backends.map((b) => `${b.id}:${b.status}`),
@@ -325,23 +302,22 @@ export const listConnectedApps = createServerFn({ method: "GET" }).handler(() =>
     "connections.apps",
     Effect.gen(function* () {
       const did = yield* currentMember;
-      const habitat = yield* Habitat;
+      const xrpc = yield* Xrpc;
       // Apps are authorized where the member signs in. A member on another
       // PDS authorizes them there, so the instance has none to list (and
       // would answer a call proxied through their PDS with a 401, which
       // would sign them out).
       const env = yield* AppEnv;
-      const { issuer } = yield* habitat.status(did);
+      const { issuer } = yield* xrpc.asUser(did).status;
       if (
         issuer &&
         new URL(issuer).origin !== new URL(env.APP_HABITAT_URL).origin
       )
         return [];
-      const { apps } = yield* habitat.xrpc(
-        did,
-        network.habitat.listConnectedApps.main,
-        {},
-      );
+      const { apps } = yield* xrpc
+        .asUser(did)
+        .proxyTo(yield* groupHostService)
+        .call(network.habitat.listConnectedApps.main);
       return apps;
     }),
   ),

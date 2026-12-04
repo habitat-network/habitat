@@ -1,5 +1,6 @@
 import type { l } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
+import { com } from "api";
 import { Effect } from "effect";
 import { isConnectedOrg } from "@/db";
 import { Database } from "@/server/effect/services";
@@ -55,4 +56,31 @@ export const groupRecords = Effect.fn("groupRecords")(function* (
       ),
   };
   return records;
+});
+
+// groupBlob reads a blob from the group's own repo in space, on reader's
+// behalf, choosing the route as groupRecords does.
+export const groupBlob = Effect.fn("groupBlob")(function* (
+  org: DidString,
+  reader: DidString,
+  space: SpaceRefString,
+  cid: string,
+) {
+  const db = yield* Database;
+  const xrpc = yield* Xrpc;
+  const credentials = yield* SpaceCredentials;
+  const viaCredential = () =>
+    credentials.as(xrpc.asUser(reader)).getBlob(space, org, cid);
+  const connected = yield* Effect.promise(() => isConnectedOrg(db, org));
+  if (!connected) return yield* viaCredential();
+  return yield* xrpc
+    .asGroup(org)
+    .call(com.atproto.space.getBlob.main, {
+      params: { space, repo: org, cid },
+    })
+    .pipe(
+      Effect.catchTag("SessionExpired", (e) =>
+        e.did === org ? viaCredential() : Effect.fail(e),
+      ),
+    );
 });
