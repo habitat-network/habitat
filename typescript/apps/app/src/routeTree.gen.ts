@@ -21,6 +21,8 @@ import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
 import { Route as OauthClientMetadataDotjsonRouteImport } from './routes/oauth.client-metadata[.]json'
 import { Route as WsDocIdRouteImport } from './routes/ws.$docId'
 import { Route as MemberGOrgRouteImport } from './routes/_member/g.$org'
+import { Route as OauthConnectCallbackRouteImport } from './routes/oauth.connect.callback'
+import { Route as OauthCreateCallbackRouteImport } from './routes/oauth.create.callback'
 import { Route as MemberGOrgIndexRouteImport } from './routes/_member/g.$org/index'
 import { Route as MemberGOrgAppsRouteImport } from './routes/_member/g.$org/apps'
 import { Route as MemberGOrgFilesRouteImport } from './routes/_member/g.$org/files'
@@ -93,6 +95,16 @@ const MemberGOrgRoute = MemberGOrgRouteImport.update({
   path: '/g/$org',
   getParentRoute: () => MemberRoute,
 } as any)
+const OauthConnectCallbackRoute = OauthConnectCallbackRouteImport.update({
+  id: '/oauth/connect/callback',
+  path: '/oauth/connect/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OauthCreateCallbackRoute = OauthCreateCallbackRouteImport.update({
+  id: '/oauth/create/callback',
+  path: '/oauth/create/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MemberGOrgIndexRoute = MemberGOrgIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -161,6 +173,8 @@ export interface FileRoutesByFullPath {
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/g/$org': typeof MemberGOrgRouteWithChildren
+  '/oauth/connect/callback': typeof OauthConnectCallbackRoute
+  '/oauth/create/callback': typeof OauthCreateCallbackRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
@@ -184,6 +198,8 @@ export interface FileRoutesByTo {
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/': typeof MemberIndexRoute
+  '/oauth/connect/callback': typeof OauthConnectCallbackRoute
+  '/oauth/create/callback': typeof OauthCreateCallbackRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
@@ -210,6 +226,8 @@ export interface FileRoutesById {
   '/ws/$docId': typeof WsDocIdRoute
   '/_member/': typeof MemberIndexRoute
   '/_member/g/$org': typeof MemberGOrgRouteWithChildren
+  '/oauth/connect/callback': typeof OauthConnectCallbackRoute
+  '/oauth/create/callback': typeof OauthCreateCallbackRoute
   '/_member/g/$org/apps': typeof MemberGOrgAppsRoute
   '/_member/g/$org/files': typeof MemberGOrgFilesRoute
   '/_member/g/$org/members': typeof MemberGOrgMembersRoute
@@ -236,6 +254,8 @@ export interface FileRouteTypes {
     | '/oauth/client-metadata.json'
     | '/ws/$docId'
     | '/g/$org'
+    | '/oauth/connect/callback'
+    | '/oauth/create/callback'
     | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
@@ -259,6 +279,8 @@ export interface FileRouteTypes {
     | '/oauth/client-metadata.json'
     | '/ws/$docId'
     | '/'
+    | '/oauth/connect/callback'
+    | '/oauth/create/callback'
     | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
@@ -284,6 +306,8 @@ export interface FileRouteTypes {
     | '/ws/$docId'
     | '/_member/'
     | '/_member/g/$org'
+    | '/oauth/connect/callback'
+    | '/oauth/create/callback'
     | '/_member/g/$org/apps'
     | '/_member/g/$org/files'
     | '/_member/g/$org/members'
@@ -307,6 +331,8 @@ export interface RootRouteChildren {
   OauthCallbackRoute: typeof OauthCallbackRoute
   OauthClientMetadataDotjsonRoute: typeof OauthClientMetadataDotjsonRoute
   WsDocIdRoute: typeof WsDocIdRoute
+  OauthConnectCallbackRoute: typeof OauthConnectCallbackRoute
+  OauthCreateCallbackRoute: typeof OauthCreateCallbackRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -394,6 +420,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/g/$org'
       preLoaderRoute: typeof MemberGOrgRouteImport
       parentRoute: typeof MemberRoute
+    }
+    '/oauth/connect/callback': {
+      id: '/oauth/connect/callback'
+      path: '/oauth/connect/callback'
+      fullPath: '/oauth/connect/callback'
+      preLoaderRoute: typeof OauthConnectCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oauth/create/callback': {
+      id: '/oauth/create/callback'
+      path: '/oauth/create/callback'
+      fullPath: '/oauth/create/callback'
+      preLoaderRoute: typeof OauthCreateCallbackRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_member/g/$org/': {
       id: '/_member/g/$org/'
@@ -532,6 +572,8 @@ const rootRouteChildren: RootRouteChildren = {
   OauthCallbackRoute: OauthCallbackRoute,
   OauthClientMetadataDotjsonRoute: OauthClientMetadataDotjsonRoute,
   WsDocIdRoute: WsDocIdRoute,
+  OauthConnectCallbackRoute: OauthConnectCallbackRoute,
+  OauthCreateCallbackRoute: OauthCreateCallbackRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -13,7 +13,13 @@ export const TEST_DID_HEADER = "X-Test-Did";
 // missingSessions lists DIDs the app holds no session for (a group nobody
 // has connected); restoring one fails.
 export const missingSessions = new Set<string>();
-export const scopeFor = () => "atproto";
+export const FLOWS = {
+  member: { path: "/oauth/callback", scope: "atproto" },
+  connect: { path: "/oauth/connect/callback", scope: "atproto" },
+  create: { path: "/oauth/create/callback", scope: "atproto" },
+} as const;
+export const redirectUri = (baseUrl: string, flow: keyof typeof FLOWS) =>
+  `${baseUrl}${FLOWS[flow].path}`;
 
 export const authorize = vi.fn(
   async (_hint: string, _opts?: unknown) =>

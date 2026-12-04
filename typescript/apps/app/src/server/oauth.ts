@@ -1,10 +1,12 @@
+import type { CallbackOptions } from "@atproto/oauth-client";
 import {
+  CALLBACK_PATH,
   DrizzleSessionStore,
   DrizzleStateStore,
   clientMetadata as buildClientMetadata,
   createOAuthClient as buildOAuthClient,
+  trimTrailingSlashes,
 } from "internal/oauthClient";
-import type { DidString } from "@atproto/syntax";
 import { getDb } from "@/db";
 
 // The app is a plain atproto OAuth client of the Habitat instance. Members
@@ -113,19 +115,36 @@ export const CLIENT_SCOPE = [
   ...new Set([...MEMBER_SCOPE.split(" "), ...GROUP_SCOPE.split(" ")]),
 ].join(" ");
 
-// scopeFor is the scope a sign-in flow asks for.
-// OAuthAppState rides through the OAuth round-trip in the `state` param and
-// tells /oauth/callback which flow just finished: a member signing in, or
-// an admin connecting a group (see startGroupConnect in fns/auth.ts).
-// "create" is a member creating an org.atgrp group (prompt=create), whose
-// session the app keeps as the group's own.
-export type OAuthAppState =
-  | { kind: "member" }
-  | { kind: "org"; orgDid: string; memberDid: DidString }
-  | { kind: "create"; memberDid: DidString };
+// FLOWS are the app's sign-in flows. Each returns to its own redirect URI,
+// so the route a callback lands on says which flow finished:
+//
+//   - member: a member signing in, as themselves.
+//   - connect: an admin connecting a group, whose session the app keeps as
+//     the group's own (see startGroupConnect in fns/auth.ts).
+//   - create: a member creating an org.atgrp group (prompt=create); the new
+//     group's session is kept the same way.
+//
+// The client metadata registers every path, and the OAuth client refuses a
+// redirect URI it doesn't list. A code is bound to the redirect URI it was
+// issued for (the PDS checks the token request names the same one), so a
+// callback can't be finished at another flow's route. Members keep
+// CALLBACK_PATH, the first registered, which is where sign-ins started before
+// these routes existed return.
+export const FLOWS = {
+  member: { path: CALLBACK_PATH, scope: MEMBER_SCOPE },
+  connect: { path: "/oauth/connect/callback", scope: GROUP_SCOPE },
+  create: { path: "/oauth/create/callback", scope: GROUP_SCOPE },
+} as const;
 
-export function scopeFor(kind: "member" | "org" | "create") {
-  return kind === "member" ? MEMBER_SCOPE : GROUP_SCOPE;
+export type OAuthFlow = keyof typeof FLOWS;
+
+export type RedirectUri = NonNullable<CallbackOptions["redirect_uri"]>;
+
+// redirectUri is where flow returns to on the app at baseUrl. The cast is
+// the type's alone: baseUrl is the app's own origin, the same one the client
+// metadata registers the paths under.
+export function redirectUri(baseUrl: string, flow: OAuthFlow): RedirectUri {
+  return `${trimTrailingSlashes(baseUrl)}${FLOWS[flow].path}` as RedirectUri;
 }
 
 export function clientMetadata(baseUrl: string) {
@@ -133,6 +152,7 @@ export function clientMetadata(baseUrl: string) {
     baseUrl,
     name: "Habitat",
     scope: CLIENT_SCOPE,
+    callbackPaths: [FLOWS.member.path, FLOWS.connect.path, FLOWS.create.path],
   });
 }
 
