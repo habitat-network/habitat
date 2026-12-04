@@ -121,8 +121,16 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 	// PDS proxies through that PDS instead, so pear refuses to act for them.
 	privKey, err := s.hive.PrivateKeyForDID(ctx, credInfo.Subject)
 	if errors.Is(err, identity.ErrDIDNotFound) {
-		slog.WarnContext(ctx, "[service proxy]: refused proxied call for an account pear doesn't host",
-			"did", credInfo.Subject, "proxy", proxyHeader, "nsid", nsid)
+		slog.WarnContext(
+			ctx,
+			"[service proxy]: refused proxied call for an account pear doesn't host",
+			"did",
+			credInfo.Subject,
+			"proxy",
+			proxyHeader,
+			"nsid",
+			nsid,
+		)
 		httpx.WriteError(ctx, w, "AccountNotHosted", fmt.Sprintf(
 			"%s is not hosted here; send Atproto-Proxy calls through the account's own PDS",
 			credInfo.Subject,
