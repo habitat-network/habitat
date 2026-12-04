@@ -1,8 +1,8 @@
 import type { OAuthClient, OAuthSession } from "@atproto/oauth-client";
-import { Effect, ManagedRuntime, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { DrizzleSessionStore } from "internal/oauthClient";
 import { getDb } from "@/db";
-import { ObservabilityLayer } from "@/server/effect/layers";
+import { objectRuntime, type ObjectRuntime } from "@/server/effect/layers";
 import { messageOf } from "@/server/xrpc/errors";
 
 // PdsSession is one DID's OAuth session, held by the Durable Object named
@@ -154,11 +154,12 @@ const status = Effect.fn("PdsSession.status")(
 
 export class PdsSession {
   private readonly state: State;
-  // The host's runtime for this session's Effects: logs and spans only.
-  private readonly runtime = ManagedRuntime.make(ObservabilityLayer);
+  // The host's runtime for this session's Effects.
+  private readonly run: ObjectRuntime;
 
   constructor(env: Env, did: string, onForget: () => Promise<void>) {
     this.state = { env, did, onForget, client: newClient(env) };
+    this.run = objectRuntime(env);
   }
 
   // send makes the call req describes, as the session. Nothing is added to
@@ -166,7 +167,8 @@ export class PdsSession {
   // wants one names it). Answers 401 {"error":"SessionUnavailable"} when the
   // session can't be restored; rejects only when the call got no answer.
   send(req: HostRequest): Promise<Response> {
-    return this.runtime.runPromise(
+    return this.run(
+      "PdsSession.send",
       Effect.gen({ self: this }, function* () {
         const { path, method, headers, body } =
           yield* Schema.decodeUnknownEffect(HostRequest)(req).pipe(
@@ -196,11 +198,11 @@ export class PdsSession {
         );
       }
     }
-    return this.runtime.runPromise(call(this.state, input, init ?? {}));
+    return this.run("PdsSession.fetch", call(this.state, input, init ?? {}));
   }
 
   // status says whether the session can be restored.
   status(): Promise<SessionStatus> {
-    return this.runtime.runPromise(status(this.state));
+    return this.run("PdsSession.status", status(this.state));
   }
 }

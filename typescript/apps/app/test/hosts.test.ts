@@ -12,7 +12,7 @@ import { DrizzleSessionStore } from "internal/oauthClient";
 import { getDb, isConnectedOrg, upsertConnectedOrg } from "@/db";
 import { connectedOrgs, oauthSessions } from "@/db/schema";
 import { AppEnv } from "@/server/effect/services";
-import type { HostRequest } from "@/server/hosts/pdsSession";
+import { PdsSession, type HostRequest } from "@/server/hosts/pdsSession";
 import { Xrpc } from "@/server/xrpc/client";
 import { PdsTransport } from "@/server/xrpc/transport";
 
@@ -318,6 +318,25 @@ describe("UserHost", () => {
       assert.deepStrictEqual(await sessionRows(), []);
     });
   }
+});
+
+describe("PdsSession.fetch", () => {
+  it("reaches a path or APP_HABITAT_URL with the session, and refuses any other origin", async () => {
+    await storeSession(DID, { expiresIn: FRESH });
+    const session = new PdsSession(env, DID, async () => {});
+    for (const target of ["/xrpc/x.y.z", `${PEAR}/xrpc/x.y.z`]) {
+      const res = await session.fetch(target);
+      assert.deepStrictEqual(await res.json(), { auth: "DPoP access-0" });
+    }
+    // The token and DPoP proof would go to whatever host is named: refused
+    // before anything is sent (an unhandled request fails the test).
+    const refused = await session.fetch(`${ELSEWHERE}/xrpc/x.y.z`).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    assert.instanceOf(refused, Error);
+    assert.include((refused as Error).message, ELSEWHERE);
+  });
 });
 
 describe("GroupHost", () => {
