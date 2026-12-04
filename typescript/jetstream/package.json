@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@atproto/lex-json": "0.1.11",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "typescript": "catalog:",
