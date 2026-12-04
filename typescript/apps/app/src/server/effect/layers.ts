@@ -4,6 +4,8 @@ import { Effect, Layer, Logger, ManagedRuntime } from "effect";
 import { GroupSnapshots } from "@/server/groupSnapshot";
 import { SpaceReads } from "@/server/spaceReads";
 import { OrgStreams } from "@/server/stream";
+import { Xrpc } from "@/server/xrpc/client";
+import { PdsTransport } from "@/server/xrpc/transport";
 import { AppEnv, Database, Habitat, OAuth } from "./services";
 
 // How the app's services are wired. Two lifetimes:
@@ -20,15 +22,21 @@ import { AppEnv, Database, Habitat, OAuth } from "./services";
 // created it ends, so a restore cut short by a disconnect stays pending in
 // that map forever, and every later restore of that DID in the isolate spins
 // on it, burning CPU and allocating until the isolate runs out of memory.
-// (Calls as a session don't have the problem: their SessionHost's client
-// lives in a Durable Object, which keeps running after the request that
-// started a restore has gone.) SpaceReads caches resolved identities and
+// (Calls as a session don't have the problem: the client of its UserHost or
+// GroupHost lives in a Durable Object, which keeps running after the request
+// that started a restore has gone.) SpaceReads caches resolved identities and
 // space credentials, minted with the request's sessions, for the request,
 // and GroupSnapshots the groups' rosters and roles read through it.
+
+// XrpcLayer reaches the session hosts; it holds nothing per request.
+export const XrpcLayer = Xrpc.layer.pipe(
+  Layer.provideMerge(PdsTransport.layer),
+);
 
 export const IsolateLayer = Layer.mergeAll(
   Database.layer,
   OrgStreams.layer,
+  XrpcLayer,
 ).pipe(Layer.provideMerge(AppEnv.layer));
 
 export const RequestLayer = GroupSnapshots.layer.pipe(
@@ -69,9 +77,12 @@ export const ObservabilityLayer = Layer.mergeAll(
 // rejects with the typed failure itself (SessionExpired, HabitatError).
 export function objectRuntime(env: Env) {
   const runtime = ManagedRuntime.make(
-    Layer.mergeAll(Database.layer, OrgStreams.layer, ObservabilityLayer).pipe(
-      Layer.provideMerge(Layer.succeed(AppEnv, env)),
-    ),
+    Layer.mergeAll(
+      Database.layer,
+      OrgStreams.layer,
+      XrpcLayer,
+      ObservabilityLayer,
+    ).pipe(Layer.provideMerge(Layer.succeed(AppEnv, env))),
   );
   type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>;
   return <A, E>(

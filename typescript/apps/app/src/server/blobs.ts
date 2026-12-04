@@ -1,7 +1,7 @@
 import { SpaceRef, type DidString } from "@atproto/syntax";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { HabitatError, messageOf } from "./effect/errors";
-import { provideRequestServices } from "./effect/layers";
+import { provideRequestServices, XrpcLayer } from "./effect/layers";
 import { AppEnv, Database, Habitat } from "./effect/services";
 import { readRepoBlob } from "./spaceReads";
 
@@ -52,7 +52,7 @@ export function getSpaceBlob(
   return Effect.runPromise(
     readSpaceBlob(space, repo, cid).pipe(
       provideRequestServices,
-      Effect.provide(Database.layer),
+      Effect.provide(Layer.mergeAll(Database.layer, XrpcLayer)),
       Effect.provideService(AppEnv, env),
     ),
   );

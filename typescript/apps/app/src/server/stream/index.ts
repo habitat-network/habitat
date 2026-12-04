@@ -7,10 +7,10 @@ import type { FollowState } from "./orgStream";
 export type { FollowState };
 
 // The request side of the org streams (see orgStream.ts). Each org's stream
-// lives in its own OrgStream Durable Object; these helpers reach it.
+// lives in its own GroupHost Durable Object; these helpers reach it.
 
 function stub(env: Env, org: string) {
-  return env.ORG_STREAM.get(env.ORG_STREAM.idFromName(org));
+  return env.GROUP_HOST.get(env.GROUP_HOST.idFromName(org));
 }
 
 // followOrg is called on a request made against org: it makes sure the

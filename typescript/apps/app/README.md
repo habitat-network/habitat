@@ -50,8 +50,9 @@ The app is a public atproto OAuth client of a Habitat instance (pear).
   connected group's `network.habitat.space.subscribe` stream, opened with
   the group's own session (`src/server/stream/`, using
   `@habitat-network/jetstream`), with one cursor per group. Each group has
-  one `OrgStream` Durable Object, so there is exactly one connection per
-  group however many isolates serve requests. It has no alarm or cron: a
+  one `GroupHost` Durable Object, which also holds the group's session, so
+  there is exactly one connection per group however many isolates serve
+  requests. It has no alarm or cron: a
   request made against a group (`requireOrg`) calls `follow()`, which
   catches D1 up over `getSnapshot` from the saved cursor, then keeps the
   live WebSocket open. Concurrent calls share one catch-up. After five

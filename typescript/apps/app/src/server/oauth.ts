@@ -4,6 +4,7 @@ import {
   clientMetadata as buildClientMetadata,
   createOAuthClient as buildOAuthClient,
 } from "internal/oauthClient";
+import type { DidString } from "@atproto/syntax";
 import { getDb } from "@/db";
 
 // The app is a plain atproto OAuth client of the Habitat instance. Members
@@ -113,6 +114,16 @@ export const CLIENT_SCOPE = [
 ].join(" ");
 
 // scopeFor is the scope a sign-in flow asks for.
+// OAuthAppState rides through the OAuth round-trip in the `state` param and
+// tells /oauth/callback which flow just finished: a member signing in, or
+// an admin connecting a group (see startGroupConnect in fns/auth.ts).
+// "create" is a member creating an org.atgrp group (prompt=create), whose
+// session the app keeps as the group's own.
+export type OAuthAppState =
+  | { kind: "member" }
+  | { kind: "org"; orgDid: string; memberDid: DidString }
+  | { kind: "create"; memberDid: DidString };
+
 export function scopeFor(kind: "member" | "org" | "create") {
   return kind === "member" ? MEMBER_SCOPE : GROUP_SCOPE;
 }

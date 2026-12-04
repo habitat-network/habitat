@@ -4,7 +4,8 @@ import { Deferred, Effect, Exit, Fiber } from "effect";
 import { getDb, isConnectedOrg } from "@/db";
 
 // OrgStream follows one org's spaces through pear's
-// network.habitat.space.subscribe, with the org's own OAuth session, and
+// network.habitat.space.subscribe, with the org's own OAuth session (the
+// GroupHost that extends it holds the session: see streamFetch), and
 // keeps the app's D1 mirror and doc rooms in step with it. One Durable
 // Object per org, so there is exactly one runner, one socket and one cursor
 // per org across every isolate.
@@ -46,7 +47,7 @@ interface Run {
   readonly runner: Deferred.Deferred<Runner, unknown>;
 }
 
-export class OrgStream extends DurableObject<Env> {
+export abstract class OrgStream extends DurableObject<Env> {
   private org: string | undefined;
   private run: Run | undefined;
   private lastUsed = 0;
@@ -127,6 +128,13 @@ export class OrgStream extends DurableObject<Env> {
     if (run) await Effect.runPromise(Fiber.interrupt(run.fiber));
   }
 
+  // streamFetch is the org's session's fetch handler: a path on its server,
+  // or an absolute URL on APP_HABITAT_URL (the subscribe upgrade).
+  protected abstract streamFetch(
+    input: string,
+    init?: RequestInit,
+  ): Promise<Response>;
+
   private touch(): void {
     this.lastUsed = Date.now();
   }
@@ -137,7 +145,7 @@ export class OrgStream extends DurableObject<Env> {
   private start(org: string): Run {
     const caughtUp = Effect.runSync(Deferred.make<void, unknown>());
     const runner = Effect.runSync(Deferred.make<Runner, unknown>());
-    const stream = this.stream(org, caughtUp, runner);
+    const stream = this.stream(caughtUp, runner);
     const idle = this.untilIdle();
     const fiber = Effect.runFork(
       Effect.raceFirst(stream, idle).pipe(
@@ -175,24 +183,19 @@ export class OrgStream extends DurableObject<Env> {
   }
 
   private stream(
-    org: string,
     caughtUp: Deferred.Deferred<void, unknown>,
     ready: Deferred.Deferred<Runner, unknown>,
   ): Effect.Effect<void, unknown> {
     const { env } = this;
     const storage = this.ctx.storage;
+    const fetch = (input: string, init?: RequestInit) =>
+      this.streamFetch(input, init);
     return Effect.gen(function* () {
       // Loaded here rather than at the top so the Worker entry (which
-      // exports OrgStream) doesn't pull in the sinks until a stream starts.
-      const [{ appIndexer }, fetch] = yield* Effect.all([
-        Effect.promise(() => import("./appIndexer")),
-        Effect.promise(async () => {
-          const { sessionAgent } = await import("../sessions");
-          const session = sessionAgent(env, org);
-          return (input: string, init?: RequestInit) =>
-            session.fetchHandler(input, init);
-        }),
-      ]);
+      // exports GroupHost) doesn't pull in the sinks until a stream starts.
+      const { appIndexer } = yield* Effect.promise(
+        () => import("./appIndexer"),
+      );
       // Stopping the runner is the scope's finalizer, so the socket closes
       // however the stream ends: stopped, failed, or idle.
       const runner = yield* Effect.acquireRelease(

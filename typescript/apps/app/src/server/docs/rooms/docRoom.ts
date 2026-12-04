@@ -351,7 +351,7 @@ export class DocRoom extends DurableObject<Env> {
     }
     this.streamTouchedAt = now;
     const org = SpaceRef.parse(this.id.spaceUri).spaceDid;
-    const stream = this.env.ORG_STREAM.get(this.env.ORG_STREAM.idFromName(org));
+    const stream = this.env.GROUP_HOST.get(this.env.GROUP_HOST.idFromName(org));
     this.ctx.waitUntil(
       stream.follow(org).then(
         () => {},
