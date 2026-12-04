@@ -82,7 +82,16 @@ func writeVerifyError(ctx context.Context, w http.ResponseWriter, err error) {
 		return
 	}
 	if rejected.name != "" {
-		slog.WarnContext(ctx, "unauthorized", "name", rejected.name, "msg", rejected.msg, "err", rejected.cause)
+		slog.WarnContext(
+			ctx,
+			"unauthorized",
+			"name",
+			rejected.name,
+			"msg",
+			rejected.msg,
+			"err",
+			rejected.cause,
+		)
 		httpx.WriteError(ctx, w, rejected.name, rejected.msg, http.StatusUnauthorized)
 		return
 	}
