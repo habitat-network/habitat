@@ -69,7 +69,9 @@ function OrganizationsPage() {
       queryClient.invalidateQueries({ queryKey: myGroupsQuery.queryKey }),
       queryClient.invalidateQueries({ queryKey: myInvitesQuery.queryKey }),
       org
-        ? queryClient.invalidateQueries({ queryKey: groupQuery(org).queryKey })
+        ? queryClient.invalidateQueries({
+            queryKey: groupQuery({ org }).queryKey,
+          })
         : undefined,
     ]);
 

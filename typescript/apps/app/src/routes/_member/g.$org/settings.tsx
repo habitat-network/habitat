@@ -30,13 +30,13 @@ import { leaveGroup, updateGroupProfile } from "@/server/fns/groups";
 
 export const Route = createFileRoute("/_member/g/$org/settings")({
   loader: ({ context, params }) =>
-    context.queryClient.ensureQueryData(groupQuery(params.org)),
+    context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
   component: SettingsPage,
 });
 
 function SettingsPage() {
   const { org } = Route.useParams();
-  const { data: group } = useSuspenseQuery(groupQuery(org));
+  const { data: group } = useSuspenseQuery(groupQuery({ org }));
   return (
     <>
       <PageHeader title="Group settings" description={groupLabel(group)} />

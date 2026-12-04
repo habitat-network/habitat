@@ -60,15 +60,17 @@ export function AppSidebar({
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const current = groups.find((g) => g.did === currentOrg) ?? null;
   const { data: group } = useQuery({
-    ...groupQuery(currentOrg ?? ""),
+    ...groupQuery({ org: currentOrg ?? "" }),
     enabled: currentOrg !== null,
   });
   const { data: memberCount } = useQuery({
-    ...groupMemberCountQuery(currentOrg ?? ""),
+    ...groupMemberCountQuery({ org: currentOrg ?? "" }),
     enabled: currentOrg !== null,
   });
   // Outside a group, the member's own Bluesky profile.
-  const { data: myProfile } = useQuery(myGroupProfileQuery(currentOrg ?? ""));
+  const { data: myProfile } = useQuery(
+    myGroupProfileQuery({ org: currentOrg ?? "" }),
+  );
 
   const groupItems: NavItem[] = currentOrg
     ? [

@@ -44,8 +44,8 @@ import {
 export const Route = createFileRoute("/_member/g/$org/mcp/$serverId")({
   loader: ({ context, params }) =>
     Promise.all([
-      context.queryClient.ensureQueryData(groupQuery(params.org)),
-      context.queryClient.ensureQueryData(mcpServersQuery(params.org)),
+      context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(mcpServersQuery({ org: params.org })),
     ]),
   component: ServerPage,
 });
@@ -54,8 +54,8 @@ function ServerPage() {
   const { org, serverId } = Route.useParams();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { data: group } = useSuspenseQuery(groupQuery(org));
-  const { data: servers } = useSuspenseQuery(mcpServersQuery(org));
+  const { data: group } = useSuspenseQuery(groupQuery({ org }));
+  const { data: servers } = useSuspenseQuery(mcpServersQuery({ org }));
   const { register, handleSubmit, reset, watch } = useForm<{ token: string }>({
     defaultValues: { token: "" },
   });
@@ -245,7 +245,7 @@ function ServerPage() {
 }
 
 function ToolsTable({ org, serverId }: { org: string; serverId: string }) {
-  const { data } = useSuspenseQuery(mcpToolsQuery(org, serverId));
+  const { data } = useSuspenseQuery(mcpToolsQuery({ org, id: serverId }));
   if (data.error) {
     return (
       <p className="text-sm text-destructive">

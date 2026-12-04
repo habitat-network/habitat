@@ -68,6 +68,8 @@ const PRESETS = [
   "slack",
   "github",
 ] as const;
+// McpPreset is a connector Habitat knows how to set up.
+export type McpPreset = (typeof PRESETS)[number];
 
 export const addMcpServer = createServerFn({ method: "POST" })
   .validator(

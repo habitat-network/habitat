@@ -32,8 +32,8 @@ import { mcpServersQuery } from "@/lib/queries/mcp";
 export const Route = createFileRoute("/_member/g/$org/mcp/")({
   loader: ({ context, params }) =>
     Promise.all([
-      context.queryClient.ensureQueryData(groupQuery(params.org)),
-      context.queryClient.ensureQueryData(mcpServersQuery(params.org)),
+      context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(mcpServersQuery({ org: params.org })),
     ]),
   component: McpPage,
 });
@@ -41,8 +41,8 @@ export const Route = createFileRoute("/_member/g/$org/mcp/")({
 function McpPage() {
   const { org } = Route.useParams();
   const navigate = useNavigate();
-  const { data: group } = useSuspenseQuery(groupQuery(org));
-  const { data } = useSuspenseQuery(mcpServersQuery(org));
+  const { data: group } = useSuspenseQuery(groupQuery({ org }));
+  const { data } = useSuspenseQuery(mcpServersQuery({ org }));
   const servers = sortMcpServers(data);
   const canConfigure = group.can.configureMcp;
 

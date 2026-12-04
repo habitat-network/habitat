@@ -32,14 +32,20 @@ export const Did = Schema.String.pipe(
 // OrgInput is the input every group-scoped server function takes.
 export const OrgInput = Schema.Struct({ org: Schema.String });
 
-// orgInput is a validator for OrgInput with the function's own fields.
+// orgInput is a validator for OrgInput with the function's own fields. Its
+// parameter is typed as the input the schema decodes, so a caller's data is
+// checked (and a query can be built from it, see serverFnQueryOptions).
 export const orgInput = <
   const F extends Readonly<
     Record<string, Schema.Constraint & Schema.ConstraintDecoder<unknown>>
   > = {},
 >(
   fields: F = {} as F,
-) => Schema.decodeUnknownSync(Schema.Struct({ ...OrgInput.fields, ...fields }));
+) => {
+  const schema = Schema.Struct({ ...OrgInput.fields, ...fields });
+  const decode = Schema.decodeUnknownSync(schema);
+  return (input: (typeof schema)["Encoded"]) => decode(input);
+};
 
 export type { OrgContext };
 

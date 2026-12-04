@@ -64,9 +64,9 @@ export const Route = createFileRoute("/_member/g/$org/files")({
   validateSearch: Search,
   loader: ({ context, params }) =>
     Promise.all([
-      context.queryClient.ensureQueryData(groupQuery(params.org)),
-      context.queryClient.ensureQueryData(docsQuery(params.org)),
-      context.queryClient.ensureQueryData(filesQuery(params.org)),
+      context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(docsQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(filesQuery({ org: params.org })),
     ]),
   component: FilesPage,
 });
@@ -86,13 +86,13 @@ function FilesPage() {
   const view = search.view ?? "list";
   const navigate = useNavigate({ from: Route.fullPath });
   const queryClient = useQueryClient();
-  const { data: group } = useSuspenseQuery(groupQuery(org));
+  const { data: group } = useSuspenseQuery(groupQuery({ org }));
   const { data: docs } = useSuspenseQuery({
-    ...docsQuery(org),
+    ...docsQuery({ org }),
     refetchInterval: POLL_MS,
   });
   const { data: files } = useSuspenseQuery({
-    ...filesQuery(org),
+    ...filesQuery({ org }),
     refetchInterval: POLL_MS,
   });
   const { uploads, add, dismiss } = useUploads(org);

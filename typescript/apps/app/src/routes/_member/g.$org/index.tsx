@@ -38,8 +38,8 @@ import { connectMcpServer, type McpServerView } from "@/server/fns/mcp";
 export const Route = createFileRoute("/_member/g/$org/")({
   loader: ({ context, params }) =>
     Promise.all([
-      context.queryClient.ensureQueryData(mcpServersQuery(params.org)),
-      context.queryClient.ensureQueryData(orgMcpUrlQuery(params.org)),
+      context.queryClient.ensureQueryData(mcpServersQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(orgMcpUrlQuery({ org: params.org })),
     ]),
   component: HomePage,
 });
@@ -49,8 +49,8 @@ function HomePage() {
   const navigate = useNavigate();
 
   const queryClient = useQueryClient();
-  const { data } = useSuspenseQuery(mcpServersQuery(org));
-  const { data: mcpUrl } = useSuspenseQuery(orgMcpUrlQuery(org));
+  const { data } = useSuspenseQuery(mcpServersQuery({ org }));
+  const { data: mcpUrl } = useSuspenseQuery(orgMcpUrlQuery({ org }));
   const servers = sortMcpServers(data);
   const unconnected = servers.filter((s) => !s.connected);
   const allConnected = servers.length > 0 && unconnected.length === 0;

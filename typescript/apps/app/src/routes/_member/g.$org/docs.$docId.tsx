@@ -4,7 +4,6 @@ import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { createFileRoute } from "@tanstack/react-router";
 import {
-  queryOptions,
   useMutation,
   useQueryClient,
   useSuspenseQuery,
@@ -49,23 +48,20 @@ import {
   revokeDocAccess,
   shareDoc,
 } from "@/server/fns/docs";
+import { serverFnQueryOptions } from "@/lib/queries/serverFn";
 
-const docRoleQueryOptions = (org: string, docId: string) =>
-  queryOptions({
-    queryKey: ["docRole", org, docId],
-    queryFn: () => getDocRole({ data: { org, docId } }),
-  });
+const docRoleQueryOptions = serverFnQueryOptions(getDocRole, {
+  queryKey: ({ org, docId }) => ["docRole", org, docId],
+});
 
-const docInitialStateQueryOptions = (org: string, docId: string) =>
-  queryOptions({
-    queryKey: ["docInitialState", org, docId],
-    queryFn: () => getDocInitialState({ data: { org, docId } }),
-    // A snapshot to seed the editor; ensureQueryData in the loader would hand
-    // back a cached one forever, so drop it once the page unmounts and reopen
-    // from the server's current state.
-    staleTime: 0,
-    gcTime: 0,
-  });
+const docInitialStateQueryOptions = serverFnQueryOptions(getDocInitialState, {
+  queryKey: ({ org, docId }) => ["docInitialState", org, docId],
+  // A snapshot to seed the editor; ensureQueryData in the loader would hand
+  // back a cached one forever, so drop it once the page unmounts and reopen
+  // from the server's current state.
+  staleTime: 0,
+  gcTime: 0,
+});
 
 // caretColor derives a stable per-user cursor color from the DID, so a given
 // person looks the same to everyone without any coordination.
@@ -83,16 +79,16 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
     const { org, docId } = params;
     const { queryClient } = context;
     const [role, initialState] = await Promise.all([
-      queryClient.ensureQueryData(docRoleQueryOptions(org, docId)),
-      queryClient.ensureQueryData(docInitialStateQueryOptions(org, docId)),
+      queryClient.ensureQueryData(docRoleQueryOptions({ org, docId })),
+      queryClient.ensureQueryData(docInitialStateQueryOptions({ org, docId })),
       // Read with useSuspenseQuery by the page, the share dialog and the
       // comments sidebar.
-      queryClient.ensureQueryData(groupQuery(org)),
-      queryClient.ensureQueryData(myGroupProfileQuery(org)),
-      queryClient.ensureQueryData(docSummaryQuery(org, docId)),
-      queryClient.ensureQueryData(docAccessQuery(org, docId)),
+      queryClient.ensureQueryData(groupQuery({ org })),
+      queryClient.ensureQueryData(myGroupProfileQuery({ org })),
+      queryClient.ensureQueryData(docSummaryQuery({ org, docId })),
+      queryClient.ensureQueryData(docAccessQuery({ org, docId })),
       queryClient.ensureQueryData(docOrgAccessQuery(org, docId)),
-      queryClient.ensureQueryData(commentsQuery(org, docId)),
+      queryClient.ensureQueryData(commentsQuery({ org, docId })),
     ]);
     return { role, initialState };
   },
@@ -101,9 +97,11 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
     const { member } = Route.useRouteContext();
     const currentUserDid = member.did;
     const { role, initialState } = Route.useLoaderData();
-    const { data: group } = useSuspenseQuery(groupQuery(org));
-    const { data: myProfile } = useSuspenseQuery(myGroupProfileQuery(org));
-    const { data: summary } = useSuspenseQuery(docSummaryQuery(org, uri));
+    const { data: group } = useSuspenseQuery(groupQuery({ org }));
+    const { data: myProfile } = useSuspenseQuery(myGroupProfileQuery({ org }));
+    const { data: summary } = useSuspenseQuery(
+      docSummaryQuery({ org, docId: uri }),
+    );
     const self = {
       displayName: myProfile.displayName || null,
       handle: member.handle,
@@ -116,10 +114,12 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
     const canComment = role === "editor" || role === "commenter";
     const queryClient = useQueryClient();
 
-    const accessQueryKey = docAccessQuery(org, uri).queryKey;
+    const accessQueryKey = docAccessQuery({ org, docId: uri }).queryKey;
     // listDocAccess only returns DIDs and the tier each one holds;
     // resolving DIDs to handles/avatars for display is useProfiles's job.
-    const { data: access } = useSuspenseQuery(docAccessQuery(org, uri));
+    const { data: access } = useSuspenseQuery(
+      docAccessQuery({ org, docId: uri }),
+    );
     // Memoized so useProfiles' query key doesn't churn on every render.
     const accessDids = useMemo(() => access.map((a) => a.did), [access]);
     const getActor = useProfiles(org, accessDids);
@@ -189,7 +189,9 @@ export const Route = createFileRoute("/_member/g/$org/docs/$docId")({
     // Shared with CommentSidebar via the same react-query cache entry
     // (identical queryKey) rather than prop-drilled — only the anchor
     // fields are needed here, to keep the editor's highlights in sync.
-    const { data: commentsData } = useSuspenseQuery(commentsQuery(org, uri));
+    const { data: commentsData } = useSuspenseQuery(
+      commentsQuery({ org, docId: uri }),
+    );
 
     const caretName = self.displayName ?? self.handle ?? currentUserDid;
     const caretUser = useMemo(

@@ -70,10 +70,12 @@ export const Route = createFileRoute("/_member/g/$org/members")({
   validateSearch: z.object({ tab: z.enum(["members", "invites"]).optional() }),
   loader: ({ context, params }) =>
     Promise.all([
-      context.queryClient.ensureQueryData(groupQuery(params.org)),
-      context.queryClient.ensureQueryData(membersQuery(params.org)),
-      context.queryClient.ensureQueryData(groupInvitesQuery(params.org)),
-      context.queryClient.ensureQueryData(rolesQuery(params.org)),
+      context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(membersQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(
+        groupInvitesQuery({ org: params.org }),
+      ),
+      context.queryClient.ensureQueryData(rolesQuery({ org: params.org })),
     ]),
   component: MembersPage,
 });
@@ -89,10 +91,10 @@ function MembersPage() {
   const { tab = "members" } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const { member } = Route.useRouteContext();
-  const { data: group } = useSuspenseQuery(groupQuery(org));
-  const { data: members } = useSuspenseQuery(membersQuery(org));
-  const { data: invites } = useSuspenseQuery(groupInvitesQuery(org));
-  const { data: roles } = useSuspenseQuery(rolesQuery(org));
+  const { data: group } = useSuspenseQuery(groupQuery({ org }));
+  const { data: members } = useSuspenseQuery(membersQuery({ org }));
+  const { data: invites } = useSuspenseQuery(groupInvitesQuery({ org }));
+  const { data: roles } = useSuspenseQuery(rolesQuery({ org }));
   const { can } = group;
 
   return (

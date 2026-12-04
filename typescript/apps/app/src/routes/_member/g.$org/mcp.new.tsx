@@ -29,14 +29,14 @@ import {
   serverUrlError,
 } from "@/lib/mcpConnectors";
 import { groupQuery } from "@/lib/queries/groups";
-import { addMcpServer } from "@/server/fns/mcp";
+import { addMcpServer, type McpPreset } from "@/server/fns/mcp";
 
 // Add an MCP server: a known connector by name, or a custom server by URL.
 // Needs a role granting rpc: permission for addServer.
 
 export const Route = createFileRoute("/_member/g/$org/mcp/new")({
   loader: ({ context, params }) =>
-    context.queryClient.ensureQueryData(groupQuery(params.org)),
+    context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
   component: NewServerPage,
 });
 
@@ -45,7 +45,7 @@ const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 function NewServerPage() {
   const { org } = Route.useParams();
-  const { data: group } = useSuspenseQuery(groupQuery(org));
+  const { data: group } = useSuspenseQuery(groupQuery({ org }));
   const canConfigure = group.can.configureMcp;
   return (
     <>
@@ -121,7 +121,9 @@ function AddServer() {
                 org,
                 name,
                 description: description || undefined,
-                preset: preset.preset,
+                // A connector from pear's list; addMcpServer checks it's
+                // one it knows.
+                preset: preset.preset as McpPreset,
               }
             : {
                 org,

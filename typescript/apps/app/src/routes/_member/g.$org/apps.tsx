@@ -37,17 +37,19 @@ import { deleteApp, deployApp, type AppView } from "@/server/fns/apps";
 export const Route = createFileRoute("/_member/g/$org/apps")({
   validateSearch: z.object({ app: z.string().optional() }),
   loader: ({ context, params }) =>
-    Promise.all([context.queryClient.ensureQueryData(appsQuery(params.org))]),
+    Promise.all([
+      context.queryClient.ensureQueryData(appsQuery({ org: params.org })),
+    ]),
   component: AppsPage,
 });
 
-const appsKey = (org: string) => appsQuery(org).queryKey;
+const appsKey = (org: string) => appsQuery({ org }).queryKey;
 
 function AppsPage() {
   const { org } = Route.useParams();
   const { app: selectedId } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
-  const { data: apps } = useSuspenseQuery(appsQuery(org));
+  const { data: apps } = useSuspenseQuery(appsQuery({ org }));
   const creating = selectedId === "new" || apps.length === 0;
   const selected = creating
     ? null
