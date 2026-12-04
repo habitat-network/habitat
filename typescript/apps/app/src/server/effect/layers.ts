@@ -1,8 +1,9 @@
 import { CloudflareTracer } from "@effect/platform-cloudflare";
 import { tracing } from "cloudflare:workers";
 import { Effect, Layer, Logger, ManagedRuntime } from "effect";
-import { GroupSnapshots } from "@/server/groupSnapshot";
+import { GroupAccess } from "@/server/group/access";
 import { SpaceReads } from "@/server/spaceReads";
+import { SpaceCredentials } from "@/server/xrpc/credential";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { PdsTransport } from "@/server/xrpc/transport";
@@ -24,9 +25,9 @@ import { AppEnv, Database, Habitat, OAuth } from "./services";
 // on it, burning CPU and allocating until the isolate runs out of memory.
 // (Calls as a session don't have the problem: the client of its UserHost or
 // GroupHost lives in a Durable Object, which keeps running after the request
-// that started a restore has gone.) SpaceReads caches resolved identities and
+// that started a restore has gone.) SpaceReads and SpaceCredentials cache resolved identities and
 // space credentials, minted with the request's sessions, for the request,
-// and GroupSnapshots the groups' rosters and roles read through it.
+// and GroupAccess the groups' rosters and roles read through them.
 
 // XrpcLayer reaches the session hosts; it holds nothing per request.
 export const XrpcLayer = Xrpc.layer.pipe(
@@ -39,8 +40,8 @@ export const IsolateLayer = Layer.mergeAll(
   XrpcLayer,
 ).pipe(Layer.provideMerge(AppEnv.layer));
 
-export const RequestLayer = GroupSnapshots.layer.pipe(
-  Layer.provideMerge(SpaceReads.layer),
+export const RequestLayer = GroupAccess.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(SpaceCredentials.layer, SpaceReads.layer)),
   Layer.provideMerge(Layer.mergeAll(Habitat.layer, OAuth.layer)),
 );
 

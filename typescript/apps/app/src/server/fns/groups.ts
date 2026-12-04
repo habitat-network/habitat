@@ -2,42 +2,35 @@ import { createServerFn } from "@tanstack/react-start";
 import type { DidString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
 import { Effect, Schema } from "effect";
-import { isConnectedOrg } from "@/db";
-import { BadRequest, OrgNotConnected } from "@/server/effect/errors";
-import {
-  currentMember,
-  myOrgs,
-  refreshMemberships,
-} from "@/server/effect/member";
-import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
+import { BadRequest } from "@/server/effect/errors";
+import { Did, enterOrgFn, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { Database, Habitat } from "@/server/effect/services";
+import { currentMember } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
+import { listRepoRecords, listSpaceWriters } from "@/server/spaceReads";
 import {
-  listRepoRecords,
-  listSpaceWriters,
-  readRepoRecordIfReadable,
-} from "@/server/spaceReads";
-import {
-  ensureInbox,
-  joinAtgrp,
-  leaveAtgrp,
-  putGroupRecord,
-} from "@/server/groupWrites";
-import { requireCan } from "@/server/groupAuthz";
-import { groupSnapshot } from "@/server/groupSnapshot";
-import {
-  disconnectGroup,
-  getProfiles,
+  groupAccess,
   groupCapabilities,
   type GroupCapabilities,
-  groupNames,
   isAdminOf,
+  requireCan,
+} from "@/server/group/access";
+import { disconnectGroup } from "@/server/group/connection";
+import { myOrgs, refreshMemberships } from "@/server/group/gate";
+import {
+  getProfiles,
+  groupNames,
+  readAboutRecord,
   readGroupProfile,
-  requireConnected,
   roster,
   type GroupProfile,
-} from "@/server/groups";
+} from "@/server/group/profile";
+import {
+  ensureInbox,
+  joinGroup,
+  leaveGroup as leaveGroupAs,
+  putGroupRecord,
+} from "@/server/group/writes";
 
 // Groups as the signed-in member sees them: the ones they belong to, the
 // one they're in, creating one, and joining one they were invited to.
@@ -53,6 +46,14 @@ export interface GroupSummary {
   // connect or disconnect it (the connection serves every member).
   admin: boolean;
 }
+
+// refreshMyGroups asks the member's PDS again which groups they belong to,
+// updating the memberships index: the Organizations page runs it as it
+// loads, since a group that isn't connected has no stream keeping the index
+// current.
+export const refreshMyGroups = createServerFn({ method: "POST" }).handler(() =>
+  runEffect("groups.refreshMine", refreshMemberships().pipe(Effect.asVoid)),
+);
 
 export const listMyGroups = createServerFn({ method: "GET" }).handler(() =>
   runEffect(
@@ -103,46 +104,29 @@ export interface GroupView extends GroupProfile {
   can: GroupCapabilities;
 }
 
-// getGroup is what the group's layout needs: its profile, whether it's
-// connected, and what the member can do in it. It reads no other member's
-// data: the roster, its profiles and the member count have their own
-// functions (listGroupMembers, getGroupMemberCount).
+// getGroup is what the group's layout needs: its profile, and what the
+// member can do in it. It's the one function gated by enterOrg, the
+// authoritative membership check made as the member switches to the group
+// (which also notices a group session that no longer refreshes: the member
+// is sent to connect the group again). It reads no other member's data: the
+// roster, its profiles and the member count have their own functions
+// (listGroupMembers, getGroupMemberCount).
 export const getGroup = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
-    orgFn("groups.get", ({ did, org }) =>
+    enterOrgFn("groups.get", ({ did, org }) =>
       Effect.gen(function* () {
-        // Nothing about a group is shown until the app holds its credential.
-        // Restoring it here is what notices one that no longer refreshes:
-        // the app forgets it, and the member is sent to connect the group
-        // again.
-        yield* requireConnected(org);
-        const habitat = yield* Habitat;
-        yield* habitat
-          .status(org)
-          .pipe(
-            Effect.catchTag("SessionExpired", () =>
-              Effect.fail(new OrgNotConnected({ org })),
-            ),
-          );
-        const db = yield* Database;
-        const snapshot = yield* groupSnapshot(did, org);
         // What the member may do comes from their membership, confirmed or
         // not, and the roles it names, so no confirmation is read.
-        const [profile, connected, memberships, roles] = yield* Effect.all(
-          [
-            readGroupProfile(did, org),
-            Effect.promise(() => isConnectedOrg(db, org)),
-            snapshot.memberships,
-            snapshot.roles,
-          ],
+        const [profile, access] = yield* Effect.all(
+          [readGroupProfile(did, org), groupAccess(did, org)],
           { concurrency: "unbounded" },
         );
-        const access = atgrp.access(org, did, memberships, roles);
         return {
           did: org,
           ...profile,
-          connected,
+          // enterOrg admits only a connected group.
+          connected: true,
           myRoles: access.roles,
           can: groupCapabilities(org, access),
         } satisfies GroupView;
@@ -187,7 +171,7 @@ export const listMyInvites = createServerFn({ method: "GET" }).handler(() =>
       );
       const profiles = yield* Effect.forEach(
         invites,
-        (i) => readGroupProfile(did, i.org),
+        (i) => readGroupProfile(did, i.org as DidString),
         { concurrency: 8 },
       );
       return invites.map((i, n): InviteView => ({
@@ -273,7 +257,7 @@ export const acceptInvite = createServerFn({ method: "POST" })
       "groups.acceptInvite",
       Effect.gen(function* () {
         const did = yield* currentMember;
-        yield* joinAtgrp(did, data.org, data.invite).pipe(
+        yield* joinGroup(did, data.org, data.invite).pipe(
           Effect.mapError((e) =>
             e._tag === "HabitatError" && e.error === "InvalidInvite"
               ? new BadRequest({
@@ -297,15 +281,8 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
     orgFn("groups.updateProfile", ({ did, org }, data) =>
       Effect.gen(function* () {
         yield* requireCan(did, org, "editAbout");
-        const current =
-          (yield* readRepoRecordIfReadable(
-            did,
-            atgrp.metaSpace(org),
-            org,
-            atgrp.ABOUT_COLLECTION,
-            "self",
-          )) ?? {};
-        const { $type: _, ...rest } = current as Record<string, unknown>;
+        const current = yield* readAboutRecord(did, org);
+        const { $type: _, ...rest } = current ?? {};
         yield* putGroupRecord(
           org,
           atgrp.metaSpace(org),
@@ -340,7 +317,7 @@ export const getMyGroupProfile = createServerFn({ method: "GET" })
 
 const myProfile = Effect.fn("myProfile")(function* (
   did: DidString,
-  org?: string,
+  org?: DidString,
 ) {
   const p = (yield* getProfiles(did, [did], org)).get(did);
   return {
@@ -357,7 +334,7 @@ export const leaveGroup = createServerFn({ method: "POST" })
   .handler(
     orgFn("groups.leave", ({ did, org }) =>
       Effect.gen(function* () {
-        yield* leaveAtgrp(did, org).pipe(
+        yield* leaveGroupAs(did, org).pipe(
           Effect.mapError((e) =>
             e._tag === "HabitatError" &&
             e.status === 400 &&

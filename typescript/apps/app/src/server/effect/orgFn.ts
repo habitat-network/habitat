@@ -1,6 +1,6 @@
 import { isValidDid, type DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
-import { requireOrg } from "./member";
+import { enterOrg, type OrgContext, requireOrg } from "@/server/group/gate";
 import { type Program, runEffect } from "./run";
 
 // The two halves of a group-scoped server function, which every such
@@ -11,7 +11,7 @@ import { type Program, runEffect } from "./run";
 //     .handler(orgFn("things.list", ({ did, org }, { kind }) => ...));
 //
 // orgInput decodes the input, which always names the group. orgFn checks
-// the signed-in member belongs to it (requireOrg) and runs the function's
+// the signed-in member belongs to it (requireOrg, from the memberships index) and runs the function's
 // Effect with the member and the group in hand, on runEffect's runtime.
 //
 // They are plain functions rather than a createMiddleware: a middleware's
@@ -39,12 +39,7 @@ export const orgInput = <
   fields: F = {} as F,
 ) => Schema.decodeUnknownSync(Schema.Struct({ ...OrgInput.fields, ...fields }));
 
-// OrgContext is who is asking and the group they're asking about, both
-// checked by requireOrg.
-export interface OrgContext {
-  readonly did: DidString;
-  readonly org: DidString;
-}
+export type { OrgContext };
 
 // orgFn is a group-scoped server function's handler, named name in logs and
 // spans.
@@ -57,4 +52,18 @@ export const orgFn =
     runEffect(
       name,
       requireOrg(data.org).pipe(Effect.flatMap((ctx) => f(ctx, data))),
+    );
+
+// enterOrgFn is orgFn gated by enterOrg, the authoritative membership check
+// made when the member switches to a group. Only getGroup uses it: the
+// g.$org layout loads it when the member enters the group.
+export const enterOrgFn =
+  <I extends { readonly org: string }, A>(
+    name: string,
+    f: (ctx: OrgContext, input: I) => Program<A>,
+  ) =>
+  ({ data }: { data: I }): Promise<A> =>
+    runEffect(
+      name,
+      enterOrg(data.org).pipe(Effect.flatMap((ctx) => f(ctx, data))),
     );

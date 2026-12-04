@@ -31,7 +31,12 @@ import {
   myInvitesQuery,
 } from "@/lib/queries/groups";
 import { startCreateGroup, startGroupConnect } from "@/server/fns/auth";
-import { acceptInvite, disconnectOrg, leaveGroup } from "@/server/fns/groups";
+import {
+  acceptInvite,
+  disconnectOrg,
+  leaveGroup,
+  refreshMyGroups,
+} from "@/server/fns/groups";
 
 // Organizations: the one place to manage the groups the member is part of.
 // It lists their pending invites and every group they belong to; a group is
@@ -41,11 +46,15 @@ import { acceptInvite, disconnectOrg, leaveGroup } from "@/server/fns/groups";
 export const Route = createFileRoute("/_member/organizations")({
   // The groups are read fresh: a group page that found its credential gone
   // sends the member here, and the cached list still calls it connected.
-  loader: ({ context }) =>
-    Promise.all([
+  // The member's groups are asked of their PDS again first, since a group
+  // that isn't connected has no stream keeping them current.
+  loader: async ({ context }) => {
+    await refreshMyGroups();
+    return Promise.all([
       context.queryClient.fetchQuery({ ...myGroupsQuery, staleTime: 0 }),
       context.queryClient.ensureQueryData(myInvitesQuery),
-    ]),
+    ]);
+  },
   component: OrganizationsPage,
 });
 

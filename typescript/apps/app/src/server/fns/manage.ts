@@ -12,32 +12,32 @@ import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { Habitat, OAuth } from "@/server/effect/services";
 import {
   groupAccess,
+  groupCapabilities,
+  groupRoles,
   requireAssignable,
   requireCan,
   requireCanAssignEntries,
-} from "@/server/groupAuthz";
-import { groupCapabilities } from "@/server/groups";
+  roleView,
+  type RoleView,
+} from "@/server/group/access";
+import {
+  getProfiles,
+  listMembers,
+  roster,
+  type MemberView,
+} from "@/server/group/profile";
 import {
   clearGroupRecords,
   deleteGroupRecord,
   putGroupRecord,
   writeInvite,
-} from "@/server/groupWrites";
-import { groupSnapshot } from "@/server/groupSnapshot";
-import {
-  getProfiles,
-  listMembers,
-  roleView,
-  roster,
-  type MemberView,
-  type RoleView,
-} from "@/server/groups";
+} from "@/server/group/writes";
 
 // Managing a group: its roster and invites, its roles and what they're
 // allowed to do. The group's records are written as the group through the
-// member's own group session (groupWrites.ts), which pear narrows to their
+// member's own group session (../group/writes.ts), which pear narrows to their
 // roles. Reads of the roster and roles come from the request's
-// GroupSnapshot, so each is read once however often a function asks.
+// GroupAccess, so each is read once however often a function asks.
 
 export type { MemberView, RoleView };
 
@@ -67,9 +67,8 @@ export const listGroupInvites = createServerFn({ method: "GET" })
         // Pending invites are for members whose roles may invite.
         const access = yield* groupAccess(did, org);
         if (!groupCapabilities(org, access).invite) return [];
-        const snapshot = yield* groupSnapshot(did, org);
         const [invitees, memberships] = yield* Effect.all(
-          [listInvitedInboxes(org), snapshot.memberships],
+          [listInvitedInboxes(org), roster(did, org)],
           { concurrency: "unbounded" },
         );
         const members = new Set(memberships.map((m) => m.did));
@@ -122,9 +121,8 @@ export const inviteMember = createServerFn({ method: "POST" })
           try: () => oauth.identityResolver.resolve(who),
           catch: () => new BadRequest({ message: `Couldn't find ${who}` }),
         });
-        const snapshot = yield* groupSnapshot(did, org);
         const [memberships, invited] = yield* Effect.all(
-          [snapshot.memberships, listInvitedInboxes(org)],
+          [roster(did, org), listInvitedInboxes(org)],
           { concurrency: "unbounded" },
         );
         if (memberships.some((m) => m.did === invitee)) {
@@ -173,10 +171,7 @@ export const assignRoles = createServerFn({ method: "POST" })
     orgFn("members.assignRoles", ({ did, org }, { member, roles }) =>
       Effect.gen(function* () {
         const access = yield* requireCan(did, org, "assignRoles");
-        const snapshot = yield* groupSnapshot(did, org);
-        const current = (yield* snapshot.memberships).find(
-          (m) => m.did === member,
-        );
+        const current = (yield* roster(did, org)).find((m) => m.did === member);
         if (!current) {
           return yield* new BadRequest({ message: "They aren't in the group" });
         }
@@ -219,9 +214,8 @@ export const getRolesAndPermissions = createServerFn({ method: "GET" })
   .handler(
     orgFn("roles.get", ({ did, org }) =>
       Effect.gen(function* () {
-        const snapshot = yield* groupSnapshot(did, org);
         const [roles, members] = yield* Effect.all(
-          [snapshot.roles, roster(did, org)],
+          [groupRoles(did, org), roster(did, org)],
           { concurrency: "unbounded" },
         );
         return {
@@ -260,8 +254,9 @@ export const putRole = createServerFn({ method: "POST" })
         }
         const access = yield* requireCan(did, org, "editRoles");
         yield* requireAssignable(access, [role]);
-        const snapshot = yield* groupSnapshot(did, org);
-        const existing = (yield* snapshot.roles).find((r) => r.id === role);
+        const existing = (yield* groupRoles(did, org)).find(
+          (r) => r.id === role,
+        );
         if (input.canAssign) {
           yield* requireCanAssignEntries(
             access,

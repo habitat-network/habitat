@@ -86,3 +86,17 @@ export async function reconcileMemberships(
     ...confirmed.map((c) => upsertMembershipStatement(db, { ...c, memberDid })),
   ]);
 }
+
+// deleteMembership removes one member's row for a group: they're no longer
+// in it.
+export async function deleteMembership(
+  db: Db,
+  orgDid: string,
+  memberDid: string,
+): Promise<void> {
+  await db
+    .delete(memberships)
+    .where(
+      and(eq(memberships.orgDid, orgDid), eq(memberships.memberDid, memberDid)),
+    );
+}

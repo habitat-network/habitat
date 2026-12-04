@@ -3,16 +3,20 @@ import type { DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
 import { upsertConnectedOrg } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
-import {
-  CurrentSession,
-  currentMember,
-  refreshMemberships,
-} from "@/server/effect/member";
+import { refreshMemberships } from "@/server/group/gate";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
-import { confirm, ensureInbox } from "@/server/groupWrites";
-import { readGroupProfile, requireGroupAdmin } from "@/server/groups";
+import {
+  AppEnv,
+  CurrentSession,
+  currentMember,
+  Database,
+  OAuth,
+  messageOf,
+} from "@/server/effect/services";
+import { confirm, ensureInbox } from "@/server/group/writes";
+import { requireGroupAdmin } from "@/server/group/access";
+import { readGroupProfile } from "@/server/group/profile";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
 import { scopeFor, type OAuthAppState } from "@/server/oauth";
 import { GroupHosts } from "@/server/hosts/groupHosts";
@@ -224,7 +228,7 @@ const connectOrg = Effect.fn("connectOrg")(function* (
 ) {
   const db = yield* Database;
   const hosts = yield* GroupHosts;
-  const profile = yield* readGroupProfile(org, org);
+  const profile = yield* readGroupProfile(org as DidString, org as DidString);
   yield* Effect.promise(() =>
     upsertConnectedOrg(db, {
       orgDid: org,

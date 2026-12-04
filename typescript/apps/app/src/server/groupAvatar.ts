@@ -5,8 +5,8 @@ import * as atgrp from "internal/atgrp";
 import { AVATAR_MAX_BYTES, imageType } from "@/lib/groupAvatar";
 import { BadRequest, HabitatError } from "./effect/errors";
 import { Habitat } from "./effect/services";
-import { requireCan } from "./groupAuthz";
-import { putGroupRecord } from "./groupWrites";
+import { requireCan } from "./group/access";
+import { putGroupRecord } from "./group/writes";
 import { readRepoRecordIfReadable, SpaceReads } from "./spaceReads";
 
 // A group's avatar is the image blob in its org.atgrp.about record, in the
@@ -51,7 +51,7 @@ export const setGroupAvatar = Effect.fn("setGroupAvatar")(function* (
   org: DidString,
   bytes: Uint8Array,
 ) {
-  yield* requireCan(did, org, "editAbout");
+  yield* requireCan(did as DidString, org, "editAbout");
   if (bytes.byteLength === 0) {
     return yield* new BadRequest({ message: "The image is empty." });
   }
@@ -97,7 +97,7 @@ export const clearGroupAvatar = Effect.fn("clearGroupAvatar")(function* (
   did: string,
   org: DidString,
 ) {
-  yield* requireCan(did, org, "editAbout");
+  yield* requireCan(did as DidString, org, "editAbout");
   const { avatar, ...rest } = yield* readAboutRecord(did, org);
   if (avatar === undefined) return;
   yield* putAbout(org, rest);
