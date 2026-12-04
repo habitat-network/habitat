@@ -11,7 +11,7 @@
   // through it, so refresh tokens (which rotate) are only ever used from one
   // place (src/server/hosts/). A GroupHost also follows its group's spaces
   // over pear's subscribe stream and indexes them into D1
-  // (src/server/stream/orgStream.ts).
+  // (src/server/hosts/groupStream.ts).
   "durable_objects": {
     "bindings": [
       { "name": "DOC", "class_name": "DocRoom" },
