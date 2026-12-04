@@ -63,7 +63,7 @@ function SearchPage() {
   const shown = results.filter((r) => !hidden.has(r.backend));
   // The group's MCP servers, for their descriptions and custom servers'
   // names. Search works without them.
-  const servers = useQuery(mcpServersQuery(org));
+  const servers = useQuery(mcpServersQuery({ org }));
   const sources = groupBySource(
     backends,
     (servers.data ?? []).map((s) => s.server),

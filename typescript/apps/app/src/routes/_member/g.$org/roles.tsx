@@ -45,8 +45,8 @@ export const Route = createFileRoute("/_member/g/$org/roles")({
   validateSearch: z.object({ role: z.string().optional() }),
   loader: ({ context, params }) =>
     Promise.all([
-      context.queryClient.ensureQueryData(groupQuery(params.org)),
-      context.queryClient.ensureQueryData(rolesQuery(params.org)),
+      context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(rolesQuery({ org: params.org })),
     ]),
   component: RolesPage,
 });
@@ -103,8 +103,8 @@ function RolesPage() {
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const queryClient = useQueryClient();
-  const { data: group } = useSuspenseQuery(groupQuery(org));
-  const { data } = useSuspenseQuery(rolesQuery(org));
+  const { data: group } = useSuspenseQuery(groupQuery({ org }));
+  const { data } = useSuspenseQuery(rolesQuery({ org }));
   const canConfigure = group.can.editRoles;
   const roles = data.roles;
   const selectedId = search.role ?? roles[0]?.id;

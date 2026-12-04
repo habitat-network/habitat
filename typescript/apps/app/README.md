@@ -30,42 +30,65 @@ Everything is scoped to a group, under `/g/$org/...`.
 The sidebar shell is `src/components/shell/AppSidebar.tsx`; pages use the
 `internal` design system (`internal/components/ui`).
 
-## How it talks to Habitat
+## How the server talks to atproto
 
 The app is a public atproto OAuth client of a Habitat instance (pear).
+Members sign in at `/login` with their handle or work email; an admin
+connects a group by running the same flow with the group's DID. Both
+sessions (tokens + DPoP key) are sealed with `APP_CREDENTIALS_KEY` in D1,
+and an encrypted `app_session` cookie names the member's DID.
 
-- **Members** sign in at `/login` with their handle or work email. The
-  OAuth session (tokens + DPoP key) is sealed with `APP_CREDENTIALS_KEY` and
-  stored in D1, and an encrypted `app_session` cookie names the member's
-  DID and caches their groups.
-- **Groups** are connected by an admin, who runs the same OAuth flow with
-  the group's DID (pear shows its admin approval page). The app keeps the
-  group's own session too, which docs and files need: their spaces are
-  owned by the group. Until a group is connected its pages say so.
-- **Management calls** (`community.opensocial.*`, `network.habitat.mcp.*`)
-  are made as the signed-in member and proxied to the group's Habitat
-  instance (`atproto-proxy: <org>#atgrp`), so pear decides what each
-  member may do. Pages only hide controls the member's roles don't grant.
-- **Sync**: docs, comments, files and rosters are indexed into D1 from each
-  connected group's `network.habitat.space.subscribe` stream, opened with
-  the group's own session (`src/server/stream/`, using
-  `@habitat-network/jetstream`), with one cursor per group. Each group has
-  one `GroupHost` Durable Object, which also holds the group's session, so
-  there is exactly one connection per group however many isolates serve
-  requests. It has no alarm or cron: a
-  request made against a group (`requireOrg`) calls `follow()`, which
-  catches D1 up over `getSnapshot` from the saved cursor, then keeps the
-  live WebSocket open. Concurrent calls share one catch-up. After five
-  minutes without a request the object closes the stream, and the next
-  request catches up again.
-  Writes that must show at once (uploads, file deletes, removing a member)
-  are made by the caller through the typed `Habitat` service as the writer,
-  then wait on the group's object (`awaitRecord`) until their event is
-  indexed.
-  Blobs (a doc's crdt state, uploaded files, an app's code) are read with
-  `com.atproto.space.getBlob` as the group (`src/server/blobs.ts`). The app
-  talks to pear only through the stream, `createSpace`, record writes and
-  `getBlob`.
+**Three destinations, chosen by the caller** (`src/server/xrpc/client.ts`).
+Every call is typed from the generated `api` and goes through
+`@atproto/lex`'s `Client`:
+
+- the member's own PDS: `xrpc.asUser(did).call(...)`, e.g. writing their
+  confirmation in a group's members space;
+- the group's PDS, with its one session: `xrpc.asGroup(org).call(...)`,
+  e.g. writing a file record in the group's repo;
+- the group host, through the member's PDS:
+  `xrpc.asUser(did).proxyTo(groupHostService).call(...)`, e.g.
+  `network.habitat.mcp.addServer`. The proxy target is always the host
+  (`did:web:<APP_HABITAT_URL host>#atgrp`), never the group; the request
+  names the group in its params or body. Calling a `network.habitat.*` or
+  `org.atgrp.*` method as a user without `proxyTo` is a defect.
+
+**Two hosts** (`src/server/hosts/`). Every call as a session runs in a
+Durable Object, so a DID's token is never refreshed concurrently:
+`UserHost` per member, `GroupHost` per group. An unusable session comes
+back as an ordinary XRPC error (`401 SessionUnavailable`).
+
+**The stream is best effort.** `GroupHost` also follows the group's
+`network.habitat.space.subscribe` stream (`hosts/groupStream.ts`). Any
+request against the group calls `touch()`, which returns at once; the
+stream catches up from pear's snapshot (or from scratch after a
+`FutureCursor`), stays live while requests keep coming, and stops after
+five idle minutes. Nothing waits on it: writes that should show at once
+(`index/writes.ts`: `putRecordIndexed`, `deleteRecordIndexed`) make the
+write, then wait up to 15 seconds for the stream to index it, and answer
+`indexed: false` rather than failing when it doesn't.
+
+**What is indexed into D1, and why.** Only what would take many calls to
+read at request time: docs (state, markdown, info, comments, grants),
+files and apps (a space each), and memberships (to list "my groups" and
+to admit members). Not indexed: blobs, a group's roster and roles, its
+profile; those are read live.
+
+**Membership: checked on entry, enforced from the index**
+(`src/server/group/gate.ts`). Opening a group (`enterOrg`) reads the
+member's membership record as the group and makes their `memberships` row
+match. Every other group-scoped call (`requireOrg`) admits from that row,
+falling back to the `enterOrg` check once when there is none. A removed
+member is refused once the stream indexes the removal, or when they next
+open the group.
+
+**The space-credential route** (`src/server/xrpc/credential.ts`) reads
+with a credential the space's authority issues, instead of a session. It
+is used in exactly four places: `listWriters`; the inviting groups'
+invite records in a member's own inbox, read as the member; a blob in a
+repo pear doesn't host (a member on an outside PDS); and reads of a group
+the app holds no session for (membership bootstrap, names on the
+Organizations page, the admin check before connecting).
 
 ## Apps
 
@@ -99,9 +122,9 @@ Server functions live in `src/server/fns/` (`auth`, `groups`, `manage`,
 `docs`, `files`, `mcp`). Each one is an `Effect` run by `runEffect`
 (`src/server/effect/run.ts`), which gives every call:
 
-- **Services** (`src/server/effect/services.ts`): `AppEnv`, `Database`,
-  `OAuth`, and `Habitat` (xrpc calls as a DID, optionally proxied to a
-  group). Promise code from chalk and drop is wrapped with `attempt`.
+- **Services** (`src/server/effect/services.ts`, wired in `layers.ts`):
+  `AppEnv`, `Database`, `Xrpc` and `GroupHosts` shared by the isolate;
+  `OAuth`, `SpaceCredentials` and `GroupAccess` built afresh for each run.
 - **Typed errors** (`src/server/effect/errors.ts`): `NotSignedIn`,
   `SessionExpired`, `HabitatError`, `NotAMember`, `OrgNotConnected`,
   `Forbidden`, `NotFound`, `BadRequest`. `runEffect` turns them into a

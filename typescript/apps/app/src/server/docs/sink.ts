@@ -10,7 +10,7 @@ import { normalizeSpaceUri } from "internal/spaceSync";
 import type { DelEvent, PutEvent } from "@habitat-network/jetstream";
 import { Effect } from "effect";
 import { ATGRP_MEMBERS_SPACE_TYPE } from "../members/sink";
-import type { Domain } from "../stream/domain";
+import type { Domain } from "../index/domain";
 import {
   deleteComment,
   deleteCommentReply,
@@ -35,6 +35,7 @@ import {
   docSpaceUriForComments,
 } from "./comments.server";
 import { objectRuntime, type ObjectRuntime } from "@/server/effect/layers";
+import { readSpaceBlob } from "@/server/blobs";
 import { listUserGrants } from "./docs.server";
 
 // Records written before the spaces alpha moved space URIs to the at:space/
@@ -64,13 +65,6 @@ const DOC_COLLECTIONS = [
 // The space type whose role-holders are "everyone in the org" — a
 // spaceRelation naming one of these as its subject is an org-wide grant.
 
-// SinkDeps is what the sink needs from the syncer driving it: reading a
-// record's blob back out of its space (see sync.ts, which wires this to the
-// same syncer's getBlob).
-export interface SinkDeps {
-  getBlob(space: string, did: DidString, cid: string): Promise<Uint8Array>;
-}
-
 // RecordChange is one record write or delete, however the stream delivered
 // it (an Ops change). value is null for a delete.
 export interface RecordChange {
@@ -92,10 +86,7 @@ export interface RecordChange {
 export class DocSink {
   private readonly run: ObjectRuntime;
 
-  constructor(
-    private env: Env,
-    private deps: SinkDeps,
-  ) {
+  constructor(private env: Env) {
     this.run = objectRuntime(env);
   }
 
@@ -181,10 +172,10 @@ export class DocSink {
       (await indexUnknownDoc(env, this.run, spaceRef));
     let bytes: Uint8Array;
     try {
-      bytes = await this.deps.getBlob(
-        spaceUri,
-        authorDid as DidString,
-        getBlobCidString(blob),
+      // The crdt state is a blob, read back out of its space as the group.
+      bytes = await this.run(
+        "docs.sink.readBlob",
+        readSpaceBlob(spaceUri, authorDid as DidString, getBlobCidString(blob)),
       );
     } catch (err) {
       // A blob its repo no longer has can never be read on retry, and the
@@ -515,6 +506,6 @@ function relationFields(
 }
 
 // docsDomain is the doc mirror's handlers for the app indexer.
-export function docsDomain(env: Env, deps: SinkDeps): Domain {
-  return new DocSink(env, deps).domain();
+export function docsDomain(env: Env): Domain {
+  return new DocSink(env).domain();
 }

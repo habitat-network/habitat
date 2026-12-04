@@ -14,7 +14,7 @@ export const Route = createFileRoute("/_member/g/$org")({
     if (mine && !mine.connected) throw redirect({ to: "/organizations" });
   },
   loader: ({ context, params }) =>
-    context.queryClient.ensureQueryData(groupQuery(params.org)),
+    context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
   component: GroupLayout,
   errorComponent: ({ error }) => (
     <div className="p-8">

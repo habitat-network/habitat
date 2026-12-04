@@ -18,6 +18,7 @@ import (
 //	revoked space credential                    401 CredentialRevoked
 //	invalid OAuth token                         401 Unauthorized, WWW-Authenticate
 //	credential that does not parse or verify    400 InvalidRequest
+//	refused service auth token                  401 its own name (BadJwt...)
 //	any other rejected credential               401 Unauthorized
 //	space missing, deleted or hosted elsewhere  400 SpaceNotFound
 //	space credential for another space          401 Unauthorized
@@ -40,6 +41,10 @@ func (p *PearServer) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// when a 401 carries exactly this header.
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		httpx.WriteError(ctx, w, "Unauthorized", "", http.StatusUnauthorized)
+	case authn.ErrorName(err) != "":
+		// Service auth names its refusals as the reference group host
+		// does, with no WWW-Authenticate.
+		httpx.WriteError(ctx, w, authn.ErrorName(err), authn.Reason(err), http.StatusUnauthorized)
 	case errors.Is(err, authn.ErrMalformedCredential):
 		httpx.WriteInvalidRequest(ctx, w, authn.Reason(err), err)
 	case errors.Is(err, authn.ErrInvalidCredential):

@@ -1,14 +1,13 @@
 import { env } from "cloudflare:workers";
-import { Effect, Exit, Layer } from "effect";
+import { Effect, Exit } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb, isConnectedOrg, upsertConnectedOrg } from "@/db";
 import { connectedOrgs } from "@/db/schema";
 import { Forbidden } from "@/server/effect/errors";
 import { Database, OAuth } from "@/server/effect/services";
-import { GroupSnapshots } from "@/server/groupSnapshot";
-import { disconnectGroup, requireGroupAdmin } from "@/server/groups";
-import * as atgrp from "internal/atgrp";
-import { fakeSpaceReads } from "./fakeSpaceReads";
+import { requireGroupAdmin } from "@/server/group/access";
+import { disconnectGroup } from "@/server/group/connection";
+import { fakeGroupAccess } from "./fakeGroup";
 
 const ORG = "did:web:org.example";
 const CONNECTOR = "did:plc:connector";
@@ -56,20 +55,7 @@ const oauth = {
 };
 
 function run<A, E>(effect: Effect.Effect<A, E, any>) {
-  const layer = GroupSnapshots.layer.pipe(
-    Layer.provide(
-      fakeSpaceReads({
-        listRecords: (_did, _space, _repo, collection) =>
-          Effect.succeed(
-            collection === atgrp.ROLE_COLLECTION
-              ? ROLES
-              : collection === atgrp.MEMBERSHIP_COLLECTION
-                ? MEMBERSHIPS
-                : [],
-          ),
-      }),
-    ),
-  );
+  const layer = fakeGroupAccess({ roles: ROLES, memberships: MEMBERSHIPS });
   return Effect.runPromiseExit(
     effect.pipe(
       Effect.provide(layer),

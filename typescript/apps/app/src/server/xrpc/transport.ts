@@ -1,6 +1,5 @@
 import type { DidString } from "@atproto/syntax";
-import { Context, Effect, Layer, Schema } from "effect";
-import { AppEnv } from "@/server/effect/services";
+import { Effect, Schema } from "effect";
 import { SessionStatus, type HostRequest } from "@/server/hosts/pdsSession";
 import { SessionExpired } from "./errors";
 
@@ -24,35 +23,23 @@ export interface PdsHost {
   readonly status: Effect.Effect<{ issuer?: string }, SessionExpired>;
 }
 
-// PdsTransport reaches the PDS of a member's own session, or of a group's
-// one session, which an admin connected.
-//
-// The live layer sends each call to the Durable Object that holds the
+// PdsHosts reaches the PDS of a member's own session, or of a group's one
+// session, which an admin connected.
+export interface PdsHosts {
+  readonly user: (did: DidString) => PdsHost;
+  readonly group: (org: DidString) => PdsHost;
+}
+
+// sessionHosts sends each call to the Durable Object that holds the
 // session: a member's UserHost or a group's GroupHost, each named by the DID
 // (see src/server/hosts/).
-export class PdsTransport extends Context.Service<
-  PdsTransport,
-  {
-    readonly user: (did: DidString) => PdsHost;
-    readonly group: (org: DidString) => PdsHost;
-  }
->()("app/PdsTransport") {
-  static readonly layer = Layer.effect(
-    PdsTransport,
-    Effect.gen(function* () {
-      const env = yield* AppEnv;
-      return PdsTransport.of({
-        user: (did) =>
-          objectHost(did, () =>
-            env.USER_HOST.get(env.USER_HOST.idFromName(did)),
-          ),
-        group: (org) =>
-          objectHost(org, () =>
-            env.GROUP_HOST.get(env.GROUP_HOST.idFromName(org)),
-          ),
-      });
-    }),
-  );
+export function sessionHosts(env: Env): PdsHosts {
+  return {
+    user: (did) =>
+      objectHost(did, () => env.USER_HOST.get(env.USER_HOST.idFromName(did))),
+    group: (org) =>
+      objectHost(org, () => env.GROUP_HOST.get(env.GROUP_HOST.idFromName(org))),
+  };
 }
 
 // A session host's RPC surface, as UserHost and GroupHost both have it.
@@ -90,7 +77,7 @@ async function hostRequest(
 // hostStatus asks the host whether its session is usable. The answer
 // crosses RPC as plain data and is decoded here. A host that can't be
 // reached is a defect: it says nothing about the session.
-const hostStatus = Effect.fn("PdsTransport.status")(function* (
+const hostStatus = Effect.fn("hostStatus")(function* (
   did: DidString,
   stub: () => SessionObject,
 ) {

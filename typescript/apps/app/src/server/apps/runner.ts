@@ -1,7 +1,8 @@
-import type { DidString } from "@atproto/syntax";
+import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { appByHost, type AppRow, getDb } from "@/db";
 import { appHostOf, runUrl } from "@/lib/apps";
-import { getSpaceBlob } from "../blobs";
+import { readSpaceBlob } from "../blobs";
+import { objectRuntime, type ObjectRuntime } from "../effect/layers";
 import { decodeBundle } from "./apps.server";
 
 // The runner serves Apps: each request to <label>.<APP_RUN_DOMAIN> is
@@ -15,6 +16,18 @@ import { decodeBundle } from "./apps.server";
 // Its env holds only a description of itself (HABITAT). Each app runs on
 // its own subdomain, so it shares no origin, storage or cookies with the
 // Habitat app or with other apps.
+
+// runtimeFor is the runtime the runner reads app code with, one per Env:
+// the runner runs in the Worker's fetch, outside any request's runEffect.
+const runtimes = new WeakMap<Env, ObjectRuntime>();
+function runtimeFor(env: Env): ObjectRuntime {
+  let runtime = runtimes.get(env);
+  if (!runtime) {
+    runtime = objectRuntime(env);
+    runtimes.set(env, runtime);
+  }
+  return runtime;
+}
 
 // The CPU time an app's request may use before it is stopped.
 export const APP_CPU_MS = 1_000;
@@ -101,17 +114,15 @@ export async function runApp(
     return page(404, "No app here", "This address doesn't name an app.");
   }
   const db = getDb(env);
-  let app = await appByHost(db, label);
+  const app = await appByHost(db, label);
   if (app) {
-    // Catch the owning group's stream up first (the app may have been
-    // redeployed or deleted through another client while it was idle),
-    // then read the row again.
-    const { followOrg } = await import("../stream");
-    const state = await followOrg(env, app.orgDid).catch((err: unknown) => {
-      console.warn("[apps] following group failed", app?.orgDid, err);
-      return "behind" as const;
+    // Keep the owning group's stream following, so a redeploy or delete
+    // made through another client reaches the apps table. Best effort:
+    // the row as indexed is served either way.
+    const stream = env.GROUP_HOST.get(env.GROUP_HOST.idFromName(app.orgDid));
+    await stream.touch().catch((err: unknown) => {
+      console.warn("[apps] touching group stream failed", app.orgDid, err);
     });
-    if (state === "live") app = await appByHost(db, label);
   }
   if (!app) {
     return page(
@@ -123,7 +134,11 @@ export async function runApp(
   // The bundle is read as the group itself: an app's record and code are
   // always in the group's own repo (the sink skips any other writer).
   const resolved: RunnerDeps = deps ?? {
-    getBlob: (space, repo, cid) => getSpaceBlob(env, space, repo, cid),
+    getBlob: (space, repo, cid) =>
+      runtimeFor(env)(
+        "apps.readCode",
+        readSpaceBlob(space as SpaceRefString, repo, cid),
+      ),
   };
   const worker = env.LOADER.get(workerName(app), () =>
     workerCode(env, app, resolved),

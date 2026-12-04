@@ -1,12 +1,11 @@
 import { CloudflareTracer } from "@effect/platform-cloudflare";
 import { tracing } from "cloudflare:workers";
 import { Effect, Layer, Logger, ManagedRuntime } from "effect";
-import { GroupSnapshots } from "@/server/groupSnapshot";
-import { SpaceReads } from "@/server/spaceReads";
-import { OrgStreams } from "@/server/stream";
+import { GroupAccess } from "@/server/group/access";
+import { SpaceCredentials } from "@/server/xrpc/credential";
+import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Xrpc } from "@/server/xrpc/client";
-import { PdsTransport } from "@/server/xrpc/transport";
-import { AppEnv, Database, Habitat, OAuth } from "./services";
+import { AppEnv, Database, OAuth } from "./services";
 
 // How the app's services are wired. Two lifetimes:
 //
@@ -24,24 +23,19 @@ import { AppEnv, Database, Habitat, OAuth } from "./services";
 // on it, burning CPU and allocating until the isolate runs out of memory.
 // (Calls as a session don't have the problem: the client of its UserHost or
 // GroupHost lives in a Durable Object, which keeps running after the request
-// that started a restore has gone.) SpaceReads caches resolved identities and
-// space credentials, minted with the request's sessions, for the request,
-// and GroupSnapshots the groups' rosters and roles read through it.
+// that started a restore has gone.) SpaceCredentials caches the space
+// credentials minted with the request's sessions, for the request, and
+// GroupAccess the groups' rosters and roles read for it.
 
-// XrpcLayer reaches the session hosts; it holds nothing per request.
-export const XrpcLayer = Xrpc.layer.pipe(
-  Layer.provideMerge(PdsTransport.layer),
-);
+// AppLayer is the services that hold no in-flight state, over an AppEnv:
+// Xrpc reaches the session hosts, and holds nothing per request.
+const AppLayer = Layer.mergeAll(Database.layer, GroupHosts.layer, Xrpc.layer);
 
-export const IsolateLayer = Layer.mergeAll(
-  Database.layer,
-  OrgStreams.layer,
-  XrpcLayer,
-).pipe(Layer.provideMerge(AppEnv.layer));
+export const IsolateLayer = AppLayer.pipe(Layer.provideMerge(AppEnv.layer));
 
-export const RequestLayer = GroupSnapshots.layer.pipe(
-  Layer.provideMerge(SpaceReads.layer),
-  Layer.provideMerge(Layer.mergeAll(Habitat.layer, OAuth.layer)),
+export const RequestLayer = GroupAccess.layer.pipe(
+  Layer.provideMerge(SpaceCredentials.layer),
+  Layer.provideMerge(OAuth.layer),
 );
 
 export type RequestServices = Layer.Success<typeof RequestLayer>;
@@ -77,21 +71,24 @@ export const ObservabilityLayer = Layer.mergeAll(
 // rejects with the typed failure itself (SessionExpired, HabitatError).
 export function objectRuntime(env: Env) {
   const runtime = ManagedRuntime.make(
-    Layer.mergeAll(
-      Database.layer,
-      OrgStreams.layer,
-      XrpcLayer,
-      ObservabilityLayer,
-    ).pipe(Layer.provideMerge(Layer.succeed(AppEnv, env))),
+    Layer.mergeAll(AppLayer, ObservabilityLayer).pipe(
+      Layer.provideMerge(Layer.succeed(AppEnv, env)),
+    ),
   );
   type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>;
-  return <A, E>(
+  const run = <A, E>(
     name: string,
     effect: Effect.Effect<A, E, Services | RequestServices>,
   ): Promise<A> =>
     runtime.runPromise(
       effect.pipe(Effect.withSpan(name), provideRequestServices),
     );
+  // fork starts a long-lived Effect (a group's stream) on the object's
+  // runtime. It gets no request services: nothing session-scoped may live
+  // as long as it does.
+  const fork = <A, E>(name: string, effect: Effect.Effect<A, E, Services>) =>
+    runtime.runFork(effect.pipe(Effect.withSpan(name)));
+  return Object.assign(run, { fork });
 }
 
 export type ObjectRuntime = ReturnType<typeof objectRuntime>;

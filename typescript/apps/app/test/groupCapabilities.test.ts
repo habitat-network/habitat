@@ -1,6 +1,6 @@
 import { access, readMemberships, readRole } from "internal/atgrp";
 import { describe, expect, it } from "vitest";
-import { groupCapabilities } from "@/server/groups";
+import { groupCapabilities } from "@/server/group/access";
 
 const ORG = "did:web:org.example";
 

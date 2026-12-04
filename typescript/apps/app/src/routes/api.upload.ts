@@ -2,12 +2,12 @@ import { createFileRoute } from "@tanstack/react-router";
 import type { DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { BadRequest, HabitatError } from "@/server/effect/errors";
-import { requireOrg } from "@/server/effect/member";
+import { requireOrg } from "@/server/group/gate";
 import { runHandler } from "@/server/effect/run";
-import { Habitat } from "@/server/effect/services";
+import { Xrpc } from "@/server/xrpc/client";
 import { FILE_SPACE_TYPE, putFileRecord } from "@/server/files/files.server";
-import { createGroupSpace } from "@/server/groupSpaces";
-import { requireConnected } from "@/server/groups";
+import { createGroupSpace } from "@/server/group/writes";
+import { requireConnected } from "@/server/group/connection";
 import { MAX_FILE_BYTES, formatBytes } from "@/lib/files";
 
 // POST /api/upload?org=<group DID>&name=<file name> with the file's bytes as
@@ -46,10 +46,11 @@ export const Route = createFileRoute("/api/upload")({
             const mimeType =
               request.headers.get("content-type") || "application/octet-stream";
 
-            const habitat = yield* Habitat;
+            const xrpc = yield* Xrpc;
             const space = yield* createGroupSpace(org, FILE_SPACE_TYPE);
-            const { blob } = yield* habitat
-              .uploadBlob(org, bytes, mimeType)
+            const blob = yield* xrpc
+              .asGroup(org)
+              .uploadBlob(bytes, mimeType)
               .pipe(
                 Effect.mapError((error) =>
                   error._tag === "HabitatError" && error.status === 413

@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import type { DidString } from "@atproto/syntax";
+import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { fileByUri } from "@/db";
 import { BadRequest, HabitatError, NotFound } from "@/server/effect/errors";
-import { requireOrg } from "@/server/effect/member";
+import { requireOrg } from "@/server/group/gate";
 import { runHandler } from "@/server/effect/run";
 import { Database, messageOf } from "@/server/effect/services";
 import { readSpaceBlob } from "@/server/blobs";
@@ -29,7 +29,7 @@ export const Route = createFileRoute("/api/download")({
               return yield* new NotFound({ message: "File not found" });
             }
             const bytes = yield* readSpaceBlob(
-              file.space,
+              file.space as SpaceRefString,
               file.repo as DidString,
               file.blobCid,
             ).pipe(

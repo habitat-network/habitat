@@ -3,7 +3,8 @@ import { SpaceRef } from "@atproto/syntax";
 import { Effect } from "effect";
 import { hasDocAccess } from "@/server/docs/docs.server";
 import { Forbidden } from "@/server/effect/errors";
-import { currentMember, requireOrg } from "@/server/effect/member";
+import { currentMember } from "@/server/effect/services";
+import { requireOrg } from "@/server/group/gate";
 import { runHandler } from "@/server/effect/run";
 import { AppEnv } from "@/server/effect/services";
 

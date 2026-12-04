@@ -1,47 +1,5 @@
-import { XrpcError } from "@atproto/lex";
 import { describe, expect, it } from "vitest";
-import {
-  HabitatError,
-  NotAMember,
-  SessionExpired,
-  userMessage,
-} from "@/server/effect/errors";
-import { toHabitatError } from "@/server/effect/services";
-
-const MEMBER = "did:web:alice.example";
-
-describe("toHabitatError", () => {
-  it("passes the typed errors through", () => {
-    const expired = new SessionExpired({
-      did: "did:web:org.example",
-      message: "no session",
-    });
-    expect(toHabitatError(MEMBER, "x.y.z", expired)).toBe(expired);
-  });
-
-  it("reports a 401 from a group call as a refusal, not an expired session", () => {
-    // Pear answers a denied action with 401 and the proxy strips the body.
-    const denied = Object.assign(Object.create(XrpcError.prototype), {
-      status: 401,
-      error: "AuthenticationRequired",
-      message: "Upstream server responded with a 401 error",
-    });
-    const nsid = "community.opensocial.ejectMember";
-    expect(toHabitatError(MEMBER, nsid, denied)).toBeInstanceOf(SessionExpired);
-    const proxied = toHabitatError(MEMBER, nsid, denied, true);
-    expect(proxied).toBeInstanceOf(HabitatError);
-    expect(proxied).toMatchObject({ status: 403, nsid });
-  });
-
-  it("uses status 0 when the request never got an answer", () => {
-    const error = toHabitatError(
-      MEMBER,
-      "x.y.z",
-      new TypeError("fetch failed"),
-    );
-    expect(error).toMatchObject({ _tag: "HabitatError", status: 0 });
-  });
-});
+import { HabitatError, NotAMember, userMessage } from "@/server/effect/errors";
 
 describe("userMessage", () => {
   it("passes Habitat's own message through", () => {

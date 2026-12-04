@@ -5,7 +5,6 @@ import { Effect } from "effect";
 import { getDb } from "@/db";
 import { APP_SPACE_TYPE } from "../apps/apps.server";
 import { appsDomain } from "../apps/sink";
-import { getSpaceBlob } from "../blobs";
 import { docsDomain } from "../docs/sink";
 import { FILE_SPACE_TYPE } from "../files/files.server";
 import { filesDomain } from "../files/sink";
@@ -25,14 +24,7 @@ export function appIndexer(env: Env): LexIndexer {
   register(indexer, (t) => t === FILE_SPACE_TYPE, filesDomain(db));
   register(indexer, (t) => t === ATGRP_MEMBERS_SPACE_TYPE, membersDomain(db));
   register(indexer, (t) => t === APP_SPACE_TYPE, appsDomain(db));
-  register(
-    indexer,
-    (t) => !dedicated.includes(t),
-    // A doc's crdt state is a blob, read back out of pear as the group.
-    docsDomain(env, {
-      getBlob: (space, did, cid) => getSpaceBlob(env, space, did, cid),
-    }),
-  );
+  register(indexer, (t) => !dedicated.includes(t), docsDomain(env));
   return indexer;
 }
 

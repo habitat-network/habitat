@@ -1,27 +1,51 @@
+import { env } from "cloudflare:workers";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import { docRole, hasDocAccess } from "@/server/docs/docs.server";
 import { HabitatError, SessionExpired } from "@/server/effect/errors";
-import { Habitat, type HabitatService } from "@/server/effect/services";
+import { AppEnv } from "@/server/effect/services";
+import { Xrpc, type XrpcClient } from "@/server/xrpc/client";
 
 const MEMBER = "did:plc:alice";
 const DOC = "at:space/did:web:org.example/network.habitat.docs/abc";
 
-// run runs effect with a Habitat whose relation checks all answer with
+// calls records each relation check: as whom, by which DID, proxied where.
+let calls: string[] = [];
+
+// run runs effect with an Xrpc whose relation checks all answer with
 // `answer`: a failure, or whether the relation is held. It resolves with
 // the Effect's value, or rejects with its typed failure.
 function run<A>(
-  effect: Effect.Effect<A, HabitatError | SessionExpired, Habitat>,
+  effect: Effect.Effect<A, HabitatError | SessionExpired, Xrpc | AppEnv>,
   answer: HabitatError | SessionExpired | boolean,
 ) {
-  const habitat = Habitat.of({
-    xrpc: () =>
-      typeof answer === "boolean"
-        ? Effect.succeed({ allowed: answer })
-        : Effect.fail(answer),
-  } as unknown as HabitatService);
+  calls = [];
+  const client = (as: string, did: string, proxy?: string): XrpcClient =>
+    ({
+      did,
+      call: () => {
+        calls.push(`${as} ${did} ${proxy ?? "none"}`);
+        return typeof answer === "boolean"
+          ? Effect.succeed({ allowed: answer })
+          : Effect.fail(answer);
+      },
+      get atHost() {
+        return client(as, did, "host");
+      },
+    }) as unknown as XrpcClient;
+  const xrpc = Xrpc.of({
+    asUser: (did) => client("user", did),
+    asGroup: (org) => client("group", org),
+  });
   return Effect.runPromise(
-    effect.pipe(Effect.provide(Layer.succeed(Habitat, habitat))),
+    effect.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(Xrpc, xrpc),
+          Layer.succeed(AppEnv, env as Env),
+        ),
+      ),
+    ),
   );
 }
 
@@ -45,6 +69,12 @@ const missing = new HabitatError({
 });
 
 describe("hasDocAccess", () => {
+  it("asks the group host as the member", async () => {
+    await run(hasDocAccess(MEMBER, DOC), true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toBe("user did:plc:alice host");
+  });
+
   it("answers what pear answers", async () => {
     await expect(run(hasDocAccess(MEMBER, DOC), true)).resolves.toBe(true);
     await expect(run(hasDocAccess(MEMBER, DOC), false)).resolves.toBe(false);

@@ -5,9 +5,9 @@ import {
 } from "@atproto/syntax";
 import { network } from "api";
 import { Effect } from "effect";
-import { isRefusal } from "@/server/effect/errors";
-import { Habitat } from "@/server/effect/services";
-import { spaceRepo } from "@/server/pear/spaceRepo";
+import { catchWhen, errorNamed, isRefusal } from "@/server/xrpc/errors";
+import { Xrpc } from "@/server/xrpc/client";
+import { createSpace } from "@/server/xrpc/records";
 import { commentsSpaceUri } from "./comments.server";
 
 // Server-only helpers for docs: creating doc spaces, resolving a member's
@@ -27,11 +27,13 @@ const relationship = network.habitat.relationship;
 // createDocSpace creates the underlying space for a new doc in org, as the
 // group, with the session an admin connected. Access comes from the doc's
 // relations: sharing with everyone names the group's members space
-// (groupMembersSpace).
-export const createDocSpace = Effect.fn("docs.createSpace")(function* (
+// (atgrp.membersSpace).
+export const createDocSpace = Effect.fn("createDocSpace")(function* (
   org: DidString,
 ) {
-  return yield* spaceRepo(yield* Habitat, org).createSpace(
+  const xrpc = yield* Xrpc;
+  return yield* createSpace(
+    xrpc.asGroup(org),
     DOCS_SPACE_TYPE,
     RELATION_SPACE_POLICY,
   );
@@ -44,22 +46,22 @@ export const createDocSpace = Effect.fn("docs.createSpace")(function* (
 // (isRefusal), and so is a space that isn't one. Anything else (an expired
 // session, pear failing) isn't an answer, so it fails the Effect for the
 // caller to report rather than being shown to the member as "no access".
-const checkRelation = Effect.fn("docs.checkRelation")(function* (
+const checkRelation = Effect.fn("checkRelation")(function* (
   did: DidString,
   space: string,
   relation: "writer" | "reader",
 ) {
   if (!isSpaceRefString(space)) return false;
-  const habitat = yield* Habitat;
-  return yield* habitat
-    .xrpc(did, relationship.checkUserRelation.main, {
+  // Asked as the member: the check answers for the caller.
+  const xrpc = yield* Xrpc;
+  return yield* xrpc
+    .asUser(did)
+    .atHost.call(relationship.checkUserRelation.main, {
       params: { subject: did, relation, space },
     })
     .pipe(
       Effect.map((res) => res.allowed),
-      Effect.catchTag("HabitatError", (e) =>
-        isRefusal(e) ? Effect.succeed(false) : Effect.fail(e),
-      ),
+      catchWhen(isRefusal, () => Effect.succeed(false)),
     );
 });
 
@@ -95,7 +97,7 @@ export type DocRole = "editor" | "commenter" | "viewer";
 // WS route's forbidden response are what actually gate the doc, and pear
 // rejects a write from someone who only holds a lower role regardless of
 // what the client renders.
-export const docRole = Effect.fn("docs.docRole")(function* (
+export const docRole = Effect.fn("docRole")(function* (
   did: DidString,
   docId: string,
 ) {
@@ -125,14 +127,14 @@ export const docRole = Effect.fn("docs.docRole")(function* (
 // rejects any relationship query against a missing space as SpaceNotFound.
 // Without this, every sharing path that also looks at a doc's comments
 // space would fail outright for those docs.
-export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
+export const listUserGrants = Effect.fn("listUserGrants")(function* (
   org: DidString,
   space: SpaceRefString,
   filter: { subjectDid?: DidString; relation?: string } = {},
 ) {
-  const habitat = yield* Habitat;
-  return yield* habitat
-    .xrpc(org, relationship.listRelations.main, {
+  const group = (yield* Xrpc).asGroup(org).atHost;
+  return yield* group
+    .call(relationship.listRelations.main, {
       params: { space, subjectType: "user", ...filter },
     })
     .pipe(
@@ -141,9 +143,7 @@ export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
           relationship.listRelations.userRelationView.isTypeOf(r),
         ),
       ),
-      Effect.catchTag("HabitatError", (e) =>
-        e.error === "SpaceNotFound" ? Effect.succeed([]) : Effect.fail(e),
-      ),
+      catchWhen(errorNamed("SpaceNotFound"), () => Effect.succeed([])),
     );
 });
 
@@ -162,15 +162,15 @@ export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
 // commenter lives on the comments space while editor and viewer live on
 // the doc space, so changing across that line would otherwise leave the
 // old grant standing alongside the new one.
-export const deleteUserGrant = Effect.fn("docs.deleteUserGrant")(function* (
+export const deleteUserGrant = Effect.fn("deleteUserGrant")(function* (
   org: DidString,
   space: SpaceRefString,
   subjectDid: DidString,
 ) {
   const [relation] = yield* listUserGrants(org, space, { subjectDid });
   if (!relation) return undefined;
-  const habitat = yield* Habitat;
-  yield* habitat.xrpc(org, relationship.deleteRelation.main, {
+  const group = (yield* Xrpc).asGroup(org).atHost;
+  yield* group.call(relationship.deleteRelation.main, {
     body: { uri: relation.uri },
   });
   return relation.uri;

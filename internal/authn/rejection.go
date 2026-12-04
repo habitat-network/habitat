@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -30,10 +31,18 @@ type rejection struct {
 	kind  rejectionKind
 	msg   string
 	cause error
+	// name, when set, is the XRPC error name the credential is refused
+	// with, as 401 with no WWW-Authenticate (service auth's names).
+	name string
 }
 
 func reject(kind rejectionKind, msg string, cause error) *rejection {
 	return &rejection{kind: kind, msg: msg, cause: cause}
+}
+
+// rejectNamed is a 401 refusal under its own XRPC error name.
+func rejectNamed(name, msg string, cause error) *rejection {
+	return &rejection{kind: rejectUnauthorized, msg: msg, cause: cause, name: name}
 }
 
 func (e *rejection) Error() string {
@@ -72,6 +81,20 @@ func writeVerifyError(ctx context.Context, w http.ResponseWriter, err error) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
+	if rejected.name != "" {
+		slog.WarnContext(
+			ctx,
+			"unauthorized",
+			"name",
+			rejected.name,
+			"msg",
+			rejected.msg,
+			"err",
+			rejected.cause,
+		)
+		httpx.WriteError(ctx, w, rejected.name, rejected.msg, http.StatusUnauthorized)
+		return
+	}
 	switch rejected.kind {
 	case rejectInvalidRequest:
 		httpx.WriteInvalidRequest(ctx, w, rejected.msg, rejected.cause)
@@ -80,4 +103,15 @@ func writeVerifyError(ctx context.Context, w http.ResponseWriter, err error) {
 	case rejectUnauthorized:
 		httpx.WriteUnauthorized(ctx, w, rejected.msg, rejected.cause)
 	}
+}
+
+// ErrorName is the XRPC error name err's credential is refused with, when
+// its verification gave it one (service auth's AuthMissing, BadJwt, ...).
+// It is empty otherwise.
+func ErrorName(err error) string {
+	rejected, ok := errors.AsType[*rejection](err)
+	if !ok {
+		return ""
+	}
+	return rejected.name
 }

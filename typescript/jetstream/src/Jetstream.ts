@@ -57,6 +57,18 @@ export interface SubscribeOptions {
   readonly cursor?: number;
   /** Collection NSIDs or "<prefix>.*" patterns. Default: every collection. */
   readonly collections?: readonly string[];
+  /**
+   * Called with each #info frame, such as FutureCursor (the server's log is
+   * behind the cursor asked for, so it started at its live tip). The stream
+   * carries on either way.
+   */
+  readonly onInfo?: (info: StreamInfo) => void;
+}
+
+/** An #info frame: something the server says about the stream. */
+export interface StreamInfo {
+  readonly name: string;
+  readonly message?: string;
 }
 
 export interface SnapshotOptions {
@@ -257,7 +269,18 @@ export class JetstreamClient {
               );
             case "Info":
               return Stream.fromEffect(
-                Effect.logInfo("jetstream info", frame),
+                Effect.logInfo("jetstream info", frame).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() =>
+                      options.onInfo?.({
+                        name: frame.name,
+                        ...(frame.message !== undefined && {
+                          message: frame.message,
+                        }),
+                      }),
+                    ),
+                  ),
+                ),
               ).pipe(Stream.drain);
             case "Unknown":
               return Stream.empty;

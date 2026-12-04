@@ -72,9 +72,9 @@ export function CommentSidebar({
   onClose,
 }: CommentSidebarProps) {
   const queryClient = useQueryClient();
-  const { queryKey } = commentsQuery(org, docId);
+  const { queryKey } = commentsQuery({ org, docId });
 
-  const { data } = useSuspenseQuery(commentsQuery(org, docId));
+  const { data } = useSuspenseQuery(commentsQuery({ org, docId }));
   const comments = data.comments;
 
   const authorDids = useMemo(

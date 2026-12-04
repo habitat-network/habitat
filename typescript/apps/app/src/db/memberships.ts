@@ -67,13 +67,15 @@ export async function upsertMembership(
 
 // reconcileMemberships makes a member's rows equal the groups pear confirmed
 // for them: the bootstrap at sign-in, before (and alongside) the syncer
-// keeping them current.
+// keeping them current. Rows for the groups in `unknown` (whose check
+// couldn't be made) are left as they are.
 export async function reconcileMemberships(
   db: Db,
   memberDid: string,
   confirmed: readonly { orgDid: string; roles: string[] }[],
+  unknown: readonly string[] = [],
 ): Promise<void> {
-  const keep = confirmed.map((c) => c.orgDid);
+  const keep = [...confirmed.map((c) => c.orgDid), ...unknown];
   await db.batch([
     db
       .delete(memberships)
@@ -85,4 +87,18 @@ export async function reconcileMemberships(
       ),
     ...confirmed.map((c) => upsertMembershipStatement(db, { ...c, memberDid })),
   ]);
+}
+
+// deleteMembership removes one member's row for a group: they're no longer
+// in it.
+export async function deleteMembership(
+  db: Db,
+  orgDid: string,
+  memberDid: string,
+): Promise<void> {
+  await db
+    .delete(memberships)
+    .where(
+      and(eq(memberships.orgDid, orgDid), eq(memberships.memberDid, memberDid)),
+    );
 }

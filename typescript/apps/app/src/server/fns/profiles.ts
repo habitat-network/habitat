@@ -1,11 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
 import type { Actor } from "internal";
 import { BadRequest } from "@/server/effect/errors";
-import { currentMember } from "@/server/effect/member";
+import { currentMember } from "@/server/effect/services";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { getProfiles as readProfiles } from "@/server/groups";
+import { getProfiles as readProfiles } from "@/server/group/profile";
 
 // MAX_DIDS caps one getProfiles call, so a page can't fan out unbounded
 // profile reads.
@@ -19,14 +20,18 @@ const MAX_DIDS = 100;
 export const getProfiles = createServerFn({ method: "GET" })
   .validator(orgInput({ dids: Schema.Array(Schema.String) }))
   .handler(({ data }) => {
-    const read = Effect.fn("profiles.read")(function* (caller: string) {
+    const read = Effect.fn("profiles.read")(function* (caller: DidString) {
       const dids = [...new Set(data.dids)];
       if (dids.length > MAX_DIDS) {
         return yield* new BadRequest({
           message: `At most ${MAX_DIDS} profiles at a time`,
         });
       }
-      const profiles = yield* readProfiles(caller, dids, data.org || undefined);
+      const profiles = yield* readProfiles(
+        caller,
+        dids,
+        (data.org || undefined) as DidString | undefined,
+      );
       return dids.map((did): Actor => {
         const p = profiles.get(did);
         return {
@@ -38,6 +43,8 @@ export const getProfiles = createServerFn({ method: "GET" })
       });
     });
     return data.org
-      ? orgFn("profiles.get", ({ did }) => read(did))({ data })
+      ? orgFn("profiles.get", function* ({ did }) {
+          return yield* read(did);
+        })({ data })
       : runEffect("profiles.get", Effect.flatMap(currentMember, read));
   });

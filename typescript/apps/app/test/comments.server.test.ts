@@ -15,8 +15,8 @@ import {
   COMMENT_REPLY_COLLECTION,
 } from "../src/server/docs/comments.server";
 import { Effect, Layer } from "effect";
-import { XrpcLayer } from "../src/server/effect/layers";
-import { AppEnv, Database, Habitat } from "../src/server/effect/services";
+import { AppEnv, Database } from "../src/server/effect/services";
+import { Xrpc } from "../src/server/xrpc/client";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -34,15 +34,12 @@ const BOB = "did:web:bob.example";
 const CID = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
 
 // run runs a comment helper against the fake pear, with the test database.
-const run = <A, E>(effect: Effect.Effect<A, E, Habitat | Database>) =>
+const run = <A, E>(effect: Effect.Effect<A, E, Xrpc | AppEnv | Database>) =>
   Effect.runPromise(
     effect.pipe(
       Effect.provide(
-        Habitat.layer.pipe(
-          Layer.provideMerge(
-            Layer.mergeAll(Layer.succeed(Database, getDb(cfEnv)), XrpcLayer),
-          ),
-          Layer.provide(Layer.succeed(AppEnv, env)),
+        Layer.mergeAll(Layer.succeed(Database, getDb(cfEnv)), Xrpc.layer).pipe(
+          Layer.provideMerge(Layer.succeed(AppEnv, env)),
         ),
       ),
     ),
@@ -132,7 +129,7 @@ describe("ensureCommentsSpace", () => {
     server.close();
   });
 
-  it("creates a personal comments space and wires up the inheritance both ways", async () => {
+  it("creates the doc's comments space as its owner and wires up the inheritance both ways", async () => {
     const setRelationBodies: unknown[] = [];
     let createBody: unknown;
     server.use(

@@ -8,7 +8,7 @@ import {
   provideRequestServices,
   type RequestServices,
 } from "./layers";
-import { CurrentSession } from "./member";
+import { CurrentSession } from "./services";
 
 // The bridge between TanStack Start and Effect. Server functions and server
 // routes describe their work as Effects over the app's services; runEffect
@@ -88,6 +88,8 @@ function logFailure(cause: Cause.Cause<AppError>) {
     case "NotSignedIn":
     case "Redirect":
       return Effect.logDebug(error.value._tag);
+    case "DatabaseError":
+      return Effect.logError(error.value._tag, Cause.pretty(cause));
     default:
       return Effect.logWarning(error.value._tag, error.value);
   }
@@ -136,6 +138,7 @@ const STATUS: Record<AppError["_tag"], number> = {
   Forbidden: 403,
   NotFound: 404,
   BadRequest: 400,
+  DatabaseError: 500,
   Redirect: 302,
 };
 

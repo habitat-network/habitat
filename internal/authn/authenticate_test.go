@@ -79,7 +79,7 @@ func TestAuthenticatorNamesTheCaller(t *testing.T) {
 	authenticator := authn.NewAuthenticator(
 		h.access,
 		oauth,
-		authn.NewServiceAuthMethod(dir, hostDID, "https://habitat.example.com"),
+		authn.NewServiceAuthMethod(dir, hostDID, "https://host.test"),
 		authn.NewSpaceCredentialAuthMethod(dir, newRevocations(t)),
 	)
 	all := []authn.ValidatorMethod{
@@ -232,7 +232,8 @@ func TestAuthenticatorNamesTheCaller(t *testing.T) {
 
 		_, err = authenticator.Authenticate(serviceRequest(t, "did:plc:elsewhere"), all...)
 		require.NotErrorIs(t, err, authn.ErrMalformedCredential)
-		require.Equal(t, "failed to lookup audience", authn.Reason(err))
+		require.Equal(t, "token is not addressed to this host", authn.Reason(err))
+		require.Equal(t, "BadJwtAudience", authn.ErrorName(err))
 
 		require.ErrorIs(t, authn.ErrInvalidToken, authn.ErrInvalidCredential)
 		require.NotErrorIs(t, authn.ErrInvalidToken, authn.ErrMalformedCredential)

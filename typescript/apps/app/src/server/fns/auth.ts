@@ -1,20 +1,25 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
 import { upsertConnectedOrg } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
-import {
-  CurrentSession,
-  currentMember,
-  refreshMemberships,
-} from "@/server/effect/member";
+import { refreshMemberships } from "@/server/group/gate";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, Database, OAuth, messageOf } from "@/server/effect/services";
-import { confirm, ensureInbox } from "@/server/groupWrites";
-import { readGroupProfile, requireGroupAdmin } from "@/server/groups";
+import {
+  AppEnv,
+  CurrentSession,
+  currentMember,
+  query,
+  OAuth,
+  messageOf,
+} from "@/server/effect/services";
+import { confirm, ensureInbox } from "@/server/group/writes";
+import { requireGroupAdmin } from "@/server/group/access";
+import { readGroupProfile } from "@/server/group/profile";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
 import { scopeFor, type OAuthAppState } from "@/server/oauth";
-import { OrgStreams } from "@/server/stream";
+import { GroupHosts } from "@/server/hosts/groupHosts";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
 // OAuth client of the Habitat instance: members sign in with their handle
@@ -74,21 +79,19 @@ export const startLogin = createServerFn({ method: "POST" })
 export const startGroupConnect = createServerFn({ method: "POST" })
   .validator(orgInput())
   .handler(
-    orgFn("auth.startGroupConnect", ({ did, org }) =>
-      Effect.gen(function* () {
-        yield* requireGroupAdmin(
-          did,
-          org,
-          "Only an admin of this group can connect it. Ask an admin to connect it.",
-        );
-        const { redirectUrl } = yield* authorize(org, {
-          kind: "org",
-          orgDid: org,
-          memberDid: did,
-        });
-        return { redirectUrl: withLoginHint(redirectUrl, did) };
-      }),
-    ),
+    orgFn("auth.startGroupConnect", function* ({ did, org }) {
+      yield* requireGroupAdmin(
+        did,
+        org,
+        "Only an admin of this group can connect it. Ask an admin to connect it.",
+      );
+      const { redirectUrl } = yield* authorize(org, {
+        kind: "org",
+        orgDid: org,
+        memberDid: did,
+      });
+      return { redirectUrl: withLoginHint(redirectUrl, did) };
+    }),
   );
 
 // startCreateGroup begins creating an org.atgrp group: pear's create-group
@@ -221,19 +224,16 @@ const connectOrg = Effect.fn("connectOrg")(function* (
   org: string,
   member: string,
 ) {
-  const db = yield* Database;
-  const streams = yield* OrgStreams;
-  const profile = yield* readGroupProfile(org, org);
-  yield* Effect.promise(() =>
+  const hosts = yield* GroupHosts;
+  const profile = yield* readGroupProfile(org as DidString, org as DidString);
+  yield* query((db) =>
     upsertConnectedOrg(db, {
       orgDid: org,
       name: profile.name ?? org,
       connectedBy: member,
     }),
   );
-  yield* streams
-    .follow(org)
-    .pipe(Effect.catch((e) => Effect.logWarning("following group failed", e)));
+  yield* hosts.touch(org as DidString);
 });
 
 export interface Member {

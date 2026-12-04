@@ -1,7 +1,9 @@
+import { DateTime, Effect } from "effect";
 import { type Agent, type LexValue, xrpc } from "@atproto/lex";
 import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { com } from "api";
-import { deleteRecordIndexed, putRecordIndexed } from "../stream";
+import { deleteRecordIndexed, putRecordIndexed } from "../index/writes";
+import { Xrpc } from "../xrpc/client";
 import { FILE_COLLECTION } from "./sink";
 
 // Calls Drop made, and the app now makes, against the Habitat instance, each as a specific OAuth
@@ -26,12 +28,14 @@ export async function listOrgFileSpaces(
 // putFileRecord writes the network.habitat.drop.file record that names the
 // file and references its blob, into the org's own repo in the file's space,
 // and returns once the group's stream has indexed it into the files table.
-export function putFileRecord(
+export const putFileRecord = Effect.fn("putFileRecord")(function* (
   orgDid: DidString,
   space: SpaceRefString,
   file: { name: string; blob: LexValue; uploadedBy: DidString },
 ) {
-  return putRecordIndexed(orgDid, orgDid, {
+  const xrpc = yield* Xrpc;
+  const now = yield* DateTime.now;
+  return yield* putRecordIndexed(orgDid, xrpc.asGroup(orgDid), {
     space,
     repo: orgDid,
     collection: FILE_COLLECTION,
@@ -41,10 +45,10 @@ export function putFileRecord(
       name: file.name,
       file: file.blob,
       uploadedBy: file.uploadedBy,
-      createdAt: new Date().toISOString(),
+      createdAt: DateTime.formatIso(now),
     },
   });
-}
+});
 
 // deleteFileRecord removes a file's record from the org's repo in its space,
 // and returns once the files table no longer lists it. The blob it
@@ -52,10 +56,12 @@ export function putFileRecord(
 // it; there's no direct blob deletion. Succeeds whether or not the record
 // was still there.
 export function deleteFileRecord(orgDid: DidString, space: SpaceRefString) {
-  return deleteRecordIndexed(orgDid, orgDid, {
-    space,
-    repo: orgDid,
-    collection: FILE_COLLECTION,
-    rkey: "self",
-  });
+  return Xrpc.use((xrpc) =>
+    deleteRecordIndexed(orgDid, xrpc.asGroup(orgDid), {
+      space,
+      repo: orgDid,
+      collection: FILE_COLLECTION,
+      rkey: "self",
+    }),
+  );
 }

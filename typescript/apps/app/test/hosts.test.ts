@@ -14,7 +14,6 @@ import { connectedOrgs, oauthSessions } from "@/db/schema";
 import { AppEnv } from "@/server/effect/services";
 import { PdsSession, type HostRequest } from "@/server/hosts/pdsSession";
 import { Xrpc } from "@/server/xrpc/client";
-import { PdsTransport } from "@/server/xrpc/transport";
 
 // The two session hosts, UserHost and GroupHost, with the real OAuth client
 // against a fake pear: identity, authorization server metadata, a token
@@ -189,10 +188,7 @@ const get = (path: string): HostRequest => ({
 const sessionRows = () => getDb(env).select().from(oauthSessions);
 
 // The live transport and client, as a request reaches the hosts.
-const LiveXrpc = Xrpc.layer.pipe(
-  Layer.provide(PdsTransport.layer),
-  Layer.provide(AppEnv.layer),
-);
+const LiveXrpc = Xrpc.layer.pipe(Layer.provide(AppEnv.layer));
 
 describe("UserHost", () => {
   it("UserHost.send makes the call with the restored session", async () => {

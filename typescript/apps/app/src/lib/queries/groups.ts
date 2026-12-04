@@ -7,6 +7,7 @@ import {
   listMyGroups,
   listMyInvites,
 } from "@/server/fns/groups";
+import { serverFnQueryOptions } from "./serverFn";
 
 // Groups: the member's groups, invites and profiles.
 // Query options are shared between route loaders (which ensure them) and
@@ -18,31 +19,25 @@ export const myGroupsQuery = queryOptions({
   queryFn: () => listMyGroups(),
 });
 
-export const groupQuery = (org: string) =>
-  queryOptions({
-    queryKey: ["group", org],
-    staleTime: FIVE_MINUTES_MS,
-    queryFn: () => getGroup({ data: { org } }),
-  });
+export const groupQuery = serverFnQueryOptions(getGroup, {
+  queryKey: ({ org }) => ["group", org],
+  staleTime: FIVE_MINUTES_MS,
+});
 
-export const groupMemberCountQuery = (org: string) =>
-  queryOptions({
-    queryKey: ["group", org, "memberCount"],
-    staleTime: FIVE_MINUTES_MS,
-    queryFn: () => getGroupMemberCount({ data: { org } }),
-  });
+export const groupMemberCountQuery = serverFnQueryOptions(getGroupMemberCount, {
+  queryKey: ({ org }) => ["group", org, "memberCount"],
+  staleTime: FIVE_MINUTES_MS,
+});
 
 export const myInvitesQuery = queryOptions({
   queryKey: ["invites"],
   queryFn: () => listMyInvites(),
 });
 
-export const myGroupProfileQuery = (org: string) =>
-  queryOptions({
-    queryKey: ["myGroupProfile", org],
-    staleTime: FIVE_MINUTES_MS,
-    queryFn: () => getMyGroupProfile({ data: { org } }),
-  });
+export const myGroupProfileQuery = serverFnQueryOptions(getMyGroupProfile, {
+  queryKey: ({ org }) => ["myGroupProfile", org],
+  staleTime: FIVE_MINUTES_MS,
+});
 
 // groupLabel is what to call a group: its name, else its DID.
 export function groupLabel(group: { did: string; name: string | null }) {

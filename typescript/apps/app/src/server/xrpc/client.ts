@@ -12,12 +12,13 @@ import {
 } from "@atproto/lex";
 import type { DidString } from "@atproto/syntax";
 import { Context, Effect, Layer, Predicate } from "effect";
+import { AppEnv } from "@/server/effect/services";
 import { classify, type CallError, type SessionExpired } from "./errors";
-import { PdsTransport, type PdsHost } from "./transport";
+import { type PdsHost, type PdsHosts, sessionHosts } from "./transport";
 
 // XrpcClient makes calls as one DID, to the destination its constructor
 // named: the DID's own PDS (asUser) or the group's (asGroup), optionally
-// proxied on to a service. Clients are immutable; proxyTo returns another.
+// forwarded on to the group host (atHost). Clients are immutable.
 export interface XrpcClient {
   readonly did: DidString;
   // call answers with the response body, already decoded against the
@@ -31,7 +32,11 @@ export interface XrpcClient {
     bytes: Uint8Array,
     mimeType: string,
   ) => Effect.Effect<BlobRef, CallError>;
-  readonly proxyTo: (service: Service) => XrpcClient;
+  // atHost is this client with its calls forwarded by the PDS to the group
+  // host (Atproto-Proxy), which serves network.habitat.* and org.atgrp.*.
+  // The host is the instance's own DID, never a group's: a call names its
+  // group in its params or body.
+  readonly atHost: XrpcClient;
   readonly status: Effect.Effect<{ issuer?: string }, SessionExpired>;
 }
 
@@ -42,16 +47,25 @@ export class Xrpc extends Context.Service<
     readonly asGroup: (org: DidString) => XrpcClient;
   }
 >()("app/Xrpc") {
-  static readonly layer = Layer.effect(
-    Xrpc,
-    Effect.gen(function* () {
-      const transport = yield* PdsTransport;
-      return Xrpc.of({
-        asUser: (did) => makeClient(did, "user", transport.user(did)),
-        asGroup: (org) => makeClient(org, "group", transport.group(org)),
-      });
-    }),
-  );
+  // layerWith reaches each session's PDS through hosts: the session
+  // Durable Objects live (layer), a fake in tests.
+  static readonly layerWith = (hosts: (env: Env) => PdsHosts) =>
+    Layer.effect(
+      Xrpc,
+      Effect.gen(function* () {
+        const env = yield* AppEnv;
+        const pds = hosts(env);
+        // The one proxy target: the instance's own #atgrp service.
+        const host =
+          `did:web:${new URL(env.APP_HABITAT_URL).host}#atgrp` as Service;
+        return Xrpc.of({
+          asUser: (did) => makeClient(did, "user", pds.user(did), host),
+          asGroup: (org) => makeClient(org, "group", pds.group(org), host),
+        });
+      }),
+    );
+
+  static readonly layer = Xrpc.layerWith(sessionHosts);
 }
 
 // A method the Habitat instance serves, not the PDS: a member's session
@@ -63,6 +77,7 @@ function makeClient(
   did: DidString,
   as: "user" | "group",
   host: PdsHost,
+  groupHost: Service,
   service?: Service,
 ): XrpcClient {
   const client = new Client(
@@ -83,7 +98,7 @@ function makeClient(
     if (as === "user" && !service && isInstanceMethod(nsid)) {
       return yield* Effect.die(
         new Error(
-          `${nsid} is served by the Habitat instance: call it as a user with proxyTo(groupHostService)`,
+          `${nsid} is served by the Habitat instance: call it as a user with .atHost`,
         ),
       );
     }
@@ -119,7 +134,9 @@ function makeClient(
     did,
     call: call as XrpcClient["call"],
     uploadBlob,
-    proxyTo: (next) => makeClient(did, as, host, next),
+    get atHost() {
+      return service ? this : makeClient(did, as, host, groupHost, groupHost);
+    },
     status: host.status,
   };
 }
