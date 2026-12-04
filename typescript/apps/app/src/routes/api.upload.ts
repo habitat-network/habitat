@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { BadRequest, HabitatError } from "@/server/effect/errors";
 import { requireOrg } from "@/server/group/gate";
 import { runHandler } from "@/server/effect/run";
-import { Habitat } from "@/server/effect/services";
+import { Xrpc } from "@/server/xrpc/client";
 import { FILE_SPACE_TYPE, putFileRecord } from "@/server/files/files.server";
 import { createGroupSpace } from "@/server/group/writes";
 import { requireConnected } from "@/server/group/connection";
@@ -46,10 +46,11 @@ export const Route = createFileRoute("/api/upload")({
             const mimeType =
               request.headers.get("content-type") || "application/octet-stream";
 
-            const habitat = yield* Habitat;
+            const xrpc = yield* Xrpc;
             const space = yield* createGroupSpace(org, FILE_SPACE_TYPE);
-            const { blob } = yield* habitat
-              .uploadBlob(org, bytes, mimeType)
+            const blob = yield* xrpc
+              .asGroup(org)
+              .uploadBlob(bytes, mimeType)
               .pipe(
                 Effect.mapError((error) =>
                   error._tag === "HabitatError" && error.status === 413

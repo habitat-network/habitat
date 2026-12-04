@@ -17,7 +17,8 @@ import {
 } from "@/server/apps/apps.server";
 import { BadRequest, NotFound } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
-import { AppEnv, Database, Habitat } from "@/server/effect/services";
+import { AppEnv, Database } from "@/server/effect/services";
+import { Xrpc } from "@/server/xrpc/client";
 import { createGroupSpace } from "@/server/group/writes";
 import { requireConnected } from "@/server/group/connection";
 import { getProfiles } from "@/server/group/profile";
@@ -94,7 +95,7 @@ export const deployApp = createServerFn({ method: "POST" })
         });
 
         const db = yield* Database;
-        const habitat = yield* Habitat;
+        const xrpc = yield* Xrpc;
 
         const existing = data.uri
           ? yield* Effect.promise(() => appByUri(db, data.uri as string))
@@ -108,11 +109,9 @@ export const deployApp = createServerFn({ method: "POST" })
           : yield* createGroupSpace(org, APP_SPACE_TYPE);
         // Like a file's blob, it must be referenced by a record soon or pear
         // collects it.
-        const { blob } = yield* habitat.uploadBlob(
-          org,
-          encodeBundle(bundle),
-          "application/json",
-        );
+        const blob = yield* xrpc
+          .asGroup(org)
+          .uploadBlob(encodeBundle(bundle), "application/json");
         const description = data.description?.trim().slice(0, 2000);
         const { indexed } = yield* putAppRecord(org, space, {
           name,

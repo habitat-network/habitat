@@ -1,7 +1,8 @@
-import type { DidString } from "@atproto/syntax";
+import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { appByHost, type AppRow, getDb } from "@/db";
 import { appHostOf, runUrl } from "@/lib/apps";
-import { getSpaceBlob } from "../blobs";
+import { readSpaceBlob } from "../blobs";
+import { objectRuntime, type ObjectRuntime } from "../effect/layers";
 import { decodeBundle } from "./apps.server";
 
 // The runner serves Apps: each request to <label>.<APP_RUN_DOMAIN> is
@@ -15,6 +16,18 @@ import { decodeBundle } from "./apps.server";
 // Its env holds only a description of itself (HABITAT). Each app runs on
 // its own subdomain, so it shares no origin, storage or cookies with the
 // Habitat app or with other apps.
+
+// runtimeFor is the runtime the runner reads app code with, one per Env:
+// the runner runs in the Worker's fetch, outside any request's runEffect.
+const runtimes = new WeakMap<Env, ObjectRuntime>();
+function runtimeFor(env: Env): ObjectRuntime {
+  let runtime = runtimes.get(env);
+  if (!runtime) {
+    runtime = objectRuntime(env);
+    runtimes.set(env, runtime);
+  }
+  return runtime;
+}
 
 // The CPU time an app's request may use before it is stopped.
 export const APP_CPU_MS = 1_000;
@@ -121,7 +134,11 @@ export async function runApp(
   // The bundle is read as the group itself: an app's record and code are
   // always in the group's own repo (the sink skips any other writer).
   const resolved: RunnerDeps = deps ?? {
-    getBlob: (space, repo, cid) => getSpaceBlob(env, space, repo, cid),
+    getBlob: (space, repo, cid) =>
+      runtimeFor(env)(
+        "apps.readCode",
+        readSpaceBlob(space as SpaceRefString, repo, cid),
+      ),
   };
   const worker = env.LOADER.get(workerName(app), () =>
     workerCode(env, app, resolved),

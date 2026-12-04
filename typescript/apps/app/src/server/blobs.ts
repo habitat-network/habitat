@@ -1,9 +1,10 @@
-import { SpaceRef, type DidString } from "@atproto/syntax";
-import { Effect, Layer } from "effect";
+import type { DidString, SpaceRefString } from "@atproto/syntax";
+import { SpaceRef } from "@atproto/syntax";
+import { com } from "api";
+import { Effect } from "effect";
 import { HabitatError, messageOf } from "./effect/errors";
-import { provideRequestServices, XrpcLayer } from "./effect/layers";
-import { AppEnv, Database, Habitat } from "./effect/services";
-import { readRepoBlob } from "./spaceReads";
+import { Xrpc } from "./xrpc/client";
+import { SpaceCredentials } from "./xrpc/credential";
 
 // readSpaceBlob reads a blob (a doc's crdt state, an uploaded file, an app's
 // code) out of a space as the space's authority: the group, whose OAuth
@@ -14,14 +15,15 @@ import { readRepoBlob } from "./spaceReads";
 // A blob a member on another PDS wrote (their crdt state) lives on that PDS,
 // which serves it only to a space credential; pear only has the blobs of
 // repos it hosts. So pear is asked first, and when it doesn't have the blob
-// the repo's own host is, with the group's credential (see SpaceReads).
+// the repo's own host is, with the group's credential (the credential
+// route's third use, see ./xrpc/credential.ts).
 export const readSpaceBlob = Effect.fn("readSpaceBlob")(function* (
-  space: string,
+  space: SpaceRefString,
   repo: DidString,
   cid: string,
 ) {
   const authority = yield* Effect.try({
-    try: () => SpaceRef.parse(space).spaceDid as string,
+    try: () => SpaceRef.parse(space).spaceDid as DidString,
     catch: (cause) =>
       new HabitatError({
         nsid: "com.atproto.space.getBlob",
@@ -29,31 +31,15 @@ export const readSpaceBlob = Effect.fn("readSpaceBlob")(function* (
         message: messageOf(cause),
       }),
   });
-  const habitat = yield* Habitat;
-  return yield* habitat
-    .getBlob(authority, space, repo, cid)
+  const xrpc = yield* Xrpc;
+  const group = xrpc.asGroup(authority);
+  return yield* group
+    .call(com.atproto.space.getBlob.main, { params: { space, repo, cid } })
     .pipe(
       Effect.catchTag("HabitatError", (e) =>
         e.status === 404 && repo !== authority
-          ? readRepoBlob(authority, space, repo, cid)
+          ? SpaceCredentials.use((c) => c.as(group).getBlob(space, repo, cid))
           : Effect.fail(e),
       ),
     );
 });
-
-// getSpaceBlob is readSpaceBlob for code outside a request's Effect runtime
-// (the Durable Objects, the app runner), with services of its own.
-export function getSpaceBlob(
-  env: Env,
-  space: string,
-  repo: DidString,
-  cid: string,
-): Promise<Uint8Array> {
-  return Effect.runPromise(
-    readSpaceBlob(space, repo, cid).pipe(
-      provideRequestServices,
-      Effect.provide(Layer.mergeAll(Database.layer, XrpcLayer)),
-      Effect.provideService(AppEnv, env),
-    ),
-  );
-}
