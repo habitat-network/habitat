@@ -98,6 +98,7 @@ function HomePage() {
         title="Home"
       />
       <PageBody className="flex max-w-3xl flex-col gap-6">
+        <p>Welcome to your organization's hub for members, data, and apps. Join us on <a href="https://discord.gg/6bhj73CSrr" className="underline underline-offset-2 hover:text-foreground">Discord</a> or <a href="https://calendly.com/arushi-habitat/30min" className="underline underline-offset-2 hover:text-foreground">talk to us</a> about using Habitat for work. </p>
         <SearchBar
           placeholder={nothingToSearch ? "You have nothing to search!" : undefined}
           onSearch={(q) =>
@@ -118,6 +119,7 @@ function HomePage() {
               render={<Link to="/g/$org/files" params={{ org }} />}
             >
               Go to files
+              <p className="text-sm text-muted-foreground">A shared drive for collaborative documents and shared context.</p>
               <ArrowRight />
             </Button>
           ) : (

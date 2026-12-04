@@ -18,7 +18,7 @@ const SLIDES: Slide[] = [
   {
     title: "Connect your agents",
     description:
-      "Give your agents access to your group's data and connected services.",
+      "Give your group shared context with Habitat MCP Gateway and your drive.",
   },
   {
     title: "Build apps for your group",
