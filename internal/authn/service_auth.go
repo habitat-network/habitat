@@ -12,20 +12,30 @@ import (
 )
 
 // NewServiceAuthMethod accepts service auth addressed to this instance,
-// instanceDID, alone: as the reference group host does, a token's aud must
-// be instanceDID or instanceDID#<service>, never a group the instance hosts.
-// The caller is the token's issuer, resolved through directory; the group a
-// call is about is named in the request.
+// instanceDID, served at serviceEndpoint. As the reference group host does,
+// a call to the group host names the instance itself (aud instanceDID or
+// instanceDID#<service>), never a group it hosts. The one exception is the
+// instance acting as a hosted repo's PDS: a PDS reporting a write to a
+// space's authority (com.atproto.space.notifyRepoUpdate) addresses it as
+// <authority>#atproto_pds, which is accepted when that DID's atproto_pds
+// endpoint is serviceEndpoint. The caller is the token's issuer, resolved
+// through directory; the group a call is about is named in the request.
 func NewServiceAuthMethod(
 	directory identity.Directory,
 	instanceDID syntax.DID,
+	serviceEndpoint string,
 ) *AtprotoServiceAuthMethod {
-	return &AtprotoServiceAuthMethod{dir: directory, instanceDID: instanceDID}
+	return &AtprotoServiceAuthMethod{
+		dir:             directory,
+		instanceDID:     instanceDID,
+		serviceEndpoint: serviceEndpoint,
+	}
 }
 
 type AtprotoServiceAuthMethod struct {
-	dir         identity.Directory
-	instanceDID syntax.DID
+	dir             identity.Directory
+	instanceDID     syntax.DID
+	serviceEndpoint string
 }
 
 var (
@@ -114,8 +124,7 @@ func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 	if len(claims.Audience) != 1 {
 		return "", rejectNamed(errBadJwtAudience, "invalid aud claim", nil)
 	}
-	audienceDID, _, _ := strings.Cut(claims.Audience[0], "#")
-	if audienceDID != p.instanceDID.String() {
+	if !p.addressedHere(ctx, claims.Audience[0]) {
 		return "", rejectNamed(errBadJwtAudience, "token is not addressed to this host", nil)
 	}
 	if claims.Lxm != nsid.String() {
@@ -142,6 +151,28 @@ func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 		return "", rejectNamed(errBadJwt, "failed to validate token", err)
 	}
 	return did, nil
+}
+
+// addressedHere reports whether aud names this instance: its own DID, with
+// or without a service, or a repo whose PDS this instance is, addressed as
+// <did>#atproto_pds (how a PDS reports a write to a space's authority).
+func (p *AtprotoServiceAuthMethod) addressedHere(ctx context.Context, aud string) bool {
+	audDID, service, _ := strings.Cut(aud, "#")
+	if audDID == p.instanceDID.String() {
+		return true
+	}
+	if service != "atproto_pds" {
+		return false
+	}
+	did, err := syntax.ParseDID(audDID)
+	if err != nil {
+		return false
+	}
+	ident, err := p.dir.LookupDID(ctx, did)
+	if err != nil {
+		return false
+	}
+	return ident.GetServiceEndpoint(service) == p.serviceEndpoint
 }
 
 func (p *AtprotoServiceAuthMethod) ValidateRaw(

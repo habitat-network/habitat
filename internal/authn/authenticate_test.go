@@ -79,7 +79,7 @@ func TestAuthenticatorNamesTheCaller(t *testing.T) {
 	authenticator := authn.NewAuthenticator(
 		h.access,
 		oauth,
-		authn.NewServiceAuthMethod(dir, hostDID),
+		authn.NewServiceAuthMethod(dir, hostDID, "https://host.test"),
 		authn.NewSpaceCredentialAuthMethod(dir, newRevocations(t)),
 	)
 	all := []authn.ValidatorMethod{

@@ -19,6 +19,7 @@ import (
 var testLxm = syntax.NSID("io.example.test")
 
 const (
+	testElsewhereHost   = "elsewhere.example"
 	testInstanceHost    = "pear.test"
 	testHabitatEndpoint = "https://pear.test"
 )
@@ -58,11 +59,15 @@ func newServiceAuthFixture(t *testing.T) serviceAuthFixture {
 	require.NoError(t, err)
 	dir.Insert(*did.New(testUserDID).AtprotoKey(userPub.Multibase()).Build())
 	dir.Insert(*did.Web(testInstanceHost).Atgrp(testHabitatEndpoint).Build())
-	dir.Insert(*did.Web("org." + testInstanceHost).Atgrp(testHabitatEndpoint).Build())
+	dir.Insert(*did.Web("org." + testInstanceHost).
+		Atgrp(testHabitatEndpoint).
+		ATProtoPDS(testHabitatEndpoint).
+		Build())
+	dir.Insert(*did.Web(testElsewhereHost).ATProtoPDS("https://" + testElsewhereHost).Build())
 	return serviceAuthFixture{
 		dir:     dir,
 		userKey: userKey,
-		method:  NewServiceAuthMethod(dir, testInstanceDID),
+		method:  NewServiceAuthMethod(dir, testInstanceDID, testHabitatEndpoint),
 	}
 }
 
@@ -108,12 +113,26 @@ func TestServiceAuth_AcceptsInstanceDID(t *testing.T) {
 	}
 }
 
+// TestServiceAuth_AcceptsHostedRepoAsPDS: a PDS notifying a space's
+// authority of a write (com.atproto.space.notifyRepoUpdate) addresses it as
+// <authority>#atproto_pds. For a group this instance hosts, that's this
+// instance acting as the group's PDS, not as its group host.
+func TestServiceAuth_AcceptsHostedRepoAsPDS(t *testing.T) {
+	f := newServiceAuthFixture(t)
+	aud := testGroupDID.String() + "#atproto_pds"
+	w := httptest.NewRecorder()
+	credInfo, ok := f.method.Validate(w, newTestRequest(t, f.token(t, aud, testLxm)))
+	require.True(t, ok, w.Body.String())
+	require.Equal(t, testUserDID, credInfo.Subject)
+}
+
 func TestServiceAuth_RefusesGroupAudience(t *testing.T) {
 	f := newServiceAuthFixture(t)
 	for _, aud := range []string{
 		testGroupDID.String(),
 		testGroupDID.String() + "#atgrp",
-		"did:web:elsewhere.example",
+		"did:web:" + testElsewhereHost,
+		"did:web:" + testElsewhereHost + "#atproto_pds",
 	} {
 		t.Run(aud, func(t *testing.T) {
 			code, name, _ := f.refusal(t, f.token(t, aud, testLxm))

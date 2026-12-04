@@ -75,7 +75,7 @@ func TestServer_FailAnswersAsTheValidatorDid(t *testing.T) {
 
 	revocations := authn.NewCredentialRevocations(keyval_testutil.New(t).Namespace("revoked"))
 	spaceCredential := authn.NewSpaceCredentialAuthMethod(dir, revocations)
-	serviceAuth := authn.NewServiceAuthMethod(dir, "did:plc:host")
+	serviceAuth := authn.NewServiceAuthMethod(dir, "did:plc:host", "https://host.test")
 	ts := pearserver_testutil.NewTestServer(t,
 		pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, oauthStub{}),
 		pearserver_testutil.WithVerifier(authn.ValidatorMethodServiceAuth, serviceAuth),

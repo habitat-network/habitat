@@ -298,13 +298,15 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		return nil, fmt.Errorf("setup oauth server: %w", err)
 	}
 
-	// Service auth is accepted for this instance alone (aud is its DID, or
-	// its DID#<service>). hiveDir resolves the issuer: a caller hosted here
-	// (an org) resolves locally, where over the network its did:web would
-	// point back at ourselves and fail in local dev.
+	// Service auth is accepted for this instance (aud is its DID, or its
+	// DID#<service>), or for it as a hosted repo's PDS (<did>#atproto_pds).
+	// hiveDir resolves the issuer and that audience: an org hosted here
+	// resolves locally, where over the network its did:web would point back
+	// at ourselves and fail in local dev.
 	serviceAuth := authn.NewServiceAuthMethod(
 		hiveDir,
 		syntax.DID("did:web:"+domain),
+		"https://"+domain,
 	)
 
 	permStore := perms.NewStore(database, spacesStore, fgaStore, groups)
