@@ -23,10 +23,16 @@ import { useForm } from "react-hook-form";
 import { GroupAvatarField } from "@/components/groups/GroupAvatarField";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
 import { groupLabel, groupQuery, myGroupsQuery } from "@/lib/queries/groups";
-import { leaveGroup, updateGroupProfile } from "@/server/fns/groups";
+import {
+  leaveGroup,
+  resetGroupIndex,
+  updateGroupProfile,
+} from "@/server/fns/groups";
 
 // Group settings: the group's public profile, its avatar, name and
-// description (editable by members whose roles may edit it), and leaving it.
+// description (editable by members whose roles may edit it), rebuilding the
+// app's copy of its data (for members who may change its settings), and
+// leaving it.
 
 export const Route = createFileRoute("/_member/g/$org/settings")({
   loader: ({ context, params }) =>
@@ -50,6 +56,7 @@ function SettingsPage() {
           }}
           canEdit={group.can.editAbout}
         />
+        {group.can.editConfig && <ResetIndexCard org={org} />}
         <LeaveCard org={org} name={groupLabel(group)} />
       </PageBody>
     </>
@@ -134,6 +141,61 @@ function GroupProfileCard({
         )}
       </Card>
     </form>
+  );
+}
+
+// ResetIndexCard throws away the app's copy of the group's docs, files and
+// apps and rebuilds it from the group's spaces (see resetGroupIndex).
+function ResetIndexCard({ org }: { org: string }) {
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const reset = useMutation({
+    mutationFn: () => resetGroupIndex({ data: { org } }),
+    onSuccess: async () => {
+      setConfirming(false);
+      // Every cached list of the group's docs, files and apps is now stale.
+      await queryClient.invalidateQueries();
+      toast.add({
+        type: "success",
+        title: "Rebuilding the group's data",
+        description:
+          "Docs, files and apps will reappear over the next few minutes.",
+      });
+    },
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't reset the group's data",
+        description: e.message,
+      }),
+  });
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Rebuild app data</CardTitle>
+        <CardDescription>
+          Clears what this app has stored about the group's docs, files and
+          apps, then reloads it all from the group's spaces. Use it if docs or
+          files are missing or won't open. Nothing in the group itself is
+          deleted, but its docs and files may be missing for a few minutes while
+          it reloads.
+        </CardDescription>
+      </CardHeader>
+      <CardFooter className="justify-end gap-2">
+        {confirming && (
+          <Button variant="outline" onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        )}
+        <Button
+          variant="destructive"
+          disabled={reset.isPending}
+          onClick={() => (confirming ? reset.mutate() : setConfirming(true))}
+        >
+          {confirming ? "Yes, rebuild app data" : "Rebuild app data"}
+        </Button>
+      </CardFooter>
+    </Card>
   );
 }
 

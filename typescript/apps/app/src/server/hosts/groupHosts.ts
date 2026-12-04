@@ -21,6 +21,12 @@ export class GroupHosts extends Context.Service<
       uri: string,
       cid: string | null,
     ) => Effect.Effect<boolean>;
+    // reset stops org's stream and clears its cursor, so the stream replays
+    // from 0 the next time it starts. Unlike the others it can fail: the
+    // caller asked for it and needs to know it didn't happen.
+    readonly reset: (
+      org: DidString,
+    ) => Effect.Effect<void, GroupHostUnreachable>;
   }
 >()("app/GroupHosts") {
   static readonly layer = Layer.effect(
@@ -45,6 +51,9 @@ export class GroupHosts extends Context.Service<
             ),
           );
         }),
+        reset: Effect.fn("GroupHosts.reset")(function* (org) {
+          yield* reach(org, () => stub(org).reset());
+        }),
         awaitRecord: Effect.fn("GroupHosts.awaitRecord")(
           function* (org, uri, cid) {
             return yield* reach(org, () => stub(org).awaitRecord(uri, cid));
@@ -62,7 +71,7 @@ export class GroupHosts extends Context.Service<
 }
 
 // GroupHostUnreachable: the call to a group's Durable Object failed.
-class GroupHostUnreachable extends Schema.TaggedError<GroupHostUnreachable>()(
+export class GroupHostUnreachable extends Schema.TaggedError<GroupHostUnreachable>()(
   "GroupHostUnreachable",
   { org: Schema.String, message: Schema.String, cause: Schema.Defect() },
 ) {}

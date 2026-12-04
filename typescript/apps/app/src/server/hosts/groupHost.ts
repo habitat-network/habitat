@@ -18,16 +18,9 @@ import { PdsSession, type HostRequest, type SessionStatus } from "./pdsSession";
 // at once; the stream closes itself IDLE after the last touch. Nothing waits
 // for it but awaitRecord, which answers false rather than fail. The open
 // outbound socket is what keeps the object resident meanwhile. It replaced
-// OrgStream: same objects.
-//
-// The cursor's key is versioned. Bumping it makes every group's stream replay
-// from 0, which the sinks handle (they're idempotent). v2 re-indexed every
-// record in the at:space/ form, after rows still in the spaces alpha's
-// at://{did}/space/... form were deleted from D1. The previous key is
-// deleted so it doesn't linger.
+// OrgStream: same objects, so saved cursors carry on.
 
-const CURSOR_KEY = "cursor:v2";
-const PREVIOUS_CURSOR_KEY = "cursor";
+const CURSOR_KEY = "cursor";
 
 // A stream that is running or starting.
 interface Run {
@@ -52,9 +45,6 @@ export class GroupHost extends DurableObject<Env> {
       deleteConnectedOrg(getDb(env), did),
     );
     this.run = objectRuntime(env);
-    void ctx.blockConcurrencyWhile(() =>
-      ctx.storage.delete(PREVIOUS_CURSOR_KEY),
-    );
   }
 
   send(req: HostRequest): Promise<Response> {
@@ -129,6 +119,17 @@ export class GroupHost extends DurableObject<Env> {
     this.stream = undefined;
     if (stream)
       await this.run("GroupHost.stopStream", Fiber.interrupt(stream.fiber));
+  }
+
+  // reset clears the object: it stops the stream and deletes everything it
+  // stored, which is only the stream's cursor. The next touch() starts the
+  // stream again from 0, and the sinks (being idempotent) re-index the
+  // group's records. The group's session lives in D1, so the group stays
+  // connected. See resetGroupIndex.
+  async reset(): Promise<void> {
+    await this.stopStream();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
   }
 
   // start runs the stream in a fiber of its own, until it goes idle, is
