@@ -2,7 +2,7 @@ import type { LexMap } from "@atproto/lex";
 import type { SpaceEvent } from "@habitat-network/jetstream";
 import { Effect } from "effect";
 import { env } from "cloudflare:workers";
-import { appIndexer } from "@/server/stream/appIndexer";
+import { appIndexer } from "@/server/index/indexer";
 
 export const RECORD_CID =
   "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";

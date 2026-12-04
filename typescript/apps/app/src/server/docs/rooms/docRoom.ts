@@ -341,7 +341,7 @@ export class DocRoom extends DurableObject<Env> {
   // keepStreamOpen keeps the doc's group stream open while editors are
   // connected, so changes made through other clients keep reaching
   // applyRemote: the stream closes itself once nothing has used it for a
-  // while (see ../../stream/orgStream.ts). An open y-websocket client renews
+  // while (see ../../hosts/groupHost.ts). An open y-websocket client renews
   // its awareness state every 15s, so an editor that's merely open counts.
   private streamTouchedAt = 0;
   private keepStreamOpen(): void {
@@ -353,7 +353,7 @@ export class DocRoom extends DurableObject<Env> {
     const org = SpaceRef.parse(this.id.spaceUri).spaceDid;
     const stream = this.env.GROUP_HOST.get(this.env.GROUP_HOST.idFromName(org));
     this.ctx.waitUntil(
-      stream.follow(org).then(
+      stream.touch().then(
         () => {},
         (err: unknown) =>
           console.warn("[docRoom] keeping group stream open failed", err),

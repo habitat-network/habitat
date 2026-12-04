@@ -246,6 +246,44 @@ describe("Runner", () => {
     await runner.stop();
   });
 
+  it("hands #info frames to onInfo and keeps following", async () => {
+    const server = new FakeServer();
+    const js = new Jetstream({
+      service: "https://pear.test",
+      mode: "spaces",
+      transport: server.transport,
+      reconnect: { base: "1 millis", cap: "5 millis" },
+    });
+    const infos: { name: string; message?: string }[] = [];
+    const db = new Map<string, unknown>();
+    const runner = js.runner(
+      new LexIndexer({ mode: "spaces" }).commit(NOTE, {
+        put: (e) => {
+          db.set(e.uri, e.record);
+        },
+      }),
+      { onInfo: (info) => infos.push(info) },
+    );
+    void runner.replay({ cursor: 0 });
+    await until(() => server.connects.length === 1);
+    server.pushRaw(
+      JSON.stringify({
+        $type: "message",
+        payload: {
+          $type: "network.habitat.space.subscribe#info",
+          name: "FutureCursor",
+          message: "cursor 9 is beyond the next seq 1",
+        },
+      }),
+    );
+    server.push(1, commit(1, "a", "cid-a"));
+    await until(() => db.size === 1);
+    expect(infos).toEqual([
+      { name: "FutureCursor", message: "cursor 9 is beyond the next seq 1" },
+    ]);
+    await runner.stop();
+  });
+
   it("ends the stream on a refusal that reconnecting can't fix", async () => {
     const js = new Jetstream({
       service: "https://pear.test",

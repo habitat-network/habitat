@@ -3,7 +3,7 @@ import { tracing } from "cloudflare:workers";
 import { Effect, Layer, Logger, ManagedRuntime } from "effect";
 import { GroupSnapshots } from "@/server/groupSnapshot";
 import { SpaceReads } from "@/server/spaceReads";
-import { OrgStreams } from "@/server/stream";
+import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { PdsTransport } from "@/server/xrpc/transport";
 import { AppEnv, Database, Habitat, OAuth } from "./services";
@@ -35,7 +35,7 @@ export const XrpcLayer = Xrpc.layer.pipe(
 
 export const IsolateLayer = Layer.mergeAll(
   Database.layer,
-  OrgStreams.layer,
+  GroupHosts.layer,
   XrpcLayer,
 ).pipe(Layer.provideMerge(AppEnv.layer));
 
@@ -79,19 +79,25 @@ export function objectRuntime(env: Env) {
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
       Database.layer,
-      OrgStreams.layer,
+      GroupHosts.layer,
       XrpcLayer,
       ObservabilityLayer,
     ).pipe(Layer.provideMerge(Layer.succeed(AppEnv, env))),
   );
   type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>;
-  return <A, E>(
+  const run = <A, E>(
     name: string,
     effect: Effect.Effect<A, E, Services | RequestServices>,
   ): Promise<A> =>
     runtime.runPromise(
       effect.pipe(Effect.withSpan(name), provideRequestServices),
     );
+  // fork starts a long-lived Effect (a group's stream) on the object's
+  // runtime. It gets no request services: nothing session-scoped may live
+  // as long as it does.
+  const fork = <A, E>(name: string, effect: Effect.Effect<A, E, Services>) =>
+    runtime.runFork(effect.pipe(Effect.withSpan(name)));
+  return Object.assign(run, { fork });
 }
 
 export type ObjectRuntime = ReturnType<typeof objectRuntime>;

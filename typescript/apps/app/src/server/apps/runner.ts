@@ -101,17 +101,15 @@ export async function runApp(
     return page(404, "No app here", "This address doesn't name an app.");
   }
   const db = getDb(env);
-  let app = await appByHost(db, label);
+  const app = await appByHost(db, label);
   if (app) {
-    // Catch the owning group's stream up first (the app may have been
-    // redeployed or deleted through another client while it was idle),
-    // then read the row again.
-    const { followOrg } = await import("../stream");
-    const state = await followOrg(env, app.orgDid).catch((err: unknown) => {
-      console.warn("[apps] following group failed", app?.orgDid, err);
-      return "behind" as const;
+    // Keep the owning group's stream following, so a redeploy or delete
+    // made through another client reaches the apps table. Best effort:
+    // the row as indexed is served either way.
+    const stream = env.GROUP_HOST.get(env.GROUP_HOST.idFromName(app.orgDid));
+    await stream.touch().catch((err: unknown) => {
+      console.warn("[apps] touching group stream failed", app.orgDid, err);
     });
-    if (state === "live") app = await appByHost(db, label);
   }
   if (!app) {
     return page(

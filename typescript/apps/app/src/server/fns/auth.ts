@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
 import { upsertConnectedOrg } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
@@ -14,7 +15,7 @@ import { confirm, ensureInbox } from "@/server/groupWrites";
 import { readGroupProfile, requireGroupAdmin } from "@/server/groups";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
 import { scopeFor, type OAuthAppState } from "@/server/oauth";
-import { OrgStreams } from "@/server/stream";
+import { GroupHosts } from "@/server/hosts/groupHosts";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
 // OAuth client of the Habitat instance: members sign in with their handle
@@ -222,7 +223,7 @@ const connectOrg = Effect.fn("connectOrg")(function* (
   member: string,
 ) {
   const db = yield* Database;
-  const streams = yield* OrgStreams;
+  const hosts = yield* GroupHosts;
   const profile = yield* readGroupProfile(org, org);
   yield* Effect.promise(() =>
     upsertConnectedOrg(db, {
@@ -231,9 +232,7 @@ const connectOrg = Effect.fn("connectOrg")(function* (
       connectedBy: member,
     }),
   );
-  yield* streams
-    .follow(org)
-    .pipe(Effect.catch((e) => Effect.logWarning("following group failed", e)));
+  yield* hosts.touch(org as DidString);
 });
 
 export interface Member {

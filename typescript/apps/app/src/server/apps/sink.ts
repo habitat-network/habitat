@@ -4,7 +4,7 @@ import { getBlobCidString, getBlobSize, type LexMap } from "@atproto/lex";
 import { AtUri, SpaceRef } from "@atproto/syntax";
 import { network } from "api";
 import { Effect } from "effect";
-import type { Domain } from "../stream/domain";
+import type { Domain } from "../index/domain";
 import type { Db } from "@/db";
 import { apps } from "@/db/schema";
 import { hostLabel } from "@/lib/apps";

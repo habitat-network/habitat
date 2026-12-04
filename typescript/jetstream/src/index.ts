@@ -13,6 +13,7 @@ export type {
   JetstreamOptions,
   SnapshotOptions,
   SnapshotPage,
+  StreamInfo,
   SubscribeOptions,
 } from "./Jetstream";
 export type {

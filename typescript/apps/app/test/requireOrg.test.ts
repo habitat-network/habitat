@@ -7,7 +7,7 @@ import { upsertMembershipStatement } from "@/db/memberships";
 import { NotAMember } from "@/server/effect/errors";
 import { CurrentSession, myOrgs, requireOrg } from "@/server/effect/member";
 import { Database, Habitat } from "@/server/effect/services";
-import { OrgStreams } from "@/server/stream";
+import { GroupHosts } from "@/server/hosts/groupHosts";
 import { fakeSpaceReads } from "./fakeSpaceReads";
 
 const ORG = "did:web:org.example";
@@ -39,9 +39,9 @@ function run<A>(
         }),
       ),
       Effect.provideService(
-        OrgStreams,
-        OrgStreams.of({
-          follow: () => Effect.succeed(opts.state),
+        GroupHosts,
+        GroupHosts.of({
+          touch: () => Effect.void,
           awaitRecord: () => Effect.succeed(true),
         }),
       ),
@@ -90,8 +90,10 @@ describe("a removed member of a group this deployment isn't connected to", () =>
     expect(Exit.isSuccess(exit)).toBe(true);
   });
 
-  it("is let in on the synced row when the stream is live", async () => {
+  it("asks pear even when the stream is live, not the synced row", async () => {
+    // Until the group gate enforces from the membership index, the stream
+    // is not trusted to have caught the row up.
     const exit = await run(requireOrg(ORG), { state: "live", pearSpaces: [] });
-    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(Exit.isFailure(exit)).toBe(true);
   });
 });
