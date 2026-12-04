@@ -14,9 +14,6 @@ func (p *PearServer) registerRoutes() {
 		Methods(http.MethodGet)
 	p.router.HandleFunc("/xrpc/network.habitat.repo.uploadBlob", p.UploadBlob)
 
-	// Groups
-	p.router.HandleFunc("/xrpc/network.habitat.group.createGroup", p.CreateGroup)
-
 	// Profiles
 	p.router.HandleFunc("/xrpc/network.habitat.actor.getProfiles", p.GetProfiles).
 		Methods(http.MethodGet)

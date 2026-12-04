@@ -7,7 +7,7 @@ import type * as Preset from "@docusaurus/preset-classic";
 const baseUrl = process.env.BASE_URL ?? "/";
 
 const config: Config = {
-  title: "Habitat API",
+  title: "Habitat Documentation",
   favicon: "img/habitat.ico",
 
   future: {
@@ -122,7 +122,7 @@ const config: Config = {
       respectPrefersColorScheme: true,
     },
     navbar: {
-      title: "Habitat API",
+      title: "Habitat Documentation",
       logo: {
         alt: "Habitat Logo",
         src: "img/habitat.svg",
