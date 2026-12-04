@@ -19,6 +19,7 @@ import { NotAMember, OrgNotConnected } from "@/server/effect/errors";
 import { currentMember, Database } from "@/server/effect/services";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Xrpc } from "@/server/xrpc/client";
+import { catchWhen, isNotFound } from "@/server/xrpc/errors";
 import { spaceRecords } from "@/server/xrpc/records";
 import { requireConnected } from "./connection";
 import { groupRecords } from "./reader";
@@ -138,10 +139,9 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
           .pipe(
             // A credential the group refuses, or a space that's gone:
             // they're no longer a member.
-            Effect.catchTag("HabitatError", (e) =>
-              [403, 404, 410].includes(e.status)
-                ? Effect.succeed(undefined)
-                : Effect.fail(e),
+            catchWhen(
+              (e) => isNotFound(e) || e.status === 403,
+              () => Effect.succeed(undefined),
             ),
           );
         return record

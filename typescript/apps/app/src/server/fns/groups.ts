@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { DidString } from "@atproto/syntax";
 import { org as atgrpLex } from "api";
+import { errorNamed } from "@/server/xrpc/errors";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
@@ -201,7 +202,7 @@ export const acceptInvite = createServerFn({ method: "POST" })
         const did = yield* currentMember;
         yield* joinGroup(did, data.org, data.invite).pipe(
           Effect.mapError((e) =>
-            e._tag === "HabitatError" && e.error === "InvalidInvite"
+            e._tag === "HabitatError" && errorNamed("InvalidInvite")(e)
               ? new BadRequest({
                   message:
                     "This invite was revoked or has expired. Ask the group for a new one.",

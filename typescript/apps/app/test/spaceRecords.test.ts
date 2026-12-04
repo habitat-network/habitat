@@ -3,8 +3,13 @@ import { assert, describe, it } from "@effect/vitest";
 import { org } from "api";
 import { Effect, Layer } from "effect";
 import { Xrpc } from "@/server/xrpc/client";
-import { HabitatError, SessionExpired } from "@/server/xrpc/errors";
-import { ifReadable, spaceRecords } from "@/server/xrpc/records";
+import {
+  catchWhen,
+  HabitatError,
+  isRefusal,
+  SessionExpired,
+} from "@/server/xrpc/errors";
+import { spaceRecords } from "@/server/xrpc/records";
 import { fakeTransport, type FakeRequest } from "./fakeTransport";
 
 // spaceRecords over a fake transport: what each call sends, and how the
@@ -203,7 +208,10 @@ describe("spaceRecords", () => {
   );
 });
 
-describe("ifReadable", () => {
+describe("isRefusal", () => {
+  const ifReadable = <A>(
+    self: Effect.Effect<A, HabitatError | SessionExpired>,
+  ) => self.pipe(catchWhen(isRefusal, () => Effect.succeed(undefined)));
   it.effect(
     "maps a 4xx to undefined and rethrows a 502 and SessionExpired",
     () =>

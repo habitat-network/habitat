@@ -8,7 +8,15 @@ import type {
 import { com, type network, type org } from "api";
 import { Effect } from "effect";
 import type { XrpcClient } from "./client";
-import { type CallError, HabitatError } from "./errors";
+import {
+  catchWhen,
+  type CallError,
+  errorNamed,
+  HabitatError,
+  unless,
+} from "./errors";
+
+export { unless };
 
 // Typed reads and writes of one repo in its spaces, through the generated
 // com.atproto.space.* schemas: a record's collection and shape come from
@@ -105,10 +113,8 @@ export function spaceRecords(
           },
         })
         .pipe(
-          Effect.catchTag("HabitatError", (e) =>
-            e.error === "RecordNotFound"
-              ? Effect.succeed(undefined)
-              : Effect.fail(e),
+          catchWhen(errorNamed("RecordNotFound"), () =>
+            Effect.succeed(undefined),
           ),
         );
       if (!body) return undefined;
@@ -220,32 +226,6 @@ export const createSpace = (
       body: { spaceType, policy: policy as KnownPolicy, skey },
     })
     .pipe(Effect.map((out) => out.space as SpaceRefString));
-
-// ifReadable reads a refused or missing read (any 4xx) as undefined. For
-// display paths only: pear answers a refused read as SpaceNotFound (400),
-// so this can't tell "absent" from "refused". Never use it to decide
-// membership or to delete index rows.
-export const ifReadable = <A>(
-  self: Effect.Effect<A, CallError>,
-): Effect.Effect<A | undefined, CallError> =>
-  self.pipe(
-    Effect.catchTag("HabitatError", (e) =>
-      e.status >= 400 && e.status < 500
-        ? Effect.succeed(undefined)
-        : Effect.fail(e),
-    ),
-  );
-
-// unless reads the host answering with the XRPC error named `error` as
-// success: the outcome the caller asked for (RecordNotFound for a delete).
-export const unless =
-  (error: string) =>
-  (self: Effect.Effect<void, CallError>): Effect.Effect<void, CallError> =>
-    self.pipe(
-      Effect.catchTag("HabitatError", (e) =>
-        e.error === error ? Effect.void : Effect.fail(e),
-      ),
-    );
 
 // allPages follows a listing's cursor to its end, stopping if a host
 // repeats one.

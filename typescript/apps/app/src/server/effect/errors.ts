@@ -1,9 +1,14 @@
 import { Schema } from "effect";
-import { HabitatError, messageOf, SessionExpired } from "@/server/xrpc/errors";
+import {
+  HabitatError,
+  isRefusal,
+  messageOf,
+  SessionExpired,
+} from "@/server/xrpc/errors";
 
 // The expected failures of a call to a PDS or the Habitat instance live with
 // the XRPC client; they are re-exported so the app has one import for errors.
-export { HabitatError, messageOf, SessionExpired };
+export { HabitatError, isRefusal, messageOf, SessionExpired };
 
 // The app's expected failures. Every server function runs as an Effect (see
 // runEffect in ./run.ts), and these are the errors it can fail with: the
@@ -17,16 +22,6 @@ export class NotSignedIn extends Schema.TaggedError<NotSignedIn>()(
   "NotSignedIn",
   {},
 ) {}
-
-// isRefusal reports whether a call to the Habitat instance failed because
-// pear turned the request down (a 4xx: no access, no such space or record,
-// a bad request), which a caller may read as "no" or "absent". An expired
-// session or pear itself failing is not a refusal.
-export function isRefusal(error: unknown): error is HabitatError {
-  return (
-    error instanceof HabitatError && error.status >= 400 && error.status < 500
-  );
-}
 
 // NotAMember: the member asked for a group they don't belong to. A group
 // they can't see looks the same as one that doesn't exist.

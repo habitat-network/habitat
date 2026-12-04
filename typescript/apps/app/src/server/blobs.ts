@@ -3,6 +3,7 @@ import { SpaceRef } from "@atproto/syntax";
 import { com } from "api";
 import { Effect } from "effect";
 import { HabitatError, messageOf } from "./effect/errors";
+import { catchWhen, isNotFound } from "./xrpc/errors";
 import { Xrpc } from "./xrpc/client";
 import { SpaceCredentials } from "./xrpc/credential";
 
@@ -36,10 +37,10 @@ export const readSpaceBlob = Effect.fn("readSpaceBlob")(function* (
   return yield* group
     .call(com.atproto.space.getBlob.main, { params: { space, repo, cid } })
     .pipe(
-      Effect.catchTag("HabitatError", (e) =>
-        e.status === 404 && repo !== authority
-          ? SpaceCredentials.use((c) => c.as(group).getBlob(space, repo, cid))
-          : Effect.fail(e),
+      catchWhen(
+        (e) => isNotFound(e) && repo !== authority,
+        () =>
+          SpaceCredentials.use((c) => c.as(group).getBlob(space, repo, cid)),
       ),
     );
 });

@@ -17,7 +17,12 @@ import {
 } from "internal/spaceSync";
 import { OAuth } from "@/server/effect/services";
 import type { XrpcClient } from "./client";
-import { type CallError, HabitatError, SessionExpired } from "./errors";
+import {
+  type CallError,
+  HabitatError,
+  isUnavailable,
+  SessionExpired,
+} from "./errors";
 import { allPages, type ListedRecord, type SpaceRecords } from "./records";
 
 // The space-credential route: reads made with a space credential the
@@ -236,8 +241,7 @@ function delegationAs(reader: () => XrpcClient) {
                 new CredentialError({
                   space,
                   reason:
-                    cause._tag === "HabitatError" &&
-                    (cause.status === 0 || cause.status >= 500)
+                    cause._tag === "HabitatError" && isUnavailable(cause)
                       ? "Transport"
                       : "NoDelegation",
                   message: cause.message,

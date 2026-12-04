@@ -7,7 +7,7 @@ import { connectedOrgNames } from "@/db";
 import { groupAvatarUrl } from "@/lib/groupAvatar";
 import { Database } from "@/server/effect/services";
 import { Xrpc } from "@/server/xrpc/client";
-import { ifReadable } from "@/server/xrpc/records";
+import { catchWhen, isRefusal } from "@/server/xrpc/errors";
 import { GroupAccess } from "./access";
 import { groupRecords } from "./reader";
 
@@ -35,12 +35,10 @@ export const readAboutRecord = Effect.fn("readAboutRecord")(function* (
   org: DidString,
 ) {
   const records = yield* groupRecords(org, did);
-  return yield* ifReadable(
-    records.get(lex.atgrp.about.main, {
-      space: atgrp.metaSpace(org),
-      rkey: "self",
-    }),
-  );
+  // For display only: a refused read looks like a missing space here.
+  return yield* records
+    .get(lex.atgrp.about.main, { space: atgrp.metaSpace(org), rkey: "self" })
+    .pipe(catchWhen(isRefusal, () => Effect.succeed(undefined)));
 });
 
 // readGroupProfile reads a group's name, description and avatar from its

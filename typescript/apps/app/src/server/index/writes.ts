@@ -4,6 +4,7 @@ import { com } from "api";
 import { Effect } from "effect";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import type { XrpcClient } from "@/server/xrpc/client";
+import { catchWhen, isNotFound } from "@/server/xrpc/errors";
 import { spaceRecords } from "@/server/xrpc/records";
 
 // Writes that return once the group's stream has indexed them, so D1
@@ -49,11 +50,7 @@ export const deleteRecordIndexed = Effect.fn("index.deleteRecord")(function* (
     .call(com.atproto.space.getRecord.main, { params: target })
     .pipe(
       Effect.map(({ uri }) => uri),
-      Effect.catchTag("HabitatError", (e) =>
-        e.status === 404 || e.error === "RecordNotFound"
-          ? Effect.succeed(undefined)
-          : Effect.fail(e),
-      ),
+      catchWhen(isNotFound, () => Effect.succeed(undefined)),
     );
   yield* writer.call(com.atproto.space.deleteRecord.main, { body: target });
   if (!found) return { indexed: true };

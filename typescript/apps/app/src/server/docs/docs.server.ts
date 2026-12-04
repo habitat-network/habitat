@@ -5,7 +5,7 @@ import {
 } from "@atproto/syntax";
 import { network } from "api";
 import { Effect } from "effect";
-import { isRefusal } from "@/server/effect/errors";
+import { catchWhen, errorNamed, isRefusal } from "@/server/xrpc/errors";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace } from "@/server/xrpc/records";
 import { commentsSpaceUri } from "./comments.server";
@@ -61,9 +61,7 @@ const checkRelation = Effect.fn("docs.checkRelation")(function* (
     })
     .pipe(
       Effect.map((res) => res.allowed),
-      Effect.catchTag("HabitatError", (e) =>
-        isRefusal(e) ? Effect.succeed(false) : Effect.fail(e),
-      ),
+      catchWhen(isRefusal, () => Effect.succeed(false)),
     );
 });
 
@@ -145,9 +143,7 @@ export const listUserGrants = Effect.fn("docs.listUserGrants")(function* (
           relationship.listRelations.userRelationView.isTypeOf(r),
         ),
       ),
-      Effect.catchTag("HabitatError", (e) =>
-        e.error === "SpaceNotFound" ? Effect.succeed([]) : Effect.fail(e),
-      ),
+      catchWhen(errorNamed("SpaceNotFound"), () => Effect.succeed([])),
     );
 });
 

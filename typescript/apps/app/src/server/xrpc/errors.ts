@@ -6,7 +6,7 @@ import {
   type XrpcFailure,
 } from "@atproto/lex";
 import type { DidString } from "@atproto/syntax";
-import { Predicate, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 
 // The errors a call to a PDS or a group's host can fail with, and how a
 // failed XRPC call becomes one of them.
@@ -38,6 +38,56 @@ export class HabitatError extends Schema.TaggedError<HabitatError>()(
 ) {}
 
 export type CallError = HabitatError | SessionExpired;
+
+// What a HabitatError means, decided here so call sites don't each read
+// statuses and error names their own way. Use with catchWhen:
+//
+//   read.pipe(catchWhen(isNotFound, () => Effect.succeed(undefined)))
+//
+// Pear answers a read it refuses as 400 SpaceNotFound, the same as a space
+// that isn't there, so nothing here can tell "absent" from "refused" for a
+// space. Never use these to decide membership or to delete index rows.
+
+// isRefusal: the host turned the request down (any 4xx: no access, no such
+// space or record, a bad request). An expired session or the host itself
+// failing is not a refusal.
+export const isRefusal = (e: HabitatError) => e.status >= 400 && e.status < 500;
+
+// isNotFound: the record or blob asked for isn't there.
+export const isNotFound = (e: HabitatError) =>
+  e.status === 404 ||
+  e.status === 410 ||
+  e.error === "RecordNotFound" ||
+  e.error === "BlobNotFound";
+
+// isUnavailable: the host never answered, or failed (5xx).
+export const isUnavailable = (e: HabitatError) =>
+  e.status === 0 || e.status >= 500;
+
+// errorNamed: the host answered with the XRPC error called name.
+export const errorNamed = (name: string) => (e: HabitatError) =>
+  e.error === name;
+
+// catchWhen recovers from the HabitatErrors that when holds for, and leaves
+// every other failure (an expired session included) as it is.
+export const catchWhen =
+  <A2, E2 = never, R2 = never>(
+    when: (e: HabitatError) => boolean,
+    f: (e: HabitatError) => Effect.Effect<A2, E2, R2>,
+  ) =>
+  <A, E, R>(
+    self: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A | A2, E | E2, R | R2> =>
+    Effect.catch(
+      self,
+      (e): Effect.Effect<A2, E | E2, R2> =>
+        e instanceof HabitatError && when(e) ? f(e) : Effect.fail(e),
+    );
+
+// unless reads the host answering with the XRPC error called name as
+// success: the outcome the caller asked for (RecordNotFound for a delete).
+export const unless = (name: string) =>
+  catchWhen(errorNamed(name), () => Effect.void);
 
 // messageOf is an error's message followed by those of its causes, since
 // the OAuth client wraps what actually went wrong (a resolver failing, a

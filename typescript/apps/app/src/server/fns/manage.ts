@@ -6,6 +6,7 @@ import {
   type DidString,
 } from "@atproto/syntax";
 import { com, org as atgrpLex } from "api";
+import { errorNamed } from "@/server/xrpc/errors";
 import { Effect, Schema } from "effect";
 import * as atgrp from "internal/atgrp";
 import { BadRequest } from "@/server/effect/errors";
@@ -129,7 +130,7 @@ export const inviteMember = createServerFn({ method: "POST" })
       if (invited.includes(invitee)) return { id: invitee };
       yield* writeInvite(org, invitee).pipe(
         Effect.mapError((e) =>
-          e._tag === "HabitatError" && e.error === "SpaceNotFound"
+          e._tag === "HabitatError" && errorNamed("SpaceNotFound")(e)
             ? new BadRequest({
                 message:
                   "They can't get group invites yet. Ask them to sign in to Habitat once, then invite them again.",
