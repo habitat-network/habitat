@@ -1,4 +1,9 @@
-import { Predicate, Schema } from "effect";
+import { Schema } from "effect";
+import { HabitatError, messageOf, SessionExpired } from "@/server/xrpc/errors";
+
+// The expected failures of a call to a PDS or the Habitat instance live with
+// the XRPC client; they are re-exported so the app has one import for errors.
+export { HabitatError, messageOf, SessionExpired };
 
 // The app's expected failures. Every server function runs as an Effect (see
 // runEffect in ./run.ts), and these are the errors it can fail with: the
@@ -11,32 +16,6 @@ import { Predicate, Schema } from "effect";
 export class NotSignedIn extends Schema.TaggedError<NotSignedIn>()(
   "NotSignedIn",
   {},
-) {}
-
-// SessionExpired: pear no longer accepts the OAuth session the app holds for
-// `did` (a call came back 401 after the OAuth client's own refresh-and-retry,
-// or the session couldn't be restored at all). When `did` is the signed-in
-// member, the runner signs them out; when it's an org, the org needs
-// reconnecting, which the member's own login has nothing to do with.
-export class SessionExpired extends Schema.TaggedError<SessionExpired>()(
-  "SessionExpired",
-  { did: Schema.String, message: Schema.String },
-) {}
-
-// HabitatError: a call to the Habitat instance failed for any other reason.
-// `status` is the HTTP status (0 when the request never completed) and
-// `error` the XRPC error name, when pear sent one.
-export class HabitatError extends Schema.TaggedError<HabitatError>()(
-  "HabitatError",
-  {
-    nsid: Schema.String,
-    status: Schema.Number,
-    error: Schema.optional(Schema.String),
-    message: Schema.String,
-    // pear's own explanation for a rejected request (the `message` of its
-    // error body), which is written for the person who made the request.
-    detail: Schema.optional(Schema.String),
-  },
 ) {}
 
 // isRefusal reports whether a call to the Habitat instance failed because
@@ -116,20 +95,4 @@ export function userMessage(error: AppError): string {
     case "Redirect":
       return `Redirecting to ${error.to}`;
   }
-}
-
-// messageOf is an error's message followed by those of its causes, since
-// the OAuth client wraps what actually went wrong (a resolver failing, a
-// refused request) in a generic message of its own.
-export function messageOf(cause: unknown): string {
-  const messages: string[] = [];
-  for (let e = cause, depth = 0; e != null && depth < 5; depth++) {
-    const message =
-      Predicate.hasProperty(e, "message") && Predicate.isString(e.message)
-        ? e.message
-        : String(e);
-    if (messages.at(-1) !== message) messages.push(message);
-    e = Predicate.hasProperty(e, "cause") ? e.cause : undefined;
-  }
-  return messages.join(": ");
 }
