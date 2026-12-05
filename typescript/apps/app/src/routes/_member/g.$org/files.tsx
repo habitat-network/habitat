@@ -102,11 +102,27 @@ function FilesPage() {
   const dragging = useWindowDrop((f) => connected && add(f));
   const name = groupLabel(group);
 
+  // open is what double-clicking an item does: a doc opens in the editor,
+  // an upload downloads.
+  const open = (item: Item) => {
+    if (item.kind === "doc") {
+      void navigate({
+        to: "/g/$org/docs/$docId",
+        params: { org, docId: item.id },
+      });
+    } else {
+      window.location.href = downloadUrl(org, item.id);
+    }
+  };
+
   const newDoc = useMutation({
     mutationFn: () => createDoc({ data: { org } }),
     onSuccess: async ({ docId }) => {
       await queryClient.invalidateQueries({ queryKey: ["docs", org] });
-      await navigate({ to: "/g/$org/docs/$docId", params: { org, docId } });
+      await navigate({
+        to: "/g/$org/docs/$docId",
+        params: { org, docId },
+      });
     },
     onError: (e) =>
       toast.add({
@@ -142,7 +158,10 @@ function FilesPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="Files"
-        description={name && `Shared with everyone in ${name}`}
+        description={
+          name &&
+          `Uploads are shared with everyone in ${name}. Documents can have more granular permissions.`
+        }
       >
         <ToggleGroup
           value={[view]}
@@ -229,14 +248,15 @@ function FilesPage() {
                 items={items}
                 selected={selected?.id}
                 onSelect={(id) => setSearch({ selected: id })}
+                onOpen={open}
               />
             </Card>
           ) : (
             <ItemGrid
-              org={org}
               items={items}
               selected={selected?.id}
               onSelect={(id) => setSearch({ selected: id })}
+              onOpen={open}
             />
           )}
           <p className="text-center text-xs text-muted-foreground">
@@ -367,11 +387,13 @@ function ItemTable({
   items,
   selected,
   onSelect,
+  onOpen,
 }: {
   org: string;
   items: Item[];
   selected: string | undefined;
   onSelect: (id: string) => void;
+  onOpen: (item: Item) => void;
 }) {
   return (
     <Table>
@@ -394,6 +416,7 @@ function ItemTable({
             data-state={item.id === selected ? "selected" : undefined}
             className="group cursor-pointer"
             onClick={() => onSelect(item.id)}
+            onDoubleClick={() => onOpen(item)}
           >
             <TableCell className="max-w-0 pl-5">
               <div className="flex min-w-0 items-center gap-3 py-1">
@@ -433,15 +456,15 @@ function ItemTable({
 }
 
 function ItemGrid({
-  org,
   items,
   selected,
   onSelect,
+  onOpen,
 }: {
-  org: string;
   items: Item[];
   selected: string | undefined;
   onSelect: (id: string) => void;
+  onOpen: (item: Item) => void;
 }) {
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3">
@@ -450,10 +473,7 @@ function ItemGrid({
           key={item.id}
           type="button"
           onClick={() => onSelect(item.id)}
-          onDoubleClick={() => {
-            if (item.kind === "file")
-              window.location.href = downloadUrl(org, item.id);
-          }}
+          onDoubleClick={() => onOpen(item)}
           className={cn(
             "flex flex-col items-center gap-3 rounded-xl border p-4 text-center hover:bg-muted/50",
             item.id === selected && "border-primary bg-primary/5",

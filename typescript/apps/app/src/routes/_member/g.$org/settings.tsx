@@ -103,9 +103,9 @@ function GroupProfileCard({
     <form onSubmit={handleSubmit((v) => save.mutate(v))}>
       <Card>
         <CardHeader>
-          <CardTitle>Profile</CardTitle>
           <CardDescription>
-            What people see when they look the group up.
+            This is your group's profile describing who you are and the purpose
+            of your group. Customize it here!
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

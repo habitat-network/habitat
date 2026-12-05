@@ -58,6 +58,7 @@ function CreateGroupPage() {
   const { clientName, clientUri, logoUri, creator, creatorFixed, form, error } =
     Route.useLoaderData();
   const [submitting, setSubmitting] = useState(false);
+  const [handle] = useState("");
   const client = clientName || clientUri;
   const errorFor = (field: string) =>
     error && error.field === field ? [error] : undefined;
@@ -66,10 +67,20 @@ function CreateGroupPage() {
     <div className="flex w-full max-w-md flex-col gap-4">
       <div className="flex items-center gap-2">
         {logoUri && <img src={logoUri} alt="" className="h-8 w-8 rounded" />}
-        <p className="font-medium">{client} wants to create a group</p>
+        <p className="font-medium">
+          {client} wants to create an Atmosphere Group
+        </p>
       </div>
       <p className="text-sm text-muted-foreground">
-        You'll be its admin. Sign in with your own account to continue.
+        Habitat uses the{" "}
+        <a
+          href="https://www.atmospheregroups.org/"
+          className="underline underline-offset-2 hover:text-foreground"
+        >
+          Atmosphere Groups standard
+        </a>{" "}
+        to host your group and manages members and access. You can move to
+        another provider at any time.
       </p>
       <form
         method="POST"
@@ -106,7 +117,10 @@ function CreateGroupPage() {
               <FieldError errors={errorFor("handle")} />
             ) : (
               <FieldDescription>
-                Letters, digits and dashes. It's part of the group's address.
+                Letters, digits and dashes. This shows up as{" "}
+                <span className="whitespace-nowrap">
+                  {handle.trim() || "my-group"}.id.habitat.network
+                </span>
               </FieldDescription>
             )}
           </Field>
@@ -120,6 +134,9 @@ function CreateGroupPage() {
           </Field>
           <Field data-invalid={!!errorFor("creator")}>
             <FieldLabel htmlFor="creator">Your handle</FieldLabel>
+            <p className="text-sm text-muted-foreground">
+              You'll be the group's admin. Sign in with your AT Protocol handle.
+            </p>
             <Input
               id="creator"
               name="creator"
