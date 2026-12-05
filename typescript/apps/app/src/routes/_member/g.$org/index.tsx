@@ -1,5 +1,6 @@
 import {
   useMutation,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -28,6 +29,7 @@ import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { mcpServerDisplay, sortMcpServers } from "@/lib/mcpConnectors";
 import { McpConnectCard } from "@/components/mcp/McpConnectCard";
 import { mcpServersQuery, orgMcpUrlQuery } from "@/lib/queries/mcp";
+import { groupHasContentQuery } from "@/lib/queries/groups";
 import { SearchBar } from "@/components/search/SearchBar";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
 import { connectMcpServer, type McpServerView } from "@/server/fns/mcp";
@@ -55,6 +57,12 @@ function HomePage() {
   const servers = sortMcpServers(data);
   const unconnected = servers.filter((s) => !s.connected);
   const allConnected = servers.length > 0 && unconnected.length === 0;
+  // Search covers docs, uploads and connected MCP servers; with none of
+  // those, say so. The content check doesn't hold up the page: until it
+  // answers, the placeholder stays the default.
+  const { data: hasContent } = useQuery(groupHasContentQuery({ org }));
+  const nothingToSearch =
+    hasContent === false && !servers.some((s) => s.connected);
   // Controlled state: the collapse is open when the user last toggled it,
   // or by default when servers are pending or unconnected, and closed when
   // everything is connected.
@@ -109,6 +117,9 @@ function HomePage() {
           about using Habitat for work.{" "}
         </p>
         <SearchBar
+          placeholder={
+            nothingToSearch ? "You have nothing to search!" : undefined
+          }
           onSearch={(q) =>
             void navigate({
               to: "/g/$org/search",
