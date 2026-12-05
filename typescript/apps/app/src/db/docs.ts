@@ -112,12 +112,16 @@ function toSummary(r: typeof docs.$inferSelect): DocSummary {
 //
 // Each join matches at most one row (both are keyed by their table's
 // primary key), so a doc reachable both ways still appears once.
+//
+// limit caps how many docs come back; anyDocFor uses it to ask only
+// whether there is one.
 export async function docsFor(
   db: Db,
   subjectDid: string,
   orgDid?: string,
+  limit?: number,
 ): Promise<DocSummary[]> {
-  const rows = await db
+  const q = db
     .select({
       spaceUri: docs.spaceUri,
       docId: docs.docId,
@@ -153,8 +157,19 @@ export async function docsFor(
         or(isNotNull(docAccess.spaceUri), isNotNull(docOrgAccess.spaceUri)),
       ),
     )
-    .orderBy(desc(docs.updatedAt));
+    .orderBy(desc(docs.updatedAt))
+    .$dynamic();
+  const rows = await (limit === undefined ? q : q.limit(limit));
   return rows.map(toSummary);
+}
+
+// anyDocFor says whether docsFor would list at least one doc.
+export async function anyDocFor(
+  db: Db,
+  subjectDid: string,
+  orgDid?: string,
+): Promise<boolean> {
+  return (await docsFor(db, subjectDid, orgDid, 1)).length > 0;
 }
 
 // upsertDocAccess records or updates a live grant, keyed by

@@ -18,7 +18,7 @@ import {
 } from "@/server/group/access";
 import { disconnectGroup } from "@/server/group/connection";
 import { GroupHosts } from "@/server/hosts/groupHosts";
-import { deleteOrgIndex } from "@/db";
+import { anyDocFor, anyFileForOrg, deleteOrgIndex } from "@/db";
 import { enterOrg, myOrgs, refreshMemberships } from "@/server/group/gate";
 import {
   getProfiles,
@@ -150,6 +150,25 @@ export const getGroupMemberCount = createServerFn({ method: "GET" })
       return yield* roster(did, org).pipe(
         Effect.map((members) => members.length),
       );
+    }),
+  );
+
+// hasGroupContent says whether the group has anything of its own to
+// search: a doc the member can reach, or an upload. Home uses it to say
+// when there's nothing; it reads at most one row of each, without the
+// profiles listDocs and listFiles look up.
+export const hasGroupContent = createServerFn({ method: "GET" })
+  .validator(orgInput())
+  .handler(
+    orgFn("groups.hasContent", function* ({ did, org }) {
+      const [doc, file] = yield* Effect.all(
+        [
+          query((db) => anyDocFor(db, did, org)),
+          query((db) => anyFileForOrg(db, org)),
+        ],
+        { concurrency: "unbounded" },
+      );
+      return doc || file;
     }),
   );
 

@@ -1,5 +1,6 @@
 import {
   useMutation,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -28,6 +29,7 @@ import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { mcpServerDisplay, sortMcpServers } from "@/lib/mcpConnectors";
 import { McpConnectCard } from "@/components/mcp/McpConnectCard";
 import { mcpServersQuery, orgMcpUrlQuery } from "@/lib/queries/mcp";
+import { groupHasContentQuery } from "@/lib/queries/groups";
 import { SearchBar } from "@/components/search/SearchBar";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
 import { connectMcpServer, type McpServerView } from "@/server/fns/mcp";
@@ -56,8 +58,11 @@ function HomePage() {
   const unconnected = servers.filter((s) => !s.connected);
   const allConnected = servers.length > 0 && unconnected.length === 0;
   // Search covers docs, uploads and connected MCP servers; with none of
-  // those, point the person at adding some instead.
-  const nothingToSearch = !hasFiles && !servers.some((s) => s.connected);
+  // those, say so. The content check doesn't hold up the page: until it
+  // answers, the placeholder stays the default.
+  const { data: hasContent } = useQuery(groupHasContentQuery({ org }));
+  const nothingToSearch =
+    hasContent === false && !servers.some((s) => s.connected);
   // Controlled state: the collapse is open when the user last toggled it,
   // or by default when servers are pending or unconnected, and closed when
   // everything is connected.
@@ -123,32 +128,29 @@ function HomePage() {
             })
           }
         />
-        {/* Next step under the search bar: start the first doc, or go to
-            the group's files once there are any. */}
+        {/* Next steps under the search bar: start a doc, or go to the
+            group's files. */}
         <Card size="sm" className="px-2">
-          {hasFiles ? (
-            <Button
-              variant="ghost"
-              className="w-full justify-between"
-              render={<Link to="/g/$org/files" params={{ org }} />}
-            >
-              Go to files
-              <p className="text-sm text-muted-foreground">
-                A shared drive for collaborative documents and shared context.
-              </p>
-              <ArrowRight />
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              className="w-full justify-between"
-              disabled={!group.connected || newDoc.isPending}
-              onClick={() => newDoc.mutate()}
-            >
-              Create a document
-              <ArrowRight />
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            className="w-full justify-between"
+            render={<Link to="/g/$org/files" params={{ org }} />}
+          >
+            Go to files
+            <p className="text-sm text-muted-foreground">
+              A shared drive for collaborative documents and shared context.
+            </p>
+            <ArrowRight />
+          </Button>
+          <Button
+            variant="ghost"
+            className="w-full justify-between"
+            disabled={newDoc.isPending}
+            onClick={() => newDoc.mutate()}
+          >
+            Create a document
+            <ArrowRight />
+          </Button>
         </Card>
         <Card size="sm">
           <Collapsible open={open} onOpenChange={setUserOpen} className="px-2">

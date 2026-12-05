@@ -4,6 +4,7 @@ import {
   getGroup,
   getGroupMemberCount,
   getMyGroupProfile,
+  hasGroupContent,
   listMyGroups,
   listMyInvites,
 } from "@/server/fns/groups";
@@ -27,6 +28,10 @@ export const groupQuery = serverFnQueryOptions(getGroup, {
 export const groupMemberCountQuery = serverFnQueryOptions(getGroupMemberCount, {
   queryKey: ({ org }) => ["group", org, "memberCount"],
   staleTime: FIVE_MINUTES_MS,
+});
+
+export const groupHasContentQuery = serverFnQueryOptions(hasGroupContent, {
+  queryKey: ({ org }) => ["group", org, "hasContent"],
 });
 
 export const myInvitesQuery = queryOptions({
