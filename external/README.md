@@ -10,5 +10,6 @@ Git submodules of external repositories that are relevant to Habitat, kept here 
 | `jetstream-spaces/` | https://github.com/bluesky-social/jetstream-spaces | Full-network archive, replay, and streaming service for atproto spaces, relevant to the firehose syncing done by `sap` and the space stream in `internal/spacestream`. |
 | `atproto/` | https://github.com/bluesky-social/atproto (`main` branch) | atproto source, used as a reference for the permissioned-data work. |
 | `group-host/` | https://github.com/bluesky-social/group-host | A reference group host (Rust) implementing the Atmosphere Groups spec and atproto spaces; used to cross-reference group, permission, and space behavior implemented in `internal/atgrp` and `internal/spaces`. |
+| `onyx/` | https://github.com/onyx-dot-app/onyx | Onyx source, used as a reference for its connectors architecture (`backend/onyx/connectors`) when designing bridges from external systems into group spaces. Content under its `ee` directories is not MIT licensed: reference the MIT interfaces and data model only. |
 
 Initialize with `git submodule update --init --recursive`.

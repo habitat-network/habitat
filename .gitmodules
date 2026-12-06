@@ -17,3 +17,6 @@
 [submodule "external/jetstream-spaces"]
 	path = external/jetstream-spaces
 	url = https://github.com/bluesky-social/jetstream-spaces
+[submodule "external/onyx"]
+	path = external/onyx
+	url = https://github.com/onyx-dot-app/onyx
