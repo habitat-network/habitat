@@ -21,7 +21,7 @@ To do that, Habitat has to know which group member an external identity
    their own schedule, apart from content.
 3. Each connector picks the space policy that fits the semantics of its data.
 4. External identities map to member DIDs through records and attestations.
-5. A durable job runner for crawl, prune and permission sync.
+5. A durable job runner (River) for crawl, prune and permission sync.
 6. Bridged records appear in the existing sync stream and search with no
    special casing.
 
@@ -451,23 +451,51 @@ where we differ:
 
 ### Jobs
 
-New package `internal/jobs`: a small durable queue on the existing database,
-generalising the `space_repo_updates` outbox.
+Use **River** (`github.com/riverqueue/river`), a Go job queue that stores
+jobs in the application's own database. A thin package `internal/jobs` wraps
+it so the rest of pear registers handlers by kind and does not import River
+directly.
 
-- One table `jobs`: `id`, `kind`, `key` (unique while queued or running, for
-  de-duplication), `group_key` (serialises jobs that share it), `payload`,
-  `run_at`, `attempts`, `leased_until`, `last_error`, `state`.
-- Workers claim with a lease (`FOR UPDATE SKIP LOCKED` on Postgres; a
-  single-writer update on SQLite), heartbeat to extend it, and retry with
-  exponential backoff. A handler can return "snooze until T" for a source
-  rate limit (`Retry-After`), which does not count as an attempt.
-- Handlers are registered by kind. A scheduler loop enqueues what is due.
-- Runs in pear's errgroup by default. `pear run bridge-worker` runs workers
-  alone, so crawling can move to its own process without code changes.
+What River gives us that the design needs:
 
-Why not an existing library: River and similar are Postgres-only and pear
-must also run on SQLite. Temporal and similar add a service to operate. The
-needed surface is small and the repo already has the pattern.
+- Durable jobs with leases, retries with backoff, and a rescuer for jobs
+  whose worker died.
+- **Unique jobs**, for de-duplication (one `bridge.access` per connection).
+- **Snooze**, for a source rate limit (`Retry-After`), without spending an
+  attempt.
+- **Periodic jobs** with leader election, so the schedule runs once however
+  many pear processes there are.
+- **Enqueue inside the caller's transaction**, so "link written" and
+  "`bridge.resolve` enqueued" commit together.
+- Queues with their own concurrency, so access jobs are not starved by a
+  backfill.
+
+What we add on top: per-connection serialisation (one access or content job
+per connection at a time, access first), which River does not do natively.
+The handler takes a Postgres advisory lock on the connection id and snoozes
+if it is held.
+
+Workers run in pear's errgroup by default. `pear run bridge-worker` runs
+workers alone, so crawling can move to its own process without code changes.
+
+Onyx, for comparison, uses Celery with a Redis broker: a beat process
+enqueues "check for X" tasks every 15-30 seconds, several worker pools
+(`light`, `heavy`, `docfetching`, ...) run them, Redis holds locks and
+fences, and Postgres holds attempt rows. We get the same roles from River
+with no broker and no second datastore.
+
+**Database.** River's Postgres driver is the mature one. It also publishes a
+SQLite driver, so this design does not depend on removing SQLite from pear.
+If SQLite is removed (a separate decision and a separate change), the bridge
+gets simpler in three places: one migration set instead of two, advisory
+locks and `SKIP LOCKED` without a fallback, and no dialect branches in the
+engine's queries. While SQLite stays, the builder must confirm the SQLite
+driver supports unique jobs and periodic jobs before relying on them, and
+the per-connection lock needs a table-based fallback.
+
+Alternatives not chosen: a hand-rolled queue generalising
+`space_repo_updates` (we would rebuild what River has), and Temporal or
+similar (a service to operate).
 
 | Job kind | Does | Default cadence |
 | --- | --- | --- |
@@ -555,7 +583,8 @@ Each phase is its own plan.
 ## Left to the builder
 
 - Exact Go type names and package split under `internal/bridge`.
-- The SQLite claim strategy in `internal/jobs`.
+- How River's transactions are joined to GORM's (`riverdatabasesql` over the
+  same `*sql.DB`), and where River's own migrations sit beside goose.
 - How `Lifecycle.SetPolicy` is opened up for policy-kind changes.
 - Whether group-owned `memberspace` and `relationspace` spaces are created
   through `spacepolicy.Lifecycle` directly or through a new trusted method on
