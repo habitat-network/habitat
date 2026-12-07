@@ -44,3 +44,15 @@ test("adopting lists the three hosting options and no pricing", () => {
 test("architecture page is gone", () => {
   assert.ok(!fs.existsSync(path.join(DOCS, "architecture.mdx")));
 });
+
+test("protocol page states the mapping and links the standards", () => {
+  const t = read("protocol/atproto-developers.mdx");
+  for (const s of [
+    "https://atproto.com/docs",
+    "https://www.atmospheregroups.org",
+    "0016-permissioned-data",
+    "network.habitat.relationship",
+    "| Habitat |",
+  ])
+    assert.ok(t.includes(s), s);
+});
