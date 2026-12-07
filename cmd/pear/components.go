@@ -23,6 +23,7 @@ import (
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/login"
@@ -439,6 +440,13 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 	repoUpdates := repoupdate.New(spacesStore, defaultDir, hive, repoUpdateClient)
 
+	// Durable background jobs, kept in pear's database. Register each job's
+	// worker here with jobs.WithWorker.
+	jobQueue, err := jobs.New(database)
+	if err != nil {
+		return nil, fmt.Errorf("setup job queue: %w", err)
+	}
+
 	app := pearapp.New(
 		database,
 		domain,
@@ -481,6 +489,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		spaceEvents,
 		remoteSync,
 		repoUpdates,
+		jobQueue,
 	)
 	if cmd.Bool(fInsecureWebhooks) {
 		// Webhook endpoints are reached like any other address, so a test bed's

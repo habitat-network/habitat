@@ -1,0 +1,100 @@
+package jobs
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/riverqueue/river"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/keyval/keyvaltest"
+)
+
+type pingArgs struct {
+	Name string `json:"name"`
+}
+
+func (pingArgs) Kind() string { return "jobs_test_ping" }
+
+// pingWorker reports the name of each job it works on worked.
+type pingWorker struct {
+	river.WorkerDefaults[pingArgs]
+	worked chan string
+}
+
+func (w *pingWorker) Work(_ context.Context, job *river.Job[pingArgs]) error {
+	w.worked <- job.Args.Name
+	return nil
+}
+
+func TestQueueSQLite(t *testing.T) {
+	testQueue(t, testutil.NewDB(t))
+}
+
+func TestQueuePostgres(t *testing.T) {
+	testQueue(t, keyvaltest.NewDB(t))
+}
+
+// testQueue checks that a job inserted in a GORM transaction is worked once
+// the transaction commits, and never if it rolls back.
+func testQueue(t *testing.T, gdb *gorm.DB) {
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+	// Migrating again is a no-op.
+	require.NoError(t, Migrate(ctx, gdb))
+
+	worker := &pingWorker{worked: make(chan string, 10)}
+	q, err := New(gdb, WithWorker(worker), WithPollInterval(200*time.Millisecond))
+	require.NoError(t, err)
+
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- q.Run(runCtx) }()
+	t.Cleanup(func() {
+		stop()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+
+	err = gdb.Transaction(func(tx *gorm.DB) error {
+		_, err := q.InsertTx(ctx, tx, pingArgs{Name: "rolled back"}, nil)
+		require.NoError(t, err)
+		return gorm.ErrInvalidTransaction
+	})
+	require.ErrorIs(t, err, gorm.ErrInvalidTransaction)
+
+	require.NoError(t, gdb.Transaction(func(tx *gorm.DB) error {
+		_, err := q.InsertTx(ctx, tx, pingArgs{Name: "committed"}, nil)
+		return err
+	}))
+
+	select {
+	case name := <-worker.worked:
+		require.Equal(t, "committed", name)
+	case <-time.After(10 * time.Second):
+		t.Fatal("committed job was not worked")
+	}
+	// The rolled back job was never inserted.
+	jobs, err := q.Client().JobList(ctx, river.NewJobListParams())
+	require.NoError(t, err)
+	require.Len(t, jobs.Jobs, 1)
+}
+
+func TestInsertTxOutsideTransaction(t *testing.T) {
+	gdb := testutil.NewDB(t)
+	require.NoError(t, Migrate(t.Context(), gdb))
+	q, err := New(gdb, WithWorker(&pingWorker{}))
+	require.NoError(t, err)
+	_, err = q.InsertTx(t.Context(), gdb, pingArgs{}, nil)
+	require.Error(t, err)
+}
+
+func TestRunWithoutWorkersWaits(t *testing.T) {
+	q, err := New(testutil.NewDB(t))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, q.Run(ctx), context.Canceled)
+}
