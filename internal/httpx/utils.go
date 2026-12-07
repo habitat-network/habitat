@@ -27,6 +27,9 @@ func WriteJSON(ctx context.Context, w http.ResponseWriter, v any) {
 	}
 }
 
+// WriteError writes an XRPC error body with the given status. A lexicon's
+// *NotFound errors (RecordNotFound, SpaceNotFound, ...) are 400s: 404 is
+// reserved for an XRPC method this host doesn't serve.
 func WriteError(ctx context.Context, w http.ResponseWriter, name string, msg string, code int) {
 	w.WriteHeader(code)
 	WriteJSON(ctx, w, atclient.ErrorBody{Name: name, Message: msg})
@@ -44,12 +47,12 @@ func WriteSpaceNotFound(ctx context.Context, w http.ResponseWriter, err error) {
 
 func WriteRepoNotFound(ctx context.Context, w http.ResponseWriter, err error) {
 	slog.WarnContext(ctx, "repo not found", "err", err)
-	WriteError(ctx, w, "RepoNotFound", "" /* msg */, http.StatusNotFound)
+	WriteError(ctx, w, "RepoNotFound", "" /* msg */, http.StatusBadRequest)
 }
 
 func WriteRecordNotFound(ctx context.Context, w http.ResponseWriter, err error) {
 	slog.WarnContext(ctx, "record not found", "err", err)
-	WriteError(ctx, w, "RecordNotFound", "" /* msg */, http.StatusNotFound)
+	WriteError(ctx, w, "RecordNotFound", "" /* msg */, http.StatusBadRequest)
 }
 
 func WriteRecordAlreadyExists(ctx context.Context, w http.ResponseWriter, err error) {

@@ -289,7 +289,7 @@ func TestServer_GroupSessionReads(t *testing.T) {
 		recordCode, recordErr := read(t, ts.Server.GetRecord, record)
 		blobCode, blobErr := read(t, ts.Server.GetBlob, blob)
 		if recordCode == http.StatusOK {
-			require.Equal(t, http.StatusNotFound, blobCode)
+			require.Equal(t, http.StatusBadRequest, blobCode)
 			require.Equal(t, "BlobNotFound", blobErr)
 			return true
 		}

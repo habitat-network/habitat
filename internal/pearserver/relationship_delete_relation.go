@@ -36,7 +36,7 @@ func (p *PearServer) DeleteRelation(w http.ResponseWriter, r *http.Request) {
 	err = p.permStore.DeleteRelation(ctx, uri)
 	if errors.Is(err, perms.ErrRelationNotFound) {
 		slog.WarnContext(ctx, "relation not found", "err", err)
-		httpx.WriteError(ctx, w, "RelationNotFound", "", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "RelationNotFound", "", http.StatusBadRequest)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("delete relation: %w", err))

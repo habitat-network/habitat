@@ -168,7 +168,7 @@ func TestServerLlmConnectionsAdminFlow(t *testing.T) {
 		habitat.NetworkHabitatLlmRemoveConnectionInput{Org: orgDID, Id: "gpt"},
 		&none,
 	))
-	require.Equal(t, http.StatusNotFound, client.Procedure(
+	require.Equal(t, http.StatusBadRequest, client.Procedure(
 		ts.Server.RemoveLlmConnection,
 		habitat.NetworkHabitatLlmRemoveConnectionInput{Org: orgDID, Id: "gpt"},
 		&none,

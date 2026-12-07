@@ -53,12 +53,15 @@ export type CallError = HabitatError | SessionExpired;
 // failing is not a refusal.
 export const isRefusal = (e: HabitatError) => e.status >= 400 && e.status < 500;
 
-// isNotFound: the record or blob asked for isn't there.
+// isNotFound: the record, blob or repo asked for isn't there. Pear answers
+// these as 400 with the error's name (404 means no such method), so the name
+// is what counts; a 404 or 410 is kept for other hosts, such as PDSes.
 export const isNotFound = (e: HabitatError) =>
   e.status === 404 ||
   e.status === 410 ||
   e.error === "RecordNotFound" ||
-  e.error === "BlobNotFound";
+  e.error === "BlobNotFound" ||
+  e.error === "RepoNotFound";
 
 // isUnavailable: the host never answered, or failed (5xx).
 export const isUnavailable = (e: HabitatError) =>

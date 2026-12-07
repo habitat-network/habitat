@@ -46,10 +46,10 @@ func (p *PearServer) DisconnectServer(w http.ResponseWriter, r *http.Request) {
 		mcpgateway.ServerName(input.Id),
 	)
 	if errors.Is(err, mcpgateway.ErrNotConnected) {
-		httpx.WriteError(ctx, w, "NotFound", "not connected to mcp server", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "NotFound", "not connected to mcp server", http.StatusBadRequest)
 		return
 	} else if errors.Is(err, mcpgateway.ErrServerNotFound) {
-		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusBadRequest)
 		return
 	} else if errors.Is(err, mcpgateway.ErrManualServer) {
 		httpx.WriteInvalidRequest(ctx, w, "disconnect from mcp server", err)
