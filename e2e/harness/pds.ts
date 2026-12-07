@@ -50,6 +50,9 @@ export const PDS_ACCOUNTS = {
     handle: `frank.${PDS_HANDLE_DOMAIN}`,
     password: "frank-e2e-password",
   },
+  // tests/jetstream-spaces.spec.ts: creates a group and lends jetstream-spaces
+  // read access to it.
+  ivy: { handle: `ivy.${PDS_HANDLE_DOMAIN}`, password: "ivy-e2e-password" },
 } as const;
 
 export type PdsAccountName = keyof typeof PDS_ACCOUNTS;
@@ -169,4 +172,33 @@ function xrpc(base: string, nsid: string, body: unknown, token?: string) {
     },
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * A delegation token from the account's PDS
+ * (com.atproto.space.getDelegationToken): its statement that a syncer may
+ * read `space` on its behalf, which the space's host exchanges for a space
+ * credential. Signs in with the account's password, as an app would with
+ * its saved session.
+ */
+export async function pdsDelegationToken(
+  address: string,
+  account: Pick<PdsAccount, "handle" | "password">,
+  space: string,
+): Promise<string> {
+  const base = `http://${address}`;
+  const session = await xrpc(base, "com.atproto.server.createSession", {
+    identifier: account.handle,
+    password: account.password,
+  });
+  if (!session.ok)
+    throw new Error(`createSession ${session.status}: ${await session.text()}`);
+  const { accessJwt } = (await session.json()) as { accessJwt: string };
+  const res = await fetch(
+    `${base}/xrpc/com.atproto.space.getDelegationToken?${new URLSearchParams({ space })}`,
+    { headers: { authorization: `Bearer ${accessJwt}` } },
+  );
+  if (!res.ok)
+    throw new Error(`getDelegationToken ${res.status}: ${await res.text()}`);
+  return ((await res.json()) as { token: string }).token;
 }

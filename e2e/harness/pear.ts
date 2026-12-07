@@ -75,6 +75,11 @@ export interface PearInstance {
    * (harness/lexicons.ts).
    */
   plcAddress?: string;
+  /**
+   * host:port of jetstream-spaces' private listener (compose test bed only):
+   * its app control socket and event stream. See harness/jetstreamSpaces.ts.
+   */
+  jetstreamSpacesAddress?: string;
   stop(): Promise<void>;
 }
 
@@ -108,7 +113,8 @@ ${site} {
  *  - PEAR_ADDRESS + PEAR_TLS_ADDRESS  use an already-running pear and proxy
  *                                     whose domain is PEAR_DOMAIN (nothing is
  *                                     started or stopped); add PDS_ADDRESS
- *                                     for its PDS
+ *                                     for its PDS and JETSTREAM_SPACES_ADDRESS
+ *                                     for jetstream-spaces
 
  *  - PEAR_BINARY=<path>               run a locally built pear binary and the
  *                                     caddy on PATH (CADDY_BIN to override);
@@ -128,6 +134,7 @@ export async function startPear(): Promise<PearInstance> {
       tlsAddress: process.env.PEAR_TLS_ADDRESS,
       pdsAddress: process.env.PDS_ADDRESS,
       plcAddress: process.env.PLC_ADDRESS,
+      jetstreamSpacesAddress: process.env.JETSTREAM_SPACES_ADDRESS,
       stop: async () => {},
     };
   }
@@ -164,11 +171,15 @@ async function startCompose(): Promise<PearInstance> {
       Wait.forHttp("/oauth/client-metadata.json", 5181).forStatusCode(200),
     )
     .withWaitStrategy("caddy-1", Wait.forListeningPorts())
+    .withWaitStrategy(
+      "jetstream-spaces-1",
+      Wait.forHttp("/xrpc/network.bsky.jetstream.spaces.getStatus", 3002),
+    )
     // The first run also builds the PLC directory and pulls the PDS image.
     .withStartupTimeout(180_000);
   let started: StartedDockerComposeEnvironment;
   try {
-    started = await environment.up(["pear", "caddy"]);
+    started = await environment.up(["pear", "caddy", "jetstream-spaces"]);
   } catch (err) {
     // `up` leaves what it started behind when it fails.
     try {
@@ -186,12 +197,14 @@ async function startCompose(): Promise<PearInstance> {
   const caddy = started.getContainer("caddy-1");
   const pds = started.getContainer("pds-1");
   const plc = started.getContainer("plc-1");
+  const jetstreamSpaces = started.getContainer("jetstream-spaces-1");
   return {
     address: `${pear.getHost()}:${pear.getMappedPort(8000)}`,
     tlsAddress: `${caddy.getHost()}:${caddy.getMappedPort(443)}`,
     app: true,
     pdsAddress: `${pds.getHost()}:${pds.getMappedPort(3000)}`,
     plcAddress: `${plc.getHost()}:${plc.getMappedPort(2582)}`,
+    jetstreamSpacesAddress: `${jetstreamSpaces.getHost()}:${jetstreamSpaces.getMappedPort(3002)}`,
     stop: async () => {
       // E2E_PEAR_LOGS=1 prints pear's logs; a comma-separated list of service
       // names (e.g. "pear,pds,plc") prints those. (Container.logs() follows the
