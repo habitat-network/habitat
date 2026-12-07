@@ -42,13 +42,13 @@ func TestUIServesJobs(t *testing.T) {
 
 	res, err := http.Get(srv.URL + "/riverui/")
 	require.NoError(t, err)
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Contains(t, res.Header.Get("Content-Type"), "text/html")
 
 	res, err = http.Get(srv.URL + "/riverui/api/jobs?state=available")
 	require.NoError(t, err)
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	var list struct {
 		Data []struct {
@@ -66,6 +66,6 @@ func TestUIServesJobs(t *testing.T) {
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	res, err = http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	require.Equal(t, http.StatusForbidden, res.StatusCode)
 }
