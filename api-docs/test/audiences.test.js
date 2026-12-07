@@ -106,3 +106,11 @@ test("data model pages teach the shared-state rule with both examples", () => {
   assert.ok(c.includes("network.habitat.docs.crdt"));
   assert.ok(c.includes("network.habitat.docs.comment"));
 });
+
+test("landing page routes the three audiences", () => {
+  const t = read("habitat.mdx");
+  assert.ok(t.includes("evaluate/why-habitat"));
+  assert.ok(t.includes("?audience=build"));
+  assert.ok(t.includes("?audience=protocol"));
+  assert.ok(t.split(/\s+/).length < 300, "router stays short");
+});

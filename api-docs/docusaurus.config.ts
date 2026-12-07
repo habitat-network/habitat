@@ -20,6 +20,7 @@ const config: Config = {
   organizationName: "habitat",
   projectName: "habitat",
 
+  clientModules: ["./src/clientModules/audienceTab.js"],
   onBrokenLinks: "throw",
   onBrokenAnchors: "throw",
 
