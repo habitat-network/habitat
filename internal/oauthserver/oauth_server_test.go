@@ -866,7 +866,7 @@ func TestValidateWithScopeChecking(t *testing.T) {
 // metadata is fetched from a published client metadata document, and a
 // localhost development client whose metadata the server synthesizes from the
 // client_id itself, see localhost.go) and one confidential client that signs
-// client assertions (private_key_jwt), the way sap authenticates to pear.
+// client assertions (private_key_jwt).
 func TestIndigoClientApp(t *testing.T) {
 	t.Run("client metadata document", func(t *testing.T) {
 		runIndigoClientAppFlow(t, func(clientAppURL string) oauth.ClientConfig {

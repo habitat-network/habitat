@@ -294,8 +294,7 @@ export class DocRoom extends DurableObject<Env> {
   // that's what lets this object be evicted from memory between edits while
   // an editor's tab sits open, instead of being billed Durable Object
   // "duration" continuously for as long as the connection is held — the
-  // same wall-clock-not-CPU-time cost that made SapChannel's WebSocket to
-  // sap expensive. The
+  // same wall-clock-not-CPU-time cost a long-held outbound WebSocket has. The
   // Worker route that forwards here (src/routes/ws.$docId.ts) has already
   // done the auth/access check and set these two headers; DocRoom itself
   // has no ACL.
