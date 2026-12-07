@@ -23,6 +23,7 @@ import (
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/login"
@@ -257,7 +258,18 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		notifiers = append(notifiers, searchIndexer)
 	}
 
-	spacesStore := spaces.NewStore(database.WithContext(ctx), notifiers, hive)
+	// Durable background jobs, kept in pear's database. Each job's worker is
+	// registered below with jobs.AddWorker, once what it uses is built.
+	jobQueue, err := jobs.New(database)
+	if err != nil {
+		return nil, fmt.Errorf("setup job queue: %w", err)
+	}
+
+	// A write to a space hosted elsewhere queues a notifyRepoUpdate job for
+	// the space's authority in the write's transaction.
+	spacesStore := spaces.NewStore(
+		database.WithContext(ctx), notifiers, hive, repoupdate.NewQueue(jobQueue),
+	)
 
 	emailResolver := habitat_identity.NewEmailResolver(
 		database.WithContext(ctx), emailDomainStore, hive,
@@ -437,7 +449,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if cmd.Bool(fInsecureWebhooks) {
 		repoUpdateClient = httpx.NewClient()
 	}
-	repoUpdates := repoupdate.New(spacesStore, defaultDir, hive, repoUpdateClient)
+	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, repoUpdateClient))
 
 	app := pearapp.New(
 		database,
@@ -480,7 +492,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		fedSearch,
 		spaceEvents,
 		remoteSync,
-		repoUpdates,
+		jobQueue,
 	)
 	if cmd.Bool(fInsecureWebhooks) {
 		// Webhook endpoints are reached like any other address, so a test bed's

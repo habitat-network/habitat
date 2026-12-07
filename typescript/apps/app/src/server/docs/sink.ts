@@ -6,7 +6,7 @@ import {
   type LexValue,
 } from "@atproto/lex";
 import { network } from "api";
-import { normalizeSpaceUri } from "internal/spaceSync";
+import { normalizeSpaceUri } from "internal/spaceClient";
 import type { DelEvent, PutEvent } from "@habitat-network/jetstream";
 import { Effect } from "effect";
 import { ATGRP_MEMBERS_SPACE_TYPE } from "../members/sink";
@@ -76,7 +76,7 @@ export interface RecordChange {
 // DocSink keeps chalk's D1
 // mirror (docs, doc_access, doc_org_access, comments, comment_replies) and
 // each doc's DocRoom in step with the records synced from doc spaces and
-// their comments spaces. It replaces sap's outbox webhook.
+// their comments spaces.
 //
 // Delivery is at-least-once, and every handler is an upsert or a delete by
 // the record's own URI, so a replayed event is a no-op. Unlike Drop's sink

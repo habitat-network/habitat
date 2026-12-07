@@ -6,7 +6,7 @@ import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { currentMember } from "@/server/effect/services";
+import { currentMember, query } from "@/server/effect/services";
 import * as atgrp from "internal/atgrp";
 import { listInboxInvites } from "@/server/group/invites";
 import {
@@ -17,6 +17,8 @@ import {
   requireCan,
 } from "@/server/group/access";
 import { disconnectGroup } from "@/server/group/connection";
+import { GroupHosts } from "@/server/hosts/groupHosts";
+import { anyDocFor, anyFileForOrg, deleteOrgIndex } from "@/db";
 import { enterOrg, myOrgs, refreshMemberships } from "@/server/group/gate";
 import {
   getProfiles,
@@ -151,6 +153,25 @@ export const getGroupMemberCount = createServerFn({ method: "GET" })
     }),
   );
 
+// hasGroupContent says whether the group has anything of its own to
+// search: a doc the member can reach, or an upload. Home uses it to say
+// when there's nothing; it reads at most one row of each, without the
+// profiles listDocs and listFiles look up.
+export const hasGroupContent = createServerFn({ method: "GET" })
+  .validator(orgInput())
+  .handler(
+    orgFn("groups.hasContent", function* ({ did, org }) {
+      const [doc, file] = yield* Effect.all(
+        [
+          query((db) => anyDocFor(db, did, org)),
+          query((db) => anyFileForOrg(db, org)),
+        ],
+        { concurrency: "unbounded" },
+      );
+      return doc || file;
+    }),
+  );
+
 export interface InviteView {
   id: string;
   org: string;
@@ -239,6 +260,29 @@ export const updateGroupProfile = createServerFn({ method: "POST" })
           description: data.description.trim() || undefined,
         },
       );
+    }),
+  );
+
+// resetGroupIndex throws away what the app has mirrored from the group's
+// spaces (docs, their sharing and comments, files, apps) and replays the
+// group's stream from the start to rebuild it. It's for an index that went
+// wrong, such as rows left in an old URI form. Members, the connection and
+// the group's own data on its PDS are untouched.
+//
+// The rows go first and the stream's cursor second: a stream still running
+// in between can only write rows the replay writes again, whereas the other
+// order could let a restarted stream index records and move the cursor
+// past them just before the rows were deleted.
+export const resetGroupIndex = createServerFn({ method: "POST" })
+  .validator(orgInput())
+  .handler(
+    orgFn("groups.resetIndex", function* ({ did, org }) {
+      yield* requireCan(did, org, "editConfig");
+      yield* query((db) => deleteOrgIndex(db, org));
+      const hosts = yield* GroupHosts;
+      yield* hosts.reset(org).pipe(Effect.orDie);
+      yield* hosts.touch(org);
+      yield* Effect.logInfo("reset group index", { org });
     }),
   );
 

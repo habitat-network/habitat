@@ -1,14 +1,17 @@
 import { useEffect } from "react";
 import { useForm } from "react-hook-form";
+import { CircleQuestionMarkIcon } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import {
   Button,
   Card,
   CardContent,
   FieldError,
-  FieldLegend,
   FieldSet,
   Input,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "./components/ui";
 import { Field, FieldGroup, FieldLabel } from "./components/ui/field";
 import { truthy } from "./utils/arrays";
@@ -75,16 +78,31 @@ export default function SignInForm({
         <CardContent>
           <form onSubmit={handleSubmit((data) => login(data))}>
             <FieldSet>
-              <FieldLegend>Sign In</FieldLegend>
               <FieldGroup>
                 <Field>
-                  <FieldLabel>atproto handle or work email</FieldLabel>
+                  <div className="flex items-center gap-1.5">
+                    <FieldLabel>Work email or AT Protocol handle</FieldLabel>
+                    <Tooltip>
+                      <TooltipTrigger
+                        type="button"
+                        aria-label="What's atproto?"
+                        className="cursor-help text-muted-foreground hover:text-foreground"
+                      >
+                        <CircleQuestionMarkIcon className="size-3.5" />
+                      </TooltipTrigger>
+                      <TooltipContent side="top">
+                        AT Protocol is an internet standard for making data
+                        interoperable. We implement it to store data in open
+                        formats and make Habitat compatible with other apps.
+                      </TooltipContent>
+                    </Tooltip>
+                  </div>
                   <Input
                     {...register("loginHint", {
                       required: "Handle or email is required",
                     })}
                     defaultValue={defaultHandle}
-                    placeholder="alice.bsky.social or you@company.com"
+                    placeholder="you@company.com or alice.bsky.social"
                   />
                   <FieldError
                     errors={[

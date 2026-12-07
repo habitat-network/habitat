@@ -1,7 +1,6 @@
 // Package spacecommit implements the atproto permissioned-data proposal's repo
 // hashing (LtHash) and signed commits. It is shared by the space host (which
-// builds commits) and syncers such as sap (which recompute the hash and verify
-// commits).
+// builds commits) and syncers (which recompute the hash and verify commits).
 package spacecommit
 
 import (

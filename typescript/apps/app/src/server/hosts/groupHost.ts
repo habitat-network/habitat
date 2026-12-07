@@ -121,6 +121,17 @@ export class GroupHost extends DurableObject<Env> {
       await this.run("GroupHost.stopStream", Fiber.interrupt(stream.fiber));
   }
 
+  // reset clears the object: it stops the stream and deletes everything it
+  // stored, which is only the stream's cursor. The next touch() starts the
+  // stream again from 0, and the sinks (being idempotent) re-index the
+  // group's records. The group's session lives in D1, so the group stays
+  // connected. See resetGroupIndex.
+  async reset(): Promise<void> {
+    await this.stopStream();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
   // start runs the stream in a fiber of its own, until it goes idle, is
   // stopped, or fails. It is forgotten when it ends, so the next touch
   // builds it again with a fresh session: the group may have been

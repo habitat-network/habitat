@@ -26,6 +26,20 @@ https://*.apps.habitat-e2e.dev {
 	reverse_proxy chalk:5181
 }
 
+# jetstream-spaces' public notification listener (compose.yaml), which pear
+# calls back with confirmRegistration and notifySpaceUpdate.
+https://jetstream-spaces.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy jetstream-spaces:3004
+}
+
+# Stands in for the public Jetstream jetstream-spaces follows (compose.yaml
+# `account-stream`).
+https://account-stream.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy account-stream:8080
+}
+
 # The instance itself, plus the host-routed identities (DID documents, handles)
 # of every org under it.
 https://habitat-e2e.dev, https://*.habitat-e2e.dev {

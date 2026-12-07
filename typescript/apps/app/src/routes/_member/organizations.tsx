@@ -11,7 +11,6 @@ import {
   Button,
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
   Item,
@@ -140,7 +139,7 @@ function OrganizationsPage() {
     <>
       <PageHeader
         title="Organizations"
-        description="Your invites and the groups you belong to"
+        description="These are organizations you belong to or are invited to."
       >
         <Button onClick={() => create.mutate()} disabled={create.isPending}>
           <Plus />
@@ -151,7 +150,6 @@ function OrganizationsPage() {
         <Card>
           <CardHeader>
             <CardTitle>Your invites</CardTitle>
-            <CardDescription>Groups that have invited you.</CardDescription>
           </CardHeader>
           <CardContent>
             {invites.length === 0 ? (
@@ -191,11 +189,6 @@ function OrganizationsPage() {
         <Card>
           <CardHeader>
             <CardTitle>Your organizations</CardTitle>
-            <CardDescription>
-              A connected organization is listed in the switcher and can hold
-              docs and files in this app. Only the organization's admins can
-              connect or disconnect it.
-            </CardDescription>
           </CardHeader>
           <CardContent>
             <ItemGroup className="gap-2">

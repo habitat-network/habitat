@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/db"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -86,13 +87,18 @@ func GetPearMigrationContext(ctx context.Context, tx *sql.Tx) (PearMigrationCont
 
 // Run applies all of pear's pending migrations to mc.DB, in version order. Go
 // migrations register themselves with goose.AddMigrationContext and get mc
-// from their context with [GetPearMigrationContext].
+// from their context with [GetPearMigrationContext]. River's job tables
+// follow, migrated by River itself to the version pear is built with.
 func Run(ctx context.Context, mc PearMigrationContext) error {
 	sqlMigrations, err := dialectMigrations(db.DialectOf(mc.DB))
 	if err != nil {
 		return fmt.Errorf("load schema migrations: %w", err)
 	}
-	return db.Up(context.WithValue(ctx, pearMigrationContextKey{}, mc), mc.DB, sqlMigrations)
+	gooseCtx := context.WithValue(ctx, pearMigrationContextKey{}, mc)
+	if err := db.Up(gooseCtx, mc.DB, sqlMigrations); err != nil {
+		return err
+	}
+	return jobs.Migrate(ctx, mc.DB)
 }
 
 // dialectMigrations returns the schema migrations for dialect.

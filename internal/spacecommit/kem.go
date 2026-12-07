@@ -149,9 +149,8 @@ type MemberKEMKeys interface {
 // the author's own key, published as their #atproto_kem, for habitat-managed
 // authors, or the host's KEM key, published as the host's own #atproto_kem,
 // for authors whose identity lives on a PDS we do not control (and so whose
-// DID document Habitat cannot publish a key in). A syncer makes the same
-// choice from the author's DID document before the request; see
-// sap's syncer.Verifier.
+// DID document Habitat cannot publish a key in). A reader makes the same
+// choice from the author's DID document before the request.
 type KEMKeys struct {
 	host   *atcrypto.PrivateKeyP256
 	member MemberKEMKeys

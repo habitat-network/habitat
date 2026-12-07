@@ -1,5 +1,6 @@
 import {
   useMutation,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -28,9 +29,11 @@ import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { mcpServerDisplay, sortMcpServers } from "@/lib/mcpConnectors";
 import { McpConnectCard } from "@/components/mcp/McpConnectCard";
 import { mcpServersQuery, orgMcpUrlQuery } from "@/lib/queries/mcp";
+import { groupHasContentQuery } from "@/lib/queries/groups";
 import { SearchBar } from "@/components/search/SearchBar";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
 import { connectMcpServer, type McpServerView } from "@/server/fns/mcp";
+import { createDoc } from "@/server/fns/docs";
 
 // The org's index: Home — search across the group, and the group's
 // AI-facing servers its members haven't connected yet.
@@ -54,6 +57,12 @@ function HomePage() {
   const servers = sortMcpServers(data);
   const unconnected = servers.filter((s) => !s.connected);
   const allConnected = servers.length > 0 && unconnected.length === 0;
+  // Search covers docs, uploads and connected MCP servers; with none of
+  // those, say so. The content check doesn't hold up the page: until it
+  // answers, the placeholder stays the default.
+  const { data: hasContent } = useQuery(groupHasContentQuery({ org }));
+  const nothingToSearch =
+    hasContent === false && !servers.some((s) => s.connected);
   // Controlled state: the collapse is open when the user last toggled it,
   // or by default when servers are pending or unconnected, and closed when
   // everything is connected.
@@ -71,14 +80,46 @@ function HomePage() {
       }),
   });
 
+  const newDoc = useMutation({
+    mutationFn: () => createDoc({ data: { org } }),
+    onSuccess: async ({ docId }) => {
+      await queryClient.invalidateQueries({ queryKey: ["docs", org] });
+      await navigate({ to: "/g/$org/docs/$docId", params: { org, docId } });
+    },
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't create a doc",
+        description: e.message,
+      }),
+  });
+
   return (
     <>
-      <PageHeader
-        title="Home"
-        description="Connect your group's AI clients to its servers."
-      />
+      <PageHeader title="Home" />
       <PageBody className="flex max-w-3xl flex-col gap-6">
+        <p>
+          Welcome to your organization's hub for members, data, and apps. Join
+          us on{" "}
+          <a
+            href="https://discord.gg/6bhj73CSrr"
+            className="underline underline-offset-2 hover:text-foreground"
+          >
+            Discord
+          </a>{" "}
+          or{" "}
+          <a
+            href="https://calendly.com/arushi-habitat/30min"
+            className="underline underline-offset-2 hover:text-foreground"
+          >
+            talk to us
+          </a>{" "}
+          about using Habitat for work.{" "}
+        </p>
         <SearchBar
+          placeholder={
+            nothingToSearch ? "You have nothing to search!" : undefined
+          }
           onSearch={(q) =>
             void navigate({
               to: "/g/$org/search",
@@ -87,6 +128,30 @@ function HomePage() {
             })
           }
         />
+        {/* Next steps under the search bar: start a doc, or go to the
+            group's files. */}
+        <Card size="sm" className="px-2">
+          <Button
+            variant="ghost"
+            className="w-full justify-between"
+            render={<Link to="/g/$org/files" params={{ org }} />}
+          >
+            Go to files
+            <p className="text-sm text-muted-foreground">
+              A shared drive for collaborative documents and shared context.
+            </p>
+            <ArrowRight />
+          </Button>
+          <Button
+            variant="ghost"
+            className="w-full justify-between"
+            disabled={newDoc.isPending}
+            onClick={() => newDoc.mutate()}
+          >
+            Create a document
+            <ArrowRight />
+          </Button>
+        </Card>
         <Card size="sm">
           <Collapsible open={open} onOpenChange={setUserOpen} className="px-2">
             <CollapsibleTrigger

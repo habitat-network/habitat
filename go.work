@@ -7,6 +7,5 @@ use (
 	./cmd/keygen
 	./cmd/lexgen
 	./cmd/pear
-	./cmd/sap
 	./integration
 )

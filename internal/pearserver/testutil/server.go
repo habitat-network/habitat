@@ -61,9 +61,12 @@ type TestServer struct {
 	// CredentialRevocations is where notifyCredentialRevoked stores jtis.
 	CredentialRevocations *authn.CredentialRevocations
 	SpaceStore            *spaces.Store
-	MemberManager         *manager.Manager
-	SpaceLifecycle        *spacepolicy.Lifecycle
-	NotifyStore           notify.Store
+	// RepoUpdates records the notifyRepoUpdate calls the default SpaceStore
+	// queues for writes to spaces hosted elsewhere.
+	RepoUpdates    *spaces_testutil.RepoUpdateLog
+	MemberManager  *manager.Manager
+	SpaceLifecycle *spacepolicy.Lifecycle
+	NotifyStore    notify.Store
 	// WebhookClient confirms registrations; the default reaches loopback so
 	// tests can use httptest servers as endpoints.
 	WebhookClient *http.Client
@@ -234,8 +237,10 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	}
 	ts.SpaceEvents = spacestream.NewBroadcaster()
 	if ts.SpaceStore == nil {
+		ts.RepoUpdates = &spaces_testutil.RepoUpdateLog{}
 		ts.SpaceStore = spaces_testutil.NewTestStore(
 			t,
+			spaces_testutil.WithRepoUpdates(ts.RepoUpdates),
 			spaces_testutil.WithDB(ts.DB),
 			spaces_testutil.WithFGA(ts.FGA),
 			spaces_testutil.WithNotifier(ts.SpaceEvents),

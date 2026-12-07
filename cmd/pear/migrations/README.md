@@ -43,3 +43,12 @@ Atlas ignores Go migrations, so they must not change the schema. A Go migration
 that needs pear's components (for example the spaces store) gets them with
 `GetPearMigrationContext(ctx, tx)` instead of constructing its own. It returns
 the components pear built, already scoped to the migration's transaction.
+
+## River's tables
+
+pear's job queue ([River](https://riverqueue.com), `internal/jobs`) keeps its
+jobs in pear's database. River versions its own tables in `river_migration`,
+and `migrations.Run` brings them up to the River version pear is built with,
+after the goose migrations. They aren't GORM models, so Atlas doesn't see them
+and they never appear in a schema migration. Upgrading River in go.mod is all
+it takes to migrate them at the next `pear migrate`.

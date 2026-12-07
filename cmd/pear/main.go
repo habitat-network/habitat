@@ -294,10 +294,10 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	eg.Go(func() error {
 		return app.RemoteSync.Run(egCtx)
 	})
-	// Tells the authorities of spaces hosted elsewhere about writes to repos
-	// kept here.
+	// Works pear's durable background jobs, such as telling the authorities
+	// of spaces hosted elsewhere about writes to repos kept here.
 	eg.Go(func() error {
-		return app.RepoUpdates.Run(egCtx)
+		return app.Jobs.Run(egCtx)
 	})
 	if app.SearchIndexer != nil {
 		eg.Go(func() error {

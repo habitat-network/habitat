@@ -38,11 +38,6 @@ pear.local.habitat.network:{$HABITAT_DEV_PORT} {
 	}
 }
 
-sap.local.habitat.network:{$HABITAT_DEV_PORT} {
-	reverse_proxy sap:2580
-	tls internal
-}
-
 home.local.habitat.network:{$HABITAT_DEV_PORT} {
 	reverse_proxy host.docker.internal:2600
 	tls internal

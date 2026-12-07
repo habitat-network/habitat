@@ -35,6 +35,16 @@ export async function filesForOrg(
     .orderBy(desc(files.createdAt), desc(files.uri));
 }
 
+// anyFileForOrg says whether the org has at least one synced file.
+export async function anyFileForOrg(db: Db, orgDid: string) {
+  const [row] = await db
+    .select({ uri: files.uri })
+    .from(files)
+    .where(eq(files.orgDid, orgDid))
+    .limit(1);
+  return row !== undefined;
+}
+
 export async function fileByUri(db: Db, uri: string) {
   const [row] = await db
     .select()

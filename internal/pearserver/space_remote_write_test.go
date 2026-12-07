@@ -44,8 +44,7 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, exists, "the invitee hosts the inbox, not this server")
 
-		due, err := ts.SpaceStore.ClaimRepoUpdates(t.Context(), time.Now().Add(time.Minute), 10)
-		require.NoError(t, err)
+		due := ts.RepoUpdates.Updates()
 		require.Len(t, due, 1)
 		require.Equal(t, inbox, due[0].Space)
 		require.Equal(t, owner, due[0].Repo)
@@ -73,8 +72,7 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 				Space: remote.String(), Repo: owner.String(),
 				Collection: "org.atgrp.invite", Record: invite,
 			}, &out))
-		_, err := ts.SpaceStore.ClaimRepoUpdates(t.Context(), time.Now().Add(time.Minute), 10)
-		require.NoError(t, err)
+		queued := len(ts.RepoUpdates.Updates())
 
 		var cleared comatproto.ComAtprotoSpaceClearRecordsOutput
 		require.Equal(t, http.StatusOK, client.Procedure(
@@ -88,8 +86,7 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 		left, err := ts.SpaceStore.ListRecords(t.Context(), remote, owner, nil)
 		require.NoError(t, err)
 		require.Empty(t, left)
-		due, err := ts.SpaceStore.ClaimRepoUpdates(t.Context(), time.Now().Add(time.Minute), 10)
-		require.NoError(t, err)
+		due := ts.RepoUpdates.Updates()[queued:]
 		require.Len(t, due, 1)
 		require.Equal(t, remote, due[0].Space)
 	})
