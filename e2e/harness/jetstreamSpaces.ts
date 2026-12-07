@@ -126,7 +126,7 @@ export class AppControl {
         error: err instanceof ControlError ? err.code : "InternalServerError",
       };
       if (!(err instanceof ControlError))
-        console.error(`jetstream-spaces ${msg.method}:`, err);
+        console.error("jetstream-spaces %s:", msg.method, err);
     }
     this.requests.push({
       method: msg.method,
