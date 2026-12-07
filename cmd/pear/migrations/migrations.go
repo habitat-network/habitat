@@ -94,7 +94,8 @@ func Run(ctx context.Context, mc PearMigrationContext) error {
 	if err != nil {
 		return fmt.Errorf("load schema migrations: %w", err)
 	}
-	if err := db.Up(context.WithValue(ctx, pearMigrationContextKey{}, mc), mc.DB, sqlMigrations); err != nil {
+	gooseCtx := context.WithValue(ctx, pearMigrationContextKey{}, mc)
+	if err := db.Up(gooseCtx, mc.DB, sqlMigrations); err != nil {
 		return err
 	}
 	return jobs.Migrate(ctx, mc.DB)
