@@ -59,7 +59,7 @@ test("protocol page states the mapping and links the standards", () => {
 
 // Concept pages: a plain summary, then one Build / Protocol tabs block whose
 // choice is shared across pages, then a list of the standards involved.
-const TABBED = ["identity", "groups-and-roles", "permissions"];
+const TABBED = ["identity", "groups-and-roles", "permissions", "data-model"];
 
 test("concept pages follow the audience tab pattern", () => {
   for (const n of TABBED) {
@@ -91,4 +91,18 @@ test("permissions concept page carries no endpoint walkthrough", () => {
     t,
     /^#+ (Endpoints|Writing relations|Checking access|Listing)$/m,
   );
+});
+
+// The modeling rule: co-edited records go in the org's repo, individually
+// authored ones in the author's. Both pages state it; the concept page shows
+// the docs editor as the worked example.
+test("data model pages teach the shared-state rule with both examples", () => {
+  for (const f of ["concepts/data-model.mdx", "guides/data-model.mdx"]) {
+    const t = read(f);
+    assert.match(t, /shared state/i, f);
+    assert.match(t, /several people edit/i, f);
+  }
+  const c = read("concepts/data-model.mdx");
+  assert.ok(c.includes("network.habitat.docs.crdt"));
+  assert.ok(c.includes("network.habitat.docs.comment"));
 });

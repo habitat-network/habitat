@@ -3,25 +3,56 @@ id: data-model
 slug: /concepts/data-model
 sidebar_label: Data Model
 sidebar_position: 1
+title: Data Model
+description: "How data is stored in Habitat: typed records and files, grouped into spaces, each written by the organization or by a member."
 ---
+
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
 
 # Data Model
 
-At a high level, every piece of data stored in Habitat is tied to an identity, and stored in that identity's [repository](https://atproto.com/specs/repository). Data can be in the form of either **records** or **blobs** that can be linked relationally. Records are JSON records that adhere to the AT Protocol Lexicon schema language. [Blobs](https://atproto.com/specs/blob) can be any file format and must be referenced by at least one record via the `blob` lexicon field type, otherwise they get garbage collected. Blobs are content addressed, and records have unique record keys referencing them.
+Apps on Habitat don't keep an organization's data in their own database. They store it on the organization's server, as **records** (structured data in a published format) and **files**, grouped into **spaces** that each carry one access rule. Because the formats are published and the data sits with the organization, a second app can read what the first one wrote, and the data is still there if an app is replaced.
 
-## Why store data this way
+Every record also has an author. It is written either by the **organization** or by one of its **members**, and that choice is the main modeling decision you make: shared state belongs to the organization, and a person's contributions belong to that person.
 
-Most SaaS tools keep an org's data in their own database, in their own shape, behind their own API. Habitat stores it once, in repos the org controls, in shapes any app can read. That has a few practical effects:
+<Tabs groupId="audience" queryString="audience">
+<TabItem value="build" label="Build" default>
 
-- **Apps share data instead of copying it.** A record's shape is published as a Lexicon schema under an [NSID](https://atproto.com/specs/nsid), so any app that knows `network.habitat.drop.file` can read a file Drop uploaded. There is no export step or per-app integration.
-- **Data stays with the org, not the app.** Records live in the org's and members' repos on the Organizational Data Server. If an app is removed or replaced, its data remains, and a new app can pick it up.
-- **Authorship is built in.** Every record is tied to a particular identity, so you always know who wrote it: a member, or the org itself.
-- **One set of rules for every app.** Because all data has the same structure, Habitat can apply [permissions](./permissions.mdx), [sync](./sync.mdx) and [search](./search-and-context.mdx) uniformly. Your app doesn't build these itself.
-- **Files are verifiable and deduplicated.** Blobs are addressed by the hash of their contents (a [CID](https://atproto.com/specs/data-model#link-and-cid-formats)), so a reference always points at exactly the bytes that were uploaded, and the same file uploaded twice is stored once.
+### Shared state and contributions
 
-## Records
+Habitat asks you to decide, for every kind of record, whose it is. The rule:
 
-A record is a JSON object whose shape is defined by a Lexicon. Its `$type` names the Lexicon (its **collection**), and it is stored under a **record key** in a repo. For example, a sample note record from a notes app might look like:
+- **Shared state lives in the organization's repo.** If several people edit the same record, no one of them owns it. The organization writes it.
+- **A person's contributions live in their own repo.** If one person authors a record, it is theirs, and stays attributed to them.
+
+Two examples show the difference.
+
+**A notes app.** Each notebook is a space. A note is written by one person, so it goes in that member's repo. So does a comment on it. Notebook settings, which any editor may change, are shared state and go in the organization's repo.
+
+**A collaborative document editor.** Habitat's own docs editor makes each document a space. Many people type into the same document, so its state is one record written by the organization. Comments are written by one person each, so they go in the commenter's repo:
+
+| Record | Written by | Why |
+| --- | --- | --- |
+| `network.habitat.docs.crdt`: the document's state | The document's owner, usually the organization | Several people edit it |
+| `network.habitat.docs.markdown`: the rendered text | The same owner | Derived from shared state |
+| `network.habitat.docs.info`: who created the document | The same owner | A fact about the shared document; it names the creator in a field |
+| `network.habitat.docs.comment`, `.commentReply` | The commenter | One person authored each |
+
+Comments sit in a companion space for the document. That space inherits the document's readers and writers, so anyone who can read the document can read its comments and anyone who can edit it can comment.
+
+Before writing any data, answer these for your app:
+
+1. **What is a space?** Whatever needs its own sharing settings: a document, a project, a channel.
+2. **Which records are shared state, and which are someone's contribution?** Apply the test above to each record type.
+3. **Who writes each one?** Shared state needs your app to act as the organization, which an admin approves once. If you still want to show who made a piece of shared state, store that person in a field.
+4. **Who can read each space?** See [Permissions](./permissions.mdx).
+
+[Decide your data model](../guides/data-model.mdx) takes you through these step by step.
+
+### Records
+
+A record is a JSON object. Its `$type` names its format, which you publish as a schema so other apps can read it:
 
 ```json
 {
@@ -32,14 +63,7 @@ A record is a JSON object whose shape is defined by a Lexicon. Its `$type` names
 }
 ```
 
-Each record has a unique `at://` URI built from where it lives. For a record in a space, that is the space's URI, followed by the repo's DID, the collection and the record key:
-
-```
-at://<space authority>/space/<space type>/<space key>/<repo DID>/<collection>/<record key>
-at://did:plc:acme123/space/com.example.notes.notebook/3l2k4j5h6g7f/did:plc:alice456/com.example.notes.note/3l2k4j5zzz2a
-```
-
-Records can link to other records by storing their URI in a field with `"format": "at-uri"`. For example, a comment can point at the note it's about:
+Records refer to each other by address. A comment points at the note it is about:
 
 ```json
 {
@@ -50,9 +74,9 @@ Records can link to other records by storing their URI in a field with `"format"
 }
 ```
 
-## Blobs
+### Files
 
-A blob is the raw bytes of a file: a PDF, an image, a CSV, anything. Blobs have no schema of their own. You upload one with [`network.habitat.repo.uploadBlob`](/docs/api/network-habitat-repo-upload-blob), sending the file as the request body, and get back a **blob reference**:
+Upload a file with [`network.habitat.repo.uploadBlob`](/docs/api/network-habitat-repo-upload-blob) and you get back a reference:
 
 ```json
 {
@@ -65,21 +89,7 @@ A blob is the raw bytes of a file: a PDF, an image, a CSV, anything. Blobs have 
 }
 ```
 
-`ref.$link` is the blob's CID, derived from its contents. A freshly uploaded blob is temporary: if no record references it within a few minutes, it is deleted.
-
-## A record that links a blob
-
-To keep a blob, write a record with a `blob`-typed field and put the reference in it. Drop's file record, `network.habitat.drop.file`, does exactly this. Its Lexicon declares the field:
-
-```json
-"file": {
-  "type": "blob",
-  "accept": ["*/*"],
-  "description": "The file's contents."
-}
-```
-
-And the stored record carries the reference from the upload alongside the file's metadata:
+An uploaded file is temporary until a record refers to it; unreferenced files are deleted after a few minutes. To keep it, put the reference in a record. [Drop](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)'s file record does this:
 
 ```json
 {
@@ -96,7 +106,41 @@ And the stored record carries the reference from the upload alongside the file's
 }
 ```
 
-The blob now belongs to the record's repo and space, and has the same permissions as the record. Anyone who can read the space can fetch it with [`com.atproto.space.getBlob`](/docs/api/com-atproto-space-get-blob), passing the space URI, the repo DID and the CID:
+The file then has the same permissions as the record. Anyone who can read the space can fetch it with [`com.atproto.space.getBlob`](/docs/api/com-atproto-space-get-blob). To replace a file, upload a new one and update the record.
+
+</TabItem>
+<TabItem value="protocol" label="Protocol">
+
+### Repos in spaces
+
+Data is stored as in atproto: each account has a [repository](https://atproto.com/specs/repository) of records, and files are [blobs](https://atproto.com/specs/blob). What Habitat stores is permissioned, so records live in [space repos](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#space-repos): within a space, each writer has their own repo. "The organization writes it" means the record is in the group account's repo in that space; "the member writes it" means it is in the member's.
+
+That is why the shared-state rule matters at the protocol level. A record can only be changed by the account whose repo holds it. A record that several people edit has to be in a repo they can all write through, and that is the group account's, reached by [writing as the group account](https://tangled.org/atmospheregroups.org/spec) with an approved client.
+
+### Schemas and addresses
+
+A record's shape is a [Lexicon](https://atproto.com/specs/lexicon) schema under an [NSID](https://atproto.com/specs/nsid); `$type` is the collection. A space's type is an NSID too. A record in a space is addressed by the space's URI followed by the repo DID, the collection and the record key:
+
+```
+at://<space authority>/space/<space type>/<space key>/<repo DID>/<collection>/<record key>
+at://did:plc:acme123/space/com.example.notes.notebook/3l2k4j5h6g7f/did:plc:alice456/com.example.notes.note/3l2k4j5zzz2a
+```
+
+Records link to each other with fields of `"format": "at-uri"`.
+
+### Blobs
+
+A blob is referenced from a record through a `blob`-typed field declared in the Lexicon:
+
+```json
+"file": {
+  "type": "blob",
+  "accept": ["*/*"],
+  "description": "The file's contents."
+}
+```
+
+The reference's `ref.$link` is the blob's [CID](https://atproto.com/specs/data-model#link-and-cid-formats), the hash of its contents, so a reference is fixed to exact bytes and identical uploads are stored once. A blob belongs to the repo and space of the record that references it, and is fetched with the space URI, the repo DID and the CID:
 
 ```
 GET /xrpc/com.atproto.space.getBlob
@@ -105,4 +149,15 @@ GET /xrpc/com.atproto.space.getBlob
   &cid=bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
 ```
 
-Because the record holds the blob's CID, the link is fixed to those exact bytes. To replace the file, upload a new blob and update the record to point at it; the old blob is garbage collected once nothing references it.
+Unreferenced blobs are garbage collected.
+
+For the wider picture, see [Habitat for atproto developers](../protocol/atproto-developers.mdx).
+
+</TabItem>
+</Tabs>
+
+## Standards
+
+- AT Protocol: [repository](https://atproto.com/specs/repository), [Lexicon](https://atproto.com/specs/lexicon), [NSID](https://atproto.com/specs/nsid), [blob](https://atproto.com/specs/blob), [data model and CIDs](https://atproto.com/specs/data-model)
+- [Atproto spaces (proposal 0016)](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data): spaces, space repos, addressing
+- [Atmosphere Groups](https://www.atmospheregroups.org/): writing as the group account
