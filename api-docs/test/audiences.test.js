@@ -59,7 +59,7 @@ test("protocol page states the mapping and links the standards", () => {
 
 // Concept pages: a plain summary, then one Build / Protocol tabs block whose
 // choice is shared across pages, then a list of the standards involved.
-const TABBED = ["identity", "groups-and-roles"];
+const TABBED = ["identity", "groups-and-roles", "permissions"];
 
 test("concept pages follow the audience tab pattern", () => {
   for (const n of TABBED) {
@@ -81,4 +81,14 @@ test("concept pages follow the audience tab pattern", () => {
     assert.match(t.slice(end), /^## Standards$/m, `${n}: standards`);
     assert.match(t.split("## Standards")[1], /https:\/\//, `${n}: links`);
   }
+});
+
+// Endpoint-by-endpoint material belongs in the guide and the HTTP reference.
+test("permissions concept page carries no endpoint walkthrough", () => {
+  const t = read("concepts/permissions.mdx");
+  assert.ok(t.split(/\s+/).length < 1200, "under 1200 words");
+  assert.doesNotMatch(
+    t,
+    /^#+ (Endpoints|Writing relations|Checking access|Listing)$/m,
+  );
 });

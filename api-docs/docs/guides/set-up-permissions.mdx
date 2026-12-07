@@ -31,7 +31,7 @@ The returned URI is the created under the Habitat space host (`did:web:pear.habi
 
 ## 2. Add a specific user
 
-Alice is working on this doc with us, so she gets a grant of her own. [`setUserRelation`](../concepts/permissions.mdx#writing-relations) grants one DID one role. Requires `manager` on the space, which the creator has via `owner`.
+Alice is working on this doc with us, so she gets a grant of her own. [`setUserRelation`](#writing-relations) grants one DID one role. Requires `manager` on the space, which the creator has via `owner`.
 
 ```bash
 curl -X POST https://pear.habitat.network/xrpc/network.habitat.relationship.setUserRelation \
@@ -48,13 +48,13 @@ curl -X POST https://pear.habitat.network/xrpc/network.habitat.relationship.setU
 { "uri": "at://did:web:pear.habitat.network/space/network.habitat.document/3lbf2kqhx7c2n/did:web:pear.habitat.network/network.habitat.relationship.userRelation/<rkey>" }
 ```
 
-The response URI is the [`userRelation` record](../concepts/permissions.mdx#userrelation) the grant was written as — pass it to `deleteRelation` to revoke. The call is an upsert keyed by the subject, so calling it again with `"relation": "reader"` [replaces the grant](../concepts/permissions.mdx#one-role-per-subject) rather than adding a second one.
+The response URI is the [`userRelation` record](#userrelation) the grant was written as — pass it to `deleteRelation` to revoke. The call is an upsert keyed by the subject, so calling it again with `"relation": "reader"` [replaces the grant](#one-role-per-subject) rather than adding a second one.
 
 ## 3. Add another space
 
 The rest of the eng team should be able to read the doc, and we don't want to add them one at a time. The team already exists as its own space — a group-space of type `network.habitat.group` — whose members are its `reader`s. Bob and Carol are on it.
 
-Now we grant the whole team access to the doc in one call. [`setSpaceRelation`](../concepts/permissions.mdx#writing-relations) grants a role to *everyone holding `subjectRole` on another space* — here, everyone who can read `eng` becomes a reader on the doc.
+Now we grant the whole team access to the doc in one call. [`setSpaceRelation`](#writing-relations) grants a role to *everyone holding `subjectRole` on another space* — here, everyone who can read `eng` becomes a reader on the doc.
 
 ```bash
 curl -X POST https://pear.habitat.network/xrpc/network.habitat.relationship.setSpaceRelation \
@@ -72,7 +72,7 @@ Nothing is copied — the doc's ACL holds one record pointing at the group, not 
 
 ## 4. Query the resolved members
 
-Two grants are in place now — Alice on the doc, and the eng team on the doc — so who can actually read it? [`resolveRelations`](../concepts/permissions.mdx#listing) expands the graph — role implications, group membership, and nested groups — into a flat list of DIDs. Requires `reader` on the space.
+Two grants are in place now — Alice on the doc, and the eng team on the doc — so who can actually read it? [`resolveRelations`](#listing) expands the graph — role implications, group membership, and nested groups — into a flat list of DIDs. Requires `reader` on the space.
 
 ```bash
 curl -G https://pear.habitat.network/xrpc/network.habitat.relationship.resolveRelations \
@@ -87,11 +87,11 @@ curl -G https://pear.habitat.network/xrpc/network.habitat.relationship.resolveRe
 
 Four DIDs, from three different sources: Alice because her `writer` grant from step 2 implies `reader`, Bob and Carol through their membership in `eng`, and the creator because `owner` implies everything. Nothing in the call had to know which was which. Ask for `relation=writer` instead and only the creator and Alice come back — the eng team was granted `reader`, and roles imply downward, not up.
 
-To see the grants that produced this list rather than the people it reaches, call [`listRelations`](../concepts/permissions.mdx#listing) instead.
+To see the grants that produced this list rather than the people it reaches, call [`listRelations`](#listing) instead.
 
 ## 5. List the spaces a member can reach
 
-Finally, the question an app asks on load: what should we show the person who just signed in? [`listRelatedSpaces`](../concepts/permissions.mdx#listing) is the reverse query: the spaces on which a DID holds a role, expanded the same way. Results are filtered to spaces the **caller** can read, so no space-level role is needed up front — passing the caller's own DID answers "what can I get to?".
+Finally, the question an app asks on load: what should we show the person who just signed in? [`listRelatedSpaces`](#listing) is the reverse query: the spaces on which a DID holds a role, expanded the same way. Results are filtered to spaces the **caller** can read, so no space-level role is needed up front — passing the caller's own DID answers "what can I get to?".
 
 ```bash
 curl -G https://pear.habitat.network/xrpc/network.habitat.relationship.listRelatedSpaces \
@@ -111,4 +111,139 @@ curl -G https://pear.habitat.network/xrpc/network.habitat.relationship.listRelat
 
 If Bob is the caller, the doc comes back even though he was never granted anything on it — his only path to it is through `eng`, and the expansion follows it for him. The optional `type` filter narrows to one space type, which is how an app lists just the spaces it knows how to render.
 
-See [endpoints](../concepts/permissions.mdx#endpoints) for the full surface.
+See [Endpoints](#endpoints) below for the full surface.
+
+## Reference
+
+The rest of this page is reference for the two policies and the relationship methods. [Permissions](../concepts/permissions.mdx) explains the model.
+
+### Group space policy fields
+
+Fields of `org.atgrp.policy`:
+
+| Field        | Type    | Description                                                                                                       |
+| ------------ | ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `grants`     | array   | Required. At most one entry per role, and at most 100 entries.                                                     |
+| `publicRead` | boolean | If true, anyone can read the space. Writing still needs a role with `write`.                                       |
+| `unlisted`   | boolean | If true, the space is left out of the group's space index (the `org.atgrp.space` records in the members space).    |
+
+Each entry in `grants`:
+
+| Field         | Type      | Description                                                                                                    |
+| ------------- | --------- | -------------------------------------------------------------------------------------------------------------- |
+| `role`        | string    | Required. The key of an `org.atgrp.role` record.                                                               |
+| `read`        | boolean   | Members with this role can read the space.                                                                     |
+| `write`       | boolean   | Members with this role are in the space's writer set, so the records they write sync to readers.              |
+| `permissions` | string[]  | What members with this role can do **as the group** in this space, as opposed to as themselves.               |
+
+A member's access is the combination of all their roles' grants. If any role they hold has `read`, they can read.
+
+No member manages a group space directly. Changes to the space and its policy are made as the group account, by group admins or by apps the group has approved. The host publishes the policy into the space as a `com.atproto.space.policy` record, so any member or app that can read the space can see who has access.
+
+Group-wide permissions that aren't tied to one space, such as creating spaces, live on the `org.atgrp.role` record instead. See [Groups & roles](../concepts/groups-and-roles.mdx).
+
+### Relation records
+
+There are two kinds of relation record: one grants a role to a user, and the other grants a role to another space's role-holders.
+
+Both are written into the space they govern, in the space authority's repo, so anyone who can read the space can read its full permission structure. [`listRelations`](#listing) returns both kinds for a space.
+
+Because the records live in the space authority's repo, they can only be written through [`setUserRelation`](#writing-relations) or [`setSpaceRelation`](#writing-relations). These methods check the caller's role, then write to the authority's repo on their behalf. Relation records found in other repos in the space should be ignored.
+
+#### userRelation
+
+`network.habitat.relationship.userRelation` grants a role to one user, by DID.
+
+| Field       | Type     | Required | Description                                |
+| ----------- | -------- | -------- | ------------------------------------------ |
+| `subject`   | DID      | yes      | The user the role is granted to.           |
+| `relation`  | string   | yes      | `owner`, `manager`, `writer`, or `reader`. |
+| `createdAt` | datetime | no       | When the grant was written.                |
+
+```json
+// in space at://did:web:space.host/space/network.habitat.document/testdoc
+{
+  "$type": "network.habitat.relationship.userRelation",
+  "subject": "did:plc:alice",
+  "relation": "writer",
+  "createdAt": "2026-04-02T17:05:00Z"
+}
+```
+
+Reads as: **Alice is a writer on `testdoc`.**
+
+#### spaceRelation
+
+`network.habitat.relationship.spaceRelation` grants a role to everyone holding `subjectRole` on the `subject` space.
+
+| Field         | Type      | Required | Description                                                            |
+| ------------- | --------- | -------- | ---------------------------------------------------------------------- |
+| `subject`     | space URI | yes      | The space whose role-holders receive the grant.                        |
+| `subjectRole` | string    | yes      | The role held on `subject`: `owner`, `manager`, `writer`, or `reader`. |
+| `relation`    | string    | yes      | The role granted on this space.                                        |
+| `createdAt`   | datetime  | no       | When the grant was written.                                            |
+
+```json
+// in space at://did:web:space.host/space/network.habitat.document/testdoc
+{
+  "$type": "network.habitat.relationship.spaceRelation",
+  "subject": "at://did:web:space.host/space/network.habitat.group/eng",
+  "subjectRole": "reader",
+  "relation": "writer",
+  "createdAt": "2026-04-02T17:05:00Z"
+}
+```
+
+Reads as: **everyone who can read the `eng` group is a writer on `testdoc`.**
+
+#### One role per subject
+
+A grant is identified by its subject, not its role. The record key is derived from the subject (and, for a space relation, the `subjectRole`). Granting a subject a new role on a space where it already has one **replaces** the old grant. There is exactly one `userRelation` per (user, space), and one `spaceRelation` per (subject, subjectRole, space).
+
+Since higher roles include lower ones, nothing is lost: an `owner` grant already covers everything a `reader` grant would.
+
+### Endpoints
+
+Every endpoint is served at `https://pear.habitat.network/xrpc/{nsid}`. Each row links to its full request and response schema in the [HTTP reference](/docs/api/habitat-api).
+
+#### Authentication
+
+Apps can call the space host with service auth tokens from the user's PDS. This lets the space host verify that the user has access to the spaces they're asking about.
+
+For users whose identity Habitat hosts (for example, members who sign in with their work email) you can also use a Habitat [OAuth](/docs/concepts/identity) token, because Habitat is both their space host and their PDS, so the two share one authorization server.
+
+#### Writing relations
+
+Both writes are upserts keyed by the subject, so giving a subject a different role [replaces its existing grant](#one-role-per-subject). Each returns the URI of the relation record it wrote.
+
+| Endpoint                                                                                     | Required role | Notes                                                                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`relationship.setUserRelation`](/docs/api/network-habitat-relationship-set-user-relation)   | `manager`     | Grants `relation` to a user DID on `space`. Writes a [`userRelation`](#userrelation) record into the space. Returns `SpaceNotFound` if the space doesn't exist.                                                              |
+| [`relationship.setSpaceRelation`](/docs/api/network-habitat-relationship-set-space-relation) | `manager`     | Grants `relation` on `space` to everyone with `subjectRole` on `subject`. Writes a [`spaceRelation`](#spacerelation) record. This is how groups, nested groups and inheritance between spaces are expressed.                   |
+| [`relationship.deleteRelation`](/docs/api/network-habitat-relationship-delete-relation)      | `manager`     | Deletes a grant by its record URI, as returned by a write or by `listRelations`. Removes both the record and the underlying grant. Returns `RelationNotFound` if nothing is there.                                          |
+
+The role is checked on the space the relation governs. For `deleteRelation`, that's the space in the record URI, not a separate parameter.
+
+#### Checking access
+
+Checks resolve the whole graph (role order, group membership, nested groups and grants between spaces) and return a single `allowed` boolean. Use these instead of reading relation records and resolving them yourself.
+
+| Endpoint                                                                                         | Required role | Notes                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`relationship.checkUserRelation`](/docs/api/network-habitat-relationship-check-user-relation)   | `reader`      | Does this DID hold `relation` on `space`? Follows grants through group spaces and nested spaces.                                                               |
+| [`relationship.checkSpaceRelation`](/docs/api/network-habitat-relationship-check-space-relation) | `reader`      | Do the holders of `subjectRole` on `subject` hold `relation` on `space`? Answers questions like "are spaceA's writers readers of spaceB?"                       |
+
+#### Listing
+
+| Endpoint                                                                                       | Required role       | Notes                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`relationship.listRelations`](/docs/api/network-habitat-relationship-list-relations)          | `reader`            | The relations **stored** on a space, as written. This is how other apps read a space's permission structure. Returns `userRelationView` and `spaceRelationView` items, each with its record URI. Filter by `subjectDid`, `subjectType` (`user` or `space`), or `relation`.                                      |
+| [`relationship.resolveRelations`](/docs/api/network-habitat-relationship-resolve-relations)    | `reader`            | The **resolved** set of user DIDs holding `relation` on a space, following grants through other spaces and the role order.                                                                                                                                                                                     |
+| [`relationship.listRelatedSpaces`](/docs/api/network-habitat-relationship-list-related-spaces) | —                   | The reverse: the spaces where a given DID holds `relation`, resolved the same way. Optionally filter by space NSID with `type`. Results only include spaces the **caller** can read, so no role is required up front.                                                                                          |
+| [`relationship.resolveSpaces`](/docs/api/network-habitat-relationship-resolve-spaces)          | `reader` on `space` | The spaces that inherit `relation` (default `reader`) from `space`, directly or through other spaces. Doesn't include `space` itself, and only includes spaces the **caller** can read.                                                                                                                       |
+
+`listRelations` and `resolveRelations` answer different questions. The first tells you what a manager set up. The second tells you who that actually reaches. A user who has access only through a group appears in `resolveRelations`, but has no `userRelation` record of their own.
+
+#### Not yet implemented
+
+- **Pagination.** No listing endpoint takes a cursor. Each returns one unpaginated page.
