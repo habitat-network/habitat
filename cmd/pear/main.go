@@ -290,10 +290,6 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	eg, egCtx := errgroup.WithContext(startupCtx)
-	// Fetches external writers' records for the space event log.
-	eg.Go(func() error {
-		return app.RemoteSync.Run(egCtx)
-	})
 	// Works pear's durable background jobs, such as telling the authorities
 	// of spaces hosted elsewhere about writes to repos kept here.
 	eg.Go(func() error {

@@ -24,7 +24,9 @@ import (
 	_ "github.com/bluesky-social/indigo/atproto/auth" // registers the ES256K signing method
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/httpsig"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -310,6 +312,7 @@ func (n *countingNotifier) NotifyWriterRemoved(
 }
 
 type testEnv struct {
+	queue    *jobs.Queue
 	store    *spaces.Store
 	pds      *fakePDS
 	syncer   *Syncer
@@ -321,7 +324,11 @@ type testEnv struct {
 // whose PDS is a fakePDS, and a Syncer for it.
 func setupSyncer(t *testing.T) (*testEnv, func()) {
 	t.Helper()
-	store := spaces_testutil.NewTestStore(t)
+	db := db_testutil.NewDB(t, spaces.Models())
+	require.NoError(t, jobs.Migrate(t.Context(), db))
+	queue, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
+	require.NoError(t, err)
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
 	space, err := store.CreateSpace(
 		t.Context(),
 		org,
@@ -353,10 +360,12 @@ func setupSyncer(t *testing.T) (*testEnv, func()) {
 	hostKey, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
 	notifier := &countingNotifier{}
-	syncer, err := New(store, dir, ownerKeys{key: orgKey}, hostKey, server.Client(), notifier)
+	syncer, err := New(
+		store, dir, ownerKeys{key: orgKey}, hostKey, server.Client(), notifier, queue,
+	)
 	require.NoError(t, err)
 	return &testEnv{
-		store: store, pds: pds, syncer: syncer, notifier: notifier, space: space,
+		queue: queue, store: store, pds: pds, syncer: syncer, notifier: notifier, space: space,
 	}, server.Close
 }
 
@@ -540,26 +549,51 @@ func TestSyncerIgnoresLocalWriters(t *testing.T) {
 	require.Zero(t, env.notifier.writes)
 }
 
-func TestSyncerRunSweepsAndFollowsQueue(t *testing.T) {
+func TestSyncerJobsSweepAndFollowQueue(t *testing.T) {
 	env, teardown := setupSyncer(t)
 	defer teardown()
 	env.pds.put("a", "one")
 	env.notifyWrite(t)
 
+	Register(env.queue, env.syncer, time.Hour)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- env.syncer.Run(ctx) }()
+	go func() { done <- env.queue.Run(ctx) }()
 	// The sweep at start finds the repo behind.
 	require.Eventually(t, func() bool { return len(env.commits(t)) == 1 },
 		waitFor, tick)
 
 	env.pds.put("b", "two")
 	env.notifyWrite(t)
-	env.syncer.Queue(env.space, member)
+	require.NoError(t, env.syncer.Queue(t.Context(), env.space, member))
 	require.Eventually(t, func() bool { return len(env.commits(t)) == 2 },
 		waitFor, tick)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
+}
+
+func TestKeyedMutexSerializesAWriter(t *testing.T) {
+	k := &keyedMutex{locks: map[writerKey]*keyedLock{}}
+	a := writerKey{space: "at:space/did:plc:org/t/a", repo: member}
+	b := writerKey{space: "at:space/did:plc:org/t/b", repo: member}
+
+	unlockA := k.lock(a)
+	// Another writer isn't held up.
+	k.lock(b)()
+
+	acquired := make(chan struct{})
+	go func() {
+		k.lock(a)()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("a second fetch of the same writer didn't wait its turn")
+	default:
+	}
+	unlockA()
+	<-acquired
+	require.Empty(t, k.locks, "released locks are dropped")
 }
 
 // Run's goroutine talks to a real HTTP server, so it can't run in a synctest

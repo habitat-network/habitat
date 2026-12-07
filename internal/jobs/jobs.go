@@ -103,6 +103,16 @@ func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 	return &Queue{client: client, workers: workers}, nil
 }
 
+// AddPeriodic schedules a job with args every interval, and once when q
+// starts. Only the elected leader among running queues inserts it.
+func AddPeriodic(q *Queue, interval time.Duration, args river.JobArgs) {
+	q.client.PeriodicJobs().Add(river.NewPeriodicJob(
+		river.PeriodicInterval(interval),
+		func() (river.JobArgs, *river.InsertOpts) { return args, nil },
+		&river.PeriodicJobOpts{RunOnStart: true},
+	))
+}
+
 // Client returns the underlying River client, for what Queue doesn't wrap,
 // such as subscribing to job events or cancelling a job.
 func (q *Queue) Client() *river.Client[*sql.Tx] { return q.client }

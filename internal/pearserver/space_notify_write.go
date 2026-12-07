@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -75,8 +76,12 @@ func (p *PearServer) NotifyWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Fetch the records the write added from the writer's PDS, so the
-	// space's event log carries them.
+	// space's event log carries them. The write is registered either way,
+	// so a fetch that can't be queued now is found by the next sweep.
 	if p.remoteSync != nil {
-		p.remoteSync.Queue(spaceURI, repo)
+		if err := p.remoteSync.Queue(ctx, spaceURI, repo); err != nil {
+			slog.WarnContext(ctx, "queue remote sync", "err", err,
+				"space", spaceURI, "repo", repo)
+		}
 	}
 }
