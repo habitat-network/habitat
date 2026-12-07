@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates the Go lexicon packages in api/ with indigo's lexgen
-# (github.com/bluesky-social/indigo/cmd/lexgen, pinned as a go tool in go.mod),
+# (github.com/bluesky-social/indigo/cmd/lexgen, installed by moon's go
+# toolchain from .moon/toolchains.yml),
 # then writes CBOR marshalers for the record types lexgen registers with
 # lexutil.RegisterType, the way indigo's own gen command does.
 #
@@ -15,7 +16,7 @@ for p in "${pkgs[@]}"; do
   find "api/$p" -maxdepth 1 -name '*.go' ! -name '*_test.go' -delete
 done
 
-go tool lexgen --build-file lexgen.json --external-lexicons lexicons/com/atproto \
+lexgen --build-file lexgen.json --external-lexicons lexicons/com/atproto \
   lexicons/network/habitat lexicons/org/atgrp >/dev/null
 
 # cbor-gen reads a bare "optional" in a cborgen tag as its own option, not as

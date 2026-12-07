@@ -12,6 +12,8 @@ go:
   - bin: github.com/pressly/goose/v3/cmd/goose@v3.27.1
     local: true
   - bin: github.com/bluesky-social/goat@v0.2.10
+  # Keep in step with the indigo version in go.mod.
+  - bin: github.com/bluesky-social/indigo/cmd/lexgen@v0.0.0-20261126035822-0cd86484540e
 node:
   version: null
 pnpm:
