@@ -209,7 +209,7 @@ tokens under a lock and persists the refreshed value, as Onyx's does.
 | --- | --- | --- | --- |
 | `Nobody{}` | Crawled, but no member may read it (unshared, quarantined, suspended). | `personalspace` | Authority only. |
 | `Members{Readers []Principal}` | An explicit set of people and groups. Slack private channel or DM; a Drive file shared with named people. | `memberspace` | Principals are expanded to member DIDs; `memberspace/manager.PutMembers` / `RemoveMembers` with read only. |
-| `Org{Roles []string}` | Everyone in the organization, or members holding an admin-mapped group role. Slack public channel; "anyone at acme.com". | `org.atgrp.policy` | One read grant per role; empty `Roles` means the group's default member role. |
+| `Org{Roles []string}` | Everyone who has an account in the source, or members holding an admin-mapped group role. Slack public channel; "anyone at acme.com". | `org.atgrp.policy` | One read grant per role; empty `Roles` means the **connection role** (below). |
 | `Inherit{From string, Plus []Principal}` | Same audience as a parent scope, plus optional extras. Drive file in a shared folder; a Confluence page in a space. | `relationspace` | A space-to-space reader relation to the parent scope's space (`perms.Store.SetSpaceRoleRelation`), plus direct user relations for `Plus`. |
 | `Public{}` | Readable by anyone on the internet in the source. | `memberspace` with `publicRead` | Only when the connection's admin has turned on "mirror public data". Off by default; then it is treated as `Org{}`. |
 
@@ -217,16 +217,29 @@ Rules:
 
 - **No write grants.** Bridged spaces are read-only for members. Only the
   group writes.
-- **`Org` uses real group roles, and never creates roles.** A connection's
-  config holds an optional admin-made map "external group id → group role".
-  An external group with no mapping is expanded to its members and the scope
-  becomes `Members`. This is what keeps bridges inside the 100-role caps and
-  out of the group's role list.
+- **`Org{}` means "has an account in the source", not "is in the group".**
+  The group's default `member` role is held by every member, including people
+  with no Slack account. So each connection gets exactly **one
+  bridge-managed group role**, the connection role (id `bridge-` plus a
+  letters-only encoding of the connection id, to fit `^[a-z-]{3,512}$`). It
+  has no permissions. The engine assigns it to each member who has a
+  resolved, active, full (non-guest) account in that source, and removes it
+  when that stops being true. `Org{}` grants read to that role.
+- **Otherwise bridges never create roles.** A connection's config holds an
+  optional admin-made map "external group id → existing group role". An
+  external group with no mapping is expanded to its members and the scope
+  becomes `Members`. One role per connection keeps bridges well inside the
+  100-role caps.
 - **`Inherit` needs the parent to be a relationspace.** A connector that uses
   `Inherit` declares its container scopes with shape `Members` or `Org` and
-  the override `PolicyHint: relationspace`. The engine then expresses that
-  container's audience as relations (user relations, or a relation to the
-  group's members space for `Org{}`) so children can inherit from it.
+  the override `PolicyHint: relationspace`. Relations cannot express group
+  roles, and relationspace `Readers()` does not report members reached
+  through the members-space relation (`perms/store.go:482-506`), which would
+  hide them from search. So on a relationspace the engine always **expands
+  the audience to direct user relations**: for `Org{}`, one per holder of the
+  connection role (or of the mapped roles). The `bridge.resolve` job keeps
+  them current. Fixing `perms` so role audiences work natively is out of
+  scope.
 - **Link sharing is not an audience.** "Anyone with the link" is not
   discoverable in the source, so it does not widen access. It maps to the
   shape the item would have without the link.
@@ -234,7 +247,19 @@ Rules:
   private). The space and its skey stay; the engine replaces the policy.
   `spacepolicy.Lifecycle.SetPolicy` must support moving between these four
   policy kinds on a group-owned space from trusted code. Today it rejects
-  atgrp, so this is a required change.
+  atgrp, so this is a required change. A kind change must **explicitly
+  revoke everything the old kind granted** (member list, published member
+  records, FGA reader tuples, role grants) before the new policy is applied.
+  Today memberspace's `Discard` leaves the reader tuples its manager wrote
+  (`memberspace/publisher.go:66-86`), so replacing the policy alone would
+  keep old readers.
+- **Admins get no back door.** Today a group admin's session can read, write
+  and re-policy any space the group owns (`atgrp/store.go:30-41`,
+  `authn/caller_group_session.go:80-93`). For space types under
+  `network.habitat.bridge.*`, group sessions are denied read, write and
+  policy changes; only the engine, as trusted host code, touches them. An
+  admin sees a private channel only if the source says they are in it.
+  *(Open: see Questions.)*
 
 ### Identity: mapping external accounts to members
 
@@ -364,22 +389,43 @@ Under `internal/bridge`, GORM, both dialects.
    is deleted from the old space, then created in the new one.
 5. **Stale access suspends.** If a scope's access has not been confirmed
    within the connection's `maxAccessStaleness` (default 24 h), the scope is
-   set to `suspended`: its policy becomes `Nobody` until the next successful
-   sync restores it. The same happens to every scope when the connection's
-   credentials stop working.
+   set to `suspended`: every grant is revoked in place (members removed,
+   relations deleted, role grants dropped) without changing the policy kind.
+   The next successful sync restores them from `bridge_scope_principals`.
+   The same happens to every scope when the connection's credentials stop
+   working.
 6. **Gone means deleted.** A scope the source no longer returns, or that the
    connection lost access to, has its space deleted after a full listing
    confirms it. Syncers get `SpaceDeleted` and must drop their copies.
 7. **Never wider than the group.** Only group members are granted. Leaving
    the group removes every bridge grant through the same re-resolution job.
-8. **Group-first check for `Org`.** `Org` access rides on group roles, so it
-   needs no fan-out; it is correct as soon as the membership record changes.
+8. **`Org` rides on the connection role.** On atgrp spaces, `Org` access
+   needs no per-space fan-out: it is correct as soon as the member's role
+   assignment changes. On relationspaces it is expanded, so it follows the
+   `bridge.resolve` job.
 
 **Stated limit.** Revocation reaches a member's apps within one access-sync
-interval plus the space credential lifetime (at most 60 minutes; the engine
-also calls the existing credential revocation for a removed reader). Data an
-app has already synced is not recalled, which is the proposal's own stance
-(0016 L1009-1013). Admins see this in the connection's settings.
+interval plus the space credential lifetime. Habitat can revoke a credential
+only by `(space, jti)` and keeps no map from a reader to their issued
+credentials, so there is no per-reader revocation; building one is out of
+scope. Instead, credentials for `network.habitat.bridge.*` space types are
+issued with the proposal's 10-minute default lifetime rather than the
+60-minute maximum. Worst case is therefore about 20 minutes at default
+cadence. Data an app has already synced is not recalled, which is the
+proposal's own stance (0016 L1009-1013). Admins see this in the connection's
+settings.
+
+### Scale
+
+One space per DM and per individually shared file means a group can own very
+many bridged spaces. The design target is **100,000 bridged spaces per
+group** *(open: see Questions)*. Two existing paths walk every space the
+group has written to and must be changed in phase 1 so they skip or index
+bridge space types: `AuthorizeGroupScopes` at group-token issuance
+(`atgrp/access.go:222-237`) and writer reconciliation on a role change under
+the group lock (`atgrp/writes.go:47-57`). Bridged spaces have no member
+writers, so reconciliation has nothing to do there. Connectors should also
+prefer the coarsest scope that is still exact.
 
 ### Jobs
 
@@ -459,6 +505,16 @@ its parent.
 | "Anyone with the link" | ignored | — |
 
 `GroupSyncer` expands Google Groups to member emails.
+
+## Questions for the reviewer of this document
+
+1. **Admins and bridged spaces.** The design denies group-admin sessions any
+   access to bridged spaces, so a DM stays private from admins. The
+   alternative is to accept that admins can read everything a connection
+   crawls, which is simpler and matches what a Slack or Workspace admin can
+   often export anyway.
+2. **Scale target.** 100,000 bridged spaces per group is an assumption. A
+   much lower target would let phase 1 skip the two reworks above.
 
 ## Phasing
 
