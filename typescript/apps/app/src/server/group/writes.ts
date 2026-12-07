@@ -7,6 +7,7 @@ import {
 import * as api from "api";
 import { Effect } from "effect";
 import * as atgrp from "internal/atgrp";
+import { AtgrpHosts } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
 
@@ -93,7 +94,8 @@ export const unconfirm = Effect.fn("unconfirm")(function* (
 });
 
 // joinGroup redeems an invite in the member's inbox (org.atgrp.requestJoin,
-// served by the group host) and confirms the membership it creates.
+// served by the group's own host, which may not be the Habitat instance) and
+// confirms the membership it creates.
 export const joinGroup = Effect.fn("joinGroup")(function* (
   did: DidString,
   org: DidString,
@@ -105,21 +107,27 @@ export const joinGroup = Effect.fn("joinGroup")(function* (
     api.org.atgrp.invite.$nsid,
     inviteRkey,
   );
-  yield* xrpc.asUser(did).atHost.call(api.org.atgrp.requestJoin.main, {
-    body: { group: org, invite: invite.toString() },
-  });
+  const host = yield* (yield* AtgrpHosts).serviceOf(org);
+  yield* xrpc
+    .asUser(did)
+    .via(host)
+    .call(api.org.atgrp.requestJoin.main, {
+      body: { group: org, invite: invite.toString() },
+    });
   yield* confirm(did, org);
 });
 
 // leaveGroup deletes the member's membership (org.atgrp.leaveGroup, served
-// by the group host), then their confirmation.
+// by the group's own host), then their confirmation.
 export const leaveGroup = Effect.fn("leaveGroup")(function* (
   did: DidString,
   org: DidString,
 ) {
   const xrpc = yield* Xrpc;
+  const host = yield* (yield* AtgrpHosts).serviceOf(org);
   yield* xrpc
     .asUser(did)
-    .atHost.call(api.org.atgrp.leaveGroup.main, { body: { group: org } });
+    .via(host)
+    .call(api.org.atgrp.leaveGroup.main, { body: { group: org } });
   yield* unconfirm(did, org);
 });
