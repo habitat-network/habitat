@@ -115,12 +115,8 @@ func (p *PearServer) ImportRepo(w http.ResponseWriter, r *http.Request) {
 // the space's next host. Only the space's owner may export it.
 func (p *PearServer) ExportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceExportSpaceMetaParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
-		return
-	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	q := r.URL.Query()
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}

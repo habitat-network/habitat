@@ -13,16 +13,12 @@ import (
 // CheckSpaceRelation implements network.habitat.relationship.checkSpaceRelation.
 func (p *PearServer) CheckSpaceRelation(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params relationshipCheckSpaceRelationParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
-		return
-	}
-	subject, ok := httpx.ParseSpaceURIInput(ctx, w, params.Subject, "subject")
+	q := r.URL.Query()
+	subject, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("subject"), "subject")
 	if !ok {
 		return
 	}
-	space, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space")
+	space, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space")
 	if !ok {
 		return
 	}
@@ -32,12 +28,12 @@ func (p *PearServer) CheckSpaceRelation(w http.ResponseWriter, r *http.Request) 
 	).Validate(w, r); !ok {
 		return
 	}
-	subjectRole, err := parseSpaceRole(params.SubjectRole)
+	subjectRole, err := parseSpaceRole(q.Get("subjectRole"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse subjectRole", err)
 		return
 	}
-	relation, err := parseSpaceRole(params.Relation)
+	relation, err := parseSpaceRole(q.Get("relation"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
 		return

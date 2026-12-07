@@ -16,12 +16,8 @@ import (
 // publishes its members shows them to readers as records instead.
 func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params memberspaceListMembersParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
-		return
-	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	q := r.URL.Query()
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}

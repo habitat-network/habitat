@@ -19,12 +19,8 @@ func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var params spaceListSpacesParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
-		return
-	}
-	owner, spaceType := params.SpaceDid, params.SpaceType
+	q := r.URL.Query()
+	owner, spaceType := q.Get("spaceDid"), q.Get("spaceType")
 	var filterOwner *syntax.DID
 	if owner != "" {
 		ownerDid, ok := httpx.ParseDIDInput(ctx, w, owner, "spaceDid")

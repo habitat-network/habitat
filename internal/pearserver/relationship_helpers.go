@@ -67,7 +67,7 @@ func (p *PearServer) authorizeCanWrite(
 func (p *PearServer) listUserRelationViews(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	params relationshipListRelationsParams,
+	subjectFilter, relationFilter string,
 ) ([]*habitat.RelationshipListRelations_Output_Relations_Elem, error) {
 	records, err := p.spacesStore.ListRecords(
 		ctx,
@@ -82,10 +82,10 @@ func (p *PearServer) listUserRelationViews(
 	for _, rec := range records {
 		subjectDID, _ := rec.Value["subject"].(string)
 		relation, _ := rec.Value["relation"].(string)
-		if params.SubjectDid != "" && subjectDID != params.SubjectDid {
+		if subjectFilter != "" && subjectDID != subjectFilter {
 			continue
 		}
-		if params.Relation != "" && relation != params.Relation {
+		if relationFilter != "" && relation != relationFilter {
 			continue
 		}
 		views = append(views, &habitat.RelationshipListRelations_Output_Relations_Elem{
@@ -107,7 +107,7 @@ func (p *PearServer) listUserRelationViews(
 func (p *PearServer) listSpaceRelationViews(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	params relationshipListRelationsParams,
+	subjectFilter, relationFilter string,
 ) ([]*habitat.RelationshipListRelations_Output_Relations_Elem, error) {
 	records, err := p.spacesStore.ListRecords(
 		ctx,
@@ -125,10 +125,10 @@ func (p *PearServer) listSpaceRelationViews(
 		relation, _ := rec.Value["relation"].(string)
 		// subjectDid only filters userRelation records; a spaceRelation's
 		// subject is a space, never a DID.
-		if params.SubjectDid != "" {
+		if subjectFilter != "" {
 			continue
 		}
-		if params.Relation != "" && relation != params.Relation {
+		if relationFilter != "" && relation != relationFilter {
 			continue
 		}
 		views = append(views, &habitat.RelationshipListRelations_Output_Relations_Elem{

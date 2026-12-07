@@ -6,7 +6,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/gorilla/mux"
-	"github.com/gorilla/schema"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/atgrp"
@@ -45,8 +44,7 @@ type PearServer struct {
 	validator authn.RequestValidator
 	// authn establishes who is calling, for the handlers that ask the caller
 	// what it may do. The rest still use validator.
-	authn   *authn.Authenticator
-	decoder *schema.Decoder
+	authn *authn.Authenticator
 
 	// delegations verifies the delegation tokens authorizeSpaceSync takes in
 	// its request body.
@@ -120,7 +118,6 @@ func New(app *pearapp.App) *PearServer {
 		db:        app.DB,
 		validator: app.Validator,
 		authn:     app.Authenticator,
-		decoder:   schema.NewDecoder(),
 		delegations: authn.NewDelegationTokenVerifier(
 			app.HiveDir, app.HostKey, app.DelegationTokensSpent,
 		),

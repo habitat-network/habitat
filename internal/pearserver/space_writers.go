@@ -26,12 +26,12 @@ import (
 // is absent stops there, and asking from the last cursor never repeats it.
 func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceListWritersParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
+	q := r.URL.Query()
+	limitParam, ok := httpx.QueryInt(ctx, w, q, "limit")
+	if !ok {
 		return
 	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
@@ -45,14 +45,14 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var since syntax.TID
-	if params.Cursor != "" {
-		since, err = syntax.ParseTID(params.Cursor)
+	if q.Get("cursor") != "" {
+		since, err = syntax.ParseTID(q.Get("cursor"))
 		if err != nil {
 			httpx.WriteInvalidRequest(ctx, w, "invalid cursor", err)
 			return
 		}
 	}
-	limit := int(params.Limit)
+	limit := int(limitParam)
 	if limit <= 0 {
 		limit = 100
 	} else if limit > 1000 {

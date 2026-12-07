@@ -21,12 +21,8 @@ func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	var params searchListCollectionsParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
-		return
-	}
-	org, ok := httpx.ParseDIDInput(ctx, w, params.Org, "org")
+	q := r.URL.Query()
+	org, ok := httpx.ParseDIDInput(ctx, w, q.Get("org"), "org")
 	if !ok {
 		return
 	}

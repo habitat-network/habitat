@@ -18,12 +18,8 @@ import (
 
 func (p *PearServer) GetRecord(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceGetRecordParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
-		return
-	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	q := r.URL.Query()
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
@@ -38,16 +34,16 @@ func (p *PearServer) GetRecord(w http.ResponseWriter, r *http.Request) {
 		p.fail(w, r, err)
 		return
 	}
-	collection, ok := httpx.ParseNSIDInput(ctx, w, params.Collection, "collection")
+	collection, ok := httpx.ParseNSIDInput(ctx, w, q.Get("collection"), "collection")
 	if !ok {
 		return
 	}
-	rkey, err := syntax.ParseRecordKey(params.Rkey)
+	rkey, err := syntax.ParseRecordKey(q.Get("rkey"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "invalid rkey", err)
 		return
 	}
-	repo, ok := httpx.ParseDIDInput(ctx, w, params.Repo, "repo")
+	repo, ok := httpx.ParseDIDInput(ctx, w, q.Get("repo"), "repo")
 	if !ok {
 		return
 	}

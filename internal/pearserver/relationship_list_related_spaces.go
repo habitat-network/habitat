@@ -21,23 +21,19 @@ func (p *PearServer) ListRelatedSpaces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var params relationshipListRelatedSpacesParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
-		return
-	}
-	did, ok := httpx.ParseDIDInput(ctx, w, params.Did, "did")
+	q := r.URL.Query()
+	did, ok := httpx.ParseDIDInput(ctx, w, q.Get("did"), "did")
 	if !ok {
 		return
 	}
-	role, err := parseSpaceRole(params.Relation)
+	role, err := parseSpaceRole(q.Get("relation"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
 		return
 	}
 	var filterType *syntax.NSID
-	if params.SpaceType != "" {
-		t, ok := httpx.ParseNSIDInput(ctx, w, params.SpaceType, "type filter")
+	if q.Get("spaceType") != "" {
+		t, ok := httpx.ParseNSIDInput(ctx, w, q.Get("spaceType"), "type filter")
 		if !ok {
 			return
 		}

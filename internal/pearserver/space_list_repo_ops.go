@@ -17,12 +17,16 @@ import (
 
 func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceListRepoOpsParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "invalid query params", err)
+	q := r.URL.Query()
+	excludeValuesParam, ok := httpx.QueryBool(ctx, w, q, "excludeValues")
+	if !ok {
 		return
 	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	limitParam, ok := httpx.QueryInt(ctx, w, q, "limit")
+	if !ok {
+		return
+	}
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
@@ -37,7 +41,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		p.fail(w, r, err)
 		return
 	}
-	repoDID, ok := httpx.ParseDIDInput(ctx, w, params.Repo, "repo")
+	repoDID, ok := httpx.ParseDIDInput(ctx, w, q.Get("repo"), "repo")
 	if !ok {
 		return
 	}
@@ -48,16 +52,16 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit := int(params.Limit)
+	limit := int(limitParam)
 	if limit <= 0 {
 		limit = 100
 	}
 
 	// The cursor is the rev of the last op on the previous page, and takes
 	// precedence over since (the caller's sync position) as the lexicon says.
-	since := params.Since
-	if params.Cursor != "" {
-		since = params.Cursor
+	since := q.Get("since")
+	if q.Get("cursor") != "" {
+		since = q.Get("cursor")
 	}
 	records, commit, err := p.spacesStore.ListRepoOps(ctx, spaceURI, repoDID, since, limit)
 	if errors.Is(err, spaces.ErrRevTooFar) {
@@ -100,7 +104,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 			},
 		}
 		// A delete has no value, which is left out rather than null.
-		if !params.ExcludeValues && rec.Value != nil {
+		if !excludeValuesParam && rec.Value != nil {
 			ops[i].Value = rec.Value
 		}
 	}

@@ -13,12 +13,8 @@ import (
 // ListRelations implements network.habitat.relationship.listRelations.
 func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params relationshipListRelationsParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
-		return
-	}
-	space, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	q := r.URL.Query()
+	space, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
@@ -35,23 +31,34 @@ func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 	).Validate(w, r); !ok {
 		return
 	}
-	if params.SubjectType != "" && params.SubjectType != "user" && params.SubjectType != "space" {
+	subjectType := q.Get("subjectType")
+	if subjectType != "" && subjectType != "user" && subjectType != "space" {
 		httpx.WriteInvalidRequest(ctx, w, "invalid subjectType", nil)
 		return
 	}
 
 	views := make([]*habitat.RelationshipListRelations_Output_Relations_Elem, 0)
 
-	if params.SubjectType != "space" {
-		userViews, err := p.listUserRelationViews(ctx, space, params)
+	if subjectType != "space" {
+		userViews, err := p.listUserRelationViews(
+			ctx,
+			space,
+			q.Get("subjectDid"),
+			q.Get("relation"),
+		)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("list user relations: %w", err))
 			return
 		}
 		views = append(views, userViews...)
 	}
-	if params.SubjectType != "user" {
-		spaceViews, err := p.listSpaceRelationViews(ctx, space, params)
+	if subjectType != "user" {
+		spaceViews, err := p.listSpaceRelationViews(
+			ctx,
+			space,
+			q.Get("subjectDid"),
+			q.Get("relation"),
+		)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("list space relations: %w", err))
 			return

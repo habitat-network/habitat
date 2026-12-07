@@ -27,16 +27,20 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteNotSupported(ctx, w, "search is not configured on this server")
 		return
 	}
-	var params spaceSearchRecordsParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
+	query := r.URL.Query()
+	limitParam, ok := httpx.QueryInt(ctx, w, query, "limit")
+	if !ok {
 		return
 	}
-	if params.Q == "" {
+	snippetLengthParam, ok := httpx.QueryInt(ctx, w, query, "snippetLength")
+	if !ok {
+		return
+	}
+	if query.Get("q") == "" {
 		httpx.WriteInvalidRequest(ctx, w, "q is required", nil)
 		return
 	}
-	if params.Limit < 0 || params.Limit > maxSearchLimit {
+	if limitParam < 0 || limitParam > maxSearchLimit {
 		httpx.WriteInvalidRequest(
 			ctx,
 			w,
@@ -45,7 +49,7 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	if params.SnippetLength < 0 || params.SnippetLength > search.MaxSnippetLength {
+	if snippetLengthParam < 0 || snippetLengthParam > search.MaxSnippetLength {
 		httpx.WriteInvalidRequest(
 			ctx,
 			w,
@@ -55,27 +59,27 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := search.Query{
-		Text:          params.Q,
-		Limit:         int(params.Limit),
-		SnippetLength: int(params.SnippetLength),
-		Cursor:        params.Cursor,
+		Text:          query.Get("q"),
+		Limit:         int(limitParam),
+		SnippetLength: int(snippetLengthParam),
+		Cursor:        query.Get("cursor"),
 	}
-	for _, c := range params.Collection {
+	for _, c := range query["collection"] {
 		collection, ok := httpx.ParseNSIDInput(ctx, w, c, "collection filter")
 		if !ok {
 			return
 		}
 		q.Collections = append(q.Collections, collection)
 	}
-	if params.Org != "" {
-		org, ok := httpx.ParseDIDInput(ctx, w, params.Org, "org")
+	if query.Get("org") != "" {
+		org, ok := httpx.ParseDIDInput(ctx, w, query.Get("org"), "org")
 		if !ok {
 			return
 		}
 		q.Org = org
 	}
-	if params.Repo != "" {
-		repo, ok := httpx.ParseDIDInput(ctx, w, params.Repo, "repo")
+	if query.Get("repo") != "" {
+		repo, ok := httpx.ParseDIDInput(ctx, w, query.Get("repo"), "repo")
 		if !ok {
 			return
 		}
@@ -89,8 +93,8 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 			authn.ValidatorMethodSpaceCredential,
 		),
 	}
-	if params.Space != "" {
-		space, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	if query.Get("space") != "" {
+		space, ok := httpx.ParseSpaceURIInput(ctx, w, query.Get("space"), "space uri")
 		if !ok {
 			return
 		}

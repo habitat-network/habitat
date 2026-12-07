@@ -14,12 +14,8 @@ import (
 
 func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceGetLatestCommitParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "invalid query params", err)
-		return
-	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	q := r.URL.Query()
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
@@ -34,7 +30,7 @@ func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 		p.fail(w, r, err)
 		return
 	}
-	repoDID, ok := httpx.ParseDIDInput(ctx, w, params.Repo, "repo")
+	repoDID, ok := httpx.ParseDIDInput(ctx, w, q.Get("repo"), "repo")
 	if !ok {
 		return
 	}

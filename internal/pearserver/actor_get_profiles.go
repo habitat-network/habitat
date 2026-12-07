@@ -46,13 +46,9 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var params actorGetProfilesParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
-		return
-	}
-	if params.Org != "" {
-		org, ok := httpx.ParseDIDInput(ctx, w, params.Org, "org")
+	q := r.URL.Query()
+	if q.Get("org") != "" {
+		org, ok := httpx.ParseDIDInput(ctx, w, q.Get("org"), "org")
 		if !ok {
 			return
 		}
@@ -60,15 +56,15 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(params.Dids) > maxProfileDids {
+	if len(q["dids"]) > maxProfileDids {
 		httpx.WriteInvalidRequest(
 			ctx, w, fmt.Sprintf("at most %d dids", maxProfileDids), nil,
 		)
 		return
 	}
-	dids := make([]syntax.DID, 0, len(params.Dids))
-	seen := make(map[syntax.DID]bool, len(params.Dids))
-	for _, didStr := range params.Dids {
+	dids := make([]syntax.DID, 0, len(q["dids"]))
+	seen := make(map[syntax.DID]bool, len(q["dids"]))
+	for _, didStr := range q["dids"] {
 		did, ok := httpx.ParseDIDInput(ctx, w, didStr, "dids")
 		if !ok {
 			return

@@ -13,12 +13,8 @@ import (
 // ResolveRelations implements network.habitat.relationship.resolveRelations.
 func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params relationshipResolveRelationsParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
-		return
-	}
-	space, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space")
+	q := r.URL.Query()
+	space, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space")
 	if !ok {
 		return
 	}
@@ -28,7 +24,7 @@ func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 	).Validate(w, r); !ok {
 		return
 	}
-	role, err := parseSpaceRole(params.Relation)
+	role, err := parseSpaceRole(q.Get("relation"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
 		return

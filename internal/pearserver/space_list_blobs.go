@@ -20,12 +20,12 @@ const (
 // records in one repo of a space, paged by cid.
 func (p *PearServer) ListBlobs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceListBlobsParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
+	q := r.URL.Query()
+	limitParam, ok := httpx.QueryInt(ctx, w, q, "limit")
+	if !ok {
 		return
 	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
@@ -40,11 +40,11 @@ func (p *PearServer) ListBlobs(w http.ResponseWriter, r *http.Request) {
 		p.fail(w, r, err)
 		return
 	}
-	repo, ok := httpx.ParseDIDInput(ctx, w, params.Repo, "repo")
+	repo, ok := httpx.ParseDIDInput(ctx, w, q.Get("repo"), "repo")
 	if !ok {
 		return
 	}
-	limit := int(params.Limit)
+	limit := int(limitParam)
 	if limit == 0 {
 		limit = defaultListBlobsLimit
 	}
@@ -53,7 +53,7 @@ func (p *PearServer) ListBlobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Fetch one extra row to know whether another page exists.
-	cids, err := p.spacesStore.ListBlobCIDs(ctx, spaceURI, repo, params.Cursor, limit+1)
+	cids, err := p.spacesStore.ListBlobCIDs(ctx, spaceURI, repo, q.Get("cursor"), limit+1)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list blobs: %w", err))
 		return

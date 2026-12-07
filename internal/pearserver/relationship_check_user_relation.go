@@ -13,16 +13,12 @@ import (
 // CheckUserRelation implements network.habitat.relationship.checkUserRelation.
 func (p *PearServer) CheckUserRelation(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params relationshipCheckUserRelationParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
-		return
-	}
-	subject, ok := httpx.ParseDIDInput(ctx, w, params.Subject, "subject")
+	q := r.URL.Query()
+	subject, ok := httpx.ParseDIDInput(ctx, w, q.Get("subject"), "subject")
 	if !ok {
 		return
 	}
-	space, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space")
+	space, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space")
 	if !ok {
 		return
 	}
@@ -32,7 +28,7 @@ func (p *PearServer) CheckUserRelation(w http.ResponseWriter, r *http.Request) {
 	).Validate(w, r); !ok {
 		return
 	}
-	role, err := parseSpaceRole(params.Relation)
+	role, err := parseSpaceRole(q.Get("relation"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
 		return

@@ -16,12 +16,8 @@ import (
 
 func (p *PearServer) GetBlob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceGetBlobParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
-		return
-	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	q := r.URL.Query()
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
@@ -36,7 +32,7 @@ func (p *PearServer) GetBlob(w http.ResponseWriter, r *http.Request) {
 		p.fail(w, r, err)
 		return
 	}
-	c, err := cid.Parse(params.Cid)
+	c, err := cid.Parse(q.Get("cid"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse cid", err)
 		return

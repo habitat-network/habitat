@@ -17,12 +17,16 @@ import (
 
 func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceListRecordsParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
+	q := r.URL.Query()
+	excludeValuesParam, ok := httpx.QueryBool(ctx, w, q, "excludeValues")
+	if !ok {
 		return
 	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	limitParam, ok := httpx.QueryInt(ctx, w, q, "limit")
+	if !ok {
+		return
+	}
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
@@ -38,14 +42,14 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var filterCollection *syntax.NSID
-	if params.Collection != "" {
-		c, ok := httpx.ParseNSIDInput(ctx, w, params.Collection, "collection filter")
+	if q.Get("collection") != "" {
+		c, ok := httpx.ParseNSIDInput(ctx, w, q.Get("collection"), "collection filter")
 		if !ok {
 			return
 		}
 		filterCollection = &c
 	}
-	repo, ok := httpx.ParseDIDInput(ctx, w, params.Repo, "repo")
+	repo, ok := httpx.ParseDIDInput(ctx, w, q.Get("repo"), "repo")
 	if !ok {
 		return
 	}
@@ -54,8 +58,8 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 		spaceURI,
 		repo,
 		filterCollection,
-		int(params.Limit),
-		params.Cursor,
+		int(limitParam),
+		q.Get("cursor"),
 		false, /* reverse */
 	)
 	if errors.Is(err, spaces.ErrInvalidCursor) {
@@ -75,7 +79,7 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 				Cid:        rec.Cid.String(),
 			},
 		}
-		if !params.ExcludeValues {
+		if !excludeValuesParam {
 			views[i].Value = rec.Value
 		}
 	}

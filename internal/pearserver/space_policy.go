@@ -101,12 +101,8 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 // GetSpace implements com.atproto.space.getSpace.
 func (p *PearServer) GetSpace(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params spaceGetSpaceParams
-	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
-		return
-	}
-	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+	q := r.URL.Query()
+	spaceURI, ok := httpx.ParseSpaceURIInput(ctx, w, q.Get("space"), "space uri")
 	if !ok {
 		return
 	}
