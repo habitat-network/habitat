@@ -4,6 +4,7 @@ import { Effect, Layer, Logger, ManagedRuntime } from "effect";
 import { GroupAccess } from "@/server/group/access";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { GroupHosts } from "@/server/hosts/groupHosts";
+import { AtgrpHosts } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { AppEnv, Database, OAuth } from "./services";
 
@@ -25,7 +26,8 @@ import { AppEnv, Database, OAuth } from "./services";
 // GroupHost lives in a Durable Object, which keeps running after the request
 // that started a restore has gone.) SpaceCredentials caches the space
 // credentials minted with the request's sessions, for the request, and
-// GroupAccess the groups' rosters and roles read for it.
+// GroupAccess the groups' rosters and roles read for it. AtgrpHosts
+// resolves groups' hosts with the request's OAuth client.
 
 // AppLayer is the services that hold no in-flight state, over an AppEnv:
 // Xrpc reaches the session hosts, and holds nothing per request.
@@ -35,6 +37,7 @@ export const IsolateLayer = AppLayer.pipe(Layer.provideMerge(AppEnv.layer));
 
 export const RequestLayer = GroupAccess.layer.pipe(
   Layer.provideMerge(SpaceCredentials.layer),
+  Layer.provideMerge(AtgrpHosts.layer),
   Layer.provideMerge(OAuth.layer),
 );
 

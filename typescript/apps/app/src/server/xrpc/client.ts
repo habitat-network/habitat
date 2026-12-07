@@ -37,6 +37,9 @@ export interface XrpcClient {
   // The host is the instance's own DID, never a group's: a call names its
   // group in its params or body.
   readonly atHost: XrpcClient;
+  // via is this client with its calls forwarded by the PDS to service, such
+  // as a group's own host (see AtgrpHosts), which may not be the instance.
+  readonly via: (service: Service) => XrpcClient;
   readonly status: Effect.Effect<{ issuer?: string }, SessionExpired>;
 }
 
@@ -130,15 +133,18 @@ function makeClient(
       : Effect.die(res.cause);
   });
 
-  return {
+  const self: XrpcClient = {
     did,
     call: call as XrpcClient["call"],
     uploadBlob,
     get atHost() {
       return service ? this : makeClient(did, as, host, groupHost, groupHost);
     },
+    via: (to) =>
+      to === service ? self : makeClient(did, as, host, groupHost, to),
     status: host.status,
   };
+  return self;
 }
 
 // methodNsid reads a lexicon method's NSID off its schema (or the module
