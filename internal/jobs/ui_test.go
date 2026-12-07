@@ -22,6 +22,7 @@ func TestUIServesJobs(t *testing.T) {
 	require.NoError(t, Migrate(ctx, gdb))
 	q, err := New(gdb)
 	require.NoError(t, err)
+	AddWorker(q, &pingWorker{worked: make(chan string, 10)})
 	_, err = q.Insert(ctx, pingArgs{Name: "listed"}, nil)
 	require.NoError(t, err)
 
