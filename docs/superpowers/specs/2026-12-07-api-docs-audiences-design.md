@@ -97,9 +97,8 @@ rest: atproto docs (https://atproto.com/docs), Atmosphere Groups
      links.
    - Self-hosting.
    - `architecture.mdx` does not survive as a separate page: its content
-     becomes *How it works* and *Why Habitat* under Evaluate. Keep the
-     `/architecture` slug on *How it works* (or redirect to it) so existing
-     links hold. Protocol-level architecture lives in the mapping page; no
+     becomes *How it works* and *Why Habitat* under Evaluate.
+     Protocol-level architecture lives in the mapping page; no
      new protocol architecture content is in scope. [my call]
 6. **HTTP Reference** (unchanged).
 
@@ -203,9 +202,12 @@ specs before publishing):
   Build without the warning label. Content review is out of scope.
 - Replace the stock Docusaurus `api-docs/README.md` with the real commands
   (moon tasks in `api-docs/moon.yml`). [my call]
-- Moved pages keep their URLs where possible; where a slug changes, add a
-  redirect via the already-installed `@docusaurus/plugin-client-redirects`.
-  `api-docs/test/slugs.test.js` must keep passing. [my call]
+- URLs are free to change: no need to preserve slugs or add redirects for
+  pages this work moves or renames (user's decision). The existing
+  redirect table in `docusaurus.config.ts` only needs to keep building:
+  drop or retarget any entry whose target page no longer exists.
+  `api-docs/test/slugs.test.js` (every page declares a slug, none ends in
+  `.mdx`) must keep passing.
 
 ## Constraints
 
