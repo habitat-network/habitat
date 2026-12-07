@@ -66,6 +66,12 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 	repos, before := list(url.Values{})
 	require.Equal(t, []writerView{{"com.atproto.space.defs#repoWrite", owner.String()}}, repos)
 
+	// Asking again from the returned cursor lists nothing and returns no
+	// cursor, so a client that pages until the cursor is absent stops.
+	repos, end := list(url.Values{"cursor": {before}})
+	require.Empty(t, repos)
+	require.Empty(t, end)
+
 	var none struct{}
 	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Server.RemoveWriter,
@@ -95,4 +101,59 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 	put()
 	repos, _ = list(url.Values{})
 	require.Equal(t, []writerView{{"com.atproto.space.defs#repoWrite", owner.String()}}, repos)
+}
+
+func TestServer_ListWritersPagesByLimit(t *testing.T) {
+	cred := &authntest.Verifier{}
+	ts := pearserver_testutil.NewTestServer(t,
+		pearserver_testutil.WithVerifier(authn.ValidatorMethodSpaceCredential, cred),
+	)
+	store := ts.SpaceStore
+	uri, err := store.CreateSpace(
+		t.Context(),
+		org,
+		groupTp,
+		"paged-writers",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	cred.Caller = authn.SpaceCredential{Space: uri}
+	writers := []syntax.DID{"did:plc:writera", "did:plc:writerb", "did:plc:writerc"}
+	for _, did := range writers {
+		_, _, err := store.PutRecord(t.Context(), uri, did, "network.habitat.note", "k1",
+			spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}))
+		require.NoError(t, err)
+	}
+
+	// Page through with limit=2 until the cursor is absent, rejecting a
+	// repeated cursor, as jetstream-spaces does.
+	var got []string
+	seen := map[string]bool{}
+	cursor := ""
+	for pages := 0; ; pages++ {
+		require.Less(t, pages, 5, "listWriters never stopped paging")
+		var out struct {
+			Repos  []writerView `json:"repos"`
+			Cursor string       `json:"cursor"`
+		}
+		params := url.Values{"space": {uri.String()}, "limit": {"2"}}
+		if cursor != "" {
+			params.Set("cursor", cursor)
+		}
+		code := httpx_testutil.NewTestXRPCClient(t).Query(ts.Server.ListWriters, params, &out)
+		require.Equal(t, http.StatusOK, code)
+		require.LessOrEqual(t, len(out.Repos), 2)
+		for _, repo := range out.Repos {
+			got = append(got, repo.Repo)
+		}
+		if out.Cursor == "" {
+			break
+		}
+		require.False(t, seen[out.Cursor], "repeated cursor %s", out.Cursor)
+		seen[out.Cursor] = true
+		cursor = out.Cursor
+	}
+	require.ElementsMatch(t, []string{
+		writers[0].String(), writers[1].String(), writers[2].String(),
+	}, got)
 }

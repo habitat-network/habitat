@@ -18,8 +18,10 @@ import (
 // ListWriters implements com.atproto.space.listWriters: the space's writer set
 // with each repo's latest state, either a repoWrite or, for a repo the
 // authority removed, a repoRemoved. The cursor is a space revision and only
-// repos updated after it are listed. This host never pages, so limit is
-// accepted but every matching repo is returned in one response.
+// repos updated after it are listed, in ascending space revision, at most
+// limit of them. The returned cursor is the last listed repo's spaceRev, and
+// it is left out when nothing is listed: a client that pages until the cursor
+// is absent stops there, and asking from the last cursor never repeats it.
 func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var params comatproto.ComAtprotoSpaceListWritersParams
@@ -48,13 +50,22 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	spaceRev, repos, err := p.spacesStore.ListWritersSince(ctx, spaceURI, since)
+	limit := int(params.Limit)
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 1000 {
+		limit = 1000
+	}
+	_, repos, err := p.spacesStore.ListWritersSince(ctx, spaceURI, since)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list writers: %w", err))
 		return
+	}
+	if len(repos) > limit {
+		repos = repos[:limit]
 	}
 	views := make([]any, len(repos))
 	for i, repo := range repos {
@@ -72,9 +83,13 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 			SpaceRev: repo.SpaceRev.String(),
 		}
 	}
+	var cursor string
+	if len(repos) > 0 {
+		cursor = repos[len(repos)-1].SpaceRev.String()
+	}
 	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListWritersOutput{
 		Repos:  views,
-		Cursor: spaceRev.String(),
+		Cursor: cursor,
 	})
 }
 
