@@ -1,16 +1,33 @@
 ---
-id: architecture
-slug: /architecture
-sidebar_label: Architecture
-title: Architecture
-description: "How Habitat's Organizational Data Server is put together, how organizations share data with each other, and why Habitat is built this way."
+id: how-it-works
+slug: /evaluate/how-it-works
+sidebar_label: How it works
+title: How it works
+description: "The Organizational Data Server in plain terms: what it holds, how apps use it, and how two organizations share data."
 ---
 
-# Architecture
+# How it works
 
-Habitat's core primitive is an Organizational Data Server (ODS): a data server that operates on behalf of an organization. The ODS issues identities to the organization's members, signs them in, keeps track of groups and roles, and permissions the organization's data. It checks reads/writes against those permissions, then hands records to the event stream, the search index, and any registered webhooks. Spaces can include members from other organizations, so two ODSes can share a space while each one keeps its own members' data. Anyone can run an ODS, either self-hosted or through Habitat's managed hosting.
+Habitat's core is an **Organizational Data Server**: one server that acts on behalf of an organization. Everything else is an app that connects to it.
 
-## Diagram
+## What the server does
+
+- **Knows who people are.** It gives each member an identity belonging to the organization and signs them in, using a login the organization already has.
+- **Knows how the organization is arranged.** It keeps the list of members, their roles, and the groups they belong to.
+- **Holds the data.** Apps store what they create on the server, grouped into **spaces**. A space is a set of data with one access rule, such as a project, a document or a team channel.
+- **Enforces access.** Every read and write is checked against the space's rule: which roles, or which people, may read or write it.
+- **Tells apps what changed.** Apps that are allowed to see a space are notified as its contents change, so they stay up to date.
+- **Makes it searchable.** What apps store can be searched in one place, by people and by the organization's AI agents, within what each is allowed to see.
+
+## How apps fit in
+
+An app does not get its own copy of your user list or its own permission system. An administrator approves the app for the organization once, choosing what kinds of data it may touch. After that, members sign in to the app with their organization identity, and the app reads and writes on the organization's server within those limits.
+
+Two apps approved for the same kind of data see the same data. Removing an app ends its access; what it stored remains.
+
+## Sharing between organizations
+
+A space can include members of another organization. Each organization keeps running its own server and keeps its own members' contributions there; the shared space is the two servers agreeing on who may see it. Neither organization has to move onto the other's systems.
 
 ```
 ┌───────────── Org A · ODS ─────────────┐                  ┌───────────── Org B · ODS ─────────────┐
@@ -36,13 +53,14 @@ Habitat's core primitive is an Organizational Data Server (ODS): a data server t
 └───────────────────────────────────────┘                  └───────────────────────────────────────┘
 ```
 
-## Why Habitat is built this way
+Each box labelled "Org" is one Organizational Data Server. Inside it, identity and groups feed the permission check, which sits in front of the stored data; changes then flow out to connected apps and to search.
 
-Habitat aims to enable organizations to build more custom software, and use applications that don't hold their data hostage and charge a premium to access it back. For this reason, we've built an organizational data server as the core primitive, and it has the following properties:
+## Who runs the server
 
-- **The organization outlives its members.** People join and leave, but an organization's data should stay when they leave. Habitat instead puts data on a server that belongs to the organization and keeps data tied to identities so historical context is preserved.
-- **Roles and groups should work across apps.** A team, a role, or an admin should mean the same thing in every tool an organization uses. Habitat keeps groups and roles on the ODS, so every connected app sees the same structure and the same permissions.
-- **Organizations should be able to work with other organizations outside platform boundaries.** Today, collaboration across organizations requires that both uses the same application or regress to emailing raw files to collaborate. Habitat enables organizations to share application data directly with each other in open formats, bypassing platform lock-in completely.
-- **Data should be usable wherever it's needed.** Because every app writes to the same server, the organization can search across all of its tools and give that context to its own agents without building a separate pipeline for each app.
+Anyone can run an Organizational Data Server. Habitat offers it fully managed, managed in your own cloud, or you can host it yourself. [Adopting Habitat](./adopting.mdx) compares the three.
 
-We wrote more about why Habitat built the Organizational Data Server, and how it is situated within the AT Protocol ecosystem [in this post](https://habitat.leaflet.pub/3mo3v5xzvtc2y).
+## Go deeper
+
+- [Adopting Habitat](./adopting.mdx)
+- [Concepts](../concepts/overview.mdx): identity, groups, permissions, the data model, sync and search in technical detail
+- [Self-hosting guide](../self-hosting.mdx)
