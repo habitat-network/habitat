@@ -190,3 +190,11 @@ Create the D1 database (`wrangler d1 create app`, paste its id into
 `wrangler.jsonc`. Apps need a wildcard DNS record and a Workers route for
 `*.<APP_RUN_DOMAIN>/*` pointing at this Worker.
 Optional: `VITE_POSTHOG_KEY` and `VITE_POSTHOG_HOST` for analytics.
+
+### PR previews
+
+`.github/workflows/app-preview.yml` deploys each pull request to its own
+Worker, `app-pr-<number>`, at `https://app-pr-<number>.<account>.workers.dev`,
+passing that URL as `APP_BASE_URL` (Workers Builds previews can't). Each
+preview has its own D1 database, and both are deleted when the PR closes.
+The workflow header lists the secrets and variables it needs.
