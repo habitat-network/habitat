@@ -93,10 +93,7 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 	key := base64.StdEncoding.EncodeToString(encrypt.TestKey)
 	signingKey, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
-	cmd := &cli.Command{Flags: getFlags(), Commands: commands()}
-	args := []string{
-		"pear",
-		"serve",
+	flags := []string{
 		"--domain=localhost",
 		"--db=" + dbDSN,
 		"--port=" + port,
@@ -105,6 +102,13 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 		"--oauth_client_secret=" + key,
 		"--space_signing_key=" + signingKey.Multibase(),
 	}
+
+	// Deploys run pear migrate before pear serve, which doesn't migrate.
+	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, migrate.Run(ctx, append([]string{"pear", "migrate"}, flags...)))
+
+	cmd := &cli.Command{Flags: getFlags(), Commands: commands()}
+	args := append([]string{"pear", "serve"}, flags...)
 
 	// serve() blocks until ctx is cancelled; drive it on a goroutine and surface
 	// any startup error via the channel so a failed boot fails the test.

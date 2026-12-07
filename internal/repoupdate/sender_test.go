@@ -3,6 +3,7 @@ package repoupdate_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +15,13 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/repoupdate"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -83,13 +88,16 @@ func (h *authorityHost) received() []call {
 
 type setup struct {
 	store  *spaces.Store
+	queued *spaces_testutil.RepoUpdateLog
 	sender *repoupdate.Sender
 	host   *authorityHost
 	key    atcrypto.PrivateKey
-	now    time.Time
 }
 
-func newSetup(t *testing.T, status int, hosted bool) *setup {
+// newSetup returns a store whose writes to inbox, as group, are logged
+// rather than queued, so a test can work their jobs itself. hosted says
+// whether this server holds group's key.
+func newSetup(t *testing.T, status int, hosted bool, opts ...spaces_testutil.Option) *setup {
 	t.Helper()
 	host := newAuthorityHost(t, status)
 	key, err := atcrypto.GeneratePrivateKeyP256()
@@ -106,13 +114,21 @@ func newSetup(t *testing.T, status int, hosted bool) *setup {
 	if hosted {
 		keys[group] = key
 	}
-	s := &setup{store: spaces_testutil.NewTestStore(t), host: host, key: key}
-	s.sender = repoupdate.New(s.store, dir, keys, host.server.Client(),
-		repoupdate.WithClock(func() time.Time { return s.now }))
-	return s
+	queued := &spaces_testutil.RepoUpdateLog{}
+	store := spaces_testutil.NewTestStore(
+		t, append([]spaces_testutil.Option{spaces_testutil.WithRepoUpdates(queued)}, opts...)...,
+	)
+	return &setup{
+		store:  store,
+		queued: queued,
+		sender: repoupdate.New(store, dir, keys, host.server.Client()),
+		host:   host,
+		key:    key,
+	}
 }
 
-func (s *setup) write(t *testing.T) {
+// write writes a record to inbox as group and returns the job it queued.
+func (s *setup) write(t *testing.T) *river.Job[repoupdate.Args] {
 	t.Helper()
 	_, err := s.store.ApplyWrites(t.Context(), inbox, group, []spaces.Write{{
 		Action:     spaces.WriteCreate,
@@ -120,23 +136,26 @@ func (s *setup) write(t *testing.T) {
 		Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
 	}})
 	require.NoError(t, err)
-	s.now = time.Now()
+	queued := s.queued.Updates()
+	last := queued[len(queued)-1]
+	return &river.Job[repoupdate.Args]{
+		JobRow: &rivertype.JobRow{Attempt: 1},
+		Args:   repoupdate.Args{Space: last.Space, Repo: last.Repo, Rev: last.Rev},
+	}
 }
 
-func (s *setup) pending(t *testing.T, at time.Time) []spaces.RepoUpdate {
-	t.Helper()
-	due, err := s.store.ClaimRepoUpdates(t.Context(), at, 10)
-	require.NoError(t, err)
-	return due
+func cancelled(err error) bool {
+	var cancel *rivertype.JobCancelError
+	return errors.As(err, &cancel)
 }
 
 func TestSenderDeliversRepoUpdateToTheAuthority(t *testing.T) {
 	s := newSetup(t, http.StatusOK, true)
-	s.write(t)
+	job := s.write(t)
 	commit, err := s.store.RepoHeadCommit(t.Context(), inbox, group)
 	require.NoError(t, err)
 
-	require.NoError(t, s.sender.SendDue(t.Context()))
+	require.NoError(t, s.sender.Work(t.Context(), job))
 
 	calls := s.host.received()
 	require.Len(t, calls, 1)
@@ -155,29 +174,28 @@ func TestSenderDeliversRepoUpdateToTheAuthority(t *testing.T) {
 	require.Equal(t, group.String(), claims["iss"])
 	require.Equal(t, authority.String()+"#atproto_pds", claims["aud"])
 	require.Equal(t, "com.atproto.space.notifyRepoUpdate", claims["lxm"])
+}
 
-	require.Empty(t, s.pending(t, s.now.Add(48*time.Hour)), "delivered updates are done")
+func TestSenderSkipsASupersededUpdate(t *testing.T) {
+	s := newSetup(t, http.StatusOK, true)
+	older := s.write(t)
+	newer := s.write(t)
+
+	require.NoError(t, s.sender.Work(t.Context(), older))
+	require.Empty(t, s.host.received(), "the newer write's job sends the newer head")
+
+	require.NoError(t, s.sender.Work(t.Context(), newer))
+	calls := s.host.received()
+	require.Len(t, calls, 1)
+	require.Equal(t, newer.Args.Rev.String(), calls[0].input.RepoRev)
 }
 
 func TestSenderRetriesWhenTheAuthorityFails(t *testing.T) {
 	s := newSetup(t, http.StatusServiceUnavailable, true)
-	s.write(t)
-
-	require.NoError(t, s.sender.SendDue(t.Context()))
+	err := s.sender.Work(t.Context(), s.write(t))
+	require.Error(t, err)
+	require.False(t, cancelled(err), "a failing authority is tried again")
 	require.Len(t, s.host.received(), 1)
-
-	require.Empty(t, s.pending(t, s.now.Add(time.Second)), "it waits out its backoff")
-	require.Len(t, s.pending(t, s.now.Add(time.Minute)), 1, "then it is due again")
-}
-
-func TestSenderDropsAnUpdateTheAuthorityRejects(t *testing.T) {
-	s := newSetup(t, http.StatusForbidden, true)
-	s.write(t)
-
-	require.NoError(t, s.sender.SendDue(t.Context()))
-
-	require.Len(t, s.host.received(), 1)
-	require.Empty(t, s.pending(t, s.now.Add(time.Hour)), "a rejection is final")
 }
 
 func TestSenderRetriesWhenTheSpaceDoesNotExistYet(t *testing.T) {
@@ -185,20 +203,79 @@ func TestSenderRetriesWhenTheSpaceDoesNotExistYet(t *testing.T) {
 	// a group has written an invite into it.
 	s := newSetup(t, http.StatusBadRequest, true)
 	s.host.body = `{"error":"SpaceNotFound","message":"Space not found"}`
-	s.write(t)
+	err := s.sender.Work(t.Context(), s.write(t))
+	require.Error(t, err)
+	require.False(t, cancelled(err))
+}
 
-	require.NoError(t, s.sender.SendDue(t.Context()))
+func TestSenderDropsAnUpdateTheAuthorityRejects(t *testing.T) {
+	s := newSetup(t, http.StatusForbidden, true)
+	err := s.sender.Work(t.Context(), s.write(t))
+	require.True(t, cancelled(err), "a rejection is final")
 	require.Len(t, s.host.received(), 1)
-
-	require.Len(t, s.pending(t, s.now.Add(time.Minute)), 1, "it is tried again")
 }
 
 func TestSenderDropsAnUpdateItCannotSign(t *testing.T) {
 	s := newSetup(t, http.StatusOK, false)
-	s.write(t)
-
-	require.NoError(t, s.sender.SendDue(t.Context()))
-
+	err := s.sender.Work(t.Context(), s.write(t))
+	require.True(t, cancelled(err))
 	require.Empty(t, s.host.received(), "no key for the repo, so nothing is sent")
-	require.Empty(t, s.pending(t, s.now.Add(time.Hour)))
+}
+
+func TestSenderBacksOffExponentially(t *testing.T) {
+	s := newSetup(t, http.StatusOK, true)
+	retryIn := func(attempt int) time.Duration {
+		at := s.sender.NextRetry(&river.Job[repoupdate.Args]{
+			JobRow: &rivertype.JobRow{Attempt: attempt},
+		})
+		return time.Until(at).Round(time.Second)
+	}
+	require.Equal(t, 15*time.Second, retryIn(1))
+	require.Equal(t, 60*time.Second, retryIn(3))
+}
+
+// TestQueueSendsCommittedWrites runs the jobs through River: a write to a
+// space hosted elsewhere reaches its authority.
+func TestQueueSendsCommittedWrites(t *testing.T) {
+	db := db_testutil.NewDB(t, spaces.Models())
+	require.NoError(t, jobs.Migrate(t.Context(), db))
+	q, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
+	require.NoError(t, err)
+
+	host := newAuthorityHost(t, http.StatusOK)
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID: authority,
+		Services: map[string]identity.ServiceEndpoint{
+			"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: host.server.URL},
+		},
+	})
+	key, err := atcrypto.GeneratePrivateKeyP256()
+	require.NoError(t, err)
+	store := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithDB(db),
+		spaces_testutil.WithRepoUpdates(repoupdate.NewQueue(q)),
+	)
+	jobs.AddWorker(q, repoupdate.New(store, dir, keyring{group: key}, host.server.Client()))
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- q.Run(ctx) }()
+	t.Cleanup(func() {
+		stop()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+
+	_, err = store.ApplyWrites(t.Context(), inbox, group, []spaces.Write{{
+		Action:     spaces.WriteCreate,
+		Collection: "org.atgrp.invite",
+		Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
+	}})
+	require.NoError(t, err)
+	commit, err := store.RepoHeadCommit(t.Context(), inbox, group)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool { return len(host.received()) == 1 },
+		10*time.Second, 50*time.Millisecond)
+	require.Equal(t, commit.Rev, host.received()[0].input.RepoRev)
 }

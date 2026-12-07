@@ -5,7 +5,7 @@
 // there.
 //
 // To add a job, define its args (a river.JobArgs) and a river.Worker for them,
-// and register the worker with [WithWorker] where pear builds its [Queue].
+// and register the worker with [AddWorker] where pear builds its [Queue].
 // River's own tables are created by [Migrate], which pear's migrations run.
 //
 // River's SQLite support is experimental upstream; pear uses it for local
@@ -41,15 +41,14 @@ const defaultMaxWorkers = 50
 // Queue inserts jobs into pear's database and, through [Queue.Run], works
 // them.
 type Queue struct {
-	client *river.Client[*sql.Tx]
-	// working is whether any worker is registered: River can't start a client
-	// with none, so Run then has nothing to do.
-	working bool
+	client  *river.Client[*sql.Tx]
+	workers *river.Workers
+	// workerCount is how many workers are registered: River can't start a
+	// client with none, so Run then has nothing to do.
+	workerCount int
 }
 
 type config struct {
-	workers      *river.Workers
-	workerCount  int
 	pollInterval time.Duration
 	logger       *slog.Logger
 }
@@ -57,13 +56,13 @@ type config struct {
 // Option configures a [Queue].
 type Option func(*config)
 
-// WithWorker registers w to work jobs of its args' kind. A job can only be
-// inserted once its worker is registered.
-func WithWorker[T river.JobArgs](w river.Worker[T]) Option {
-	return func(c *config) {
-		river.AddWorker(c.workers, w)
-		c.workerCount++
-	}
+// AddWorker registers w to work jobs of its args' kind on q. A job can only
+// be inserted once its worker is registered, and workers must be registered
+// before [Queue.Run]. Registering after [New] lets a worker depend on what
+// itself depends on q, such as a store that inserts its jobs.
+func AddWorker[T river.JobArgs](q *Queue, w river.Worker[T]) {
+	river.AddWorker(q.workers, w)
+	q.workerCount++
 }
 
 // WithPollInterval sets how often the queue looks for new jobs. Neither
@@ -81,7 +80,7 @@ func WithLogger(l *slog.Logger) Option {
 
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
-	cfg := config{workers: river.NewWorkers(), logger: slog.Default()}
+	cfg := config{logger: slog.Default()}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -89,22 +88,19 @@ func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 	if err != nil {
 		return nil, err
 	}
-	riverCfg := &river.Config{
+	workers := river.NewWorkers()
+	client, err := river.NewClient(driver, &river.Config{
 		Logger:            cfg.logger,
 		FetchPollInterval: cfg.pollInterval,
-	}
-	// Without workers the client only inserts, and River refuses Queues.
-	if cfg.workerCount > 0 {
-		riverCfg.Workers = cfg.workers
-		riverCfg.Queues = map[string]river.QueueConfig{
+		Workers:           workers,
+		Queues: map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: defaultMaxWorkers},
-		}
-	}
-	client, err := river.NewClient(driver, riverCfg)
+		},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("create river client: %w", err)
 	}
-	return &Queue{client: client, working: cfg.workerCount > 0}, nil
+	return &Queue{client: client, workers: workers}, nil
 }
 
 // Client returns the underlying River client, for what Queue doesn't wrap,
@@ -139,7 +135,7 @@ func (q *Queue) InsertTx(
 // a few seconds before cancelling them. With no workers registered it only
 // waits for ctx.
 func (q *Queue) Run(ctx context.Context) error {
-	if !q.working {
+	if q.workerCount == 0 {
 		<-ctx.Done()
 		return context.Cause(ctx)
 	}

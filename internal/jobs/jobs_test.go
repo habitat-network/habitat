@@ -47,8 +47,9 @@ func testQueue(t *testing.T, gdb *gorm.DB) {
 	require.NoError(t, Migrate(ctx, gdb))
 
 	worker := &pingWorker{worked: make(chan string, 10)}
-	q, err := New(gdb, WithWorker(worker), WithPollInterval(200*time.Millisecond))
+	q, err := New(gdb, WithPollInterval(200*time.Millisecond))
 	require.NoError(t, err)
+	AddWorker(q, worker)
 
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -85,10 +86,23 @@ func testQueue(t *testing.T, gdb *gorm.DB) {
 func TestInsertTxOutsideTransaction(t *testing.T) {
 	gdb := testutil.NewDB(t)
 	require.NoError(t, Migrate(t.Context(), gdb))
-	q, err := New(gdb, WithWorker(&pingWorker{}))
+	q, err := New(gdb)
 	require.NoError(t, err)
+	AddWorker(q, &pingWorker{})
 	_, err = q.InsertTx(t.Context(), gdb, pingArgs{}, nil)
 	require.Error(t, err)
+}
+
+func TestInsertTxUnknownKind(t *testing.T) {
+	gdb := testutil.NewDB(t)
+	require.NoError(t, Migrate(t.Context(), gdb))
+	q, err := New(gdb)
+	require.NoError(t, err)
+	err = gdb.Transaction(func(tx *gorm.DB) error {
+		_, err := q.InsertTx(t.Context(), tx, pingArgs{}, nil)
+		return err
+	})
+	require.Error(t, err, "a job without a registered worker is refused")
 }
 
 func TestRunWithoutWorkersWaits(t *testing.T) {
