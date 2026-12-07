@@ -8,6 +8,12 @@
 // and register the worker with [AddWorker] where pear builds its [Queue].
 // River's own tables are created by [Migrate], which pear's migrations run.
 //
+// Every queue reports to OpenTelemetry through River's otelriver middleware:
+// a span for each insert and each job worked, linked to the span that
+// inserted it, and River's river.* metrics, on the global providers pear's
+// telemetry package sets up unless [WithTracerProvider] or
+// [WithMeterProvider] says otherwise.
+//
 // River's SQLite support is experimental upstream; pear uses it for local
 // development and tests, and Postgres in production.
 package jobs
@@ -26,6 +32,9 @@ import (
 	"github.com/riverqueue/river/riverdriver/riversqlite"
 	"github.com/riverqueue/river/rivermigrate"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/riverqueue/rivercontrib/otelriver"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/db"
@@ -49,8 +58,10 @@ type Queue struct {
 }
 
 type config struct {
-	pollInterval time.Duration
-	logger       *slog.Logger
+	pollInterval   time.Duration
+	logger         *slog.Logger
+	tracerProvider trace.TracerProvider
+	meterProvider  metric.MeterProvider
 }
 
 // Option configures a [Queue].
@@ -72,15 +83,27 @@ func WithPollInterval(d time.Duration) Option {
 	return func(c *config) { c.pollInterval = d }
 }
 
-// WithLogger sets the logger River reports to. The default is slog.Default
-// at the time [New] is called.
+// WithLogger sets the logger River reports to. The default is
+// [DefaultLogger].
 func WithLogger(l *slog.Logger) Option {
 	return func(c *config) { c.logger = l }
 }
 
+// WithTracerProvider sets where the queue's spans go. The default is
+// OpenTelemetry's global tracer provider at the time [New] is called.
+func WithTracerProvider(tp trace.TracerProvider) Option {
+	return func(c *config) { c.tracerProvider = tp }
+}
+
+// WithMeterProvider sets where the queue's metrics go. The default is
+// OpenTelemetry's global meter provider at the time [New] is called.
+func WithMeterProvider(mp metric.MeterProvider) Option {
+	return func(c *config) { c.meterProvider = mp }
+}
+
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
-	cfg := config{logger: slog.Default()}
+	cfg := config{logger: DefaultLogger()}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -93,6 +116,16 @@ func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 		Logger:            cfg.logger,
 		FetchPollInterval: cfg.pollInterval,
 		Workers:           workers,
+		Middleware: []rivertype.Middleware{
+			otelriver.NewMiddleware(&otelriver.MiddlewareConfig{
+				// Links each job's work span to the span that inserted it,
+				// such as the request whose write queued it.
+				EnableTracePropagation:      true,
+				EnableWorkSpanJobKindSuffix: true,
+				TracerProvider:              cfg.tracerProvider,
+				MeterProvider:               cfg.meterProvider,
+			}),
+		},
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: defaultMaxWorkers},
 		},
@@ -164,7 +197,7 @@ func Migrate(ctx context.Context, gdb *gorm.DB) error {
 	if err != nil {
 		return err
 	}
-	migrator, err := rivermigrate.New(driver, &rivermigrate.Config{Logger: slog.Default()})
+	migrator, err := rivermigrate.New(driver, &rivermigrate.Config{Logger: DefaultLogger()})
 	if err != nil {
 		return fmt.Errorf("create river migrator: %w", err)
 	}

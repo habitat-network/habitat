@@ -272,7 +272,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc("/xrpc/com.atproto.identity.resolveIdentity", idServer.ResolveIdentity)
 
 	// River UI, the dashboard for pear's job queue.
-	riverUI, err := jobs.NewUI(app.Jobs, riverUIPath, slog.Default())
+	riverUI, err := jobs.NewUI(app.Jobs, riverUIPath, jobs.DefaultLogger())
 	if err != nil {
 		return fmt.Errorf("setup river ui: %w", err)
 	}
