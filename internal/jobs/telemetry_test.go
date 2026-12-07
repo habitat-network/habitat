@@ -96,7 +96,7 @@ func TestDefaultLoggerFollowsDefault(t *testing.T) {
 
 	var out strings.Builder
 	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
-	logger.Info("worked", "id", 1)
+	logger.InfoContext(t.Context(), "worked", "id", 1)
 
 	require.Contains(t, out.String(), "msg=worked")
 	require.Contains(t, out.String(), "component=river")
