@@ -192,10 +192,17 @@ export class DocSink {
   }
 }
 
-// isNotFound reports whether a blob read failed because the host answered
-// 404 (the syncer's XrpcError and our HabitatError both carry the status).
+// isNotFound reports whether a blob read failed because the blob (or the
+// repo holding it) isn't there. Pear names it with a 400 BlobNotFound or
+// RepoNotFound; other hosts may answer 404. The syncer's XrpcError and our
+// HabitatError both carry the status and the error name.
 function isNotFound(err: unknown): boolean {
-  return (err as { status?: unknown } | null)?.status === 404;
+  const e = err as { status?: unknown; error?: unknown } | null;
+  return (
+    e?.status === 404 ||
+    e?.error === "BlobNotFound" ||
+    e?.error === "RepoNotFound"
+  );
 }
 
 // indexUnknownDoc adds a docs row for a doc this deployment has never seen —

@@ -47,7 +47,7 @@ func (p *PearServer) RemoveLlmConnection(w http.ResponseWriter, r *http.Request)
 
 	err := p.llmStore.Remove(ctx, org, llmgateway.ConnectionID(input.Id))
 	if errors.Is(err, llmgateway.ErrConnectionNotFound) {
-		httpx.WriteError(ctx, w, "NotFound", "llm connection not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "NotFound", "llm connection not found", http.StatusBadRequest)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("remove llm connection: %w", err))
