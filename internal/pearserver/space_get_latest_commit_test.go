@@ -110,6 +110,6 @@ func TestServer_GetLatestCommit(t *testing.T) {
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.GetLatestCommit, url.Values{"space": {uri.String()}, "repo": {owner.String()}}, &out,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 }

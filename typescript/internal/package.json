@@ -36,14 +36,9 @@
       "types": "./src/hooks/index.ts",
       "import": "./src/hooks/index.ts"
     },
-    "./spaceSync": {
-      "types": "./src/spaceSync/index.ts",
-      "import": "./src/spaceSync/index.ts"
-    },
-    "./spaceSync/drizzle": {
-      "types": "./src/spaceSync/drizzle/index.ts",
-      "import": "./src/spaceSync/drizzle/index.ts",
-      "default": "./src/spaceSync/drizzle/index.ts"
+    "./spaceClient": {
+      "types": "./src/spaceClient/index.ts",
+      "import": "./src/spaceClient/index.ts"
     },
     "./brand": {
       "types": "./src/brand.ts",

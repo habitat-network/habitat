@@ -5,18 +5,18 @@ import { Effect, Layer } from "effect";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll } from "vitest";
-import { publicIdentityResolver } from "internal/spaceSync";
+import { publicIdentityResolver } from "internal/spaceClient";
 import { OAuth, type OAuthService } from "@/server/effect/services";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import {
   type FakeAccount,
   FakeNetwork,
   PLC_URL,
-} from "../../../internal/src/spaceSync/test/fakeNetwork";
+} from "../../../internal/src/spaceClient/test/fakeNetwork";
 import { fakeXrpc } from "./fakeXrpc";
 
 // The credential route against a fake network of PDSes and a PLC directory
-// (the spaceSync package's own test double), with real credentials and
+// (the spaceClient package's own test double), with real credentials and
 // signatures. Each reader's delegation token comes from its own session
 // (a fake transport), which mints one or answers as a test says.
 

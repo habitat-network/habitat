@@ -52,7 +52,7 @@ func (p *PearServer) StartAuthorization(w http.ResponseWriter, r *http.Request) 
 		)
 	}
 	if errors.Is(err, mcpgateway.ErrServerNotFound) {
-		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusBadRequest)
 		return
 	} else if errors.Is(err, mcpgateway.ErrManualServer) || mcpgateway.IsConfigError(err) {
 		httpx.WriteInvalidRequest(ctx, w, err.Error(), err)

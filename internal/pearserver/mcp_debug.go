@@ -56,7 +56,7 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if server == nil {
-		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusBadRequest)
 		return
 	}
 

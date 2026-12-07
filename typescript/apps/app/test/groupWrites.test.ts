@@ -3,7 +3,9 @@ import type { DidString } from "@atproto/syntax";
 import { assert, describe, it } from "@effect/vitest";
 import { org } from "api";
 import { Effect, Layer } from "effect";
+import type { Service } from "@atproto/lex";
 import { AppEnv } from "@/server/effect/services";
+import { AtgrpHosts } from "@/server/xrpc/atgrpHosts";
 import {
   createGroupSpace,
   ensureInbox,
@@ -21,10 +23,17 @@ const ORG = "did:web:org.example" as DidString;
 const MEMBER = "did:web:alice.example" as DidString;
 const META = `at:space/${ORG}/org.atgrp.meta/self` as const;
 
+// The group's host: another host's #atgrp service, not the instance's.
+const GROUP_HOST = "did:web:groups.example#atgrp" as Service;
+
 const layer = (pear: FakePear) =>
-  fakeXrpc(pear.handle).pipe(
-    Layer.provideMerge(Layer.succeed(AppEnv, env as Env)),
-  );
+  Layer.mergeAll(
+    fakeXrpc(pear.handle),
+    Layer.succeed(
+      AtgrpHosts,
+      AtgrpHosts.of({ serviceOf: () => Effect.succeed(GROUP_HOST) }),
+    ),
+  ).pipe(Layer.provideMerge(Layer.succeed(AppEnv, env as Env)));
 
 // calls is what pear was asked: the method, whose host and the body.
 const calls = (pear: FakePear) =>
@@ -153,9 +162,9 @@ describe("joinGroup", () => {
         const [join, confirm] = pear.requests;
         assert.strictEqual(nsidOf(join), "org.atgrp.requestJoin");
         assert.deepStrictEqual([join.as, join.did], ["user", MEMBER]);
-        assert.match(
-          new Headers(join.init.headers).get("atproto-proxy") ?? "",
-          /#atgrp$/,
+        assert.strictEqual(
+          new Headers(join.init.headers).get("atproto-proxy"),
+          GROUP_HOST,
         );
         assert.deepStrictEqual(bodyOf(join), {
           group: ORG,
@@ -186,6 +195,10 @@ describe("leaveGroup", () => {
           "org.atgrp.leaveGroup": () => Response.json({}),
         });
         yield* leaveGroup(MEMBER, ORG).pipe(Effect.provide(layer(pear)));
+        assert.strictEqual(
+          new Headers(pear.requests[0].init.headers).get("atproto-proxy"),
+          GROUP_HOST,
+        );
         assert.deepStrictEqual(
           pear.requests.map((r) => [nsidOf(r), r.as]),
           [

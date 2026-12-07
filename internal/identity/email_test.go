@@ -216,7 +216,7 @@ func TestResolveIdentityEmailUnknownDomain(t *testing.T) {
 		url.Values{"identifier": []string{"alice@other.com"}},
 		&out,
 	)
-	require.Equal(t, http.StatusNotFound, code)
+	require.Equal(t, http.StatusBadRequest, code)
 }
 
 func TestResolveIdentityEmailDisabled(t *testing.T) {

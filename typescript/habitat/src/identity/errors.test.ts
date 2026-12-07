@@ -21,11 +21,11 @@ describe("HabitatIdentityResolverError", () => {
 
   it("carries status and xrpcError when provided", () => {
     const error = new HabitatIdentityResolverError("not found", {
-      status: 404,
+      status: 400,
       xrpcError: "DidNotFound",
     });
 
-    expect(error.status).toBe(404);
+    expect(error.status).toBe(400);
     expect(error.xrpcError).toBe("DidNotFound");
   });
 

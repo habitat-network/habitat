@@ -28,12 +28,6 @@ export {
   setPlcDirectory,
 } from "./atprotoDirectory";
 export {
-  createSpaceSignatureHeaders,
-  spaceCredentialKid,
-  acceptCommitMacHeaders,
-  acceptRecordMacHeaders,
-} from "./spaceSignature";
-export {
   SidebarGroup,
   SidebarGroupLabel,
   SidebarGroupContent,

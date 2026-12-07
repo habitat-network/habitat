@@ -3,6 +3,7 @@ package testutil
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -17,6 +18,7 @@ import (
 	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/notify/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // NewTestBlobStore returns a spaces.BlobStore backed by an in-memory bucket,
@@ -29,10 +31,11 @@ func NewTestBlobStore(t *testing.T) spaces.BlobStore {
 }
 
 type testOptions struct {
-	fga      fgastore.Store
-	db       *gorm.DB
-	notifier spaces.Notifier
-	local    spaces.LocalIdentities
+	fga         fgastore.Store
+	db          *gorm.DB
+	notifier    spaces.Notifier
+	local       spaces.LocalIdentities
+	repoUpdates spaces.RepoUpdateQueue
 }
 
 type Option func(*testOptions)
@@ -60,6 +63,49 @@ func WithLocalIdentities(local spaces.LocalIdentities) Option {
 	return func(o *testOptions) {
 		o.local = local
 	}
+}
+
+// WithRepoUpdates sets where the store queues notifyRepoUpdate for writes to
+// spaces hosted elsewhere. The default drops them.
+func WithRepoUpdates(q spaces.RepoUpdateQueue) Option {
+	return func(o *testOptions) {
+		o.repoUpdates = q
+	}
+}
+
+// RepoUpdate is a notifyRepoUpdate a [RepoUpdateLog] was asked to queue.
+type RepoUpdate struct {
+	Space habitat_syntax.SpaceURI
+	Repo  syntax.DID
+	Rev   syntax.TID
+}
+
+// RepoUpdateLog is a [spaces.RepoUpdateQueue] that records what it is asked
+// to queue, whether or not the transaction commits.
+type RepoUpdateLog struct {
+	mu      sync.Mutex
+	updates []RepoUpdate
+}
+
+// QueueRepoUpdate implements [spaces.RepoUpdateQueue].
+func (l *RepoUpdateLog) QueueRepoUpdate(
+	_ context.Context,
+	_ *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	rev syntax.TID,
+) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.updates = append(l.updates, RepoUpdate{Space: space, Repo: repo, Rev: rev})
+	return nil
+}
+
+// Updates returns the updates queued so far, oldest first.
+func (l *RepoUpdateLog) Updates() []RepoUpdate {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.updates)
 }
 
 // LocalDIDs is a [spaces.LocalIdentities] that hosts exactly the given
@@ -93,7 +139,7 @@ func NewTestStore(t *testing.T, opts ...Option) *spaces.Store {
 		o(options)
 	}
 
-	return spaces.NewStore(options.db, options.notifier, options.local)
+	return spaces.NewStore(options.db, options.notifier, options.local, options.repoUpdates)
 }
 
 // MustMarshalRecord validates and encodes value the way a real PutRecord

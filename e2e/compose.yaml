@@ -109,6 +109,11 @@ services:
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev
           - frank.pds.habitat-e2e.dev
+          - ivy.pds.habitat-e2e.dev
+      # jetstream-spaces reaches every service through caddy on this network
+      # (see `jetstream-spaces`).
+      sync:
+        ipv4_address: 11.231.17.10
     depends_on:
       pear: { condition: service_started }
       chalk: { condition: service_started }
@@ -126,6 +131,8 @@ services:
     networks:
       default:
         ipv4_address: 10.231.17.53
+      sync:
+        ipv4_address: 11.231.17.53
 
   # Local PLC directory, so the PDS's accounts get did:plc identities without
   # the public plc.directory. Built from the upstream server at a pinned commit.
@@ -189,6 +196,56 @@ services:
     depends_on:
       plc: { condition: service_started }
 
+  # jetstream-spaces (https://github.com/bluesky-social/jetstream-spaces), the
+  # upstream archive and stream service for spaces, syncing spaces pear hosts:
+  # tests/jetstream-spaces.spec.ts plays the app that drives it. Keep the tag
+  # at the commit external/jetstream-spaces is pinned to.
+  #
+  # Its HTTP client only dials public addresses (loopback aside, which can't
+  # reach the other containers), so it is not on the default network, whose
+  # 10.x addresses it refuses. It sits alone with caddy and the DNS on `sync`,
+  # whose subnet is outside every reserved range, and the DNS answers it every
+  # name under the domain with caddy's address there.
+  jetstream-spaces:
+    image: ${JETSTREAM_SPACES_IMAGE:-ghcr.io/bluesky-social/jetstream-spaces:7916fc1dad4476a09818550f9e52c7899ec26946}
+    command:
+      - --addr=0.0.0.0:3002
+      - --notification-listen=0.0.0.0:3004
+      # Pear sends confirmRegistration and notifySpaceUpdate here; caddy
+      # routes it to the notification listener.
+      - --public-origin=https://jetstream-spaces.habitat-e2e.dev
+      - --broker-token-file=/run/broker-token
+      - --plc-url=https://plc.habitat-e2e.dev
+      # Account lifecycle events: `account-stream` stands in for the public
+      # Jetstream (see there).
+      - --public-jetstream-url=https://account-stream.habitat-e2e.dev/
+      - --reconcile-interval=2s
+      - --log-level=debug
+    environment:
+      # Trusts the test bed's self-signed certificate.
+      SSL_CERT_FILE: /certs/cert.pem
+    # The app control socket and the event stream, for the test.
+    ports: ["3002"]
+    dns: [11.231.17.53]
+    volumes:
+      - ./certs:/certs:ro
+      - ./jetstream-spaces/broker-token:/run/broker-token:ro
+    networks:
+      sync:
+        ipv4_address: 11.231.17.20
+    depends_on:
+      caddy: { condition: service_started }
+      dns: { condition: service_started }
+      account-stream: { condition: service_started }
+
+  # Stands in for the public Jetstream, which jetstream-spaces must be
+  # connected to before it serves (jetstream-spaces/account-stream.mjs).
+  account-stream:
+    image: node:26-slim
+    command: ["node", "/srv/account-stream.mjs"]
+    volumes:
+      - ./jetstream-spaces/account-stream.mjs:/srv/account-stream.mjs:ro
+
 volumes:
   pds-data:
 
@@ -198,3 +255,9 @@ networks:
     ipam:
       config:
         - subnet: 10.231.17.0/24
+  # Only caddy, the DNS and jetstream-spaces (see there). Any range outside
+  # the reserved ones works: nothing on it is reached from outside the test bed.
+  sync:
+    ipam:
+      config:
+        - subnet: 11.231.17.0/24

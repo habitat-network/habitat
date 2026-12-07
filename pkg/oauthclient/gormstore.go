@@ -37,8 +37,7 @@ const defaultAuthRequestsTable = "client_auth_requests"
 func (authRequestRow) TableName() string { return defaultAuthRequestsTable }
 
 // Models returns the GORM models this package persists, under the default
-// table names. Their tables are created by db.Migrate, which
-// pkg/sap/testutil.NewSapDB calls for tests.
+// table names, for callers that create their tables with db.Migrate.
 //
 // NewGormStore still migrates its own tables, because WithTableNames can point
 // them somewhere other than these defaults.

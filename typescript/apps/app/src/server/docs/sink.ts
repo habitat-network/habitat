@@ -6,7 +6,7 @@ import {
   type LexValue,
 } from "@atproto/lex";
 import { network } from "api";
-import { normalizeSpaceUri } from "internal/spaceSync";
+import { normalizeSpaceUri } from "internal/spaceClient";
 import type { DelEvent, PutEvent } from "@habitat-network/jetstream";
 import { Effect } from "effect";
 import { ATGRP_MEMBERS_SPACE_TYPE } from "../members/sink";
@@ -76,7 +76,7 @@ export interface RecordChange {
 // DocSink keeps chalk's D1
 // mirror (docs, doc_access, doc_org_access, comments, comment_replies) and
 // each doc's DocRoom in step with the records synced from doc spaces and
-// their comments spaces. It replaces sap's outbox webhook.
+// their comments spaces.
 //
 // Delivery is at-least-once, and every handler is an upsert or a delete by
 // the record's own URI, so a replayed event is a no-op. Unlike Drop's sink
@@ -192,10 +192,17 @@ export class DocSink {
   }
 }
 
-// isNotFound reports whether a blob read failed because the host answered
-// 404 (the syncer's XrpcError and our HabitatError both carry the status).
+// isNotFound reports whether a blob read failed because the blob (or the
+// repo holding it) isn't there. Pear names it with a 400 BlobNotFound or
+// RepoNotFound; other hosts may answer 404. The syncer's XrpcError and our
+// HabitatError both carry the status and the error name.
 function isNotFound(err: unknown): boolean {
-  return (err as { status?: unknown } | null)?.status === 404;
+  const e = err as { status?: unknown; error?: unknown } | null;
+  return (
+    e?.status === 404 ||
+    e?.error === "BlobNotFound" ||
+    e?.error === "RepoNotFound"
+  );
 }
 
 // indexUnknownDoc adds a docs row for a doc this deployment has never seen —

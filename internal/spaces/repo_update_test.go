@@ -1,17 +1,20 @@
 package spaces_test
 
 import (
+	"context"
+	"errors"
 	"testing"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-func remoteWrite(t *testing.T, s *spaces.Store, rkey syntax.RecordKey, x int) {
+func remoteWrite(t *testing.T, s *spaces.Store, rkey syntax.RecordKey, x int) error {
 	t.Helper()
 	_, err := s.ApplyWrites(t.Context(), remoteSpace, alice, []spaces.Write{{
 		Action:     spaces.WriteCreate,
@@ -19,47 +22,28 @@ func remoteWrite(t *testing.T, s *spaces.Store, rkey syntax.RecordKey, x int) {
 		Rkey:       rkey,
 		Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"x": x}),
 	}})
-	require.NoError(t, err)
+	return err
 }
 
 func TestStoreRemoteWriteQueuesRepoUpdate(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	remoteWrite(t, s, "k1", 1)
-	now := time.Now()
-
-	commit, err := s.RepoHeadCommit(t.Context(), remoteSpace, alice)
+	log := &spaces_testutil.RepoUpdateLog{}
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRepoUpdates(log))
+	require.NoError(t, remoteWrite(t, s, "k1", 1))
+	first, err := s.RepoHeadCommit(t.Context(), remoteSpace, alice)
+	require.NoError(t, err)
+	require.NoError(t, remoteWrite(t, s, "k2", 2))
+	second, err := s.RepoHeadCommit(t.Context(), remoteSpace, alice)
 	require.NoError(t, err)
 
-	due, err := s.ClaimRepoUpdates(t.Context(), now, 10)
-	require.NoError(t, err)
-	require.Len(t, due, 1)
-	require.Equal(t, remoteSpace, due[0].Space)
-	require.Equal(t, alice, due[0].Repo)
-	require.Equal(t, syntax.TID(commit.Rev), due[0].Rev)
-	require.Equal(t, commit.Data, due[0].Data)
-
-	again, err := s.ClaimRepoUpdates(t.Context(), now, 10)
-	require.NoError(t, err)
-	require.Empty(t, again, "a leased update isn't handed out twice")
-}
-
-func TestStoreRepoUpdateCoalescesToNewestRev(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	remoteWrite(t, s, "k1", 1)
-	remoteWrite(t, s, "k2", 2)
-	now := time.Now()
-
-	commit, err := s.RepoHeadCommit(t.Context(), remoteSpace, alice)
-	require.NoError(t, err)
-	due, err := s.ClaimRepoUpdates(t.Context(), now, 10)
-	require.NoError(t, err)
-	require.Len(t, due, 1, "one pending update per repo")
-	require.Equal(t, syntax.TID(commit.Rev), due[0].Rev)
-	require.Equal(t, commit.Data, due[0].Data)
+	require.Equal(t, []spaces_testutil.RepoUpdate{
+		{Space: remoteSpace, Repo: alice, Rev: syntax.TID(first.Rev)},
+		{Space: remoteSpace, Repo: alice, Rev: syntax.TID(second.Rev)},
+	}, log.Updates(), "one update per write, at the repo's new head")
 }
 
 func TestStoreHostedWriteQueuesNoRepoUpdate(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
+	log := &spaces_testutil.RepoUpdateLog{}
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRepoUpdates(log))
 	uri, err := s.CreateSpace(
 		t.Context(), orgID, groupType, "test", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
@@ -68,82 +52,24 @@ func TestStoreHostedWriteQueuesNoRepoUpdate(t *testing.T) {
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}))
 	require.NoError(t, err)
 
-	due, err := s.ClaimRepoUpdates(t.Context(), time.Now(), 10)
-	require.NoError(t, err)
-	require.Empty(t, due, "the space's own host needs no notification")
+	require.Empty(t, log.Updates(), "the space's own host needs no notification")
 }
 
-func TestStoreCompleteRepoUpdateDeliveredRemovesIt(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	remoteWrite(t, s, "k1", 1)
-	now := time.Now()
-	due, err := s.ClaimRepoUpdates(t.Context(), now, 10)
-	require.NoError(t, err)
-	require.Len(t, due, 1)
+// failingQueue refuses every update.
+type failingQueue struct{}
 
-	done, err := s.CompleteRepoUpdate(t.Context(), due[0], now, spaces.UpdateDelivered)
-	require.NoError(t, err)
-	require.True(t, done)
+var errQueueDown = errors.New("queue down")
 
-	later, err := s.ClaimRepoUpdates(t.Context(), now.Add(48*time.Hour), 10)
-	require.NoError(t, err)
-	require.Empty(t, later)
+func (failingQueue) QueueRepoUpdate(
+	context.Context, *gorm.DB, habitat_syntax.SpaceURI, syntax.DID, syntax.TID,
+) error {
+	return errQueueDown
 }
 
-func TestStoreCompleteRepoUpdateRetryBacksOff(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	remoteWrite(t, s, "k1", 1)
-	now := time.Now()
-	due, err := s.ClaimRepoUpdates(t.Context(), now, 10)
-	require.NoError(t, err)
+func TestStoreRemoteWriteFailsWithoutItsRepoUpdate(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRepoUpdates(failingQueue{}))
+	require.ErrorIs(t, remoteWrite(t, s, "k1", 1), errQueueDown)
 
-	done, err := s.CompleteRepoUpdate(t.Context(), due[0], now, spaces.UpdateRetry)
-	require.NoError(t, err)
-	require.True(t, done)
-
-	soon, err := s.ClaimRepoUpdates(t.Context(), now.Add(time.Second), 10)
-	require.NoError(t, err)
-	require.Empty(t, soon, "a retry waits out its backoff")
-	later, err := s.ClaimRepoUpdates(t.Context(), now.Add(time.Minute), 10)
-	require.NoError(t, err)
-	require.Len(t, later, 1)
-}
-
-func TestStoreCompleteRepoUpdateKeepsNewerWrite(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	remoteWrite(t, s, "k1", 1)
-	due, err := s.ClaimRepoUpdates(t.Context(), time.Now(), 10)
-	require.NoError(t, err)
-	remoteWrite(t, s, "k2", 2)
-
-	done, err := s.CompleteRepoUpdate(t.Context(), due[0], time.Now(), spaces.UpdateDelivered)
-	require.NoError(t, err)
-	require.False(t, done, "the lease was superseded by a newer revision")
-
-	commit, err := s.RepoHeadCommit(t.Context(), remoteSpace, alice)
-	require.NoError(t, err)
-	newer, err := s.ClaimRepoUpdates(t.Context(), time.Now(), 10)
-	require.NoError(t, err)
-	require.Len(t, newer, 1)
-	require.Equal(t, syntax.TID(commit.Rev), newer[0].Rev)
-}
-
-func TestStoreRepoUpdateGivesUpAfterRepeatedFailures(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	remoteWrite(t, s, "k1", 1)
-
-	now := time.Now()
-	for range 20 {
-		due, err := s.ClaimRepoUpdates(t.Context(), now, 10)
-		require.NoError(t, err)
-		if len(due) == 0 {
-			now = now.Add(time.Hour)
-			continue
-		}
-		_, err = s.CompleteRepoUpdate(t.Context(), due[0], now, spaces.UpdateRetry)
-		require.NoError(t, err)
-	}
-	final, err := s.ClaimRepoUpdates(t.Context(), now.Add(time.Hour), 10)
-	require.NoError(t, err)
-	require.Empty(t, final, "an update that never lands is dropped")
+	_, err := s.GetRecord(t.Context(), remoteSpace, alice, "network.habitat.note", "k1")
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "the write rolled back with its update")
 }

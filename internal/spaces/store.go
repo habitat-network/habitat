@@ -308,29 +308,36 @@ var (
 // them. Consumers depend on the few methods they call through interfaces
 // they declare themselves.
 type Store struct {
-	db       *gorm.DB
-	clock    *syntax.TIDClock
-	notifier Notifier
-	local    LocalIdentities
+	db          *gorm.DB
+	clock       *syntax.TIDClock
+	notifier    Notifier
+	local       LocalIdentities
+	repoUpdates RepoUpdateQueue
 }
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
 // delivery. local says which accounts this server hosts: a write to a space
 // this store holds no row for is kept here only when the space's authority is
-// hosted elsewhere.
+// hosted elsewhere, and repoUpdates then announces it to the authority. It may
+// be nil to announce nothing.
 func NewStore(
 	db *gorm.DB,
 	notifier Notifier,
 	local LocalIdentities,
+	repoUpdates RepoUpdateQueue,
 ) *Store {
 	if notifier == nil {
 		notifier = Notifiers(nil)
 	}
+	if repoUpdates == nil {
+		repoUpdates = noRepoUpdates{}
+	}
 	return &Store{
-		db:       db,
-		clock:    syntax.NewTIDClock(0),
-		notifier: notifier,
-		local:    local,
+		db:          db,
+		clock:       syntax.NewTIDClock(0),
+		notifier:    notifier,
+		local:       local,
+		repoUpdates: repoUpdates,
 	}
 }
 
@@ -338,10 +345,11 @@ func NewStore(
 // DB writes participate in a caller-managed transaction.
 func (s *Store) WithTx(tx *gorm.DB) *Store {
 	return &Store{
-		db:       tx,
-		clock:    s.clock,
-		notifier: s.notifier,
-		local:    s.local,
+		db:          tx,
+		clock:       s.clock,
+		notifier:    s.notifier,
+		local:       s.local,
+		repoUpdates: s.repoUpdates,
 	}
 }
 
@@ -1770,10 +1778,10 @@ func (s *Store) applyWrites(
 		if remote {
 			// The authority learns of the write from this repo's host, so the
 			// announcement commits with the write.
-			if err := enqueueRepoUpdate(
-				tx, spaceURI, repo, headRev, headHash, time.Now(),
+			if err := s.repoUpdates.QueueRepoUpdate(
+				ctx, tx, spaceURI, repo, headRev,
 			); err != nil {
-				return err
+				return fmt.Errorf("queue repo update: %w", err)
 			}
 		} else {
 			prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, spaceURI)
@@ -1917,6 +1925,5 @@ func Models() []any {
 		&spaceEventSeq{},
 		&spaceRemoteRecord{},
 		&spaceRemoteSync{},
-		&repoUpdate{},
 	}
 }

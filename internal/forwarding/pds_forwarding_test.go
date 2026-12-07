@@ -127,6 +127,6 @@ func TestServeHTTP_TargetPDSIsSelf(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, 2, hops)
-	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	require.Contains(t, string(body), `"error":"RepoNotFound"`)
 }

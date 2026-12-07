@@ -251,13 +251,16 @@ export const putRole = createServerFn({ method: "POST" })
         );
       }
       const group = yield* groupRepo(org);
+      const description = input.description?.trim();
       yield* group.put(
         atgrpLex.atgrp.role.main,
         { space: atgrp.membersSpace(org), rkey: role },
         {
           displayName: input.name.trim() || role,
-          description: input.description?.trim() || undefined,
-          default: existing?.default || undefined,
+          // Left out rather than undefined: the record encoder refuses
+          // undefined values.
+          ...(description ? { description } : {}),
+          ...(existing?.default ? { default: true } : {}),
           permissions: [...(input.permissions ?? existing?.permissions ?? [])],
           canAssign: [...(input.canAssign ?? existing?.canAssign ?? [])],
         },

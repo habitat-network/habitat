@@ -24,7 +24,7 @@ they can read.
   records in one of the member's orgs. The system prompt lists the member's
   orgs; `org` can be left out when they belong to just one.
 - **OAuth** (`src/server/oauth.ts`): Brain is its own atproto OAuth client of
-  the Habitat instance (no sap). Member sessions live in D1, sealed with
+  the Habitat instance. Member sessions live in D1, sealed with
   `BRAIN_CREDENTIALS_KEY`; the chat route restores them to list the member's orgs
   and search as them.
 

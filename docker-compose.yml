@@ -109,7 +109,7 @@ services:
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     # Apps publish their client_id at their public https://*.local.habitat.network
-    # URL. Resolve those names to Caddy inside the network so pear (and sap)
+    # URL. Resolve those names to Caddy inside the network so pear
     # can fetch client metadata / DID docs from the same URL the browser uses.
     networks:
       default:
@@ -117,7 +117,6 @@ services:
           - pear.local.habitat.network
           - brain.local.habitat.network
           - app.local.habitat.network
-          - sap.local.habitat.network
           - home.local.habitat.network
           - grafana.local.habitat.network
     healthcheck:
@@ -162,7 +161,7 @@ services:
 
   pear:
     image: *airImage
-    profiles: [pear, sap, brain, app]
+    profiles: [pear, brain, app]
     working_dir: /workspace
     environment: *devEnv
     volumes: *goVolumes
@@ -202,7 +201,7 @@ services:
 
   ngrok:
     image: ngrok/ngrok:3-alpine
-    profiles: [pear, sap, brain, app]
+    profiles: [pear, brain, app]
     env_file:
       - path: ./dev.env
         required: false
@@ -233,42 +232,11 @@ services:
       - --url=${NGROK_APP_DOMAIN:-}
       - ${NGROK_APP_UPSTREAM:-app:5173}
 
-  sap:
-    image: *airImage
-    profiles: [sap]
-    working_dir: /workspace
-    environment:
-      SSL_CERT_DIR: /etc/ssl/certs:/caddy-ca
-      SAP_SECRET: z42tt1ZWxkfKn5ujwLsELfY7191h4q6UCFjeRGf6tKXaMCnX
-      SAP_IDENTITY_RESOLVER: https://pear.local.habitat.network
-      SAP_DOMAIN: sap.local.habitat.network
-    volumes: *goVolumes
-    command:
-      - -c
-      - /workspace/.air.toml
-      - --root
-      - /workspace
-      - --build.cmd
-      - go build -o /workspace/bin/sap ./cmd/sap
-      - --build.entrypoint
-      - /workspace/bin/sap
-      - --build.include_dir
-      - cmd/sap,internal,api,pkg
-      - --build.poll
-      - 'true'
-      - --log.main_only
-      - 'true'
-    depends_on:
-      pear:
-        condition: service_started
-      caddy:
-        condition: service_healthy
-
   pear-pages:
     build:
       context: ./typescript
       dockerfile: node-dev.Dockerfile
-    profiles: [pear, sap, brain, app]
+    profiles: [pear, brain, app]
     working_dir: /workspace/typescript/apps/pear-pages
     env_file:
       - path: ./dev.env

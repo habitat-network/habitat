@@ -31,14 +31,6 @@ const (
 // challenge of confirmRegistration, so it must not be registered.
 var ErrRegistrationNotConfirmed = errors.New("registration not confirmed")
 
-// WithWebhookClient sets the client webhook notifications are delivered with.
-// The default only connects to public internet addresses, since endpoints are
-// supplied by whoever calls authorizeSpaceSync.
-func (d *Deliverer) WithWebhookClient(c *http.Client) *Deliverer {
-	d.webhookClient = c
-	return d
-}
-
 // NormalizeEndpoint returns endpoint without a trailing slash, the form
 // registrations are stored and delivered under.
 func NormalizeEndpoint(endpoint string) string {
@@ -105,11 +97,17 @@ func postJSON(
 	return client.Do(req)
 }
 
-// notifyWebhooks delivers update to every endpoint registered for space
-// through authorizeSpaceSync, in the background and best-effort. A registration
-// whose credential has expired is sent registrationExpired in place of its
-// first update after expiry and nothing after, unless includeLapsed is set,
-// which a deletion notice is: it reaches lapsed registrations too.
+// notifyWebhooks queues a delivery of update to every endpoint registered for
+// space through authorizeSpaceSync; the [Sender] makes them, retrying those
+// that fail in a way that may pass. A registration whose credential has
+// expired is sent registrationExpired in place of its first update after
+// expiry and nothing after, unless includeLapsed is set, which a deletion
+// notice is: it reaches lapsed registrations too.
+//
+// The jobs are inserted in the background: a write made inside a caller's
+// transaction notifies before that transaction commits, and on SQLite an
+// insert would wait on its write lock. Queueing is best-effort: a syncer that
+// misses an update sees the gap in spaceRev at its next one.
 func (d *Deliverer) notifyWebhooks(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
@@ -122,13 +120,12 @@ func (d *Deliverer) notifyWebhooks(
 		slog.ErrorContext(ctx, "notify: list webhooks", "err", err, "space", space)
 		return
 	}
-	// Delivery outlives the originating request, so drop ctx's cancellation
-	// while keeping its trace context.
-	deliverCtx := context.WithoutCancel(ctx)
+	var deliveries []DeliveryArgs
 	for _, h := range hooks {
 		payload := update
 		expired := !d.now().Before(h.ExpiresAt)
-		if expired && !includeLapsed {
+		expiryNotice := expired && !includeLapsed
+		if expiryNotice {
 			if h.ExpiryNotified {
 				continue
 			}
@@ -136,41 +133,33 @@ func (d *Deliverer) notifyWebhooks(
 				SpaceRev: spaceRev.String(),
 			}
 		}
-		body, err := json.Marshal(comatproto.ComAtprotoSpaceNotifySpaceUpdateInput{
-			Space: space.AtSpace().String(), Token: h.Token, Update: payload,
-		})
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			slog.ErrorContext(ctx, "notify: marshal notifySpaceUpdate", "err", err)
 			return
 		}
-		sendExpiry := expired && !includeLapsed
-		go func() {
-			if err := d.sendWebhook(deliverCtx, h, body); err != nil {
-				slog.WarnContext(deliverCtx, "notify: deliver notifySpaceUpdate",
-					"err", err, "endpoint", h.Endpoint)
-				return
+		deliveries = append(deliveries, DeliveryArgs{
+			Space:        space,
+			Endpoint:     h.Endpoint,
+			TokenHash:    tokenHash(h.Token),
+			Update:       raw,
+			ExpiryNotice: expiryNotice,
+		})
+	}
+	if len(deliveries) == 0 {
+		return
+	}
+	// Queueing outlives the originating request, so drop ctx's cancellation
+	// while keeping its trace context.
+	ctx = context.WithoutCancel(ctx)
+	d.queueing.Go(func() {
+		for _, args := range deliveries {
+			if _, err := d.jobs.Insert(ctx, args, nil); err != nil {
+				slog.ErrorContext(ctx, "notify: queue notifySpaceUpdate",
+					"err", err, "endpoint", args.Endpoint)
 			}
-			if sendExpiry {
-				if err := d.store.MarkWebhookExpiryNotified(deliverCtx, h); err != nil {
-					slog.ErrorContext(deliverCtx, "notify: mark expiry notified", "err", err)
-				}
-			}
-		}()
-	}
-}
-
-func (d *Deliverer) sendWebhook(ctx context.Context, h Webhook, body []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
-	defer cancel()
-	resp, err := postJSON(ctx, d.webhookClient, h.Endpoint, methodNotifySpaceUpdate, body)
-	if err != nil {
-		return fmt.Errorf("deliver to %s: %w", h.Endpoint, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("delivery to %s rejected: status %d", h.Endpoint, resp.StatusCode)
-	}
-	return nil
+		}
+	})
 }
 
 // NotifyWriterRemoved tells registered endpoints a repo was removed from the
