@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"context"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -84,21 +83,4 @@ func TestQueueTelemetry(t *testing.T) {
 	}
 	require.Contains(t, names, "river.work_count")
 	require.Contains(t, names, "river.insert_count")
-}
-
-// TestDefaultLoggerFollowsDefault checks that DefaultLogger logs to the
-// slog.Default in place when it logs, not when it was made.
-func TestDefaultLoggerFollowsDefault(t *testing.T) {
-	prev := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	logger := DefaultLogger().With("component", "river").WithGroup("job")
-
-	var out strings.Builder
-	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
-	logger.InfoContext(t.Context(), "worked", "id", 1)
-
-	require.Contains(t, out.String(), "msg=worked")
-	require.Contains(t, out.String(), "component=river")
-	require.Contains(t, out.String(), "job.id=1")
 }

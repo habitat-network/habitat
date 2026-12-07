@@ -83,8 +83,8 @@ func WithPollInterval(d time.Duration) Option {
 	return func(c *config) { c.pollInterval = d }
 }
 
-// WithLogger sets the logger River reports to. The default is
-// [DefaultLogger].
+// WithLogger sets the logger River reports to. The default is slog.Default
+// at the time [New] is called.
 func WithLogger(l *slog.Logger) Option {
 	return func(c *config) { c.logger = l }
 }
@@ -103,7 +103,7 @@ func WithMeterProvider(mp metric.MeterProvider) Option {
 
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
-	cfg := config{logger: DefaultLogger()}
+	cfg := config{logger: slog.Default()}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -197,7 +197,7 @@ func Migrate(ctx context.Context, gdb *gorm.DB) error {
 	if err != nil {
 		return err
 	}
-	migrator, err := rivermigrate.New(driver, &rivermigrate.Config{Logger: DefaultLogger()})
+	migrator, err := rivermigrate.New(driver, &rivermigrate.Config{Logger: slog.Default()})
 	if err != nil {
 		return fmt.Errorf("create river migrator: %w", err)
 	}
