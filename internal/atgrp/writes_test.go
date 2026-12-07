@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -62,7 +63,7 @@ func runGroupWritesInSpace(
 	})
 }
 
-func roleWrite(t *testing.T, id string, role atgrp_api.OrgAtgrpRole) spaces.Write {
+func roleWrite(t *testing.T, id string, role atgrp_api.Role) spaces.Write {
 	t.Helper()
 	return spaces.Write{
 		Action: spaces.WriteUpdate, Collection: RoleCollection, Rkey: syntax.RecordKey(id),
@@ -76,7 +77,7 @@ func membershipWrite(t *testing.T, s *Store, did syntax.DID, roles ...string) sp
 	require.NoError(t, err)
 	return spaces.Write{
 		Action: spaces.WriteUpdate, Collection: MembershipCollection, Rkey: syntax.RecordKey(did),
-		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpMembership{
+		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.Membership{
 			CreatedAt: membership.CreatedAt, Roles: append([]string{}, roles...),
 		}),
 	}
@@ -84,34 +85,34 @@ func membershipWrite(t *testing.T, s *Store, did syntax.DID, roles ...string) sp
 
 func TestRoleEditingCannotIncreaseOwnGrants(t *testing.T) {
 	s, repo := canonicalMembers(t)
-	putTestRole(t, repo, "manager", atgrp_api.OrgAtgrpRole{
+	putTestRole(t, repo, "manager", atgrp_api.Role{
 		Permissions: []string{memberAdminScope}, CanAssign: []string{"manager", "helper"},
 	})
-	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{})
+	putTestRole(t, repo, "helper", atgrp_api.Role{})
 	admit(t, s, member, "manager")
 	cases := []struct {
 		name string
-		role atgrp_api.OrgAtgrpRole
+		role atgrp_api.Role
 	}{
 		{
 			name: "group-wide permission",
-			role: atgrp_api.OrgAtgrpRole{
+			role: atgrp_api.Role{
 				Permissions: []string{memberAdminScope, "space:*?collection=*&manage=update"},
 			},
 		},
 		{
 			name: "expanded permission set",
-			role: atgrp_api.OrgAtgrpRole{
+			role: atgrp_api.Role{
 				Permissions: []string{"include:org.atgrp.authManageAdmin"},
 			},
 		},
 		{
 			name: "unheld assignable role",
-			role: atgrp_api.OrgAtgrpRole{CanAssign: []string{AdminRole}},
+			role: atgrp_api.Role{CanAssign: []string{AdminRole}},
 		},
 		{
 			name: "wildcard assignable role",
-			role: atgrp_api.OrgAtgrpRole{CanAssign: []string{"*"}},
+			role: atgrp_api.Role{CanAssign: []string{"*"}},
 		},
 	}
 	for _, tc := range cases {
@@ -129,11 +130,11 @@ func TestRoleEditingCannotIncreaseOwnGrants(t *testing.T) {
 		roleWrite(
 			t,
 			AdminRole,
-			atgrp_api.OrgAtgrpRole{DisplayName: "Updated Admin"},
+			atgrp_api.Role{DisplayName: opt.String("Updated Admin")},
 		),
 	), ErrWriteForbidden)
 	require.NoError(t, runGroupWrites(t, s, member, token,
-		roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{
+		roleWrite(t, "helper", atgrp_api.Role{
 			Permissions: []string{
 				"space:org.atgrp.members?skey=self&collection=org.atgrp.role&action=update",
 			},
@@ -143,9 +144,9 @@ func TestRoleEditingCannotIncreaseOwnGrants(t *testing.T) {
 
 func TestGroupWriteRequiresLiveActorAndIssuedPermission(t *testing.T) {
 	s, repo := canonicalMembers(t)
-	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{})
+	putTestRole(t, repo, "helper", atgrp_api.Role{})
 	admit(t, s, member, AdminRole)
-	write := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{DisplayName: "New name"})
+	write := roleWrite(t, "helper", atgrp_api.Role{DisplayName: opt.String("New name")})
 	require.ErrorIs(
 		t,
 		runGroupWrites(t, s, "", []string{memberAdminScope}, write),
@@ -174,7 +175,7 @@ func TestGroupRecordGuardPreservesInviteOnlyAndLastAdmin(t *testing.T) {
 	removal := membershipWrite(t, s, creator, MemberRole)
 	require.ErrorIs(t, runGroupWrites(t, s, creator, token, removal), ErrLastAdmin)
 	require.ErrorIs(t, runGroupWrites(t, s, creator, token,
-		roleWrite(t, AdminRole, atgrp_api.OrgAtgrpRole{})), ErrLastAdmin)
+		roleWrite(t, AdminRole, atgrp_api.Role{})), ErrLastAdmin)
 	recovery, err := s.HasRecoveryMember(t.Context(), testGroup)
 	require.NoError(t, err)
 	require.True(t, recovery)
@@ -188,7 +189,7 @@ func TestGroupRecordGuardPreservesInviteOnlyAndLastAdmin(t *testing.T) {
 
 func TestRoleCannotBeDeletedWhileReferenced(t *testing.T) {
 	s, repo := canonicalMembers(t)
-	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{})
+	putTestRole(t, repo, "helper", atgrp_api.Role{})
 	admit(t, s, member, "helper")
 	deleteRole := spaces.Write{
 		Action:     spaces.WriteDelete,
@@ -228,7 +229,7 @@ func TestRoleCannotBeDeletedWhileReferenced(t *testing.T) {
 func TestRoleAndAssignmentBatchUsesOnePreWriteAuthorizer(t *testing.T) {
 	s, repo := canonicalMembers(t)
 	admit(t, s, member, MemberRole)
-	create := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})
+	create := roleWrite(t, "helper", atgrp_api.Role{})
 	create.Action = spaces.WriteCreate
 	assign := membershipWrite(t, s, member, MemberRole, "helper")
 	token := []string{memberAdminScope}
@@ -241,12 +242,12 @@ func TestRoleAndAssignmentBatchUsesOnePreWriteAuthorizer(t *testing.T) {
 	require.Equal(t, []string{MemberRole, "helper"}, membership.Roles)
 
 	invalid := assign
-	invalid.Value = spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpMembership{
+	invalid.Value = spaces_testutil.MustMarshalRecord(t, atgrp_api.Membership{
 		CreatedAt: "2000-01-01T00:00:00Z", Roles: []string{MemberRole},
 	})
 	require.ErrorIs(t, runGroupWrites(t, s, creator, token, invalid), ErrInvalidRecord)
 
-	putTestRole(t, repo, "manager", atgrp_api.OrgAtgrpRole{
+	putTestRole(t, repo, "manager", atgrp_api.Role{
 		Permissions: []string{memberAdminScope}, CanAssign: []string{"manager", "helper"},
 	})
 	other := syntax.DID("did:plc:another")
@@ -254,17 +255,17 @@ func TestRoleAndAssignmentBatchUsesOnePreWriteAuthorizer(t *testing.T) {
 	// The actor gives up their authority in the first write. The whole
 	// batch was authorized before applying either write.
 	revoke := membershipWrite(t, s, other)
-	rename := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{DisplayName: "Helper"})
+	rename := roleWrite(t, "helper", atgrp_api.Role{DisplayName: opt.String("Helper")})
 	require.NoError(t, runGroupWrites(t, s, other, token, revoke, rename))
 	require.ErrorIs(t, runGroupWrites(t, s, other, token, rename), ErrWriteForbidden)
 }
 
 func TestDefaultRoleCannotDelegateHiddenPolicyAccess(t *testing.T) {
 	s, repo := canonicalMembers(t)
-	putTestRole(t, repo, "manager", atgrp_api.OrgAtgrpRole{
+	putTestRole(t, repo, "manager", atgrp_api.Role{
 		Permissions: []string{memberAdminScope}, CanAssign: []string{"helper"},
 	})
-	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{})
+	putTestRole(t, repo, "helper", atgrp_api.Role{})
 	admit(t, s, member, "manager")
 	ctx := t.Context()
 	space, err := repo.CreateSpace(
@@ -280,7 +281,7 @@ func TestDefaultRoleCannotDelegateHiddenPolicyAccess(t *testing.T) {
 	}}
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, repo, space, policy))
 	require.ErrorIs(t, runGroupWrites(t, s, member, []string{memberAdminScope},
-		roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{Default: true})), ErrWriteForbidden)
+		roleWrite(t, "helper", atgrp_api.Role{Default: opt.NonZero(true)})), ErrWriteForbidden)
 }
 
 func TestConfirmationRequiresPersonalScopeAndCurrentMembership(t *testing.T) {
@@ -290,7 +291,7 @@ func TestConfirmationRequiresPersonalScopeAndCurrentMembership(t *testing.T) {
 	token := []string{"include:org.atgrp.authParticipate"}
 	write := spaces.Write{
 		Action: spaces.WriteCreate, Collection: ConfirmationCollection, Rkey: "self",
-		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.Confirmation{
 			CreatedAt: "2026-11-27T00:00:00Z",
 		}),
 	}
@@ -316,7 +317,7 @@ func TestConfirmationRequiresPersonalScopeAndCurrentMembership(t *testing.T) {
 		ErrInvalidRecord,
 	)
 	badDate := write
-	badDate.Value = spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+	badDate.Value = spaces_testutil.MustMarshalRecord(t, atgrp_api.Confirmation{
 		CreatedAt: "not-a-date",
 	})
 	require.ErrorIs(
@@ -359,7 +360,7 @@ func TestGroupConfigStaysInviteOnlyInMeta(t *testing.T) {
 			Rkey:       "self",
 			Value: spaces_testutil.MustMarshalRecord(
 				t,
-				atgrp_api.OrgAtgrpConfig{JoinPolicy: policy},
+				atgrp_api.Config{JoinPolicy: policy},
 			),
 		}
 	}
@@ -391,7 +392,7 @@ func TestApplyGroupWritesChecksAppliesAndReconciles(t *testing.T) {
 	ctx := t.Context()
 	scopes := []string{memberAdminScope}
 	admit(t, s, member, MemberRole)
-	create := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})
+	create := roleWrite(t, "helper", atgrp_api.Role{})
 	create.Action = spaces.WriteCreate
 
 	members := MembersSpace(testGroup)
@@ -422,7 +423,7 @@ func TestApplyGroupWritesAuthorizesPutsAsWhatTheyDo(t *testing.T) {
 	members := MembersSpace(testGroup)
 	admit(t, s, member, MemberRole)
 
-	role := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})
+	role := roleWrite(t, "helper", atgrp_api.Role{})
 	role.Action = spaces.WritePut
 	assign := membershipWrite(t, s, member, MemberRole, "helper")
 	assign.Action = spaces.WritePut
@@ -434,7 +435,7 @@ func TestApplyGroupWritesAuthorizesPutsAsWhatTheyDo(t *testing.T) {
 
 	stranger := spaces.Write{
 		Action: spaces.WritePut, Collection: MembershipCollection, Rkey: "did:plc:stranger",
-		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpMembership{
+		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.Membership{
 			CreatedAt: got.CreatedAt, Roles: []string{MemberRole},
 		}),
 	}
@@ -448,7 +449,7 @@ func TestAuthorizePersonalRecordWritesResolvesPuts(t *testing.T) {
 	admit(t, s, member, MemberRole)
 	write := spaces.Write{
 		Action: spaces.WritePut, Collection: ConfirmationCollection, Rkey: "self",
-		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+		Value: spaces_testutil.MustMarshalRecord(t, atgrp_api.Confirmation{
 			CreatedAt: "2026-11-27T00:00:00Z",
 		}),
 	}

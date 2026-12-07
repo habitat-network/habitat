@@ -36,7 +36,7 @@ func TestServer_GroupSpaces(t *testing.T) {
 		atgrp.CreateGroupInput{
 			Handle:  "gardeners",
 			Creator: owner,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+			About:   atgrp_api.About{DisplayName: "Gardeners"},
 		},
 	)
 	require.NoError(t, err)
@@ -120,7 +120,7 @@ func TestServer_GroupSpacesCheckTheSession(t *testing.T) {
 		atgrp.CreateGroupInput{
 			Handle:  "gardeners",
 			Creator: owner,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+			About:   atgrp_api.About{DisplayName: "Gardeners"},
 		},
 	)
 	require.NoError(t, err)
@@ -228,7 +228,7 @@ func TestServer_GroupSessionReads(t *testing.T) {
 		atgrp.CreateGroupInput{
 			Handle:  "gardeners",
 			Creator: owner,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+			About:   atgrp_api.About{DisplayName: "Gardeners"},
 		},
 	)
 	require.NoError(t, err)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -19,7 +20,6 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/repoupdate"
@@ -59,7 +59,7 @@ type authorityHost struct {
 type call struct {
 	path  string
 	auth  string
-	input comatproto.ComAtprotoSpaceNotifyRepoUpdateInput
+	input comatproto.SpaceNotifyRepoUpdate_Input
 }
 
 func newAuthorityHost(t *testing.T, status int) *authorityHost {
@@ -68,7 +68,7 @@ func newAuthorityHost(t *testing.T, status int) *authorityHost {
 	h.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
-		var input comatproto.ComAtprotoSpaceNotifyRepoUpdateInput
+		var input comatproto.SpaceNotifyRepoUpdate_Input
 		require.NoError(t, json.Unmarshal(body, &input))
 		h.mu.Lock()
 		h.calls = append(h.calls, call{r.URL.Path, r.Header.Get("Authorization"), input})

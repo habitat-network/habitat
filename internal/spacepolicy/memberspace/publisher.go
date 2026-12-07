@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -160,7 +160,7 @@ func putMemberRecord(
 	did syntax.DID,
 	member Member,
 ) error {
-	value, err := spaces.MarshalRecord(comatproto.ComAtprotoMemberspaceMember{
+	value, err := spaces.MarshalRecord(comatproto.MemberspaceMember{
 		Read: member.Read, Write: member.Write,
 	})
 	if err != nil {

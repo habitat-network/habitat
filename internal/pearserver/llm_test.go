@@ -20,6 +20,7 @@ import (
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/llmgateway"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 )
 
@@ -113,8 +114,8 @@ func TestServerLlmConnectionsRequireConfigureAction(t *testing.T) {
 	var none struct{}
 	require.Equal(t, http.StatusUnauthorized, client.Procedure(
 		ts.Server.AddLlmConnection,
-		habitat.NetworkHabitatLlmAddConnectionInput{
-			Org: orgDID, Name: "gpt", Provider: "openai", Model: "gpt-4o", ApiKey: "k",
+		habitat.LlmAddConnection_Input{
+			Org: orgDID, Name: "gpt", Provider: "openai", Model: "gpt-4o", ApiKey: opt.String("k"),
 		},
 		&none,
 	))
@@ -125,11 +126,15 @@ func TestServerLlmConnectionsAdminFlow(t *testing.T) {
 	ts := newTestServer(t, admin)
 	orgDID := newTestGroup(t, ts, "acme", admin)
 
-	var added habitat.NetworkHabitatLlmAddConnectionOutput
+	var added habitat.LlmAddConnection_Output
 	require.Equal(t, http.StatusOK, client.Procedure(
 		ts.Server.AddLlmConnection,
-		habitat.NetworkHabitatLlmAddConnectionInput{
-			Org: orgDID, Name: "gpt", Provider: "openai", Model: "gpt-4o", ApiKey: "sk-secret",
+		habitat.LlmAddConnection_Input{
+			Org:      orgDID,
+			Name:     "gpt",
+			Provider: "openai",
+			Model:    "gpt-4o",
+			ApiKey:   opt.String("sk-secret"),
 		},
 		&added,
 	))
@@ -139,21 +144,21 @@ func TestServerLlmConnectionsAdminFlow(t *testing.T) {
 	var none struct{}
 	require.Equal(t, http.StatusBadRequest, client.Procedure(
 		ts.Server.AddLlmConnection,
-		habitat.NetworkHabitatLlmAddConnectionInput{
-			Org: orgDID, Name: "x", Provider: "nope", Model: "m", ApiKey: "k",
+		habitat.LlmAddConnection_Input{
+			Org: orgDID, Name: "x", Provider: "nope", Model: "m", ApiKey: opt.String("k"),
 		},
 		&none,
 	))
 
-	var updated habitat.NetworkHabitatLlmUpdateConnectionOutput
+	var updated habitat.LlmUpdateConnection_Output
 	require.Equal(t, http.StatusOK, client.Procedure(
 		ts.Server.UpdateLlmConnection,
-		habitat.NetworkHabitatLlmUpdateConnectionInput{Org: orgDID, Id: "gpt", Model: "gpt-4.1"},
+		habitat.LlmUpdateConnection_Input{Org: orgDID, Id: "gpt", Model: opt.String("gpt-4.1")},
 		&updated,
 	))
 	require.Equal(t, "gpt-4.1", updated.Connection.Model)
 
-	var listed habitat.NetworkHabitatLlmListConnectionsOutput
+	var listed habitat.LlmListConnections_Output
 	require.Equal(t, http.StatusOK, client.Query(
 		ts.Server.ListLlmConnections, url.Values{"org": {orgDID}}, &listed,
 	))
@@ -165,12 +170,12 @@ func TestServerLlmConnectionsAdminFlow(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, client.Procedure(
 		ts.Server.RemoveLlmConnection,
-		habitat.NetworkHabitatLlmRemoveConnectionInput{Org: orgDID, Id: "gpt"},
+		habitat.LlmRemoveConnection_Input{Org: orgDID, Id: "gpt"},
 		&none,
 	))
 	require.Equal(t, http.StatusNotFound, client.Procedure(
 		ts.Server.RemoveLlmConnection,
-		habitat.NetworkHabitatLlmRemoveConnectionInput{Org: orgDID, Id: "gpt"},
+		habitat.LlmRemoveConnection_Input{Org: orgDID, Id: "gpt"},
 		&none,
 	))
 }

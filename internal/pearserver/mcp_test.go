@@ -14,6 +14,7 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway/mcpgatewaytest"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/pearserver"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 )
@@ -37,8 +38,8 @@ func TestServer_AddServerRejectionSaysWhy(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	ts := newTestServer(t, admin)
 	orgDID := newTestGroup(t, ts, "acme", admin)
-	body, err := json.Marshal(habitat.NetworkHabitatMcpAddServerInput{
-		Org: orgDID, Name: "docs", Url: "not-a-url", AuthType: "manual",
+	body, err := json.Marshal(habitat.McpAddServer_Input{
+		Org: orgDID, Name: "docs", Url: opt.String("not-a-url"), AuthType: opt.String("manual"),
 	})
 	require.NoError(t, err)
 	res := client.Do(
@@ -57,11 +58,14 @@ func TestServer_AddServer(t *testing.T) {
 	t.Run("requires mcp.configure", func(t *testing.T) {
 		ts := newTestServer(t, alice)
 		orgDID := newTestGroup(t, ts, "acme", admin)
-		var out habitat.NetworkHabitatMcpAddServerOutput
+		var out habitat.McpAddServer_Output
 		code := client.Procedure(
 			ts.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
-				Org: orgDID, Name: "Server", Url: fake.URL, AuthType: "oauth",
+			habitat.McpAddServer_Input{
+				Org:      orgDID,
+				Name:     "Server",
+				Url:      opt.String(fake.URL),
+				AuthType: opt.String("oauth"),
 			},
 			&out,
 		)
@@ -71,11 +75,14 @@ func TestServer_AddServer(t *testing.T) {
 	t.Run("rejects an invalid url", func(t *testing.T) {
 		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
-		var out habitat.NetworkHabitatMcpAddServerOutput
+		var out habitat.McpAddServer_Output
 		code := client.Procedure(
 			ts.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
-				Org: orgDID, Name: "docs", Url: "not a url", AuthType: "oauth",
+			habitat.McpAddServer_Input{
+				Org:      orgDID,
+				Name:     "docs",
+				Url:      opt.String("not a url"),
+				AuthType: opt.String("oauth"),
 			},
 			&out,
 		)
@@ -86,11 +93,14 @@ func TestServer_AddServer(t *testing.T) {
 		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 		noDCR := mcpgatewaytest.New(t, mcpgatewaytest.WithoutDCR())
-		var out habitat.NetworkHabitatMcpAddServerOutput
+		var out habitat.McpAddServer_Output
 		code := client.Procedure(
 			ts.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
-				Org: orgDID, Name: "Linear", Url: noDCR.URL, AuthType: "oauth",
+			habitat.McpAddServer_Input{
+				Org:      orgDID,
+				Name:     "Linear",
+				Url:      opt.String(noDCR.URL),
+				AuthType: opt.String("oauth"),
 			},
 			&out,
 		)
@@ -99,9 +109,12 @@ func TestServer_AddServer(t *testing.T) {
 		// It works with a pre-registered client.
 		code = client.Procedure(
 			ts.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
-				Org: orgDID, Name: "Linear", Url: noDCR.URL, AuthType: "oauth",
-				ClientId: noDCR.RegisterClient(pearserver_testutil.MCPOAuthCallbackURL),
+			habitat.McpAddServer_Input{
+				Org:      orgDID,
+				Name:     "Linear",
+				Url:      opt.String(noDCR.URL),
+				AuthType: opt.String("oauth"),
+				ClientId: opt.String(noDCR.RegisterClient(pearserver_testutil.MCPOAuthCallbackURL)),
 			},
 			&out,
 		)
@@ -111,18 +124,21 @@ func TestServer_AddServer(t *testing.T) {
 	t.Run("admin adds an oauth server", func(t *testing.T) {
 		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
-		var addOut habitat.NetworkHabitatMcpAddServerOutput
+		var addOut habitat.McpAddServer_Output
 		code := client.Procedure(
 			ts.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
-				Org: orgDID, Name: "Linear", Url: fake.URL, AuthType: "oauth",
+			habitat.McpAddServer_Input{
+				Org:      orgDID,
+				Name:     "Linear",
+				Url:      opt.String(fake.URL),
+				AuthType: opt.String("oauth"),
 			},
 			&addOut,
 		)
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, "Linear", addOut.Server.Name)
 		require.Equal(t, "oauth", addOut.Server.AuthType)
-		require.Equal(t, fake.URL, addOut.Server.Url)
+		require.Equal(t, fake.URL, opt.Val(addOut.Server.Url))
 
 		// Nobody is signed in yet.
 		servers, err := ts.McpGatewayStore.ListServers(t.Context(), syntax.DID(orgDID), admin)
@@ -134,11 +150,14 @@ func TestServer_AddServer(t *testing.T) {
 	t.Run("admin adds a manual server", func(t *testing.T) {
 		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
-		var addOut habitat.NetworkHabitatMcpAddServerOutput
+		var addOut habitat.McpAddServer_Output
 		code := client.Procedure(
 			ts.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
-				Org: orgDID, Name: "docs", Url: "https://mcp.example.com/mcp", AuthType: "manual",
+			habitat.McpAddServer_Input{
+				Org:      orgDID,
+				Name:     "docs",
+				Url:      opt.String("https://mcp.example.com/mcp"),
+				AuthType: opt.String("manual"),
 			},
 			&addOut,
 		)
@@ -160,17 +179,20 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 		orgDID := newTestGroup(t, adminTS, "acme", admin)
 		admitToGroup(t, adminTS, orgDID, alice)
 
-		var addOut habitat.NetworkHabitatMcpAddServerOutput
+		var addOut habitat.McpAddServer_Output
 		code := client.Procedure(
 			adminTS.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
-				Org: orgDID, Name: "Linear", Url: fake.URL, AuthType: "oauth",
+			habitat.McpAddServer_Input{
+				Org:      orgDID,
+				Name:     "Linear",
+				Url:      opt.String(fake.URL),
+				AuthType: opt.String("oauth"),
 			},
 			&addOut,
 		)
 		require.Equal(t, http.StatusOK, code)
 
-		var listOut habitat.NetworkHabitatMcpListServersOutput
+		var listOut habitat.McpListServers_Output
 		code = client.Query(
 			aliceTS.Server.ListServers, url.Values{"org": []string{orgDID}}, &listOut,
 		)
@@ -178,10 +200,10 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 		require.Len(t, listOut.Servers, 1)
 		require.False(t, listOut.Servers[0].Connected)
 
-		var startOut habitat.NetworkHabitatMcpStartAuthorizationOutput
+		var startOut habitat.McpStartAuthorization_Output
 		code = client.Procedure(
 			aliceTS.Server.StartAuthorization,
-			habitat.NetworkHabitatMcpStartAuthorizationInput{Org: orgDID, Id: addOut.Server.Id},
+			habitat.McpStartAuthorization_Input{Org: orgDID, Id: addOut.Server.Id},
 			&startOut,
 		)
 		require.Equal(t, http.StatusOK, code)
@@ -189,7 +211,7 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 
 		// Alice approves in her browser, which the authorization server sends
 		// back to pear's callback.
-		rec := mcpOAuthCallback(aliceTS, fake.Authorize(t, startOut.AuthorizationUrl))
+		rec := mcpOAuthCallback(aliceTS, fake.Authorize(t, opt.Val(startOut.AuthorizationUrl)))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Contains(t, rec.Body.String(), "Connected")
 
@@ -209,13 +231,13 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 		var none struct{}
 		code = client.Procedure(
 			aliceTS.Server.DisconnectServer,
-			habitat.NetworkHabitatMcpDisconnectServerInput{Org: orgDID, Id: addOut.Server.Id},
+			habitat.McpDisconnectServer_Input{Org: orgDID, Id: addOut.Server.Id},
 			&none,
 		)
 		require.Equal(t, http.StatusOK, code)
 		code = client.Procedure(
 			aliceTS.Server.DisconnectServer,
-			habitat.NetworkHabitatMcpDisconnectServerInput{Org: orgDID, Id: addOut.Server.Id},
+			habitat.McpDisconnectServer_Input{Org: orgDID, Id: addOut.Server.Id},
 			&none,
 		)
 		require.Equal(t, http.StatusNotFound, code)
@@ -224,7 +246,7 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 	t.Run("non-member cannot list", func(t *testing.T) {
 		ts := newTestServer(t, alice)
 		orgDID := newTestGroup(t, ts, "acme", admin)
-		var out habitat.NetworkHabitatMcpListServersOutput
+		var out habitat.McpListServers_Output
 		code := client.Query(
 			ts.Server.ListServers, url.Values{"org": []string{orgDID}}, &out,
 		)
@@ -250,10 +272,10 @@ func TestServer_StartAuthorization_NotFound(t *testing.T) {
 	ts := newTestServer(t, admin)
 	orgDID := newTestGroup(t, ts, "acme", admin)
 
-	var startOut habitat.NetworkHabitatMcpStartAuthorizationOutput
+	var startOut habitat.McpStartAuthorization_Output
 	code := client.Procedure(
 		ts.Server.StartAuthorization,
-		habitat.NetworkHabitatMcpStartAuthorizationInput{Org: orgDID, Id: "nonexistent"},
+		habitat.McpStartAuthorization_Input{Org: orgDID, Id: "nonexistent"},
 		&startOut,
 	)
 	require.Equal(t, http.StatusNotFound, code)
@@ -266,11 +288,14 @@ func TestServer_RemoveServer(t *testing.T) {
 	t.Run("admin removes a server", func(t *testing.T) {
 		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
-		var addOut habitat.NetworkHabitatMcpAddServerOutput
+		var addOut habitat.McpAddServer_Output
 		code := client.Procedure(
 			ts.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
-				Org: orgDID, Name: "Linear", Url: fake.URL, AuthType: "oauth",
+			habitat.McpAddServer_Input{
+				Org:      orgDID,
+				Name:     "Linear",
+				Url:      opt.String(fake.URL),
+				AuthType: opt.String("oauth"),
 			},
 			&addOut,
 		)
@@ -279,7 +304,7 @@ func TestServer_RemoveServer(t *testing.T) {
 		var removeOut struct{}
 		code = client.Procedure(
 			ts.Server.RemoveServer,
-			habitat.NetworkHabitatMcpRemoveServerInput{Org: orgDID, Id: addOut.Server.Id},
+			habitat.McpRemoveServer_Input{Org: orgDID, Id: addOut.Server.Id},
 			&removeOut,
 		)
 		require.Equal(t, http.StatusOK, code)
@@ -289,7 +314,7 @@ func TestServer_RemoveServer(t *testing.T) {
 
 		code = client.Procedure(
 			ts.Server.RemoveServer,
-			habitat.NetworkHabitatMcpRemoveServerInput{Org: orgDID, Id: addOut.Server.Id},
+			habitat.McpRemoveServer_Input{Org: orgDID, Id: addOut.Server.Id},
 			&removeOut,
 		)
 		require.Equal(t, http.StatusNotFound, code)
@@ -301,7 +326,7 @@ func TestServer_RemoveServer(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(
 			ts.Server.RemoveServer,
-			habitat.NetworkHabitatMcpRemoveServerInput{Org: orgDID, Id: "whatever"},
+			habitat.McpRemoveServer_Input{Org: orgDID, Id: "whatever"},
 			&out,
 		)
 		require.Equal(t, http.StatusUnauthorized, code)
@@ -316,21 +341,21 @@ func TestServer_ManualServer(t *testing.T) {
 		orgDID := newTestGroup(t, adminTS, "acme", admin)
 		admitToGroup(t, adminTS, orgDID, alice)
 
-		var addOut habitat.NetworkHabitatMcpAddServerOutput
+		var addOut habitat.McpAddServer_Output
 		code := client.Procedure(
 			adminTS.Server.AddServer,
-			habitat.NetworkHabitatMcpAddServerInput{
+			habitat.McpAddServer_Input{
 				Org:      orgDID,
 				Name:     "docs",
-				Url:      "https://mcp.example.com/mcp",
-				AuthType: "manual",
+				Url:      opt.String("https://mcp.example.com/mcp"),
+				AuthType: opt.String("manual"),
 			},
 			&addOut,
 		)
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, "manual", addOut.Server.AuthType)
 
-		var listOut habitat.NetworkHabitatMcpListServersOutput
+		var listOut habitat.McpListServers_Output
 		code = client.Query(
 			aliceTS.Server.ListServers, url.Values{"org": []string{orgDID}}, &listOut,
 		)
@@ -339,35 +364,35 @@ func TestServer_ManualServer(t *testing.T) {
 		require.True(t, listOut.Servers[0].Connected)
 		require.Equal(t, "manual", listOut.Servers[0].Server.AuthType)
 
-		var startOut habitat.NetworkHabitatMcpStartAuthorizationOutput
+		var startOut habitat.McpStartAuthorization_Output
 		code = client.Procedure(
 			aliceTS.Server.StartAuthorization,
-			habitat.NetworkHabitatMcpStartAuthorizationInput{Org: orgDID, Id: "docs"},
+			habitat.McpStartAuthorization_Input{Org: orgDID, Id: "docs"},
 			&startOut,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
 
-		var updateOut habitat.NetworkHabitatMcpUpdateServerOutput
+		var updateOut habitat.McpUpdateServer_Output
 		code = client.Procedure(
 			adminTS.Server.UpdateServer,
-			habitat.NetworkHabitatMcpUpdateServerInput{
-				Org: orgDID, Id: "docs", Url: "https://other.example.com/mcp",
+			habitat.McpUpdateServer_Input{
+				Org: orgDID, Id: "docs", Url: opt.String("https://other.example.com/mcp"),
 			},
 			&updateOut,
 		)
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, "manual", updateOut.Server.AuthType)
-		require.Equal(t, "https://other.example.com/mcp", updateOut.Server.Url)
+		require.Equal(t, "https://other.example.com/mcp", opt.Val(updateOut.Server.Url))
 
 		code = client.Procedure(
 			adminTS.Server.UpdateServer,
-			habitat.NetworkHabitatMcpUpdateServerInput{Org: orgDID, Id: "docs", Url: "nope"},
+			habitat.McpUpdateServer_Input{Org: orgDID, Id: "docs", Url: opt.String("nope")},
 			&updateOut,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
 		code = client.Procedure(
 			adminTS.Server.UpdateServer,
-			habitat.NetworkHabitatMcpUpdateServerInput{Org: orgDID, Id: "missing"},
+			habitat.McpUpdateServer_Input{Org: orgDID, Id: "missing"},
 			&updateOut,
 		)
 		require.Equal(t, http.StatusNotFound, code)
@@ -381,17 +406,17 @@ func TestServer_TokenServer(t *testing.T) {
 	admitToGroup(t, adminTS, orgDID, alice)
 
 	// The GitHub preset needs no OAuth client, since members bring tokens.
-	var addOut habitat.NetworkHabitatMcpAddServerOutput
+	var addOut habitat.McpAddServer_Output
 	code := client.Procedure(
 		adminTS.Server.AddServer,
-		habitat.NetworkHabitatMcpAddServerInput{Org: orgDID, Name: "github", Preset: "github"},
+		habitat.McpAddServer_Input{Org: orgDID, Name: "github", Preset: opt.String("github")},
 		&addOut,
 	)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "token", addOut.Server.AuthType)
 
 	connected := func() bool {
-		var listOut habitat.NetworkHabitatMcpListServersOutput
+		var listOut habitat.McpListServers_Output
 		code := client.Query(
 			aliceTS.Server.ListServers, url.Values{"org": []string{orgDID}}, &listOut,
 		)
@@ -403,17 +428,17 @@ func TestServer_TokenServer(t *testing.T) {
 
 	// Connecting without a token is refused; with one, it connects with no
 	// URL to visit.
-	var startOut habitat.NetworkHabitatMcpStartAuthorizationOutput
+	var startOut habitat.McpStartAuthorization_Output
 	code = client.Procedure(
 		aliceTS.Server.StartAuthorization,
-		habitat.NetworkHabitatMcpStartAuthorizationInput{Org: orgDID, Id: "github"},
+		habitat.McpStartAuthorization_Input{Org: orgDID, Id: "github"},
 		&startOut,
 	)
 	require.Equal(t, http.StatusBadRequest, code)
 	code = client.Procedure(
 		aliceTS.Server.StartAuthorization,
-		habitat.NetworkHabitatMcpStartAuthorizationInput{
-			Org: orgDID, Id: "github", Token: "ghp_alice",
+		habitat.McpStartAuthorization_Input{
+			Org: orgDID, Id: "github", Token: opt.String("ghp_alice"),
 		},
 		&startOut,
 	)
@@ -423,7 +448,7 @@ func TestServer_TokenServer(t *testing.T) {
 
 	code = client.Procedure(
 		aliceTS.Server.DisconnectServer,
-		habitat.NetworkHabitatMcpDisconnectServerInput{Org: orgDID, Id: "github"},
+		habitat.McpDisconnectServer_Input{Org: orgDID, Id: "github"},
 		nil,
 	)
 	require.Equal(t, http.StatusOK, code)
@@ -437,11 +462,11 @@ func TestServer_McpSearch(t *testing.T) {
 	orgDID := newTestGroup(t, adminTS, "acme", admin)
 	// alice has joined the group, as accepting an invite does.
 	admitToGroup(t, adminTS, orgDID, alice)
-	for _, server := range []habitat.NetworkHabitatMcpAddServerInput{
-		{Org: orgDID, Name: "Linear", Url: fake.URL, AuthType: "oauth"},
-		{Org: orgDID, Name: "docs", Url: "https://mcp.example.com/mcp", AuthType: "manual"},
+	for _, server := range []habitat.McpAddServer_Input{
+		{Org: orgDID, Name: "Linear", Url: opt.String(fake.URL), AuthType: opt.String("oauth")},
+		{Org: orgDID, Name: "docs", Url: opt.String("https://mcp.example.com/mcp"), AuthType: opt.String("manual")},
 	} {
-		var addOut habitat.NetworkHabitatMcpAddServerOutput
+		var addOut habitat.McpAddServer_Output
 		require.Equal(t, http.StatusOK, client.Procedure(adminTS.Server.AddServer, server, &addOut))
 	}
 
@@ -449,10 +474,10 @@ func TestServer_McpSearch(t *testing.T) {
 		// alice never signed in to the oauth server, and pear knows no search
 		// tool for either server, so neither is a backend; search is off, so
 		// records aren't either.
-		var out habitat.NetworkHabitatMcpSearchOutput
+		var out habitat.McpSearch_Output
 		code := client.Procedure(
 			aliceTS.Server.McpSearch,
-			habitat.NetworkHabitatMcpSearchInput{Org: orgDID, Query: "roadmap"},
+			habitat.McpSearch_Input{Org: orgDID, Query: opt.String("roadmap")},
 			&out,
 		)
 		require.Equal(t, http.StatusOK, code)
@@ -463,31 +488,31 @@ func TestServer_McpSearch(t *testing.T) {
 	})
 
 	t.Run("rejects an invalid cursor", func(t *testing.T) {
-		var out habitat.NetworkHabitatMcpSearchOutput
+		var out habitat.McpSearch_Output
 		code := client.Procedure(
 			aliceTS.Server.McpSearch,
-			habitat.NetworkHabitatMcpSearchInput{Org: orgDID, Cursor: "not-a-cursor"},
+			habitat.McpSearch_Input{Org: orgDID, Cursor: opt.String("not-a-cursor")},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("rejects out of range limits and timeouts", func(t *testing.T) {
-		for _, input := range []habitat.NetworkHabitatMcpSearchInput{
-			{Org: orgDID, Query: "roadmap", Limit: 51},
-			{Org: orgDID, Query: "roadmap", TimeoutMs: 30001},
+		for _, input := range []habitat.McpSearch_Input{
+			{Org: orgDID, Query: opt.String("roadmap"), Limit: opt.NonZero[int64](51)},
+			{Org: orgDID, Query: opt.String("roadmap"), TimeoutMs: opt.NonZero[int64](30001)},
 		} {
-			var out habitat.NetworkHabitatMcpSearchOutput
+			var out habitat.McpSearch_Output
 			code := client.Procedure(aliceTS.Server.McpSearch, input, &out)
 			require.Equal(t, http.StatusBadRequest, code, "%+v", input)
 		}
 	})
 
 	t.Run("rejects an empty query", func(t *testing.T) {
-		var out habitat.NetworkHabitatMcpSearchOutput
+		var out habitat.McpSearch_Output
 		code := client.Procedure(
 			aliceTS.Server.McpSearch,
-			habitat.NetworkHabitatMcpSearchInput{Org: orgDID, Query: " "},
+			habitat.McpSearch_Input{Org: orgDID, Query: opt.String(" ")},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
@@ -495,10 +520,10 @@ func TestServer_McpSearch(t *testing.T) {
 
 	t.Run("requires membership", func(t *testing.T) {
 		outsider := newTestServer(t, syntax.DID("did:plc:outsider"))
-		var out habitat.NetworkHabitatMcpSearchOutput
+		var out habitat.McpSearch_Output
 		code := client.Procedure(
 			outsider.Server.McpSearch,
-			habitat.NetworkHabitatMcpSearchInput{Org: orgDID, Query: "roadmap"},
+			habitat.McpSearch_Input{Org: orgDID, Query: opt.String("roadmap")},
 			&out,
 		)
 		require.Equal(t, http.StatusUnauthorized, code)
@@ -512,34 +537,38 @@ func TestServer_McpDebug(t *testing.T) {
 	orgDID := newTestGroup(t, adminTS, "acme", admin)
 	// alice has joined the group, as accepting an invite does.
 	admitToGroup(t, adminTS, orgDID, alice)
-	var addOut habitat.NetworkHabitatMcpAddServerOutput
+	var addOut habitat.McpAddServer_Output
 	require.Equal(t, http.StatusOK, client.Procedure(
 		adminTS.Server.AddServer,
-		habitat.NetworkHabitatMcpAddServerInput{
-			Org: orgDID, Name: "Linear", Url: fake.URL, AuthType: "oauth",
+		habitat.McpAddServer_Input{
+			Org: orgDID, Name: "Linear", Url: opt.String(fake.URL), AuthType: opt.String("oauth"),
 		},
 		&addOut,
 	))
 
 	t.Run("reports a server the caller hasn't signed in to in the output", func(t *testing.T) {
-		var out habitat.NetworkHabitatMcpDebugOutput
+		var out habitat.McpDebug_Output
 		code := client.Procedure(
 			aliceTS.Server.McpDebug,
-			habitat.NetworkHabitatMcpDebugInput{Org: orgDID, Id: "Linear", Method: "tools/list"},
+			habitat.McpDebug_Input{Org: orgDID, Id: "Linear", Method: "tools/list"},
 			&out,
 		)
 		require.Equal(t, http.StatusOK, code)
 		require.False(t, out.Ok)
-		require.Equal(t, "not_connected", out.ErrorKind)
+		require.Equal(t, "not_connected", opt.Val(out.ErrorKind))
 		require.NotEmpty(t, out.Error)
 	})
 
 	t.Run("rejects arguments that aren't JSON", func(t *testing.T) {
-		var out habitat.NetworkHabitatMcpDebugOutput
+		var out habitat.McpDebug_Output
 		code := client.Procedure(
 			aliceTS.Server.McpDebug,
-			habitat.NetworkHabitatMcpDebugInput{
-				Org: orgDID, Id: "Linear", Method: "tools/call", Name: "echo", Arguments: "{nope",
+			habitat.McpDebug_Input{
+				Org:       orgDID,
+				Id:        "Linear",
+				Method:    "tools/call",
+				Name:      opt.String("echo"),
+				Arguments: opt.String("{nope"),
 			},
 			&out,
 		)
@@ -547,20 +576,20 @@ func TestServer_McpDebug(t *testing.T) {
 	})
 
 	t.Run("rejects an unknown method", func(t *testing.T) {
-		var out habitat.NetworkHabitatMcpDebugOutput
+		var out habitat.McpDebug_Output
 		code := client.Procedure(
 			aliceTS.Server.McpDebug,
-			habitat.NetworkHabitatMcpDebugInput{Org: orgDID, Id: "Linear", Method: "bogus"},
+			habitat.McpDebug_Input{Org: orgDID, Id: "Linear", Method: "bogus"},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("reports an unknown server", func(t *testing.T) {
-		var out habitat.NetworkHabitatMcpDebugOutput
+		var out habitat.McpDebug_Output
 		code := client.Procedure(
 			aliceTS.Server.McpDebug,
-			habitat.NetworkHabitatMcpDebugInput{Org: orgDID, Id: "nope", Method: "tools/list"},
+			habitat.McpDebug_Input{Org: orgDID, Id: "nope", Method: "tools/list"},
 			&out,
 		)
 		require.Equal(t, http.StatusNotFound, code)
@@ -568,10 +597,10 @@ func TestServer_McpDebug(t *testing.T) {
 
 	t.Run("requires membership", func(t *testing.T) {
 		outsider := newTestServer(t, syntax.DID("did:plc:outsider"))
-		var out habitat.NetworkHabitatMcpDebugOutput
+		var out habitat.McpDebug_Output
 		code := client.Procedure(
 			outsider.Server.McpDebug,
-			habitat.NetworkHabitatMcpDebugInput{Org: orgDID, Id: "Linear", Method: "tools/list"},
+			habitat.McpDebug_Input{Org: orgDID, Id: "Linear", Method: "tools/list"},
 			&out,
 		)
 		require.Equal(t, http.StatusUnauthorized, code)

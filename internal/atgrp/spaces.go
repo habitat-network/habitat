@@ -236,7 +236,7 @@ func (s *Store) syncIndex(
 	}
 	var keys []syntax.RecordKey
 	for _, entry := range entries {
-		var indexed atgrp_api.OrgAtgrpSpace
+		var indexed atgrp_api.Space
 		if err := decodeRecord(entry.Value, string(collection), &indexed); err != nil {
 			return err
 		}
@@ -245,7 +245,7 @@ func (s *Store) syncIndex(
 		}
 	}
 	if listed && len(keys) == 0 {
-		value, err := spaces.MarshalRecord(atgrp_api.OrgAtgrpSpace{
+		value, err := spaces.MarshalRecord(atgrp_api.Space{
 			Space: uri.AtSpace().String(), CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		})
 		if err != nil {

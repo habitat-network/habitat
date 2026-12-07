@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -20,7 +21,7 @@ func newGroup(t *testing.T, policy JoinPolicy) (*Store, *spaces.Store, syntax.DI
 	group, err := p.CreateGroup(t.Context(), CreateGroupInput{
 		Handle:     "gardeners",
 		Creator:    creator,
-		About:      atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:      atgrp_api.About{DisplayName: "Gardeners"},
 		JoinPolicy: policy,
 	})
 	require.NoError(t, err)
@@ -44,9 +45,9 @@ func putInvite(
 		})
 		require.NoError(t, err)
 	}
-	record := atgrp_api.OrgAtgrpInvite{CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	record := atgrp_api.Invite{CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	if expires != "" {
-		record.ExpiresAt = expires
+		record.ExpiresAt = opt.String(expires)
 	}
 	value, err := spaces.MarshalRecord(record)
 	require.NoError(t, err)
@@ -184,7 +185,7 @@ func TestJoinRedeemsAnInviteInAnInboxHostedElsewhere(t *testing.T) {
 	ctx := t.Context()
 	remote := syntax.DID("did:plc:remotemember")
 	inbox := InboxSpace(remote)
-	value, err := spaces.MarshalRecord(atgrp_api.OrgAtgrpInvite{
+	value, err := spaces.MarshalRecord(atgrp_api.Invite{
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 	require.NoError(t, err)

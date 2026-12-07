@@ -19,7 +19,7 @@ func (p *PearServer) ListLlmConnections(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var params habitat.NetworkHabitatLlmListConnectionsParams
+	var params llmListConnectionsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
 		return
@@ -37,9 +37,9 @@ func (p *PearServer) ListLlmConnections(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list llm connections: %w", err))
 		return
 	}
-	out := make([]habitat.NetworkHabitatLlmDefsConnection, len(conns))
+	out := make([]*habitat.LlmDefs_Connection, len(conns))
 	for i, conn := range conns {
-		out[i] = llmConnectionToAPI(conn)
+		out[i] = new(llmConnectionToAPI(conn))
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatLlmListConnectionsOutput{Connections: out})
+	httpx.WriteJSON(ctx, w, habitat.LlmListConnections_Output{Connections: out})
 }

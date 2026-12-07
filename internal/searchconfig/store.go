@@ -87,7 +87,7 @@ func space(org syntax.DID) habitat_syntax.SpaceURI {
 // Add surfaces collection in org's search results by writing its config
 // record. Adding one that is already configured does nothing.
 func (s *Store) Add(ctx context.Context, org syntax.DID, collection syntax.NSID) error {
-	recordBytes, err := spaces.MarshalRecord(habitat_api.NetworkHabitatSearchConfig{
+	recordBytes, err := spaces.MarshalRecord(habitat_api.SearchConfig{
 		UpdatedAt: time.Now().Format(time.RFC3339),
 	})
 	if err != nil {

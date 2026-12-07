@@ -1,9 +1,11 @@
 tasks:
   generate:
-    deps:
-    - lexgen:build
-    - lexgen:start
-    command: noop
+    command: ./generate.sh
+    inputs:
+    - /lexgen.json
+    - /lexicons/**/*.json
+    - generate.sh
+    - cborgen/main.go
     options:
-      runDepsInParallel: false
+      cache: false
     preset: server

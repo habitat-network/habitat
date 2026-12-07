@@ -16,7 +16,7 @@ import (
 // SetUserRelation implements network.habitat.relationship.setUserRelation.
 func (p *PearServer) SetUserRelation(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input habitat.NetworkHabitatRelationshipSetUserRelationInput
+	var input habitat.RelationshipSetUserRelation_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode request body", err)
 		return
@@ -63,5 +63,5 @@ func (p *PearServer) SetUserRelation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(ctx, w,
-		habitat.NetworkHabitatRelationshipSetUserRelationOutput{Uri: uri.AtSpace().String()})
+		habitat.RelationshipSetUserRelation_Output{Uri: uri.AtSpace().String()})
 }

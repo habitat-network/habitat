@@ -6,11 +6,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
@@ -43,14 +44,14 @@ func TestServerAuthorizeSpaceSyncIssuesCredentialAndRegistersWebhook(t *testing.
 	require.NoError(t, err)
 	endpoint := confirmingEndpoint(t, func(c string) string { return c })
 
-	var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
+	var out comatproto.SpaceAuthorizeSpaceSync_Output
 	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Server.AuthorizeSpaceSync,
-		comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+		comatproto.SpaceAuthorizeSpaceSync_Input{
 			Space:           uri.String(),
 			CredentialKey:   credentialKid(t),
-			DelegationToken: delegationToken(t, ts, owner, uri),
-			Notify: &comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify{
+			DelegationToken: opt.String(delegationToken(t, ts, owner, uri)),
+			Notify: &comatproto.SpaceAuthorizeSpaceSync_Notify{
 				Endpoint: endpoint.URL + "/", Token: "tok",
 			},
 		},
@@ -60,7 +61,7 @@ func TestServerAuthorizeSpaceSyncIssuesCredentialAndRegistersWebhook(t *testing.
 	require.NotEmpty(t, out.Credential)
 	rev, err := ts.SpaceStore.SpaceRev(t.Context(), uri)
 	require.NoError(t, err)
-	require.Equal(t, rev.String(), out.SpaceRev)
+	require.Equal(t, rev.String(), opt.Val(out.SpaceRev))
 
 	hooks, err := ts.NotifyStore.ListWebhooks(t.Context(), uri)
 	require.NoError(t, err)
@@ -84,11 +85,11 @@ func TestServerAuthorizeSpaceSyncRejectsUnconfirmedRegistration(t *testing.T) {
 	var apiErr atclient.ErrorBody
 	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Server.AuthorizeSpaceSync,
-		comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+		comatproto.SpaceAuthorizeSpaceSync_Input{
 			Space:           uri.String(),
 			CredentialKey:   credentialKid(t),
-			DelegationToken: delegationToken(t, ts, owner, uri),
-			Notify: &comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify{
+			DelegationToken: opt.String(delegationToken(t, ts, owner, uri)),
+			Notify: &comatproto.SpaceAuthorizeSpaceSync_Notify{
 				Endpoint: endpoint.URL, Token: "tok",
 			},
 		},
@@ -112,13 +113,13 @@ func TestServerAuthorizeSpaceSyncWithoutNotifyOnlyIssuesCredential(t *testing.T)
 	)
 	require.NoError(t, err)
 
-	var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
+	var out comatproto.SpaceAuthorizeSpaceSync_Output
 	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Server.AuthorizeSpaceSync,
-		comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+		comatproto.SpaceAuthorizeSpaceSync_Input{
 			Space:           uri.String(),
 			CredentialKey:   credentialKid(t),
-			DelegationToken: delegationToken(t, ts, owner, uri),
+			DelegationToken: opt.String(delegationToken(t, ts, owner, uri)),
 		},
 		&out,
 	)
@@ -137,7 +138,7 @@ func TestServerAuthorizeSpaceSyncRejectsBadNotify(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	for name, n := range map[string]comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify{
+	for name, n := range map[string]comatproto.SpaceAuthorizeSpaceSync_Notify{
 		"empty token":    {Endpoint: "https://syncer.example", Token: ""},
 		"long token":     {Endpoint: "https://syncer.example", Token: string(make([]byte, 513))},
 		"not a url":      {Endpoint: "syncer", Token: "t"},
@@ -147,10 +148,10 @@ func TestServerAuthorizeSpaceSyncRejectsBadNotify(t *testing.T) {
 			var apiErr atclient.ErrorBody
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.AuthorizeSpaceSync,
-				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				comatproto.SpaceAuthorizeSpaceSync_Input{
 					Space:           uri.String(),
 					CredentialKey:   credentialKid(t),
-					DelegationToken: delegationToken(t, ts, owner, uri),
+					DelegationToken: opt.String(delegationToken(t, ts, owner, uri)),
 					Notify:          &n,
 				},
 				&apiErr,

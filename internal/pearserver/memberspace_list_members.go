@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
+
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -15,7 +16,7 @@ import (
 // publishes its members shows them to readers as records instead.
 func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoMemberspaceListMembersParams
+	var params memberspaceListMembersParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -39,11 +40,11 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list members: %w", err))
 		return
 	}
-	members := make([]comatproto.ComAtprotoMemberspaceDefsMember, len(entries))
+	members := make([]*comatproto.MemberspaceDefs_Member, len(entries))
 	for i, entry := range entries {
-		members[i] = comatproto.ComAtprotoMemberspaceDefsMember{
+		members[i] = &comatproto.MemberspaceDefs_Member{
 			Did: entry.DID.String(), Read: entry.Read, Write: entry.Write,
 		}
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoMemberspaceListMembersOutput{Members: members})
+	httpx.WriteJSON(ctx, w, comatproto.MemberspaceListMembers_Output{Members: members})
 }

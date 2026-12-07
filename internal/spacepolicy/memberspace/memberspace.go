@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"slices"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -54,7 +55,7 @@ func (Policy) Type() syntax.NSID { return Type }
 
 // Parse implements [spacepolicy.Policy].
 func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
-	var lexicon comatproto.ComAtprotoMemberspacePolicyMain
+	var lexicon comatproto.MemberspacePolicy
 	if err := json.Unmarshal(raw, &lexicon); err != nil {
 		return nil, fmt.Errorf("%w: %w", spacepolicy.ErrInvalidPolicy, err)
 	}
@@ -63,7 +64,7 @@ func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
 
 // Config is a parsed memberspace policy object.
 type Config struct {
-	Lexicon comatproto.ComAtprotoMemberspacePolicyMain
+	Lexicon comatproto.MemberspacePolicy
 	members Members
 }
 
@@ -71,7 +72,11 @@ type Config struct {
 func (Config) Type() syntax.NSID { return Type }
 
 // MarshalJSON implements [spacepolicy.Config].
-func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
+func (c Config) MarshalJSON() ([]byte, error) {
+	lexicon := c.Lexicon
+	lexicon.LexiconTypeID = Type.String()
+	return json.Marshal(lexicon)
+}
 
 // Check implements [spacepolicy.Config].
 //
@@ -85,7 +90,7 @@ func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy
 	case spacepolicy.ActionRead:
 		// Membership is checked before the app, so an account that isn't a
 		// member learns nothing about which apps the space allows.
-		if !c.Lexicon.PublicRead {
+		if !opt.Val(c.Lexicon.PublicRead) {
 			member, err := c.checkMember(ctx, req, func(m Member) bool { return m.Read }, false)
 			if err != nil || !member.Allowed {
 				return member, err
@@ -101,7 +106,7 @@ func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy
 			ctx,
 			req,
 			func(m Member) bool { return m.Write },
-			c.Lexicon.PublicWrite,
+			opt.Val(c.Lexicon.PublicWrite),
 		)
 	default:
 		return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
@@ -136,7 +141,7 @@ func (c Config) Readers(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 ) (spacepolicy.Audience, error) {
-	if c.Lexicon.PublicRead {
+	if opt.Val(c.Lexicon.PublicRead) {
 		return spacepolicy.Audience{Public: true}, nil
 	}
 	entries, err := c.members.ListMembers(ctx, space)

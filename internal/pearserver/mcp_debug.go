@@ -12,6 +12,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/opt"
 )
 
 // mcpDebugTimeout bounds one debug request, which may call a slow tool.
@@ -27,7 +28,7 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input habitat.NetworkHabitatMcpDebugInput
+	var input habitat.McpDebug_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
@@ -61,8 +62,8 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var arguments any
-	if input.Arguments != "" {
-		if err := json.Unmarshal([]byte(input.Arguments), &arguments); err != nil {
+	if opt.Val(input.Arguments) != "" {
+		if err := json.Unmarshal([]byte(opt.Val(input.Arguments)), &arguments); err != nil {
 			httpx.WriteInvalidRequest(ctx, w, "arguments must be valid JSON", err)
 			return
 		}
@@ -73,9 +74,9 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 	res, err := mcpgateway.Debug(ctx, p.mcpGatewayStore, credInfo.Subject, server,
 		mcpgateway.DebugRequest{
 			Method:    mcpgateway.DebugMethod(input.Method),
-			Name:      input.Name,
+			Name:      opt.Val(input.Name),
 			Arguments: arguments,
-			URI:       input.Uri,
+			URI:       opt.Val(input.Uri),
 		})
 	if errors.Is(err, mcpgateway.ErrInvalidDebugRequest) {
 		httpx.WriteInvalidRequest(ctx, w, "debug mcp server", err)
@@ -85,11 +86,11 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := habitat.NetworkHabitatMcpDebugOutput{
+	out := habitat.McpDebug_Output{
 		Ok:         res.Err == "",
 		DurationMs: res.DurationMs,
-		Error:      res.Err,
-		ErrorKind:  string(res.ErrKind),
+		Error:      opt.String(res.Err),
+		ErrorKind:  opt.String(string(res.ErrKind)),
 	}
 	if res.Err == "" {
 		result, err := json.MarshalIndent(res.Result, "", "  ")
@@ -97,7 +98,7 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("encode mcp result: %w", err))
 			return
 		}
-		out.Result = string(result)
+		out.Result = opt.String(string(result))
 	}
 	httpx.WriteJSON(ctx, w, out)
 }

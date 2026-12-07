@@ -11,6 +11,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -111,7 +112,7 @@ func (s *Store) AuthorizeGroupRecordWrites(
 			if write.Rkey != "self" || write.Action == spaces.WriteDelete {
 				return plan, fmt.Errorf("%w: group config must stay at self", ErrWriteForbidden)
 			}
-			var config atgrp_api.OrgAtgrpConfig
+			var config atgrp_api.Config
 			if err := decodeWrite(write, &config); err != nil {
 				return plan, err
 			}
@@ -174,7 +175,7 @@ func (s *Store) AuthorizePersonalRecordWrites(
 				return fmt.Errorf("%w: confirmation must use self", ErrInvalidRecord)
 			}
 			if write.Action != spaces.WriteDelete {
-				var confirmation atgrp_api.OrgAtgrpConfirmation
+				var confirmation atgrp_api.Confirmation
 				if err := decodeWrite(write, &confirmation); err != nil {
 					return err
 				}
@@ -312,7 +313,7 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 	if !c.actor.CanAssignRole(id) {
 		return fmt.Errorf("%w: authorizer cannot change role %q", ErrWriteForbidden, id)
 	}
-	var before atgrp_api.OrgAtgrpRole
+	var before atgrp_api.Role
 	if write.Action != spaces.WriteCreate {
 		var err error
 		before, err = c.store.getRole(ctx, c.group, id)
@@ -324,11 +325,11 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 		return nil
 	}
 
-	var after atgrp_api.OrgAtgrpRole
+	var after atgrp_api.Role
 	if err := decodeWrite(write, &after); err != nil {
 		return err
 	}
-	if len(after.DisplayName) > 640 || len(after.Description) > 20000 ||
+	if len(opt.Val(after.DisplayName)) > 640 || len(opt.Val(after.Description)) > 20000 ||
 		len(after.CanAssign) > 100 || len(after.Permissions) > 100 {
 		return fmt.Errorf("%w: role exceeds size limits", ErrInvalidRecord)
 	}
@@ -338,7 +339,8 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 		if len(raw) > 2000 {
 			return fmt.Errorf("%w: role permission exceeds size limit", ErrInvalidRecord)
 		}
-		if slices.Contains(before.Permissions, raw) && (before.Default || !after.Default) {
+		if slices.Contains(before.Permissions, raw) &&
+			(opt.Val(before.Default) || !opt.Val(after.Default)) {
 			continue
 		}
 		requested, err := parseGroupScope(c.group, raw)
@@ -348,7 +350,8 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 		for _, want := range requested {
 			// Making a role a default delegates it to every invitee, even
 			// when its permission strings themselves were not edited.
-			heldBefore := (before.Default || !after.Default) && oldOwn.Allows(want)
+			heldBefore := (opt.Val(before.Default) || !opt.Val(after.Default)) &&
+				oldOwn.Allows(want)
 			if heldBefore || held.Allows(want) {
 				continue
 			}
@@ -370,11 +373,12 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 		}
 		heldBefore := slices.Contains(before.CanAssign, wildcard) ||
 			slices.Contains(before.CanAssign, role)
-		if (after.Default && !before.Default || !heldBefore) && !c.actor.CanAssignRole(role) {
+		if (opt.Val(after.Default) && !opt.Val(before.Default) || !heldBefore) &&
+			!c.actor.CanAssignRole(role) {
 			return fmt.Errorf("%w: authorizer cannot delegate role %q", ErrWriteForbidden, role)
 		}
 	}
-	if after.Default && !before.Default {
+	if opt.Val(after.Default) && !opt.Val(before.Default) {
 		return c.canDefaultPolicyGrants(ctx, id)
 	}
 	return nil
@@ -452,7 +456,7 @@ func (c recordWriteCheck) membership(ctx context.Context, write spaces.Write) (s
 	if err != nil {
 		return "", err
 	}
-	var after atgrp_api.OrgAtgrpMembership
+	var after atgrp_api.Membership
 	if err := decodeWrite(write, &after); err != nil {
 		return "", err
 	}

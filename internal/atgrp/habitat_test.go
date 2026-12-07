@@ -15,7 +15,7 @@ func TestStoreAllowsMethod(t *testing.T) {
 	group, err := p.CreateGroup(ctx, CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: creator,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:   atgrp_api.About{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 	plain := syntax.DID("did:plc:plain")

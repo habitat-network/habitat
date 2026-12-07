@@ -12,6 +12,8 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/search"
 )
 
@@ -42,7 +44,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
 	}
-	var input habitat.NetworkHabitatMcpSearchInput
+	var input habitat.McpSearch_Input
 	// The generated input can't tell an explicit timeoutMs of 0, to return
 	// what's ready now, from an omitted one, for the default.
 	var timeoutMs struct {
@@ -57,7 +59,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, timeout := int(input.Limit), defaultMCPSearchTimeout
+	limit, timeout := int(opt.Val(input.Limit)), defaultMCPSearchTimeout
 	if limit == 0 {
 		limit = defaultMCPSearchLimit
 	}
@@ -65,7 +67,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		timeout = time.Duration(*timeoutMs.TimeoutMs) * time.Millisecond
 	}
 	switch {
-	case len(input.Query) > maxMCPSearchQueryLength:
+	case len(opt.Val(input.Query)) > maxMCPSearchQueryLength:
 		httpx.WriteInvalidRequest(ctx, w, "query too long", nil)
 		return
 	case limit < 1 || limit > maxMCPSearchLimit:
@@ -74,7 +76,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 	case timeout < 0 || timeout > maxMCPSearchTimeout:
 		httpx.WriteInvalidRequest(ctx, w, "timeoutMs out of range", nil)
 		return
-	case input.Cursor == "" && strings.TrimSpace(input.Query) == "":
+	case opt.Val(input.Cursor) == "" && strings.TrimSpace(opt.Val(input.Query)) == "":
 		httpx.WriteInvalidRequest(ctx, w, "query is required without a cursor", nil)
 		return
 	}
@@ -87,8 +89,14 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var page fedsearch.Page
-	if input.Cursor != "" {
-		page, err = p.fedSearch.Continue(ctx, credInfo.Subject, input.Cursor, limit, timeout)
+	if opt.Val(input.Cursor) != "" {
+		page, err = p.fedSearch.Continue(
+			ctx,
+			credInfo.Subject,
+			opt.Val(input.Cursor),
+			limit,
+			timeout,
+		)
 		if errors.Is(err, fedsearch.ErrInvalidCursor) || errors.Is(err, fedsearch.ErrNotFound) {
 			httpx.WriteError(ctx, w, "InvalidCursor",
 				"invalid or expired cursor; search again", http.StatusBadRequest)
@@ -96,7 +104,12 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var s *fedsearch.Search
-		s, err = p.fedSearch.Start(ctx, credInfo.Subject, org, fedsearch.Query{Text: input.Query})
+		s, err = p.fedSearch.Start(
+			ctx,
+			credInfo.Subject,
+			org,
+			fedsearch.Query{Text: opt.Val(input.Query)},
+		)
 		if err == nil {
 			page, err = s.Next(ctx, fedsearch.NextOptions{
 				Limit: limit, Timeout: timeout, WaitAll: true,
@@ -107,36 +120,52 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	httpx.WriteJSON(ctx, w, mcpSearchOutput(page))
+	httpx.WriteJSON(ctx, w, newMCPSearchOutput(page))
 }
 
-func mcpSearchOutput(page fedsearch.Page) habitat.NetworkHabitatMcpSearchOutput {
-	out := habitat.NetworkHabitatMcpSearchOutput{
-		Results:  make([]habitat.NetworkHabitatMcpSearchResult, len(page.Results)),
-		Backends: make([]habitat.NetworkHabitatMcpSearchBackend, len(page.Backends)),
-		Cursor:   page.Cursor,
-		Ranking:  string(page.Ranking),
+func newMCPSearchOutput(page fedsearch.Page) recordwire.McpSearchOutput {
+	out := recordwire.McpSearchOutput{
+		McpSearch_Output: habitat.McpSearch_Output{
+			Backends: make([]*habitat.McpSearch_Backend, len(page.Backends)),
+			Cursor:   opt.String(page.Cursor),
+			Ranking:  string(page.Ranking),
+		},
+		Results: make([]recordwire.McpSearchResult, len(page.Results)),
 	}
 	for i, r := range page.Results {
-		out.Results[i] = habitat.NetworkHabitatMcpSearchResult{
+		out.Results[i] = recordwire.McpSearchResult{McpSearch_Result: habitat.McpSearch_Result{
 			Backend: string(r.Backend), Kind: string(r.Kind), Id: r.ID,
-			Title: r.Title, Url: r.URL, Snippet: r.Snippet,
-		}
+			Title: opt.String(r.Title), Url: opt.String(r.URL), Snippet: opt.String(r.Snippet),
+		}}
 		var record search.RecordData
 		if r.Kind == search.ResultKind && json.Unmarshal(r.Data, &record) == nil {
-			out.Results[i].Record = &habitat.NetworkHabitatMcpSearchRecord{
-				Space: record.Space.AtSpace().String(), Collection: record.Collection.String(),
+			out.Results[i].Record = &recordwire.McpSearchRecord{
+				McpSearch_Record: habitat.McpSearch_Record{
+					Space:      record.Space.AtSpace().String(),
+					Collection: opt.String(record.Collection.String()),
+				},
 				Value: record.Value,
 			}
 		}
 	}
 	for i, b := range page.Backends {
-		out.Backends[i] = habitat.NetworkHabitatMcpSearchBackend{
-			Id: string(b.ID), Kind: string(b.Kind), Name: b.Name, Status: string(b.Status),
-			Count: int64(b.Count), ElapsedMs: b.Elapsed.Milliseconds(), Cursor: b.Cursor,
+		out.Backends[i] = &habitat.McpSearch_Backend{
+			Id:     string(b.ID),
+			Kind:   string(b.Kind),
+			Name:   b.Name,
+			Status: string(b.Status),
+			Count: int64(
+				b.Count,
+			),
+			ElapsedMs: opt.NonZero(b.Elapsed.Milliseconds()),
+			Cursor:    opt.String(b.Cursor),
 		}
 		if b.Error != nil {
-			out.Backends[i].ErrorCode, out.Backends[i].Error = string(b.Error.Code), b.Error.Message
+			out.Backends[i].ErrorCode, out.Backends[i].Error = opt.String(
+				string(b.Error.Code),
+			), opt.String(
+				b.Error.Message,
+			)
 		}
 	}
 	return out

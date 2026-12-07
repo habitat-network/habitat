@@ -9,6 +9,8 @@ import (
 
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/fedsearch"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/search"
 )
 
@@ -18,7 +20,7 @@ func TestMcpSearchOutputMapsPage(t *testing.T) {
 		Value: map[string]any{"text": "hi"},
 	})
 	require.NoError(t, err)
-	out := mcpSearchOutput(fedsearch.Page{
+	out := newMCPSearchOutput(fedsearch.Page{
 		Results: []fedsearch.Result{
 			{
 				Backend: "records",
@@ -51,29 +53,37 @@ func TestMcpSearchOutputMapsPage(t *testing.T) {
 		Cursor:  "next",
 		Ranking: fedsearch.RankingReranker,
 	})
-	require.Equal(t, habitat.NetworkHabitatMcpSearchOutput{
-		Results: []habitat.NetworkHabitatMcpSearchResult{
+	require.Equal(t, recordwire.McpSearchOutput{
+		Results: []recordwire.McpSearchResult{
 			{
-				Backend: "records", Kind: "record", Id: "ats://r", Url: "ats://r",
-				Record: &habitat.NetworkHabitatMcpSearchRecord{
-					Space:      "at:space/did:plc:org/com.example.type/k",
-					Collection: "com.example.note",
-					Value:      map[string]any{"text": "hi"},
+				McpSearch_Result: habitat.McpSearch_Result{
+					Backend: "records", Kind: "record", Id: "ats://r", Url: opt.String("ats://r"),
+				},
+				Record: &recordwire.McpSearchRecord{
+					McpSearch_Record: habitat.McpSearch_Record{
+						Space:      "at:space/did:plc:org/com.example.type/k",
+						Collection: opt.String("com.example.note"),
+					},
+					Value: map[string]any{"text": "hi"},
 				},
 			},
-			{Backend: "mcp:slack/slack-messages", Kind: "item", Id: "u", Title: "Issue", Url: "u"},
+			{McpSearch_Result: habitat.McpSearch_Result{
+				Backend: "mcp:slack/slack-messages", Kind: "item", Id: "u",
+				Title: opt.String("Issue"), Url: opt.String("u"),
+			}},
 		},
-		Backends: []habitat.NetworkHabitatMcpSearchBackend{
+		McpSearch_Output: habitat.McpSearch_Output{Backends: []*habitat.McpSearch_Backend{
 			{
 				Id: "records", Kind: "records", Name: "Habitat records", Status: "ok",
-				Count: 1, ElapsedMs: 30, Cursor: "c1",
+				Count: 1, ElapsedMs: opt.NonZero[int64](30), Cursor: opt.String("c1"),
 			},
 			{
 				Id: "mcp:slack/slack-messages", Kind: "mcp", Name: "slack", Status: "error",
-				ErrorCode: "upstream_error", Error: "rate limited",
+				ErrorCode: opt.String("upstream_error"), Error: opt.String("rate limited"),
 			},
 		},
-		Cursor:  "next",
-		Ranking: "reranker",
+			Cursor:  opt.String("next"),
+			Ranking: "reranker",
+		},
 	}, out)
 }

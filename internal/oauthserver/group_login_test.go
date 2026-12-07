@@ -29,8 +29,8 @@ func (fakeGroups) IsMember(_ context.Context, _, actor syntax.DID) (bool, error)
 	return actor == testMember, nil
 }
 
-func (fakeGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
-	return atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"}, nil
+func (fakeGroups) About(context.Context, syntax.DID) (atgrp_api.About, error) {
+	return atgrp_api.About{DisplayName: "Gardeners"}, nil
 }
 
 func (f fakeGroups) AuthorizeGroupScopes(

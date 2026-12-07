@@ -42,7 +42,7 @@ func newEmailFixture(t *testing.T) emailFixture {
 	require.NoError(t, err)
 	org, err := atgrp.NewProvisioner(db, spacesStore, h).CreateGroup(
 		t.Context(), atgrp.CreateGroupInput{
-			Handle: "acme", About: atgrp_api.OrgAtgrpAbout{DisplayName: "acme"},
+			Handle: "acme", About: atgrp_api.About{DisplayName: "acme"},
 		},
 	)
 	require.NoError(t, err)

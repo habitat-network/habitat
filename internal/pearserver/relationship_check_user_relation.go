@@ -13,7 +13,7 @@ import (
 // CheckUserRelation implements network.habitat.relationship.checkUserRelation.
 func (p *PearServer) CheckUserRelation(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params habitat.NetworkHabitatRelationshipCheckUserRelationParams
+	var params relationshipCheckUserRelationParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
 		return
@@ -43,5 +43,5 @@ func (p *PearServer) CheckUserRelation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(ctx, w,
-		habitat.NetworkHabitatRelationshipCheckUserRelationOutput{Allowed: allowed})
+		habitat.RelationshipCheckUserRelation_Output{Allowed: allowed})
 }

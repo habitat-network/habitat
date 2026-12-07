@@ -9,6 +9,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/llmgateway"
+	"github.com/habitat-network/habitat/internal/opt"
 )
 
 // AddLlmConnection implements network.habitat.llm.addConnection.
@@ -21,7 +22,7 @@ func (p *PearServer) AddLlmConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input habitat.NetworkHabitatLlmAddConnectionInput
+	var input habitat.LlmAddConnection_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
@@ -42,11 +43,11 @@ func (p *PearServer) AddLlmConnection(w http.ResponseWriter, r *http.Request) {
 
 	conn, err := p.llmStore.Add(ctx, org, llmgateway.NewConnection{
 		Name:        input.Name,
-		Description: input.Description,
+		Description: opt.Val(input.Description),
 		Provider:    llmgateway.Provider(input.Provider),
 		Model:       input.Model,
-		BaseURL:     input.BaseUrl,
-		APIKey:      input.ApiKey,
+		BaseURL:     opt.Val(input.BaseUrl),
+		APIKey:      opt.Val(input.ApiKey),
 	})
 	if llmgateway.IsConfigError(err) {
 		httpx.WriteInvalidRequest(ctx, w, "add llm connection", err)
@@ -55,7 +56,7 @@ func (p *PearServer) AddLlmConnection(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("add llm connection: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatLlmAddConnectionOutput{
-		Connection: llmConnectionToAPI(conn),
+	httpx.WriteJSON(ctx, w, habitat.LlmAddConnection_Output{
+		Connection: new(llmConnectionToAPI(conn)),
 	})
 }

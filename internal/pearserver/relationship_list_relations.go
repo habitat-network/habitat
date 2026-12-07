@@ -13,7 +13,7 @@ import (
 // ListRelations implements network.habitat.relationship.listRelations.
 func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params habitat.NetworkHabitatRelationshipListRelationsParams
+	var params relationshipListRelationsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
 		return
@@ -40,7 +40,7 @@ func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	views := make([]any, 0)
+	views := make([]*habitat.RelationshipListRelations_Output_Relations_Elem, 0)
 
 	if params.SubjectType != "space" {
 		userViews, err := p.listUserRelationViews(ctx, space, params)
@@ -59,5 +59,5 @@ func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 		views = append(views, spaceViews...)
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRelationshipListRelationsOutput{Relations: views})
+	httpx.WriteJSON(ctx, w, habitat.RelationshipListRelations_Output{Relations: views})
 }

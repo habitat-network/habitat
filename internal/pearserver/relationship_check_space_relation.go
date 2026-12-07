@@ -13,7 +13,7 @@ import (
 // CheckSpaceRelation implements network.habitat.relationship.checkSpaceRelation.
 func (p *PearServer) CheckSpaceRelation(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params habitat.NetworkHabitatRelationshipCheckSpaceRelationParams
+	var params relationshipCheckSpaceRelationParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
 		return
@@ -54,5 +54,5 @@ func (p *PearServer) CheckSpaceRelation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	httpx.WriteJSON(ctx, w,
-		habitat.NetworkHabitatRelationshipCheckSpaceRelationOutput{Allowed: allowed})
+		habitat.RelationshipCheckSpaceRelation_Output{Allowed: allowed})
 }

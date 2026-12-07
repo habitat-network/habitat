@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/atdata"
+	_ "github.com/bluesky-social/indigo/atproto/auth" // registers the ES256K signing method
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
@@ -21,9 +23,6 @@ import (
 	"github.com/multiformats/go-multihash"
 	"github.com/stretchr/testify/require"
 
-	_ "github.com/bluesky-social/indigo/atproto/auth" // registers the ES256K signing method
-
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpsig"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -185,7 +184,11 @@ func (p *fakePDS) listRepoOps(
 	for _, op := range p.ops {
 		latest[op.rkey] = op.rev
 	}
-	var page []comatproto.ComAtprotoSpaceListRepoOpsOpEntry
+	type opEntry struct {
+		comatproto.SpaceListRepoOps_OpEntry
+		Value map[string]any `json:"value,omitempty"`
+	}
+	var page []opEntry
 	rest := 0
 	for _, op := range p.ops {
 		if op.rev <= since || (p.compact && latest[op.rkey] != op.rev) {
@@ -195,11 +198,11 @@ func (p *fakePDS) listRepoOps(
 			rest++
 			continue
 		}
-		entry := comatproto.ComAtprotoSpaceListRepoOpsOpEntry{
+		entry := opEntry{SpaceListRepoOps_OpEntry: comatproto.SpaceListRepoOps_OpEntry{
 			Rev:        op.rev.String(),
 			Collection: noteNSID.String(),
 			Rkey:       op.rkey.String(),
-		}
+		}}
 		if op.cid != "" {
 			entry.Cid = new(op.cid)
 		}
@@ -214,15 +217,18 @@ func (p *fakePDS) listRepoOps(
 		}
 		page = append(page, entry)
 	}
-	out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: page}
+	out := struct {
+		comatproto.SpaceListRepoOps_Output
+		Ops []opEntry `json:"ops"`
+	}{Ops: page}
 	if len(page) > 0 {
-		out.Cursor = page[len(page)-1].Rev
+		out.Cursor = new(page[len(page)-1].Rev)
 	}
 	if len(p.ops) > 0 {
 		rev, data := p.head()
 		commit := spacecommit.New(p.space, member, rev.String(), data)
 		require.NoError(t, spacecommit.SetCommitMAC(w.Header(), commit, macReq, macSecret))
-		out.Commit = commit.ToXRPC()
+		out.Commit = new(commit.ToXRPC())
 	}
 	w.Header().Set("Content-Type", "application/json")
 	require.NoError(t, json.NewEncoder(w).Encode(out))

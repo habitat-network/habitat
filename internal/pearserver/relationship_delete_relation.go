@@ -17,7 +17,7 @@ import (
 // DeleteRelation implements network.habitat.relationship.deleteRelation.
 func (p *PearServer) DeleteRelation(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input habitat.NetworkHabitatRelationshipDeleteRelationInput
+	var input habitat.RelationshipDeleteRelation_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode request body", err)
 		return

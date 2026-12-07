@@ -4,11 +4,11 @@ import (
 	"net/http"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -34,9 +34,9 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 	}
 
 	var none struct{}
-	code := client.Procedure(ts.Server.PutMembers, comatproto.ComAtprotoMemberspacePutMembersInput{
+	code := client.Procedure(ts.Server.PutMembers, comatproto.MemberspacePutMembers_Input{
 		Space: uri.String(),
-		Members: []comatproto.ComAtprotoMemberspaceDefsMember{
+		Members: []*comatproto.MemberspaceDefs_Member{
 			{Did: "did:plc:alice", Read: true, Write: true},
 			{Did: "did:plc:bob", Read: true, Write: true},
 		},
@@ -46,18 +46,18 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 	require.True(t, isMember("did:plc:bob"))
 
 	// A member can be read-only, but write needs read.
-	code = client.Procedure(ts.Server.PutMembers, comatproto.ComAtprotoMemberspacePutMembersInput{
+	code = client.Procedure(ts.Server.PutMembers, comatproto.MemberspacePutMembers_Input{
 		Space: uri.String(),
-		Members: []comatproto.ComAtprotoMemberspaceDefsMember{
+		Members: []*comatproto.MemberspaceDefs_Member{
 			{Did: "did:plc:dave", Read: true, Write: false},
 		},
 	}, &none)
 	require.Equal(t, http.StatusOK, code)
 	require.True(t, isMember("did:plc:dave"))
 	var apiErr atclient.ErrorBody
-	code = client.Procedure(ts.Server.PutMembers, comatproto.ComAtprotoMemberspacePutMembersInput{
+	code = client.Procedure(ts.Server.PutMembers, comatproto.MemberspacePutMembers_Input{
 		Space: uri.String(),
-		Members: []comatproto.ComAtprotoMemberspaceDefsMember{
+		Members: []*comatproto.MemberspaceDefs_Member{
 			{Did: "did:plc:carol", Read: false, Write: true},
 		},
 	}, &apiErr)
@@ -67,7 +67,7 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 	// Non-members in the list are ignored.
 	code = client.Procedure(
 		ts.Server.RemoveMembers,
-		comatproto.ComAtprotoMemberspaceRemoveMembersInput{
+		comatproto.MemberspaceRemoveMembers_Input{
 			Space: uri.String(),
 			Dids:  []string{"did:plc:alice", "did:plc:stranger"},
 		},
@@ -95,9 +95,9 @@ func TestServer_PutMembersRequiresMemberspacePolicy(t *testing.T) {
 	var apiErr atclient.ErrorBody
 	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Server.PutMembers,
-		comatproto.ComAtprotoMemberspacePutMembersInput{
+		comatproto.MemberspacePutMembers_Input{
 			Space: uri.String(),
-			Members: []comatproto.ComAtprotoMemberspaceDefsMember{
+			Members: []*comatproto.MemberspaceDefs_Member{
 				{Did: "did:plc:alice", Read: true, Write: true},
 			},
 		},
@@ -124,7 +124,7 @@ func TestServer_RemoveMembersRefusedBatchRemovesNoOne(t *testing.T) {
 	var apiErr atclient.ErrorBody
 	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Server.RemoveMembers,
-		comatproto.ComAtprotoMemberspaceRemoveMembersInput{
+		comatproto.MemberspaceRemoveMembers_Input{
 			Space: uri.String(),
 			Dids:  []string{"did:plc:alice", owner.String()},
 		},

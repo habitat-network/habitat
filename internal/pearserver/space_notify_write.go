@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"time"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -28,7 +28,7 @@ const maxRevClockSkew = 5 * time.Minute
 // for the space, exactly as a local write does.
 func (p *PearServer) NotifyWrite(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input comatproto.ComAtprotoSpaceNotifyRepoUpdateInput
+	var input comatproto.SpaceNotifyRepoUpdate_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return

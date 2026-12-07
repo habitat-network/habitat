@@ -26,6 +26,7 @@ import (
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 )
 
@@ -64,8 +65,8 @@ func (f *fakeCreator) IsMember(_ context.Context, _, actor syntax.DID) (bool, er
 	return actor == testCreator && len(f.created) > 0, nil
 }
 
-func (*fakeCreator) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
-	return atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"}, nil
+func (*fakeCreator) About(context.Context, syntax.DID) (atgrp_api.About, error) {
+	return atgrp_api.About{DisplayName: "Gardeners"}, nil
 }
 
 func (f *fakeCreator) AuthorizeGroupScopes(
@@ -263,8 +264,8 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.Equal(t, []atgrp.CreateGroupInput{{
 			Handle:  "gardeners",
 			Creator: testCreator,
-			About: atgrp_api.OrgAtgrpAbout{
-				DisplayName: "Gardeners", Description: "We grow things",
+			About: atgrp_api.About{
+				DisplayName: "Gardeners", Description: opt.String("We grow things"),
 			},
 		}}, creator.created)
 		require.NotEmpty(t, run.token)

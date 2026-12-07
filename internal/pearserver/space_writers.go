@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	lexutil "github.com/bluesky-social/indigo/lex/util"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
@@ -24,7 +26,7 @@ import (
 // is absent stops there, and asking from the last cursor never repeats it.
 func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoSpaceListWritersParams
+	var params spaceListWritersParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -67,29 +69,33 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 	if len(repos) > limit {
 		repos = repos[:limit]
 	}
-	views := make([]any, len(repos))
+	views := make([]*comatproto.SpaceListWriters_Output_Repos_Elem, len(repos))
 	for i, repo := range repos {
 		if repo.Removed {
-			views[i] = comatproto.ComAtprotoSpaceDefsRepoRemoved{
-				Repo:     repo.DID.String(),
-				SpaceRev: repo.SpaceRev.String(),
+			views[i] = &comatproto.SpaceListWriters_Output_Repos_Elem{
+				SpaceDefs_RepoRemoved: &comatproto.SpaceDefs_RepoRemoved{
+					Repo:     repo.DID.String(),
+					SpaceRev: repo.SpaceRev.String(),
+				},
 			}
 			continue
 		}
-		views[i] = comatproto.ComAtprotoSpaceDefsRepoWrite{
-			Repo:     repo.DID.String(),
-			RepoRev:  repo.Rev,
-			Data:     repo.Hash,
-			SpaceRev: repo.SpaceRev.String(),
+		views[i] = &comatproto.SpaceListWriters_Output_Repos_Elem{
+			SpaceDefs_RepoWrite: &comatproto.SpaceDefs_RepoWrite{
+				Repo:     repo.DID.String(),
+				RepoRev:  repo.Rev,
+				Data:     lexutil.LexBytes(repo.Hash),
+				SpaceRev: repo.SpaceRev.String(),
+			},
 		}
 	}
 	var cursor string
 	if len(repos) > 0 {
 		cursor = repos[len(repos)-1].SpaceRev.String()
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListWritersOutput{
+	httpx.WriteJSON(ctx, w, comatproto.SpaceListWriters_Output{
 		Repos:  views,
-		Cursor: cursor,
+		Cursor: opt.String(cursor),
 	})
 }
 
@@ -98,7 +104,7 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 // writer, and the repo returns on its next authorized write.
 func (p *PearServer) RemoveWriter(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input comatproto.ComAtprotoSpaceRemoveWriterInput
+	var input comatproto.SpaceRemoveWriter_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return

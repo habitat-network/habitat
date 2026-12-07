@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"net/http"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -17,7 +18,7 @@ import (
 
 func (p *PearServer) GetRecord(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoSpaceGetRecordParams
+	var params spaceGetRecordParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -69,9 +70,11 @@ func (p *PearServer) GetRecord(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	httpx.WriteJSON(r.Context(), w, comatproto.ComAtprotoSpaceGetRecordOutput{
-		Uri:   uri,
-		Cid:   rec.Cid.String(),
+	httpx.WriteJSON(r.Context(), w, recordwire.SpaceGetRecordOutput{
+		SpaceGetRecord_Output: comatproto.SpaceGetRecord_Output{
+			Uri: uri,
+			Cid: rec.Cid.String(),
+		},
 		Value: rec.Value,
 	})
 }

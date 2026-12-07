@@ -61,7 +61,7 @@ type CreateGroupInput struct {
 	// admitted member becomes its admin instead (see Store.Admit), as with an
 	// email-domain org.
 	Creator syntax.DID
-	About   atgrp_api.OrgAtgrpAbout
+	About   atgrp_api.About
 	// JoinPolicy defaults to [JoinPolicyInvite].
 	JoinPolicy JoinPolicy
 }
@@ -197,7 +197,7 @@ func putMeta(
 	ctx context.Context,
 	store *spaces.Store,
 	meta habitat_syntax.SpaceURI,
-	about atgrp_api.OrgAtgrpAbout,
+	about atgrp_api.About,
 	joinPolicy JoinPolicy,
 ) error {
 	group := meta.SpaceAuthority()
@@ -206,7 +206,7 @@ func putMeta(
 		return fmt.Errorf("marshal about: %w", err)
 	}
 	configValue, err := spaces.MarshalRecord(
-		atgrp_api.OrgAtgrpConfig{JoinPolicy: string(joinPolicy)},
+		atgrp_api.Config{JoinPolicy: string(joinPolicy)},
 	)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)

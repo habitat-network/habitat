@@ -24,7 +24,7 @@ func newTestGroup(
 		t.Context(), atgrp.CreateGroupInput{
 			Handle:  handle,
 			Creator: creator,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: handle},
+			About:   atgrp_api.About{DisplayName: handle},
 		},
 	)
 	require.NoError(t, err)

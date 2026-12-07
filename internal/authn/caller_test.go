@@ -14,6 +14,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -105,7 +106,7 @@ func setupHost(t *testing.T) host {
 	group, err := atgrp.NewProvisioner(db, store, hve).CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: admin,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:   atgrp_api.About{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 
@@ -113,8 +114,8 @@ func setupHost(t *testing.T) host {
 	// group's own as the built-in admin role does.
 	_, _, err = store.PutRecord(
 		ctx, atgrp.MembersSpace(group), group, atgrp.RoleCollection, "roamer",
-		spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpRole{
-			DisplayName: "Roamer",
+		spaces_testutil.MustMarshalRecord(t, atgrp_api.Role{
+			DisplayName: opt.String("Roamer"),
 			Permissions: []string{"space:*?authority=*&action=read"},
 		}),
 	)

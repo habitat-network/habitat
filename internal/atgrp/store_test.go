@@ -11,6 +11,7 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	notify_testutil "github.com/habitat-network/habitat/internal/notify/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	atgrp_policy "github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -95,7 +96,7 @@ func TestEnforcerUsesMembershipRoles(t *testing.T) {
 	check(testGroup, true)
 }
 
-func putTestRole(t *testing.T, repo *spaces.Store, key string, role atgrp_api.OrgAtgrpRole) {
+func putTestRole(t *testing.T, repo *spaces.Store, key string, role atgrp_api.Role) {
 	t.Helper()
 	_, _, err := repo.PutRecord(
 		t.Context(), MembersSpace(testGroup), testGroup, RoleCollection, syntax.RecordKey(key),
@@ -140,7 +141,7 @@ func TestStoreBootstrapAndConfirmation(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, confirmed, "bootstrap must not author a member's confirmation")
 
-	record := spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+	record := spaces_testutil.MustMarshalRecord(t, atgrp_api.Confirmation{
 		CreatedAt: "2026-11-27T00:00:00Z",
 	})
 	_, _, err = repo.PutRecord(
@@ -232,7 +233,7 @@ func TestLeaveProtectsEffectiveLastAdmin(t *testing.T) {
 	}
 	require.ErrorIs(t, leave(creator), ErrLastAdmin)
 
-	putTestRole(t, repo, "backup", atgrp_api.OrgAtgrpRole{
+	putTestRole(t, repo, "backup", atgrp_api.Role{
 		CanAssign: []string{"*"},
 	})
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, repo, MembersSpace(testGroup), spaces.Policy{
@@ -295,7 +296,7 @@ func TestScopeNarrowingUsesCurrentRoleAndPolicy(t *testing.T) {
 		},
 	}
 	require.NoError(t, spaces.SetGroupSpacePolicy(ctx, repo, space, policy))
-	putTestRole(t, repo, "writer", atgrp_api.OrgAtgrpRole{CanAssign: []string{MemberRole}})
+	putTestRole(t, repo, "writer", atgrp_api.Role{CanAssign: []string{MemberRole}})
 	admit(t, s, member, "writer")
 
 	requested := []string{"atproto", "space:*?collection=*&action=create&action=update"}
@@ -341,7 +342,7 @@ func TestStoreMemberSpacesListsConfirmedMemberships(t *testing.T) {
 		t.Helper()
 		_, _, err := repo.PutRecord(
 			ctx, MembersSpace(testGroup), did, ConfirmationCollection, "self",
-			spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+			spaces_testutil.MustMarshalRecord(t, atgrp_api.Confirmation{
 				CreatedAt: "2026-11-30T00:00:00Z",
 			}),
 		)
@@ -369,8 +370,8 @@ func TestStoreMemberSpacesListsConfirmedMemberships(t *testing.T) {
 
 func TestDefaultRolesAlwaysIncludeMember(t *testing.T) {
 	s, repo := testGroupStore(t)
-	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{Default: true})
-	putTestRole(t, repo, MemberRole, atgrp_api.OrgAtgrpRole{})
+	putTestRole(t, repo, "helper", atgrp_api.Role{Default: opt.NonZero(true)})
+	putTestRole(t, repo, MemberRole, atgrp_api.Role{})
 	defaults, err := s.DefaultRoles(t.Context(), testGroup)
 	require.NoError(t, err)
 	require.Equal(t, []string{"helper", MemberRole}, defaults)

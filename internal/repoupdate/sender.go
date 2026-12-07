@@ -16,14 +16,14 @@ import (
 	"net/url"
 	"time"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
-	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	lexutil "github.com/bluesky-social/indigo/lex/util"
 	"github.com/riverqueue/river"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/jobs"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -178,11 +178,11 @@ func (s *Sender) send(ctx context.Context, update Args, data []byte) (retry bool
 		return false, fmt.Errorf("%s has no usable PDS", authority)
 	}
 
-	body, err := json.Marshal(comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
+	body, err := json.Marshal(comatproto.SpaceNotifyRepoUpdate_Input{
 		Space:   update.Space.AtSpace().String(),
 		Repo:    update.Repo.String(),
 		RepoRev: update.Rev.String(),
-		Data:    atdata.Bytes(data),
+		Data:    lexutil.LexBytes(data),
 	})
 	if err != nil {
 		return false, err

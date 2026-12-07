@@ -11,6 +11,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -18,11 +19,11 @@ import (
 func TestServer_CreateGroup(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	create := func(ts *pearserver_testutil.TestServer, handle, name string) (
-		int, habitat.NetworkHabitatGroupCreateGroupOutput,
+		int, habitat.GroupCreateGroup_Output,
 	) {
-		var out habitat.NetworkHabitatGroupCreateGroupOutput
-		code := client.Procedure(ts.Server.CreateGroup, habitat.NetworkHabitatGroupCreateGroupInput{
-			Handle: handle, DisplayName: name, Description: "a group",
+		var out habitat.GroupCreateGroup_Output
+		code := client.Procedure(ts.Server.CreateGroup, habitat.GroupCreateGroup_Input{
+			Handle: handle, DisplayName: name, Description: opt.String("a group"),
 		}, &out)
 		return code, out
 	}

@@ -10,10 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -47,7 +48,7 @@ func TestServer_UploadBlob(t *testing.T) {
 		ts.Server.UploadBlob(upW, upReq)
 		require.Equal(t, http.StatusOK, upW.Code)
 
-		var out habitat.NetworkHabitatRepoUploadBlobOutput
+		var out habitat.RepoUploadBlob_Output
 		require.NoError(t, json.NewDecoder(upW.Body).Decode(&out))
 		require.NotEmpty(t, out.Cid)
 
@@ -78,7 +79,7 @@ func TestServer_UploadBlob(t *testing.T) {
 		ts.Server.GetBlob(
 			getW,
 			httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.space.getBlob?space="+
-				url.QueryEscape(uri.String())+"&cid="+out.Cid, http.NoBody),
+				url.QueryEscape(uri.String())+"&cid="+opt.Val(out.Cid), http.NoBody),
 		)
 
 		require.Equal(t, http.StatusOK, getW.Code)
@@ -121,9 +122,9 @@ func TestServer_ListBlobs(t *testing.T) {
 			httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)),
 		)
 		require.Equal(t, http.StatusOK, upW.Code)
-		var up habitat.NetworkHabitatRepoUploadBlobOutput
+		var up habitat.RepoUploadBlob_Output
 		require.NoError(t, json.NewDecoder(upW.Body).Decode(&up))
-		cids = append(cids, up.Cid)
+		cids = append(cids, opt.Val(up.Cid))
 		_, _, err = store.PutRecord(
 			t.Context(),
 			uri,
@@ -145,7 +146,7 @@ func TestServer_ListBlobs(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	list := func(extra url.Values) comatproto.ComAtprotoSpaceListBlobsOutput {
+	list := func(extra url.Values) comatproto.SpaceListBlobs_Output {
 		q := url.Values{"space": {uri.String()}, "repo": {org.String()}}
 		for k, v := range extra {
 			q[k] = v
@@ -154,7 +155,7 @@ func TestServer_ListBlobs(t *testing.T) {
 		ts.Server.ListBlobs(w, httptest.NewRequest(
 			http.MethodGet, "/xrpc/com.atproto.space.listBlobs?"+q.Encode(), http.NoBody))
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out comatproto.ComAtprotoSpaceListBlobsOutput
+		var out comatproto.SpaceListBlobs_Output
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&out))
 		return out
 	}
@@ -166,7 +167,7 @@ func TestServer_ListBlobs(t *testing.T) {
 	p1 := list(url.Values{"limit": {"2"}})
 	require.Len(t, p1.Cids, 2)
 	require.NotEmpty(t, p1.Cursor)
-	p2 := list(url.Values{"limit": {"2"}, "cursor": {p1.Cursor}})
+	p2 := list(url.Values{"limit": {"2"}, "cursor": {opt.Val(p1.Cursor)}})
 	require.Len(t, p2.Cids, 1)
 	require.Empty(t, p2.Cursor)
 	require.ElementsMatch(t, cids, append(p1.Cids, p2.Cids...))

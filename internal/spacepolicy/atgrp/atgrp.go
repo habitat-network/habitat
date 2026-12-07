@@ -12,6 +12,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -53,7 +54,7 @@ func (Policy) Type() syntax.NSID { return Type }
 // role, roles are record keys, and each grant has at most 100 permissions of
 // 1 to 2000 characters.
 func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
-	var lexicon atgrp_api.OrgAtgrpPolicyMain
+	var lexicon atgrp_api.Policy
 	if err := json.Unmarshal(raw, &lexicon); err != nil {
 		return nil, fmt.Errorf("%w: %w", spacepolicy.ErrInvalidPolicy, err)
 	}
@@ -94,7 +95,7 @@ func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
 
 // Config is a parsed org.atgrp.policy object.
 type Config struct {
-	Lexicon atgrp_api.OrgAtgrpPolicyMain
+	Lexicon atgrp_api.Policy
 	roles   Roles
 }
 
@@ -105,9 +106,9 @@ func (Config) Type() syntax.NSID { return Type }
 func (c Config) MarshalJSON() ([]byte, error) {
 	lexicon := c.Lexicon
 	if lexicon.Grants == nil {
-		lexicon.Grants = []atgrp_api.OrgAtgrpPolicyGrant{}
+		lexicon.Grants = []*atgrp_api.Policy_Grant{}
 	}
-	return json.Marshal(lexicon)
+	return spacepolicy.MarshalTyped(Type, lexicon)
 }
 
 // Check implements [spacepolicy.Config]. Read is allowed for anyone under
@@ -116,7 +117,7 @@ func (c Config) MarshalJSON() ([]byte, error) {
 // the space is done as the group account, which is the space's authority, so
 // no member manages it directly.
 func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error) {
-	if req.Action == spacepolicy.ActionRead && c.Lexicon.PublicRead {
+	if req.Action == spacepolicy.ActionRead && opt.Val(c.Lexicon.PublicRead) {
 		return spacepolicy.Allow(), nil
 	}
 	did, ok := req.Actor.Account()
@@ -143,8 +144,8 @@ func (c Config) grants(held []RoleID, action spacepolicy.Action) bool {
 		if !holds[RoleID(grant.Role)] {
 			continue
 		}
-		if (action == spacepolicy.ActionRead && grant.Read) ||
-			(action == spacepolicy.ActionWrite && grant.Write) {
+		if (action == spacepolicy.ActionRead && opt.Val(grant.Read)) ||
+			(action == spacepolicy.ActionWrite && opt.Val(grant.Write)) {
 			return true
 		}
 	}
@@ -157,9 +158,9 @@ func (c Config) Readers(
 	context.Context,
 	habitat_syntax.SpaceURI,
 ) (spacepolicy.Audience, error) {
-	audience := spacepolicy.Audience{Public: c.Lexicon.PublicRead}
+	audience := spacepolicy.Audience{Public: opt.Val(c.Lexicon.PublicRead)}
 	for _, grant := range c.Lexicon.Grants {
-		if grant.Read {
+		if opt.Val(grant.Read) {
 			audience.Roles = append(audience.Roles, grant.Role)
 		}
 	}

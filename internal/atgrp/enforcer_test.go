@@ -32,7 +32,7 @@ func TestEnforcerAdmitsGroupMembersByRole(t *testing.T) {
 	group, err := NewProvisioner(db, repo, hve).CreateGroup(ctx, CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: creator,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:   atgrp_api.About{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 
@@ -70,7 +70,7 @@ func TestEnforcerAdmitsGroupMembersByRole(t *testing.T) {
 		_, err := store.WithTx(tx).CreateMembership(ctx, group, member, []string{MemberRole})
 		return err
 	}))
-	value, err := spaces.MarshalRecord(atgrp_api.OrgAtgrpConfirmation{
+	value, err := spaces.MarshalRecord(atgrp_api.Confirmation{
 		CreatedAt: "2026-11-30T00:00:00Z",
 	})
 	require.NoError(t, err)

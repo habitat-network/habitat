@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
+
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
 )
 
 const (
@@ -18,7 +20,7 @@ const (
 // records in one repo of a space, paged by cid.
 func (p *PearServer) ListBlobs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoSpaceListBlobsParams
+	var params spaceListBlobsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -56,10 +58,10 @@ func (p *PearServer) ListBlobs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list blobs: %w", err))
 		return
 	}
-	out := comatproto.ComAtprotoSpaceListBlobsOutput{Cids: cids}
+	out := comatproto.SpaceListBlobs_Output{Cids: cids}
 	if len(cids) > limit {
 		out.Cids = cids[:limit]
-		out.Cursor = out.Cids[limit-1]
+		out.Cursor = opt.String(out.Cids[limit-1])
 	}
 	if out.Cids == nil {
 		out.Cids = []string{}

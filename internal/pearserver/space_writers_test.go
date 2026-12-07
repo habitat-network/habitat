@@ -5,10 +5,10 @@ import (
 	"net/url"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
@@ -75,7 +75,7 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 	var none struct{}
 	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Server.RemoveWriter,
-		comatproto.ComAtprotoSpaceRemoveWriterInput{Space: uri.String(), Repo: owner.String()},
+		comatproto.SpaceRemoveWriter_Input{Space: uri.String(), Repo: owner.String()},
 		&none,
 	)
 	require.Equal(t, http.StatusOK, code)
@@ -88,7 +88,7 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 	for _, repo := range []syntax.DID{owner, "did:plc:stranger"} {
 		code = httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.RemoveWriter,
-			comatproto.ComAtprotoSpaceRemoveWriterInput{Space: uri.String(), Repo: repo.String()},
+			comatproto.SpaceRemoveWriter_Input{Space: uri.String(), Repo: repo.String()},
 			&none,
 		)
 		require.Equal(t, http.StatusOK, code)

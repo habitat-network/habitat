@@ -10,6 +10,8 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -25,7 +27,7 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteNotSupported(ctx, w, "search is not configured on this server")
 		return
 	}
-	var params habitat.NetworkHabitatSpaceSearchRecordsParams
+	var params spaceSearchRecordsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -132,17 +134,21 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := habitat.NetworkHabitatSpaceSearchRecordsOutput{
-		Cursor:  page.Cursor,
-		Records: make([]habitat.NetworkHabitatSpaceSearchRecordsRecord, len(page.Matches)),
+	out := recordwire.SpaceSearchRecordsOutput{
+		SpaceSearchRecords_Output: habitat.SpaceSearchRecords_Output{
+			Cursor: opt.String(page.Cursor),
+		},
+		Records: make([]recordwire.SpaceSearchRecordsRecord, len(page.Matches)),
 	}
 	for i, m := range page.Matches {
-		out.Records[i] = habitat.NetworkHabitatSpaceSearchRecordsRecord{
-			Uri:     m.URI.AtSpace().String(),
-			Space:   m.Record.Space.AtSpace().String(),
-			Cid:     m.Record.Cid.String(),
-			Value:   m.Record.Value,
-			Snippet: m.Snippet,
+		out.Records[i] = recordwire.SpaceSearchRecordsRecord{
+			SpaceSearchRecords_Record: habitat.SpaceSearchRecords_Record{
+				Uri:     m.URI.AtSpace().String(),
+				Space:   m.Record.Space.AtSpace().String(),
+				Cid:     m.Record.Cid.String(),
+				Snippet: opt.String(m.Snippet),
+			},
+			Value: m.Record.Value,
 		}
 	}
 	httpx.WriteJSON(ctx, w, out)

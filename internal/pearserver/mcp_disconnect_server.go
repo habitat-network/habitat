@@ -22,7 +22,7 @@ func (p *PearServer) DisconnectServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input habitat.NetworkHabitatMcpDisconnectServerInput
+	var input habitat.McpDisconnectServer_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return

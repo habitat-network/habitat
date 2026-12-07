@@ -13,10 +13,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/bluesky-social/indigo/atproto/atdata"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	lexutil "github.com/bluesky-social/indigo/lex/util"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/opt"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -114,7 +115,7 @@ func (d *Deliverer) notifyWebhooks(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	spaceRev syntax.TID,
-	update any,
+	update *comatproto.SpaceNotifySpaceUpdate_Input_Update,
 	includeLapsed bool,
 ) {
 	hooks, err := d.store.ListWebhooks(ctx, space)
@@ -132,11 +133,13 @@ func (d *Deliverer) notifyWebhooks(
 			if h.ExpiryNotified {
 				continue
 			}
-			payload = comatproto.ComAtprotoSpaceNotifySpaceUpdateRegistrationExpired{
-				SpaceRev: spaceRev.String(),
+			payload = &comatproto.SpaceNotifySpaceUpdate_Input_Update{
+				SpaceNotifySpaceUpdate_RegistrationExpired: &comatproto.SpaceNotifySpaceUpdate_RegistrationExpired{
+					SpaceRev: spaceRev.String(),
+				},
 			}
 		}
-		body, err := json.Marshal(comatproto.ComAtprotoSpaceNotifySpaceUpdateInput{
+		body, err := json.Marshal(comatproto.SpaceNotifySpaceUpdate_Input{
 			Space: space.AtSpace().String(), Token: h.Token, Update: payload,
 		})
 		if err != nil {
@@ -182,8 +185,12 @@ func (d *Deliverer) NotifyWriterRemoved(
 	spaceRev syntax.TID,
 	prevSpaceRev syntax.TID,
 ) {
-	d.notifyWebhooks(ctx, space, spaceRev, comatproto.ComAtprotoSpaceDefsRepoRemoved{
-		Repo: repo.String(), SpaceRev: spaceRev.String(), PrevSpaceRev: prevSpaceRev.String(),
+	d.notifyWebhooks(ctx, space, spaceRev, &comatproto.SpaceNotifySpaceUpdate_Input_Update{
+		SpaceDefs_RepoRemoved: &comatproto.SpaceDefs_RepoRemoved{
+			Repo:         repo.String(),
+			SpaceRev:     spaceRev.String(),
+			PrevSpaceRev: opt.String(prevSpaceRev.String()),
+		},
 	}, false)
 }
 
@@ -194,17 +201,21 @@ func repoWriteUpdate(
 	hash []byte,
 	spaceRev syntax.TID,
 	prevSpaceRev syntax.TID,
-) comatproto.ComAtprotoSpaceDefsRepoWrite {
-	return comatproto.ComAtprotoSpaceDefsRepoWrite{
-		Repo:         repo.String(),
-		RepoRev:      rev.String(),
-		Data:         atdata.Bytes(hash),
-		SpaceRev:     spaceRev.String(),
-		PrevSpaceRev: prevSpaceRev.String(),
+) *comatproto.SpaceNotifySpaceUpdate_Input_Update {
+	return &comatproto.SpaceNotifySpaceUpdate_Input_Update{
+		SpaceDefs_RepoWrite: &comatproto.SpaceDefs_RepoWrite{
+			Repo:         repo.String(),
+			RepoRev:      rev.String(),
+			Data:         lexutil.LexBytes(hash),
+			SpaceRev:     spaceRev.String(),
+			PrevSpaceRev: opt.String(prevSpaceRev.String()),
+		},
 	}
 }
 
 // spaceDeletedUpdate is the notifySpaceUpdate payload for a deleted space.
-func spaceDeletedUpdate() comatproto.ComAtprotoSpaceNotifySpaceUpdateSpaceDeleted {
-	return comatproto.ComAtprotoSpaceNotifySpaceUpdateSpaceDeleted{}
+func spaceDeletedUpdate() *comatproto.SpaceNotifySpaceUpdate_Input_Update {
+	return &comatproto.SpaceNotifySpaceUpdate_Input_Update{
+		SpaceNotifySpaceUpdate_SpaceDeleted: &comatproto.SpaceNotifySpaceUpdate_SpaceDeleted{},
+	}
 }

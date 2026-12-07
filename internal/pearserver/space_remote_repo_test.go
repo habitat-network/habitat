@@ -6,13 +6,14 @@ import (
 	"net/url"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -62,9 +63,9 @@ func TestServer_RemoteSpaceRepoServedToItsAuthority(t *testing.T) {
 		header, keyShare, secret := encapsulate(t, groupKEM, spacecommit.CommitMACType)
 		w := macCall(t, credTS.Server.GetLatestCommit, params(), header)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out comatproto.ComAtprotoSpaceGetLatestCommitOutput
+		var out comatproto.SpaceGetLatestCommit_Output
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
-		require.NoError(t, spacecommit.FromXRPC(out.Commit).
+		require.NoError(t, spacecommit.FromXRPC(*out.Commit).
 			Verify(inbox, group.DID, w.Header(), keyShare, secret))
 	})
 
@@ -72,7 +73,7 @@ func TestServer_RemoteSpaceRepoServedToItsAuthority(t *testing.T) {
 		header, _, _ := encapsulate(t, groupKEM, spacecommit.CommitMACType)
 		w := macCall(t, credTS.Server.ListRepoOps, params(), header)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
+		var out recordwire.SpaceListRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		require.Len(t, out.Ops, 1)
 		require.NotNil(t, out.Ops[0].Cid)

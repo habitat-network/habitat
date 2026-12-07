@@ -62,7 +62,7 @@ func newEmailOrg(t *testing.T) (*emaildomain.Store, *atgrp.Store, syntax.DID) {
 	orgDID, err := atgrp.NewProvisioner(db, spaceStore, hve).CreateGroup(
 		t.Context(), atgrp.CreateGroupInput{
 			Handle: "acme",
-			About:  atgrp_api.OrgAtgrpAbout{DisplayName: "Acme"},
+			About:  atgrp_api.About{DisplayName: "Acme"},
 		},
 	)
 	require.NoError(t, err)

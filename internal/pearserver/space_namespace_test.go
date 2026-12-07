@@ -25,7 +25,8 @@ type typed struct {
 
 // TestServer_SpaceEndpointsEncodeComAtprotoTypes pins that the space handlers
 // encode com.atproto.* output types, so $type values in the response match the
-// lexicons the methods are served under.
+// lexicons the methods are served under. indigo's generated types only set
+// $type on union members; other nested objects carry none.
 func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
 	cred := &authntest.Verifier{}
 	ts := pearserver_testutil.NewTestServer(t,
@@ -76,7 +77,7 @@ func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
 		body := query(t, ts.Server.ListSpaces, "com.atproto.space.listSpaces", url.Values{})
 		require.NoError(t, json.Unmarshal(body, &out))
 		require.NotEmpty(t, out.Spaces)
-		require.Equal(t, "com.atproto.space.listSpaces#spaceView", out.Spaces[0].Type)
+		require.Empty(t, out.Spaces[0].Type)
 	})
 
 	t.Run("listWriters", func(t *testing.T) {
@@ -101,7 +102,7 @@ func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
 		body := query(t, ts.Server.ListRecords, "com.atproto.space.listRecords", spaceParams)
 		require.NoError(t, json.Unmarshal(body, &out))
 		require.NotEmpty(t, out.Records)
-		require.Equal(t, "com.atproto.space.listRecords#record", out.Records[0].Type)
+		require.Empty(t, out.Records[0].Type)
 	})
 
 	t.Run("listRepoOps", func(t *testing.T) {
@@ -112,8 +113,8 @@ func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
 		body := query(t, ts.Server.ListRepoOps, "com.atproto.space.listRepoOps", spaceParams)
 		require.NoError(t, json.Unmarshal(body, &out))
 		require.NotEmpty(t, out.Ops)
-		require.Equal(t, "com.atproto.space.listRepoOps#opEntry", out.Ops[0].Type)
-		require.Equal(t, "com.atproto.space.defs#commit", out.Commit.Type)
+		require.Empty(t, out.Ops[0].Type)
+		require.Empty(t, out.Commit.Type)
 	})
 
 	t.Run("getLatestCommit", func(t *testing.T) {
@@ -127,7 +128,7 @@ func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
 			spaceParams,
 		)
 		require.NoError(t, json.Unmarshal(body, &out))
-		require.Equal(t, "com.atproto.space.defs#commit", out.Commit.Type)
+		require.Empty(t, out.Commit.Type)
 	})
 
 	t.Run("applyWrites", func(t *testing.T) {
@@ -166,6 +167,6 @@ func TestServer_SpaceEndpointsEncodeComAtprotoTypes(t *testing.T) {
 		body := query(t, ts.Server.ListMembers, "com.atproto.memberspace.listMembers", params)
 		require.NoError(t, json.Unmarshal(body, &out))
 		require.NotEmpty(t, out.Members)
-		require.Equal(t, "com.atproto.memberspace.defs#member", out.Members[0].Type)
+		require.Empty(t, out.Members[0].Type)
 	})
 }

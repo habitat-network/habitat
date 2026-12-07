@@ -15,6 +15,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/utils"
 )
@@ -89,7 +90,7 @@ func TestServer_GetProfiles(t *testing.T) {
 
 	t.Run("without an org, reads the AppView, else just the handle", func(t *testing.T) {
 		ts := newProfileServer(t, alice, nil)
-		var out habitat.NetworkHabitatActorGetProfilesOutput
+		var out habitat.ActorGetProfiles_Output
 		code := client.Query(ts.Server.GetProfiles, url.Values{
 			"dids": {bskyUser.String(), localUser.String(), unknown.String(), bskyUser.String()},
 		}, &out)
@@ -98,8 +99,8 @@ func TestServer_GetProfiles(t *testing.T) {
 
 		bsky, local, none := out.Profiles[0], out.Profiles[1], out.Profiles[2]
 		require.Equal(t, "bsky.example", bsky.Handle)
-		require.Equal(t, "Bluesky Person", bsky.DisplayName)
-		require.Equal(t, "https://cdn.bsky.app/avatar.jpg", bsky.AvatarUrl)
+		require.Equal(t, "Bluesky Person", opt.Val(bsky.DisplayName))
+		require.Equal(t, "https://cdn.bsky.app/avatar.jpg", opt.Val(bsky.AvatarUrl))
 
 		require.Equal(t, "local.example", local.Handle)
 		require.Empty(t, local.DisplayName)
@@ -115,9 +116,9 @@ func TestServer_GetProfiles(t *testing.T) {
 		group := newTestGroup(t, creator, "gardeners", admin)
 		query := url.Values{"org": {group}, "dids": {bskyUser.String()}}
 
-		var out habitat.NetworkHabitatActorGetProfilesOutput
+		var out habitat.ActorGetProfiles_Output
 		require.Equal(t, http.StatusOK, client.Query(creator.Server.GetProfiles, query, &out))
-		require.Equal(t, "Bluesky Person", out.Profiles[0].DisplayName)
+		require.Equal(t, "Bluesky Person", opt.Val(out.Profiles[0].DisplayName))
 
 		outsider := newProfileServer(t, alice, creator)
 		require.Equal(
@@ -134,7 +135,7 @@ func TestServer_GetProfiles(t *testing.T) {
 			dids[i] = syntax.DID("did:plc:x" + string(rune('a'+i%26)) + string(rune('a'+i/26))).
 				String()
 		}
-		var out habitat.NetworkHabitatActorGetProfilesOutput
+		var out habitat.ActorGetProfiles_Output
 		require.Equal(
 			t,
 			http.StatusBadRequest,

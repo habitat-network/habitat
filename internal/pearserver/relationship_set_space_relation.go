@@ -16,7 +16,7 @@ import (
 // SetSpaceRelation implements network.habitat.relationship.setSpaceRelation.
 func (p *PearServer) SetSpaceRelation(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input habitat.NetworkHabitatRelationshipSetSpaceRelationInput
+	var input habitat.RelationshipSetSpaceRelation_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode request body", err)
 		return
@@ -69,5 +69,5 @@ func (p *PearServer) SetSpaceRelation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(ctx, w,
-		habitat.NetworkHabitatRelationshipSetSpaceRelationOutput{Uri: uri.AtSpace().String()})
+		habitat.RelationshipSetSpaceRelation_Output{Uri: uri.AtSpace().String()})
 }

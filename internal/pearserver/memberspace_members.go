@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -28,7 +28,7 @@ const maxMembersPerCall = 100
 // meaningful (a writer can read what it writes), so it is refused.
 func (p *PearServer) PutMembers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input comatproto.ComAtprotoMemberspacePutMembersInput
+	var input comatproto.MemberspacePutMembers_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -64,7 +64,7 @@ func (p *PearServer) PutMembers(w http.ResponseWriter, r *http.Request) {
 // are not members are ignored.
 func (p *PearServer) RemoveMembers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input comatproto.ComAtprotoMemberspaceRemoveMembersInput
+	var input comatproto.MemberspaceRemoveMembers_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return

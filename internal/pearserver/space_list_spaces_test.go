@@ -7,10 +7,10 @@ import (
 	"net/url"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -41,7 +41,7 @@ func TestServer_ListSpaces(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	var output comatproto.ComAtprotoSpaceListSpacesOutput
+	var output comatproto.SpaceListSpaces_Output
 	code := httpx_testutil.NewTestXRPCClient(t).Query(ts.Server.ListSpaces, url.Values{}, &output)
 
 	require.Equal(t, http.StatusOK, code)
@@ -50,14 +50,14 @@ func TestServer_ListSpaces(t *testing.T) {
 
 	// com.atproto.space.listSpaces filters by spaceDid and names each space
 	// `space`.
-	listAtproto := func(spaceDid string) comatproto.ComAtprotoSpaceListSpacesOutput {
+	listAtproto := func(spaceDid string) comatproto.SpaceListSpaces_Output {
 		t.Helper()
 		client := httpx_testutil.NewTestXRPCClient(t)
 		w := client.Do(ts.Server.ListSpaces, httptest.NewRequest(http.MethodGet,
 			"/xrpc/com.atproto.space.listSpaces?"+url.Values{"spaceDid": {spaceDid}}.Encode(),
 			http.NoBody))
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out comatproto.ComAtprotoSpaceListSpacesOutput
+		var out comatproto.SpaceListSpaces_Output
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		return out
 	}

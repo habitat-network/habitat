@@ -21,7 +21,7 @@ func (p *PearServer) ListRelatedSpaces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var params habitat.NetworkHabitatRelationshipListRelatedSpacesParams
+	var params relationshipListRelatedSpacesParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
 		return
@@ -65,5 +65,5 @@ func (p *PearServer) ListRelatedSpaces(w http.ResponseWriter, r *http.Request) {
 			out = append(out, space.AtSpace().String())
 		}
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRelationshipListRelatedSpacesOutput{Spaces: out})
+	httpx.WriteJSON(ctx, w, habitat.RelationshipListRelatedSpaces_Output{Spaces: out})
 }

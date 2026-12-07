@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
+
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacecommit"
@@ -13,7 +14,7 @@ import (
 
 func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoSpaceGetLatestCommitParams
+	var params spaceGetLatestCommitParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "invalid query params", err)
 		return
@@ -56,7 +57,7 @@ func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceGetLatestCommitOutput{
-		Commit: commit.ToXRPC(),
+	httpx.WriteJSON(ctx, w, comatproto.SpaceGetLatestCommit_Output{
+		Commit: new(commit.ToXRPC()),
 	})
 }

@@ -6,10 +6,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -75,7 +75,7 @@ func TestServer_ClearRecords(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.ClearRecords,
-			comatproto.ComAtprotoSpaceClearRecordsInput{Space: uri.String(), Repo: alice.String()},
+			comatproto.SpaceClearRecords_Input{Space: uri.String(), Repo: alice.String()},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
@@ -85,10 +85,10 @@ func TestServer_ClearRecords(t *testing.T) {
 	})
 
 	t.Run("deletes the caller's records", func(t *testing.T) {
-		var out comatproto.ComAtprotoSpaceClearRecordsOutput
+		var out comatproto.SpaceClearRecords_Output
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.ClearRecords,
-			comatproto.ComAtprotoSpaceClearRecordsInput{Space: uri.String(), Repo: owner.String()},
+			comatproto.SpaceClearRecords_Input{Space: uri.String(), Repo: owner.String()},
 			&out,
 		)
 		require.Equal(t, http.StatusOK, code)

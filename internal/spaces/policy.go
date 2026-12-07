@@ -11,7 +11,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -45,6 +44,23 @@ var (
 
 // Policy is a space's policy: the full configuration of how access to the
 // space is decided. Type selects which configuration fields apply.
+// PolicyRecord is a com.atproto.space.policy record. indigo's
+// atproto.SpacePolicy closes the policy union over the com.atproto policies,
+// so it can't carry an org.atgrp.policy.
+type PolicyRecord struct {
+	LexiconTypeID string `json:"$type"`
+	Policy        any    `json:"policy"`
+}
+
+// NewPolicyRecord wraps policy, which must marshal with its own $type, in a
+// com.atproto.space.policy record.
+func NewPolicyRecord(policy any) PolicyRecord {
+	return PolicyRecord{
+		LexiconTypeID: habitat_syntax.SpacePolicyCollection.String(),
+		Policy:        policy,
+	}
+}
+
 type Policy struct {
 	Type           string   `json:"$type"`
 	PublicRead     bool     `json:"publicRead,omitempty"`
@@ -273,7 +289,7 @@ func (s *Store) setGroupSpacePolicy(
 	if err != nil {
 		return err
 	}
-	value, err := MarshalRecord(comatproto.ComAtprotoSpacePolicy{Policy: policy})
+	value, err := MarshalRecord(NewPolicyRecord(policy))
 	if err != nil {
 		return fmt.Errorf("marshal group policy record: %w", err)
 	}

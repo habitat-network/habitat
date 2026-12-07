@@ -65,7 +65,7 @@ func (p Policy) Parse(json.RawMessage) (spacepolicy.Config, error) {
 
 // Config is a relationspace policy object. It has no fields.
 type Config struct {
-	Lexicon habitat.NetworkHabitatRelationspacePolicyMain
+	Lexicon habitat.RelationspacePolicy
 	roles   RoleChecker
 }
 
@@ -73,7 +73,9 @@ type Config struct {
 func (Config) Type() syntax.NSID { return Type }
 
 // MarshalJSON implements [spacepolicy.Config].
-func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
+func (c Config) MarshalJSON() ([]byte, error) {
+	return spacepolicy.MarshalTyped(Type, c.Lexicon)
+}
 
 // Check implements [spacepolicy.Config]: read needs the reader role, write
 // the writer role and manage the owner role (each implied by the ones above

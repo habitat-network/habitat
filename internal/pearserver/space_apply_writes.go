@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"strings"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -30,12 +32,12 @@ type applyWritesOp struct {
 
 func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input comatproto.ComAtprotoSpaceApplyWritesInput
+	var input recordwire.SpaceApplyWritesInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
 	}
-	if input.Validate {
+	if opt.Val(input.Validate) {
 		httpx.WriteNotSupported(ctx, w, "validate is not yet supported")
 		return
 	}
@@ -79,21 +81,27 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := comatproto.ComAtprotoSpaceApplyWritesOutput{
-		Results: make([]interface{}, len(results)),
+	out := comatproto.SpaceApplyWrites_Output{
+		Results: make([]*comatproto.SpaceApplyWrites_Output_Results_Elem, len(results)),
 	}
 	for i, res := range results {
 		switch writes[i].Action {
 		case spaces.WriteCreate:
-			out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesCreateResult{
-				Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
+			out.Results[i] = &comatproto.SpaceApplyWrites_Output_Results_Elem{
+				SpaceApplyWrites_CreateResult: &comatproto.SpaceApplyWrites_CreateResult{
+					Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
+				},
 			}
 		case spaces.WriteUpdate:
-			out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesUpdateResult{
-				Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
+			out.Results[i] = &comatproto.SpaceApplyWrites_Output_Results_Elem{
+				SpaceApplyWrites_UpdateResult: &comatproto.SpaceApplyWrites_UpdateResult{
+					Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
+				},
 			}
 		default:
-			out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesDeleteResult{}
+			out.Results[i] = &comatproto.SpaceApplyWrites_Output_Results_Elem{
+				SpaceApplyWrites_DeleteResult: &comatproto.SpaceApplyWrites_DeleteResult{},
+			}
 		}
 	}
 	httpx.WriteJSON(ctx, w, out)
@@ -101,14 +109,10 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 
 // parseApplyWritesOp validates one entry of the writes union and converts it
 // into a store write.
-func parseApplyWritesOp(raw any) (spaces.Write, error) {
+func parseApplyWritesOp(raw json.RawMessage) (spaces.Write, error) {
 	var zero spaces.Write
-	bytes, err := json.Marshal(raw)
-	if err != nil {
-		return zero, err
-	}
 	var op applyWritesOp
-	if err := json.Unmarshal(bytes, &op); err != nil {
+	if err := json.Unmarshal(raw, &op); err != nil {
 		return zero, err
 	}
 	_, frag, _ := strings.Cut(op.Type, "#")

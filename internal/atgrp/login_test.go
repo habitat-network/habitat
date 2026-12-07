@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/opt"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -16,7 +17,7 @@ func TestStoreAnswersGroupSignIn(t *testing.T) {
 	group, err := p.CreateGroup(ctx, CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: creator,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners", Description: "We garden"},
+		About:   atgrp_api.About{DisplayName: "Gardeners", Description: opt.String("We garden")},
 	})
 	require.NoError(t, err)
 
@@ -37,7 +38,7 @@ func TestStoreAnswersGroupSignIn(t *testing.T) {
 	about, err := store.About(ctx, group)
 	require.NoError(t, err)
 	require.Equal(t, "Gardeners", about.DisplayName)
-	require.Equal(t, "We garden", about.Description)
+	require.Equal(t, "We garden", opt.Val(about.Description))
 
 	_, err = store.About(ctx, creator)
 	require.Error(t, err, "a person has no group profile")

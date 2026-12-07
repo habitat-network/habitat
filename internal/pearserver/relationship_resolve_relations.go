@@ -13,7 +13,7 @@ import (
 // ResolveRelations implements network.habitat.relationship.resolveRelations.
 func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params habitat.NetworkHabitatRelationshipResolveRelationsParams
+	var params relationshipResolveRelationsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
 		return
@@ -42,5 +42,5 @@ func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 	for i, did := range dids {
 		out[i] = did.String()
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRelationshipResolveRelationsOutput{Dids: out})
+	httpx.WriteJSON(ctx, w, habitat.RelationshipResolveRelations_Output{Dids: out})
 }

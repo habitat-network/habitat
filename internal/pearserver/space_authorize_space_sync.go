@@ -8,9 +8,11 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
+
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/notify"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/utils"
 )
@@ -31,7 +33,7 @@ const maxNotifyTokenLen = 512
 // through a client that refuses non-public addresses.
 func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput
+	var input comatproto.SpaceAuthorizeSpaceSync_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -48,8 +50,8 @@ func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) 
 	}
 	token, ok := p.issueCredential(ctx, w, spaceURI, credentialRequest{
 		credentialKey:     input.CredentialKey,
-		delegationToken:   input.DelegationToken,
-		clientAttestation: input.ClientAttestation,
+		delegationToken:   opt.Val(input.DelegationToken),
+		clientAttestation: opt.Val(input.ClientAttestation),
 	})
 	if !ok {
 		return
@@ -78,7 +80,7 @@ func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	out := comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput{Credential: token}
+	out := comatproto.SpaceAuthorizeSpaceSync_Output{Credential: token}
 	// The revision is read after confirming and registering, so a write that
 	// lands in between is covered by the notification rather than missed.
 	rev, err := p.spacesStore.SpaceRev(ctx, spaceURI)
@@ -86,12 +88,12 @@ func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("get space rev: %w", err))
 		return
 	}
-	out.SpaceRev = rev.String()
+	out.SpaceRev = opt.String(rev.String())
 	httpx.WriteJSON(ctx, w, out)
 }
 
 // validateNotify checks the webhook a caller asked to register.
-func (p *PearServer) validateNotify(n comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify) error {
+func (p *PearServer) validateNotify(n comatproto.SpaceAuthorizeSpaceSync_Notify) error {
 	if n.Token == "" || len(n.Token) > maxNotifyTokenLen {
 		return fmt.Errorf("token must be 1 to %d characters", maxNotifyTokenLen)
 	}

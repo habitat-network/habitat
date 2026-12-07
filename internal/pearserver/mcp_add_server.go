@@ -9,6 +9,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/opt"
 )
 
 // AddServer implements network.habitat.mcp.addServer.
@@ -21,7 +22,7 @@ func (p *PearServer) AddServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input habitat.NetworkHabitatMcpAddServerInput
+	var input habitat.McpAddServer_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
@@ -30,7 +31,8 @@ func (p *PearServer) AddServer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if input.Name == "" || (input.Preset == "" && (input.Url == "" || input.AuthType == "")) {
+	if input.Name == "" ||
+		(opt.Val(input.Preset) == "" && (opt.Val(input.Url) == "" || opt.Val(input.AuthType) == "")) {
 		httpx.WriteInvalidRequest(ctx, w, "missing required fields", nil)
 		return
 	}
@@ -46,12 +48,12 @@ func (p *PearServer) AddServer(w http.ResponseWriter, r *http.Request) {
 
 	server, err := p.mcpGatewayStore.AddServer(ctx, org, mcpgateway.NewServer{
 		Name:         input.Name,
-		Description:  input.Description,
-		URL:          input.Url,
-		AuthType:     mcpgateway.AuthType(input.AuthType),
-		Preset:       mcpgateway.Preset(input.Preset),
-		ClientID:     input.ClientId,
-		ClientSecret: input.ClientSecret,
+		Description:  opt.Val(input.Description),
+		URL:          opt.Val(input.Url),
+		AuthType:     mcpgateway.AuthType(opt.Val(input.AuthType)),
+		Preset:       mcpgateway.Preset(opt.Val(input.Preset)),
+		ClientID:     opt.Val(input.ClientId),
+		ClientSecret: opt.Val(input.ClientSecret),
 	})
 	if mcpgateway.IsConfigError(err) {
 		httpx.WriteInvalidRequest(ctx, w, err.Error(), err)
@@ -61,7 +63,7 @@ func (p *PearServer) AddServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatMcpAddServerOutput{
-		Server: mcpServerToAPI(server),
+	httpx.WriteJSON(ctx, w, habitat.McpAddServer_Output{
+		Server: new(mcpServerToAPI(server)),
 	})
 }

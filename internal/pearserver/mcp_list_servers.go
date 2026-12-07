@@ -19,7 +19,7 @@ func (p *PearServer) ListServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var params habitat.NetworkHabitatMcpListServersParams
+	var params mcpListServersParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
 		return
@@ -38,13 +38,13 @@ func (p *PearServer) ListServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]habitat.NetworkHabitatMcpListServersServerWithStatus, len(servers))
+	out := make([]*habitat.McpListServers_ServerWithStatus, len(servers))
 	for i, server := range servers {
-		out[i] = habitat.NetworkHabitatMcpListServersServerWithStatus{
-			Server:    mcpServerToAPI(server.Server),
+		out[i] = &habitat.McpListServers_ServerWithStatus{
+			Server:    new(mcpServerToAPI(server.Server)),
 			Connected: server.Connected,
 		}
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatMcpListServersOutput{Servers: out})
+	httpx.WriteJSON(ctx, w, habitat.McpListServers_Output{Servers: out})
 }

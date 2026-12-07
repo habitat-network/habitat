@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -41,7 +41,7 @@ func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var input comatproto.ComAtprotoSpaceClearRecordsInput
+	var input comatproto.SpaceClearRecords_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -66,7 +66,7 @@ func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("clear records: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceClearRecordsOutput{})
+	httpx.WriteJSON(ctx, w, comatproto.SpaceClearRecords_Output{})
 }
 
 // ImportRepo implements com.atproto.space.importRepo: it replaces the caller's
@@ -115,7 +115,7 @@ func (p *PearServer) ImportRepo(w http.ResponseWriter, r *http.Request) {
 // the space's next host. Only the space's owner may export it.
 func (p *PearServer) ExportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoSpaceExportSpaceMetaParams
+	var params spaceExportSpaceMetaParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return

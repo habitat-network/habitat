@@ -8,12 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -23,7 +24,7 @@ func TestServer_GetDelegationToken(t *testing.T) {
 	ts := newRelationshipServer(t, owner)
 	space := newSpace(t, ts, docsTp, "delegation")
 
-	var out comatproto.ComAtprotoSpaceGetDelegationTokenOutput
+	var out comatproto.SpaceGetDelegationToken_Output
 	code := client.Query(
 		ts.Server.GetDelegationToken,
 		url.Values{"space": {space.String()}},
@@ -50,7 +51,7 @@ func TestServer_McpDisconnectServer(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(
 			ts.Server.DisconnectServer,
-			habitat.NetworkHabitatMcpDisconnectServerInput{Org: orgDID},
+			habitat.McpDisconnectServer_Input{Org: orgDID},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
@@ -67,7 +68,7 @@ func TestServer_GetBlobErrors(t *testing.T) {
 	upW := httptest.NewRecorder()
 	ts.Server.UploadBlob(upW, upReq)
 	require.Equal(t, http.StatusOK, upW.Code)
-	var uploaded habitat.NetworkHabitatRepoUploadBlobOutput
+	var uploaded habitat.RepoUploadBlob_Output
 	require.NoError(t, json.NewDecoder(upW.Body).Decode(&uploaded))
 
 	t.Run("rejects a malformed cid", func(t *testing.T) {
@@ -84,7 +85,7 @@ func TestServer_GetBlobErrors(t *testing.T) {
 		var out struct{}
 		code := client.Query(
 			ts.Server.GetBlob,
-			url.Values{"space": {otherSpace.String()}, "cid": {uploaded.Cid}},
+			url.Values{"space": {otherSpace.String()}, "cid": {opt.Val(uploaded.Cid)}},
 			&out,
 		)
 		require.Equal(t, http.StatusNotFound, code)
@@ -180,7 +181,7 @@ func TestServer_DeleteRelationSuccess(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(
 			ts.Server.DeleteRelation,
-			habitat.NetworkHabitatRelationshipDeleteRelationInput{Uri: uri.String()},
+			habitat.RelationshipDeleteRelation_Input{Uri: uri.String()},
 			&out,
 		)
 		require.Equal(t, http.StatusOK, code)
@@ -190,7 +191,7 @@ func TestServer_DeleteRelationSuccess(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(
 			ts.Server.DeleteRelation,
-			habitat.NetworkHabitatRelationshipDeleteRelationInput{Uri: uri.String()},
+			habitat.RelationshipDeleteRelation_Input{Uri: uri.String()},
 			&out,
 		)
 		require.Equal(t, http.StatusNotFound, code)
@@ -217,7 +218,7 @@ func TestServer_HandlerValidationErrors(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(
 			ts.Server.UpdateServer,
-			habitat.NetworkHabitatMcpUpdateServerInput{Org: orgDID},
+			habitat.McpUpdateServer_Input{Org: orgDID},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
@@ -229,7 +230,7 @@ func TestServer_HandlerValidationErrors(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(
 			ts.Server.RemoveServer,
-			habitat.NetworkHabitatMcpRemoveServerInput{Org: orgDID},
+			habitat.McpRemoveServer_Input{Org: orgDID},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
@@ -241,7 +242,7 @@ func TestServer_HandlerValidationErrors(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(
 			ts.Server.UpdateLlmConnection,
-			habitat.NetworkHabitatLlmUpdateConnectionInput{Org: orgDID},
+			habitat.LlmUpdateConnection_Input{Org: orgDID},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
@@ -286,7 +287,7 @@ func TestServer_LlmUpdateConnectionNotFound(t *testing.T) {
 	var out struct{}
 	code := client.Procedure(
 		ts.Server.UpdateLlmConnection,
-		habitat.NetworkHabitatLlmUpdateConnectionInput{Org: orgDID, Id: "missing"},
+		habitat.LlmUpdateConnection_Input{Org: orgDID, Id: "missing"},
 		&out,
 	)
 	require.Equal(t, http.StatusNotFound, code)

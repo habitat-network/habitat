@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
+
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -44,7 +47,7 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var input comatproto.ComAtprotoSpaceCreateSpaceInput
+	var input recordwire.SpaceCreateSpaceInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -66,7 +69,7 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, spaces.ErrReservedSpace.Error(), nil)
 		return
 	}
-	skey, ok := parseSkeyInput(w, r, input.Skey)
+	skey, ok := parseSkeyInput(w, r, opt.Val(input.Skey))
 	if !ok {
 		return
 	}
@@ -102,6 +105,6 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(
 		ctx,
 		w,
-		comatproto.ComAtprotoSpaceCreateSpaceOutput{Space: uri.AtSpace().String()},
+		comatproto.SpaceCreateSpace_Output{Space: uri.AtSpace().String()},
 	)
 }

@@ -5,9 +5,9 @@ import (
 	"net/url"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spacecommit"
@@ -41,7 +41,7 @@ func TestServer_GetLatestCommit(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		var out comatproto.ComAtprotoSpaceGetLatestCommitOutput
+		var out comatproto.SpaceGetLatestCommit_Output
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.GetLatestCommit, url.Values{"space": {uri.String()}, "repo": {owner.String()}}, &out,
 		)
@@ -83,7 +83,7 @@ func TestServer_GetLatestCommit(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, store.DeleteRecord(t.Context(), uri, owner, groupTp, "k1"))
 
-		var out comatproto.ComAtprotoSpaceGetLatestCommitOutput
+		var out comatproto.SpaceGetLatestCommit_Output
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.GetLatestCommit, url.Values{"space": {uri.String()}, "repo": {owner.String()}}, &out,
 		)

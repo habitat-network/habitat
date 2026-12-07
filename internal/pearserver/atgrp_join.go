@@ -10,6 +10,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -24,7 +25,7 @@ func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var input atgrp_api.OrgAtgrpRequestJoinInput
+	var input atgrp_api.RequestJoin_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -33,7 +34,7 @@ func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ref, err := p.groups.Join(ctx, group, credInfo.Subject, input.Invite)
+	ref, err := p.groups.Join(ctx, group, credInfo.Subject, opt.Val(input.Invite))
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):
 		httpx.WriteError(ctx, w, "GroupNotFound", "", http.StatusNotFound)
@@ -44,7 +45,7 @@ func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httpx.WriteServerError(ctx, w, fmt.Errorf("request join: %w", err))
 	default:
-		httpx.WriteJSON(ctx, w, atgrp_api.OrgAtgrpRequestJoinOutput{
+		httpx.WriteJSON(ctx, w, atgrp_api.RequestJoin_Output{
 			Status: "admitted", Membership: &ref,
 		})
 	}
@@ -59,7 +60,7 @@ func (p *PearServer) AtgrpLeaveGroup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var input atgrp_api.OrgAtgrpLeaveGroupInput
+	var input atgrp_api.LeaveGroup_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return

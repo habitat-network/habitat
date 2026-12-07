@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bluesky-social/indigo/atproto/atdata"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	lexutil "github.com/bluesky-social/indigo/lex/util"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -40,9 +40,9 @@ func TestServer_NotifyWrite(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.NotifyWrite,
-			comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
+			comatproto.SpaceNotifyRepoUpdate_Input{
 				Space: uri.String(), Repo: "did:plc:owner",
-				RepoRev: rev, Data: atdata.Bytes("some-digest-bytes-xx"),
+				RepoRev: rev, Data: lexutil.LexBytes("some-digest-bytes-xx"),
 			},
 			&out,
 		)
@@ -61,9 +61,9 @@ func TestServer_NotifyWrite(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.NotifyWrite,
-			comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
+			comatproto.SpaceNotifyRepoUpdate_Input{
 				Space: uri.String(), Repo: "did:plc:alice",
-				RepoRev: rev, Data: atdata.Bytes("digest"),
+				RepoRev: rev, Data: lexutil.LexBytes("digest"),
 			},
 			&out,
 		)
@@ -78,9 +78,9 @@ func TestServer_NotifyWrite(t *testing.T) {
 			var out struct{}
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.NotifyWrite,
-				comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
+				comatproto.SpaceNotifyRepoUpdate_Input{
 					Space: uri.String(), Repo: "did:plc:owner",
-					RepoRev: bad, Data: atdata.Bytes("digest"),
+					RepoRev: bad, Data: lexutil.LexBytes("digest"),
 				},
 				&out,
 			)
@@ -97,9 +97,9 @@ func TestServer_NotifyWrite(t *testing.T) {
 		var out struct{}
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Server.NotifyWrite,
-			comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
+			comatproto.SpaceNotifyRepoUpdate_Input{
 				Space: missing.String(), Repo: "did:plc:owner",
-				RepoRev: rev, Data: atdata.Bytes("digest"),
+				RepoRev: rev, Data: lexutil.LexBytes("digest"),
 			},
 			&out,
 		)

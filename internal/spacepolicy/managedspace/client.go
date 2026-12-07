@@ -10,11 +10,11 @@ import (
 	"net/url"
 	"strings"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/utils"
@@ -101,7 +101,7 @@ func (c *Client) CheckAccess(
 	if resp.StatusCode != http.StatusOK {
 		return Access{}, fmt.Errorf("managing app answered status %d", resp.StatusCode)
 	}
-	var out comatproto.ComAtprotoManagedspaceCheckAccessOutput
+	var out comatproto.ManagedspaceCheckAccess_Output
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponse)).Decode(&out); err != nil {
 		return Access{}, errors.Join(errors.New("decode managing app answer"), err)
 	}

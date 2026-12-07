@@ -14,6 +14,7 @@ import (
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
@@ -45,7 +46,7 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var params habitat.NetworkHabitatActorGetProfilesParams
+	var params actorGetProfilesParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
 		return
@@ -78,7 +79,7 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatActorGetProfilesOutput{
+	httpx.WriteJSON(ctx, w, habitat.ActorGetProfiles_Output{
 		Profiles: p.buildProfileViews(ctx, dids),
 	})
 }
@@ -88,7 +89,7 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 func (p *PearServer) buildProfileViews(
 	ctx context.Context,
 	dids []syntax.DID,
-) []habitat.NetworkHabitatActorGetProfilesProfileView {
+) []*habitat.ActorGetProfiles_ProfileView {
 	appViewCtx, cancel := context.WithTimeout(ctx, appViewTimeout)
 	defer cancel()
 	bskyProfiles, err := utils.FetchProfiles(appViewCtx, p.bskyAppView, nil, dids)
@@ -100,7 +101,7 @@ func (p *PearServer) buildProfileViews(
 		bskyByDID[syntax.DID(profile.Did)] = profile
 	}
 
-	views := make([]habitat.NetworkHabitatActorGetProfilesProfileView, len(dids))
+	views := make([]*habitat.ActorGetProfiles_ProfileView, len(dids))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, profileReadConcurrency)
 	for i, did := range dids {
@@ -122,8 +123,8 @@ func (p *PearServer) profileView(
 	ctx context.Context,
 	did syntax.DID,
 	fromAppView *bsky.ActorDefs_ProfileViewDetailed,
-) habitat.NetworkHabitatActorGetProfilesProfileView {
-	view := habitat.NetworkHabitatActorGetProfilesProfileView{
+) *habitat.ActorGetProfiles_ProfileView {
+	view := &habitat.ActorGetProfiles_ProfileView{
 		Did:    did.String(),
 		Handle: did.String(),
 	}
@@ -132,9 +133,9 @@ func (p *PearServer) profileView(
 		view.Handle = ident.Handle.String()
 	}
 	if fromAppView != nil {
-		view.DisplayName = deref(fromAppView.DisplayName)
-		view.Bio = deref(fromAppView.Description)
-		view.AvatarUrl = deref(fromAppView.Avatar)
+		view.DisplayName = opt.String(deref(fromAppView.DisplayName))
+		view.Bio = opt.String(deref(fromAppView.Description))
+		view.AvatarUrl = opt.String(deref(fromAppView.Avatar))
 	}
 	return view
 }

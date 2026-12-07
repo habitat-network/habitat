@@ -17,6 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
 )
 
 // GroupCreator creates Atmosphere Groups, for prompt=create.
@@ -360,9 +361,9 @@ func (o *OAuthServer) completeGroupCreate(
 	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  hop.Create.Handle,
 		Creator: creator,
-		About: atgrp_api.OrgAtgrpAbout{
+		About: atgrp_api.About{
 			DisplayName: hop.Create.DisplayName,
-			Description: hop.Create.Description,
+			Description: opt.String(hop.Create.Description),
 		},
 	})
 	sendBack := func(e *formError) {

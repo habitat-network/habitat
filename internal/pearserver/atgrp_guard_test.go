@@ -29,7 +29,7 @@ func TestServerAtgrpGroupSessionWritesAreCheckedAgainstTheAuthorizer(t *testing.
 		atgrp.CreateGroupInput{
 			Handle:  "gardeners",
 			Creator: owner,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+			About:   atgrp_api.About{DisplayName: "Gardeners"},
 		},
 	)
 	require.NoError(t, err)
@@ -77,7 +77,7 @@ func TestServerAtgrpGuardRefusesUnsupportedWriters(t *testing.T) {
 		atgrp.CreateGroupInput{
 			Handle:  "gardeners",
 			Creator: owner,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+			About:   atgrp_api.About{DisplayName: "Gardeners"},
 		},
 	)
 	require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestServerAtgrpGroupSessionDeletesAreChecked(t *testing.T) {
 		atgrp.CreateGroupInput{
 			Handle:  "gardeners",
 			Creator: owner,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+			About:   atgrp_api.About{DisplayName: "Gardeners"},
 		},
 	)
 	require.NoError(t, err)

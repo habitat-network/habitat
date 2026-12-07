@@ -15,10 +15,10 @@ func TestPolicyGrantContainment(t *testing.T) {
 	ctx := t.Context()
 	space := habitat_syntax.ConstructSpaceURI(testGroup, "com.example.space", "self")
 	const held = "space:com.example.space?skey=self&collection=com.example.record&action=update"
-	putTestRole(t, repo, "manager", atgrp_api.OrgAtgrpRole{
+	putTestRole(t, repo, "manager", atgrp_api.Role{
 		CanAssign: []string{"helper"}, Permissions: []string{held},
 	})
-	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{})
+	putTestRole(t, repo, "helper", atgrp_api.Role{})
 	admit(t, s, member, "manager")
 	actor, err := s.LoadAccess(ctx, testGroup, member)
 	require.NoError(t, err)

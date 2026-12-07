@@ -31,7 +31,7 @@ func TestCreateGroup(t *testing.T) {
 	group, err := p.CreateGroup(ctx, CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: creator,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:   atgrp_api.About{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 
@@ -69,7 +69,7 @@ func TestCreateGroup(t *testing.T) {
 
 func TestCreateGroupRejectsBadInput(t *testing.T) {
 	p, _, _ := newProvisioner(t)
-	about := atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"}
+	about := atgrp_api.About{DisplayName: "Gardeners"}
 	tests := []struct {
 		name string
 		in   CreateGroupInput
@@ -113,7 +113,7 @@ func TestProvisionerGroupHandleAvailable(t *testing.T) {
 	_, err = p.CreateGroup(ctx, CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: creator,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:   atgrp_api.About{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 	available, err = p.GroupHandleAvailable(ctx, "gardeners")

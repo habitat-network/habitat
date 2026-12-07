@@ -24,20 +24,20 @@ func TestServer_SearchCollections(t *testing.T) {
 		ts := newTestServer(t, alice)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 
-		var out habitat.NetworkHabitatSearchListCollectionsOutput
+		var out habitat.SearchListCollections_Output
 		require.Equal(t, http.StatusUnauthorized, client.Query(
 			ts.Server.ListSearchCollections, url.Values{"org": {orgDID}}, &out,
 		))
 		require.Equal(t, http.StatusUnauthorized, client.Procedure(
 			ts.Server.AddSearchCollection,
-			habitat.NetworkHabitatSearchAddCollectionInput{
+			habitat.SearchAddCollection_Input{
 				Org: orgDID, Collection: "com.example.post",
 			},
 			&none,
 		))
 		require.Equal(t, http.StatusUnauthorized, client.Procedure(
 			ts.Server.RemoveSearchCollection,
-			habitat.NetworkHabitatSearchRemoveCollectionInput{
+			habitat.SearchRemoveCollection_Input{
 				Org: orgDID, Collection: "com.example.post",
 			},
 			&none,
@@ -50,7 +50,7 @@ func TestServer_SearchCollections(t *testing.T) {
 
 		require.Equal(t, http.StatusBadRequest, client.Procedure(
 			ts.Server.AddSearchCollection,
-			habitat.NetworkHabitatSearchAddCollectionInput{Org: orgDID, Collection: "nope"},
+			habitat.SearchAddCollection_Input{Org: orgDID, Collection: "nope"},
 			&none,
 		))
 	})
@@ -59,8 +59,8 @@ func TestServer_SearchCollections(t *testing.T) {
 		ts := newTestServer(t, admin)
 		orgDID := newTestGroup(t, ts, "acme", admin)
 
-		list := func() habitat.NetworkHabitatSearchListCollectionsOutput {
-			var out habitat.NetworkHabitatSearchListCollectionsOutput
+		list := func() habitat.SearchListCollections_Output {
+			var out habitat.SearchListCollections_Output
 			require.Equal(t, http.StatusOK, client.Query(
 				ts.Server.ListSearchCollections, url.Values{"org": {orgDID}}, &out,
 			))
@@ -69,7 +69,7 @@ func TestServer_SearchCollections(t *testing.T) {
 		add := func(collection string) {
 			require.Equal(t, http.StatusOK, client.Procedure(
 				ts.Server.AddSearchCollection,
-				habitat.NetworkHabitatSearchAddCollectionInput{
+				habitat.SearchAddCollection_Input{
 					Org: orgDID, Collection: collection,
 				},
 				&none,
@@ -88,7 +88,7 @@ func TestServer_SearchCollections(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, client.Procedure(
 			ts.Server.RemoveSearchCollection,
-			habitat.NetworkHabitatSearchRemoveCollectionInput{
+			habitat.SearchRemoveCollection_Input{
 				Org: orgDID, Collection: "com.example.post",
 			},
 			&none,
@@ -107,12 +107,12 @@ func TestServer_SearchCollections_AtgrpGroup(t *testing.T) {
 		CreateGroup(t.Context(), atgrp.CreateGroupInput{
 			Handle:  "gardeners",
 			Creator: admin,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+			About:   atgrp_api.About{DisplayName: "Gardeners"},
 		})
 	require.NoError(t, err)
 	query := url.Values{"org": {group.String()}}
 
-	var out habitat.NetworkHabitatSearchListCollectionsOutput
+	var out habitat.SearchListCollections_Output
 	require.Equal(t, http.StatusOK, client.Query(creator.Server.ListSearchCollections, query, &out))
 
 	outsider := newTestServerAs(t, creator, alice, authn.ValidatorMethodServiceAuth)

@@ -13,7 +13,7 @@ import (
 // ResolveSpaces implements network.habitat.relationship.resolveSpaces.
 func (p *PearServer) ResolveSpaces(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params habitat.NetworkHabitatRelationshipResolveSpacesParams
+	var params relationshipResolveSpacesParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to decode query params", err)
 		return
@@ -63,6 +63,6 @@ func (p *PearServer) ResolveSpaces(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(
 		ctx,
 		w,
-		habitat.NetworkHabitatRelationshipResolveSpacesOutput{Spaces: out},
+		habitat.RelationshipResolveSpaces_Output{Spaces: out},
 	)
 }

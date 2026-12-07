@@ -7,14 +7,16 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/db"
-	"github.com/habitat-network/habitat/internal/fgastore"
-	"github.com/habitat-network/habitat/internal/spaces"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	"github.com/openfga/openfga/pkg/tuple"
 	"gorm.io/gorm"
+
+	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/db"
+	"github.com/habitat-network/habitat/internal/fgastore"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 var fgaRelationFromRole = map[habitat_syntax.SpaceRole]string{
@@ -155,10 +157,11 @@ func (s *store) SetUserRelation(
 ) (habitat_syntax.SpaceRecordURI, error) {
 	var uri habitat_syntax.SpaceRecordURI
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		recordBytes, err := spaces.MarshalRecord(habitat.NetworkHabitatRelationshipUserRelation{
-			Subject:   did.String(),
-			Relation:  string(role),
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		recordBytes, err := spaces.MarshalRecord(habitat.RelationshipUserRelation{
+			LexiconTypeID: habitat_syntax.UserRelationCollection.String(),
+			Subject:       did.String(),
+			Relation:      string(role),
+			CreatedAt:     opt.String(time.Now().UTC().Format(time.RFC3339)),
 		})
 		if err != nil {
 			return fmt.Errorf("err marshaling relationship record: %w", err)
@@ -223,11 +226,12 @@ func (s *store) SetSpaceRoleRelation(
 ) (habitat_syntax.SpaceRecordURI, error) {
 	var uri habitat_syntax.SpaceRecordURI
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		recordBytes, err := spaces.MarshalRecord(habitat.NetworkHabitatRelationshipSpaceRelation{
-			Subject:     subject.String(),
-			SubjectRole: string(subjectRole),
-			Relation:    string(objectRole),
-			CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+		recordBytes, err := spaces.MarshalRecord(habitat.RelationshipSpaceRelation{
+			LexiconTypeID: habitat_syntax.SpaceRelationCollection.String(),
+			Subject:       subject.String(),
+			SubjectRole:   string(subjectRole),
+			Relation:      string(objectRole),
+			CreatedAt:     opt.String(time.Now().UTC().Format(time.RFC3339)),
 		})
 		if err != nil {
 			return fmt.Errorf("err marshaling relationship record: %w", err)

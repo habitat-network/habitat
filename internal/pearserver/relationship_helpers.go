@@ -67,8 +67,8 @@ func (p *PearServer) authorizeCanWrite(
 func (p *PearServer) listUserRelationViews(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	params habitat.NetworkHabitatRelationshipListRelationsParams,
-) ([]any, error) {
+	params relationshipListRelationsParams,
+) ([]*habitat.RelationshipListRelations_Output_Relations_Elem, error) {
 	records, err := p.spacesStore.ListRecords(
 		ctx,
 		space,
@@ -78,7 +78,7 @@ func (p *PearServer) listUserRelationViews(
 	if err != nil {
 		return nil, err
 	}
-	views := make([]any, 0, len(records))
+	views := make([]*habitat.RelationshipListRelations_Output_Relations_Elem, 0, len(records))
 	for _, rec := range records {
 		subjectDID, _ := rec.Value["subject"].(string)
 		relation, _ := rec.Value["relation"].(string)
@@ -88,13 +88,15 @@ func (p *PearServer) listUserRelationViews(
 		if params.Relation != "" && relation != params.Relation {
 			continue
 		}
-		views = append(views, habitat.NetworkHabitatRelationshipListRelationsUserRelationView{
-			Uri: habitat_syntax.ConstructSpaceRecordURI(
-				space, rec.Owner, rec.Collection, rec.Rkey,
-			).AtSpace().String(),
-			Subject:  subjectDID,
-			Relation: relation,
-			Object:   space.AtSpace().String(),
+		views = append(views, &habitat.RelationshipListRelations_Output_Relations_Elem{
+			RelationshipListRelations_UserRelationView: &habitat.RelationshipListRelations_UserRelationView{
+				Uri: habitat_syntax.ConstructSpaceRecordURI(
+					space, rec.Owner, rec.Collection, rec.Rkey,
+				).AtSpace().String(),
+				Subject:  subjectDID,
+				Relation: relation,
+				Object:   space.AtSpace().String(),
+			},
 		})
 	}
 	return views, nil
@@ -105,8 +107,8 @@ func (p *PearServer) listUserRelationViews(
 func (p *PearServer) listSpaceRelationViews(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	params habitat.NetworkHabitatRelationshipListRelationsParams,
-) ([]any, error) {
+	params relationshipListRelationsParams,
+) ([]*habitat.RelationshipListRelations_Output_Relations_Elem, error) {
 	records, err := p.spacesStore.ListRecords(
 		ctx,
 		space,
@@ -116,7 +118,7 @@ func (p *PearServer) listSpaceRelationViews(
 	if err != nil {
 		return nil, err
 	}
-	views := make([]any, 0, len(records))
+	views := make([]*habitat.RelationshipListRelations_Output_Relations_Elem, 0, len(records))
 	for _, rec := range records {
 		subject, _ := rec.Value["subject"].(string)
 		subjectRole, _ := rec.Value["subjectRole"].(string)
@@ -129,14 +131,16 @@ func (p *PearServer) listSpaceRelationViews(
 		if params.Relation != "" && relation != params.Relation {
 			continue
 		}
-		views = append(views, habitat.NetworkHabitatRelationshipListRelationsSpaceRelationView{
-			Uri: habitat_syntax.ConstructSpaceRecordURI(
-				space, rec.Owner, rec.Collection, rec.Rkey,
-			).AtSpace().String(),
-			Subject:     subject,
-			SubjectRole: subjectRole,
-			Relation:    relation,
-			Object:      space.AtSpace().String(),
+		views = append(views, &habitat.RelationshipListRelations_Output_Relations_Elem{
+			RelationshipListRelations_SpaceRelationView: &habitat.RelationshipListRelations_SpaceRelationView{
+				Uri: habitat_syntax.ConstructSpaceRecordURI(
+					space, rec.Owner, rec.Collection, rec.Rkey,
+				).AtSpace().String(),
+				Subject:     subject,
+				SubjectRole: subjectRole,
+				Relation:    relation,
+				Object:      space.AtSpace().String(),
+			},
 		})
 	}
 	return views, nil

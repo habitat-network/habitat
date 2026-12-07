@@ -10,6 +10,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/llmgateway"
+	"github.com/habitat-network/habitat/internal/opt"
 )
 
 // UpdateLlmConnection implements network.habitat.llm.updateConnection.
@@ -22,7 +23,7 @@ func (p *PearServer) UpdateLlmConnection(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var input habitat.NetworkHabitatLlmUpdateConnectionInput
+	var input habitat.LlmUpdateConnection_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
@@ -46,18 +47,18 @@ func (p *PearServer) UpdateLlmConnection(w http.ResponseWriter, r *http.Request)
 	}
 
 	var update llmgateway.ConnectionUpdate
-	if input.Description != "" {
-		update.Description = &input.Description
+	if opt.Val(input.Description) != "" {
+		update.Description = input.Description
 	}
-	if input.Model != "" {
-		update.Model = &input.Model
+	if opt.Val(input.Model) != "" {
+		update.Model = input.Model
 	}
-	if input.BaseUrl != "" {
-		update.BaseURL = &input.BaseUrl
+	if opt.Val(input.BaseUrl) != "" {
+		update.BaseURL = input.BaseUrl
 	}
-	if input.ApiKey != "" {
-		update.APIKey = &input.ApiKey
-	} else if input.ClearApiKey {
+	if opt.Val(input.ApiKey) != "" {
+		update.APIKey = input.ApiKey
+	} else if opt.Val(input.ClearApiKey) {
 		empty := ""
 		update.APIKey = &empty
 	}
@@ -73,7 +74,7 @@ func (p *PearServer) UpdateLlmConnection(w http.ResponseWriter, r *http.Request)
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update llm connection: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatLlmUpdateConnectionOutput{
-		Connection: llmConnectionToAPI(conn),
+	httpx.WriteJSON(ctx, w, habitat.LlmUpdateConnection_Output{
+		Connection: new(llmConnectionToAPI(conn)),
 	})
 }

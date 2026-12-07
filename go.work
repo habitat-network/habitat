@@ -5,7 +5,6 @@ use (
 	./cmd/didgen
 	./cmd/jwttool
 	./cmd/keygen
-	./cmd/lexgen
 	./cmd/pear
 	./integration
 )

@@ -8,13 +8,14 @@ import (
 	"net/url"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -45,7 +46,7 @@ func TestServer_Space(t *testing.T) {
 
 	t.Run("create space", func(t *testing.T) {
 		t.Run("creates a space with an auto key", func(t *testing.T) {
-			var output comatproto.ComAtprotoSpaceCreateSpaceOutput
+			var output comatproto.SpaceCreateSpace_Output
 			code := client.Procedure(
 				ts.Server.CreateSpace,
 				relationSpaceInput("network.habitat.group", ""),
@@ -91,9 +92,9 @@ func TestServer_Space(t *testing.T) {
 			var out struct{}
 			code := client.Procedure(
 				ts.Server.PutMembers,
-				comatproto.ComAtprotoMemberspacePutMembersInput{
+				comatproto.MemberspacePutMembers_Input{
 					Space: uri.String(),
-					Members: []comatproto.ComAtprotoMemberspaceDefsMember{
+					Members: []*comatproto.MemberspaceDefs_Member{
 						{Did: "did:plc:alice", Read: true, Write: true},
 					},
 				},
@@ -111,9 +112,9 @@ func TestServer_Space(t *testing.T) {
 			var apiErr atclient.ErrorBody
 			code := client.Procedure(
 				ts.Server.PutMembers,
-				comatproto.ComAtprotoMemberspacePutMembersInput{
+				comatproto.MemberspacePutMembers_Input{
 					Space: uri.String(),
-					Members: []comatproto.ComAtprotoMemberspaceDefsMember{
+					Members: []*comatproto.MemberspaceDefs_Member{
 						{Did: "did:plc:alice", Read: true, Write: true},
 					},
 				},
@@ -131,7 +132,7 @@ func TestServer_Space(t *testing.T) {
 			var out struct{}
 			code := client.Procedure(
 				ts.Server.RemoveMembers,
-				comatproto.ComAtprotoMemberspaceRemoveMembersInput{
+				comatproto.MemberspaceRemoveMembers_Input{
 					Space: uri.String(),
 					Dids:  []string{"did:plc:alice"},
 				},
@@ -153,7 +154,7 @@ func TestServer_Space(t *testing.T) {
 			var out struct{}
 			code := client.Procedure(
 				ts.Server.RemoveMembers,
-				comatproto.ComAtprotoMemberspaceRemoveMembersInput{
+				comatproto.MemberspaceRemoveMembers_Input{
 					Space: uri.String(),
 					Dids:  []string{owner.String()},
 				},
@@ -167,7 +168,7 @@ func TestServer_Space(t *testing.T) {
 			err := ts.MemberManager.AddMember(t.Context(), uri, alice)
 			require.NoError(t, err)
 
-			var output comatproto.ComAtprotoMemberspaceListMembersOutput
+			var output comatproto.MemberspaceListMembers_Output
 			code := client.Query(
 				ts.Server.ListMembers,
 				url.Values{"space": []string{uri.String()}},
@@ -191,11 +192,11 @@ func TestServer_Space(t *testing.T) {
 		// records they wrote.
 		coll := syntax.NSID("network.habitat.note")
 
-		var createOutput comatproto.ComAtprotoSpaceCreateSpaceOutput
+		var createOutput comatproto.SpaceCreateSpace_Output
 		createCode := client.Procedure(
 			ts.Server.CreateSpace,
-			comatproto.ComAtprotoSpaceCreateSpaceInput{
-				SpaceType: "network.habitat.group", Skey: "lifecycle-shared",
+			createSpaceInput{
+				SpaceType: "network.habitat.group", Skey: opt.String("lifecycle-shared"),
 				// AddMember below needs a memberspace.
 				Policy: map[string]any{"$type": spaces.PolicyMemberSpace},
 			},
@@ -225,9 +226,9 @@ func TestServer_Space(t *testing.T) {
 		var addOut struct{}
 		addCode := client.Procedure(
 			ts.Server.PutMembers,
-			comatproto.ComAtprotoMemberspacePutMembersInput{
+			comatproto.MemberspacePutMembers_Input{
 				Space: uri.String(),
-				Members: []comatproto.ComAtprotoMemberspaceDefsMember{
+				Members: []*comatproto.MemberspaceDefs_Member{
 					{Did: alice.String(), Read: true, Write: true},
 				},
 			},
@@ -259,7 +260,7 @@ func TestServer_Space(t *testing.T) {
 		var removeOut struct{}
 		removeCode := client.Procedure(
 			ts.Server.RemoveMembers,
-			comatproto.ComAtprotoMemberspaceRemoveMembersInput{
+			comatproto.MemberspaceRemoveMembers_Input{
 				Space: uri.String(),
 				Dids:  []string{alice.String()},
 			},
@@ -294,7 +295,7 @@ func TestServer_Space(t *testing.T) {
 			var out struct{}
 			code := client.Procedure(
 				ts.Server.DeleteSpace,
-				comatproto.ComAtprotoSpaceDeleteSpaceInput{Space: uri.String()},
+				comatproto.SpaceDeleteSpace_Input{Space: uri.String()},
 				&out,
 			)
 			require.Equal(t, http.StatusOK, code)
@@ -308,7 +309,7 @@ func TestServer_Space(t *testing.T) {
 			var apiErr atclient.ErrorBody
 			code := client.Procedure(
 				ts.Server.DeleteSpace,
-				comatproto.ComAtprotoSpaceDeleteSpaceInput{Space: uri.String()},
+				comatproto.SpaceDeleteSpace_Input{Space: uri.String()},
 				&apiErr,
 			)
 			require.Equal(t, http.StatusBadRequest, code)
@@ -488,10 +489,10 @@ func TestServer_SpacePolicy(t *testing.T) {
 // relationspace policy.
 func relationSpaceInput(
 	spaceType, skey string,
-) comatproto.ComAtprotoSpaceCreateSpaceInput {
-	return comatproto.ComAtprotoSpaceCreateSpaceInput{
+) createSpaceInput {
+	return createSpaceInput{
 		SpaceType: spaceType,
-		Skey:      skey,
+		Skey:      opt.String(skey),
 		Policy:    map[string]any{"$type": spaces.PolicyRelationSpace},
 	}
 }

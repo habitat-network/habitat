@@ -20,7 +20,7 @@ type Groups interface {
 	// IsMember reports whether actor is a confirmed member of group.
 	IsMember(ctx context.Context, group, actor syntax.DID) (bool, error)
 	// About returns the group's public profile.
-	About(ctx context.Context, group syntax.DID) (atgrp_api.OrgAtgrpAbout, error)
+	About(ctx context.Context, group syntax.DID) (atgrp_api.About, error)
 	// AuthorizeGroupScopes returns the requested scopes that actor's roles
 	// hold in group.
 	AuthorizeGroupScopes(

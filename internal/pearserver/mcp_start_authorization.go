@@ -9,6 +9,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/opt"
 )
 
 // StartAuthorization implements network.habitat.mcp.startAuthorization.
@@ -21,7 +22,7 @@ func (p *PearServer) StartAuthorization(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var input habitat.NetworkHabitatMcpStartAuthorizationInput
+	var input habitat.McpStartAuthorization_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
@@ -44,8 +45,14 @@ func (p *PearServer) StartAuthorization(w http.ResponseWriter, r *http.Request) 
 	name := mcpgateway.ServerName(input.Id)
 	var authorizationURL string
 	var err error
-	if input.Token != "" {
-		err = p.mcpGatewayStore.ConnectWithToken(ctx, credInfo.Subject, org, name, input.Token)
+	if opt.Val(input.Token) != "" {
+		err = p.mcpGatewayStore.ConnectWithToken(
+			ctx,
+			credInfo.Subject,
+			org,
+			name,
+			opt.Val(input.Token),
+		)
 	} else {
 		authorizationURL, err = p.mcpGatewayStore.StartAuthorization(
 			ctx, credInfo.Subject, org, name,
@@ -62,7 +69,7 @@ func (p *PearServer) StartAuthorization(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatMcpStartAuthorizationOutput{
-		AuthorizationUrl: authorizationURL,
+	httpx.WriteJSON(ctx, w, habitat.McpStartAuthorization_Output{
+		AuthorizationUrl: opt.String(authorizationURL),
 	})
 }

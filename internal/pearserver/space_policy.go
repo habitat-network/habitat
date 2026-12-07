@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
+
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -34,11 +36,11 @@ func writePolicyError(ctx context.Context, w http.ResponseWriter, err error) boo
 
 // marshalPolicyInput re-encodes a generated input's policy union (an untyped
 // value) so [spaces.ParsePolicy] can validate it. A missing policy is an error.
-func marshalPolicyInput(policy any) (json.RawMessage, error) {
-	if policy == nil {
+func marshalPolicyInput(policy json.RawMessage) (json.RawMessage, error) {
+	if len(policy) == 0 || string(policy) == "null" {
 		return nil, errors.New("missing policy")
 	}
-	return json.Marshal(policy)
+	return policy, nil
 }
 
 // UpdateSpace implements com.atproto.space.updateSpace: it replaces the
@@ -49,7 +51,7 @@ func marshalPolicyInput(policy any) (json.RawMessage, error) {
 // migration to another policy does not discard them.
 func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input comatproto.ComAtprotoSpaceUpdateSpaceInput
+	var input recordwire.SpaceUpdateSpaceInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -99,7 +101,7 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 // GetSpace implements com.atproto.space.getSpace.
 func (p *PearServer) GetSpace(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoSpaceGetSpaceParams
+	var params spaceGetSpaceParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -125,8 +127,14 @@ func (p *PearServer) GetSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("get space: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceGetSpaceOutput{
-		Space: spaceURI.AtSpace().String(), Policy: policy,
+	// The generated policy union only holds the com.atproto policies, so
+	// the policy is written as stored, with its own $type.
+	httpx.WriteJSON(ctx, w, struct {
+		comatproto.SpaceGetSpace_Output
+		Policy spaces.Policy `json:"policy"`
+	}{
+		SpaceGetSpace_Output: comatproto.SpaceGetSpace_Output{Space: spaceURI.AtSpace().String()},
+		Policy:               policy,
 	})
 }
 

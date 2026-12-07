@@ -6,9 +6,9 @@ import (
 	"context"
 	"encoding/json"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -31,7 +31,7 @@ func (Policy) Parse(json.RawMessage) (spacepolicy.Config, error) { return Config
 
 // Config is a personalspace policy object. It has no fields.
 type Config struct {
-	Lexicon comatproto.ComAtprotoPersonalspacePolicyMain
+	Lexicon comatproto.PersonalspacePolicy
 }
 
 // Type implements [spacepolicy.Config].
@@ -52,4 +52,8 @@ func (Config) Readers(
 }
 
 // MarshalJSON implements [spacepolicy.Config].
-func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
+func (c Config) MarshalJSON() ([]byte, error) {
+	lexicon := c.Lexicon
+	lexicon.LexiconTypeID = Type.String()
+	return json.Marshal(lexicon)
+}

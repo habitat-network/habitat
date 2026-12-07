@@ -4,15 +4,16 @@ import (
 	"net/http"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	clientmetadata_testutil "github.com/habitat-network/habitat/internal/clientmetadata/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -61,10 +62,10 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 			var apiErr atclient.ErrorBody
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.AuthorizeSpaceSync,
-				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				comatproto.SpaceAuthorizeSpaceSync_Input{
 					Space:           uri.String(),
 					CredentialKey:   credentialKid(t),
-					DelegationToken: token,
+					DelegationToken: opt.String(token),
 				},
 				&apiErr,
 			)
@@ -85,7 +86,7 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		request := func(in comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput, out any) int {
+		request := func(in comatproto.SpaceAuthorizeSpaceSync_Input, out any) int {
 			return httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.AuthorizeSpaceSync, in, out,
 			)
@@ -93,11 +94,11 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 
 		t.Run("credential is bound to credentialKid", func(t *testing.T) {
 			kid := credentialKid(t)
-			var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
-			code := request(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+			var out comatproto.SpaceAuthorizeSpaceSync_Output
+			code := request(comatproto.SpaceAuthorizeSpaceSync_Input{
 				Space:           uri.String(),
 				CredentialKey:   kid,
-				DelegationToken: delegationToken(t, ts, owner, uri),
+				DelegationToken: opt.String(delegationToken(t, ts, owner, uri)),
 			}, &out)
 			require.Equal(t, http.StatusOK, code)
 			claims := jwt.MapClaims{}
@@ -108,9 +109,9 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 
 		t.Run("missing credentialKid is rejected", func(t *testing.T) {
 			var apiErr atclient.ErrorBody
-			code := request(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+			code := request(comatproto.SpaceAuthorizeSpaceSync_Input{
 				Space:           uri.String(),
-				DelegationToken: delegationToken(t, ts, owner, uri),
+				DelegationToken: opt.String(delegationToken(t, ts, owner, uri)),
 			}, &apiErr)
 			require.Equal(t, http.StatusBadRequest, code)
 			require.Equal(t, "InvalidRequest", apiErr.Name)
@@ -122,10 +123,10 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 			pub, err := k256.PublicKey()
 			require.NoError(t, err)
 			var apiErr atclient.ErrorBody
-			code := request(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+			code := request(comatproto.SpaceAuthorizeSpaceSync_Input{
 				Space:           uri.String(),
 				CredentialKey:   pub.DIDKey(),
-				DelegationToken: delegationToken(t, ts, owner, uri),
+				DelegationToken: opt.String(delegationToken(t, ts, owner, uri)),
 			}, &apiErr)
 			require.Equal(t, http.StatusBadRequest, code)
 			require.Equal(t, "InvalidRequest", apiErr.Name)
@@ -134,7 +135,7 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 		t.Run("no delegation token answers SpaceNotFound", func(t *testing.T) {
 			// Habitat has no public spaces.
 			var apiErr atclient.ErrorBody
-			code := request(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+			code := request(comatproto.SpaceAuthorizeSpaceSync_Input{
 				Space: uri.String(), CredentialKey: credentialKid(t),
 			}, &apiErr)
 			require.Equal(t, http.StatusBadRequest, code)
@@ -143,10 +144,10 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 
 		t.Run("bad delegation token is rejected", func(t *testing.T) {
 			var apiErr atclient.ErrorBody
-			code := request(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+			code := request(comatproto.SpaceAuthorizeSpaceSync_Input{
 				Space:           uri.String(),
 				CredentialKey:   credentialKid(t),
-				DelegationToken: "not-a-jwt",
+				DelegationToken: opt.String("not-a-jwt"),
 			}, &apiErr)
 			require.Equal(t, http.StatusBadRequest, code)
 			require.Equal(t, "InvalidDelegationToken", apiErr.Name)
@@ -155,10 +156,10 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 		t.Run("delegation token for another space is rejected", func(t *testing.T) {
 			other := habitat_syntax.ConstructSpaceURI(owner, groupTp, "other")
 			var apiErr atclient.ErrorBody
-			code := request(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+			code := request(comatproto.SpaceAuthorizeSpaceSync_Input{
 				Space:           uri.String(),
 				CredentialKey:   credentialKid(t),
-				DelegationToken: delegationToken(t, ts, owner, other),
+				DelegationToken: opt.String(delegationToken(t, ts, owner, other)),
 			}, &apiErr)
 			require.Equal(t, http.StatusBadRequest, code)
 			require.Equal(t, "InvalidDelegationToken", apiErr.Name)
@@ -166,10 +167,12 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 
 		t.Run("user without access is rejected", func(t *testing.T) {
 			var apiErr atclient.ErrorBody
-			code := request(comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
-				Space:           uri.String(),
-				CredentialKey:   credentialKid(t),
-				DelegationToken: delegationToken(t, ts, "did:web:stranger.example", uri),
+			code := request(comatproto.SpaceAuthorizeSpaceSync_Input{
+				Space:         uri.String(),
+				CredentialKey: credentialKid(t),
+				DelegationToken: opt.String(
+					delegationToken(t, ts, "did:web:stranger.example", uri),
+				),
 			}, &apiErr)
 			require.Equal(t, http.StatusBadRequest, code)
 			require.Equal(t, "AccountNotAuthorized", apiErr.Name)
@@ -186,14 +189,14 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 				nil,
 			)
 
-			var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
+			var out comatproto.SpaceAuthorizeSpaceSync_Output
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.AuthorizeSpaceSync,
-				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				comatproto.SpaceAuthorizeSpaceSync_Input{
 					Space:             uri.String(),
 					CredentialKey:     credentialKid(t),
-					DelegationToken:   delegationToken(t, ts, owner, uri),
-					ClientAttestation: attestation,
+					DelegationToken:   opt.String(delegationToken(t, ts, owner, uri)),
+					ClientAttestation: opt.String(attestation),
 				},
 				&out,
 			)
@@ -224,7 +227,7 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 			var apiErr atclient.ErrorBody
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.AuthorizeSpaceSync,
-				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				comatproto.SpaceAuthorizeSpaceSync_Input{
 					Space:         uri.String(),
 					CredentialKey: credentialKid(t),
 				},
@@ -242,13 +245,13 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 				org,
 				nil,
 			)
-			var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
+			var out comatproto.SpaceAuthorizeSpaceSync_Output
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.AuthorizeSpaceSync,
-				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				comatproto.SpaceAuthorizeSpaceSync_Input{
 					Space:             uri.String(),
 					CredentialKey:     credentialKid(t),
-					ClientAttestation: attestation,
+					ClientAttestation: opt.String(attestation),
 				},
 				&out,
 			)
@@ -269,10 +272,10 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 			var apiErr atclient.ErrorBody
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.AuthorizeSpaceSync,
-				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				comatproto.SpaceAuthorizeSpaceSync_Input{
 					Space:             uri.String(),
 					CredentialKey:     credentialKid(t),
-					ClientAttestation: attestation,
+					ClientAttestation: opt.String(attestation),
 				},
 				&apiErr,
 			)
@@ -284,10 +287,10 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 			var apiErr atclient.ErrorBody
 			code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 				ts.Server.AuthorizeSpaceSync,
-				comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				comatproto.SpaceAuthorizeSpaceSync_Input{
 					Space:             uri.String(),
 					CredentialKey:     credentialKid(t),
-					ClientAttestation: "not-a-jwt",
+					ClientAttestation: opt.String("not-a-jwt"),
 				},
 				&apiErr,
 			)

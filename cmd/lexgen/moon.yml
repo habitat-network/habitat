@@ -1,8 +1,0 @@
-tasks:
-  build:
-    deps: []
-    options:
-      mergeDeps: replace
-  start:
-    options:
-      runFromWorkspaceRoot: true

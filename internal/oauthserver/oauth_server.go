@@ -18,6 +18,13 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/gorilla/sessions"
+	"github.com/ory/fosite"
+	"github.com/ory/fosite/compose"
+	"github.com/ory/fosite/handler/oauth2"
+	"github.com/ory/fosite/token/hmac"
+	"go.opentelemetry.io/otel/metric"
+	"gorm.io/gorm"
+
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
@@ -25,13 +32,8 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/scope"
-	"github.com/ory/fosite"
-	"github.com/ory/fosite/compose"
-	"github.com/ory/fosite/handler/oauth2"
-	"github.com/ory/fosite/token/hmac"
-	"go.opentelemetry.io/otel/metric"
-	"gorm.io/gorm"
 )
 
 const (
@@ -1037,8 +1039,8 @@ func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var output habitat.NetworkHabitatListConnectedAppsOutput
-	output.Apps = make([]habitat.NetworkHabitatListConnectedAppsApp, 0, len(rows))
+	var output habitat.ListConnectedApps_Output
+	output.Apps = make([]*habitat.ListConnectedApps_App, 0, len(rows))
 	for _, row := range rows {
 		fositeClient, err := o.storage.GetClient(ctx, row.ClientID)
 		if err != nil {
@@ -1054,12 +1056,12 @@ func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) 
 		}
 
 		c, _ := fositeClient.(clientDisplay)
-		output.Apps = append(output.Apps, habitat.NetworkHabitatListConnectedAppsApp{
+		output.Apps = append(output.Apps, &habitat.ListConnectedApps_App{
 			ClientID:  row.ClientID,
 			ClientUri: c.displayURI(),
 			LastUsed:  row.UpdatedAt.Format(time.RFC3339Nano),
 			Name:      c.displayName(),
-			LogoUri:   c.logoURI(),
+			LogoUri:   opt.String(c.logoURI()),
 		})
 	}
 	httpx.WriteJSON(ctx, w, output)

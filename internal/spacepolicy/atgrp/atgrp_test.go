@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -52,10 +53,10 @@ func TestParse(t *testing.T) {
 	require.NoError(t, err)
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	// The generated lexicon types tag each grant with its $type.
+	// Only the policy carries a $type: it is an open union member.
 	require.JSONEq(t, `{
 		"$type":"org.atgrp.policy","publicRead":true,"unlisted":true,
-		"grants":[{"$type":"org.atgrp.policy#grant","role":"member","read":true,"write":true,
+		"grants":[{"role":"member","read":true,"write":true,
 			"permissions":["space:*?manage=delete"]}]
 	}`, string(raw))
 
@@ -138,7 +139,7 @@ func TestType(t *testing.T) {
 
 func TestReadersFollowsPublicRead(t *testing.T) {
 	for _, public := range []bool{true, false} {
-		cfg := atgrp.Config{Lexicon: atgrp_api.OrgAtgrpPolicyMain{PublicRead: public}}
+		cfg := atgrp.Config{Lexicon: atgrp_api.Policy{PublicRead: opt.NonZero(public)}}
 		got, err := cfg.Readers(t.Context(), space)
 		require.NoError(t, err)
 		require.Equal(t, spacepolicy.Audience{Public: public}, got)

@@ -43,6 +43,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -213,11 +214,14 @@ func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
 		if *cursor > next {
 			// Like Jetstream: a cursor from the future (another host's, say)
 			// starts at the live tip, after saying so.
-			frame, err := messageFrame(habitat.NetworkHabitatSpaceSubscribeInfo{
-				Name: "FutureCursor",
-				Message: fmt.Sprintf(
-					"cursor %d is beyond the next seq %d; starting at the live tip",
-					*cursor, next),
+			frame, err := messageFrame(infoPayload{
+				LexiconTypeID: infoType,
+				SpaceSubscribe_Info: habitat.SpaceSubscribe_Info{
+					Name: "FutureCursor",
+					Message: opt.String(fmt.Sprintf(
+						"cursor %d is beyond the next seq %d; starting at the live tip",
+						*cursor, next)),
+				},
 			})
 			if err != nil {
 				return err
@@ -404,13 +408,35 @@ func eventFrame(event spaces.Event) ([]byte, error) {
 	return messageFrame(payload)
 }
 
+const (
+	commitType       = "network.habitat.space.subscribe#commit"
+	spaceDeletedType = "network.habitat.space.subscribe#spaceDeleted"
+	infoType         = "network.habitat.space.subscribe#info"
+)
+
+// commitPayload is a #commit message. The lexicon's record is unknown, which
+// indigo's lexgen types as a LexiconTypeDecoder that only holds registered
+// record types, so the record value is carried as-is.
+type commitPayload struct {
+	habitat.SpaceSubscribe_Commit
+	Record map[string]any `json:"record,omitempty"`
+}
+
+// infoPayload is an #info message. lexgen gives #info no $type field because
+// no union in the lexicon names it.
+type infoPayload struct {
+	LexiconTypeID string `json:"$type"`
+	habitat.SpaceSubscribe_Info
+}
+
 func eventObject(event spaces.Event) (any, error) {
 	switch e := event.(type) {
 	case spaces.CommitEvent:
-		payload := habitat.NetworkHabitatSpaceSubscribeCommit{
-			Seq:   int64(e.Seq),
-			Space: e.Space.AtSpace().String(),
-			Did:   e.Repo.String(),
+		payload := commitPayload{SpaceSubscribe_Commit: habitat.SpaceSubscribe_Commit{
+			LexiconTypeID: commitType,
+			Seq:           int64(e.Seq),
+			Space:         e.Space.AtSpace().String(),
+			Did:           e.Repo.String(),
 			Uri: habitat_syntax.ConstructSpaceRecordURI(
 				e.Space, e.Repo, e.Collection, e.Rkey).AtSpace().String(),
 			Time:       wireTime(e.Time),
@@ -418,24 +444,25 @@ func eventObject(event spaces.Event) (any, error) {
 			Operation:  string(e.Operation),
 			Collection: e.Collection.String(),
 			Rkey:       e.Rkey.String(),
-		}
+		}}
 		if e.Operation != spaces.WriteDelete {
 			payload.Record = e.Value
-			payload.Cid = e.Cid.String()
+			payload.Cid = opt.String(e.Cid.String())
 		}
 		return payload, nil
 	case spaces.SpaceDeletedEvent:
-		return habitat.NetworkHabitatSpaceSubscribeSpaceDeleted{
-			Seq:   int64(e.Seq),
-			Space: e.Space.AtSpace().String(),
-			Time:  wireTime(e.Time),
+		return habitat.SpaceSubscribe_SpaceDeleted{
+			LexiconTypeID: spaceDeletedType,
+			Seq:           int64(e.Seq),
+			Space:         e.Space.AtSpace().String(),
+			Time:          wireTime(e.Time),
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown event %T", event)
 	}
 }
 
-// messageFrame wraps a payload, whose MarshalJSON sets its $type, in an
+// messageFrame wraps a payload, which carries its $type, in an
 // xrpc.v1.json message frame.
 func messageFrame(payload any) ([]byte, error) {
 	frame, err := json.Marshal(struct {

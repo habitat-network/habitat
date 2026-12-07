@@ -22,7 +22,7 @@ func (p *PearServer) RemoveLlmConnection(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var input habitat.NetworkHabitatLlmRemoveConnectionInput
+	var input habitat.LlmRemoveConnection_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return

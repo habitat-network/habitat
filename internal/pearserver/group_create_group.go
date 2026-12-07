@@ -28,7 +28,7 @@ func (p *PearServer) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var input habitat.NetworkHabitatGroupCreateGroupInput
+	var input habitat.GroupCreateGroup_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -39,7 +39,7 @@ func (p *PearServer) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	group, err := p.provisioner.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  input.Handle,
 		Creator: credInfo.Subject,
-		About: atgrp_api.OrgAtgrpAbout{
+		About: atgrp_api.About{
 			DisplayName: input.DisplayName,
 			Description: input.Description,
 		},
@@ -52,6 +52,6 @@ func (p *PearServer) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httpx.WriteServerError(ctx, w, fmt.Errorf("create group: %w", err))
 	default:
-		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatGroupCreateGroupOutput{Group: group.String()})
+		httpx.WriteJSON(ctx, w, habitat.GroupCreateGroup_Output{Group: group.String()})
 	}
 }

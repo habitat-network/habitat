@@ -5,11 +5,12 @@ import (
 	"net/url"
 	"testing"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -26,44 +27,41 @@ func TestServer_ApplyWrites(t *testing.T) {
 	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
 	client := httpx_testutil.NewTestXRPCClient(t)
 
-	apply := func(writes ...any) (int, comatproto.ComAtprotoSpaceApplyWritesOutput) {
-		var out comatproto.ComAtprotoSpaceApplyWritesOutput
+	apply := func(writes ...map[string]any) (int, comatproto.SpaceApplyWrites_Output) {
+		var out comatproto.SpaceApplyWrites_Output
 		code := client.Procedure(ts.Server.ApplyWrites,
-			comatproto.ComAtprotoSpaceApplyWritesInput{
-				Space: uri.String(), Repo: "did:plc:owner", Writes: writes,
-			}, &out)
+			map[string]any{"space": uri.String(), "repo": "did:plc:owner", "writes": writes}, &out)
 		return code, out
+	}
+	write := func(kind, rkey string, value map[string]any) map[string]any {
+		w := map[string]any{
+			"$type":      "com.atproto.space.applyWrites#" + kind,
+			"collection": "network.habitat.note",
+		}
+		if rkey != "" {
+			w["rkey"] = rkey
+		}
+		if value != nil {
+			w["value"] = value
+		}
+		return w
 	}
 
 	t.Run("applies a batch and returns typed results", func(t *testing.T) {
 		code, out := apply(
-			comatproto.ComAtprotoSpaceApplyWritesCreate{
-				Collection: "network.habitat.note", Rkey: "a",
-				Value: map[string]any{"text": "one"},
-			},
-			comatproto.ComAtprotoSpaceApplyWritesCreate{
-				Collection: "network.habitat.note", Rkey: "b",
-				Value: map[string]any{"text": "two"},
-			},
-			comatproto.ComAtprotoSpaceApplyWritesUpdate{
-				Collection: "network.habitat.note", Rkey: "a",
-				Value: map[string]any{"text": "uno"},
-			},
-			comatproto.ComAtprotoSpaceApplyWritesDelete{
-				Collection: "network.habitat.note", Rkey: "b",
-			},
+			write("create", "a", map[string]any{"text": "one"}),
+			write("create", "b", map[string]any{"text": "two"}),
+			write("update", "a", map[string]any{"text": "uno"}),
+			write("delete", "b", nil),
 		)
 		require.Equal(t, http.StatusOK, code)
 		require.Len(t, out.Results, 4)
-		first, ok := out.Results[0].(map[string]any)
-		require.True(t, ok)
-		require.Equal(t, "com.atproto.space.applyWrites#createResult", first["$type"])
-		require.Contains(t, first["uri"], "/network.habitat.note/a")
-		last, ok := out.Results[3].(map[string]any)
-		require.True(t, ok)
-		require.Equal(t, "com.atproto.space.applyWrites#deleteResult", last["$type"])
+		first := out.Results[0].SpaceApplyWrites_CreateResult
+		require.NotNil(t, first)
+		require.Contains(t, first.Uri, "/network.habitat.note/a")
+		require.NotNil(t, out.Results[3].SpaceApplyWrites_DeleteResult)
 
-		var got comatproto.ComAtprotoSpaceGetRecordOutput
+		var got recordwire.SpaceGetRecordOutput
 		code = client.Query(ts.Server.GetRecord, url.Values{
 			"space": {uri.String()}, "collection": {"network.habitat.note"},
 			"rkey": {"a"}, "repo": {"did:plc:owner"},
@@ -73,10 +71,7 @@ func TestServer_ApplyWrites(t *testing.T) {
 	})
 
 	t.Run("rejects creating an existing record", func(t *testing.T) {
-		create := comatproto.ComAtprotoSpaceApplyWritesCreate{
-			Collection: "network.habitat.note", Rkey: "dup",
-			Value: map[string]any{"text": "x"},
-		}
+		create := write("create", "dup", map[string]any{"text": "x"})
 		code, _ := apply(create)
 		require.Equal(t, http.StatusOK, code)
 		code, _ = apply(create)
@@ -84,10 +79,7 @@ func TestServer_ApplyWrites(t *testing.T) {
 	})
 
 	t.Run("rejects updating a missing record", func(t *testing.T) {
-		code, _ := apply(comatproto.ComAtprotoSpaceApplyWritesUpdate{
-			Collection: "network.habitat.note", Rkey: "missing",
-			Value: map[string]any{"text": "x"},
-		})
+		code, _ := apply(write("update", "missing", map[string]any{"text": "x"}))
 		require.Equal(t, http.StatusNotFound, code)
 	})
 
@@ -96,17 +88,16 @@ func TestServer_ApplyWrites(t *testing.T) {
 			map[string]any{"$type": "bogus#nope", "collection": "network.habitat.note"},
 		)
 		require.Equal(t, http.StatusBadRequest, code)
-		code, _ = apply(
-			comatproto.ComAtprotoSpaceApplyWritesDelete{Collection: "network.habitat.note"},
-		)
+		code, _ = apply(write("delete", "", nil))
 		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("rejects writing to another repo", func(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(ts.Server.ApplyWrites,
-			comatproto.ComAtprotoSpaceApplyWritesInput{
-				Space: uri.String(), Repo: "did:plc:alice", Writes: []interface{}{},
+			comatproto.SpaceApplyWrites_Input{
+				Space: uri.String(), Repo: "did:plc:alice",
+				Writes: []*comatproto.SpaceApplyWrites_Input_Writes_Elem{},
 			}, &out)
 		require.Equal(t, http.StatusBadRequest, code)
 	})

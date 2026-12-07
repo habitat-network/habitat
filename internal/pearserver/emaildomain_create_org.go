@@ -25,7 +25,7 @@ import (
 // can ever sign in to the org, and the first such sign-in becomes admin.
 func (p *PearServer) CreateEmailDomainOrg(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input habitat.NetworkHabitatEmaildomainCreateOrgInput
+	var input habitat.EmaildomainCreateOrg_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
@@ -60,7 +60,7 @@ func (p *PearServer) CreateEmailDomainOrg(w http.ResponseWriter, r *http.Request
 		httpx.WriteServerError(ctx, w, err)
 	default:
 		httpx.WriteJSON(
-			ctx, w, habitat.NetworkHabitatEmaildomainCreateOrgOutput{Org: org.String()},
+			ctx, w, habitat.EmaildomainCreateOrg_Output{Org: org.String()},
 		)
 	}
 }
@@ -76,7 +76,7 @@ func (p *PearServer) createEmailDomainOrg(
 		var err error
 		org, err = p.provisioner.WithTx(tx).CreateGroup(ctx, atgrp.CreateGroupInput{
 			Handle: handle,
-			About:  atgrp_api.OrgAtgrpAbout{DisplayName: handle},
+			About:  atgrp_api.About{DisplayName: handle},
 		})
 		if err != nil {
 			return err

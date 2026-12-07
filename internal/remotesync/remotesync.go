@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -42,8 +43,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpsig"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -396,7 +397,7 @@ func (r *repoReader) fetch(
 		if commit != nil {
 			head = commit
 		}
-		if page.Cursor == "" || len(page.Ops) == 0 {
+		if opt.Val(page.Cursor) == "" || len(page.Ops) == 0 {
 			break
 		}
 	}
@@ -418,8 +419,8 @@ func (r *repoReader) fetch(
 func (r *repoReader) listRepoOps(
 	ctx context.Context,
 	since syntax.TID,
-) (comatproto.ComAtprotoSpaceListRepoOpsOutput, *spacecommit.Commit, error) {
-	var out comatproto.ComAtprotoSpaceListRepoOpsOutput
+) (listRepoOpsPage, *spacecommit.Commit, error) {
+	var out listRepoOpsPage
 	q := url.Values{"limit": {strconv.Itoa(pageSize)}}
 	if since != "" {
 		q.Set("since", since.String())
@@ -432,7 +433,10 @@ func (r *repoReader) listRepoOps(
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, nil, fmt.Errorf("decode list repo ops: %w", err)
 	}
-	commit := spacecommit.FromXRPC(out.Commit)
+	if out.Commit == nil {
+		return out, nil, fmt.Errorf("list repo ops: missing commit")
+	}
+	commit := spacecommit.FromXRPC(*out.Commit)
 	if err := commit.Verify(r.space, r.repo, resp.Header, keyShare, secret); err != nil {
 		return out, nil, err
 	}
@@ -528,7 +532,21 @@ func (r *repoReader) do(
 
 // remoteOp parses one listRepoOps entry, checking that a record's value is
 // the one its CID names, since only the CIDs are covered by the commit.
-func remoteOp(entry comatproto.ComAtprotoSpaceListRepoOpsOpEntry) (spaces.RemoteOp, error) {
+// listRepoOpsPage is a com.atproto.space.listRepoOps page. An op's value is
+// any record, which indigo's generated LexiconTypeDecoder can't hold, so it
+// is kept as raw JSON.
+type listRepoOpsPage struct {
+	comatproto.SpaceListRepoOps_Output
+	Ops []listRepoOpsEntry `json:"ops"`
+}
+
+// listRepoOpsEntry is a com.atproto.space.listRepoOps#opEntry.
+type listRepoOpsEntry struct {
+	comatproto.SpaceListRepoOps_OpEntry
+	Value json.RawMessage `json:"value,omitempty"`
+}
+
+func remoteOp(entry listRepoOpsEntry) (spaces.RemoteOp, error) {
 	rev, err := syntax.ParseTID(entry.Rev)
 	if err != nil {
 		return spaces.RemoteOp{}, fmt.Errorf("op rev %q: %w", entry.Rev, err)
@@ -553,14 +571,10 @@ func remoteOp(entry comatproto.ComAtprotoSpaceListRepoOpsOpEntry) (spaces.Remote
 	if entry.Cid == nil || *entry.Cid == "" {
 		return op, nil
 	}
-	if entry.Value == nil {
+	if len(entry.Value) == 0 || string(entry.Value) == "null" {
 		return spaces.RemoteOp{}, fmt.Errorf("op %s/%s has no value", collection, rkey)
 	}
-	raw, err := json.Marshal(entry.Value)
-	if err != nil {
-		return spaces.RemoteOp{}, err
-	}
-	data, err := atdata.UnmarshalJSON(raw)
+	data, err := atdata.UnmarshalJSON(entry.Value)
 	if err != nil {
 		return spaces.RemoteOp{}, fmt.Errorf("op %s/%s value: %w", collection, rkey, err)
 	}

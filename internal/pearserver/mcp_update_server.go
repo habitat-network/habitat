@@ -10,6 +10,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/opt"
 )
 
 // UpdateServer implements network.habitat.mcp.updateServer.
@@ -22,7 +23,7 @@ func (p *PearServer) UpdateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input habitat.NetworkHabitatMcpUpdateServerInput
+	var input habitat.McpUpdateServer_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
@@ -46,11 +47,11 @@ func (p *PearServer) UpdateServer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var update mcpgateway.ServerUpdate
-	if input.Description != "" {
-		update.Description = &input.Description
+	if opt.Val(input.Description) != "" {
+		update.Description = input.Description
 	}
-	if input.Url != "" {
-		update.URL = &input.Url
+	if opt.Val(input.Url) != "" {
+		update.URL = input.Url
 	}
 
 	server, err := p.mcpGatewayStore.UpdateServer(
@@ -70,7 +71,7 @@ func (p *PearServer) UpdateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatMcpUpdateServerOutput{
-		Server: mcpServerToAPI(server),
+	httpx.WriteJSON(ctx, w, habitat.McpUpdateServer_Output{
+		Server: new(mcpServerToAPI(server)),
 	})
 }

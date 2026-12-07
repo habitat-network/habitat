@@ -21,11 +21,11 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 	create := func(
 		ts *pearserver_testutil.TestServer,
 		handle, domain string,
-	) (habitat.NetworkHabitatEmaildomainCreateOrgOutput, int) {
-		var out habitat.NetworkHabitatEmaildomainCreateOrgOutput
+	) (habitat.EmaildomainCreateOrg_Output, int) {
+		var out habitat.EmaildomainCreateOrg_Output
 		code := client.Procedure(
 			ts.Server.CreateEmailDomainOrg,
-			habitat.NetworkHabitatEmaildomainCreateOrgInput{Handle: handle, Domain: domain},
+			habitat.EmaildomainCreateOrg_Input{Handle: handle, Domain: domain},
 			&out,
 		)
 		return out, code

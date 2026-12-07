@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -34,12 +36,12 @@ func (p *PearServer) CreateRecord(w http.ResponseWriter, r *http.Request) {
 // without swapRecord, so one decoder serves both.
 func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create bool) {
 	ctx := r.Context()
-	var input comatproto.ComAtprotoSpacePutRecordInput
+	var input recordwire.SpacePutRecordInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
 		return
 	}
-	if input.Validate {
+	if opt.Val(input.Validate) {
 		httpx.WriteNotSupported(ctx, w, "validate is not yet supported")
 		return
 	}
@@ -110,7 +112,7 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if !ok {
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpacePutRecordOutput{
+	httpx.WriteJSON(ctx, w, comatproto.SpacePutRecord_Output{
 		Uri: results[0].URI.AtSpace().String(),
 		Cid: results[0].Cid.String(),
 	})

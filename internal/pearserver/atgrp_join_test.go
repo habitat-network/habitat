@@ -15,6 +15,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
+	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -32,7 +33,7 @@ func TestServer_GroupMembership(t *testing.T) {
 		group, err := provisioner.CreateGroup(t.Context(), atgrp.CreateGroupInput{
 			Handle:     handle,
 			Creator:    owner,
-			About:      atgrp_api.OrgAtgrpAbout{DisplayName: handle},
+			About:      atgrp_api.About{DisplayName: handle},
 			JoinPolicy: policy,
 		})
 		require.NoError(t, err)
@@ -50,11 +51,11 @@ func TestServer_GroupMembership(t *testing.T) {
 	}
 	join := func(group syntax.DID, invite string) (int, string) {
 		return call(ts.Server.AtgrpRequestJoin, "org.atgrp.requestJoin",
-			atgrp_api.OrgAtgrpRequestJoinInput{Group: group.String(), Invite: invite})
+			atgrp_api.RequestJoin_Input{Group: group.String(), Invite: opt.String(invite)})
 	}
 	leave := func(group syntax.DID) (int, string) {
 		return call(ts.Server.AtgrpLeaveGroup, "org.atgrp.leaveGroup",
-			atgrp_api.OrgAtgrpLeaveGroupInput{Group: group.String()})
+			atgrp_api.LeaveGroup_Input{Group: group.String()})
 	}
 
 	// An invite from the group, in alice's inbox.
@@ -63,7 +64,7 @@ func TestServer_GroupMembership(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace, PublicWrite: true})
 	require.NoError(t, err)
 	value, err := spaces.MarshalRecord(
-		atgrp_api.OrgAtgrpInvite{CreatedAt: time.Now().UTC().Format(time.RFC3339)},
+		atgrp_api.Invite{CreatedAt: time.Now().UTC().Format(time.RFC3339)},
 	)
 	require.NoError(t, err)
 	inviteURI, _, err := ts.SpaceStore.PutRecord(
@@ -88,7 +89,7 @@ func TestServer_GroupMembership(t *testing.T) {
 
 	code, body = join(club, inviteURI.AtSpace().String())
 	require.Equal(t, http.StatusOK, code, body)
-	var out atgrp_api.OrgAtgrpRequestJoinOutput
+	var out atgrp_api.RequestJoin_Output
 	require.NoError(t, json.Unmarshal([]byte(body), &out))
 	require.Equal(t, "admitted", out.Status)
 	require.NotNil(t, out.Membership)

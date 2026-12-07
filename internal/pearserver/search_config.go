@@ -21,7 +21,7 @@ func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	var params habitat.NetworkHabitatSearchListCollectionsParams
+	var params searchListCollectionsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
 		return
@@ -46,7 +46,7 @@ func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Reques
 	}
 	collections := nsidStrings(configured)
 	defaults := nsidStrings(p.searchConfig.Defaults())
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSearchListCollectionsOutput{
+	httpx.WriteJSON(ctx, w, habitat.SearchListCollections_Output{
 		Collections: collections,
 		Defaults:    defaults,
 	})
@@ -61,7 +61,7 @@ func (p *PearServer) AddSearchCollection(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	var input habitat.NetworkHabitatSearchAddCollectionInput
+	var input habitat.SearchAddCollection_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
@@ -98,7 +98,7 @@ func (p *PearServer) RemoveSearchCollection(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	var input habitat.NetworkHabitatSearchRemoveCollectionInput
+	var input habitat.SearchRemoveCollection_Input
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return

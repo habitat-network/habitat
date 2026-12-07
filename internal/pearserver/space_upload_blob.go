@@ -6,11 +6,12 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/bluesky-social/indigo/atproto/atdata"
+	lexutil "github.com/bluesky-social/indigo/lex/util"
 
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -42,10 +43,10 @@ func (p *PearServer) UploadBlob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("store blob: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRepoUploadBlobOutput{
-		Cid: c.String(),
-		Blob: atdata.Blob{
-			Ref:      atdata.CIDLink(c),
+	httpx.WriteJSON(ctx, w, habitat.RepoUploadBlob_Output{
+		Cid: opt.String(c.String()),
+		Blob: &lexutil.LexBlob{
+			Ref:      lexutil.LexLink(c),
 			MimeType: mimeType,
 			Size:     size,
 		},

@@ -9,6 +9,7 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	habitat_api "github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -29,15 +30,15 @@ func (s *Store) IsMember(ctx context.Context, group, actor syntax.DID) (bool, er
 }
 
 // About returns the group's public profile.
-func (s *Store) About(ctx context.Context, group syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
+func (s *Store) About(ctx context.Context, group syntax.DID) (atgrp_api.About, error) {
 	meta := habitat_syntax.ConstructSpaceURI(group, habitat_syntax.AtgrpMetaSpaceType, "self")
 	record, err := s.spaces.GetRecord(ctx, meta, group, AboutCollection, "self")
 	if err != nil {
-		return atgrp_api.OrgAtgrpAbout{}, fmt.Errorf("get group about: %w", err)
+		return atgrp_api.About{}, fmt.Errorf("get group about: %w", err)
 	}
-	var about atgrp_api.OrgAtgrpAbout
+	var about atgrp_api.About
 	if err := decodeRecord(record.Value, AboutCollection, &about); err != nil {
-		return atgrp_api.OrgAtgrpAbout{}, err
+		return atgrp_api.About{}, err
 	}
 	return about, nil
 }
@@ -52,8 +53,8 @@ func (s *Store) RecordAppAccess(
 	if err != nil {
 		return fmt.Errorf("construct app access rkey: %w", err)
 	}
-	value, err := spaces.MarshalRecord(habitat_api.NetworkHabitatSpaceAppAccess{
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	value, err := spaces.MarshalRecord(habitat_api.SpaceAppAccess{
+		CreatedAt: opt.String(time.Now().UTC().Format(time.RFC3339)),
 		Scopes:    scopes,
 	})
 	if err != nil {

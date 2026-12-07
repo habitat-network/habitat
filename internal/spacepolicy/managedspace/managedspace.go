@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -55,7 +55,7 @@ func (Policy) Type() syntax.NSID { return Type }
 
 // Parse implements [spacepolicy.Policy].
 func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
-	var lexicon comatproto.ComAtprotoManagedspacePolicyMain
+	var lexicon comatproto.ManagedspacePolicy
 	if err := json.Unmarshal(raw, &lexicon); err != nil {
 		return nil, fmt.Errorf("%w: %w", spacepolicy.ErrInvalidPolicy, err)
 	}
@@ -67,7 +67,7 @@ func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
 
 // Config is a parsed managedspace policy object.
 type Config struct {
-	Lexicon comatproto.ComAtprotoManagedspacePolicyMain
+	Lexicon comatproto.ManagedspacePolicy
 	checker Checker
 }
 
@@ -75,7 +75,11 @@ type Config struct {
 func (Config) Type() syntax.NSID { return Type }
 
 // MarshalJSON implements [spacepolicy.Config].
-func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
+func (c Config) MarshalJSON() ([]byte, error) {
+	lexicon := c.Lexicon
+	lexicon.LexiconTypeID = Type.String()
+	return json.Marshal(lexicon)
+}
 
 // Check implements [spacepolicy.Config]. Reads pass the attested client to the
 // managing app. Writes pass none, since a write notification doesn't identify

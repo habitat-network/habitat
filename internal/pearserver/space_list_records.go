@@ -5,17 +5,19 @@ import (
 	"fmt"
 	"net/http"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoSpaceListRecordsParams
+	var params spaceListRecordsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse params", err)
 		return
@@ -64,12 +66,14 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list records: %w", err))
 		return
 	}
-	views := make([]comatproto.ComAtprotoSpaceListRecordsRecord, len(records))
+	views := make([]recordwire.SpaceListRecordsRecord, len(records))
 	for i, rec := range records {
-		views[i] = comatproto.ComAtprotoSpaceListRecordsRecord{
-			Collection: rec.Collection.String(),
-			Rkey:       rec.Rkey.String(),
-			Cid:        rec.Cid.String(),
+		views[i] = recordwire.SpaceListRecordsRecord{
+			SpaceListRecords_Record: comatproto.SpaceListRecords_Record{
+				Collection: rec.Collection.String(),
+				Rkey:       rec.Rkey.String(),
+				Cid:        rec.Cid.String(),
+			},
 		}
 		if !params.ExcludeValues {
 			views[i].Value = rec.Value
@@ -78,6 +82,9 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(
 		ctx,
 		w,
-		comatproto.ComAtprotoSpaceListRecordsOutput{Records: views, Cursor: next},
+		recordwire.SpaceListRecordsOutput{
+			SpaceListRecords_Output: comatproto.SpaceListRecords_Output{Cursor: opt.String(next)},
+			Records:                 views,
+		},
 	)
 }

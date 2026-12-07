@@ -9,11 +9,12 @@ import (
 	"slices"
 	"time"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
-	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/opt"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -124,14 +125,14 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 	}
 	builtins := []struct {
 		id   string
-		role atgrp_api.OrgAtgrpRole
+		role atgrp_api.Role
 	}{
-		{AdminRole, atgrp_api.OrgAtgrpRole{
-			DisplayName: "Admin",
+		{AdminRole, atgrp_api.Role{
+			DisplayName: opt.String("Admin"),
 			CanAssign:   []string{wildcard},
 			Permissions: adminPermissions(),
 		}},
-		{MemberRole, atgrp_api.OrgAtgrpRole{DisplayName: "Member", Default: true}},
+		{MemberRole, atgrp_api.Role{DisplayName: opt.String("Member"), Default: opt.NonZero(true)}},
 	}
 	writes := make([]spaces.Write, 0, len(builtins)+1)
 	for _, builtin := range builtins {
@@ -161,7 +162,7 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 type Membership struct {
 	Roles     []string
 	CreatedAt string
-	Ref       comatproto.ComAtprotoRepoStrongRefMain
+	Ref       comatproto.RepoStrongRef
 }
 
 func memberKey(group, member syntax.DID) (syntax.RecordKey, error) {
@@ -179,7 +180,7 @@ func memberKey(group, member syntax.DID) (syntax.RecordKey, error) {
 }
 
 func newMembership(roles []string) (spaces.MarshaledRecord, error) {
-	return spaces.MarshalRecord(atgrp_api.OrgAtgrpMembership{
+	return spaces.MarshalRecord(atgrp_api.Membership{
 		Roles: append([]string{}, roles...), CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 }
@@ -198,7 +199,7 @@ func (s *Store) GetMembership(ctx context.Context, group, member syntax.DID) (Me
 }
 
 func readMembership(space habitat_syntax.SpaceURI, record *spaces.Record) (Membership, error) {
-	var membership atgrp_api.OrgAtgrpMembership
+	var membership atgrp_api.Membership
 	if err := decodeRecord(record.Value, MembershipCollection, &membership); err != nil {
 		return Membership{}, err
 	}
@@ -214,7 +215,7 @@ func readMembership(space habitat_syntax.SpaceURI, record *spaces.Record) (Membe
 	return Membership{
 		Roles:     membership.Roles,
 		CreatedAt: membership.CreatedAt,
-		Ref: comatproto.ComAtprotoRepoStrongRefMain{
+		Ref: comatproto.RepoStrongRef{
 			Uri: uri.AtSpace().String(),
 			Cid: record.Cid.String(),
 		},
@@ -241,7 +242,7 @@ func (s *Store) IsConfirmedMember(ctx context.Context, group, member syntax.DID)
 	} else if err != nil {
 		return false, err
 	}
-	var confirmation atgrp_api.OrgAtgrpConfirmation
+	var confirmation atgrp_api.Confirmation
 	if err := decodeRecord(record.Value, ConfirmationCollection, &confirmation); err != nil {
 		return false, err
 	}
@@ -256,21 +257,21 @@ func (s *Store) IsConfirmedMember(ctx context.Context, group, member syntax.DID)
 // membership roles and never authors a confirmation on the member's behalf.
 func (s *Store) CreateMembership(
 	ctx context.Context, group, member syntax.DID, roleIDs []string,
-) (ref comatproto.ComAtprotoRepoStrongRefMain, err error) {
+) (ref comatproto.RepoStrongRef, err error) {
 	err = s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
 		ref, err = s.WithTx(tx).createMembership(ctx, group, member, roleIDs)
 		return err
 	})
 	if err != nil {
-		return comatproto.ComAtprotoRepoStrongRefMain{}, err
+		return comatproto.RepoStrongRef{}, err
 	}
 	return ref, nil
 }
 
 func (s *Store) createMembership(
 	ctx context.Context, group, member syntax.DID, roleIDs []string,
-) (comatproto.ComAtprotoRepoStrongRefMain, error) {
-	var empty comatproto.ComAtprotoRepoStrongRefMain
+) (comatproto.RepoStrongRef, error) {
+	var empty comatproto.RepoStrongRef
 	key, err := memberKey(group, member)
 	if err != nil {
 		return empty, err
@@ -293,7 +294,7 @@ func (s *Store) createMembership(
 	if err != nil {
 		return empty, err
 	}
-	return comatproto.ComAtprotoRepoStrongRefMain{
+	return comatproto.RepoStrongRef{
 		Uri: results[0].URI.AtSpace().String(), Cid: results[0].Cid.String(),
 	}, nil
 }
@@ -335,7 +336,7 @@ func (s *Store) admit(ctx context.Context, group, member syntax.DID) error {
 	if err == nil || !errors.Is(err, spaces.ErrRecordNotFound) {
 		return err
 	}
-	value, err := spaces.MarshalRecord(atgrp_api.OrgAtgrpConfirmation{
+	value, err := spaces.MarshalRecord(atgrp_api.Confirmation{
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
@@ -404,7 +405,7 @@ func (s *Store) DefaultRoles(ctx context.Context, group syntax.DID) ([]string, e
 		if err != nil {
 			return nil, err
 		}
-		if role.Default {
+		if opt.Val(role.Default) {
 			roles = append(roles, record.Rkey.String())
 		}
 	}
@@ -423,7 +424,7 @@ func (s *Store) getRole(
 	ctx context.Context,
 	group syntax.DID,
 	role string,
-) (atgrp_api.OrgAtgrpRole, error) {
+) (atgrp_api.Role, error) {
 	record, err := s.spaces.GetRecord(
 		ctx,
 		MembersSpace(group),
@@ -432,13 +433,13 @@ func (s *Store) getRole(
 		syntax.RecordKey(role),
 	)
 	if err != nil {
-		return atgrp_api.OrgAtgrpRole{}, err
+		return atgrp_api.Role{}, err
 	}
 	return readRole(record)
 }
 
-func readRole(record *spaces.Record) (atgrp_api.OrgAtgrpRole, error) {
-	var role atgrp_api.OrgAtgrpRole
+func readRole(record *spaces.Record) (atgrp_api.Role, error) {
+	var role atgrp_api.Role
 	if !ValidRoleID(record.Rkey.String()) {
 		return role, fmt.Errorf("%w: invalid role ID %q", ErrInvalidRecord, record.Rkey)
 	}
@@ -462,7 +463,7 @@ func decodeRecord(value map[string]any, collection string, out any) error {
 	return nil
 }
 
-func validateMembership(membership atgrp_api.OrgAtgrpMembership) error {
+func validateMembership(membership atgrp_api.Membership) error {
 	if membership.Roles == nil {
 		return fmt.Errorf("%w: missing roles", ErrInvalidRecord)
 	}

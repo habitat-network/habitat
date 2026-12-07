@@ -44,7 +44,7 @@ func TestGroupSpaceLifecycleKeepsIndexAndWriters(t *testing.T) {
 	group, err := p.CreateGroup(ctx, CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: creator,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:   atgrp_api.About{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 	require.Empty(t, indexed(t, repo, group), "configuration spaces are never indexed")
@@ -109,7 +109,7 @@ func TestGroupSpacesRefuseReservedAndNonGroupPolicies(t *testing.T) {
 	group, err := p.CreateGroup(ctx, CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: creator,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:   atgrp_api.About{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 
@@ -128,7 +128,7 @@ func TestMembersSpacePolicyStaysFixed(t *testing.T) {
 	group, err := p.CreateGroup(ctx, CreateGroupInput{
 		Handle:  "gardeners",
 		Creator: creator,
-		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		About:   atgrp_api.About{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 	members := MembersSpace(group)

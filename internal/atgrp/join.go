@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -26,7 +26,7 @@ var ErrJoinClosed = errors.New("the group does not admit this join")
 // writing their own confirmation.
 func (s *Store) Join(
 	ctx context.Context, group, member syntax.DID, invite string,
-) (ref comatproto.ComAtprotoRepoStrongRefMain, err error) {
+) (ref comatproto.RepoStrongRef, err error) {
 	if invite == "" {
 		return ref, ErrJoinClosed
 	}
@@ -54,7 +54,7 @@ func (s *Store) Join(
 		return err
 	})
 	if err != nil {
-		return comatproto.ComAtprotoRepoStrongRefMain{}, fmt.Errorf("join group: %w", err)
+		return comatproto.RepoStrongRef{}, fmt.Errorf("join group: %w", err)
 	}
 	return ref, nil
 }

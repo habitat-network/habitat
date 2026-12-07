@@ -19,7 +19,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
@@ -52,7 +51,7 @@ func newTestGroup(t *testing.T, creator syntax.DID) (*atgrp.Store, *spaces.Store
 		t.Context(), atgrp.CreateGroupInput{
 			Handle:  "acme",
 			Creator: creator,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Acme"},
+			About:   atgrp_api.About{DisplayName: "Acme"},
 		},
 	)
 	require.NoError(t, err)
@@ -1550,7 +1549,7 @@ func TestListConnectedAppsSkipsUnresolvableClients(t *testing.T) {
 	oauthServer.ListConnectedApps(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	var output habitat.NetworkHabitatListConnectedAppsOutput
+	var output habitat.ListConnectedApps_Output
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&output))
 
 	for _, app := range output.Apps {

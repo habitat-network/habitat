@@ -8,7 +8,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 
-	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -54,7 +53,7 @@ func SyncPolicyRecord(
 		return DeleteRecord(
 			ctx, store, space, space.SpaceAuthority(), habitat_syntax.SpacePolicyCollection, "self")
 	}
-	value, err := spaces.MarshalRecord(comatproto.ComAtprotoSpacePolicy{Policy: cfg})
+	value, err := spaces.MarshalRecord(spaces.NewPolicyRecord(cfg))
 	if err != nil {
 		return fmt.Errorf("marshal policy record: %w", err)
 	}

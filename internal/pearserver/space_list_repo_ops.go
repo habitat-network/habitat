@@ -5,16 +5,19 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/habitat-network/habitat/api/comatproto"
+	comatproto "github.com/bluesky-social/indigo/api/atproto"
+
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/opt"
+	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var params comatproto.ComAtprotoSpaceListRepoOpsParams
+	var params spaceListRepoOpsParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "invalid query params", err)
 		return
@@ -85,24 +88,28 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		cursor = records[len(records)-1].Rev
 	}
 
-	ops := make([]comatproto.ComAtprotoSpaceListRepoOpsOpEntry, len(records))
+	ops := make([]recordwire.SpaceListRepoOpsOpEntry, len(records))
 	for i, rec := range records {
-		ops[i] = comatproto.ComAtprotoSpaceListRepoOpsOpEntry{
-			Rev:        rec.Rev,
-			Collection: rec.Collection.String(),
-			Rkey:       rec.Rkey.String(),
-			Prev:       opPrev(rec),
-			Cid:        opCid(rec),
+		ops[i] = recordwire.SpaceListRepoOpsOpEntry{
+			SpaceListRepoOps_OpEntry: comatproto.SpaceListRepoOps_OpEntry{
+				Rev:        rec.Rev,
+				Collection: rec.Collection.String(),
+				Rkey:       rec.Rkey.String(),
+				Prev:       opPrev(rec),
+				Cid:        opCid(rec),
+			},
 		}
 		// A delete has no value, which is left out rather than null.
 		if !params.ExcludeValues && rec.Value != nil {
 			ops[i].Value = rec.Value
 		}
 	}
-	output := comatproto.ComAtprotoSpaceListRepoOpsOutput{
-		Ops:    ops,
-		Cursor: cursor,
-		Commit: commit.ToXRPC(),
+	output := recordwire.SpaceListRepoOpsOutput{
+		SpaceListRepoOps_Output: comatproto.SpaceListRepoOps_Output{
+			Cursor: opt.String(cursor),
+			Commit: new(commit.ToXRPC()),
+		},
+		Ops: ops,
 	}
 	httpx.WriteJSON(r.Context(), w, output)
 }
