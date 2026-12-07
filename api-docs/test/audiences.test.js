@@ -59,7 +59,7 @@ test("protocol page states the mapping and links the standards", () => {
 
 // Concept pages: a plain summary, then one Build / Protocol tabs block whose
 // choice is shared across pages, then a list of the standards involved.
-const TABBED = ["identity", "groups-and-roles", "permissions", "data-model"];
+const TABBED = ["identity", "groups-and-roles", "permissions", "data-model", "sync", "search-and-context"];
 
 test("concept pages follow the audience tab pattern", () => {
   for (const n of TABBED) {
