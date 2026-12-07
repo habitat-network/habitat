@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -224,7 +225,24 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, fmt.Errorf("setup notify store: %w", err)
 	}
-	notifier := notify.NewNotifier(notifyStore)
+	// Durable background jobs, kept in pear's database. Each job's worker is
+	// registered with jobs.AddWorker, once what it uses is built.
+	jobQueue, err := jobs.New(database)
+	if err != nil {
+		return nil, fmt.Errorf("setup job queue: %w", err)
+	}
+
+	// Syncers registered through authorizeSpaceSync are sent notifySpaceUpdate
+	// as queued jobs. Their endpoints are reached like any other public host
+	// unless a test bed's syncers are on its private network.
+	notifier := notify.NewNotifier(notifyStore, jobQueue)
+	var webhookClient *http.Client
+	senderOpts := []notify.SenderOption{}
+	if cmd.Bool(fInsecureWebhooks) {
+		webhookClient = httpx.NewClient()
+		senderOpts = append(senderOpts, notify.WithWebhookClient(webhookClient))
+	}
+	jobs.AddWorker(jobQueue, notify.NewSender(notifyStore, senderOpts...))
 
 	// With Meilisearch configured, the search indexer follows space writes
 	// like any other syncer, so the spaces store notifies it alongside the
@@ -256,13 +274,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		}
 		searchIndexer = search.NewIndexer(searchIndex, search.WithBlobs(blobStore))
 		notifiers = append(notifiers, searchIndexer)
-	}
-
-	// Durable background jobs, kept in pear's database. Each job's worker is
-	// registered below with jobs.AddWorker, once what it uses is built.
-	jobQueue, err := jobs.New(database)
-	if err != nil {
-		return nil, fmt.Errorf("setup job queue: %w", err)
 	}
 
 	// A write to a space hosted elsewhere queues a notifyRepoUpdate job for
@@ -494,13 +505,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		remoteSync,
 		jobQueue,
 	)
-	if cmd.Bool(fInsecureWebhooks) {
-		// Webhook endpoints are reached like any other address, so a test bed's
-		// syncers on its private network can register and be notified.
-		webhookClient := httpx.NewClient()
-		app.WebhookClient = webhookClient
-		notifier.WithWebhookClient(webhookClient)
-	}
+	// With insecure webhooks, registrations are confirmed with the same
+	// client deliveries use.
+	app.WebhookClient = webhookClient
 	return app, nil
 }
 
