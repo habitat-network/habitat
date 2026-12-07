@@ -56,3 +56,29 @@ test("protocol page states the mapping and links the standards", () => {
   ])
     assert.ok(t.includes(s), s);
 });
+
+// Concept pages: a plain summary, then one Build / Protocol tabs block whose
+// choice is shared across pages, then a list of the standards involved.
+const TABBED = ["identity", "groups-and-roles"];
+
+test("concept pages follow the audience tab pattern", () => {
+  for (const n of TABBED) {
+    const t = read(`concepts/${n}.mdx`);
+    const tabs = t.indexOf('<Tabs groupId="audience" queryString="audience">');
+    assert.ok(tabs > 0, `${n}: tabs block`);
+    assert.equal(t.split("<Tabs").length, 2, `${n}: exactly one tabs block`);
+    assert.match(t, /<TabItem value="build" label="Build" default>/, n);
+    assert.match(t, /<TabItem value="protocol" label="Protocol">/, n);
+    // A plain summary sits between the title and the tabs.
+    const h1 = t.indexOf("\n# ");
+    assert.ok(
+      t.slice(h1, tabs).replace(/^# .*$/m, "").trim().length > 150,
+      `${n}: summary`,
+    );
+    // Headings inside tabs don't reach the table of contents: h3 or lower.
+    const end = t.indexOf("</Tabs>");
+    assert.doesNotMatch(t.slice(tabs, end), /^#{1,2} /m, `${n}: headings`);
+    assert.match(t.slice(end), /^## Standards$/m, `${n}: standards`);
+    assert.match(t.split("## Standards")[1], /https:\/\//, `${n}: links`);
+  }
+});

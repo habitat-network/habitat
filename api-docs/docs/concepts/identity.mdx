@@ -4,44 +4,75 @@ slug: /concepts/identity
 sidebar_label: Identity & authentication
 sidebar_position: 2
 title: Identities & Authentication
-description: "How Habitat identities are structured as DIDs, and how organizations and members authenticate."
+description: "How organizations and members are identified in Habitat, how members sign in, and how apps get credentials."
 ---
+
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
 
 # Identities & Authentication
 
-# Identities
+Every organization on Habitat has an identity of its own, and so does each of its members. The organization's server issues those identities and signs members in, using a login the organization already has. An app never keeps its own user table or passwords: it sends people to Habitat to sign in, and gets back a credential that says who they are and what the app may do for them.
 
-### Decentralized Identifiers (DIDs)
+Two kinds of identity matter to an app. The **organization** owns shared data and approves apps. A **member** is a person in that organization, and what they write is recorded as theirs.
 
-Identities in Habitat are based on DIDs. Both organizations and members of an organization have a unique identity, defined by a DID document. Groups can choose to allow users to bring their own identity and data repository, or have the identity be managed by the organization, in which case the `did:web:` DID method is used. Application developers should reference both organizations and users by DID. Currently, the DID docs for both organizations and users only have a single service in the services field, an `#atgrp` service (type `AtgrpGroupHost`, the same service the reference group host publishes) which points to the ODS (Organizational Data Server) on which the identity lives.
+<Tabs groupId="audience" queryString="audience">
+<TabItem value="build" label="Build" default>
 
-### Organization identities
+### What your app works with
 
-Every organization in Habitat has its own identity. This is a `did:web:` that directly references the Habitat domain the organization is hosted on. For organizations that use the managed hosting provided by Habitat's main instance, this looks like `<org-name>.id.habitat.network`. For self-hosted instances, this is `<org-name>.<domain where habitat is running>`.
-
-### Member identities
-
-Habitat uses **DIDs (Decentralized Identifiers)** as the foundation of user identity. Every user is identified by their DID, and has a handle that is tied to the organization which can be configured to use existing emails tied to a domain instead of handles. When a handle is used, it is chosen by the user when they are added as a member of the organization. So, for example, `alice.acmecorp.id.habitat.network` is the AT Protocol handle for a user Alice who is a part of the Acmecorp organization hosted by Habitat. Members can login using either this handle, or using their email (e.g. `alice@acmecorp.com`) if the Habitat organization is linked to SSO.
-
----
-
-# Authentication
+Refer to organizations and members by their identifier (a DID), never by handle or email. Handles and emails can change; the identifier doesn't. A member also has a handle tied to the organization, such as `alice.acmecorp.id.habitat.network`, which is what you show in the interface.
 
 ### Login methods
 
-When creating a Habitat organization, admins will be prompted about which login method to set for the entire organization. The options offered today are sign-in with AT Protocol or sign-in with Google. Choosing a login method is a final operation and cannot be changed in the future. We currently do not support multiple login methods for an organization, though we may in the future. Every login method creates a DID for the user within Habitat's Organizational Data Server, but may defer to an outside method for authentication.
+An admin chooses the organization's login method when creating it. Today that is either sign-in with Google or sign-in with an existing AT Protocol account. The choice is final, and an organization can't mix methods yet.
+
+Your app doesn't need to know which method an organization uses. It always starts the same OAuth flow, and Habitat routes the person to the right login.
+
+### Signing members in
+
+Habitat runs an OAuth server. Use a standard OAuth client that supports PKCE. The flow sends the member to a Habitat consent screen and returns them to your app with a session for that member. [Sign in with Habitat](../guides/sign-in.mdx) walks through it.
+
+### Getting your app approved
+
+Before your app can read or write an organization's data, an admin of that organization has to approve it. Your app starts an OAuth flow against the organization's identity; an admin signs in, sees the scopes you ask for, and approves or declines for the whole organization. This also gives your app a credential for writing as the organization, which you need for [shared state](./data-model.mdx). See [Get your app approved by an org](../guides/get-app-approved.mdx).
+
+### Calling your own backend
+
+If your app has its own server, Habitat can vouch for the member on requests to it, so you don't run a second session system. See [Managing auth](../guides/managing-auth.mdx).
+
+</TabItem>
+<TabItem value="protocol" label="Protocol">
+
+### DIDs and handles
+
+Organizations and members are atproto accounts, identified by [DIDs](https://atproto.com/specs/did).
+
+- **Organizations** are `did:web` identities on the domain the ODS runs on: `<org-name>.id.habitat.network` on Habitat's managed instance, `<org-name>.<your domain>` when self-hosted. In Atmosphere Groups terms the organization is the group account.
+- **Members** whose identity the organization manages are also `did:web`, with a [handle](https://atproto.com/specs/handle) under the organization's, or an email on a domain linked to the organization. An organization can instead have members bring an existing atproto identity, whose repo stays on their own PDS.
+
+DID documents issued by the ODS carry two services that both point at the ODS: `#atgrp` (type `AtgrpGroupHost`, the service a group host publishes) and `#atproto_pds` (type `AtprotoPersonalDataServer`).
 
 ### OAuth
 
-Habitat's Organizational Data Server runs its own OAuth 2.0 server, which is what your app authenticates with on behalf of both users and on behalf of the application itself. You can use a standard OAuth client that supports PKCE to authenticate with Habitat's OAuth server. The OAuth flow will redirect the user to a Habitat consent screen before navigating back to your page once the auth flow has completed. See an example of how we do it here.
+Sign-in is [atproto OAuth](https://atproto.com/specs/oauth), with the ODS as the authorization server: PKCE, DPoP-bound tokens, and client metadata published at the client ID URL. A standard atproto OAuth client works without Habitat-specific code. What differs from a typical PDS is behind the consent screen, where the ODS may hand authentication to Google or to the member's own PDS.
 
-### Admin-approved applications
+### Writing as the organization
 
-Applications that are built on Habitat must get organization approval in order to receive an OAuth credential for the org's identity, which allows the app to read and write to the Habitat Data Server. Applications must implement a flow that redirects to Habitat to request relevant permissions, and from which authenticated admins can either approve or deny the request. See [Get your app approved by an org](../guides/get-app-approved.mdx) for a step-by-step walkthrough, and [Groups & roles](./groups-and-roles.mdx#authorizing-apps) for how the approval is recorded.
+App approval is the Atmosphere Groups [group account OAuth flow](https://tangled.org/atmospheregroups.org/spec): a member with the right roles authorizes the client against the group's DID, and the ODS, as the group's authorization server, checks their roles to decide what they may grant. Habitat records the result so it applies to the whole organization; see the Protocol tab of [Groups & roles](./groups-and-roles.mdx).
 
+### Service auth
 
-### Service Auth
+The ODS supports atproto [service proxying](https://atproto.com/specs/xrpc#service-proxying) and [inter-service auth](https://atproto.com/specs/xrpc#inter-service-authentication-jwt), so an app's backend can receive requests signed on behalf of the member.
 
-The Habitat Data Server also supports [service proxying](https://atproto.com/specs/xrpc#service-proxying) for authenticated inter-service requests. 
+For how the pieces relate overall, see [Habitat for atproto developers](../protocol/atproto-developers.mdx).
 
+</TabItem>
+</Tabs>
 
+## Standards
+
+- [AT Protocol DID](https://atproto.com/specs/did) and [handle](https://atproto.com/specs/handle) specs; [did:web](https://w3c-ccg.github.io/did-method-web/)
+- [AT Protocol OAuth](https://atproto.com/specs/oauth); [PKCE (RFC 7636)](https://datatracker.ietf.org/doc/html/rfc7636); [DPoP (RFC 9449)](https://datatracker.ietf.org/doc/html/rfc9449)
+- [XRPC service proxying and inter-service auth](https://atproto.com/specs/xrpc)
+- [Atmosphere Groups](https://www.atmospheregroups.org/)
