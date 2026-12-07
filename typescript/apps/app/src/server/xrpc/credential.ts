@@ -8,13 +8,12 @@ import {
   DelegationSource,
   Identity,
   type InvalidSpaceRefError,
-  NotifyToken,
   SpaceClient,
   type SpaceCallError,
-  type SpaceSyncOptions,
+  type SpaceClientOptions,
   parseSpaceRef,
-  spaceSyncConfigLayer,
-} from "internal/spaceSync";
+  spaceClientConfigLayer,
+} from "internal/spaceClient";
 import { OAuth } from "@/server/effect/services";
 import { Xrpc, type XrpcClient } from "./client";
 import {
@@ -44,7 +43,7 @@ import {
 // - reads of a group the app holds no session for (membership bootstrap,
 //   names on the Organizations page, the admin check before connecting).
 //
-// It goes through internal/spaceSync's SpaceClient, one per reader for the
+// It goes through internal/spaceClient's SpaceClient, one per reader for the
 // layer's lifetime (a request), so a space's credential is minted once per
 // reader however many reads use it.
 
@@ -170,8 +169,8 @@ export class SpaceCredentials extends Context.Service<
   ).pipe(Layer.provide(sharedLayer()));
 }
 
-// sharedLayer is what every reader in a request shares: the config, the
-// cache of resolved DID documents, and the notification token key.
+// sharedLayer is what every reader in a request shares: the config and the
+// cache of resolved DID documents.
 function sharedLayer() {
   const config = Layer.unwrap(
     Effect.gen(function* () {
@@ -181,17 +180,15 @@ function sharedLayer() {
       // only when a DID is resolved, so a request that reads nothing doesn't
       // build an OAuth client for it.
       const identityResolver: NonNullable<
-        SpaceSyncOptions["identityResolver"]
+        SpaceClientOptions["identityResolver"]
       > = {
         resolve: (input, options) =>
           oauth.identityResolver.resolve(input, options),
       };
-      return spaceSyncConfigLayer({ identityResolver, requestRetries: 0 });
+      return spaceClientConfigLayer({ identityResolver, requestRetries: 0 });
     }),
   );
-  return Layer.mergeAll(Identity.layer, NotifyToken.layer).pipe(
-    Layer.provideMerge(config),
-  );
+  return Identity.layer.pipe(Layer.provideMerge(config));
 }
 
 // readerLayer is the SpaceClient that reads as one reader. It is built

@@ -6,9 +6,9 @@ import {
 } from "internal/oauthClient";
 import { getDb } from "@/db";
 
-// Brain is a plain atproto OAuth client of the Habitat instance — no sap in
-// between (unlike chalk). Members sign in with their own handle, and the
-// resulting session is stored under their DID, so `client.restore(did)` is how
+// Brain is a plain atproto OAuth client of the Habitat instance. Members sign
+// in with their own handle, and the resulting session is stored under their
+// DID, so `client.restore(did)` is how
 // every call made on a member's behalf gets its credentials.
 
 // Space scopes per proposal 0016: read every space (members list their orgs
