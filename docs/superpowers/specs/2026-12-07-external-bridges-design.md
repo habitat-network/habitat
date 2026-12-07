@@ -49,7 +49,7 @@ These make the system a failure even if it otherwise works:
 | --- | --- |
 | `external/atproto-proposals/0016-permissioned-data` | The rules we must live inside. Access is all-or-nothing per space (L721). A write is attributed to the repo's owner (L730), so a bridge can only write into the authority's own repo. The authority is always a reader and writer (L865, L664). The protocol carries no member list (L65). Revocation is by short credential expiry (L344-348); synced copies are purged only on space deletion (L624-628). Space type is the OAuth consent boundary (L105-107). Record value max 1 MiB (L540-546). |
 | `external/onyx/backend/onyx/connectors` (MIT) | The connector contract: `interfaces.py` (load, poll, checkpointed, slim listing), `models.py` (`Document`, `SlimDocument`, `HierarchyNode`, `ConnectorFailure`, checkpoints), `access/models.py` (`ExternalAccess`: emails, group ids, public flag), `credentials_provider.py`, `registry.py`. |
-| `external/onyx/backend/ee` (**not MIT**) | Nothing is copied. We only note the shape that the MIT interfaces imply: permissions are fetched by a slim listing apart from content, and external groups are synced as "group id → member emails". The sync logic here is our own. |
+| `external/onyx/backend/ee/onyx/external_permissions`, `ee/onyx/db/external_perm.py` (**enterprise licence, not MIT**) | Read for ideas only; no code is copied or ported. See "Ideas taken from Onyx's permission sync" below. |
 | `colibri-social/api` `packages/bridge-core`, `packages/community/src/bridges.ts` | The space owner writes; the remote author is an attribution field, trusted only on records the owner wrote. The bridge's authorization is a record in the owner's config space. Deterministic rkeys plus a durable remote↔record map. Optional capability interfaces. Backfill as a bounded, resumable job. Colibri does not mirror permissions at all, so that part has no precedent there. |
 
 ## Constraints found in Habitat today
@@ -351,7 +351,8 @@ clamps field lengths to the lexicon limits (Colibri's `fit`).
 
 - `network.habitat.bridge.connection` — written by the group into its members
   space when an admin installs a connector: `source`, `name`, `config`
-  (non-secret), `enabled`, `mirrorPublic`, `roleMap`, `createdBy`. It is the
+  (non-secret), `enabled`, `accessMode`, `mirrorPublic`, `roleMap`,
+  `createdBy`. It is the
   visible, revocable authorization. Deleting it or setting `enabled: false`
   stops the connection; deleting it also deletes every space it created.
 - Secrets never go in records. Table `bridge_connections` holds
@@ -426,6 +427,27 @@ bridge space types: `AuthorizeGroupScopes` at group-token issuance
 the group lock (`atgrp/writes.go:47-57`). Bridged spaces have no member
 writers, so reconciliation has nothing to do there. Connectors should also
 prefer the coarsest scope that is still exact.
+
+### Ideas taken from Onyx's permission sync
+
+Onyx's permission sync is under its enterprise licence. We read it for how
+it is shaped and wrote our own design; nothing is copied. What we adopt, and
+where we differ:
+
+| Onyx does | Here |
+| --- | --- |
+| Permissions sync on their own schedule through a slim listing, apart from content (`DocSyncConfig.doc_sync_frequency`). | `AccessSyncer` and the `bridge.access` job. |
+| Some sources also read access on every content run, because new content can change who may read it (`every_index_should_sync`). | `Crawl` always yields a `Scope` with its `Access` before the items in it, so content never lands under an older audience. |
+| A document already stored but missing from the new listing is set to private at once (`generic_doc_sync`); deletion is the pruning job's work. | A scope missing from an access sync has its grants revoked at once; its space is deleted only when `bridge.prune` confirms it is gone (invariant 6). |
+| External groups are stored as "group id → member emails" and replaced by mark-stale, upsert, delete-stale (`upsert_external_groups`). | `bridge_groups` with a generation column. The sweep runs only after a sync that completed. |
+| A group sync has a hard deadline and fails as a whole when more than a set fraction of groups could not be read (`MAX_FAILED_ENTITY_FRACTION`), instead of applying a partial picture. | Same rule for `bridge.access` and `bridge.groups`: a run that passes its deadline or its failure fraction applies **removals only** and sweeps nothing. |
+| Writes from a sync attempt are fenced by the attempt's lease, so a worker that lost its lease cannot write stale permissions. | Every engine write checks the job's lease in the same transaction. |
+| When the API returns no permissions for a Drive file, access falls back to the crawling user only. | Stricter: the scope is `Nobody`. |
+| Each connection has an access type: public to all users, private to chosen groups, or synced from the source. | A connection has `accessMode`: `mirror` (this design), `org` (every scope is `Org{}`; for sources with no useful permissions, like a public wiki), or `admins` (every scope is `Nobody`; a dry run before turning mirroring on). |
+| Drive inheritance is modelled by using the parent folder id and the shared drive id as group ids on the document. | The `Inherit` shape on relationspace. |
+| An "anyone" share makes a document public, through groups flagged `gives_anyone_access`. | Differs: link sharing does not widen access; `Public` is opt-in. |
+| Sources that cannot list permissions are filtered after the search by asking the source (`CensoringConfig`). | Not adopted, for the same reason as `managedspace`: sync consumers hold the data, so there is no query to filter. Such sources use `accessMode: admins` or are not bridged. |
+| Unknown emails on an ACL get placeholder users, so access is ready when they sign up. | The `domain` link method and pending principals. |
 
 ### Jobs
 
