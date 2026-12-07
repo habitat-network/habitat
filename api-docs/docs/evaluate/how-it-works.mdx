@@ -8,11 +8,11 @@ description: "The Organizational Data Server in plain terms: what it holds, how 
 
 # How it works
 
-Habitat's core is an **Organizational Data Server**: one server that acts on behalf of an organization. Everything else is an app that connects to it.
+Habitat's core is an **Organizational Data Server** (ODS): one server that acts on behalf of an organization. Everything else is an app that connects to it.
 
 ## What the server does
 
-- **Knows who people are.** It gives each member an identity belonging to the organization and signs them in, using a login the organization already has.
+- **Knows who people are.** It signs members in using a login the organization already has. Depending on the sign-in method, it issues each member an identity that belongs to the organization, or accepts one they already hold.
 - **Knows how the organization is arranged.** It keeps the list of members, their roles, and the groups they belong to.
 - **Holds the data.** Apps store what they create on the server, grouped into **spaces**. A space is a set of data with one access rule, such as a project, a document or a team channel.
 - **Enforces access.** Every read and write is checked against the space's rule: which roles, or which people, may read or write it.
@@ -21,13 +21,13 @@ Habitat's core is an **Organizational Data Server**: one server that acts on beh
 
 ## How apps fit in
 
-An app does not get its own copy of your user list or its own permission system. An administrator approves the app for the organization once, choosing what kinds of data it may touch. After that, members sign in to the app with their organization identity, and the app reads and writes on the organization's server within those limits.
+An app does not get its own copy of your user list or its own permission system. An administrator approves the app for the organization once, after seeing what kinds of data it asks to use. That lets the app act for the organization. Members sign in to the app with their own identity, and the app reads and writes on the organization's server within what was agreed.
 
-Two apps approved for the same kind of data see the same data. Removing an app ends its access; what it stored remains.
+Two apps that use the same kind of data see the same data. If an app stops being used, what it stored remains.
 
 ## Sharing between organizations
 
-A space can include members of another organization. Each organization keeps running its own server and keeps its own members' contributions there; the shared space is the two servers agreeing on who may see it. Neither organization has to move onto the other's systems.
+A space can include members of another organization. The space belongs to one organization, which decides who may see it. Members of the other organization take part from their own server, where their own contributions are kept. Neither organization has to move onto the other's systems.
 
 ```
 ┌───────────── Org A · ODS ─────────────┐                  ┌───────────── Org B · ODS ─────────────┐

@@ -15,18 +15,19 @@ const body = (rel) => read(rel).split(/^## Go deeper$/m)[0];
 
 test("evaluate pages avoid atproto vocabulary", () => {
   const banned =
-    /\b(DIDs?|PDS|Lexicons?|NSIDs?|XRPC|CIDs?|repos?|repositor(y|ies))\b/;
-  for (const f of EVALUATE) assert.doesNotMatch(body(f), banned, f);
+    /\b(DIDs?|PDS|lexicons?|NSIDs?|XRPC|CIDs?|repos?|repositor(y|ies)|atproto|did:|at:\/\/)/i;
+  // Link targets may name the protocol; the prose may not.
+  for (const f of EVALUATE)
+    assert.doesNotMatch(body(f).replace(/\]\([^)]*\)/g, "]"), banned, f);
 });
 
 test("evaluate pages link to technical pages only under Go deeper", () => {
   for (const f of EVALUATE) {
     assert.match(read(f), /^## Go deeper$/m, f);
-    assert.doesNotMatch(
-      body(f),
-      /\]\((\.\.\/)?(concepts|guides|protocol)\//,
-      f,
-    );
+    // Before "Go deeper", only sibling Evaluate pages and external sites.
+    const links = [...body(f).matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]);
+    for (const l of links)
+      assert.match(l, /^(\.\/[a-z-]+\.mdx|https:\/\/)/, `${f}: ${l}`);
   }
 });
 
@@ -59,7 +60,10 @@ test("protocol page states the mapping and links the standards", () => {
 
 // Concept pages: a plain summary, then one Build / Protocol tabs block whose
 // choice is shared across pages, then a list of the standards involved.
-const TABBED = ["identity", "groups-and-roles", "permissions", "data-model", "sync", "search-and-context"];
+const TABBED = fs
+  .readdirSync(path.join(DOCS, "concepts"))
+  .filter((f) => f.endsWith(".mdx") && f !== "overview.mdx")
+  .map((f) => f.replace(/\.mdx$/, ""));
 
 test("concept pages follow the audience tab pattern", () => {
   for (const n of TABBED) {
@@ -80,6 +84,15 @@ test("concept pages follow the audience tab pattern", () => {
     assert.doesNotMatch(t.slice(tabs, end), /^#{1,2} /m, `${n}: headings`);
     assert.match(t.slice(end), /^## Standards$/m, `${n}: standards`);
     assert.match(t.split("## Standards")[1], /https:\/\//, `${n}: links`);
+    // The Protocol tab names a spec, not just "this uses atproto".
+    const protocol = t.slice(t.indexOf('<TabItem value="protocol"'), end);
+    assert.match(
+      protocol,
+      /https:\/\/(atproto\.com\/specs|github\.com\/bluesky-social\/proposals|www\.atmospheregroups\.org|tangled\.org|modelcontextprotocol\.io)/,
+      `${n}: protocol tab links a spec`,
+    );
+    assert.equal(t.split("<TabItem").length, 3, `${n}: two tab items`);
+    assert.equal(t.split("</TabItem>").length, 3, `${n}: tab items closed`);
   }
 });
 
@@ -113,4 +126,58 @@ test("landing page routes the three audiences", () => {
   assert.ok(t.includes("?audience=build"));
   assert.ok(t.includes("?audience=protocol"));
   assert.ok(t.split(/\s+/).length < 300, "router stays short");
+});
+
+// Headings inside a tab can't be linked to: the target may be hidden.
+test("no page links to an anchor on a concept page", () => {
+  const walk = (dir) =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory()
+        ? e.name === "api"
+          ? []
+          : walk(path.join(dir, e.name))
+        : e.name.endsWith(".mdx")
+          ? [path.join(dir, e.name)]
+          : [],
+    );
+  for (const f of walk(DOCS)) {
+    const hits = fs
+      .readFileSync(f, "utf8")
+      .match(/\]\([^)]*concepts\/[a-z-]+(\.mdx)?(\?[^)#]*)?#(?!standards)[^)]*\)/g);
+    assert.equal(hits, null, `${path.relative(DOCS, f)}: ${hits}`);
+  }
+});
+
+// Claims earlier drafts made that the server does not back up.
+test("pages do not overstate what the server enforces", () => {
+  const no = (rel, re) => assert.doesNotMatch(read(rel), re, `${rel}: ${re}`);
+  // Members who sign in with an existing account keep their own identity.
+  no("evaluate/adopting.mdx", /each member gets an identity that belongs/i);
+  no("evaluate/how-it-works.mdx", /gives each member an identity belonging/i);
+  // The appAccess record is a note; space policy decides access.
+  no("evaluate/adopting.mdx", /No app can touch/i);
+  no("concepts/groups-and-roles.mdx", /checks its attestation against that record/i);
+  no("concepts/groups-and-roles.mdx", /can't read any of the organization's spaces/i);
+  no("protocol/atproto-developers.mdx", /attestation checked against/i);
+  // No way to withdraw an app's approval exists yet.
+  no("evaluate/adopting.mdx", /can no longer read or write/i);
+  // DPoP is advertised but not enforced; org DIDs use an opaque id.
+  no("concepts/identity.mdx", /DPoP-bound tokens/);
+  no("concepts/identity.mdx", /identities on the domain the ODS runs on: `<org-name>/);
+  // Roles come from the membership record alone.
+  no("concepts/permissions.mdx", /plus any the group marks as default/i);
+  // The relations API reads grants, not synced member repos.
+  no("protocol/atproto-developers.mdx", /So it can answer questions across repos/i);
+});
+
+// A developer reading only the Build tab needs the role meanings and the
+// space sync steps.
+test("build tabs stand alone", () => {
+  const build = (n) => {
+    const t = read(`concepts/${n}.mdx`);
+    return t.slice(t.indexOf('<TabItem value="build"'), t.indexOf('<TabItem value="protocol"'));
+  };
+  assert.match(build("permissions"), /\| `manager`/);
+  assert.match(build("sync"), /authorizeSpaceSync/);
+  assert.doesNotMatch(build("sync"), /The Protocol tab describes/);
 });

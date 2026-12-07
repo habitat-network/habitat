@@ -41,7 +41,34 @@ separately with [`getBlob`](/docs/api/com-atproto-space-get-blob).
 | Works against | Any server that implements atproto spaces | Habitat servers |
 | Status | Follows the spaces proposal | Under development; API may change |
 
-Use the space stream if your app only targets Habitat and you want the least to build. Use space sync if your app must also work with other hosts. The Protocol tab describes space sync step by step.
+Use the space stream if your app only targets Habitat and you want the least to build. Use space sync if your app must also work with other hosts.
+
+### Using AT Protocol space sync
+
+Permissioned data in AT Protocol is organized as one repo per member per
+space. Syncing a space means syncing each of those repos:
+
+1. **Authorize.** Call
+   [`authorizeSpaceSync`](/docs/api/com-atproto-space-authorize-space-sync)
+   on the space's host. It returns a short-lived **space credential** for
+   reading the space and the space's current revision. You can also register
+   an endpoint to be notified of updates.
+2. **Load the current state.** For each member repo, call
+   [`getRepo`](/docs/api/com-atproto-space-get-repo). It returns the repo's
+   records as a single archive, along with the signed commit they belong to.
+3. **Keep up.** When the host notifies your endpoint of a write, call
+   [`listRepoOps`](/docs/api/com-atproto-space-list-repo-ops) with the last
+   revision you saw to get just the operations since then.
+4. **Verify.** Commits are authenticated by the host. Check the records you
+   hold against [`getLatestCommit`](/docs/api/com-atproto-space-get-latest-commit),
+   and if they don't match, reload the repo with `getRepo`.
+
+The operation log behind `listRepoOps` is a short-term convenience, not a
+history: a host may compact or drop it. If the revision you ask for is no
+longer available, fall back to `getRepo`.
+
+The full protocol is specified in the
+[permissioned data proposal](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data).
 
 ### Using the space stream
 
@@ -108,30 +135,7 @@ audit trail or undo history, record it as changes arrive.
 
 ### AT Protocol space sync
 
-Permissioned data in AT Protocol is organized as one repo per member per
-space. Syncing a space means syncing each of those repos:
-
-1. **Authorize.** Call
-   [`authorizeSpaceSync`](/docs/api/com-atproto-space-authorize-space-sync)
-   on the space's host. It returns a short-lived **space credential** for
-   reading the space and the space's current revision. You can also register
-   an endpoint to be notified of updates.
-2. **Load the current state.** For each member repo, call
-   [`getRepo`](/docs/api/com-atproto-space-get-repo). It returns the repo's
-   records as a single archive, along with the signed commit they belong to.
-3. **Keep up.** When the host notifies your endpoint of a write, call
-   [`listRepoOps`](/docs/api/com-atproto-space-list-repo-ops) with the last
-   revision you saw to get just the operations since then.
-4. **Verify.** Commits are authenticated by the host. Check the records you
-   hold against [`getLatestCommit`](/docs/api/com-atproto-space-get-latest-commit),
-   and if they don't match, reload the repo with `getRepo`.
-
-The operation log behind `listRepoOps` is a short-term convenience, not a
-history: a host may compact or drop it. If the revision you ask for is no
-longer available, fall back to `getRepo`.
-
-The full protocol is specified in the
-[permissioned data proposal](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data).
+Space sync is defined by the [atproto spaces proposal](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#sync): a short-lived [space credential](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#space-credential) from `authorizeSpaceSync`, full state per writer repo from `getRepo`, incremental operations from `listRepoOps`, [write notifications](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#write-notifications) to a registered endpoint, and commits authenticated by the host. Habitat implements these as specified, so a syncer written for any spaces host works against it. The Build view lists the steps.
 
 ### Where the space stream fits
 

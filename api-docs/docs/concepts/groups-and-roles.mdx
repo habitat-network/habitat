@@ -23,7 +23,7 @@ For an app this removes a whole area of work. You don't build member management,
 
 - **Every organization has members and roles before your app arrives.** There are built-in `admin` and `member` roles, and an organization can define more.
 - **Organizations are created in the [Habitat app](https://app.habitat.network).** Your app joins an existing organization; it doesn't create one.
-- **Your app is approved once, by an admin, for the whole organization.** Until then it can't read any of the organization's spaces. See [Get your app approved by an org](../guides/get-app-approved.mdx).
+- **Your app is approved once, by an admin, for the whole organization.** Approval gives your app a credential to act as the organization: to create spaces and to write shared state. Without it, your app can still act for a member who signs in, within what that member can reach. See [Get your app approved by an org](../guides/get-app-approved.mdx).
 
 ### Creating spaces for your app
 
@@ -54,9 +54,9 @@ An approved app calls `com.atproto.space.createSpace` with an OAuth credential f
 
 ### Authorizing apps
 
-Atproto spaces use [client attestation](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#client-attestation) so a space host can authorize specific clients. Habitat makes that an organization-wide decision. When an admin completes the OAuth flow against the organization's DID, the ODS writes a `network.habitat.space.appAccess/<base64url-encoded-client-id>` record into `org.atgrp.members/self`. When a client later requests a space credential, the host checks its attestation against that record and the scopes it grants.
+Approval is the Atmosphere Groups group-account OAuth flow: an admin authorizes the client against the organization's DID, and the ODS issues a token for writing as the group, bounded by that admin's roles and the requested scopes.
 
-The `appAccess` record is a Habitat addition; the spec leaves client authorization to the host. The same flow yields the token an app uses to write to the organization's repo in a space.
+When the flow completes, the ODS also writes a `network.habitat.space.appAccess/<base64url-encoded-client-id>` record into `org.atgrp.members/self`, listing the approved scopes. This record is a Habitat addition and is informational: it lets admins and other apps see what has been approved. It is not consulted when a space credential is issued. Access to each space is decided by that space's policy, and neither `org.atgrp.policy` nor the relationship policy restricts by client today. Atproto spaces define [client attestation](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#client-attestation) for policies that do.
 
 For how Habitat extends the group host role, see [Habitat for atproto developers](../protocol/atproto-developers.mdx).
 

@@ -22,7 +22,7 @@ There are three options. They run the same open-source server, so an app works t
 | --- | --- | --- | --- |
 | **Fully managed** | Habitat | Habitat's hosting | None beyond creating the organization |
 | **Managed in your own cloud** | Habitat | Your cloud account | Providing the cloud account and access |
-| **Self-hosted** | You | Wherever you run it | Running and upgrading a server: a container, a database and a domain |
+| **Self-hosted** | You | Wherever you run it | Running and upgrading a server: a container behind a secure web address, plus a search service if you want search |
 
 To discuss managed hosting, [reach us on Discord](https://discord.gg/6bhj73CSrr).
 
@@ -35,11 +35,13 @@ When the organization is created, an administrator chooses how its members sign 
 
 The choice applies to the whole organization and cannot be changed afterwards. One organization cannot currently mix methods.
 
-Either way, each member gets an identity that belongs to the organization. There is no separate password database for you or for app vendors to maintain.
+With Google sign-in, the organization's server issues each member an identity that belongs to the organization. With AT Protocol sign-in, members keep the identity they already have and join the organization with it. Either way there is no separate password database for you or for app vendors to maintain.
 
 ## How apps get access
 
-No app can touch the organization's data until an administrator approves it. The app sends the administrator to a Habitat screen that lists what it is asking for; the administrator approves or declines. Approval is recorded once for the whole organization, and members then sign in to the app with their organization identity.
+An app acts for the organization only after an administrator approves it. The app sends the administrator to a Habitat screen that lists what it is asking for; the administrator approves or declines the whole list. Approval is what lets the app create spaces and write shared data as the organization, and it is recorded once for the whole organization.
+
+Separately, each member signs in to the app themselves. An app a member has signed in to can reach what that member can reach, within what the member agreed to. Administrator approval is not currently a precondition for that.
 
 Apps come from three places:
 
@@ -49,8 +51,8 @@ Apps come from three places:
 
 ## What happens when people and apps leave
 
-- **A member leaves.** Removing them ends their access to the organization's spaces and removes their roles. What they wrote is not deleted by their removal, and stays attributed to them.
-- **An app is no longer wanted.** Without the organization's approval the app can no longer read or write. What it stored on the organization's server remains there and can be used by a replacement. Apps are expected to delete any copies they were keeping once their access ends.
+- **A member leaves.** Removing them from the organization removes their roles, which ends their access to every space that grants access by role. Access someone granted them individually on a particular space stays until that grant is removed. Removal does not delete what they wrote from the organization's server.
+- **An app is no longer wanted.** What the app stored on the organization's server stays there, in its published format, and another app can use it.
 
 ## What to plan for
 

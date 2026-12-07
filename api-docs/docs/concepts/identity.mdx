@@ -12,7 +12,7 @@ import TabItem from "@theme/TabItem";
 
 # Identities & Authentication
 
-Every organization on Habitat has an identity of its own, and so does each of its members. The organization's server issues those identities and signs members in, using a login the organization already has. An app never keeps its own user table or passwords: it sends people to Habitat to sign in, and gets back a credential that says who they are and what the app may do for them.
+Every organization on Habitat has an identity of its own, and so does each of its members. The organization's server signs members in using a login the organization already has, and either issues their identity or accepts one they already hold. An app never keeps its own user table or passwords: it sends people to Habitat to sign in, and gets back a credential that says who they are and what the app may do for them.
 
 Two kinds of identity matter to an app. The **organization** owns shared data and approves apps. A **member** is a person in that organization, and what they write is recorded as theirs.
 
@@ -21,7 +21,7 @@ Two kinds of identity matter to an app. The **organization** owns shared data an
 
 ### What your app works with
 
-Refer to organizations and members by their identifier (a DID), never by handle or email. Handles and emails can change; the identifier doesn't. A member also has a handle tied to the organization, such as `alice.acmecorp.id.habitat.network`, which is what you show in the interface.
+Refer to organizations and members by their identifier (a DID), never by handle or email. Handles and emails can change; the identifier doesn't. Members whose identity the organization issues also have a handle under the organization's, such as `alice.acmecorp.id.habitat.network`; members who bring an existing account keep their own handle. Show the handle in the interface.
 
 ### Login methods
 
@@ -35,7 +35,7 @@ Habitat runs an OAuth server. Use a standard OAuth client that supports PKCE. Th
 
 ### Getting your app approved
 
-Before your app can read or write an organization's data, an admin of that organization has to approve it. Your app starts an OAuth flow against the organization's identity; an admin signs in, sees the scopes you ask for, and approves or declines for the whole organization. This also gives your app a credential for writing as the organization, which you need for [shared state](./data-model.mdx). See [Get your app approved by an org](../guides/get-app-approved.mdx).
+Before your app can act as an organization, an admin of that organization has to approve it. Your app starts an OAuth flow against the organization's identity; an admin signs in, sees the scopes you ask for, and approves or declines for the whole organization. This also gives your app a credential for writing as the organization, which you need for [shared state](./data-model.mdx). See [Get your app approved by an org](../guides/get-app-approved.mdx).
 
 ### Calling your own backend
 
@@ -48,18 +48,18 @@ If your app has its own server, Habitat can vouch for the member on requests to 
 
 Organizations and members are atproto accounts, identified by [DIDs](https://atproto.com/specs/did).
 
-- **Organizations** are `did:web` identities on the domain the ODS runs on: `<org-name>.id.habitat.network` on Habitat's managed instance, `<org-name>.<your domain>` when self-hosted. In Atmosphere Groups terms the organization is the group account.
-- **Members** whose identity the organization manages are also `did:web`, with a [handle](https://atproto.com/specs/handle) under the organization's, or an email on a domain linked to the organization. An organization can instead have members bring an existing atproto identity, whose repo stays on their own PDS.
+- **Organizations** are `did:web` identities under the server's identity domain: `id.habitat.network` on Habitat's managed instance, your own when self-hosted. The DID uses a short opaque id (`did:web:<id>.id.habitat.network`) so it never changes; `<org-name>.id.habitat.network` is the organization's handle. In Atmosphere Groups terms the organization is the group account.
+- **Members** whose identity the organization manages are `did:web` in the same form, with a [handle](https://atproto.com/specs/handle) under the organization's, or an email on a domain linked to the organization. An organization can instead have members bring an existing atproto identity, whose repo stays on their own PDS.
 
 DID documents issued by the ODS carry two services that both point at the ODS: `#atgrp` (type `AtgrpGroupHost`, the service a group host publishes) and `#atproto_pds` (type `AtprotoPersonalDataServer`).
 
 ### OAuth
 
-Sign-in is [atproto OAuth](https://atproto.com/specs/oauth), with the ODS as the authorization server: PKCE, DPoP-bound tokens, and client metadata published at the client ID URL. A standard atproto OAuth client works without Habitat-specific code. What differs from a typical PDS is behind the consent screen, where the ODS may hand authentication to Google or to the member's own PDS.
+Sign-in is [atproto OAuth](https://atproto.com/specs/oauth), with the ODS as the authorization server: PKCE, and client metadata published at the client ID URL. Tokens are issued with the `DPoP` type that atproto clients require, but the server does not yet validate DPoP proofs, so treat them as bearer tokens for now. A standard atproto OAuth client works without Habitat-specific code. What differs from a typical PDS is behind the consent screen, where the ODS may hand authentication to Google or to the member's own PDS.
 
 ### Writing as the organization
 
-App approval is the Atmosphere Groups [group account OAuth flow](https://tangled.org/atmospheregroups.org/spec): a member with the right roles authorizes the client against the group's DID, and the ODS, as the group's authorization server, checks their roles to decide what they may grant. Habitat records the result so it applies to the whole organization; see the Protocol tab of [Groups & roles](./groups-and-roles.mdx).
+App approval is the Atmosphere Groups [group account OAuth flow](https://tangled.org/atmospheregroups.org/spec): a member with the right roles authorizes the client against the group's DID, and the ODS, as the group's authorization server, checks their roles to decide what they may grant. See the Protocol tab of [Groups & roles](./groups-and-roles.mdx) for what Habitat records.
 
 ### Service auth
 

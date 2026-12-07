@@ -12,7 +12,7 @@ import TabItem from "@theme/TabItem";
 
 # Permissions
 
-Access in Habitat is decided per **space**. A space is a set of records with one access rule, and that rule, the space's **policy**, says who can read it, who can write to it and who can manage it. The organization's server enforces the policy on every request, so the same rule holds in every app, in search and for AI agents. Your app doesn't run its own permission checks.
+Access in Habitat is decided per **space**. A space is a set of records with one access rule, and that rule, the space's **policy**, says who can read it, who can write to it and who can manage it. The organization's server enforces the policy on every request, so the same rule holds in every app, in search and for AI agents. Your app doesn't run its own permission checks, and there are no per-record access lists: anyone who can read a space can read everything in it.
 
 There are two ways to state the rule. A **group space** grants access by role in the organization: "engineering can read and write, every other member can read". A **relationship space** grants access to named people and to the members of other spaces, which is how you get per-document sharing and spaces that inherit access from a team or a parent.
 
@@ -56,6 +56,15 @@ A relationship space has no configuration. Access comes from grants stored in th
 owner ⇒ manager ⇒ writer ⇒ reader
 ```
 
+| Role | Can |
+| --- | --- |
+| `owner` | Everything, including deleting the space |
+| `manager` | Grant and revoke roles on the space |
+| `writer` | Write records into the space |
+| `reader` | Read the space's records and its grants |
+
+Whoever creates a relationship space becomes its `owner`.
+
 A grant goes either to one user, or to everyone holding a role on another space. The second kind is what makes groups and inheritance work: grant "readers of the eng team space" the writer role on a document, and anyone added to eng later can edit the document with no further change. A subject holds one role per space; granting a new one replaces the old.
 
 ### Asking who has access
@@ -64,9 +73,9 @@ Don't read grants and work out access yourself. Habitat resolves the whole graph
 
 - Can this user do this here? ([`checkUserRelation`](/docs/api/network-habitat-relationship-check-user-relation))
 - Who can reach this space? ([`resolveRelations`](/docs/api/network-habitat-relationship-resolve-relations))
-- Which spaces can this user reach? ([`listRelatedSpaces`](/docs/api/network-habitat-relationship-list-related-spaces))
+- Which spaces does this user hold a role on? ([`listRelatedSpaces`](/docs/api/network-habitat-relationship-list-related-spaces))
 
-The last is the one most apps call on load, to decide what to show the person who just signed in.
+The last is the one most apps call on load, to decide what to show the person who just signed in. These queries cover relationship spaces. Group spaces, where access follows from organization roles, are not part of the graph today.
 
 [Set up permissions](../guides/set-up-permissions.mdx) is a worked example, and ends with a reference for the policy fields, grant records and every method.
 
@@ -83,11 +92,11 @@ Policies are the [space policy](https://github.com/bluesky-social/proposals/tree
 | **write** | Whether the caller is in the space's writer set, so their records sync to readers |
 | **manage** | `updateSpace`, `deleteSpace` and `removeWriter` |
 
-The space's authority can always read and write. The policy belongs to the space and moves with it to another host.
+The space's authority can always read and write. The policy belongs to the space and moves with it to another host. A policy can also define its own methods for managing access, by convention in the policy's namespace.
 
 ### `org.atgrp.policy`
 
-The group space policy is the one defined by [Atmosphere Groups](https://www.atmospheregroups.org/), implemented as specified. It is a peer of the baseline policies, not a layer over them. Roles are `org.atgrp.role` records; a member's roles are those on their confirmed membership plus any the group marks as default. The host publishes the policy into the space as a `com.atproto.space.policy` record, so anyone who can read the space can see who has access.
+The group space policy is the one defined by [Atmosphere Groups](https://www.atmospheregroups.org/), implemented as specified. It is a peer of the baseline policies, not a layer over them. Roles are `org.atgrp.role` records, and a member's roles are the ones listed on their `org.atgrp.membership` record. The host publishes the policy into the space as a `com.atproto.space.policy` record, so anyone who can read the space can see who has access.
 
 ### `network.habitat.relationspace.policy`
 
@@ -96,11 +105,13 @@ The relationship policy is Habitat's own, based on [relationship-based access co
 - `network.habitat.relationship.userRelation`: a role for one DID
 - `network.habitat.relationship.spaceRelation`: a role for everyone holding `subjectRole` on another space
 
-Because the grants are records in the space, another app or host can read the permission structure through [`listRelations`](/docs/api/network-habitat-relationship-list-relations) without depending on the app that wrote it. They can only be written through `setUserRelation` and `setSpaceRelation`, which check the caller's role and write to the authority's repo; relation records in any other repo are ignored. Policy actions map to roles: read needs `reader`, write needs `writer`, manage needs `manager`.
+Because the grants are records in the space, another app or host can read the permission structure through [`listRelations`](/docs/api/network-habitat-relationship-list-relations) without depending on the app that wrote it. They can only be written through `setUserRelation` and `setSpaceRelation`, which check the caller's role and write to the authority's repo; relation records in any other repo are ignored. Policy actions map to roles: read needs `reader`, write needs `writer`, manage needs `manager`. The space's authority holds `owner` without a record.
 
 ### Resolution is a Habitat extension
 
-Checking a grant in one space is something any space host can do. Listing every space a user can reach is not, because the answer depends on grants across many spaces. Habitat holds all of an organization's spaces, so it resolves the graph and exposes the result under `network.habitat.relationship.*`. Results only ever include spaces the caller can read. [Habitat for atproto developers](../protocol/atproto-developers.mdx) explains why Habitat is in a position to do this.
+Checking a grant in one space is something any space host can do. Listing every space on which a user holds a role is harder, because the answer depends on grants across many spaces. Every relation record is written through the host, into the authority's repo, so Habitat keeps the whole graph for the spaces it hosts and resolves it under `network.habitat.relationship.*`. Results only ever include spaces the caller can read.
+
+The graph covers relationship spaces. Spaces governed by `org.atgrp.policy` are not in it today. See [Habitat for atproto developers](../protocol/atproto-developers.mdx).
 
 Callers authenticate with a service auth token from the user's PDS, or, for identities Habitat hosts, a Habitat OAuth token.
 

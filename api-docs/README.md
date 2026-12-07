@@ -11,7 +11,7 @@ The Habitat documentation site, built with [Docusaurus](https://docusaurus.io/) 
 - `docs/api/`: the HTTP reference, generated from the lexicons. Not checked in.
 - `sidebars.ts`: the single sidebar.
 
-`test/audiences.test.js` enforces the rules above, so a new concept or Evaluate page needs to follow the same pattern.
+`test/audiences.test.js` checks the structural rules above. Every page in `docs/concepts/` except the overview must follow the tab pattern.
 
 ## Commands
 
@@ -27,7 +27,7 @@ Starts a local server with live reload.
 moon run api-docs:build
 ```
 
-Regenerates the HTTP reference and builds the static site. The build fails on broken links and anchors.
+Regenerates the HTTP reference and builds the static site. The build fails on broken links and anchors. To build against the checked-in API spec without regenerating it, run `pnpm build` in this directory.
 
 ```bash
 moon run api-docs:test

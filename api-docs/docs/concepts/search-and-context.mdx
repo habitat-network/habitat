@@ -98,7 +98,7 @@ Search and agent context are Habitat services. Neither is part of AT Protocol or
 - **Space access.** Each indexed record carries the readers of its space, resolved from the space's policy: `org.atgrp.policy` roles, or the relationship graph. A query matches only records the caller could fetch with `com.atproto.space.getRecord`.
 - **Full view of the organization.** Indexing depends on the server holding every writer's records for the organization's spaces, including those synced from members' own PDSes. See [Habitat for atproto developers](../protocol/atproto-developers.mdx).
 
-The agent gateway speaks the [Model Context Protocol](https://modelcontextprotocol.io) over streamable HTTP, with MCP's OAuth for sign-in. Search methods are under `network.habitat.search.*` and `network.habitat.mcp.*`.
+The agent gateway speaks the [Model Context Protocol](https://modelcontextprotocol.io) over streamable HTTP, with MCP's OAuth for sign-in. Record search is `network.habitat.space.searchRecords`; search configuration and cross-app search are under `network.habitat.search.*` and `network.habitat.mcp.*`.
 
 </TabItem>
 </Tabs>
