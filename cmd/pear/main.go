@@ -299,6 +299,10 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	eg.Go(func() error {
 		return app.RepoUpdates.Run(egCtx)
 	})
+	// Works pear's durable background jobs.
+	eg.Go(func() error {
+		return app.Jobs.Run(egCtx)
+	})
 	if app.SearchIndexer != nil {
 		eg.Go(func() error {
 			return app.SearchIndexer.Run(

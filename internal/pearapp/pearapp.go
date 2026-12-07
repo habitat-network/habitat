@@ -20,6 +20,7 @@ import (
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
@@ -111,6 +112,8 @@ type App struct {
 	// RepoUpdates tells the authorities of spaces hosted elsewhere when a repo
 	// kept here in them changes.
 	RepoUpdates *repoupdate.Sender
+	// Jobs holds pear's durable background jobs, in its database.
+	Jobs *jobs.Queue
 }
 
 // New returns an App holding the given stores and services.
@@ -156,6 +159,7 @@ func New(
 	spaceEvents *spacestream.Broadcaster,
 	remoteSync *remotesync.Syncer,
 	repoUpdates *repoupdate.Sender,
+	jobQueue *jobs.Queue,
 ) *App {
 	return &App{
 		DB:                    database,
@@ -199,6 +203,7 @@ func New(
 		SpaceEvents:           spaceEvents,
 		RemoteSync:            remoteSync,
 		RepoUpdates:           repoUpdates,
+		Jobs:                  jobQueue,
 	}
 }
 

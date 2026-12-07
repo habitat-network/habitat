@@ -55,6 +55,7 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		nil, // space events
 		nil, // remote sync
 		nil, // repo updates
+		nil, // jobs
 	)
 
 	require.Equal(t, "pear.example.com", app.Domain)
