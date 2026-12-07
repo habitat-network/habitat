@@ -75,9 +75,15 @@ rest: atproto docs (https://atproto.com/docs), Atmosphere Groups
      Habitat is built this way" section of `architecture.mdx`.
    - *How it works*: the Organizational Data Server in plain terms, the
      diagram from `architecture.mdx`, cross-org sharing.
-   - *Adopting Habitat*: sign-in options, managed versus self-hosted
-     (link `self-hosting.mdx`), how apps get approved by an admin, what
-     happens to data when an app or member leaves.
+   - *Adopting Habitat*: sign-in options; the three hosting options that
+     exist today (confirmed by the user): fully managed, managed in your
+     own cloud, and self-hosted (link `self-hosting.mdx`); how apps get
+     approved by an admin; what happens to data when an app or member
+     leaves (derive from code; omit anything the code does not clearly
+     support). "Cost" means engineering effort to adopt. No pricing.
+     Wherever hosting options are listed elsewhere (the old
+     `architecture.mdx` text says only "self-hosted or managed"), use the
+     same three.
 3. **Build**
    - Quickstart, Application development overview (existing).
    - A short page or section distinguishing the two builder kinds (SaaS
@@ -145,6 +151,13 @@ written into each commenter's own repo, inside a companion comments space
 that inherits the doc space's readers and writers through
 `network.habitat.relationship.spaceRelation` records. Lexicon descriptions
 in `lexicons/network/habitat/docs/` are the source of truth.
+
+The test to state explicitly (confirmed by the user): **if several people
+edit the same record, it is shared state and the org writes it; if one
+person authors it, it is their contribution and goes in their repo.** The
+existing notes-app example in both data-model pages stays: a note has one
+author, so it sits in the author's repo. Present the docs editor alongside
+it as the contrasting case (co-edited document = org; comment = commenter).
 
 The page should prompt the reader with the questions this raises: what is a
 space in my app, which records are shared state versus individual
