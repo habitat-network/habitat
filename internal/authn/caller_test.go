@@ -601,6 +601,75 @@ func TestAccountScopesAreEnforcedOnlyWhenAsked(t *testing.T) {
 	)
 }
 
+// TestDelegateRead checks who may be signed a delegation token, with which an
+// account asks a space's host for a credential. The host decides whether the
+// account reads the space, so the space need not exist here.
+func TestDelegateRead(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	// A space of another host, as far as this one knows.
+	elsewhere := habitat_syntax.ConstructSpaceURI(
+		"did:plc:elsewhere", "com.example.space", "remote",
+	)
+
+	t.Run("an account asks for itself", func(t *testing.T) {
+		bare := h.access.Account(outsider, granted(outsider, "atproto"))
+		for _, space := range []habitat_syntax.SpaceURI{h.personal, h.missing, elsewhere} {
+			require.NoError(t, bare.DelegateRead(ctx, space))
+		}
+		require.NoError(
+			t, h.enforced.Account(alice, fullScopes(alice)).DelegateRead(ctx, elsewhere),
+		)
+		require.ErrorIs(
+			t,
+			h.enforced.Account(alice, granted(alice, "atproto", writeScope)).
+				DelegateRead(ctx, elsewhere),
+			authn.ErrDenied, "with scopes enforced, the token must read the space",
+		)
+	})
+
+	t.Run("a group's bare account is refused", func(t *testing.T) {
+		account := h.access.Account(h.group, fullScopes(h.group))
+		for _, space := range []habitat_syntax.SpaceURI{h.docs, elsewhere} {
+			require.ErrorIs(t, account.DelegateRead(ctx, space), authn.ErrDenied)
+		}
+	})
+
+	t.Run("a group session is bounded by its authorizer", func(t *testing.T) {
+		full := fullScopes(h.group)
+		ask := func(authorizer syntax.DID, scopes scope.Set, space habitat_syntax.SpaceURI) error {
+			return h.access.GroupSession(h.group, authorizer, scopes).DelegateRead(ctx, space)
+		}
+		require.NoError(t, ask(admin, full, h.docs))
+		require.NoError(t, ask(member, full, h.shared), "the space grants its members reads")
+		require.NoError(t, ask(roamer, full, elsewhere), "a role reading any authority's spaces")
+
+		require.ErrorIs(
+			t, ask(member, full, h.docs), authn.ErrDenied, "the member's roles do not read docs",
+		)
+		require.ErrorIs(
+			t, ask(member, full, elsewhere), authn.ErrDenied,
+			"the member's roles do not read other authorities' spaces",
+		)
+		require.ErrorIs(
+			t, ask(roamer, granted(h.group, "atproto", writeScope), elsewhere), authn.ErrDenied,
+			"the token does not read",
+		)
+		for _, space := range []habitat_syntax.SpaceURI{h.docs, elsewhere} {
+			require.ErrorIs(t, ask(former, full, space), authn.ErrDenied, "the authorizer left")
+			require.ErrorIs(t, ask(outsider, full, space), authn.ErrDenied, "never a member")
+			require.ErrorIs(t, ask("", full, space), authn.ErrDenied, "no authorizer")
+			require.ErrorIs(t, ask(h.group, full, space), authn.ErrDenied, "self-authorized")
+		}
+	})
+
+	t.Run("service auth and space credentials are refused", func(t *testing.T) {
+		require.ErrorIs(t, h.access.Service(alice).DelegateRead(ctx, h.personal), authn.ErrDenied)
+		cred := h.access.SpaceCredential(authn.SpaceCredential{Space: h.personal})
+		require.ErrorIs(t, cred.DelegateRead(ctx, h.personal), authn.ErrDenied)
+	})
+}
+
 func TestServiceIsTrustedAsItsAccountButNeverManages(t *testing.T) {
 	h := setupHost(t)
 	ctx := t.Context()
@@ -751,6 +820,7 @@ func TestCallerDeniesWithoutAccessRules(t *testing.T) {
 				require.ErrorIs(
 					t, caller.WriteRepo(ctx, space, ""), authn.ErrDenied,
 				)
+				require.ErrorIs(t, caller.DelegateRead(ctx, space), authn.ErrDenied)
 				require.ErrorIs(
 					t, caller.ManageSpace(ctx, space, authn.ManageCreate), authn.ErrDenied,
 				)
@@ -850,6 +920,12 @@ func TestCallerReportsWhatItCouldNotDecide(t *testing.T) {
 	}
 	for _, name := range []string{"account", "authority", "group session"} {
 		err := callers[name].ManageSpace(ctx, space, authn.ManageUpdate)
+		require.ErrorIs(t, err, errRulesDown, name)
+		require.NotErrorIs(t, err, authn.ErrDenied, name)
+	}
+	// Delegating asks whether the account is a group, or what its member holds.
+	for _, name := range []string{"account", "group session"} {
+		err := callers[name].DelegateRead(ctx, space)
 		require.ErrorIs(t, err, errRulesDown, name)
 		require.NotErrorIs(t, err, authn.ErrDenied, name)
 	}

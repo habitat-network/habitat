@@ -323,3 +323,79 @@ func TestServer_GroupSessionReads(t *testing.T) {
 	session.Caller = authn.Account{DID: group}
 	require.False(t, reads(t), "the group's bare account")
 }
+
+// TestServer_GroupSessionDelegationToken checks a delegation token is signed
+// as a group only for a session whose authorizer may read the space now.
+func TestServer_GroupSessionDelegationToken(t *testing.T) {
+	ctx := t.Context()
+	session := &authntest.Verifier{}
+	ts := pearserver_testutil.NewTestServer(
+		t, pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
+	)
+	groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
+	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
+		ctx,
+		atgrp.CreateGroupInput{
+			Handle:  "gardeners",
+			Creator: owner,
+			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		},
+	)
+	require.NoError(t, err)
+	plain := syntax.DID("did:plc:plain")
+	_, err = groups.CreateMembership(ctx, group, plain, []string{atgrp.MemberRole})
+	require.NoError(t, err)
+	// The token is signed without looking the space up, as for a space
+	// hosted elsewhere, so this one is never created.
+	notes := habitat_syntax.ConstructSpaceURI(group, docsTp, "notes")
+
+	requested := []string{"atproto", "space:*?authority=*&action=read"}
+	connectedBy := func(t *testing.T, authorizer syntax.DID) authn.GroupSession {
+		t.Helper()
+		granted, err := groups.AuthorizeGroupScopes(ctx, group, authorizer, requested)
+		require.NoError(t, err)
+		return authn.GroupSession{
+			Group: group, Authorizer: authorizer, Scopes: scope.Granted(granted, group),
+		}
+	}
+	token := func(t *testing.T) (int, string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		ts.Server.GetDelegationToken(w, httptest.NewRequest(
+			http.MethodGet, "/?"+url.Values{"space": {notes.String()}}.Encode(), http.NoBody,
+		))
+		return w.Code, w.Body.String()
+	}
+
+	session.Caller = connectedBy(t, owner)
+	code, body := token(t)
+	require.Equal(t, http.StatusOK, code, body)
+
+	t.Run("a member whose roles do not read the space", func(t *testing.T) {
+		session.Caller = connectedBy(t, plain)
+		code, body := token(t)
+		require.Equal(t, http.StatusBadRequest, code, body)
+		require.Contains(t, body, "SpaceNotFound")
+	})
+
+	t.Run("an authorizer who left the group", func(t *testing.T) {
+		left := connectedBy(t, owner)
+		left.Authorizer = plain
+		require.NoError(t, groups.Leave(ctx, group, plain))
+		session.Caller = left
+		code, body := token(t)
+		require.Equal(t, http.StatusBadRequest, code, body)
+	})
+
+	t.Run("the group's bare account", func(t *testing.T) {
+		session.Caller = authn.Account{DID: group}
+		code, body := token(t)
+		require.Equal(t, http.StatusBadRequest, code, body)
+	})
+
+	t.Run("no credential", func(t *testing.T) {
+		session.Err = authn.ErrNoCredential
+		code, _ := token(t)
+		require.Equal(t, http.StatusUnauthorized, code)
+	})
+}

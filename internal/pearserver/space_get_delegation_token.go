@@ -15,18 +15,26 @@ import (
 
 func (p *PearServer) GetDelegationToken(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
-	if !ok {
-		return
-	}
 	space, ok := httpx.ParseSpaceURIInput(ctx, w, r.URL.Query().Get("space"), "space")
 	if !ok {
 		return
 	}
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.DelegateRead(ctx, space); err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
+	if !ok {
+		p.fail(w, r, authn.ErrNoCredential)
+		return
+	}
 	kid := "#atproto"
-	privKey, err := p.hive.PrivateKeyForDID(ctx, credInfo.Subject)
+	privKey, err := p.hive.PrivateKeyForDID(ctx, subject)
 	if errors.Is(err, identity.ErrDIDNotFound) {
 		privKey = p.hostKey
 		kid = "#habitat"
@@ -34,7 +42,7 @@ func (p *PearServer) GetDelegationToken(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("get private key: %w", err))
 		return
 	}
-	token, err := utils.DelegationToken(privKey, credInfo.Subject, kid, space)
+	token, err := utils.DelegationToken(privKey, subject, kid, space)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("sign token: %w", err))
 		return
@@ -42,5 +50,4 @@ func (p *PearServer) GetDelegationToken(w http.ResponseWriter, r *http.Request) 
 	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceGetDelegationTokenOutput{
 		Token: token,
 	})
-
 }

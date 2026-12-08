@@ -61,6 +61,11 @@ func (c SpaceCredential) ReadSpace(_ context.Context, space habitat_syntax.Space
 	return nil
 }
 
+// DelegateRead implements [Caller].
+func (c SpaceCredential) DelegateRead(context.Context, habitat_syntax.SpaceURI) error {
+	return c.refuse("ask for delegation tokens")
+}
+
 // WriteRepo implements [Caller].
 func (c SpaceCredential) WriteRepo(context.Context, habitat_syntax.SpaceURI, syntax.DID) error {
 	return c.refuse("write")

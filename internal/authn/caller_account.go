@@ -67,6 +67,22 @@ func (c Account) ReadSpace(ctx context.Context, space habitat_syntax.SpaceURI) e
 	return c.scoped(access, c.Scopes.ReadAccess(space) == scope.ReadAll, "reading the space")
 }
 
+// DelegateRead implements [Caller]. An account asks for itself. A group's
+// account does not: its token names no member whose roles bound the read.
+func (c Account) DelegateRead(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" {
+		return denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.ReadAccess(space) == scope.ReadAll, "reading the space")
+}
+
 // WriteRepo implements [Caller]. An account writes only its own repo.
 func (c Account) WriteRepo(
 	ctx context.Context,

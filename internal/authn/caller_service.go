@@ -55,6 +55,15 @@ func (c Service) ReadSpace(ctx context.Context, space habitat_syntax.SpaceURI) e
 	return access.policy(ctx, c.DID, space, spacepolicy.ActionRead)
 }
 
+// DelegateRead implements [Caller]. Delegation tokens are signed only for
+// OAuth sessions.
+func (c Service) DelegateRead(context.Context, habitat_syntax.SpaceURI) error {
+	if _, err := c.access.ready(); err != nil {
+		return err
+	}
+	return denied("service auth is not issued delegation tokens")
+}
+
 // WriteRepo implements [Caller]. A service writes only its own DID's repo.
 func (c Service) WriteRepo(
 	ctx context.Context,
