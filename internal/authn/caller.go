@@ -42,6 +42,12 @@ var (
 type Caller interface {
 	// ReadSpace asks to read every repo in space.
 	ReadSpace(ctx context.Context, space habitat_syntax.SpaceURI) error
+	// DelegateRead asks for a delegation token, with which the caller's
+	// account asks space's host for a credential to read space. The host
+	// decides whether the account may read: this decides whether the caller
+	// may ask as the account. The space need not be hosted here, so no
+	// space's policy is consulted.
+	DelegateRead(ctx context.Context, space habitat_syntax.SpaceURI) error
 	// WriteRepo asks to write records to repo in space. It is the check
 	// before a write: rules that depend on the records themselves belong to
 	// the write path.

@@ -91,6 +91,23 @@ func (c GroupSession) ReadSpace(ctx context.Context, space habitat_syntax.SpaceU
 	return access.policy(ctx, c.Group, space, spacepolicy.ActionRead)
 }
 
+// DelegateRead implements [Caller]. The session asks as its group only for
+// a space its token and its authorizer's current roles both let it read.
+func (c GroupSession) DelegateRead(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if held.ReadAccess(space) != scope.ReadAll {
+		return c.insufficient("reading the space")
+	}
+	return nil
+}
+
 // WriteRepo implements [Caller]. A group session writes only the group's
 // repo. Which records it may write there is checked with the write.
 func (c GroupSession) WriteRepo(
