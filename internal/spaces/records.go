@@ -120,7 +120,9 @@ func (s *Store) GetRecords(
 	defer func() { telemetry.End(span, err) }()
 
 	conds := make([]string, len(uris))
-	args := make([]any, 0, len(uris)*6)
+	// Six arguments per uri. Left to grow rather than sized up front, where
+	// the multiplication could overflow.
+	var args []any
 	for i, uri := range uris {
 		ref := habitat_syntax.ToModel(uri.SpaceURI())
 		conds[i] = "(space_owner = ? AND space_type = ? AND space_skey = ? AND repo = ? AND collection = ? AND rkey = ?)"
