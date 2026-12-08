@@ -818,9 +818,15 @@ func TestServiceIsTrustedAsItsAccountButNeverManages(t *testing.T) {
 		}
 		require.ErrorIs(t, service.GroupMember(ctx, h.group), authn.ErrDenied)
 		require.ErrorIs(t, service.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
-		h.roles[fakeRole{h.group, h.inbox, habitat_syntax.SpaceRoleReader}] = true
+		// But for relationship roles, which a group session reaches only
+		// through the proxy: there the group's DID holds what it holds.
 		require.ErrorIs(
 			t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
+		)
+		h.roles[fakeRole{h.group, h.inbox, habitat_syntax.SpaceRoleReader}] = true
+		require.NoError(t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleReader))
+		require.ErrorIs(
+			t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleManager), authn.ErrDenied,
 		)
 	})
 

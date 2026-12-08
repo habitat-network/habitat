@@ -606,6 +606,28 @@ func TestServer_DeleteRelationNeedsOwnerToRemoveAnOwner(t *testing.T) {
 	require.False(t, holds(t, ts, space, bob, habitat_syntax.SpaceRoleOwner))
 }
 
+// The app shares a group's doc as the group through Atproto-Proxy, so the
+// call arrives as service auth signed for the group's DID.
+func TestServer_GroupSetsRelationsThroughTheProxy(t *testing.T) {
+	ts := pearserver_testutil.NewTestServer(
+		t,
+		pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, noCredential{}),
+		pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodServiceAuth, &authntest.Verifier{Caller: authn.Service{DID: org}},
+		),
+	)
+	space := newSpace(t, ts, docsTp, "proxied")
+	var out habitat.NetworkHabitatRelationshipSetUserRelationOutput
+	require.Equal(t, http.StatusOK, httpx_testutil.NewTestXRPCClient(t).Procedure(
+		ts.Server.SetUserRelation,
+		habitat.NetworkHabitatRelationshipSetUserRelationInput{
+			Subject: alice.String(), Relation: "manager", Space: space.String(),
+		},
+		&out,
+	))
+	require.True(t, holds(t, ts, space, alice, habitat_syntax.SpaceRoleManager))
+}
+
 // noCredential is a verifier for a method the request does not use.
 type noCredential struct{}
 
