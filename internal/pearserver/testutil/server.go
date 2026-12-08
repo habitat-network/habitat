@@ -305,7 +305,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		// forwards to a caller's real PDS, which tests exercise by injecting
 		// their own forwarding via WithPDSForwarding.
 		ts.PDSForwarding = forwarding.NewPDSForwarding(
-			ts.Validator,
+			authn.NewAuthenticator(nil, ts.verifiers[authn.ValidatorMethodOAuth], nil, nil),
 			pdsoauth.NewDummyClientFactory("http://127.0.0.1:1"),
 			pdsoauth.NewDummyDirectory("http://127.0.0.1:1"),
 			httpx.NewClient(),

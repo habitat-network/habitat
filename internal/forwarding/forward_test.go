@@ -193,7 +193,7 @@ func TestPDSForwardingCallerPassesOnlyAllowedHeaders(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 	p := NewPDSForwarding(
-		successValidator("did:plc:caller123"),
+		authenticatesAs("did:plc:caller123"),
 		pdsoauth.NewDummyClientFactory(pds.URL),
 		nil,
 		pds.Client(),
@@ -256,7 +256,7 @@ func TestServiceProxyRefusesPrivateAddress(t *testing.T) {
 		DID:      syntax.DID(targetDID),
 		Services: map[string]identity.ServiceEndpoint{"svc": {URL: internal.URL}},
 	})
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, httpx.NewPublicClient())
+	sp := NewServiceProxy(authenticatesAs(callerID.DID), h, dir, httpx.NewPublicClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)

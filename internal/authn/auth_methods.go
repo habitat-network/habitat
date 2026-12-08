@@ -1,7 +1,6 @@
 package authn
 
 import (
-	"context"
 	"net/http"
 	"time"
 
@@ -18,7 +17,7 @@ type CredentialInfo struct {
 	// Method names the auth method that produced this credential. Each Method
 	// sets it on the credential it returns, so provenance holds however the
 	// Method was reached: through EndpointOptions.Validate, or called
-	// directly — which RawMethod callers necessarily do, having no request to
+	// directly — which ValidateRaw callers necessarily do, having no request to
 	// route through the validator.
 	Method ValidatorMethod
 	// ExpiresAt is when a long-lived request opened with this credential, such
@@ -42,8 +41,4 @@ type Validator interface {
 type Method interface {
 	Validator
 	CanHandle(r *http.Request) bool
-}
-
-type RawMethod interface {
-	ValidateRaw(ctx context.Context, token string, scopes ...string) (*CredentialInfo, bool, error)
 }

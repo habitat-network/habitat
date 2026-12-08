@@ -31,20 +31,16 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// fakeTokens is an authn.RawMethod fake standing in for
-// oauthserver.OAuthServer: a token validates as the DID equal to the token
-// string itself, and any other token (including empty) is invalid.
+// fakeTokens is a TokenVerifier fake standing in for
+// oauthserver.OAuthServer: a token verifies as the account whose DID equals
+// the token string itself, and any other token (including empty) is invalid.
 type fakeTokens struct{}
 
-func (fakeTokens) ValidateRaw(
-	_ context.Context,
-	token string,
-	_ ...string,
-) (*authn.CredentialInfo, bool, error) {
+func (fakeTokens) VerifyToken(_ context.Context, token string) (authn.Caller, error) {
 	if token == "" || token == "invalid" {
-		return nil, false, nil
+		return nil, authn.ErrInvalidToken
 	}
-	return &authn.CredentialInfo{Subject: syntax.DID(token)}, true, nil
+	return authn.Account{DID: syntax.DID(token)}, nil
 }
 
 // bearerTransport adds a static bearer token to every outgoing request, so

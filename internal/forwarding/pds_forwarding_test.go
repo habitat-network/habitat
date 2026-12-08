@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/stretchr/testify/require"
 )
@@ -85,7 +86,7 @@ func TestServeHTTP_ForwardsToCallerPDS(t *testing.T) {
 
 	callerDID := syntax.DID("did:plc:caller123")
 	p := &PDSForwarding{
-		validator:        successValidator(callerDID),
+		authn:            authenticatesAs(callerDID),
 		pdsClientFactory: pdsoauth.NewDummyClientFactory(fakePDS.URL),
 		plainHTTPClient:  fakePDS.Client(),
 	}
@@ -100,6 +101,27 @@ func TestServeHTTP_ForwardsToCallerPDS(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"ok":true}`, string(body))
 	require.Equal(t, "/xrpc/com.atproto.repo.uploadBlob", *lastPath)
+}
+
+// A call for the caller's own PDS that pear cannot authenticate is refused
+// before any PDS is reached, with the challenge that makes an OAuth client
+// refresh its token.
+func TestServeHTTP_CallerPDSRefusesInvalidToken(t *testing.T) {
+	fakePDS, lastPath := fakePDSServer(t)
+	p := &PDSForwarding{
+		authn:            authntest.Refuses(),
+		pdsClientFactory: pdsoauth.NewDummyClientFactory(fakePDS.URL),
+		plainHTTPClient:  fakePDS.Client(),
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.repo.uploadBlob", http.NoBody)
+	req.Header.Set("Authorization", "Bearer expired")
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	require.Equal(t, `Bearer error="invalid_token"`, w.Header().Get("WWW-Authenticate"))
+	require.Empty(t, *lastPath)
 }
 
 // A target whose PDS is this host (e.g. a did:web:*.test identity, which names
