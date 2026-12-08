@@ -9,12 +9,9 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
-	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // PutRecord implements com.atproto.space.putRecord: it creates or replaces a record. An
@@ -47,24 +44,12 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if !ok {
 		return
 	}
-	hosted, ok := p.hostedHere(w, r, spaceURI)
+	caller, repo, ok := p.repoWriter(w, r, input.Repo)
 	if !ok {
 		return
 	}
-	opts := []utils.Opt[authn.EndpointOptions]{authn.WithMethods(authn.ValidatorMethodOAuth)}
-	if hosted {
-		opts = append(opts, authn.WithSpace(spaceURI, spacepolicy.ActionWrite))
-	}
-	credInfo, ok := p.validator.Request(opts...).Validate(w, r)
-	if !ok {
-		return
-	}
-	repo, ok := httpx.ParseDIDInput(ctx, w, input.Repo, "repo")
-	if !ok {
-		return
-	}
-	if credInfo.Subject != repo {
-		httpx.WriteInvalidRequest(ctx, w, "can't write to other repo", fmt.Errorf("wrong repo"))
+	if err := caller.WriteRepo(ctx, spaceURI, repo); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	collection, ok := httpx.ParseNSIDInput(ctx, w, input.Collection, "collection")
@@ -104,7 +89,7 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if create {
 		action = spaces.WriteCreate
 	}
-	results, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, []spaces.Write{{
+	results, ok := p.writeRecords(w, r, caller, spaceURI, repo, []spaces.Write{{
 		Action: action, Collection: collection, Rkey: rkey, Value: recordBytes,
 	}})
 	if !ok {

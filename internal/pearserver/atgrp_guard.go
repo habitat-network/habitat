@@ -10,54 +10,67 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// guardAtgrpWrites applies the Atmosphere Groups write rules to writes in a
-// space under an org.atgrp.policy. It answers failures on w and returns
-// ok false for them.
+// guardWrites applies the rules a write must pass beyond the caller's
+// [authn.Caller.WriteRepo] or [authn.Caller.RemoveFromRepo], the ones that
+// need the records themselves. It answers failures on w and returns ok false
+// for them.
 //
-// A group session (the group is the writer) never reaches the store directly:
-// its writes are checked against the token and its authorizer's live roles,
-// applied and reconciled together, and returned as results with handled set.
-// A member writing in their own name is checked only in the group's
+// A group session's writes are always checked against its token and its
+// authorizer's live roles, record by record. In one of the group's own
+// spaces under an org.atgrp.policy they never reach the store directly: they
+// are checked, applied and reconciled together, and returned as results with
+// handled set. Anywhere else (an inbox the group invites into, a space
+// hosted elsewhere) they are checked here and handled is false, so the
+// caller applies them as usual.
+//
+// A member writing in their own name is checked only in a group's
 // configuration spaces, where nothing but their confirmation may be written;
-// other spaces rely on the policy's write grant, and handled is false so the
-// caller applies the writes as usual.
-func (p *PearServer) guardAtgrpWrites(
+// other spaces rely on the policy's write grant.
+func (p *PearServer) guardWrites(
 	w http.ResponseWriter,
 	r *http.Request,
-	cred *authn.CredentialInfo,
+	caller authn.Caller,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	writes []spaces.Write,
 ) (results []spaces.WriteResult, handled, ok bool) {
 	ctx := r.Context()
 	policy, err := p.spacesStore.GetSpacePolicy(ctx, space)
-	if errors.Is(err, spaces.ErrSpaceNotFound) {
-		return nil, false, true
-	} else if err != nil {
+	if err != nil && !errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("get space policy: %w", err))
 		return nil, false, false
 	}
-	if policy.Type != spaces.PolicyAtgrp {
-		return nil, false, true
+	// A space with no row here has no policy this host knows.
+	groupPolicy := err == nil && policy.Type == spaces.PolicyAtgrp
+	token := scope.Set{}
+	if account, isAccount := caller.(authn.Account); isAccount {
+		token = account.Scopes
 	}
-	if repo == space.SpaceAuthority() {
-		if cred.Method != authn.ValidatorMethodOAuth {
-			httpx.WriteError(ctx, w, "NotAuthorized",
-				"a group writes only through a group OAuth session", http.StatusForbidden)
-			return nil, false, false
+	if session, isSession := caller.AsGroupSession(); isSession {
+		if groupPolicy && space.SpaceAuthority() == session.Group {
+			results, err = p.groups.ApplyGroupWrites(
+				ctx, space, session.Authorizer, session.Scopes, writes,
+			)
+			if !p.writeAtgrpError(w, r, err) {
+				return nil, false, false
+			}
+			return results, true, true
 		}
-		results, err = p.groups.ApplyGroupWrites(ctx, space, cred.Authorizer, cred.Scopes, writes)
+		err = p.groups.AuthorizeSessionWrites(
+			ctx, space, session.Group, session.Authorizer, session.Scopes, writes,
+		)
 		if !p.writeAtgrpError(w, r, err) {
 			return nil, false, false
 		}
-		return results, true, true
+		token = session.Scopes
 	}
-	if habitat_syntax.IsAtgrpConfigurationSpaceType(space.SpaceType()) {
-		err = p.groups.AuthorizePersonalRecordWrites(ctx, space, cred.Subject, cred.Scopes, writes)
+	if groupPolicy && habitat_syntax.IsAtgrpConfigurationSpaceType(space.SpaceType()) {
+		err = p.groups.AuthorizePersonalRecordWrites(ctx, space, repo, token, writes)
 		if !p.writeAtgrpError(w, r, err) {
 			return nil, false, false
 		}

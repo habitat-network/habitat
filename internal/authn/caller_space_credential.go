@@ -83,6 +83,13 @@ func (c SpaceCredential) WriteRepo(context.Context, habitat_syntax.SpaceURI, syn
 	return c.refuse("write")
 }
 
+// RemoveFromRepo implements [Caller].
+func (c SpaceCredential) RemoveFromRepo(
+	context.Context, habitat_syntax.SpaceURI, syntax.DID,
+) error {
+	return c.refuse("write")
+}
+
 // ManageSpace implements [Caller].
 func (c SpaceCredential) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp) error {
 	return c.refuse("manage spaces")

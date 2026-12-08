@@ -14,14 +14,14 @@ import (
 
 // ApplyGroupWrites applies writes to the group's own repo in space on behalf
 // of authorizer, the member who authorized the group session whose token
-// carries scopes. Every write is checked against the token and the member's
+// is token. Every write is checked against the token and the member's
 // live roles, and the result is validated and its writers reconciled in the
 // same transaction, so a failed check leaves nothing behind.
 func (s *Store) ApplyGroupWrites(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	authorizer syntax.DID,
-	scopes []string,
+	token scope.Set,
 	writes []spaces.Write,
 ) (results []spaces.WriteResult, err error) {
 	group := space.SpaceAuthority()
@@ -34,7 +34,7 @@ func (s *Store) ApplyGroupWrites(
 		if err != nil {
 			return err
 		}
-		plan, err := tx2.AuthorizeGroupRecordWrites(ctx, space, authorizer, scopes, writes)
+		plan, err := tx2.AuthorizeGroupRecordWrites(ctx, space, authorizer, token, writes)
 		if err != nil {
 			return err
 		}

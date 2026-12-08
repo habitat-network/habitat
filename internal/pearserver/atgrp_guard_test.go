@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
@@ -15,14 +16,37 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-func TestServerAtgrpGroupSessionWritesAreCheckedAgainstTheAuthorizer(t *testing.T) {
-	cred := &authn.CredentialInfo{Subject: owner, Method: authn.ValidatorMethodOAuth}
+// adminScopes is the token of a group session that asked for everything an
+// admin's roles hold.
+var adminScopes = []string{
+	"space:*?collection=*&manage=create&manage=update&manage=delete",
+	"include:org.atgrp.authManageMembers",
+}
+
+// groupWrites is a server with a group whose creator, owner, is its admin
+// and plain is a member with the member role alone. The caller of each
+// request is whatever as, asGroup or asAccount last set.
+type groupWrites struct {
+	t      *testing.T
+	ts     *pearserver_testutil.TestServer
+	groups *atgrp.Store
+	group  syntax.DID
+	plain  syntax.DID
+	caller *authntest.Verifier
+}
+
+func newGroupWrites(t *testing.T) *groupWrites {
+	t.Helper()
+	caller := &authntest.Verifier{}
 	ts := pearserver_testutil.NewTestServer(
-		t, pearserver_testutil.WithValidator(authntest.NewSuccessValidator(cred)),
+		t, pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, caller),
 	)
 	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
 		t.Context(),
@@ -33,140 +57,278 @@ func TestServerAtgrpGroupSessionWritesAreCheckedAgainstTheAuthorizer(t *testing.
 		},
 	)
 	require.NoError(t, err)
-	plain := syntax.DID("did:plc:plain")
-	_, err = atgrp.NewStore(ts.DB, ts.SpaceStore).CreateMembership(
-		t.Context(), group, plain, []string{atgrp.MemberRole},
-	)
-	require.NoError(t, err)
-	members := atgrp.MembersSpace(group)
-	cred.Subject = group
-	cred.Scopes = []string{"space:*?collection=*&manage=create&manage=update&manage=delete"}
-
-	putRole := func(rkey string) int {
-		body, err := json.Marshal(map[string]any{
-			"space": members.String(), "repo": group.String(),
-			"collection": atgrp.RoleCollection, "rkey": rkey,
-			"record": map[string]any{
-				"$type": atgrp.RoleCollection, "displayName": "Helper",
-			},
-		})
-		require.NoError(t, err)
-		w := httptest.NewRecorder()
-		ts.Server.PutRecord(w, httptest.NewRequest(
-			http.MethodPost, "/xrpc/com.atproto.space.putRecord", bytes.NewReader(body),
-		))
-		return w.Code
+	g := &groupWrites{
+		t: t, ts: ts, groups: atgrp.NewStore(ts.DB, ts.SpaceStore), group: group,
+		plain: "did:plc:plain", caller: caller,
 	}
+	_, err = g.groups.CreateMembership(t.Context(), group, g.plain, []string{atgrp.MemberRole})
+	require.NoError(t, err)
+	return g
+}
 
-	cred.Authorizer = plain
-	require.Equal(t, http.StatusForbidden, putRole("helper"))
-	cred.Authorizer = owner
-	require.Equal(t, http.StatusOK, putRole("helper"))
+// asGroup makes the caller the group's session that authorizer authorized,
+// with the admin token.
+func (g *groupWrites) asGroup(authorizer syntax.DID) {
+	g.caller.Caller = authn.GroupSession{
+		Group: g.group, Authorizer: authorizer, Scopes: scope.Granted(adminScopes, g.group),
+	}
+}
 
-	cred.Authorizer = ""
-	require.Equal(t, http.StatusForbidden, putRole("other"))
+// asAccount makes the caller did's own session.
+func (g *groupWrites) asAccount(did syntax.DID) {
+	g.caller.Caller = authn.Account{DID: did}
+}
+
+func (g *groupWrites) post(h http.HandlerFunc, in any) *httptest.ResponseRecorder {
+	g.t.Helper()
+	body, err := json.Marshal(in)
+	require.NoError(g.t, err)
+	w := httptest.NewRecorder()
+	h(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+	return w
+}
+
+func (g *groupWrites) put(
+	space habitat_syntax.SpaceURI, repo syntax.DID, collection syntax.NSID, rkey string,
+) int {
+	g.t.Helper()
+	return g.post(g.ts.Server.PutRecord, map[string]any{
+		"space": space.String(), "repo": repo.String(),
+		"collection": collection, "rkey": rkey,
+		"record": map[string]any{
+			"$type": collection, "displayName": "Helper",
+			"createdAt": time.Now().UTC().Format(time.RFC3339),
+		},
+	}).Code
+}
+
+func (g *groupWrites) delete(
+	space habitat_syntax.SpaceURI, repo syntax.DID, collection syntax.NSID, rkey string,
+) int {
+	g.t.Helper()
+	return g.post(g.ts.Server.DeleteRecord, map[string]any{
+		"space": space.String(), "repo": repo.String(), "collection": collection, "rkey": rkey,
+	}).Code
+}
+
+func (g *groupWrites) clear(space habitat_syntax.SpaceURI, repo syntax.DID) int {
+	g.t.Helper()
+	return g.post(g.ts.Server.ClearRecords, map[string]any{
+		"space": space.String(), "repo": repo.String(),
+	}).Code
+}
+
+// held lists the rkeys repo holds in space.
+func (g *groupWrites) held(space habitat_syntax.SpaceURI, repo syntax.DID) []string {
+	g.t.Helper()
+	records, err := g.ts.SpaceStore.ListRecords(g.t.Context(), space, repo, nil)
+	require.NoError(g.t, err)
+	rkeys := make([]string, len(records))
+	for i, record := range records {
+		rkeys[i] = record.Collection.String() + "/" + record.Rkey.String()
+	}
+	return rkeys
+}
+
+func TestServerAtgrpGroupSessionWritesAreCheckedAgainstTheAuthorizer(t *testing.T) {
+	g := newGroupWrites(t)
+	members := atgrp.MembersSpace(g.group)
+
+	// A plain member's roles let the group write nothing here, so the
+	// session learns nothing of the space.
+	g.asGroup(g.plain)
+	require.Equal(t, http.StatusBadRequest, g.put(members, g.group, atgrp.RoleCollection, "helper"))
+	g.asGroup(owner)
+	require.Equal(t, http.StatusOK, g.put(members, g.group, atgrp.RoleCollection, "helper"))
+	g.asGroup("")
+	require.Equal(t, http.StatusBadRequest, g.put(members, g.group, atgrp.RoleCollection, "other"))
+	// Not as some other repo, whoever authorized the session.
+	g.asGroup(owner)
+	require.Equal(t, http.StatusBadRequest, g.put(members, owner, atgrp.RoleCollection, "other"))
+	require.NotContains(t, g.held(members, g.group), "org.atgrp.role/other")
 }
 
 func TestServerAtgrpGuardRefusesUnsupportedWriters(t *testing.T) {
-	cred := &authn.CredentialInfo{Subject: owner, Method: authn.ValidatorMethodOAuth}
-	ts := pearserver_testutil.NewTestServer(
-		t, pearserver_testutil.WithValidator(authntest.NewSuccessValidator(cred)),
-	)
-	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
-		t.Context(),
-		atgrp.CreateGroupInput{
-			Handle:  "gardeners",
-			Creator: owner,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
-		},
-	)
-	require.NoError(t, err)
-	members := atgrp.MembersSpace(group)
+	g := newGroupWrites(t)
+	members := atgrp.MembersSpace(g.group)
 
-	write := func(repo syntax.DID) int {
-		body, err := json.Marshal(map[string]any{
-			"space": members.String(), "repo": repo.String(),
-			"collection": atgrp.RoleCollection, "rkey": "helper",
-			"record": map[string]any{"$type": atgrp.RoleCollection},
-		})
-		require.NoError(t, err)
-		w := httptest.NewRecorder()
-		ts.Server.PutRecord(w, httptest.NewRequest(
-			http.MethodPost, "/xrpc/com.atproto.space.putRecord", bytes.NewReader(body),
-		))
-		return w.Code
-	}
-
-	// The group writes only through an OAuth session.
-	cred.Subject, cred.Method = group, authn.ValidatorMethodServiceAuth
-	require.Equal(t, http.StatusForbidden, write(group))
+	// The group writes only through a session a member authorized.
+	g.asAccount(g.group)
+	require.Equal(t, http.StatusBadRequest, g.put(members, g.group, atgrp.RoleCollection, "helper"))
 
 	// A member in their own name writes nothing but a confirmation.
-	cred.Subject, cred.Method = owner, authn.ValidatorMethodOAuth
-	require.Equal(t, http.StatusForbidden, write(owner))
+	g.asAccount(owner)
+	require.Equal(t, http.StatusForbidden, g.put(members, owner, atgrp.RoleCollection, "helper"))
 }
 
 func TestServerAtgrpGroupSessionDeletesAreChecked(t *testing.T) {
-	cred := &authn.CredentialInfo{Subject: owner, Method: authn.ValidatorMethodOAuth}
-	ts := pearserver_testutil.NewTestServer(
-		t, pearserver_testutil.WithValidator(authntest.NewSuccessValidator(cred)),
-	)
-	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
-		t.Context(),
-		atgrp.CreateGroupInput{
-			Handle:  "gardeners",
-			Creator: owner,
-			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
-		},
-	)
-	require.NoError(t, err)
-	groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
-	plain := syntax.DID("did:plc:plain")
-	_, err = groups.CreateMembership(t.Context(), group, plain, []string{atgrp.MemberRole})
-	require.NoError(t, err)
-	members := atgrp.MembersSpace(group)
-	cred.Subject = group
-	cred.Scopes = []string{"space:*?collection=*&manage=create&manage=update&manage=delete"}
-
-	deleteRecord := func(collection, rkey string) int {
-		body, err := json.Marshal(map[string]any{
-			"space": members.String(), "repo": group.String(),
-			"collection": collection, "rkey": rkey,
-		})
-		require.NoError(t, err)
-		w := httptest.NewRecorder()
-		ts.Server.DeleteRecord(w, httptest.NewRequest(
-			http.MethodPost, "/xrpc/com.atproto.space.deleteRecord", bytes.NewReader(body),
-		))
-		return w.Code
-	}
+	g := newGroupWrites(t)
+	members := atgrp.MembersSpace(g.group)
 
 	// A member who can't manage roles can't delete one through the group.
-	cred.Authorizer = plain
-	require.Equal(t, http.StatusForbidden, deleteRecord(atgrp.RoleCollection, atgrp.AdminRole))
+	g.asGroup(g.plain)
+	require.Equal(t,
+		http.StatusBadRequest, g.delete(members, g.group, atgrp.RoleCollection, atgrp.AdminRole))
 	// Memberships end by leaving or ejection, never by a group delete, so not
 	// even an administrator can remove the last administrator this way.
-	cred.Authorizer = owner
+	g.asGroup(owner)
 	require.Equal(t,
-		http.StatusForbidden, deleteRecord(atgrp.MembershipCollection, owner.String()))
+		http.StatusForbidden,
+		g.delete(members, g.group, atgrp.MembershipCollection, owner.String()))
 	// A role still held by a member can't be deleted.
-	require.Equal(t, http.StatusBadRequest, deleteRecord(atgrp.RoleCollection, atgrp.MemberRole))
+	require.Equal(t,
+		http.StatusBadRequest, g.delete(members, g.group, atgrp.RoleCollection, atgrp.MemberRole))
 	// An unused role is deleted when the authorizer may manage roles.
-	_, _, err = ts.SpaceStore.PutRecord(
-		t.Context(), members, group, atgrp.RoleCollection, "helper",
+	_, _, err := g.ts.SpaceStore.PutRecord(
+		t.Context(), members, g.group, atgrp.RoleCollection, "helper",
 		spaces_testutil.MustMarshalRecord(t, map[string]any{
 			"$type": atgrp.RoleCollection, "displayName": "Helper",
 		}),
 	)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, deleteRecord(atgrp.RoleCollection, "helper"))
-	_, err = ts.SpaceStore.GetRecord(t.Context(), members, group, atgrp.RoleCollection, "helper")
+	require.Equal(t, http.StatusOK, g.delete(members, g.group, atgrp.RoleCollection, "helper"))
+	_, err = g.ts.SpaceStore.GetRecord(
+		t.Context(),
+		members,
+		g.group,
+		atgrp.RoleCollection,
+		"helper",
+	)
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
 
-	access, err := groups.LoadAccess(t.Context(), group, owner)
+	access, err := g.groups.LoadAccess(t.Context(), g.group, owner)
 	require.NoError(t, err)
 	require.Contains(t, access.Roles, atgrp.AdminRole)
-	membership, err := groups.GetMembership(t.Context(), group, plain)
+	membership, err := g.groups.GetMembership(t.Context(), g.group, g.plain)
 	require.NoError(t, err)
 	require.Equal(t, []string{atgrp.MemberRole}, membership.Roles)
+}
+
+// Clearing or importing the group's repo was a way around every rule its
+// records are written under: both passed on subject == repo alone.
+func TestServerGroupSessionCannotClearOrImportAroundTheWriteRules(t *testing.T) {
+	g := newGroupWrites(t)
+	members := atgrp.MembersSpace(g.group)
+	before := g.held(members, g.group)
+	require.NotEmpty(t, before)
+
+	g.asGroup(g.plain)
+	require.Equal(t, http.StatusBadRequest, g.clear(members, g.group))
+	require.ElementsMatch(t, before, g.held(members, g.group))
+
+	// An admin's clear is the deletes it stands for, which would remove
+	// the last admin and roles still in use: all of it is refused.
+	g.asGroup(owner)
+	require.NotEqual(t, http.StatusOK, g.clear(members, g.group))
+	require.ElementsMatch(t, before, g.held(members, g.group))
+	access, err := g.groups.LoadAccess(t.Context(), g.group, owner)
+	require.NoError(t, err)
+	require.Contains(t, access.Roles, atgrp.AdminRole)
+
+	archive := repoArchive(t, g.ts, members, g.group)
+	w := postStar(g.ts.Server.ImportRepo, archive)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.ElementsMatch(t, before, g.held(members, g.group))
+}
+
+// An invite is the group's record in someone else's inbox, a space the
+// group's policy does not govern: it is still the authorizer's to send.
+func TestServerGroupSessionInvitesAreCheckedAgainstTheAuthorizer(t *testing.T) {
+	g := newGroupWrites(t)
+	hosted, err := g.ts.SpaceStore.CreateSpace(
+		t.Context(), alice, atgrp.InboxSpaceType, "self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace, PublicWrite: true},
+	)
+	require.NoError(t, err)
+	for name, inbox := range map[string]habitat_syntax.SpaceURI{
+		"an inbox hosted here":      hosted,
+		"an inbox hosted elsewhere": atgrp.InboxSpace("did:plc:elsewhere"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g.asGroup(g.plain)
+			require.Equal(
+				t,
+				http.StatusBadRequest,
+				g.put(inbox, g.group, atgrp.InviteCollection, "3jzfcijpj2z2a"),
+			)
+			g.asGroup("")
+			require.Equal(
+				t,
+				http.StatusBadRequest,
+				g.put(inbox, g.group, atgrp.InviteCollection, "3jzfcijpj2z2a"),
+			)
+			g.asAccount(g.group)
+			require.Equal(
+				t,
+				http.StatusBadRequest,
+				g.put(inbox, g.group, atgrp.InviteCollection, "3jzfcijpj2z2a"),
+			)
+			require.Empty(t, g.held(inbox, g.group))
+
+			g.asGroup(owner)
+			require.Equal(t,
+				http.StatusOK, g.put(inbox, g.group, atgrp.InviteCollection, "3jzfcijpj2z2a"))
+			// Managing members is inviting, and nothing else in an inbox.
+			require.Equal(t, http.StatusForbidden, g.put(inbox, g.group, noteColl, "note"))
+			require.Equal(t,
+				[]string{"org.atgrp.invite/3jzfcijpj2z2a"}, g.held(inbox, g.group))
+
+			// Revoking is the authorizer's too, by delete or by clear.
+			g.asGroup(g.plain)
+			require.Equal(t,
+				http.StatusBadRequest,
+				g.delete(inbox, g.group, atgrp.InviteCollection, "3jzfcijpj2z2a"))
+			require.Equal(t, http.StatusBadRequest, g.clear(inbox, g.group))
+			require.Len(t, g.held(inbox, g.group), 1)
+			g.asGroup(owner)
+			require.Equal(t, http.StatusOK, g.clear(inbox, g.group))
+			require.Empty(t, g.held(inbox, g.group))
+		})
+	}
+}
+
+// An account takes its own records out of a space that no longer lets it
+// write, and writes nothing new there.
+func TestServerAccountDeletesItsRecordsWithoutWriteAccess(t *testing.T) {
+	g := newGroupWrites(t)
+	space, err := g.ts.SpaceStore.CreateSpace(
+		t.Context(), org, groupTp, "left", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	require.NoError(t, g.ts.MemberManager.PutMember(
+		t.Context(), space, alice, memberspace.Member{Read: true, Write: true},
+	))
+	g.asAccount(alice)
+	for _, rkey := range []string{"a", "b", "c"} {
+		require.Equal(t, http.StatusOK, g.put(space, alice, noteColl, rkey))
+	}
+	require.NoError(t, g.ts.MemberManager.RemoveMember(t.Context(), space, alice))
+
+	require.Equal(t, http.StatusBadRequest, g.put(space, alice, noteColl, "d"))
+	require.Equal(t, http.StatusOK, g.delete(space, alice, noteColl, "a"))
+	deleteB := map[string]any{
+		"space": space.String(), "repo": alice.String(),
+		"writes": []any{map[string]any{
+			"$type": "com.atproto.space.applyWrites#delete", "collection": noteColl, "rkey": "b",
+		}},
+	}
+	require.Equal(t, http.StatusOK, g.post(g.ts.Server.ApplyWrites, deleteB).Code)
+	withCreate := map[string]any{
+		"space": space.String(), "repo": alice.String(),
+		"writes": []any{
+			map[string]any{
+				"$type":      "com.atproto.space.applyWrites#delete",
+				"collection": noteColl,
+				"rkey":       "c",
+			},
+			map[string]any{
+				"$type": "com.atproto.space.applyWrites#create", "collection": noteColl,
+				"rkey": "e", "value": map[string]any{"k": "e"},
+			},
+		},
+	}
+	require.Equal(t, http.StatusBadRequest, g.post(g.ts.Server.ApplyWrites, withCreate).Code)
+	require.Equal(t, []string{"network.habitat.note/c"}, g.held(space, alice))
+	require.Equal(t, http.StatusOK, g.clear(space, alice))
+	require.Empty(t, g.held(space, alice))
 }

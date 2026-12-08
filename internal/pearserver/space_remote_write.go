@@ -13,11 +13,10 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// hostedHere reports whether space has a row here, so its policy governs who
-// may write it. A space that doesn't is either hosted elsewhere, whose repos
-// are kept here for the accounts that author them while the authority, which
-// knows the policy, is notified, or doesn't exist, which the write itself
-// answers with SpaceNotFound.
+// hostedHere reports whether space has a row here. A space that doesn't is
+// either hosted elsewhere, whose repos are kept here for the accounts that
+// author them while the authority, which knows the policy, is notified, or
+// doesn't exist, which the write itself answers with SpaceNotFound.
 func (p *PearServer) hostedHere(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -31,20 +30,50 @@ func (p *PearServer) hostedHere(
 	return hosted, true
 }
 
-// writeRecords applies writes to repo in space and answers any failure on w:
-// through the Atmosphere Groups write rules when they govern the space and the
-// writer, and as an ordinary write otherwise, which also covers a repo kept
-// here for a space hosted elsewhere.
+// repoWriter authenticates the request as an OAuth session and checks that
+// it acts as repo, the repo the request names. It answers failures on w.
+func (p *PearServer) repoWriter(
+	w http.ResponseWriter,
+	r *http.Request,
+	rawRepo string,
+) (caller authn.Caller, repo syntax.DID, ok bool) {
+	ctx := r.Context()
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return nil, "", false
+	}
+	subject, ok := caller.Subject()
+	if !ok {
+		p.fail(w, r, authn.ErrNoCredential)
+		return nil, "", false
+	}
+	repo, ok = httpx.ParseDIDInput(ctx, w, rawRepo, "repo")
+	if !ok {
+		return nil, "", false
+	}
+	if subject != repo {
+		httpx.WriteInvalidRequest(ctx, w, "can't write to other repo", errors.New("wrong repo"))
+		return nil, "", false
+	}
+	return caller, repo, true
+}
+
+// writeRecords applies writes to repo in space for caller, which has already
+// been asked whether it may write or delete there, and answers any failure
+// on w: through the Atmosphere Groups write rules when they govern the space
+// and the writer, and as an ordinary write otherwise, which also covers a
+// repo kept here for a space hosted elsewhere.
 func (p *PearServer) writeRecords(
 	w http.ResponseWriter,
 	r *http.Request,
-	cred *authn.CredentialInfo,
+	caller authn.Caller,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	writes []spaces.Write,
 ) ([]spaces.WriteResult, bool) {
 	ctx := r.Context()
-	results, handled, ok := p.guardAtgrpWrites(w, r, cred, space, repo, writes)
+	results, handled, ok := p.guardWrites(w, r, caller, space, repo, writes)
 	if !ok {
 		return nil, false
 	}
