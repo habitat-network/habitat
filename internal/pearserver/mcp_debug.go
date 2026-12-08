@@ -99,5 +99,5 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Result = string(result)
 	}
-	httpx.WriteJSON(ctx, w, out)
+	httpx.WriteJSON(ctx, w, http.StatusOK, out)
 }

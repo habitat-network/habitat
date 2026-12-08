@@ -44,9 +44,10 @@ func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httpx.WriteServerError(ctx, w, fmt.Errorf("request join: %w", err))
 	default:
-		httpx.WriteJSON(ctx, w, atgrp_api.OrgAtgrpRequestJoinOutput{
+		httpx.WriteJSON(ctx, w, http.StatusOK, atgrp_api.OrgAtgrpRequestJoinOutput{
 			Status: "admitted", Membership: &ref,
 		})
+
 	}
 }
 

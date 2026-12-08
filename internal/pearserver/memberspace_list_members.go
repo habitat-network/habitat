@@ -45,5 +45,10 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 			Did: entry.DID.String(), Read: entry.Read, Write: entry.Write,
 		}
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoMemberspaceListMembersOutput{Members: members})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		http.StatusOK,
+		comatproto.ComAtprotoMemberspaceListMembersOutput{Members: members},
+	)
 }

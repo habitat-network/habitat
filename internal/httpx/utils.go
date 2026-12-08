@@ -9,18 +9,20 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atclient"
 )
 
-func WriteJSON(ctx context.Context, w http.ResponseWriter, v any) {
+// WriteJSON writes v as a JSON body with the given status. It sets the
+// content type before WriteHeader, which freezes the headers, and respects one
+// the caller already set: DID documents are served as application/did+ld+json.
+func WriteJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
 	bytes, err := json.Marshal(v)
 	if err != nil {
 		slog.ErrorContext(ctx, "marshal json", "err", err)
 		WriteError(ctx, w, "marshal json", err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// Respect a Content-Type the caller already set: DID documents are served as
-	// application/did+ld+json, not application/json.
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "application/json")
 	}
+	w.WriteHeader(status)
 	_, err = w.Write(bytes)
 	if err != nil {
 		slog.ErrorContext(ctx, "write json", "err", err)
@@ -31,8 +33,7 @@ func WriteJSON(ctx context.Context, w http.ResponseWriter, v any) {
 // *NotFound errors (RecordNotFound, SpaceNotFound, ...) are 400s: 404 is
 // reserved for an XRPC method this host doesn't serve.
 func WriteError(ctx context.Context, w http.ResponseWriter, name string, msg string, code int) {
-	w.WriteHeader(code)
-	WriteJSON(ctx, w, atclient.ErrorBody{Name: name, Message: msg})
+	WriteJSON(ctx, w, code, atclient.ErrorBody{Name: name, Message: msg})
 }
 
 func WriteInvalidRequest(ctx context.Context, w http.ResponseWriter, msg string, err error) {

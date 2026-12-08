@@ -78,9 +78,10 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatActorGetProfilesOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatActorGetProfilesOutput{
 		Profiles: p.buildProfileViews(ctx, dids),
 	})
+
 }
 
 // buildProfileViews resolves dids' profiles. Every lookup only enriches a

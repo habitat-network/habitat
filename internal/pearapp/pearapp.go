@@ -60,6 +60,9 @@ type App struct {
 	// registrations with (and allows http endpoints); nil uses a client that
 	// only reaches public addresses.
 	WebhookClient *http.Client
+	// ForwardClient is the client the Atproto-Proxy service proxy reaches
+	// caller-named services with.
+	ForwardClient *http.Client
 	// BskyAppView is the AppView getProfiles falls back to for Bluesky
 	// profiles; empty uses Bluesky's public one.
 	BskyAppView   string
@@ -105,8 +108,9 @@ type App struct {
 	// SpaceEvents wakes network.habitat.space.subscribe streams; SpacesStore
 	// notifies it of every write.
 	SpaceEvents *spacestream.Broadcaster
-	// RemoteSync fetches external writers' records from their PDSes when
-	// they notifyWrite, so SpaceEvents' streams carry them.
+	// RemoteSync fetches external writers' records from their PDSes, in the
+	// jobs SpacesStore queues when they notifyRepoUpdate, so SpaceEvents'
+	// streams carry them.
 	RemoteSync *remotesync.Syncer
 	// Jobs holds pear's durable background jobs, in its database.
 	Jobs *jobs.Queue

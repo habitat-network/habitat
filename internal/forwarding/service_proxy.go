@@ -112,16 +112,20 @@ type serviceProxy struct {
 // validator validates the incoming caller's session.
 // hive signs service auth JWTs for forwarded requests via hive.SignServiceAuth.
 // dir resolves external DIDs to find service endpoints.
+// client reaches those endpoints. The caller names the DID, and so the host, so
+// client should refuse non-public addresses, as [httpx.NewPublicClient] does;
+// redirects are refused whatever the client.
 func NewServiceProxy(
 	validator authn.RequestValidator,
 	hive hive.Hive,
 	dir identity.Directory,
+	client *http.Client,
 ) func(http.Handler) http.Handler /* type of mux.MiddlewareFunc */ {
 	sp := &serviceProxy{
 		validator:  validator,
 		hive:       hive,
 		dir:        dir,
-		httpClient: httpx.NewClient(),
+		httpClient: withoutRedirects(client),
 	}
 
 	// Requests carrying an Atproto-Proxy header on an XRPC path are intercepted and
@@ -229,57 +233,11 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		httpx.WriteInvalidRequest(ctx, w, "invalid service URL in aud DID document", err)
 		return
 	}
-	forwardURL := base.ResolveReference(r.URL)
-
-	var body io.Reader
-	if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-		body = r.Body
-	}
-
-	outReq, err := http.NewRequestWithContext(ctx, r.Method, forwardURL.String(), body)
-	if err != nil {
-		utils.LogAndHTTPError(
-			ctx,
-			w,
-			err,
-			"[service proxy]: failed to build forwarded request",
-			http.StatusInternalServerError,
-		)
-		return
-	}
-
-	copyAllowedRequestHeaders(outReq.Header, r)
-	outReq.Header.Set("Authorization", "Bearer "+token)
-
-	resp, err := s.httpClient.Do(outReq)
-	if err != nil {
-		utils.LogAndHTTPError(
-			ctx,
-			w,
-			err,
-			"[service proxy]: forwarded request failed",
-			http.StatusBadGateway,
-		)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= http.StatusBadRequest {
-		writeUpstreamFailure(ctx, w, resp)
-		return
-	}
-	copyResponseHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, resp.Body); err != nil {
-		if utils.ShouldLog(err) {
-			slog.ErrorContext(
-				ctx,
-				"[service proxy]: failed to copy response body",
-				"err",
-				err,
-			)
-		}
-	}
+	forward(
+		w, r, base.ResolveReference(r.URL), s.httpClient,
+		func(h http.Header) { h.Set("Authorization", "Bearer "+token) },
+		upstreamIdleTimeout,
+	)
 }
 
 // copyAllowedRequestHeaders sends on only what the reference PDS does; notably

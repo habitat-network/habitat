@@ -25,8 +25,10 @@ import (
 	_ "github.com/bluesky-social/indigo/atproto/auth" // registers the ES256K signing method
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/httpsig"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -312,6 +314,7 @@ func (n *countingNotifier) NotifyWriterRemoved(
 }
 
 type testEnv struct {
+	queue    *jobs.Queue
 	store    *spaces.Store
 	pds      *fakePDS
 	syncer   *Syncer
@@ -338,7 +341,14 @@ func setupSyncerWith(
 	client func(*httptest.Server) *http.Client,
 ) (*testEnv, func()) {
 	t.Helper()
-	store := spaces_testutil.NewTestStore(t)
+	db := db_testutil.NewDB(t, spaces.Models())
+	require.NoError(t, jobs.Migrate(t.Context(), db))
+	queue, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
+	require.NoError(t, err)
+	store := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithDB(db),
+		spaces_testutil.WithRemoteSyncs(NewQueue(queue)),
+	)
 	space, err := store.CreateSpace(
 		t.Context(),
 		org,
@@ -370,10 +380,15 @@ func setupSyncerWith(
 	hostKey, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
 	notifier := &countingNotifier{}
-	syncer, err := New(store, dir, ownerKeys{key: orgKey}, hostKey, client(server), notifier)
+	syncer, err := New(
+		store, dir, ownerKeys{key: orgKey}, hostKey, client(server), notifier,
+	)
 	require.NoError(t, err)
+	// The store queues jobs from the start; tests that want them worked
+	// run the queue.
+	jobs.AddWorker(queue, syncer)
 	return &testEnv{
-		store: store, pds: pds, syncer: syncer, notifier: notifier, space: space,
+		queue: queue, store: store, pds: pds, syncer: syncer, notifier: notifier, space: space,
 	}, server.Close
 }
 
@@ -427,9 +442,6 @@ func TestSyncerFetchesExternalWriterRecords(t *testing.T) {
 	remote, err = env.store.GetRemoteRepo(ctx, env.space, member)
 	require.NoError(t, err)
 	require.False(t, remote.Behind())
-	behind, err := env.store.ListRemoteReposBehind(ctx)
-	require.NoError(t, err)
-	require.Empty(t, behind)
 
 	// Up to date: nothing is fetched.
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
@@ -542,7 +554,7 @@ func TestSyncerRejectsUnverifiedOps(t *testing.T) {
 			require.Empty(t, env.commits(t), "nothing unverified is stored")
 			remote, err := env.store.GetRemoteRepo(t.Context(), env.space, member)
 			require.NoError(t, err)
-			require.True(t, remote.Behind(), "the repo is left for the next sweep")
+			require.True(t, remote.Behind(), "the repo is left for a retry")
 		})
 	}
 }
@@ -557,27 +569,56 @@ func TestSyncerIgnoresLocalWriters(t *testing.T) {
 	require.Zero(t, env.notifier.writes)
 }
 
-func TestSyncerRunSweepsAndFollowsQueue(t *testing.T) {
+func TestSyncerJobsFollowNotifications(t *testing.T) {
 	env, teardown := setupSyncer(t)
 	defer teardown()
-	env.pds.put("a", "one")
-	env.notifyWrite(t)
-
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- env.syncer.Run(ctx) }()
-	// The sweep at start finds the repo behind.
+	go func() { done <- env.queue.Run(ctx) }()
+
+	// Each notification queues a fetch in its own transaction.
+	env.pds.put("a", "one")
+	env.notifyWrite(t)
 	require.Eventually(t, func() bool { return len(env.commits(t)) == 1 },
 		waitFor, tick)
-
 	env.pds.put("b", "two")
 	env.notifyWrite(t)
-	env.syncer.Queue(env.space, member)
 	require.Eventually(t, func() bool { return len(env.commits(t)) == 2 },
 		waitFor, tick)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 }
+
+func TestKeyedMutexSerializesAWriter(t *testing.T) {
+	k := &keyedMutex{locks: map[writerKey]*keyedLock{}}
+	a := writerKey{space: "at:space/did:plc:org/t/a", repo: member}
+	b := writerKey{space: "at:space/did:plc:org/t/b", repo: member}
+
+	unlockA := k.lock(a)
+	// Another writer isn't held up.
+	k.lock(b)()
+
+	acquired := make(chan struct{})
+	go func() {
+		k.lock(a)()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("a second fetch of the same writer didn't wait its turn")
+	default:
+	}
+	unlockA()
+	<-acquired
+	require.Empty(t, k.locks, "released locks are dropped")
+}
+
+// Run's goroutine talks to a real HTTP server, so it can't run in a synctest
+// bubble; these bound how long the test waits for it.
+const (
+	waitFor = 5 * time.Second
+	tick    = 10 * time.Millisecond
+)
 
 // A writer's PDS endpoint comes from its DID document, and each request
 // carries a space credential: the PDS must answer itself, not send the
@@ -606,8 +647,8 @@ func TestSyncerDoesNotFollowRedirects(t *testing.T) {
 	require.Zero(t, env.notifier.writes)
 }
 
-// With the client pear gives it outside test beds, the Syncer does not call
-// a PDS endpoint at a non-public address.
+// With the client pear gives it by default, the Syncer does not call a PDS
+// endpoint at a non-public address.
 func TestSyncerPublicClientRefusesPrivateAddress(t *testing.T) {
 	var requests atomic.Int64
 	env, teardown := setupSyncerWith(
@@ -628,10 +669,3 @@ func TestSyncerPublicClientRefusesPrivateAddress(t *testing.T) {
 	require.Zero(t, requests.Load())
 	require.Zero(t, env.notifier.writes)
 }
-
-// Run's goroutine talks to a real HTTP server, so it can't run in a synctest
-// bubble; these bound how long the test waits for it.
-const (
-	waitFor = 5 * time.Second
-	tick    = 10 * time.Millisecond
-)

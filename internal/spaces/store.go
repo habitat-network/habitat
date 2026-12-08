@@ -313,18 +313,21 @@ type Store struct {
 	notifier    Notifier
 	local       LocalIdentities
 	repoUpdates RepoUpdateQueue
+	remoteSyncs RemoteSyncQueue
 }
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
 // delivery. local says which accounts this server hosts: a write to a space
 // this store holds no row for is kept here only when the space's authority is
 // hosted elsewhere, and repoUpdates then announces it to the authority. It may
-// be nil to announce nothing.
+// be nil to announce nothing. remoteSyncs fetches the records of external
+// writers whose PDS reports a write; nil fetches nothing.
 func NewStore(
 	db *gorm.DB,
 	notifier Notifier,
 	local LocalIdentities,
 	repoUpdates RepoUpdateQueue,
+	remoteSyncs RemoteSyncQueue,
 ) *Store {
 	if notifier == nil {
 		notifier = Notifiers(nil)
@@ -332,12 +335,16 @@ func NewStore(
 	if repoUpdates == nil {
 		repoUpdates = noRepoUpdates{}
 	}
+	if remoteSyncs == nil {
+		remoteSyncs = noRemoteSyncs{}
+	}
 	return &Store{
 		db:          db,
 		clock:       syntax.NewTIDClock(0),
 		notifier:    notifier,
 		local:       local,
 		repoUpdates: repoUpdates,
+		remoteSyncs: remoteSyncs,
 	}
 }
 
@@ -350,6 +357,7 @@ func (s *Store) WithTx(tx *gorm.DB) *Store {
 		notifier:    s.notifier,
 		local:       s.local,
 		repoUpdates: s.repoUpdates,
+		remoteSyncs: s.remoteSyncs,
 	}
 }
 
@@ -813,6 +821,10 @@ func (s *Store) listRepos(
 // notification to any syncers registered for repo, same as a local write.
 // A rev at or behind the repo's tracked rev is ignored: nothing is saved
 // or forwarded.
+//
+// Either way, a fetch of the writer's records is queued in the same
+// transaction (one that finds the writer caught up does nothing), so a
+// notification the writer's PDS retries also retries a fetch that gave up.
 func (s *Store) RegisterRemoteWrite(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
@@ -846,15 +858,21 @@ func (s *Store) RegisterRemoteWrite(
 		err := tx.Scopes(habitat_syntax.InSpace(uri)).Where("repo = ?", repo).First(&current).Error
 		if err == nil && current.Rev >= rev {
 			stale = true
-			return nil
 		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("load repo: %w", err)
+		} else {
+			prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, uri)
+			if err != nil {
+				return err
+			}
+			if err := saveWriter(tx, uri, repo, hash, rev, spaceRev); err != nil {
+				return err
+			}
 		}
-		prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, uri)
-		if err != nil {
-			return err
+		if err := s.remoteSyncs.QueueRemoteSync(ctx, tx, uri, repo); err != nil {
+			return fmt.Errorf("queue remote sync: %w", err)
 		}
-		return saveWriter(tx, uri, repo, hash, rev, spaceRev)
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("register remote write: %w", err)
@@ -912,6 +930,9 @@ func (s *Store) ImportWriters(
 				tx, uri, w.DID, w.Data, w.RepoRev, w.SpaceRev,
 			); err != nil {
 				return fmt.Errorf("save writer %s: %w", w.DID, err)
+			}
+			if err := s.remoteSyncs.QueueRemoteSync(ctx, tx, uri, w.DID); err != nil {
+				return fmt.Errorf("queue remote sync %s: %w", w.DID, err)
 			}
 			newest = max(newest, w.SpaceRev)
 		}

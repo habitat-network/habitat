@@ -53,6 +53,7 @@ func (p *PearServer) CheckSpaceRelation(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check space relation: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w,
+	httpx.WriteJSON(ctx, w, http.StatusOK,
 		habitat.NetworkHabitatRelationshipCheckSpaceRelationOutput{Allowed: allowed})
+
 }

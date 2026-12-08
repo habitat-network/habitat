@@ -66,7 +66,7 @@ func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("clear records: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceClearRecordsOutput{})
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceClearRecordsOutput{})
 }
 
 // ImportRepo implements com.atproto.space.importRepo: it replaces the caller's

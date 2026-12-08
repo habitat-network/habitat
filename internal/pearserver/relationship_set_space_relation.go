@@ -68,6 +68,7 @@ func (p *PearServer) SetSpaceRelation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("add space role relation: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w,
+	httpx.WriteJSON(ctx, w, http.StatusOK,
 		habitat.NetworkHabitatRelationshipSetSpaceRelationOutput{Uri: uri.AtSpace().String()})
+
 }

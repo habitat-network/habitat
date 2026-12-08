@@ -138,7 +138,9 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	})
 
 	// Implement service proxying https://atproto.com/specs/xrpc#service-proxying
-	mux.Use(forwarding.NewServiceProxy(app.Validator, app.Hive, app.HiveDir))
+	mux.Use(forwarding.NewServiceProxy(
+		app.Validator, app.Hive, app.HiveDir, app.ForwardClient,
+	))
 
 	// Consolidated server owning the opensocial, memberspace, relationship,
 	// and spaces handler routes.
@@ -222,7 +224,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 			Build(),
 	))
 	mux.HandleFunc("/client-metadata.json", func(w http.ResponseWriter, r *http.Request) {
-		httpx.WriteJSON(r.Context(), w, app.OAuthClient.ClientMetadata())
+		httpx.WriteJSON(r.Context(), w, http.StatusOK, app.OAuthClient.ClientMetadata())
 	})
 
 	mux.HandleFunc(
@@ -293,10 +295,6 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	eg, egCtx := errgroup.WithContext(startupCtx)
-	// Fetches external writers' records for the space event log.
-	eg.Go(func() error {
-		return app.RemoteSync.Run(egCtx)
-	})
 	// Works pear's durable background jobs, such as telling the authorities
 	// of spaces hosted elsewhere about writes to repos kept here.
 	eg.Go(func() error {
