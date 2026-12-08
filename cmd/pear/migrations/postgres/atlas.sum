@@ -1,4 +1,4 @@
-h1:1swziM2UgoqgNv8+5/+NNWaAiwKzqJzRQS/+0B6Ks0M=
+h1:EUppR188WbkwqrVau6gUWOl13p2pvvZHDWpOucLgs/c=
 20260522005939_init.sql h1:KUJYrNB1nXExOKZnn9/cDQw4vjS53DzmQZCuhaZYmNw=
 20260925150000_baseline.sql h1:dYIU2WiY1zE9g0HIcM/dIseGSXdpyPaAFy/iA8UExHA=
 20261005235000_space_revisions.sql h1:OKisXmYrefsVaa9yVH8xOE3A7n7K52yJflbCFxPdvI8=
@@ -33,3 +33,4 @@ h1:1swziM2UgoqgNv8+5/+NNWaAiwKzqJzRQS/+0B6Ks0M=
 20261201220200_drop_space_repo_remote.sql h1:yd2Z3IJndIzqQXT/RdGUet2RxFeUsFMjzaC1gCWuo/Y=
 20261202224119_drop_invite_rows.sql h1:R58rc9lfbuqQk7CkabED2WAUaYYqWGHmiaku/ZfT3FE=
 20261207203321_drop_space_repo_updates.sql h1:yHpOBS3WadVPNo5kcu4KrLf4oreX4yjfUd4WVY/W5N4=
+20261208051643_space_ops.sql h1:R33HUXvy97jEWVd0UzNh0Nsed43I9B8ts8oImnOPdpU=

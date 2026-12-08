@@ -45,10 +45,11 @@ func TestRevsMovePastAHeadAheadOfTheClock(t *testing.T) {
 	require.True(t, found)
 	require.Greater(t, rev, ahead.String(), "repo rev must pass the stored head")
 
-	ops, _, err := s.ListRepoOps(ctx, space, alice, ahead.String(), 10)
+	ops, _, err := listRepoOps(ctx, s, space, alice, spaces.OpsAfter(ahead), 10)
 	require.NoError(t, err)
 	require.Len(t, ops, 2, "both writes sort after the old head")
-	require.Less(t, ops[0].Rev, ops[1].Rev)
+	require.Equal(t, rev, ops[0].Rev.String(), "the batch is one rev, the head")
+	require.Equal(t, ops[0].Rev, ops[1].Rev)
 
 	spaceRev, err := s.SpaceRev(ctx, space)
 	require.NoError(t, err)

@@ -196,7 +196,10 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 		var records []spaceRecord
 		if err := tx.Unscoped().Clauses(skipLocked).
 			Select("space_owner", "space_type", "space_skey", "repo", "collection", "rkey", "rev").
-			Where("seq = 0").Order("rev ASC").Limit(sequenceBatchSize).
+			// The records of a batch share its rev; among them the order is
+			// only made stable.
+			Where("seq = 0").Order("rev ASC, collection ASC, rkey ASC").
+			Limit(sequenceBatchSize).
 			Find(&records).Error; err != nil {
 			return fmt.Errorf("list pending records: %w", err)
 		}
