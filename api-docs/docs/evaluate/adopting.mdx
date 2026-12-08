@@ -1,0 +1,70 @@
+---
+id: adopting
+slug: /evaluate/adopting
+sidebar_label: Adopting Habitat
+title: Adopting Habitat
+description: "What it takes to start using Habitat: how members sign in, where the server runs, how apps are approved, and what happens when people or apps leave."
+---
+
+# Adopting Habitat
+
+This page covers the decisions an organization makes when it starts using Habitat, and the effort each involves.
+
+:::caution
+Habitat is under active development. Interfaces may change without notice, and a new release is cut every week.
+:::
+
+## Where the server runs
+
+There are three options. They run the same open-source server, so an app works the same way against any of them.
+
+| Option | Who operates it | Where the data sits | Effort on your side |
+| --- | --- | --- | --- |
+| **Fully managed** | Habitat | Habitat's hosting | None beyond creating the organization |
+| **Managed in your own cloud** | Habitat | Your cloud account | Providing the cloud account and access |
+| **Self-hosted** | You | Wherever you run it | Running and upgrading a server: a container behind a secure web address, plus a search service if you want search |
+
+To discuss managed hosting, [reach us on Discord](https://discord.gg/6bhj73CSrr).
+
+## How members sign in
+
+When the organization is created, an administrator chooses how its members sign in. Today the choices are:
+
+- **Sign in with Google**, so members use the accounts your organization already manages.
+- **Sign in with an existing AT Protocol account**, such as a Bluesky account.
+
+The choice applies to the whole organization and cannot be changed afterwards. One organization cannot currently mix methods.
+
+With Google sign-in, the organization's server issues each member an identity that belongs to the organization. With AT Protocol sign-in, members keep the identity they already have and join the organization with it. Either way there is no separate password database for you or for app vendors to maintain.
+
+## How apps get access
+
+An app acts for the organization only after an administrator approves it. The app sends the administrator to a Habitat screen that lists what it is asking for; the administrator approves or declines the whole list. Approval is what lets the app create spaces and write shared data as the organization, and it is recorded once for the whole organization.
+
+Separately, each member signs in to the app themselves. An app a member has signed in to can reach what that member can reach, within what the member agreed to. Administrator approval is not currently a precondition for that.
+
+Apps come from three places:
+
+- **Apps built for Habitat** by software vendors.
+- **Apps your own developers build** for needs specific to your organization.
+- **Open-source apps** from the Habitat project, which also serve as examples.
+
+## What happens when people and apps leave
+
+- **A member leaves.** Removing them from the organization removes their roles, which ends their access to every space that grants access by role. Access someone granted them individually on a particular space stays until that grant is removed. Removal does not delete what they wrote from the organization's server.
+- **An app is no longer wanted.** What the app stored on the organization's server stays there, in its published format, and another app can use it.
+
+## What to plan for
+
+- **Existing data.** Data in tools you already use stays there until an app brings it across. Your developers can write importers; the use-case pages under Go deeper show how.
+- **App availability.** The benefits depend on the apps you use being connected. Expect to start with a few apps, or ones you build, and grow from there.
+- **Change.** Until a stable release, expect to keep up with updates.
+
+## Go deeper
+
+- [Self-hosting guide](../self-hosting.mdx)
+- [Identity & authentication](../concepts/identity.mdx)
+- [Groups & roles](../concepts/groups-and-roles.mdx)
+- [Get your app approved by an org](../guides/get-app-approved.mdx)
+- [Use case: internal tools](../build/internal-tools.mdx)
+- [Habitat for atproto developers](../protocol/atproto-developers.mdx): how this maps onto the open protocol

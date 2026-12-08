@@ -20,7 +20,7 @@ sign members in, started with the org's DID instead of a member's handle.
 
 Before you start
 - Your app is already an OAuth client of Habitat and can sign members in. See
-  [Identities & authentication](../concepts/identity.mdx#oauth).
+  [Identities & authentication](../concepts/identity.mdx).
 - You know the DID of the org you want to connect, and someone with the
   **admin** role in that org can sign in.
 
@@ -78,7 +78,8 @@ At the same time, Habitat records the approval as a
 `network.habitat.space.appAccess` record in the org's
 `org.atgrp.members/self` space. The record key is your client ID,
 base64url-encoded without padding, and it lists the scopes the admin
-approved. See [Groups & roles](../concepts/groups-and-roles.mdx#authorizing-apps).
+approved. The record is informational; see the Protocol view of
+[Groups & roles](/docs/concepts/groups-and-roles?audience=protocol).
 
 ## Changing scopes later
 

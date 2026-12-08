@@ -7,12 +7,19 @@ title: Sync
 description: "How apps keep their own copy of space data current: AT Protocol space sync and Habitat's space stream."
 ---
 
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
+
 # Sync
 
-Apps built on Habitat can sync their own copy of data from Habitat and serve their UI from it. Sync is how that copy stays
-current: your backend learns about every create, update, and delete and applies them locally.
+Apps built on Habitat usually keep their own copy of the data they are allowed to see, and serve their interface from it. Sync is how that copy stays current: the app's backend is told about every create, update and delete, and applies it locally. When the app's access to something ends, sync is also how it finds out, so it can delete what it was holding.
 
-## What your app can sync
+There are two ways to sync. The standard protocol method works against any compatible server, one space at a time. Habitat's space stream, in preview, delivers every change across an organization over one connection.
+
+<Tabs groupId="audience" queryString="audience">
+<TabItem value="build" label="Build" default>
+
+### What your app can sync
 
 Your app syncs records from the spaces it is allowed to read. That depends on
 two things, both covered in [Permissions](./permissions.mdx):
@@ -25,18 +32,18 @@ two things, both covered in [Permissions](./permissions.mdx):
 Records are synced; blobs are not. When a record references a blob, fetch it
 separately with [`getBlob`](/docs/api/com-atproto-space-get-blob).
 
-## Ways to sync
+### Choosing a way to sync
 
-There are three ways to sync space data, from lower-level primitives to a more full-featured API.
+| | AT Protocol space sync | Habitat space stream (preview) |
+| --- | --- | --- |
+| Covers | One space, and each member's repo in it, per sync | Every space your app can read in an organization |
+| You track | Which spaces exist, and a revision per repo | One cursor |
+| Works against | Any server that implements atproto spaces | Habitat servers |
+| Status | Follows the spaces proposal | Under development; API may change |
 
-- **AT Protocol space sync.** The standard `com.atproto.space.*` endpoints.
-  You sync each space, and each member's repo within it, yourself. This works
-  against any server that implements permissioned spaces, not only Habitat.
-- **The Habitat space stream.** One WebSocket for a particular Habitat organization, which
-  carries every change in every space your app can read for that organization. It is still under
-  active development.
+Use the space stream if your app only targets Habitat and you want the least to build. Use space sync if your app must also work with other hosts.
 
-### AT Protocol space sync
+### Using AT Protocol space sync
 
 Permissioned data in AT Protocol is organized as one repo per member per
 space. Syncing a space means syncing each of those repos:
@@ -63,7 +70,7 @@ longer available, fall back to `getRepo`.
 The full protocol is specified in the
 [permissioned data proposal](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data).
 
-### Habitat space stream (in preview)
+### Using the space stream
 
 :::caution
 The space stream is under development. Its API may change, and the
@@ -74,12 +81,7 @@ A Habitat server can stream every change for a particular organization to your b
 [`network.habitat.space.subscribe`](../guides/live-updates.mdx). With an org
 session, one connection and one cursor cover every space the org can read that
 your app's scopes allow. You don't need to track which spaces exist or sync
-each member's repo. The stream is modeled on Bluesky's
-[Jetstream](https://github.com/bluesky-social/jetstream).
-
-The stream sits alongside AT Protocol space sync rather than replacing it.
-It's a convenience that Habitat offers on top of the basic protocol.
-
+each member's repo. 
 Things to know when building on it:
 
 - **At-least-once delivery.** You may receive an event more than once, so
@@ -98,9 +100,9 @@ stream where the snapshot ended.
 
 See [Show live updates](../guides/live-updates.mdx) for a step-by-step guide.
 
-## Your app's responsibilities
+### Your app's responsibilities
 
-### Delete data when access is revoked
+#### Delete data when access is revoked
 
 When your app loses read access to a space, delete everything you've synced
 from it. This applies whichever way you sync.
@@ -118,12 +120,33 @@ So check periodically which spaces your app can still read, for example with
 any space that's no longer listed. The same applies when your app's `space:`
 scopes are narrowed.
 
-### Handle deleted spaces
+#### Handle deleted spaces
 
 When a space is deleted, you receive a `spaceDeleted` event (on the stream) or
 notification (from the space host). Drop everything you hold for that space.
 
-### Keep history yourself if you need it
+#### Keep history yourself if you need it
 
 None of these methods gives you a record's past versions. If your app needs an
 audit trail or undo history, record it as changes arrive.
+
+</TabItem>
+<TabItem value="protocol" label="Protocol">
+
+### AT Protocol space sync
+
+Space sync is defined by the [atproto spaces proposal](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#sync): a short-lived [space credential](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#space-credential) from `authorizeSpaceSync`, full state per writer repo from `getRepo`, incremental operations from `listRepoOps`, [write notifications](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#write-notifications) to a registered endpoint, and commits authenticated by the host. Habitat implements these as specified, so a syncer written for any spaces host works against it. The Build view lists the steps.
+
+### Where the space stream fits
+
+[`network.habitat.space.subscribe`](../guides/live-updates.mdx) is a Habitat extension, modeled on Bluesky's [Jetstream](https://github.com/bluesky-social/jetstream): JSON event frames over a WebSocket, an inclusive cursor, at-least-once delivery, and [`getSnapshot`](/docs/api/network-habitat-space-get-snapshot) as the counterpart of a replay archive. It sits alongside space sync and does not replace it.
+
+It exists because the Habitat server is already a syncer for every space in the organization. For members whose repos are on another PDS, the server fetches their writes with the standard space sync methods and verifies them before storing them. The stream republishes that combined log, authorizing each event against the subscriber as it is sent. See [Habitat for atproto developers](../protocol/atproto-developers.mdx).
+
+</TabItem>
+</Tabs>
+
+## Standards
+
+- [Atproto spaces (proposal 0016)](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data): space credentials, sync, write notifications, space deletion
+- [Jetstream](https://github.com/bluesky-social/jetstream), the model for the space stream

@@ -1,0 +1,82 @@
+---
+id: atproto-developers
+slug: /protocol/atproto-developers
+sidebar_label: Habitat for atproto developers
+title: Habitat for atproto developers
+description: "How Habitat's concepts map onto AT Protocol, atproto spaces and Atmosphere Groups, and where Habitat extends them."
+---
+
+# Habitat for atproto developers
+
+If you already know the [AT Protocol](https://atproto.com/docs), this page tells you what Habitat is in those terms: which parts are the protocol as specified, and which parts Habitat adds.
+
+In one sentence: a Habitat server is an [Atmosphere Groups](https://www.atmospheregroups.org/) group host and [atproto spaces](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data) host that also hosts its members' accounts, and uses its view of all of a group's data and grants to offer services the protocol alone doesn't.
+
+## Habitat centers the organization
+
+AT Protocol centers the individual account. A person has a DID and a PDS, and groups are something they join from there. An app has to cope with every member being on a different PDS, with whatever that PDS supports.
+
+Habitat starts from the organization. An organization is a group account, and its Habitat server, the Organizational Data Server (ODS), is where that group lives. That lets an app developer take things for granted that the protocol leaves open:
+
+- **Every member has an account the organization can vouch for.** The ODS issues member identities and signs members in, or accepts an existing atproto account if the organization chose that login method. Your app handles one sign-in flow.
+- **Groups and roles already exist.** The organization's members and roles are Atmosphere Groups records before your app arrives. You read them; you don't model them.
+- **Apps are approved once per organization.** An admin authorizes your client to act as the organization, with scopes, in one flow.
+- **Spaces support the group policy.** `org.atgrp.policy` is not a baseline policy that every PDS implements. On Habitat it is always available, alongside Habitat's own relationship policy.
+
+## Habitat is a group host, extended
+
+The Atmosphere Groups spec describes a **group host**: it holds the group's identity, hosts and signs the group's repos, acts as the space host for the group's spaces, and is the OAuth authorization server for the group account. Under the spec, members' own repos are not stored on the group host; members write to their own PDSes.
+
+Habitat implements that role and adds to it:
+
+- **It can host the members too.** For identities the organization manages, the ODS is also where the member's repo lives.
+- **It syncs every writer of the spaces it hosts.** For a member whose repo is elsewhere, the ODS reads their writes to the organization's spaces from their PDS using the standard space sync methods. Either way, the ODS ends up holding every record in every space of the organization.
+- **It resolves permissions across spaces.** A plain group host can tell you a space's policy. It doesn't tell you every space a given user holds a role on, because that depends on grants spread over many spaces. Habitat adds a relationship policy whose grants are all written through the host, keeps the resulting graph, and answers queries over it. Today this is the relations API, under `network.habitat.relationship.*`:
+
+  | Question | Method |
+  | --- | --- |
+  | Which spaces does this user hold a role on? | [`listRelatedSpaces`](/docs/api/network-habitat-relationship-list-related-spaces) |
+  | Which users hold a role on this space, through any chain of groups? | [`resolveRelations`](/docs/api/network-habitat-relationship-resolve-relations) |
+  | Which spaces inherit a role from this space? | [`resolveSpaces`](/docs/api/network-habitat-relationship-resolve-spaces) |
+  | Does this user, or this space's role-holders, hold a role here? | [`checkUserRelation`](/docs/api/network-habitat-relationship-check-user-relation), [`checkSpaceRelation`](/docs/api/network-habitat-relationship-check-space-relation) |
+
+  Each answers only for spaces the caller can read. The queries cover relationship spaces; spaces governed by `org.atgrp.policy` are not in the graph today.
+
+- **Its full view of the data powers search, the event stream and the agent context server.** These are Habitat services, not protocol features. See [Search & LLM context](../concepts/search-and-context.mdx) and [Sync](../concepts/sync.mdx).
+
+## Concept mapping
+
+| Habitat | In atproto and Atmosphere Groups terms | Spec |
+| --- | --- | --- |
+| Organizational Data Server (ODS) | A group host and space host that is also the account host for managed members | [Group hosts](https://tangled.org/atmospheregroups.org/spec) |
+| Organization | A group account: one DID with permissioned spaces under it | [Atmosphere Groups](https://www.atmospheregroups.org/) |
+| Member | An account (DID) with an `org.atgrp.membership` record in the group's `members` space | [Roles & Access](https://tangled.org/atmospheregroups.org/spec) |
+| Role, admin | `org.atgrp.role` records; each space's `org.atgrp.policy` says what a role may do there | [Roles & Access](https://tangled.org/atmospheregroups.org/spec) |
+| Space | An atproto space: an authority DID, a space type (NSID) and a space key | [Spaces](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#spaces) |
+| Space policy | The space policy: `org.atgrp.policy`, or Habitat's `network.habitat.relationspace.policy` | [Space policy](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#space-policy) |
+| Record, record type | A record in a space repo; its type is a Lexicon schema under an NSID | [Lexicon](https://atproto.com/specs/lexicon), [NSID](https://atproto.com/specs/nsid) |
+| File | A blob referenced from a record | [Blob](https://atproto.com/specs/blob) |
+| "The org writes it" / "the member writes it" | Which repo in the space the record goes in: the group account's or the member's | [Writing as the Group Account](https://tangled.org/atmospheregroups.org/spec) |
+| Sign-in | atproto OAuth, with the ODS as authorization server | [OAuth](https://atproto.com/specs/oauth) |
+| App approval | OAuth against the group account, yielding a token to write as the group. Habitat also notes the approval in a `network.habitat.space.appAccess` record, for display | [Atmosphere Groups](https://tangled.org/atmospheregroups.org/spec) |
+| Sync | Space sync with a space credential | [Sync](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#sync) |
+| Space stream (preview) | Habitat extension, modelled on [Jetstream](https://github.com/bluesky-social/jetstream) | — |
+| Relationship spaces, relations API | Habitat extension: `network.habitat.relationship.*` | — |
+| Search, agent context server | Habitat extension: `network.habitat.space.searchRecords`, `network.habitat.search.*`, `network.habitat.mcp.*` | — |
+
+Each [concept page](../concepts/overview.mdx) has a **Protocol** tab with the detail for that row.
+
+## What stays portable
+
+Habitat's extensions are additions, not replacements. Organization data is ordinary space records under published Lexicons. Group structure is ordinary `org.atgrp` records. An app that only speaks the specs can read an organization's spaces from a Habitat server like from any other group host, and a client written for Habitat's sign-in is a standard atproto OAuth client.
+
+Both the spaces proposal and the Atmosphere Groups spec are in beta, and Habitat tracks them as they change.
+
+## Standards Habitat relies on
+
+- **AT Protocol**: [overview](https://atproto.com/docs), [DID](https://atproto.com/specs/did), [handle](https://atproto.com/specs/handle), [repository](https://atproto.com/specs/repository), [Lexicon](https://atproto.com/specs/lexicon), [NSID](https://atproto.com/specs/nsid), [blob](https://atproto.com/specs/blob), [XRPC](https://atproto.com/specs/xrpc), [OAuth](https://atproto.com/specs/oauth)
+- **Atproto spaces** (permissioned data): [proposal 0016](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data)
+- **Atmosphere Groups**: [atmospheregroups.org](https://www.atmospheregroups.org/), [specification](https://tangled.org/atmospheregroups.org/spec)
+- **Identity**: [W3C Decentralized Identifiers](https://www.w3.org/TR/did-core/), [did:web](https://w3c-ccg.github.io/did-method-web/)
+- **Authorization**: [OAuth 2.1](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/), [PKCE (RFC 7636)](https://datatracker.ietf.org/doc/html/rfc7636), [DPoP (RFC 9449)](https://datatracker.ietf.org/doc/html/rfc9449)
+- **Agent context**: [Model Context Protocol](https://modelcontextprotocol.io)

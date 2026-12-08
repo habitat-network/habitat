@@ -88,13 +88,20 @@ references is garbage-collected. See [Data model](../concepts/data-model.mdx).
 
 ## 3. Decide who writes each record
 
-Every record lives in someone's **repo** within the space. Pick one of two
-patterns per record type:
+Every record lives in someone's **repo** within the space: the org's, or a
+member's. The test is who edits it. **If several people edit the same record,
+it is shared state and the org writes it. If one person authors it, it is
+their contribution and goes in their repo.** [Data model](../concepts/data-model.mdx)
+explains why.
 
-| Write as | When | Example |
-| --- | --- | --- |
-| **The member** (member session) | The record is authored by a person and should stay attributed to them. | A note, a comment, a reaction |
-| **The org** (org session) | The record belongs to the group rather than to whoever made it. | Notebook settings, a shared file |
+| Write as | When | Notes app | Docs editor |
+| --- | --- | --- | --- |
+| **The member** (member session) | One person authors the record, and it should stay attributed to them. | A note, a comment | A comment, a reply |
+| **The org** (org session) | Several people edit the same record, or it belongs to the group. | Notebook settings | The document's state |
+
+The notes app keeps each note in its author's repo. A collaborative editor is
+the opposite case: everyone types into one document, so the document is a
+single record in the org's repo, and only the comments are per-person.
 
 If you write as the org but still want to show who made something, store the
 member's DID in the record. Drop does this with an `uploadedBy` field.
@@ -137,7 +144,7 @@ admins approve the whole list for their org.
 
 - [ ] A space type NSID under your domain, and what one space of it holds
 - [ ] A Lexicon for each record type, with a record key strategy
-- [ ] For each record type, whether the member or the org writes it
+- [ ] For each record type, whether it is shared state (the org writes it) or one person's contribution (the member writes it)
 - [ ] Which roles can read each kind of space
 - [ ] OAuth scopes that cover your space types and nothing more
 

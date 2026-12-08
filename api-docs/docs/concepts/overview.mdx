@@ -4,10 +4,27 @@ slug: /concepts
 sidebar_label: Overview
 sidebar_position: 0
 title: Concepts
-description: "An overview of the primitives Habitat provides — authentication, permissions, and sync — for building products on top of an Organizational Data Server."
+description: "The ideas behind Habitat: identity, groups and roles, permissions, the data model, sync, and search."
 ---
 
 # Concepts
 
-Habitat is open-source infrastructure for interoperable groupware. Because it gives interoperability across apps and data tied to organizational identities, building a product or application with Habitat may look a bit different than the traditional product stack today, though we seek to preserve existing DX pattterns. The components that Habitat provides as primitives for teams to use are [authentication & identities](identity.mdx), [fine-grained permissioning](permissions.mdx), [syncing primitives](sync.mdx), and [search & AI context](search-and-context.mdx). Using these foundations, products built on Habitat push to and pull from an [Organizational Data Server](../architecture.mdx) to deliver rich user experiences. 
+An app built on Habitat reads and writes to an organization's data server instead of keeping the organization's data to itself. These pages explain the six ideas that make that work.
 
+| Concept | In one line |
+| --- | --- |
+| [Identity & authentication](./identity.mdx) | Organizations and members each have an identity; apps sign people in through Habitat. |
+| [Groups & roles](./groups-and-roles.mdx) | An organization's members and roles are kept once, and every app sees the same ones. |
+| [Permissions](./permissions.mdx) | Access is set per space, by role or by relationship, and enforced by the server. |
+| [Data model](./data-model.mdx) | Data is typed records and files in spaces. Shared state is written by the organization, contributions by the member. |
+| [Sync](./sync.mdx) | Apps keep their own copy of what they may see, and are told when it changes. |
+| [Search & LLM context](./search-and-context.mdx) | One permission-aware search across apps, also available to the organization's AI agents. |
+
+## Two views of each page
+
+Each concept page starts with a short plain explanation, then offers two views:
+
+- **Build** is for developers using Habitat: what to decide, what to call, and which guide to follow.
+- **Protocol** is for readers who know AT Protocol: which part of atproto or Atmosphere Groups the concept implements, and what Habitat adds.
+
+Your choice is remembered as you move between pages. For the overall mapping, see [Habitat for atproto developers](../protocol/atproto-developers.mdx). For a version with no protocol background at all, see [How it works](../evaluate/how-it-works.mdx).

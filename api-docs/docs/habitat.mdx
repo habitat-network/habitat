@@ -4,26 +4,29 @@ slug: /habitat
 sidebar_label: What is Habitat?
 sidebar_position: 0
 title: What is Habitat?
-description: "Habitat is an open-source, self-hostable data ownership layer."
+description: "Habitat is open-source infrastructure that lets an organization keep its data, members and permissions in one place it controls, and lets apps build on that."
 ---
 
 # What is Habitat?
 
-Habitat is open-source infrastructure for interoperable groupware: collaborative apps built for groups. It gives identity, permissioning, search and sync primitives to use out-of-the-box.
+Habitat is open-source infrastructure for software that groups use together. An organization runs one data server that holds its members, their roles, and the data its apps create. Apps connect to that server instead of each keeping their own accounts, permissions and copy of the data.
 
-### Core features: 
-- **Accounts and sign-in**: connect to identities users already have, like SSO or email, so no account system to maintain on your side
-- **Groups, roles, and permissions**: model members, admins, sub-groups and give permissions directly without building an ACL or policy engine
-- **Live, shared state**: subscribe to changes in your application and events across other connected applications
-- **Unified search and AI context**: configure the data from your application to be searchable and show up as context in your users' agents without setting up pipelines
+For developers, that means sign-in, groups and roles, permissions, live updates, search and AI context come ready to use. For the organization, it means the data stays theirs and works across every app.
 
+## Where to start
 
-### Who should use Habitat?
+### I'm deciding whether Habitat fits my organization
 
-If you are:
-- a developer building a software application primarily used by organizations or communities
-- an internal engineer or AI builder helping your organization make fragmented data more usable
-- someone creating custom or niche applications for a community you are a part of
-- an AT protocol builder hoping to serve organizations and groups
+Start with [Why Habitat](./evaluate/why-habitat.mdx), then [How it works](./evaluate/how-it-works.mdx) and [Adopting Habitat](./evaluate/adopting.mdx). These pages assume no background in the underlying protocol.
 
-then Habitat enables you to pursue these goals by providing a framework that underpins group data and allows real applications to be built on top, without needing to start from scratch. [Join us on Discord](https://discord.gg/6bhj73CSrr) to connect with the team and others building on Habitat!
+### I'm building an app
+
+Whether you're a software team building a product for many organizations, or a developer building tools for your own, start with the [quickstart](./quickstart.mdx) and the [application development overview](./app-development.mdx). The concept pages open on their **Build** view: begin with the [data model](/docs/concepts/data-model?audience=build).
+
+### I know AT Protocol
+
+Read [Habitat for atproto developers](./protocol/atproto-developers.mdx) for how Habitat maps onto atproto, atproto spaces and Atmosphere Groups. Each concept page has a **Protocol** view with the detail: begin with [groups & roles](/docs/concepts/groups-and-roles?audience=protocol).
+
+---
+
+Habitat is under active development. [Join us on Discord](https://discord.gg/6bhj73CSrr) to talk to the team and others building on it.

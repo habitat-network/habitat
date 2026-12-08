@@ -1,0 +1,41 @@
+---
+id: why-habitat
+slug: /evaluate/why-habitat
+sidebar_label: Why Habitat
+title: Why Habitat
+description: "What an organization gets from running its apps on Habitat: its data in one place it controls, one set of members and roles across every app, and sharing that doesn't depend on a vendor."
+---
+
+# Why Habitat
+
+Most software an organization uses keeps that organization's data inside the vendor's own database. Each tool has its own accounts, its own idea of who is on which team, and its own export format. Getting the data back out, or using it somewhere else, is a project every time.
+
+Habitat turns that around. The organization runs one data server, and the apps it uses read and write there, with the organization's permission. The apps can be replaced; the data, the members and the rules about who can see what stay put.
+
+## What the organization gets
+
+- **Your data stays with you, not with the app.** Apps store what they create on the organization's server, in open, documented formats. If you stop using an app, or the vendor goes away, what it stored is still there and another app can pick it up.
+- **One set of members, teams and roles.** People are added once. A team or an admin role means the same thing in every connected app, so access doesn't have to be re-created and kept in step tool by tool.
+- **One place to decide who sees what.** Permissions are set on the data itself and enforced by the organization's server, so they hold in every app, in search, and for AI agents.
+- **Apps that can work with each other's data.** Because every app writes to the same server in published formats, a second app can read what the first one wrote without an integration being built between them.
+- **Search and AI context across every tool.** The organization can search across all connected apps at once and give that context to its own agents, limited to what each person is allowed to see, without building a pipeline per app.
+- **Working with other organizations without sharing a vendor.** Two organizations can share a workspace while each keeps its own members' data on its own server. Nobody has to be on the same platform or fall back to emailing files.
+- **History that outlives the people.** Everything is recorded against the person who wrote it. Removing someone from the organization does not delete what they wrote from the organization's server.
+
+## Why it can make these promises
+
+Habitat is built on the [AT Protocol](https://atproto.com), an open standard for data that belongs to the account that created it and not to the application that displays it. The same standard runs public social networks such as Bluesky. Habitat applies it to private, organizational data: the organization is the account holder, and apps are guests.
+
+Because the formats and the rules for access are open standards, none of this depends on Habitat the company. The server is open source, anyone can run it, and an app built for one Habitat server works with any other.
+
+## What it asks of you
+
+Habitat is under active development and its interfaces can still change. The benefits above also depend on apps being built for it: an existing tool keeps its data where it is until it, or a replacement, is connected. [Adopting Habitat](./adopting.mdx) covers what getting started involves.
+
+## Go deeper
+
+- [How it works](./how-it-works.mdx): the pieces, in plain terms
+- [Adopting Habitat](./adopting.mdx): sign-in, hosting and app approval
+- [Concepts](../concepts/overview.mdx): the same ideas in technical detail
+- [Why we built the Organizational Data Server](https://habitat.leaflet.pub/3mo3v5xzvtc2y): the longer argument, on our blog
+- [Habitat for atproto developers](../protocol/atproto-developers.mdx): how this maps onto the open protocol

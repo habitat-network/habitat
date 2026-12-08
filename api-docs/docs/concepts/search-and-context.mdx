@@ -7,13 +7,21 @@ title: Search & LLM context
 description: "How Habitat indexes records, enforces permissions in search, and serves an org's data and connected apps to AI agents over MCP."
 ---
 
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
+
 # Search & LLM context
 
-Every record written to a Habitat space can be indexed for search. Members, apps and AI agents can then find it without each app building its own search. Habitat also runs an MCP server for each org. That server gives a member's agent one place to search the org's Habitat data and its connected apps, read records, and call those apps' tools, with their permissions applied.
+Everything apps store on an organization's Habitat server can be searched in one place. Members, apps and AI agents can find it without each app building its own search, and a search only ever returns what the person asking is allowed to see.
 
-This page explains how that works. To choose what data types can be searched by your org, see [Configure search](../guides/configure-search.mdx).
+Habitat also gives each organization one connection point for AI agents. Through it, a member's agent can search the organization's Habitat data and the other tools the organization has connected, read what it finds, and act in those tools, all with that member's permissions.
 
-## What gets indexed
+<Tabs groupId="audience" queryString="audience">
+<TabItem value="build" label="Build" default>
+
+To choose which kinds of data an organization can search, see [Configure search](../guides/configure-search.mdx).
+
+### What gets indexed
 
 Habitat indexes records as they are written to spaces. It doesn't index on a schedule.
 
@@ -22,13 +30,13 @@ Habitat indexes records as they are written to spaces. It doesn't index on a sch
 - **Long text is split into chunks.** A long document matches on any of its passages, not only the opening.
 - **Dates.** A record's `updatedAt` or `createdAt` is used to filter and sort results.
 
-## Permissions carry into search
+### Permissions carry into search
 
 The search index keeps a list of who can read each record, taken from the record's space: its [roles, relations and group memberships](./permissions.mdx). Every query runs as the caller, and only matches records the caller can read. So a search can't return a record the caller couldn't fetch with `getRecord`. When roles change, the index is updated too.
 
 Your app doesn't filter search results for permissions. Habitat does it before results reach you.
 
-## Which collections an org surfaces
+### Which collections an org surfaces
 
 You choose what's searchable by collection, not by field. Records in every collection are indexed as they're written, but a search only returns records from collections the org **surfaces**. That applies to every search, whether it covers the whole org or one space:
 
@@ -37,7 +45,7 @@ You choose what's searchable by collection, not by field. Records in every colle
 
 This way, an org can decide what appears in shared search and agent context. A new app's records won't suddenly show up in every member's agent. Because records are already indexed, surfacing a collection makes its existing records searchable straight away, with no backfill. 
 
-## Three ways to search
+### Three ways to search
 
 | Endpoint | Searches | Use it when |
 | --- | --- | --- |
@@ -47,7 +55,7 @@ This way, an org can decide what appears in shared search and agent context. A n
 
 `searchRecords` returns full record values along with snippets in which the matches are wrapped in `<mark></mark>`. `mcp.search` queries each source in the background and returns whatever is ready before `timeoutMs`. It lists every source in `backends` with its status, so a slow or disconnected app doesn't fail the search. Results are ranked across sources by a reranking model when the deployment has one, and otherwise by their position in each source's own results.
 
-## The MCP server: context for agents
+### The MCP server: context for agents
 
 Each org has its own MCP server that serves as a gateway to other MCP servers:
 
@@ -63,7 +71,7 @@ A member connects their MCP client (Claude, Cursor, an internal agent) to that U
 
 The connected apps' own tools are also listed directly, prefixed with the app's name. The server sends instructions telling the agent to reach for `get_context` whenever a question is about the org. Agents use Habitat as their source of context without the user having to prompt for it.
 
-### Connected apps
+#### Connected apps
 
 An admin adds MCP servers to the org once with [`network.habitat.mcp.addServer`](/docs/api/network-habitat-mcp-add-server). That can be a preset (Google Drive, Google Calendar, Gmail, Google Cloud, Slack, GitHub) or any streamable-HTTP MCP server. How members connect depends on the server's auth type:
 
@@ -73,10 +81,30 @@ An admin adds MCP servers to the org once with [`network.habitat.mcp.addServer`]
 
 Because each member connects with their own account, connected-app results are limited to what that member can see in the app. Habitat never searches an app as anyone other than the caller.
 
-### Model connections
+#### Model connections
 
 An org can also connect LLM providers (OpenAI or any OpenAI-compatible API, Anthropic, Google Gemini, Ollama) with [`network.habitat.llm.addConnection`](/docs/api/network-habitat-llm-add-connection). API keys are stored encrypted and never returned. Members and internal tools call those models through one OpenAI-compatible endpoint, `https://pear.habitat.network/llm/<org DID>/v1`, using their Habitat OAuth token instead of a provider key.
 
-## Self-hosting
+### Self-hosting
 
 Search requires a [Meilisearch](https://www.meilisearch.com) server (`meilisearch_url`). Without one, search is unavailable. Search is keyword-only by default. To make it hybrid (keyword plus semantic), set `embedder_url` to any OpenAI-compatible `/v1/embeddings` endpoint, such as Ollama or Azure OpenAI. We are working on adding better search support for self-hosted instances. See [Self-hosting](../self-hosting.mdx) to learn more about running Habitat on your own hardware.
+
+</TabItem>
+<TabItem value="protocol" label="Protocol">
+
+Search and agent context are Habitat services. Neither is part of AT Protocol or Atmosphere Groups, and another group host need not offer them. What they rely on from the protocol:
+
+- **Collections.** What an organization surfaces in search is chosen by collection [NSID](https://atproto.com/specs/nsid), so it works for any app's records with no per-app integration. Text is extracted from any [Lexicon](https://atproto.com/specs/lexicon) record without the schema declaring searchable fields, and from the [blobs](https://atproto.com/specs/blob) a record references.
+- **Space access.** Each indexed record carries the readers of its space, resolved from the space's policy: `org.atgrp.policy` roles, or the relationship graph. A query matches only records the caller could fetch with `com.atproto.space.getRecord`.
+- **Full view of the organization.** Indexing depends on the server holding every writer's records for the organization's spaces, including those synced from members' own PDSes. See [Habitat for atproto developers](../protocol/atproto-developers.mdx).
+
+The agent gateway speaks the [Model Context Protocol](https://modelcontextprotocol.io) over streamable HTTP, with MCP's OAuth for sign-in. Record search is `network.habitat.space.searchRecords`; search configuration and cross-app search are under `network.habitat.search.*` and `network.habitat.mcp.*`.
+
+</TabItem>
+</Tabs>
+
+## Standards
+
+- [Model Context Protocol](https://modelcontextprotocol.io)
+- AT Protocol [Lexicon](https://atproto.com/specs/lexicon) and [NSID](https://atproto.com/specs/nsid) specs
+- [Atproto spaces (proposal 0016)](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data): space access

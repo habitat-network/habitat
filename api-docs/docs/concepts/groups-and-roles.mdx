@@ -4,36 +4,66 @@ slug: /concepts/groups-and-roles
 sidebar_label: Groups & roles
 sidebar_position: 0
 title: Groups & roles
+description: "How a Habitat organization records its members, roles and spaces, and how every connected app sees the same structure."
 ---
+
+import Tabs from "@theme/Tabs";
+import TabItem from "@theme/TabItem";
 
 # Groups & roles
 
-## Habitat organizations
+A Habitat organization is a group: a set of members, the roles they hold, and the spaces of data the group owns. That structure is kept on the organization's server, not inside any one app, so a role such as "admin" or a team such as "engineering" means the same thing in every app the organization uses.
 
-Habitat organizations manage a set of members with roles and permissions over data internal to the organization. The organization model is an implementation of the Atmosphere Groups (`org.atgrp`) standard. This way, the organization can remain in control of which members and apps have access to which parts of an organization's data. 
+For an app this removes a whole area of work. You don't build member management, invitations or a role editor. You read the organization's structure, and say which roles may read or write the spaces your app creates.
 
-When an organization is created in the [Habitat app](https://app.habitat.network), a new identity is minted for the organization. Habitat-compatible apps can use a member's credential to interact with the organization's data.
+<Tabs groupId="audience" queryString="audience">
+<TabItem value="build" label="Build" default>
 
-## Membership and roles
+### What you can rely on
 
-Organization accounts are seeded with 2 spaces and some records that encode details about the organization:
+- **Every organization has members and roles before your app arrives.** There are built-in `admin` and `member` roles, and an organization can define more.
+- **Organizations are created in the [Habitat app](https://app.habitat.network).** Your app joins an existing organization; it doesn't create one.
+- **Your app is approved once, by an admin, for the whole organization.** Approval gives your app a credential to act as the organization: to create spaces and to write shared state. Without it, your app can still act for a member who signs in, within what that member can reach. See [Get your app approved by an org](../guides/get-app-approved.mdx).
 
-- `org.atgrp.meta/self` - publicly visible space
-  - `org.atgrp.about/self` - record with display name, description, and avatar.
-- `org.atgrp.members/self` - space only visible to members
-  - `org.atgrp.role/<role>` - a role and what it may do, such as the built-in `admin` and `member` roles
-  - `org.atgrp.membership/<did>` - record that indicates that a user is part of the organization, with their roles
+### Creating spaces for your app
 
-## Creating spaces
+Your app keeps its data in spaces it creates on the organization's behalf, using the organization's credential and acting for a member whose roles allow it. For each space you say which roles can read and which can write. Decide early what a space is in your app (a project, a document, a channel), because access is granted per space. [Decide your data model](../guides/data-model.mdx) works through that choice.
 
-An admin-approved app creates spaces on the org's behalf by invoking `com.atproto.space.createSpace` with an OAuth credential for the organization's own DID, as a member whose roles allow it. The new space's `org.atgrp.policy` names which roles may read and write it, which lets the space host know which members can be granted a space credential for fetching contents of the space.
+Spaces are listed in the organization's index so other apps can discover them, unless you mark a space unlisted.
 
-Unless its policy marks it unlisted, the space is also listed in the organization's space index, which helps with discovery of the space.
+### Reading the organization's structure
 
-## Authorizing apps
+Members and roles are ordinary records your app can read once approved, so you can show a member list or a role picker without keeping your own copy. To ask which spaces a member can reach, or who can reach a space, use the relations queries described under [Permissions](./permissions.mdx).
 
-The spaces protocol uses client attestation to let space hosts authorize specific clients. Organizations require client apps to be authenticated by an org admin before they can fetch any space in the organization. An app must initiate an OAuth flow against the organization's identity where an admin will sign in and approve the app along with its requested scopes for the entire organization.
+</TabItem>
+<TabItem value="protocol" label="Protocol">
 
-Once this flow is complete, a `network.habitat.space.appAccess/<base64url-encoded-client-id>` record is written into the organization's `org.atgrp.members/self` space. When a client app requests a space credential, it includes a client attestation and the space host verifies that the client ID has been granted access to those scopes in the organization.
+### An organization is an atmosphere group
 
-Completing the OAuth flow for the organization's identity also gives the client app an access token that it can use to write the organization's repo within a space. This is useful for managing shared organization data that doesn't fit in an individual member's repo.
+The organization model implements the [Atmosphere Groups](https://www.atmospheregroups.org/) (`org.atgrp`) spec, and the ODS is the organization's group host. Creating an organization mints a DID for it and seeds the two configuration spaces the spec requires:
+
+- `org.atgrp.meta/self`, publicly visible
+  - `org.atgrp.about/self`: display name, description and avatar
+- `org.atgrp.members/self`, visible to members
+  - `org.atgrp.role/<role>`: a role and what it may do, including the built-in `admin` and `member`
+  - `org.atgrp.membership/<did>`: marks a user as a member, with their roles
+
+### Creating spaces
+
+An approved app calls `com.atproto.space.createSpace` with an OAuth credential for the organization's DID, as a member whose roles allow it. The space's `org.atgrp.policy` names the roles that may read and write, which tells the space host which members can be issued a space credential. Unless the policy sets `unlisted`, the host adds the space to the index in the `members` space.
+
+### Authorizing apps
+
+Approval is the Atmosphere Groups group-account OAuth flow: an admin authorizes the client against the organization's DID, and the ODS issues a token for writing as the group, bounded by that admin's roles and the requested scopes.
+
+When the flow completes, the ODS also writes a `network.habitat.space.appAccess/<base64url-encoded-client-id>` record into `org.atgrp.members/self`, listing the approved scopes. This record is a Habitat addition and is informational: it lets admins and other apps see what has been approved. It is not consulted when a space credential is issued. Access to each space is decided by that space's policy, and neither `org.atgrp.policy` nor the relationship policy restricts by client today. Atproto spaces define [client attestation](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#client-attestation) for policies that do.
+
+For how Habitat extends the group host role, see [Habitat for atproto developers](../protocol/atproto-developers.mdx).
+
+</TabItem>
+</Tabs>
+
+## Standards
+
+- [Atmosphere Groups](https://www.atmospheregroups.org/) and its [specification](https://tangled.org/atmospheregroups.org/spec)
+- [Atproto spaces (proposal 0016)](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data): space policy, client attestation, space credentials
