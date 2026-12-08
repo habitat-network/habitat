@@ -55,5 +55,10 @@ func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 	for i, uri := range spaces {
 		views[i] = comatproto.ComAtprotoSpaceListSpacesSpaceView{Space: uri.AtSpace().String()}
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListSpacesOutput{Spaces: views})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		http.StatusOK,
+		comatproto.ComAtprotoSpaceListSpacesOutput{Spaces: views},
+	)
 }

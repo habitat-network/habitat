@@ -21,7 +21,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
 	"github.com/habitat-network/habitat/internal/authn"
-	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 // ProtectedResourceMetadataPath is the well-known path prefix (RFC 9728) under
@@ -78,7 +77,8 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //     spacesStore returns the record.
 //   - blobs and access back blob reads, offered both as a resource template
 //     (resources/read) and the "get_blob" tool: access checks the caller
-//     holds at least a reader role on the blob's space before blobs returns it.
+//     holds at least a reader role on the space the request names, and blobs
+//     returns the blob only if that space references it.
 //   - connectedServers lists the MCP servers of the org named in the
 //     endpoint's path that the caller can reach (see internal/mcpgateway):
 //     every one's tools are merged into
@@ -96,7 +96,7 @@ func New(
 	spacesStore RecordGetter,
 	access SpaceAuthorizer,
 	connectedServers mcpgateway.ConnectedServers,
-	blobs spaces.BlobStore,
+	blobs BlobGetter,
 	dir identity.Directory,
 	origin string,
 	authServer string,

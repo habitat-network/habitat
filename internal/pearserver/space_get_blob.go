@@ -42,15 +42,9 @@ func (p *PearServer) GetBlob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse cid", err)
 		return
 	}
-	referenced, err := p.spacesStore.BlobReferenced(ctx, spaceURI, c)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("check blob reference: %w", err))
-		return
-	} else if !referenced {
-		httpx.WriteError(ctx, w, "BlobNotFound", "blob not found", http.StatusBadRequest)
-		return
-	}
-	mimeType, data, err := p.blobStore.GetBlob(ctx, c)
+	// A blob the space does not reference answers exactly as one that does not
+	// exist, so the caller cannot learn that it is stored for another space.
+	mimeType, data, err := p.spaceBlobs.GetBlob(ctx, spaceURI, c)
 	if errors.Is(err, spaces.ErrBlobNotFound) {
 		httpx.WriteError(ctx, w, "BlobNotFound", "blob not found", http.StatusBadRequest)
 		return

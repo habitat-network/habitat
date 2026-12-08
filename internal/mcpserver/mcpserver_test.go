@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -361,10 +362,39 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 	require.NoError(t, err)
 	missingCid, err := cid.Decode("bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy")
 	require.NoError(t, err)
+	// A blob is readable through a space only once a record there references it.
+	for i, c := range []cid.Cid{textCid, binCid, bigCid} {
+		_, _, err = spacesStore.PutRecord(
+			ctx,
+			spaceURI,
+			owner,
+			"network.habitat.note",
+			syntax.RecordKey(fmt.Sprintf("blob%d", i)),
+			spaces_testutil.MustMarshalRecord(t, map[string]any{
+				"$type": "network.habitat.note",
+				"file": map[string]any{
+					"$type":    "blob",
+					"ref":      map[string]any{"$link": c.String()},
+					"mimeType": "application/octet-stream",
+					"size":     float64(1),
+				},
+			}),
+		)
+		require.NoError(t, err)
+	}
+	// The owner can read this space too, but nothing in it references a blob.
+	otherSpaceURI, err := spacesStore.CreateSpace(
+		ctx,
+		owner,
+		syntax.NSID("network.habitat.space.type"),
+		habitat_syntax.SpaceKey("other"),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
 
 	srv := New(
 		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
-		nil, blobs,
+		nil, spaces.NewSpaceBlobs(spacesStore, blobs),
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
 	httpServer := httptest.NewServer(srv.Handler())
@@ -417,6 +447,22 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 		var rpcErr *jsonrpc.Error
 		require.ErrorAs(t, err, &rpcErr)
 		require.Equal(t, int64(jsonrpc.CodeInvalidParams), rpcErr.Code)
+	})
+
+	t.Run("a blob is not readable through a space that does not reference it", func(t *testing.T) {
+		// The answers match those for a blob that does not exist.
+		_, err := readResource(t, owner, blobResourceURI(otherSpaceURI, textCid))
+		var rpcErr *jsonrpc.Error
+		require.ErrorAs(t, err, &rpcErr)
+		require.Equal(t, int64(jsonrpc.CodeInvalidParams), rpcErr.Code)
+
+		unreferenced := callTool(t, owner, otherSpaceURI.String(), textCid.String())
+		require.True(t, unreferenced.IsError)
+		require.Equal(
+			t,
+			callTool(t, owner, otherSpaceURI.String(), missingCid.String()).Content,
+			unreferenced.Content,
+		)
 	})
 
 	t.Run("tool returns an embedded resource", func(t *testing.T) {

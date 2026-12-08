@@ -63,7 +63,7 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		if _, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, writes); !ok {
 			return
 		}
-		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
+		httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
 		return
 	}
 	_, handled, ok := p.guardAtgrpWrites(w, r, credInfo, spaceURI, repo, writes)
@@ -71,12 +71,12 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handled {
-		httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
+		httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
 		return
 	}
 	if err := p.spacesStore.DeleteRecord(ctx, spaceURI, repo, collection, input.Rkey); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("delete record: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
 }

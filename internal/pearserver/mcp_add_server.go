@@ -61,7 +61,8 @@ func (p *PearServer) AddServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatMcpAddServerOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatMcpAddServerOutput{
 		Server: mcpServerToAPI(server),
 	})
+
 }

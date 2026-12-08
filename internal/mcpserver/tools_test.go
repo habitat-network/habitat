@@ -9,6 +9,12 @@ import (
 	"testing"
 
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spaces"
+	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+
+	"github.com/ipfs/go-cid"
 
 	"github.com/stretchr/testify/require"
 
@@ -404,4 +410,42 @@ func TestObjectOrNil(t *testing.T) {
 	require.Nil(t, objectOrNil(nil))
 	require.Nil(t, objectOrNil([]any{object}))
 	require.Nil(t, objectOrNil("text"))
+}
+
+// allowAll is a SpaceAuthorizer that lets every caller read every space.
+type allowAll struct{}
+
+func (allowAll) Authorize(context.Context, spacepolicy.Request) (spacepolicy.Decision, error) {
+	return spacepolicy.Decision{Allowed: true}, nil
+}
+
+// fakeBlobRefs is a spaces.BlobReferencer over a fixed set of references, one
+// blob per space.
+type fakeBlobRefs map[habitat_syntax.SpaceURI]cid.Cid
+
+func (f fakeBlobRefs) BlobReferenced(
+	_ context.Context, space habitat_syntax.SpaceURI, c cid.Cid,
+) (bool, error) {
+	got, ok := f[space]
+	return ok && got.Equals(c), nil
+}
+
+// A caller who can read a space can't use it to read a blob that only another
+// space references, however they learned its CID.
+func TestReadBlobRequiresSpaceToReferenceBlob(t *testing.T) {
+	ctx := t.Context()
+	store := spaces_testutil.NewTestBlobStore(t)
+	caller := syntax.DID("did:plc:caller")
+	spaceA := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.test/a")
+	spaceB := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.test/b")
+	c, _, err := store.PutBlob(ctx, "text/plain", []byte("belongs to a"))
+	require.NoError(t, err)
+	blobs := spaces.NewSpaceBlobs(fakeBlobRefs{spaceA: c}, store)
+
+	contents, err := readBlob(ctx, blobs, allowAll{}, caller, spaceA, c, "uri")
+	require.NoError(t, err)
+	require.Equal(t, "belongs to a", contents.Text)
+
+	_, err = readBlob(ctx, blobs, allowAll{}, caller, spaceB, c, "uri")
+	require.ErrorIs(t, err, spaces.ErrBlobNotFound)
 }

@@ -815,7 +815,7 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		c, _ := requester.GetClient().(clientDisplay)
 		described, spaceTypes := scope.Describe(scopes)
-		httpx.WriteJSON(ctx, w, map[string]any{
+		httpx.WriteJSON(ctx, w, http.StatusOK, map[string]any{
 			"scopes":     scopes,
 			"described":  described,
 			"spaceTypes": spaceTypes,
@@ -826,6 +826,7 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 			"tosUri":     c.tosURI(),
 			"policyUri":  c.policyURI(),
 		})
+
 		return
 	}
 	o.finishAuthorize(
@@ -1012,13 +1013,13 @@ func (o *OAuthServer) ValidateRaw(
 // HandleAuthServerMetadata serves the OAuth 2.0 Authorization Server Metadata
 // document at /.well-known/oauth-authorization-server.
 func (o *OAuthServer) HandleAuthServerMetadata(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(r.Context(), w, buildAuthServerMetadata(o.issuer))
+	httpx.WriteJSON(r.Context(), w, http.StatusOK, buildAuthServerMetadata(o.issuer))
 }
 
 // HandleProtectedResourceMetadata serves the OAuth 2.0 Protected Resource
 // Metadata document at /.well-known/oauth-protected-resource.
 func (o *OAuthServer) HandleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(r.Context(), w, buildProtectedResourceMetadata(o.issuer))
+	httpx.WriteJSON(r.Context(), w, http.StatusOK, buildProtectedResourceMetadata(o.issuer))
 }
 
 func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) {
@@ -1062,7 +1063,7 @@ func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) 
 			LogoUri:   c.logoURI(),
 		})
 	}
-	httpx.WriteJSON(ctx, w, output)
+	httpx.WriteJSON(ctx, w, http.StatusOK, output)
 }
 
 func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
@@ -1089,7 +1090,7 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 
 		c, _ := requester.GetClient().(clientDisplay)
 		hint := loadSignInHint(session)
-		httpx.WriteJSON(ctx, w, map[string]any{
+		httpx.WriteJSON(ctx, w, http.StatusOK, map[string]any{
 			"orgProfile":  profile,
 			"clientName":  c.displayName(),
 			"clientUri":   c.displayURI(),
@@ -1097,6 +1098,7 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 			"member":      hint.Display,
 			"memberFixed": hint.Fixed,
 		})
+
 		return
 	}
 	// The client named the member signing in: that's who signs in.

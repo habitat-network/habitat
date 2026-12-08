@@ -55,7 +55,8 @@ func (p *PearServer) AddLlmConnection(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("add llm connection: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatLlmAddConnectionOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatLlmAddConnectionOutput{
 		Connection: llmConnectionToAPI(conn),
 	})
+
 }
