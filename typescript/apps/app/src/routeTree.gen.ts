@@ -19,7 +19,6 @@ import { Route as ApiGroupAvatarRouteImport } from './routes/api.group-avatar'
 import { Route as ApiUploadRouteImport } from './routes/api.upload'
 import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
 import { Route as OauthClientMetadataDotjsonRouteImport } from './routes/oauth.client-metadata[.]json'
-import { Route as Relay7f3aSplatRouteImport } from './routes/relay-7f3a.$'
 import { Route as WsDocIdRouteImport } from './routes/ws.$docId'
 import { Route as MemberGOrgRouteImport } from './routes/_member/g.$org'
 import { Route as MemberGOrgIndexRouteImport } from './routes/_member/g.$org/index'
@@ -84,11 +83,6 @@ const OauthClientMetadataDotjsonRoute =
     path: '/oauth/client-metadata.json',
     getParentRoute: () => rootRouteImport,
   } as any)
-const Relay7f3aSplatRoute = Relay7f3aSplatRouteImport.update({
-  id: '/relay-7f3a/$',
-  path: '/relay-7f3a/$',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const WsDocIdRoute = WsDocIdRouteImport.update({
   id: '/ws/$docId',
   path: '/ws/$docId',
@@ -165,7 +159,6 @@ export interface FileRoutesByFullPath {
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
-  '/relay-7f3a/$': typeof Relay7f3aSplatRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/g/$org': typeof MemberGOrgRouteWithChildren
   '/g/$org/apps': typeof MemberGOrgAppsRoute
@@ -189,7 +182,6 @@ export interface FileRoutesByTo {
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
-  '/relay-7f3a/$': typeof Relay7f3aSplatRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/': typeof MemberIndexRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
@@ -215,7 +207,6 @@ export interface FileRoutesById {
   '/api/upload': typeof ApiUploadRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
-  '/relay-7f3a/$': typeof Relay7f3aSplatRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/_member/': typeof MemberIndexRoute
   '/_member/g/$org': typeof MemberGOrgRouteWithChildren
@@ -243,7 +234,6 @@ export interface FileRouteTypes {
     | '/api/upload'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
-    | '/relay-7f3a/$'
     | '/ws/$docId'
     | '/g/$org'
     | '/g/$org/apps'
@@ -267,7 +257,6 @@ export interface FileRouteTypes {
     | '/api/upload'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
-    | '/relay-7f3a/$'
     | '/ws/$docId'
     | '/'
     | '/g/$org/apps'
@@ -292,7 +281,6 @@ export interface FileRouteTypes {
     | '/api/upload'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
-    | '/relay-7f3a/$'
     | '/ws/$docId'
     | '/_member/'
     | '/_member/g/$org'
@@ -318,7 +306,6 @@ export interface RootRouteChildren {
   ApiUploadRoute: typeof ApiUploadRoute
   OauthCallbackRoute: typeof OauthCallbackRoute
   OauthClientMetadataDotjsonRoute: typeof OauthClientMetadataDotjsonRoute
-  Relay7f3aSplatRoute: typeof Relay7f3aSplatRoute
   WsDocIdRoute: typeof WsDocIdRoute
 }
 
@@ -392,13 +379,6 @@ declare module '@tanstack/react-router' {
       path: '/oauth/client-metadata.json'
       fullPath: '/oauth/client-metadata.json'
       preLoaderRoute: typeof OauthClientMetadataDotjsonRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/relay-7f3a/$': {
-      id: '/relay-7f3a/$'
-      path: '/relay-7f3a/$'
-      fullPath: '/relay-7f3a/$'
-      preLoaderRoute: typeof Relay7f3aSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ws/$docId': {
@@ -551,7 +531,6 @@ const rootRouteChildren: RootRouteChildren = {
   ApiUploadRoute: ApiUploadRoute,
   OauthCallbackRoute: OauthCallbackRoute,
   OauthClientMetadataDotjsonRoute: OauthClientMetadataDotjsonRoute,
-  Relay7f3aSplatRoute: Relay7f3aSplatRoute,
   WsDocIdRoute: WsDocIdRoute,
 }
 export const routeTree = rootRouteImport

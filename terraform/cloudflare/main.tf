@@ -112,3 +112,14 @@ resource "cloudflare_workers_custom_domain" "app" {
   service     = "app"
   environment = "production"
 }
+
+// PostHog's reverse proxy on the app's own origin: the "app-relay" Worker
+// (typescript/apps/app/wrangler.relay.jsonc, deployed with
+// `pnpm deploy:relay`). A route takes its paths ahead of the app Worker's
+// custom domain, so this traffic stays out of the app's traces. Deploy the
+// Worker before applying this.
+resource "cloudflare_workers_route" "app_relay" {
+  zone_id = local.zone_id
+  pattern = "app.habitat.network/relay-7f3a/*"
+  script  = "app-relay"
+}

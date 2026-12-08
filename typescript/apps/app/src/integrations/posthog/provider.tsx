@@ -1,16 +1,16 @@
 import posthog from "posthog-js";
 import { PostHogProvider as BasePostHogProvider } from "@posthog/react";
 import type { ReactNode } from "react";
-import { POSTHOG_PROXY_PATH, POSTHOG_UI_HOST } from "@/lib/posthog";
+import { POSTHOG_UI_HOST, posthogApiHost } from "@/lib/posthog";
 
 // PostHog runs only when VITE_POSTHOG_KEY is set at build time. Events go
-// through this app's own origin (src/server/posthogProxy.ts) so tracker
+// through the app's own origin (src/relay/worker.ts) so tracker
 // blockers don't drop them. Everything PostHog can capture on its own is on;
 // session replay, heatmaps and surveys also need turning on in the project's
 // settings in PostHog.
 if (typeof window !== "undefined" && import.meta.env.VITE_POSTHOG_KEY) {
   posthog.init(import.meta.env.VITE_POSTHOG_KEY, {
-    api_host: `${window.location.origin}${POSTHOG_PROXY_PATH}`,
+    api_host: posthogApiHost(),
     ui_host: POSTHOG_UI_HOST,
     defaults: "2026-08-30",
     person_profiles: "identified_only",
