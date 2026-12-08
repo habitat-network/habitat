@@ -1,6 +1,7 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useParams } from "@tanstack/react-router";
 import { SidebarInset, SidebarProvider } from "internal/components/ui";
+import posthog from "posthog-js";
 import { useEffect, useSyncExternalStore } from "react";
 import { ShellSkeleton } from "@/components/shell/Skeletons";
 import { AppSidebar } from "@/components/shell/AppSidebar";
@@ -26,6 +27,10 @@ export const Route = createFileRoute("/_member")({
 
 function MemberLayout() {
   const { member } = Route.useRouteContext();
+  // Ties this browser's PostHog events to the member, by DID.
+  useEffect(() => {
+    posthog.identify(member.did, { handle: member.handle });
+  }, [member.did, member.handle]);
   const { data: groups } = useSuspenseQuery(myGroupsQuery);
   const { org } = useParams({ strict: false });
   const lastGroup = useLastGroup(org);
