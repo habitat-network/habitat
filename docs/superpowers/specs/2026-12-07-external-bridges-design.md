@@ -19,7 +19,8 @@ To do that, Habitat has to know which group member an external identity
    spaces, policies or sync work.
 2. Source permissions are mirrored into **space policies**, and re-synced on
    their own schedule, apart from content.
-3. Each connector picks the space policy that fits the semantics of its data.
+3. Each connector picks its space policies directly, from the semantics of
+   its data.
 4. External identities map to member DIDs through records and attestations.
 5. A durable job runner (River) for crawl, prune and permission sync.
 6. Bridged records appear in the existing sync stream and search with no
@@ -31,7 +32,6 @@ To do that, Habitat has to know which group member an external identity
 - Live relay of chat in both directions (what Colibri's bridge does).
 - A connector SDK for third parties running outside pear.
 - Replacing `mcpsearch`'s live search. Both stay.
-- `managedspace` as a target policy (see Approaches).
 
 ## Anti-goals
 
@@ -84,24 +84,29 @@ These make the system a failure even if it otherwise works:
 semantics: "everyone in the org" becomes a list to maintain per space, a
 folder's inheritance is flattened, and nothing is expressed in group roles.
 
-**B. Connectors declare the access shape; the engine applies the policy.**
-(chosen) A connector tags each scope with one of a small set of access shapes.
-Each shape maps to one policy. The engine owns space creation, policy writes,
-ordering and failing closed. Connectors choose the policy by choosing the
-shape, and can still override the policy kind where two fit.
+**B. Connectors declare an access shape; an engine applies the policy.** A
+connector tags each scope with one of a small closed set of shapes, and an
+engine owns space creation, policy writes and ordering. The fail-closed rules
+live in one place, but every source's permissions must fit the shapes, and a
+connector cannot use a policy feature the shapes do not cover.
 
-**C. Connectors create spaces and write policies themselves.** Most freedom,
-but every connector re-implements the ordering and fail-closed rules, and one
-connector bug becomes a leak.
+**C. Connectors create spaces and write policies themselves.** (chosen) A
+connector is handed a toolkit scoped to its connection and calls it directly:
+create a space with the policy it wants, change that policy, grant and revoke,
+write records. Each source models its permissions in whatever way is exact
+for it. The cost is that ordering and fail-closed behaviour are each
+connector's responsibility, so one connector bug can be a leak.
 
-Chosen: **B**, as decided in conversation: each connector represents
-permissions its own way and picks the policy from the semantics of the data,
-and bridged records live in the group's repo. B gives connectors that choice
-while keeping the anti-goals enforced in one place.
+Chosen: **C**, decided in conversation: each connector represents permissions
+its own way and picks its policy directly. To contain C's cost, this design
+keeps three things outside the connector: guard rails in the toolkit that do
+not depend on policy choice, a host-level kill switch per connection and per
+space, and a conformance test suite every connector must pass. See "What the
+host still enforces".
 
-`managedspace` was considered as a sixth target ("ask the bridge live"). It is
-left out: its audience is invisible to search (`Readers()` is empty) and every
-read would depend on the source being up.
+`managedspace` is available to connectors like any other policy, but is not
+recommended: its audience is invisible to search (`Readers()` is empty) and
+every read depends on the source being up.
 
 ## Design
 
@@ -110,12 +115,14 @@ read would depend on the source being up.
 - **Connector**: code for one source type (`slack`, `gdrive`).
 - **Connection**: one installed, credentialed instance of a connector for one
   group. Example: "Acme's Slack workspace".
-- **Scope**: the connector's unit of permission. Everything in one scope has
-  the same audience. One scope is one space. Examples: a Slack channel, a
-  Drive shared folder, a Drive file with its own sharing.
-- **Item**: one piece of content in a scope. One item is one or more records.
+- **Scope**: the connector's own unit of permission; everything in one scope
+  has the same audience. In practice one scope is one space, but that is the
+  connector's choice. Examples: a Slack channel, a Drive shared folder, a
+  Drive file with its own sharing.
+- **Item**: one piece of content. One item is one or more records.
 - **Principal**: who a source ACL names: an email, an external account id, an
   external group id, or "the whole organization".
+- **Kit**: the toolkit a connector is handed, scoped to its connection.
 
 ### Where data lives
 
@@ -128,142 +135,168 @@ read would depend on the source being up.
   `network.habitat.bridge.slack.channel` or
   `network.habitat.bridge.gdrive.folder`. Because type is the consent
   boundary, an app can ask for "this group's Slack channels" and nothing else.
-- **skey** is derived from the connection and the scope's external id:
-  base32 of `sha256(connectionID || 0x00 || scopeExternalID)`. It never
-  changes when the scope is renamed or its permissions change.
+- **skey** is derived by the kit from the connection and a key the connector
+  supplies (normally the scope's external id): base32 of
+  `sha256(connectionID || 0x00 || key)`. It never changes when the scope is
+  renamed or its permissions change, and two connections cannot collide.
 
 ### Connector contract
 
-Go, in-process, under `internal/bridge/connector`. Modeled on Onyx's MIT
-interfaces, with Colibri's optional-capability pattern.
+Go, in-process, under `internal/bridge`. A connector does its own work
+against the kit; it does not hand events to an engine. The method set is
+modeled on Onyx's MIT interfaces (content, slim listing, permissions and
+groups as separate passes), with Colibri's optional-capability pattern.
 
 ```go
 // Every connector.
 type Connector interface {
-    Source() string                       // "slack"
-    SpaceTypes() []syntax.NSID            // space types it creates
-    Validate(ctx context.Context) error   // credentials and config work
+    Source() string                            // "slack"
+    SpaceTypes() []syntax.NSID                 // space types it may create
+    Validate(ctx context.Context, k *Kit) error
 }
 
-// Content, resumable. Yields scopes before the items inside them.
+// Content, resumable. Creates spaces as it meets new scopes, writes records.
 type Crawler interface {
-    Crawl(ctx context.Context, w Window, cp Checkpoint) iter.Seq2[Event, error]
+    Crawl(ctx context.Context, k *Kit, w Window) error
 }
 
-// Cheap listing of every live item id and its scope. Used to detect
-// deletions and items that moved between scopes.
-type Lister interface {
-    List(ctx context.Context, cp Checkpoint) iter.Seq2[SlimItem, error]
-}
-
-// Permissions only, no content. Runs more often than Crawl.
+// Permissions only, no content. Runs more often than Crawl. Reads source
+// ACLs, groups and accounts and updates the policies of its spaces.
 type AccessSyncer interface {
-    SyncAccess(ctx context.Context, cp Checkpoint) iter.Seq2[ScopeAccess, error]
+    SyncAccess(ctx context.Context, k *Kit) error
 }
 
-// External groups: group id -> member principals.
-type GroupSyncer interface {
-    SyncGroups(ctx context.Context) iter.Seq2[ExternalGroup, error]
+// Full listing. Deletes records and spaces that are gone, moves items whose
+// scope changed.
+type Pruner interface {
+    Prune(ctx context.Context, k *Kit) error
 }
 
-// External accounts: account id -> email, for sources that do not use
-// emails on ACLs (Slack user ids).
-type AccountSyncer interface {
-    SyncAccounts(ctx context.Context) iter.Seq2[ExternalAccount, error]
+// Called when an identity the connector asked to watch resolves, stops
+// resolving, or the member joins or leaves the group.
+type IdentityWatcher interface {
+    IdentityChanged(ctx context.Context, k *Kit, c IdentityChange) error
 }
 
 // Push from the source (webhooks, event APIs). Later phase.
 type EventReceiver interface {
-    HandleEvent(ctx context.Context, raw []byte) ([]Event, error)
+    HandleEvent(ctx context.Context, k *Kit, raw []byte) error
 }
 ```
 
-`Event` is one of `Scope`, `Item`, `ItemDeleted`, `Failure` or
-`CheckpointSaved`. A `Failure` names the item or the scope and time range that
-was missed, as in Onyx's `ConnectorFailure`, so one bad item does not stop a
-run.
+Each method is one job run (see Jobs). A method may return a "snooze until"
+error for a source rate limit, and reports per-item failures through
+`k.Fail(...)` so one bad item does not stop a run (Onyx's
+`ConnectorFailure`).
 
-```go
-type Scope struct {
-    ExternalID string
-    Type       syntax.NSID   // space type
-    Name       string
-    Parent     string        // external id of a parent scope, optional
-    URL        string
-    Access     Access
-}
+### The kit
 
-type Item struct {
-    ExternalID string
-    Scope      string        // external id of its scope
-    Records    []Record      // collection, rkey seed, value
-    Blobs      []Blob
-    UpdatedAt  time.Time
-}
-```
+One `*Kit` per job run, bound to one connection and one group.
 
-Connectors receive credentials through a `CredentialsProvider` that refreshes
-tokens under a lock and persists the refreshed value, as Onyx's does.
+| Part | What it gives the connector |
+| --- | --- |
+| `k.Spaces` | `Create(type, key, policy)`, `SetPolicy(space, policy)`, `Delete(space)`, `Get(key)`, `List()`. `policy` is any `spaces.Policy`: personalspace, memberspace, relationspace, `org.atgrp.policy` or managedspace. |
+| `k.Members(space)` | memberspace list: `Put(members, read)`, `Remove(members)`, `List()`. Wraps `memberspace/manager`. |
+| `k.Relations` | relationspace grants: user relations and space-to-space relations. Wraps `perms.Store`. |
+| `k.Roles` | Group roles the connection owns: `Ensure(name)`, `Assign(member, role)`, `Unassign`, `Delete`. Role ids are namespaced `bridge-<connection>-<name>`, letters and hyphens only. Existing group roles can be read and granted, not changed. |
+| `k.Records(space)` | `Put`, `Delete`, `PutBlob` in the group's repo. Stamps `origin`, derives deterministic rkeys, clamps field sizes. |
+| `k.Identity` | `Resolve(principal) (Member, bool)`, `Watch(principal, tag)`, `Unwatch`. |
+| `k.Items` | Durable map external id ↔ (space, collection, rkey, content hash, generation), for idempotent re-crawls, moves and pruning. |
+| `k.State` | Checkpoints and a small key/value store, per connection. |
+| `k.Credentials` | The connection's credentials, refreshed under a lock and persisted (Onyx's credentials provider). |
+| `k.Config`, `k.Log`, `k.Metrics`, `k.Fail` | Connection settings, including `accessMode`, `mirrorPublic` and the admin's role map. |
 
-### Access shapes and the policy each one maps to
+`Lifecycle.SetPolicy` must support moving a group-owned space between policy
+kinds from trusted code; today it rejects atgrp. `k.Spaces.SetPolicy` makes a
+kind change safe by **revoking everything the old kind granted** (member
+list, published member records, FGA reader tuples) before applying the new
+policy. Today memberspace's `Discard` leaves the reader tuples its manager
+wrote (`memberspace/publisher.go:66-86`), so replacing the policy alone
+would keep old readers.
 
-`Access` is a closed set. This is how a connector "picks the policy".
+### What the host still enforces
 
-| Shape | Meaning in the source | Policy | How the engine applies it |
-| --- | --- | --- | --- |
-| `Nobody{}` | Crawled, but no member may read it (unshared, quarantined, suspended). | `personalspace` | Authority only. |
-| `Members{Readers []Principal}` | An explicit set of people and groups. Slack private channel or DM; a Drive file shared with named people. | `memberspace` | Principals are expanded to member DIDs; `memberspace/manager.PutMembers` / `RemoveMembers` with read only. |
-| `Org{Roles []string}` | Everyone who has an account in the source, or members holding an admin-mapped group role. Slack public channel; "anyone at acme.com". | `org.atgrp.policy` | One read grant per role; empty `Roles` means the **connection role** (below). |
-| `Inherit{From string, Plus []Principal}` | Same audience as a parent scope, plus optional extras. Drive file in a shared folder; a Confluence page in a space. | `relationspace` | A space-to-space reader relation to the parent scope's space (`perms.Store.SetSpaceRoleRelation`), plus direct user relations for `Plus`. |
-| `Public{}` | Readable by anyone on the internet in the source. | `memberspace` with `publicRead` | Only when the connection's admin has turned on "mirror public data". Off by default; then it is treated as `Org{}`. |
+These hold whatever a connector does. None of them limits which policy a
+connector picks.
 
-Rules:
+1. **Authority and namespace.** The kit creates spaces only under the
+   connection's group, only with types the connector declared, and with
+   skeys in the connection's namespace. A connector cannot touch a space it
+   did not create.
+2. **Only members can be granted.** Every grant call takes a `Member`, a
+   value only `k.Identity.Resolve` returns, and only for a current member of
+   the group. A raw DID cannot be granted. When a member leaves the group,
+   the host removes every grant the kit made for them, without asking the
+   connector.
+3. **No write grants.** The kit grants read only. Members cannot write in
+   bridged spaces.
+4. **Kill switch.** The host keeps a row per bridged space with a
+   `suspended` flag, and a flag per connection. When either is set, the
+   space-policy enforcer denies every reader but the authority, before the
+   policy is consulted, and search treats the audience as empty. The host
+   suspends a connection when its credentials fail, when its access sync
+   has not succeeded within `maxAccessStaleness` (default 24 h), or when an
+   admin pauses it. Lifting the flag restores access with no data change.
+5. **Fenced writes.** Every kit write checks the job's lease in the same
+   transaction, so a worker that lost its job cannot write stale
+   permissions.
+6. **No admin back door.** Today a group admin's session can read, write and
+   re-policy any space the group owns (`atgrp/store.go:30-41`,
+   `authn/caller_group_session.go:80-93`). For space types under
+   `network.habitat.bridge.*`, group sessions are denied read, write and
+   policy changes; only kit calls touch them. *(Open: see Questions.)*
+7. **Teardown.** Removing a connection deletes every space, role and state
+   row it created, from the host's own records of what the kit did.
+8. **Short credentials.** See "Stated limit".
 
-- **No write grants.** Bridged spaces are read-only for members. Only the
-  group writes.
-- **`Org{}` means "has an account in the source", not "is in the group".**
-  The group's default `member` role is held by every member, including people
-  with no Slack account. So each connection gets exactly **one
-  bridge-managed group role**, the connection role (id `bridge-` plus a
-  letters-only encoding of the connection id, to fit `^[a-z-]{3,512}$`). It
-  has no permissions. The engine assigns it to each member who has a
-  resolved, active, full (non-guest) account in that source, and removes it
-  when that stops being true. `Org{}` grants read to that role.
-- **Otherwise bridges never create roles.** A connection's config holds an
-  optional admin-made map "external group id → existing group role". An
-  external group with no mapping is expanded to its members and the scope
-  becomes `Members`. One role per connection keeps bridges well inside the
-  100-role caps.
-- **`Inherit` needs the parent to be a relationspace.** A connector that uses
-  `Inherit` declares its container scopes with shape `Members` or `Org` and
-  the override `PolicyHint: relationspace`. Relations cannot express group
-  roles, and relationspace `Readers()` does not report members reached
-  through the members-space relation (`perms/store.go:482-506`), which would
-  hide them from search. So on a relationspace the engine always **expands
-  the audience to direct user relations**: for `Org{}`, one per holder of the
-  connection role (or of the mapped roles). The `bridge.resolve` job keeps
-  them current. Fixing `perms` so role audiences work natively is out of
-  scope.
-- **Link sharing is not an audience.** "Anyone with the link" is not
-  discoverable in the source, so it does not widen access. It maps to the
-  shape the item would have without the link.
-- **Changing shape.** A scope may change shape (a Slack channel goes
-  private). The space and its skey stay; the engine replaces the policy.
-  `spacepolicy.Lifecycle.SetPolicy` must support moving between these four
-  policy kinds on a group-owned space from trusted code. Today it rejects
-  atgrp, so this is a required change. A kind change must **explicitly
-  revoke everything the old kind granted** (member list, published member
-  records, FGA reader tuples, role grants) before the new policy is applied.
-  Today memberspace's `Discard` leaves the reader tuples its manager wrote
-  (`memberspace/publisher.go:66-86`), so replacing the policy alone would
-  keep old readers.
-- **Admins get no back door.** Today a group admin's session can read, write
-  and re-policy any space the group owns (`atgrp/store.go:30-41`,
-  `authn/caller_group_session.go:80-93`). For space types under
-  `network.habitat.bridge.*`, group sessions are denied read, write and
-  policy changes; only the engine, as trusted host code, touches them. An
-  admin sees a private channel only if the source says they are in it.
-  *(Open: see Questions.)*
+### What each connector must do
+
+These are obligations, checked by the conformance suite, not by the kit.
+
+1. **Policy before content.** Create a space with its final policy before
+   writing a record into it.
+2. **Unknown means nobody.** If a scope's permissions cannot be read, create
+   or leave it readable by no member. An unresolved principal grants
+   nothing; `Watch` it so the grant can be made later.
+3. **Narrow first.** On an access change, apply removals before additions.
+4. **Moves are delete-then-create.** When an item's scope changes, delete it
+   from the old space, then write it to the new one.
+5. **Revoke at once, delete when sure.** A scope missing from an access sync
+   loses its grants in that run; its space is deleted only when a full
+   `Prune` confirms it is gone.
+6. **Partial runs never widen.** A run that hit its deadline or lost more
+   than a set fraction of its reads applies removals only and sweeps
+   nothing.
+7. **Link sharing is not an audience.** "Anyone with the link" does not
+   widen access. Internet-public data is mirrored as public only when
+   `mirrorPublic` is on.
+8. **Honour `accessMode`.** `mirror` is the connector's own mapping; `org`
+   makes everything readable by the connection's members; `admins` makes
+   everything readable by nobody (a dry run).
+
+**Conformance suite.** `internal/bridge/bridgetest` provides a fake source
+harness and a recording kit. A connector's tests drive scripted source
+changes (member removed, channel made private, file moved, permissions
+endpoint failing, run cut short) and the suite asserts the obligations above
+on the recorded kit calls and on what each test member can then read. A
+connector is not registered in pear until it passes.
+
+### Policy guidance for connectors
+
+Not a rule; the starting point each connector adapts.
+
+| Source semantics | Fitting policy | Notes |
+| --- | --- | --- |
+| An explicit set of people (private channel, DM, a file shared with named people) | `memberspace` | No caps on list size. External groups are expanded to members by the connector. |
+| Everyone with an account in the source (public channel, "anyone at acme.com") | `org.atgrp.policy` granting a connection role | The group's default `member` role includes people with no account in the source, so do not grant it. Create one role with `k.Roles` and assign it to members with an active, non-guest account. One role covers every such space with no per-space fan-out. |
+| An external group an admin has mapped to an existing group role | `org.atgrp.policy` granting that role | From the connection's role map. |
+| Same audience as a parent container, plus extras (file in a shared folder) | `relationspace` with a space-to-space relation to the parent | The parent must also be a relationspace. Relations cannot express group roles, and relationspace `Readers()` omits members reached through the members-space relation (`perms/store.go:482-506`), which hides them from search. So express a relationspace's audience as direct user relations. |
+| Nobody (unshared, unknown, quarantined) | `personalspace` | Authority only. |
+
+Limits to design around: an atgrp space takes at most 100 role grants, a
+member at most 100 roles, and each role change takes the group lock. A
+connector that creates a role per external group will hit these; expanding
+groups to members in a memberspace will not.
 
 ### Identity: mapping external accounts to members
 
@@ -302,8 +335,8 @@ for the group's admin role only, because it holds emails.
   collection. It lets a member with their own atproto account propose a link
   that an admin then attests. Later phase.
 
-A member may have many links. The group's attestation is the only thing the
-engine trusts. A table `identity_links (group, kind, source, value, did)` is a
+A member may have many links. The group's attestation is the only thing
+`k.Identity` trusts. A table `identity_links (group, kind, source, value, did)` is a
 derived index of these records, rebuilt from them, used for lookups in both
 directions. `emaildomain.member_emails` stays as is and feeds `domain` links.
 
@@ -314,14 +347,15 @@ directions. `emaildomain.member_emails` stays as is and feeds `domain` links.
 2. `email` or `account` → DID through `identity_links`.
 3. For an unlinked email in the mapped domain, mint the DID
    (`ResolveEmailIdentity`) and write a `domain` link.
-4. Anything still unresolved is stored as a **pending principal** on the
-   scope. It grants nothing.
-5. A resolved DID is granted access only while it is a **member of the
-   group**. Non-members stay pending.
+4. Anything still unresolved returns `false`. It grants nothing.
+5. A DID resolves to a `Member` only while it is a **member of the group**.
 
-When a link is written or a membership is created, a job re-resolves every
-scope that has that principal pending. When a link or membership is removed,
-the same job revokes.
+A connector calls `k.Identity.Watch(principal, tag)` for each principal it
+could not resolve, or whose grant it must later undo. When a link is written
+or removed, or a membership is created, a `bridge.identity` job calls the
+connector's `IdentityChanged` with the principal and its tags, and the
+connector grants or revokes. A member leaving the group is handled by the
+host directly (rule 2 above) and the connector is told afterwards.
 
 ### Records
 
@@ -338,8 +372,8 @@ without knowing it; a connector may also emit its own collections.
   `url`, `author { externalId, name, did? }`. Consumers must honour `origin`
   only on records in the group's own repo, as Colibri does.
 - `network.habitat.bridge.scope` — one record with rkey `self` in each
-  bridged space: `name`, `url`, `source`, `parent`. Lets an app label a space
-  after syncing it.
+  bridged space, written by `k.Spaces.Create`: `name`, `url`, `source`,
+  `parent`. Lets an app label a space after syncing it.
 
 Record keys are deterministic: messages use a TID derived from the creation
 time with clock id seeded by `sha256(connection, externalId)` (Colibri's
@@ -348,8 +382,8 @@ Re-crawling writes the same key.
 
 Size: record values over the 1 MiB limit have `text` truncated and
 `truncated: true`; the `url` points at the source. Files over 5 MiB are not
-copied; the record carries extracted text and the link. A connector helper
-clamps field lengths to the lexicon limits (Colibri's `fit`).
+copied; the record carries extracted text and the link. `k.Records` clamps
+field lengths to the lexicon limits (Colibri's `fit`).
 
 ### Connection record and credentials
 
@@ -366,48 +400,25 @@ clamps field lengths to the lexicon limits (Colibri's `fit`).
   or an admin OAuth grant for Google). The OAuth client plumbing in
   `mcpgateway` presets is reused where the provider is the same.
 
-### Engine state
+### Host state
 
-Under `internal/bridge`, GORM, both dialects.
+Under `internal/bridge`, GORM, both dialects. All of it is written through
+the kit.
 
 | Table | Purpose |
 | --- | --- |
-| `bridge_connections` | Connection id, group, source, encrypted credentials, status, schedule, last runs. |
-| `bridge_scopes` | Connection, external id, space URI, shape, policy kind, access hash, parent, state (`active`, `suspended`, `deleting`), `access_synced_at`. |
-| `bridge_scope_principals` | Scope, principal, resolved DID or null (pending). Indexed by principal for re-resolution. |
-| `bridge_groups`, `bridge_group_members` | External group id → member principals, with a generation column for mark-and-sweep. |
-| `bridge_accounts` | External account id → email, per connection. |
-| `bridge_items` | Connection, external id, scope, collection, rkey, content hash, generation. Unique on (connection, external id) and on (space, collection, rkey). |
-| `bridge_checkpoints` | Connection, job kind, opaque checkpoint JSON. |
+| `bridge_connections` | Connection id, group, source, encrypted credentials, status, `suspended`, schedule, last runs, `access_synced_at`. |
+| `bridge_spaces` | Connection, key, space URI, policy kind, `suspended`, name. Every space the kit created. Drives teardown, the kill switch and discovery. |
+| `bridge_grants` | Space or role, member DID, how granted. Every grant the kit made. Drives "member left the group" and teardown. |
+| `bridge_roles` | Roles the connection created. |
+| `bridge_watches` | Connection, principal, tag. Indexed by principal. |
+| `bridge_items` | Connection, external id, space, collection, rkey, content hash, generation. Unique on (connection, external id) and on (space, collection, rkey). |
+| `bridge_state` | Connection, key, value: checkpoints and connector key/value. |
 | `identity_links` | Derived index of link records. |
 
-### The invariants (how it fails closed)
-
-1. **Policy before content.** A scope's space is created with its resolved
-   policy before any record is written into it. An item whose scope the
-   engine has not seen is not written.
-2. **Unknown means nobody.** A scope whose access could not be read is
-   created as `Nobody`. A principal that does not resolve grants nothing.
-3. **Narrow first.** On an access change, removals are applied before
-   additions, and before any content job for that scope runs.
-4. **Moves are delete-then-create.** If an item's scope changes, the record
-   is deleted from the old space, then created in the new one.
-5. **Stale access suspends.** If a scope's access has not been confirmed
-   within the connection's `maxAccessStaleness` (default 24 h), the scope is
-   set to `suspended`: every grant is revoked in place (members removed,
-   relations deleted, role grants dropped) without changing the policy kind.
-   The next successful sync restores them from `bridge_scope_principals`.
-   The same happens to every scope when the connection's credentials stop
-   working.
-6. **Gone means deleted.** A scope the source no longer returns, or that the
-   connection lost access to, has its space deleted after a full listing
-   confirms it. Syncers get `SpaceDeleted` and must drop their copies.
-7. **Never wider than the group.** Only group members are granted. Leaving
-   the group removes every bridge grant through the same re-resolution job.
-8. **`Org` rides on the connection role.** On atgrp spaces, `Org` access
-   needs no per-space fan-out: it is correct as soon as the member's role
-   assignment changes. On relationspaces it is expanded, so it follows the
-   `bridge.resolve` job.
+Connectors that need to remember source groups or accounts between runs
+(group id → members, Slack user id → email) keep them in `k.State` or in
+tables of their own.
 
 **Stated limit.** Revocation reaches a member's apps within one access-sync
 interval plus the space credential lifetime. Habitat can revoke a credential
@@ -440,18 +451,18 @@ where we differ:
 
 | Onyx does | Here |
 | --- | --- |
-| Permissions sync on their own schedule through a slim listing, apart from content (`DocSyncConfig.doc_sync_frequency`). | `AccessSyncer` and the `bridge.access` job. |
-| Some sources also read access on every content run, because new content can change who may read it (`every_index_should_sync`). | `Crawl` always yields a `Scope` with its `Access` before the items in it, so content never lands under an older audience. |
-| A document already stored but missing from the new listing is set to private at once (`generic_doc_sync`); deletion is the pruning job's work. | A scope missing from an access sync has its grants revoked at once; its space is deleted only when `bridge.prune` confirms it is gone (invariant 6). |
-| External groups are stored as "group id → member emails" and replaced by mark-stale, upsert, delete-stale (`upsert_external_groups`). | `bridge_groups` with a generation column. The sweep runs only after a sync that completed. |
-| A group sync has a hard deadline and fails as a whole when more than a set fraction of groups could not be read (`MAX_FAILED_ENTITY_FRACTION`), instead of applying a partial picture. | Same rule for `bridge.access` and `bridge.groups`: a run that passes its deadline or its failure fraction applies **removals only** and sweeps nothing. |
-| Writes from a sync attempt are fenced by the attempt's lease, so a worker that lost its lease cannot write stale permissions. | Every engine write checks the job's lease in the same transaction. |
-| When the API returns no permissions for a Drive file, access falls back to the crawling user only. | Stricter: the scope is `Nobody`. |
-| Each connection has an access type: public to all users, private to chosen groups, or synced from the source. | A connection has `accessMode`: `mirror` (this design), `org` (every scope is `Org{}`; for sources with no useful permissions, like a public wiki), or `admins` (every scope is `Nobody`; a dry run before turning mirroring on). |
-| Drive inheritance is modelled by using the parent folder id and the shared drive id as group ids on the document. | The `Inherit` shape on relationspace. |
-| An "anyone" share makes a document public, through groups flagged `gives_anyone_access`. | Differs: link sharing does not widen access; `Public` is opt-in. |
-| Sources that cannot list permissions are filtered after the search by asking the source (`CensoringConfig`). | Not adopted, for the same reason as `managedspace`: sync consumers hold the data, so there is no query to filter. Such sources use `accessMode: admins` or are not bridged. |
-| Unknown emails on an ACL get placeholder users, so access is ready when they sign up. | The `domain` link method and pending principals. |
+| Permissions sync on their own schedule through a slim listing, apart from content (`DocSyncConfig.doc_sync_frequency`). | `AccessSyncer`, on its own job and queue. |
+| Some sources also read access on every content run, because new content can change who may read it (`every_index_should_sync`). | Connector obligation 1: `Crawl` creates or updates a space's policy before writing into it. |
+| A document already stored but missing from the new listing is set to private at once (`generic_doc_sync`); deletion is the pruning job's work. | Connector obligation 5. |
+| External groups are stored as "group id → member emails" and replaced by mark-stale, upsert, delete-stale (`upsert_external_groups`). | Left to each connector, with a generation column in `k.Items` as the model. The sweep runs only after a run that completed. |
+| A group sync has a hard deadline and fails as a whole when more than a set fraction of groups could not be read (`MAX_FAILED_ENTITY_FRACTION`), instead of applying a partial picture. | Connector obligation 6. The kit carries the run's deadline and failure count and exposes `k.Partial()`. |
+| Writes from a sync attempt are fenced by the attempt's lease, so a worker that lost its lease cannot write stale permissions. | Host rule 5. |
+| When the API returns no permissions for a Drive file, access falls back to the crawling user only. | Stricter: obligation 2, nobody. |
+| Each connection has an access type: public to all users, private to chosen groups, or synced from the source. | `accessMode` on the connection: `mirror`, `org`, or `admins` (obligation 8). |
+| Drive inheritance is modelled by using the parent folder id and the shared drive id as group ids on the document. | The Drive connector's choice: relationspace with a relation to the parent. |
+| An "anyone" share makes a document public, through groups flagged `gives_anyone_access`. | Differs: obligation 7. |
+| Sources that cannot list permissions are filtered after the search by asking the source (`CensoringConfig`). | Not recommended, for the same reason as `managedspace`: sync consumers hold the data, so there is no query to filter. Such sources use `accessMode: admins` or are not bridged. |
+| Unknown emails on an ACL get placeholder users, so access is ready when they sign up. | The `domain` link method and `k.Identity.Watch`. |
 
 ### Jobs
 
@@ -479,14 +490,14 @@ What River gives us that the design needs:
 - **Periodic jobs** with leader election, so the schedule runs once however
   many pear processes there are.
 - **Enqueue inside the caller's transaction**, so "link written" and
-  "`bridge.resolve` enqueued" commit together.
+  "`bridge.identity` enqueued" commit together.
 - Queues with their own concurrency, so access jobs are not starved by a
   backfill.
 
 What we add on top: per-connection serialisation (one access or content job
 per connection at a time, access first), which River does not do natively.
-The handler takes a Postgres advisory lock on the connection id and snoozes
-if it is held.
+The job worker takes a Postgres advisory lock on the connection id before
+calling the connector, and snoozes if it is held.
 
 Scheduling: one periodic job, `bridge.schedule`, runs every minute and
 inserts whatever is due for each connection as a unique job, from the
@@ -513,15 +524,15 @@ Alternatives not chosen: a hand-rolled queue generalising
 `space_repo_updates` (we would rebuild what River has), and Temporal or
 similar (a service to operate).
 
-| Job kind | Does | Default cadence |
-| --- | --- | --- |
-| `bridge.access` | `AccessSyncer` → diff against `bridge_scopes` → apply policy changes. `group_key` = connection, runs ahead of content jobs. | 10 min |
-| `bridge.groups` | `GroupSyncer` and `AccountSyncer`, mark-and-sweep, then re-resolve affected scopes. | 30 min |
-| `bridge.crawl` | `Crawler` over the window since the last checkpoint. Writes in batches, saves the checkpoint per batch. | 15 min |
-| `bridge.backfill` | First full crawl. Admin-started, resumable, lower priority, reports progress. | once |
-| `bridge.prune` | `Lister` → delete records and spaces for items and scopes that are gone, apply moves. | 24 h |
-| `bridge.resolve` | Re-resolve scopes for one principal or one member. Enqueued on link and membership changes. | on event |
-| `bridge.teardown` | Delete all spaces and state for a removed connection. | on event |
+| Job kind | Runs | Queue | Default cadence |
+| --- | --- | --- | --- |
+| `bridge.access` | `AccessSyncer.SyncAccess`. On success the host stamps `access_synced_at`. | `bridge_access` | 10 min |
+| `bridge.identity` | `IdentityWatcher.IdentityChanged` for one principal or member. | `bridge_access` | on event |
+| `bridge.crawl` | `Crawler.Crawl` over the window since the last checkpoint. | `bridge_content` | 15 min |
+| `bridge.backfill` | `Crawler.Crawl` over all history. Admin-started, resumable, lower priority, reports progress. | `bridge_content` | once |
+| `bridge.prune` | `Pruner.Prune`. | `bridge_content` | 24 h |
+| `bridge.watchdog` | Host only: suspend connections whose access sync is stale or whose credentials fail. | `bridge_access` | 5 min |
+| `bridge.teardown` | Host only: delete all spaces, roles and state for a removed connection. | `bridge_content` | on event |
 
 Cadences are per connector defaults, overridable per connection.
 
@@ -532,45 +543,50 @@ Cadences are per connector defaults, overridable per connection.
   stream already authorizes each event per subscriber.
 - **Discovery.** New query `network.habitat.bridge.listSpaces` returns the
   bridged spaces the caller can read, filterable by connection and space
-  type, with name and URL. It is answered from `bridge_scopes` joined to the
-  caller's resolved grants and group roles. This closes the gap that
-  `listSpaces` only shows spaces the caller has written to.
+  type, with name and URL. It is answered from `bridge_spaces` and
+  `bridge_grants` for the caller and their group roles, whatever policy each
+  space uses. This closes the gap that `listSpaces` only shows spaces the
+  caller has written to. A `managedspace` space is listed only if the
+  managing app says yes when asked.
 - **Scopes.** An app asks for
   `space:network.habitat.bridge.slack.channel?authority=<group>&action=read`.
 - **Search.** Writes go through `spaces.Store`, so the search indexer sees
   them through `Notifier`. `memberspace`, `relationspace` and atgrp all
-  report `Readers()`, so results are filtered correctly. The bridge
-  collections are added to the default indexed set in `searchconfig`.
+  report `Readers()`, so results are filtered correctly; a suspended space
+  reports none. The bridge collections are added to the default indexed set
+  in `searchconfig`.
 - **Admin UI.** Install a connector, see connection health, last runs,
-  failures, pending principals (source identities that match no member), and
-  suspended scopes.
+  failures, watched principals (source identities that match no member), and
+  suspended spaces.
 
 ### Worked examples
 
-**Slack.** Scope = channel or conversation.
+How the first two connectors would use the kit. These are those connectors'
+choices, not rules of the system.
 
-| Slack | Shape | Policy |
+**Slack.** One space per channel or conversation.
+
+| Slack | Policy | How |
 | --- | --- | --- |
-| Public channel | `Org{}` | atgrp, default member role |
-| Private channel, group DM, DM | `Members{account ids}` | memberspace |
-| Slack Connect channel | `Members{}` of our workspace's members only | memberspace |
+| Public channel | `org.atgrp.policy` | Grant read to the role `bridge-<conn>-members`, assigned to members with an active, non-guest Slack account. |
+| Private channel, group DM, DM | `memberspace` | Members resolved from Slack user ids. |
+| Slack Connect channel | `memberspace` | Our workspace's members only. |
 
-`AccountSyncer` maps Slack user ids to emails from `users.list`. Messages are
-`bridge.message` records; files are `bridge.document`.
+The connector maps Slack user ids to emails from `users.list` and keeps the
+map in `k.State`. Messages are `bridge.message` records; files are
+`bridge.document`.
 
-**Google Drive.** Scope = the nearest container whose sharing differs from
-its parent.
+**Google Drive.** One space per container whose sharing differs from its
+parent.
 
-| Drive | Shape | Policy |
+| Drive | Policy | How |
 | --- | --- | --- |
-| Shared drive, or a folder with its own sharing | `Members{users, groups}` or `Org{}`, hint `relationspace` | relationspace |
-| File or folder with no sharing of its own | no new scope; items go in the container's scope | — |
-| File with extra people beyond its folder | `Inherit{folder, Plus}` | relationspace |
-| Unshared file in someone's My Drive | `Members{owner}` | memberspace |
-| "Anyone at acme.com" | `Org{}` | atgrp |
-| "Anyone with the link" | ignored | — |
-
-`GroupSyncer` expands Google Groups to member emails.
+| Shared drive, or a folder with its own sharing | `relationspace` | Direct user relations for each resolved user and each expanded Google Group member. |
+| File or folder with no sharing of its own | none | Its records go in the container's space. |
+| File with extra people beyond its folder | `relationspace` | A space-to-space relation to the folder's space, plus user relations for the extras. |
+| Unshared file in someone's My Drive | `memberspace` | The owner only. |
+| "Anyone at acme.com" | `org.atgrp.policy` | The connection's members role. |
+| "Anyone with the link" | no effect | — |
 
 ## Questions for the reviewer of this document
 
@@ -586,13 +602,15 @@ its parent.
 
 Each phase is its own plan.
 
-1. The `internal/jobs` additions, the engine tables, the connector contract, the access
-   shapes for `Nobody` / `Members` / `Org`, and a fake in-memory connector
-   with tests that prove each invariant.
-2. Identity link records, the derived index, resolution, and the `oidc` and
-   `domain` methods; `bridge.listSpaces`.
+1. The `internal/jobs` additions, host state, the kit (`Spaces`, `Members`,
+   `Roles`, `Records`, `Items`, `State`), host rules 1-7 including the kill
+   switch, the conformance suite, and a fake in-memory connector that passes
+   it.
+2. Identity link records, the derived index, `k.Identity` with `Watch`, the
+   `oidc` and `domain` methods; `bridge.listSpaces`.
 3. Slack connector, connection record, admin install flow and UI.
-4. `Inherit` on relationspace, `GroupSyncer`, Google Drive connector.
+4. `k.Relations`, policy-kind changes in `SetPolicy`, Google Drive
+   connector.
 5. `EventReceiver` (webhooks), `oauth` and `admin` link methods, member
    claims.
 
