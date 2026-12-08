@@ -32,8 +32,9 @@ func (p *PearServer) GetSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("resolving identity: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, atproto.ServerGetSession_Output{
+	httpx.WriteJSON(ctx, w, http.StatusOK, atproto.ServerGetSession_Output{
 		Did:    ident.DID.String(),
 		Handle: ident.Handle.String(),
 	})
+
 }

@@ -64,6 +64,8 @@ type PearServer struct {
 	// MACs are keyed by.
 	kemKeys   *spacecommit.KEMKeys
 	blobStore spaces.BlobStore
+	// spaceBlobs reads blobs from blobStore that a space references.
+	spaceBlobs *spaces.SpaceBlobs
 
 	spacesStore   *spaces.Store
 	permStore     perms.Store
@@ -131,6 +133,7 @@ func New(app *pearapp.App) *PearServer {
 		hostKey:               app.HostKey,
 		kemKeys:               spacecommit.NewKEMKeys(app.HostKEMKey, app.Hive),
 		blobStore:             app.BlobStore,
+		spaceBlobs:            spaces.NewSpaceBlobs(app.SpacesStore, app.BlobStore),
 		spacesStore:           app.SpacesStore,
 		permStore:             app.PermStore,
 		memberManager:         app.MemberManager,

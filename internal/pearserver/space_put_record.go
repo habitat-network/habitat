@@ -110,8 +110,9 @@ func (p *PearServer) writeRecord(w http.ResponseWriter, r *http.Request, create 
 	if !ok {
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpacePutRecordOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpacePutRecordOutput{
 		Uri: results[0].URI.AtSpace().String(),
 		Cid: results[0].Cid.String(),
 	})
+
 }

@@ -65,5 +65,10 @@ func (p *PearServer) ListRelatedSpaces(w http.ResponseWriter, r *http.Request) {
 			out = append(out, space.AtSpace().String())
 		}
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRelationshipListRelatedSpacesOutput{Spaces: out})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		http.StatusOK,
+		habitat.NetworkHabitatRelationshipListRelatedSpacesOutput{Spaces: out},
+	)
 }

@@ -62,7 +62,8 @@ func (p *PearServer) StartAuthorization(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatMcpStartAuthorizationOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatMcpStartAuthorizationOutput{
 		AuthorizationUrl: authorizationURL,
 	})
+
 }

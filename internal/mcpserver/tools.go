@@ -201,13 +201,14 @@ func isTextMimeType(mimeType string) bool {
 }
 
 // readBlob checks that caller holds at least a reader role on space, as the
-// getBlob endpoint does, then reads the blob from blobs. A blob that is missing
-// (spaces.ErrBlobNotFound) or larger than maxBlobContentBytes yields an error, and the returned
-// contents carry the blob as text if it is text-like and valid UTF-8, else as
-// binary.
+// getBlob endpoint does, then reads the blob from blobs, which only returns a
+// blob that space references. A blob that is missing or belongs to another
+// space (spaces.ErrBlobNotFound) or is larger than maxBlobContentBytes yields
+// an error, and the returned contents carry the blob as text if it is
+// text-like and valid UTF-8, else as binary.
 func readBlob(
 	ctx context.Context,
-	blobs spaces.BlobStore,
+	blobs BlobGetter,
 	access SpaceAuthorizer,
 	caller syntax.DID,
 	space habitat_syntax.SpaceURI,
@@ -222,7 +223,7 @@ func readBlob(
 		return nil, habitat_err.ErrUnauthorized
 	}
 
-	mimeType, data, err := blobs.GetBlob(ctx, c)
+	mimeType, data, err := blobs.GetBlob(ctx, space, c)
 	if errors.Is(err, spaces.ErrBlobNotFound) {
 		return nil, err
 	}
@@ -249,7 +250,7 @@ func readBlob(
 // blobResourceHandler serves blob resources (see blobResourceTemplate) as
 // resources/read results, so MCP clients can read blobs by URI. The Blob of a
 // binary blob is base64-encoded on the wire by the SDK.
-func blobResourceHandler(blobs spaces.BlobStore, access SpaceAuthorizer) mcp.ResourceHandler {
+func blobResourceHandler(blobs BlobGetter, access SpaceAuthorizer) mcp.ResourceHandler {
 	return func(
 		ctx context.Context, req *mcp.ReadResourceRequest,
 	) (*mcp.ReadResourceResult, error) {
@@ -283,7 +284,7 @@ type getBlobInput struct {
 // support tools: it returns the same contents as reading the blob resource, as
 // an embedded resource.
 func getBlobHandler(
-	blobs spaces.BlobStore,
+	blobs BlobGetter,
 	access SpaceAuthorizer,
 ) mcp.ToolHandlerFor[getBlobInput, any] {
 	return func(
@@ -572,6 +573,17 @@ func callConnectedTool(
 	}
 	res.StructuredContent = objectOrNil(res.StructuredContent)
 	return res, nil
+}
+
+// BlobGetter reads a blob that a space references, yielding
+// spaces.ErrBlobNotFound for one it does not. [spaces.SpaceBlobs] implements
+// it.
+type BlobGetter interface {
+	GetBlob(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		c cid.Cid,
+	) (mimeType string, data []byte, err error)
 }
 
 // RecordGetter reads one record. [spaces.Store] implements it.

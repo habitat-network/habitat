@@ -87,10 +87,11 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 	if len(repos) > 0 {
 		cursor = repos[len(repos)-1].SpaceRev.String()
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceListWritersOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceListWritersOutput{
 		Repos:  views,
 		Cursor: cursor,
 	})
+
 }
 
 // RemoveWriter implements com.atproto.space.removeWriter: the space authority

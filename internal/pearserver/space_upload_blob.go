@@ -42,7 +42,7 @@ func (p *PearServer) UploadBlob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("store blob: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRepoUploadBlobOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatRepoUploadBlobOutput{
 		Cid: c.String(),
 		Blob: atdata.Blob{
 			Ref:      atdata.CIDLink(c),
@@ -50,4 +50,5 @@ func (p *PearServer) UploadBlob(w http.ResponseWriter, r *http.Request) {
 			Size:     size,
 		},
 	})
+
 }

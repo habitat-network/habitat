@@ -103,7 +103,7 @@ func (p *PearServer) ListLlmModels(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "", "internal error")
 		return
 	}
-	httpx.WriteJSON(ctx, w, llmgateway.ModelListFor(conns))
+	httpx.WriteJSON(ctx, w, http.StatusOK, llmgateway.ModelListFor(conns))
 }
 
 // CreateLlmChatCompletion implements the OpenAI POST /v1/chat/completions,
@@ -177,7 +177,7 @@ func (p *PearServer) completeChat(
 			streamCompletion(ctx, w, completion, req.StreamOptions)
 			return
 		}
-		httpx.WriteJSON(ctx, w, completion)
+		httpx.WriteJSON(ctx, w, http.StatusOK, completion)
 		return
 	}
 

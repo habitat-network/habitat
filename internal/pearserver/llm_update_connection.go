@@ -73,7 +73,8 @@ func (p *PearServer) UpdateLlmConnection(w http.ResponseWriter, r *http.Request)
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update llm connection: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatLlmUpdateConnectionOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatLlmUpdateConnectionOutput{
 		Connection: llmConnectionToAPI(conn),
 	})
+
 }
