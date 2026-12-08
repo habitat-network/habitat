@@ -3,7 +3,7 @@ module github.com/habitat-network/habitat
 go 1.27.0
 
 require (
-	github.com/bluesky-social/indigo v0.0.0-20261126035822-0cd86484540e
+	github.com/bluesky-social/indigo v0.0.0-20261204211442-b198a45c3726
 	github.com/bradenaw/juniper v0.15.3
 	github.com/cohere-ai/cohere-go/v2 v2.20.1
 	github.com/dslipak/pdf v0.0.2
