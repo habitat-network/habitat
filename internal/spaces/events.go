@@ -249,7 +249,7 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 		for _, d := range deletions {
 			head++
 			if err := tx.Model(&deletedSpace{}).
-				Where("owner = ? AND type = ? AND skey = ?", d.Owner, d.Type, d.Skey).
+				Scopes(spaceWhere(habitat_syntax.ConstructSpaceURI(d.Owner, d.Type, d.Skey))).
 				Update("seq", head).Error; err != nil {
 				return fmt.Errorf("sequence space deletion: %w", err)
 			}
