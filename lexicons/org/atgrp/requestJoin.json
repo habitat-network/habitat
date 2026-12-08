@@ -46,7 +46,7 @@
             },
             "membership": {
               "type": "ref",
-              "ref": "com.atproto.repo.strongRef",
+              "ref": "com.atproto.repo.strongRef#main",
               "description": "Present when admitted."
             }
           }
