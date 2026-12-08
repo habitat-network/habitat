@@ -38,7 +38,6 @@ import {
 } from "lucide-react";
 import type { Member } from "@/server/fns/auth";
 import { signOut } from "@/server/fns/auth";
-import { DiscordIcon } from "./DiscordIcon";
 import type { GroupSummary } from "@/server/fns/groups";
 import {
   groupLabel,
@@ -337,7 +336,7 @@ function MemberCard({
                 />
               }
             >
-              <DiscordIcon />
+              <img src="/connectors/discord.svg" alt="" className="size-4" />
               Discord
             </DropdownMenuItem>
             <DropdownMenuSeparator />
