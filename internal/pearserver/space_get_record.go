@@ -69,9 +69,10 @@ func (p *PearServer) GetRecord(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	httpx.WriteJSON(r.Context(), w, comatproto.ComAtprotoSpaceGetRecordOutput{
+	httpx.WriteJSON(r.Context(), w, http.StatusOK, comatproto.ComAtprotoSpaceGetRecordOutput{
 		Uri:   uri,
 		Cid:   rec.Cid.String(),
 		Value: rec.Value,
 	})
+
 }

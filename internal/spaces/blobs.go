@@ -13,6 +13,7 @@ import (
 	"gocloud.dev/blob"
 	"gocloud.dev/gcerrors"
 
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
 
 	// Registered blob drivers, selected by the bucket connection string scheme:
@@ -42,6 +43,47 @@ type BlobStore interface {
 	// GetBlob returns a blob's stored bytes and mime type by CID, or
 	// ErrBlobNotFound if it is not present.
 	GetBlob(ctx context.Context, c cid.Cid) (mimeType string, data []byte, err error)
+}
+
+// BlobReferencer reports whether a record in a space references a blob.
+// [Store] implements it.
+type BlobReferencer interface {
+	BlobReferenced(ctx context.Context, space habitat_syntax.SpaceURI, c cid.Cid) (bool, error)
+}
+
+// SpaceBlobs reads blobs as part of a space. A [BlobStore] is keyed by CID
+// alone, so every read on behalf of a caller goes through here: knowing a
+// blob's CID and being able to read some space is not enough to read the
+// blob, the space has to reference it.
+type SpaceBlobs struct {
+	refs  BlobReferencer
+	blobs BlobStore
+}
+
+// NewSpaceBlobs returns a SpaceBlobs that reads from blobs what refs says a
+// space references.
+func NewSpaceBlobs(refs BlobReferencer, blobs BlobStore) *SpaceBlobs {
+	return &SpaceBlobs{refs: refs, blobs: blobs}
+}
+
+// GetBlob returns the stored bytes and mime type of the blob c if a record in
+// space references it. A blob the space does not reference yields
+// ErrBlobNotFound, the same as one that is not stored, so a caller cannot
+// learn whether a blob exists elsewhere. It does not check that the caller may
+// read space; callers authorize that first.
+func (b *SpaceBlobs) GetBlob(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	c cid.Cid,
+) (mimeType string, data []byte, err error) {
+	referenced, err := b.refs.BlobReferenced(ctx, space, c)
+	if err != nil {
+		return "", nil, fmt.Errorf("check blob reference: %w", err)
+	}
+	if !referenced {
+		return "", nil, ErrBlobNotFound
+	}
+	return b.blobs.GetBlob(ctx, c)
 }
 
 // bucketBlobStore is a BlobStore backed by a gocloud.dev blob.Bucket, so the

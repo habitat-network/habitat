@@ -62,7 +62,8 @@ func (p *PearServer) ResolveSpaces(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(
 		ctx,
-		w,
-		habitat.NetworkHabitatRelationshipResolveSpacesOutput{Spaces: out},
-	)
+		w, http.StatusOK,
+
+		habitat.NetworkHabitatRelationshipResolveSpacesOutput{Spaces: out})
+
 }

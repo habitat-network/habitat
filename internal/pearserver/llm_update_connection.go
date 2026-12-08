@@ -64,7 +64,7 @@ func (p *PearServer) UpdateLlmConnection(w http.ResponseWriter, r *http.Request)
 
 	conn, err := p.llmStore.Update(ctx, org, llmgateway.ConnectionID(input.Id), update)
 	if errors.Is(err, llmgateway.ErrConnectionNotFound) {
-		httpx.WriteError(ctx, w, "NotFound", "llm connection not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "NotFound", "llm connection not found", http.StatusBadRequest)
 		return
 	} else if llmgateway.IsConfigError(err) {
 		httpx.WriteInvalidRequest(ctx, w, "update llm connection", err)
@@ -73,7 +73,8 @@ func (p *PearServer) UpdateLlmConnection(w http.ResponseWriter, r *http.Request)
 		httpx.WriteServerError(ctx, w, fmt.Errorf("update llm connection: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatLlmUpdateConnectionOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatLlmUpdateConnectionOutput{
 		Connection: llmConnectionToAPI(conn),
 	})
+
 }

@@ -47,7 +47,7 @@ func (p *PearServer) RemoveServer(w http.ResponseWriter, r *http.Request) {
 
 	err := p.mcpGatewayStore.RemoveServer(ctx, org, mcpgateway.ServerName(input.Id))
 	if errors.Is(err, mcpgateway.ErrServerNotFound) {
-		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusBadRequest)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("remove mcp server: %w", err))

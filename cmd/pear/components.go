@@ -82,6 +82,15 @@ func searchIndexOptions(cmd *cli.Command) []search.MeilisearchOption {
 func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error) {
 	meter := otel.Meter("habitat-meter")
 
+	// One client for outbound calls to hosts that callers and org admins
+	// choose. It only reaches public addresses, unless a test bed or local
+	// development allows its private network.
+	allowPrivate := cmd.Bool(fAllowPrivateNets)
+	outboundClient := httpx.NewPublicClient()
+	if allowPrivate {
+		outboundClient = httpx.NewClient()
+	}
+
 	// The gorm handle is named database so that db keeps referring to
 	// internal/db.
 	database, err := db.New(cmd.String(fDB))
@@ -224,7 +233,21 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, fmt.Errorf("setup notify store: %w", err)
 	}
-	notifier := notify.NewNotifier(notifyStore)
+	// Durable background jobs, kept in pear's database. Each job's worker is
+	// registered with jobs.AddWorker, once what it uses is built.
+	jobQueue, err := jobs.New(database)
+	if err != nil {
+		return nil, fmt.Errorf("setup job queue: %w", err)
+	}
+
+	// Syncers registered through authorizeSpaceSync are sent notifySpaceUpdate
+	// as queued jobs. Their endpoints are reached like any other public host
+	// unless a test bed's syncers are on its private network.
+	notifier := notify.NewNotifier(notifyStore, jobQueue)
+	jobs.AddWorker(
+		jobQueue,
+		notify.NewSender(notifyStore, notify.WithWebhookClient(outboundClient)),
+	)
 
 	// With Meilisearch configured, the search indexer follows space writes
 	// like any other syncer, so the spaces store notifies it alongside the
@@ -256,13 +279,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		}
 		searchIndexer = search.NewIndexer(searchIndex, search.WithBlobs(blobStore))
 		notifiers = append(notifiers, searchIndexer)
-	}
-
-	// Durable background jobs, kept in pear's database. Each job's worker is
-	// registered below with jobs.AddWorker, once what it uses is built.
-	jobQueue, err := jobs.New(database)
-	if err != nil {
-		return nil, fmt.Errorf("setup job queue: %w", err)
 	}
 
 	// A write to a space hosted elsewhere queues a notifyRepoUpdate job for
@@ -365,16 +381,12 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token
 	// requests only reach public addresses unless allowed for development.
-	mcpClient := httpx.NewPublicClient()
-	if cmd.Bool(fMCPAllowPrivateNets) {
-		mcpClient = httpx.NewClient()
-	}
 	mcpGatewayStore, err := mcpgateway.NewStore(
 		database,
 		encryptedKV,
 		credKey,
 		groups,
-		mcpClient,
+		outboundClient,
 		"https://"+domain+pearserver.MCPOAuthCallbackPath,
 		mcpgateway.WithPresetClients(map[mcpgateway.Preset]mcpgateway.PresetClient{
 			mcpgateway.PresetGoogleDrive: {
@@ -445,11 +457,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// A repo kept here in a space hosted elsewhere tells that space's authority
 	// when it changes; the authority is reached like any other public host
 	// unless a test bed's hosts are on a private network.
-	repoUpdateClient := httpx.NewPublicClient()
-	if cmd.Bool(fInsecureWebhooks) {
-		repoUpdateClient = httpx.NewClient()
-	}
-	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, repoUpdateClient))
+	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, outboundClient))
 
 	app := pearapp.New(
 		database,
@@ -494,12 +502,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		remoteSync,
 		jobQueue,
 	)
-	if cmd.Bool(fInsecureWebhooks) {
-		// Webhook endpoints are reached like any other address, so a test bed's
-		// syncers on its private network can register and be notified.
-		webhookClient := httpx.NewClient()
-		app.WebhookClient = webhookClient
-		notifier.WithWebhookClient(webhookClient)
+	// With private networks allowed, authorizeSpaceSync confirms registrations
+	// with the same client and also accepts http endpoints.
+	if allowPrivate {
+		app.WebhookClient = outboundClient
 	}
 	return app, nil
 }

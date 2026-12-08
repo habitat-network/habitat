@@ -103,12 +103,12 @@ func TestServer_GetRepo(t *testing.T) {
 			ts.Server.GetRepo, url.Values{"space": {uri.String()}, "repo": {alice.String()}}, &apiErr,
 		)
 
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 		require.Equal(t, "RepoNotFound", apiErr.Name)
 	})
 
 	// TestServer_GetRepo_SpaceNotFound distinguishes an unknown space (400,
-	// SpaceNotFound) from a known space with no repo (404, RepoNotFound, above).
+	// SpaceNotFound) from a known space with no repo (RepoNotFound, above); both are 400s.
 	t.Run("returns SpaceNotFound for an unknown space", func(t *testing.T) {
 		// The authority is hosted here, so the space must exist; a space
 		// whose authority is elsewhere is served as a remote repo instead.

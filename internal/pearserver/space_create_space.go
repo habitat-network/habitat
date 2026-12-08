@@ -101,7 +101,8 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(
 		ctx,
-		w,
-		comatproto.ComAtprotoSpaceCreateSpaceOutput{Space: uri.AtSpace().String()},
-	)
+		w, http.StatusOK,
+
+		comatproto.ComAtprotoSpaceCreateSpaceOutput{Space: uri.AtSpace().String()})
+
 }

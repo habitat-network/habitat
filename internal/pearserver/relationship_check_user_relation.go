@@ -42,6 +42,7 @@ func (p *PearServer) CheckUserRelation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check user relation: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w,
+	httpx.WriteJSON(ctx, w, http.StatusOK,
 		habitat.NetworkHabitatRelationshipCheckUserRelationOutput{Allowed: allowed})
+
 }

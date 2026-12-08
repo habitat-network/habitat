@@ -122,9 +122,10 @@ func (s *Server) GetServiceAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpx.WriteJSON(ctx, w, struct {
+	httpx.WriteJSON(ctx, w, http.StatusOK, struct {
 		Token string `json:"token"`
 	}{Token: token})
+
 }
 
 // For now, DIDs and handles are public. Eventually, we can make them private behind an
@@ -180,16 +181,17 @@ func (s *Server) ResolveDID(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, err := s.directory.LookupDID(ctx, did)
 	if errors.Is(err, identity.ErrDIDNotFound) {
-		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusBadRequest)
 		return
 	}
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("resolving DID: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, atproto.IdentityResolveDid_Output{
+	httpx.WriteJSON(ctx, w, http.StatusOK, atproto.IdentityResolveDid_Output{
 		DidDoc: ident.DIDDocument(),
 	})
+
 }
 
 // ResolveHandle implements com.atproto.identity.resolveHandle.
@@ -211,7 +213,7 @@ func (s *Server) ResolveHandle(w http.ResponseWriter, r *http.Request) {
 		err = identity.ErrHandleNotFound
 	}
 	if errors.Is(err, identity.ErrHandleNotFound) {
-		httpx.WriteError(ctx, w, "HandleNotFound", "handle not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "HandleNotFound", "handle not found", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, identity.ErrInvalidHandle) {
@@ -222,9 +224,10 @@ func (s *Server) ResolveHandle(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("resolving handle: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, atproto.IdentityResolveHandle_Output{
+	httpx.WriteJSON(ctx, w, http.StatusOK, atproto.IdentityResolveHandle_Output{
 		Did: ident.DID.String(),
 	})
+
 }
 
 // ResolveIdentity implements com.atproto.identity.resolveIdentity.
@@ -237,11 +240,11 @@ func (s *Server) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, err := s.directory.LookupIdentifier(ctx, identifier)
 	if errors.Is(err, identity.ErrDIDNotFound) {
-		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, identity.ErrHandleNotFound) {
-		httpx.WriteError(ctx, w, "HandleNotFound", "handle not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "HandleNotFound", "handle not found", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, identity.ErrInvalidHandle) {
@@ -252,9 +255,10 @@ func (s *Server) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("resolving identity: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, atproto.IdentityDefs_IdentityInfo{
+	httpx.WriteJSON(ctx, w, http.StatusOK, atproto.IdentityDefs_IdentityInfo{
 		Did:    ident.DID.String(),
 		Handle: ident.Handle.String(),
 		DidDoc: ident.DIDDocument(),
 	})
+
 }

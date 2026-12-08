@@ -83,7 +83,7 @@ func TestServer_GroupMembership(t *testing.T) {
 		inbox, "did:plc:nobody", atgrp.InviteCollection, "3jzfcijpj2z2a",
 	)
 	code, body = join("did:plc:nobody", nobodysInvite.AtSpace().String())
-	require.Equal(t, http.StatusNotFound, code, body)
+	require.Equal(t, http.StatusBadRequest, code, body)
 	require.Contains(t, body, "GroupNotFound")
 
 	code, body = join(club, inviteURI.AtSpace().String())
@@ -107,5 +107,5 @@ func TestServer_GroupMembership(t *testing.T) {
 	code, body = leave(club)
 	require.Equal(t, http.StatusBadRequest, code, body)
 	code, body = leave("did:plc:nobody")
-	require.Equal(t, http.StatusNotFound, code, body)
+	require.Equal(t, http.StatusBadRequest, code, body)
 }

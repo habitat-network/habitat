@@ -218,7 +218,7 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 			habitat.NetworkHabitatMcpDisconnectServerInput{Org: orgDID, Id: addOut.Server.Id},
 			&none,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("non-member cannot list", func(t *testing.T) {
@@ -256,7 +256,7 @@ func TestServer_StartAuthorization_NotFound(t *testing.T) {
 		habitat.NetworkHabitatMcpStartAuthorizationInput{Org: orgDID, Id: "nonexistent"},
 		&startOut,
 	)
-	require.Equal(t, http.StatusNotFound, code)
+	require.Equal(t, http.StatusBadRequest, code)
 }
 
 func TestServer_RemoveServer(t *testing.T) {
@@ -292,7 +292,7 @@ func TestServer_RemoveServer(t *testing.T) {
 			habitat.NetworkHabitatMcpRemoveServerInput{Org: orgDID, Id: addOut.Server.Id},
 			&removeOut,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("non-admin cannot remove", func(t *testing.T) {
@@ -370,7 +370,7 @@ func TestServer_ManualServer(t *testing.T) {
 			habitat.NetworkHabitatMcpUpdateServerInput{Org: orgDID, Id: "missing"},
 			&updateOut,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 }
 
@@ -563,7 +563,7 @@ func TestServer_McpDebug(t *testing.T) {
 			habitat.NetworkHabitatMcpDebugInput{Org: orgDID, Id: "nope", Method: "tools/list"},
 			&out,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("requires membership", func(t *testing.T) {

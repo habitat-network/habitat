@@ -118,6 +118,6 @@ func TestResolveHandleNotFound(t *testing.T) {
 		&out,
 	)
 
-	require.Equal(t, http.StatusNotFound, code)
+	require.Equal(t, http.StatusBadRequest, code)
 	require.JSONEq(t, `{"error": "HandleNotFound", "message": "handle not found"}`, string(out))
 }

@@ -59,5 +59,10 @@ func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 		views = append(views, spaceViews...)
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRelationshipListRelationsOutput{Relations: views})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		http.StatusOK,
+		habitat.NetworkHabitatRelationshipListRelationsOutput{Relations: views},
+	)
 }

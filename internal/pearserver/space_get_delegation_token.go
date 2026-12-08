@@ -39,7 +39,8 @@ func (p *PearServer) GetDelegationToken(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("sign token: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceGetDelegationTokenOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceGetDelegationTokenOutput{
 		Token: token,
 	})
+
 }
