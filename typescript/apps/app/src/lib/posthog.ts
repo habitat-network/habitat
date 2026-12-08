@@ -1,30 +1,22 @@
 import posthog from "posthog-js";
-
-// PostHog is reached through this app's own origin (src/server/posthogProxy.ts)
-// rather than *.posthog.com, so tracker blockers that block PostHog's domains
-// don't drop events. The path avoids words blockers match on ("posthog",
-// "analytics", "tracking", "ingest").
-export const POSTHOG_PROXY_PATH = "/relay-7f3a";
-
-// PostHogConfig is what the browser needs to start PostHog, read from the
-// Worker's POSTHOG_KEY and POSTHOG_HOST vars (src/server/fns/posthog.ts).
-export interface PostHogConfig {
-  key: string;
-  // PostHog's app for the project's region (us.posthog.com or
-  // eu.posthog.com), for links the SDK builds, like the toolbar's.
-  uiHost: string;
-}
+import {
+  POSTHOG_KEY,
+  POSTHOG_PROXY_PATH,
+  POSTHOG_UI_HOST,
+} from "@/lib/posthogSettings";
 
 let identity: { did: string; handle: string | null } | undefined;
 
 // initPostHog starts PostHog in the browser, once. Everything PostHog can
 // capture on its own is on; session replay, heatmaps and exception capture
 // also need turning on in the project's settings in PostHog.
-export function initPostHog(config: PostHogConfig) {
-  if (typeof window === "undefined" || posthog.__loaded) return;
-  posthog.init(config.key, {
+export function initPostHog() {
+  if (typeof window === "undefined" || !POSTHOG_KEY || posthog.__loaded) {
+    return;
+  }
+  posthog.init(POSTHOG_KEY, {
     api_host: `${window.location.origin}${POSTHOG_PROXY_PATH}`,
-    ui_host: config.uiHost,
+    ui_host: POSTHOG_UI_HOST,
     defaults: "2026-08-30",
     person_profiles: "identified_only",
     // Pageviews on every client-side navigation, and pageleaves.
