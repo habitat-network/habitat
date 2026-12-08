@@ -1,6 +1,7 @@
 # Bridges: external systems into group spaces with mirrored permissions — design
 
-Status: draft for review, 2026-12-08. Nothing is built.
+Status: approach and open questions settled in conversation 2026-12-08.
+Nothing is built.
 
 ## Intent
 
@@ -244,7 +245,7 @@ connector picks.
    re-policy any space the group owns (`atgrp/store.go:30-41`,
    `authn/caller_group_session.go:80-93`). For space types under
    `network.habitat.bridge.*`, group sessions are denied read, write and
-   policy changes; only kit calls touch them. *(Open: see Questions.)*
+   policy changes; only kit calls touch them.
 7. **Teardown.** Removing a connection deletes every space, role and state
    row it created, from the host's own records of what the kit did.
 8. **Short credentials.** See "Stated limit".
@@ -435,7 +436,7 @@ settings.
 
 One space per DM and per individually shared file means a group can own very
 many bridged spaces. The design target is **100,000 bridged spaces per
-group** *(open: see Questions)*. Two existing paths walk every space the
+group**. Two existing paths walk every space the
 group has written to and must be changed in phase 1 so they skip or index
 bridge space types: `AuthorizeGroupScopes` at group-token issuance
 (`atgrp/access.go:222-237`) and writer reconciliation on a role change under
@@ -588,15 +589,12 @@ parent.
 | "Anyone at acme.com" | `org.atgrp.policy` | The connection's members role. |
 | "Anyone with the link" | no effect | — |
 
-## Questions for the reviewer of this document
+## Decided in review
 
-1. **Admins and bridged spaces.** The design denies group-admin sessions any
-   access to bridged spaces, so a DM stays private from admins. The
-   alternative is to accept that admins can read everything a connection
-   crawls, which is simpler and matches what a Slack or Workspace admin can
-   often export anyway.
-2. **Scale target.** 100,000 bridged spaces per group is an assumption. A
-   much lower target would let phase 1 skip the two reworks above.
+1. **Admins and bridged spaces.** Group admins do not need to read bridged
+   spaces. Group sessions are denied on bridge space types (host rule 6).
+2. **Scale target.** 100,000 bridged spaces per group. The two paths that
+   walk every group space are reworked in phase 1 (see Scale).
 
 ## Phasing
 
