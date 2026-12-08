@@ -204,7 +204,7 @@ func runCreateGroup(
 			AuthURL:  server.URL + "/oauth/authorize",
 			TokenURL: server.URL + "/oauth/token",
 		},
-		Scopes: []string{"atproto"},
+		Scopes: []string{"atproto", groupReadScope},
 	}
 	client := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -214,7 +214,7 @@ func runCreateGroup(
 				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
 				ResponseTypes: []string{"code"},
 				GrantTypes:    []string{"authorization_code", "refresh_token"},
-				Scope:         "atproto",
+				Scope:         "atproto " + groupReadScope,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())

@@ -9,6 +9,7 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 // Groups is how the OAuth server treats Atmosphere Groups: a group signs in
@@ -43,15 +44,17 @@ func (o *OAuthServer) isGroupAccount(ctx context.Context, did syntax.DID) (bool,
 }
 
 // grantableScopes returns the scopes a session for subject may carry. A group
-// session is limited to what its authorizer's roles hold, and is refused if
-// nothing requested remains. Every other session gets what it requested.
+// session is limited to what its authorizer's roles hold, and is refused
+// unless that leaves it some access to act with: a group session that only
+// identifies the group is never issued. Every other session gets what it
+// requested.
 func (o *OAuthServer) grantableScopes(
 	ctx context.Context,
 	w http.ResponseWriter,
 	subject, authorizer syntax.DID,
 	requested []string,
 ) ([]string, bool) {
-	if o.groups == nil || authorizer == "" || len(requested) == 0 {
+	if o.groups == nil || authorizer == "" {
 		return requested, true
 	}
 	isGroup, err := o.groups.IsGroup(ctx, subject)
@@ -67,9 +70,16 @@ func (o *OAuthServer) grantableScopes(
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to narrow scopes: %w", err))
 		return nil, false
 	}
-	if len(granted) == 0 {
+	if !grantsAccess(granted, subject) {
 		httpx.WriteUnauthorized(ctx, w, "your roles grant none of the requested access", nil)
 		return nil, false
 	}
 	return granted, true
+}
+
+// grantsAccess reports whether scopes, granted by subject, let a session do
+// anything in a space or call any method, rather than only identify its
+// account.
+func grantsAccess(scopes []string, subject syntax.DID) bool {
+	return len(scope.Granted(scopes, subject).Scopes()) > 0
 }

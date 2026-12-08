@@ -1319,7 +1319,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
 				ResponseTypes: []string{"code"},
 				GrantTypes:    []string{"authorization_code", "refresh_token"},
-				Scope:         "atproto",
+				Scope:         "atproto " + groupReadScope,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())
@@ -1342,7 +1342,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 
 	config.ClientID = clientApp.URL + "/client-metadata.json"
 	config.RedirectURL = clientApp.URL + "/oauth-callback"
-	config.Scopes = []string{"atproto"}
+	config.Scopes = []string{"atproto", groupReadScope}
 
 	authReq, err := http.NewRequest(
 		http.MethodGet,
@@ -1644,6 +1644,10 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 			postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			postReq.AddCookie(r.Cookies()[0])
 			oauthServer.HandleOpensocial(w, postReq)
+		case consentPath:
+			postReq := httptest.NewRequest(http.MethodPost, "/oauth/consent", http.NoBody)
+			postReq.AddCookie(r.Cookies()[0])
+			oauthServer.HandleConsent(w, postReq)
 		case "/provider":
 			// Stand in for a nested sign-in: it takes over the current request
 			// slot, then the outer provider hop
@@ -1685,6 +1689,7 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
 				ResponseTypes: []string{"code"},
 				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				Scope:         "atproto " + groupReadScope,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())
@@ -1703,6 +1708,8 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 
 	config.ClientID = clientApp.URL + "/client-metadata.json"
 	config.RedirectURL = clientApp.URL + "/oauth-callback"
+	// A group session is issued only with some access beyond atproto.
+	config.Scopes = []string{"atproto", groupReadScope}
 
 	authReq, err := http.NewRequest(
 		http.MethodGet,
