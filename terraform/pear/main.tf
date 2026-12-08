@@ -15,6 +15,12 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 6.0"
     }
+    // Only for iap_enabled on the riverui service (riverui.tf), which the GA
+    // provider gains in 7.x.
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = "~> 6.0"
+    }
   }
 
   backend "gcs" {
@@ -82,6 +88,11 @@ locals {
 }
 
 provider "google" {
+  project = var.project
+  region  = var.region
+}
+
+provider "google-beta" {
   project = var.project
   region  = var.region
 }

@@ -24,7 +24,6 @@ import (
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
-	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/mcpserver"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/search"
@@ -48,9 +47,6 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// riverUIPath is where pear serves River UI.
-const riverUIPath = "/riverui"
 
 func serve(ctx context.Context, cmd *cli.Command) error {
 	port := cmd.String(fPort)
@@ -271,14 +267,6 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc("/xrpc/com.atproto.identity.resolveHandle", idServer.ResolveHandle)
 	mux.HandleFunc("/xrpc/com.atproto.identity.resolveIdentity", idServer.ResolveIdentity)
 
-	// River UI, the dashboard for pear's job queue.
-	riverUI, err := jobs.NewUI(app.Jobs, riverUIPath, slog.Default())
-	if err != nil {
-		return fmt.Errorf("setup river ui: %w", err)
-	}
-	mux.PathPrefix(riverUIPath + "/").Handler(riverUI)
-	mux.Handle(riverUIPath, http.RedirectHandler(riverUIPath+"/", http.StatusMovedPermanently))
-
 	uiHandler, err := webui.New(cmd.String(fUiDevProxy))
 	if err != nil {
 		return fmt.Errorf("setup embedded UI handler: %w", err)
@@ -310,9 +298,6 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	// of spaces hosted elsewhere about writes to repos kept here.
 	eg.Go(func() error {
 		return app.Jobs.Run(egCtx)
-	})
-	eg.Go(func() error {
-		return riverUI.Run(egCtx)
 	})
 	if app.SearchIndexer != nil {
 		eg.Go(func() error {
