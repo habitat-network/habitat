@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import type { Member } from "@/server/fns/auth";
 import { signOut } from "@/server/fns/auth";
+import { DiscordIcon } from "./DiscordIcon";
 import type { GroupSummary } from "@/server/fns/groups";
 import {
   groupLabel,
@@ -326,6 +327,18 @@ function MemberCard({
             >
               <BookOpen />
               Documentation
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              render={
+                <a
+                  href="https://discord.gg/6QKKf3EEpz"
+                  target="_blank"
+                  rel="noreferrer"
+                />
+              }
+            >
+              <DiscordIcon />
+              Discord
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
