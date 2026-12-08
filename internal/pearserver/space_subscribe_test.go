@@ -17,10 +17,12 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 const subscribePath = "/xrpc/network.habitat.space.subscribe"
@@ -55,6 +57,15 @@ func setupSubscribe(
 	return u, srv.Close
 }
 
+// asAccount authenticates the server's requests as did's OAuth session
+// holding scopes.
+func asAccount(did syntax.DID, scopes ...string) utils.Opt[pearserver_testutil.TestServer] {
+	return pearserver_testutil.WithVerifier(
+		authn.ValidatorMethodOAuth,
+		&authntest.Verifier{Caller: authn.Account{DID: did, Scopes: scope.Granted(scopes, did)}},
+	)
+}
+
 func readFrame(t *testing.T, conn *websocket.Conn) subscribeFrame {
 	t.Helper()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -67,13 +78,10 @@ func readFrame(t *testing.T, conn *websocket.Conn) subscribeFrame {
 }
 
 func TestServer_SubscribeStreamsReadableSpaces(t *testing.T) {
-	ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithValidator(
-		authntest.NewSuccessValidator(&authn.CredentialInfo{
-			Subject: alice,
-			Method:  authn.ValidatorMethodOAuth,
-			Scopes:  []string{"atproto", "space:*?authority=*&action=read"},
-		}),
-	))
+	ts := pearserver_testutil.NewTestServer(
+		t,
+		asAccount(alice, "atproto", "space:*?authority=*&action=read"),
+	)
 	ctx := t.Context()
 	readable, err := ts.SpaceStore.CreateSpace(
 		ctx,
@@ -147,32 +155,26 @@ func TestServer_SubscribeRejectsBeforeUpgrade(t *testing.T) {
 	other := habitat_syntax.ConstructSpaceURI(org, groupTp, "other")
 	tests := []struct {
 		name  string
-		cred  *authn.CredentialInfo
+		as    utils.Opt[pearserver_testutil.TestServer]
 		query url.Values
 	}{
 		{
-			name: "malformed cursor",
-			cred: &authn.CredentialInfo{
-				Subject: alice,
-				Method:  authn.ValidatorMethodOAuth,
-				Scopes:  []string{"space:*?authority=*&action=read"},
-			},
+			name:  "malformed cursor",
+			as:    asAccount(alice, "space:*?authority=*&action=read"),
 			query: url.Values{"cursor": {"soon"}},
 		},
 		{
 			name: "space credential for a space the filter leaves out",
-			cred: &authn.CredentialInfo{
-				Space:  space,
-				Method: authn.ValidatorMethodSpaceCredential,
-			},
+			as: pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodSpaceCredential,
+				&authntest.Verifier{Caller: authn.SpaceCredential{Space: space}},
+			),
 			query: url.Values{"spaces": {other.String()}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithValidator(
-				authntest.NewSuccessValidator(tt.cred),
-			))
+			ts := pearserver_testutil.NewTestServer(t, tt.as)
 			u, closeServer := setupSubscribe(t, ts, tt.query)
 			defer closeServer()
 			_, resp, err := websocket.DefaultDialer.DialContext(ctx, u, nil)
@@ -216,13 +218,7 @@ func TestServer_SubscribeOrgWideByScope(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithValidator(
-				authntest.NewSuccessValidator(&authn.CredentialInfo{
-					Subject: org,
-					Method:  authn.ValidatorMethodOAuth,
-					Scopes:  tt.scopes,
-				}),
-			))
+			ts := pearserver_testutil.NewTestServer(t, asAccount(org, tt.scopes...))
 			ctx := t.Context()
 			docs, err := ts.SpaceStore.CreateSpace(
 				ctx,
@@ -273,13 +269,10 @@ func TestServer_SubscribeOrgWideByScope(t *testing.T) {
 }
 
 func TestServer_GetSnapshotPagesReadableSpaces(t *testing.T) {
-	ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithValidator(
-		authntest.NewSuccessValidator(&authn.CredentialInfo{
-			Subject: alice,
-			Method:  authn.ValidatorMethodOAuth,
-			Scopes:  []string{"atproto", "space:*?authority=*&action=read"},
-		}),
-	))
+	ts := pearserver_testutil.NewTestServer(
+		t,
+		asAccount(alice, "atproto", "space:*?authority=*&action=read"),
+	)
 	ctx := t.Context()
 	readable, err := ts.SpaceStore.CreateSpace(
 		ctx,

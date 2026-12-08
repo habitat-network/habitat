@@ -11,9 +11,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/search"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
-	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // maxSearchLimit is the largest page searchRecords returns.
@@ -80,48 +78,63 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 		q.Repos = []syntax.DID{repo}
 	}
 
-	validateOpts := []utils.Opt[authn.EndpointOptions]{
-		authn.WithMethods(
-			authn.ValidatorMethodOAuth,
-			authn.ValidatorMethodServiceAuth,
-			authn.ValidatorMethodSpaceCredential,
-		),
-	}
+	var space habitat_syntax.SpaceURI
 	if params.Space != "" {
-		space, ok := httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
+		var ok bool
+		space, ok = httpx.ParseSpaceURIInput(ctx, w, params.Space, "space uri")
 		if !ok {
 			return
 		}
-		// Checks the caller can read the space, as listRecords does.
-		validateOpts = append(validateOpts, authn.WithSpace(space, spacepolicy.ActionRead))
-		q.Spaces = []habitat_syntax.SpaceURI{space}
 		if q.Org != "" && q.Org != space.SpaceAuthority() {
 			httpx.WriteInvalidRequest(ctx, w, "space is not owned by org", nil)
 			return
 		}
+		q.Spaces = []habitat_syntax.SpaceURI{space}
 		q.Org = space.SpaceAuthority()
 	}
-	credInfo, ok := p.validator.Request(validateOpts...).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(
+		r,
+		authn.ValidatorMethodOAuth,
+		authn.ValidatorMethodServiceAuth,
+		authn.ValidatorMethodSpaceCredential,
+	)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
-	// A space credential's space implies the org. Anything else searches one
-	// org at a time.
-	if q.Org == "" && credInfo.Space == "" {
-		httpx.WriteInvalidRequest(ctx, w, "org or space is required", nil)
+	if space != "" {
+		// The caller must read the space, as for listRecords.
+		if err := caller.ReadSpace(ctx, space); err != nil {
+			p.fail(w, r, err)
+			return
+		}
+	}
+	grant, err := caller.Reads(ctx)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
 
 	var page search.Page
-	var err error
-	if credInfo.Space != "" {
+	switch {
+	case grant.Space != "":
 		// A space credential reads only its own space, all of it.
-		q.Spaces = []habitat_syntax.SpaceURI{credInfo.Space}
-		q.Org = credInfo.Space.SpaceAuthority()
+		q.Spaces = []habitat_syntax.SpaceURI{grant.Space}
+		q.Org = grant.Space.SpaceAuthority()
 		page, err = p.searcher.SearchSpaces(ctx, q)
-	} else {
-		// The index only matches what the caller may read.
-		page, err = p.searcher.Search(ctx, credInfo.Subject, q)
+	case q.Org == "":
+		httpx.WriteInvalidRequest(ctx, w, "org or space is required", nil)
+		return
+	default:
+		if _, isGroup := caller.AsGroupSession(); isGroup && space == "" {
+			// The index matches what the group may read, which is more than
+			// the member who authorized the session may. Only a space the
+			// session was just checked to read is searched.
+			httpx.WriteInvalidRequest(ctx, w, "a group session searches one space: pass space", nil)
+			return
+		}
+		// The index only matches what the reader may read.
+		page, err = p.searcher.Search(ctx, grant.Reader, q)
 	}
 	if errors.Is(err, search.ErrInvalidCursor) {
 		httpx.WriteInvalidRequest(ctx, w, "invalid cursor", err)

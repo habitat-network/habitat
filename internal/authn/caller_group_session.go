@@ -108,6 +108,41 @@ func (c GroupSession) DelegateRead(ctx context.Context, space habitat_syntax.Spa
 	return nil
 }
 
+// Reads implements [Caller]. The session reads the spaces its group may
+// read, each only as far as its token and its authorizer's current roles
+// both allow, asked again as the read goes. It is refused outright once the
+// authorizer is no longer a member.
+func (c GroupSession) Reads(ctx context.Context) (ReadGrant, error) {
+	access, err := c.access.ready()
+	if err != nil {
+		return ReadGrant{}, err
+	}
+	if c.Group == "" {
+		return ReadGrant{}, denied("the group session names no group")
+	}
+	if err := access.member(ctx, c.Group, c.Authorizer); err != nil {
+		return ReadGrant{}, err
+	}
+	return ReadGrant{Reader: c.Group, Limit: groupSessionLimit{session: c, access: access}}, nil
+}
+
+// groupSessionLimit is the [ReadLimit] of a group session: what its token
+// and its authorizer's roles allow in each space at the time it is asked.
+type groupSessionLimit struct {
+	session GroupSession
+	access  *Access
+}
+
+func (l groupSessionLimit) ReadAccess(
+	ctx context.Context, space habitat_syntax.SpaceURI,
+) (scope.Read, error) {
+	held, err := l.session.permissions(ctx, l.access, space)
+	if err != nil {
+		return scope.ReadNone, err
+	}
+	return held.ReadAccess(space), nil
+}
+
 // WriteRepo implements [Caller]. A group session writes only the group's
 // repo. Which records it may write there is checked with the write.
 func (c GroupSession) WriteRepo(

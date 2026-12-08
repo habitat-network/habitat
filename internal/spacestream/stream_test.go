@@ -228,7 +228,7 @@ func TestStreamReplaysThenFollowsAuthorizedSpaces(t *testing.T) {
 		// A small page size, so the replay spans pages.
 		conn, stop := setupStream(t, log, roles, broadcaster, Subscription{
 			Query:  Query{Cursor: new(spaces.EventSeq(0))},
-			Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}},
+			Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 		}, WithPageSize(2))
 		frames := conn.take()
 		require.Equal(t, []string{"commit 1 1", "commit 3 3"}, summary(frames),
@@ -287,7 +287,7 @@ func TestStreamCursor(t *testing.T) {
 				log.add(spaceA, "2")
 				conn, stop := setupStream(t, log, roles, broadcaster, Subscription{
 					Query:  Query{Cursor: tt.cursor},
-					Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}},
+					Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 				})
 				log.add(spaceA, "3")
 				notify(broadcaster)
@@ -303,7 +303,7 @@ func TestStreamPollsWithoutWake(t *testing.T) {
 		log := &fakeLog{}
 		roles := &fakeRoles{readable: map[habitat_syntax.SpaceURI]bool{spaceA: true}}
 		conn, stop := setupStream(t, log, roles, NewBroadcaster(), Subscription{
-			Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}},
+			Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 		}, WithPollInterval(time.Second))
 
 		// A write another pear instance made: no wake reaches this one.
@@ -346,12 +346,12 @@ func TestStreamSpaceDeletions(t *testing.T) {
 	}{
 		{
 			name:   "user receives deletions of spaces it owns",
-			reader: UserReader{DID: alice, Scope: scope.Unrestricted{}},
+			reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 			want:   []string{"deleted 3 " + string(spaceC.AtSpace())},
 		},
 		{
 			name:   "user receives deletions of spaces it names",
-			reader: UserReader{DID: alice, Scope: scope.Unrestricted{}},
+			reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 			filter: []habitat_syntax.SpaceURI{spaceA, spaceB},
 			want: []string{
 				"deleted 1 " + string(spaceA.AtSpace()),
@@ -408,7 +408,7 @@ func TestPrepareNarrowsSpaceCredential(t *testing.T) {
 	// A user's filter is left as asked.
 	sub, err = Prepare(Subscription{
 		Query:  Query{Filter: spaces.EventFilter{Spaces: []habitat_syntax.SpaceURI{spaceB}}},
-		Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}},
+		Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 	})
 	require.NoError(t, err)
 	require.Equal(t, []habitat_syntax.SpaceURI{spaceB}, sub.Query.Filter.Spaces)
@@ -451,7 +451,7 @@ func TestStreamLimitsUserToScope(t *testing.T) {
 					Query: Query{Cursor: new(spaces.EventSeq(0))},
 					Reader: UserReader{
 						DID:   alice,
-						Scope: scope.Granted(tt.scopes, alice),
+						Scope: fixed{scope.Granted(tt.scopes, alice)},
 					},
 				})
 				got := summary(conn.take())
@@ -464,4 +464,11 @@ func TestStreamLimitsUserToScope(t *testing.T) {
 			})
 		})
 	}
+}
+
+// fixed is the [Limit] of a credential whose reach does not change.
+type fixed struct{ limit scope.Limit }
+
+func (f fixed) ReadAccess(_ context.Context, space habitat_syntax.SpaceURI) (scope.Read, error) {
+	return f.limit.ReadAccess(space), nil
 }

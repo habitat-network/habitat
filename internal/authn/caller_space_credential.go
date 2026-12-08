@@ -66,6 +66,18 @@ func (c SpaceCredential) DelegateRead(context.Context, habitat_syntax.SpaceURI) 
 	return c.refuse("ask for delegation tokens")
 }
 
+// Reads implements [Caller]: a credential reads its own space, until it
+// expires.
+func (c SpaceCredential) Reads(context.Context) (ReadGrant, error) {
+	if _, err := c.access.ready(); err != nil {
+		return ReadGrant{}, err
+	}
+	if c.Space == "" {
+		return ReadGrant{}, denied("the space credential names no space")
+	}
+	return ReadGrant{Space: c.Space, ExpiresAt: c.ExpiresAt}, nil
+}
+
 // WriteRepo implements [Caller].
 func (c SpaceCredential) WriteRepo(context.Context, habitat_syntax.SpaceURI, syntax.DID) error {
 	return c.refuse("write")

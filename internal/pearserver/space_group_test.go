@@ -399,3 +399,114 @@ func TestServer_GroupSessionDelegationToken(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, code)
 	})
 }
+
+// TestServer_GroupSessionSnapshot checks the group's stream, which the app
+// follows with the group's session: it carries what the member who
+// authorized the session may read now, and is refused once they have left.
+func TestServer_GroupSessionSnapshot(t *testing.T) {
+	ctx := t.Context()
+	session := &authntest.Verifier{}
+	ts := pearserver_testutil.NewTestServer(
+		t, pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
+	)
+	groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
+	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
+		ctx,
+		atgrp.CreateGroupInput{
+			Handle:  "gardeners",
+			Creator: owner,
+			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		},
+	)
+	require.NoError(t, err)
+	plain := syntax.DID("did:plc:plain")
+	_, err = groups.CreateMembership(ctx, group, plain, []string{atgrp.MemberRole})
+	require.NoError(t, err)
+	// Admins alone read the board through the group's session. The notes
+	// grant that to members too: Read alone would let them read only in
+	// their own name.
+	space := func(skey habitat_syntax.SpaceKey, role string) habitat_syntax.SpaceURI {
+		uri, err := groups.CreateSpace(ctx, group, docsTp, skey, spaces.Policy{
+			Type: spaces.PolicyAtgrp,
+			Grants: []spaces.AtgrpGrant{{
+				Role: role, Read: true,
+				Permissions: []string{"space:" + docsTp.String() + "?action=read"},
+			}},
+		})
+		require.NoError(t, err)
+		return uri
+	}
+	const collection = syntax.NSID("network.habitat.docs.doc")
+	for rkey, in := range map[syntax.RecordKey]habitat_syntax.SpaceURI{
+		"board": space("board", atgrp.AdminRole),
+		"notes": space("notes", atgrp.MemberRole),
+	} {
+		_, _, err = ts.SpaceStore.PutRecord(ctx, in, group, collection, rkey,
+			spaces_testutil.MustMarshalRecord(t, map[string]any{"title": rkey}))
+		require.NoError(t, err)
+	}
+
+	requested := []string{"atproto", "space:*?authority=*&action=read"}
+	connectedBy := func(t *testing.T, authorizer syntax.DID) authn.GroupSession {
+		t.Helper()
+		granted, err := groups.AuthorizeGroupScopes(ctx, group, authorizer, requested)
+		require.NoError(t, err)
+		return authn.GroupSession{
+			Group: group, Authorizer: authorizer, Scopes: scope.Granted(granted, group),
+		}
+	}
+	// snapshot returns the record keys of the group's snapshot.
+	snapshot := func(t *testing.T) (int, []string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		ts.Server.GetSnapshot(w, httptest.NewRequest(
+			http.MethodGet,
+			"/?"+url.Values{"collections": {collection.String()}}.Encode(),
+			http.NoBody,
+		))
+		var out struct {
+			Events []struct {
+				Rkey string `json:"rkey"`
+			} `json:"events"`
+		}
+		if w.Code == http.StatusOK {
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		}
+		rkeys := make([]string, len(out.Events))
+		for i, event := range out.Events {
+			rkeys[i] = event.Rkey
+		}
+		return w.Code, rkeys
+	}
+
+	session.Caller = connectedBy(t, owner)
+	code, rkeys := snapshot(t)
+	require.Equal(t, http.StatusOK, code)
+	require.ElementsMatch(t, []string{"board", "notes"}, rkeys)
+
+	t.Run("a member's session carries only what the member reads", func(t *testing.T) {
+		byPlain := connectedBy(t, owner)
+		byPlain.Authorizer = plain
+		session.Caller = byPlain
+		code, rkeys := snapshot(t)
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, []string{"notes"}, rkeys)
+	})
+
+	t.Run("refused once the authorizer has left", func(t *testing.T) {
+		left := connectedBy(t, owner)
+		left.Authorizer = plain
+		require.NoError(t, groups.Leave(ctx, group, plain))
+		session.Caller = left
+		code, _ := snapshot(t)
+		require.Equal(t, http.StatusBadRequest, code)
+	})
+
+	t.Run("refused for the group's bare account", func(t *testing.T) {
+		session.Caller = authn.Account{
+			DID: group, Scopes: scope.Granted(requested, group),
+		}
+		code, _ := snapshot(t)
+		require.Equal(t, http.StatusBadRequest, code)
+	})
+}

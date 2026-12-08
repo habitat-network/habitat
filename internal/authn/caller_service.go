@@ -6,6 +6,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -62,6 +63,22 @@ func (c Service) DelegateRead(context.Context, habitat_syntax.SpaceURI) error {
 		return err
 	}
 	return denied("service auth is not issued delegation tokens")
+}
+
+// Reads implements [Caller]. A service reads the spaces its DID may read. It
+// carries no scopes to narrow them.
+func (c Service) Reads(ctx context.Context) (ReadGrant, error) {
+	access, err := c.access.ready()
+	if err != nil {
+		return ReadGrant{}, err
+	}
+	if c.DID == "" {
+		return ReadGrant{}, denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return ReadGrant{}, err
+	}
+	return ReadGrant{Reader: c.DID, Limit: fixedLimit{scope.Unrestricted{}}}, nil
 }
 
 // WriteRepo implements [Caller]. A service writes only its own DID's repo.
