@@ -125,9 +125,10 @@ func (p *PearServer) GetSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("get space: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceGetSpaceOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceGetSpaceOutput{
 		Space: spaceURI.AtSpace().String(), Policy: policy,
 	})
+
 }
 
 // requireMemberspace writes an error and returns false unless the space uses

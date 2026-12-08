@@ -56,7 +56,7 @@ func newJWTBearerTestClient(t *testing.T) *Client {
 			metadata.GrantTypes = append(metadata.GrantTypes, jwtBearerGrantType)
 			jwks := client.Config.PublicJWKS()
 			metadata.JWKS = &jwks
-			httpx.WriteJSON(r.Context(), w, metadata)
+			httpx.WriteJSON(r.Context(), w, http.StatusOK, metadata)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

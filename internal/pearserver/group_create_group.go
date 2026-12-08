@@ -52,6 +52,11 @@ func (p *PearServer) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httpx.WriteServerError(ctx, w, fmt.Errorf("create group: %w", err))
 	default:
-		httpx.WriteJSON(ctx, w, habitat.NetworkHabitatGroupCreateGroupOutput{Group: group.String()})
+		httpx.WriteJSON(
+			ctx,
+			w,
+			http.StatusOK,
+			habitat.NetworkHabitatGroupCreateGroupOutput{Group: group.String()},
+		)
 	}
 }

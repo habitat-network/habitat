@@ -107,7 +107,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	httpx.WriteJSON(ctx, w, mcpSearchOutput(page))
+	httpx.WriteJSON(ctx, w, http.StatusOK, mcpSearchOutput(page))
 }
 
 func mcpSearchOutput(page fedsearch.Page) habitat.NetworkHabitatMcpSearchOutput {

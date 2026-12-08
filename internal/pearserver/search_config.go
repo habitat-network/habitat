@@ -46,10 +46,11 @@ func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Reques
 	}
 	collections := nsidStrings(configured)
 	defaults := nsidStrings(p.searchConfig.Defaults())
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatSearchListCollectionsOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatSearchListCollectionsOutput{
 		Collections: collections,
 		Defaults:    defaults,
 	})
+
 }
 
 // AddSearchCollection implements network.habitat.search.addCollection.
