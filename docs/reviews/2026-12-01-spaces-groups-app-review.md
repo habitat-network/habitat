@@ -183,7 +183,7 @@ Each step is one PR, with real `Caller` tests replacing the success validator fo
 2. **Add `DelegateRead` and `Reads`; move `getDelegationToken`, `subscribe`, `getSnapshot`, `searchRecords`.** Closes A1 and the stream half of A6. A2 is not fixed at login: a group may sign in for identity alone, and a session that carries no access is refused by each action instead (decided on #1803).
 3. **Lifecycle, memberspace, `removeWriter`, export and import meta** through `ManageSpace`. Change atgrp's `*As` functions to take `scope.Set`. Closes A5. Make `importSpaceMeta` one transaction (A13).
 4. **Writes, clear and import** through `WriteRepo`, with one explicit rule for spaces hosted elsewhere. `guardAtgrpWrites` takes `authn.GroupSession`. Closes A3 and A8.
-5. **Relationship** through `HoldRole` (and fix A10 while there).
+5. **Relationship** through `HoldRole`. A space credential stands for the reader role on its own space, so `listRelations` keeps taking one. `deleteRelation` follows the rule for granting: only an owner removes a relation that grants ownership (A10).
 6. **Group-gated handlers** through `GroupMember` and `GroupMethod`; add `MintServiceAuth` and move the two service-auth minters. Closes A4 and A7. Needs the app's group scope to carry rpc scopes for `network.habitat.llm.*` and `network.habitat.search.*` first.
 7. **Delete the old path**: `validator.go`, `auth_methods.go`, `writeVerifyError`, `rejectionKind`, `annotateSpan`, the stub and success validators, `requireMember`, `requireConfigure`, the `scopes ...string` parameter nobody passes. About 450 lines plus 330 of tests in `authn`, 150 in pearserver.
 

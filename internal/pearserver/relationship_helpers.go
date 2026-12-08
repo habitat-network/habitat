@@ -2,6 +2,7 @@ package pearserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -26,40 +27,89 @@ func parseSpaceRole(role string) (habitat_syntax.SpaceRole, error) {
 	}
 }
 
-// authorizeCanWrite returns whether the caller may grant role to the subject
-// on space, writing an error response and returning false if not. Owners may
-// grant any role; non-owners may not grant ownership and may not alter an
-// owner's current role.
-func (p *PearServer) authorizeCanWrite(
-	ctx context.Context,
+// roleHolder authenticates a relationship method's request with one of
+// methods and asks whether the caller holds role on space. It answers
+// failures on w.
+func (p *PearServer) roleHolder(
 	w http.ResponseWriter,
-	credInfo *authn.CredentialInfo,
-	isSubjectCurrentlyOwner bool,
+	r *http.Request,
 	space habitat_syntax.SpaceURI,
 	role habitat_syntax.SpaceRole,
+	methods ...authn.ValidatorMethod,
+) (authn.Caller, bool) {
+	caller, err := p.authn.Authenticate(r, methods...)
+	if err != nil {
+		p.fail(w, r, err)
+		return nil, false
+	}
+	if err := caller.HoldRole(r.Context(), space, role); err != nil {
+		p.fail(w, r, err)
+		return nil, false
+	}
+	return caller, true
+}
+
+// accountMethods are how an account calls the relationship methods: its own
+// OAuth session, or service auth its PDS proxied.
+var accountMethods = []authn.ValidatorMethod{
+	authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth,
+}
+
+// holdsRole reports whether caller holds role on space. A refusal, or a
+// space that is gone, is false; err is only what could not be decided.
+func holdsRole(
+	ctx context.Context,
+	caller authn.Caller,
+	space habitat_syntax.SpaceURI,
+	role habitat_syntax.SpaceRole,
+) (bool, error) {
+	err := caller.HoldRole(ctx, space, role)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, authn.ErrDenied), errors.Is(err, authn.ErrSpaceNotFound),
+		errors.Is(err, authn.ErrCredentialMismatch):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// authorizeOwnerChange reports whether caller, a manager of space, may make
+// a change that touches ownership, writing an error response and returning
+// false if not. Owners may make any change; anyone else may neither grant or
+// remove ownership (touchesOwner names which) nor change an owner's role.
+func (p *PearServer) authorizeOwnerChange(
+	ctx context.Context,
+	w http.ResponseWriter,
+	caller authn.Caller,
+	space habitat_syntax.SpaceURI,
+	touchesOwner string,
 ) bool {
-	isCallerOwner, err := p.permStore.CheckUserHasSpaceRole(
-		ctx,
-		credInfo.Subject,
-		space,
-		habitat_syntax.SpaceRoleOwner,
-	)
+	isCallerOwner, err := holdsRole(ctx, caller, space, habitat_syntax.SpaceRoleOwner)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check owner: %w", err))
 		return false
 	}
-	if isCallerOwner {
+	if isCallerOwner || touchesOwner == "" {
 		return true
 	}
-	if role == habitat_syntax.SpaceRoleOwner {
-		httpx.WriteInvalidRequest(ctx, w, "caller must be owner to grant ownership to others", nil)
-		return false
+	httpx.WriteInvalidRequest(ctx, w, touchesOwner, nil)
+	return false
+}
+
+// ownerChange is the refusal a non-owner gets for granting role to a subject
+// that currently is or isn't an owner, or "" when the grant touches no
+// ownership.
+func ownerChange(role habitat_syntax.SpaceRole, isSubjectCurrentlyOwner bool) string {
+	switch {
+	case role == habitat_syntax.SpaceRoleOwner:
+		return "caller must be owner to grant ownership to others"
+	case isSubjectCurrentlyOwner:
+		return "caller must be owner to change other owners"
+	default:
+		return ""
 	}
-	if isSubjectCurrentlyOwner {
-		httpx.WriteInvalidRequest(ctx, w, "caller must be owner to change other owners", nil)
-		return false
-	}
-	return true
 }
 
 // listUserRelationViews reads and filters the userRelation records governing
