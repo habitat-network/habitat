@@ -28,6 +28,7 @@ func migrationBackfill(t *testing.T, path string) string {
 // write, a delete for a deleted record, and nothing for a deleted space.
 func TestSpaceOpsBackfillOnSQLite(t *testing.T) {
 	db := pear_testutil.NewPearDB(t)
+	restoreEventColumns(t, db)
 	now := time.Now().UTC().Truncate(time.Second)
 	insert := func(skey, rkey, rev, cid, prev string, deletedAt *time.Time) {
 		t.Helper()

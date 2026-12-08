@@ -13,6 +13,7 @@ import (
 // a subscriber's cursor means the same before and after.
 func TestSpaceEventsBackfillOnSQLite(t *testing.T) {
 	db := pear_testutil.NewPearDB(t)
+	restoreEventColumns(t, db)
 	now := time.Now().UTC().Truncate(time.Second)
 	later := now.Add(time.Minute)
 	record := func(table, skey, rkey, cid, prev string, seq int, deletedAt *time.Time) {
