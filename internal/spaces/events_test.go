@@ -8,6 +8,7 @@ import (
 	"github.com/multiformats/go-multihash"
 	"github.com/stretchr/testify/require"
 
+	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -418,4 +419,32 @@ func testExternalWritersRecords(t *testing.T, s *spaces.Store) {
 		"did:plc:alice network.habitat.note/a delete",
 		"deleted " + string(space),
 	}, commitKeys(t, listAll(t, s, spaces.EventFilter{})))
+}
+
+// TestEventsStopAtTheLogHead covers a reader racing the sequencer: ListEvents
+// reads the log's head and then three tables, and events numbered after it
+// read the head must wait for the next call. Returning the ones a later
+// query happens to see would move the caller's cursor past lower seqs an
+// earlier query missed.
+func TestEventsStopAtTheLogHead(t *testing.T) {
+	d := db_testutil.NewDB(t, spaces.Models())
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
+	ctx := t.Context()
+	space, err := s.CreateSpace(
+		ctx, orgID, groupType, "head", spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	putNote(t, s, space, alice, noteCollection, "a", "one")
+	head, err := s.SequenceEvents(ctx)
+	require.NoError(t, err)
+	putNote(t, s, space, alice, noteCollection, "b", "two")
+	require.NoError(t, s.DeleteSpace(ctx, space))
+	_, err = s.SequenceEvents(ctx)
+	require.NoError(t, err)
+
+	// As the reader saw the log before the second sequencing committed.
+	require.NoError(t, d.Exec("UPDATE space_event_seqs SET seq = ?", head).Error)
+	events, err := s.ListEvents(ctx, spaces.EventFilter{}, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, head, events[0].EventSeq())
 }
