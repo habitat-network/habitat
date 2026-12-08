@@ -27,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpserver"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/search"
+	"github.com/habitat-network/habitat/internal/spaces"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/habitat-network/habitat/internal/log"
@@ -167,7 +168,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 		app.SpacesStore,
 		app.Enforcer,
 		app.MCPGatewayStore,
-		app.BlobStore,
+		spaces.NewSpaceBlobs(app.SpacesStore, app.BlobStore),
 		app.HiveDir,
 		app.MCPOrigin,
 		app.OAuthServer.MCPIssuer(),
