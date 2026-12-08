@@ -24,7 +24,7 @@ var (
 	fPdsOauthClientUri     = "pds_oauth_client_uri"
 	fUiDevProxy            = "ui_dev_proxy"
 	fPlcURL                = "plc_url"
-	fInsecureWebhooks      = "insecure_webhooks"
+	fAllowPrivateNets      = "allow_private_networks"
 	fBuiltinApps           = "builtin_app"
 	fBlobBucket            = "blob_bucket"
 	fMeilisearchURL        = "meilisearch_url"
@@ -37,7 +37,6 @@ var (
 	fSearchMinScore        = "search_min_score"
 	fMCPTextOverrides      = "mcp_text_overrides"
 	fLoginHintCookieDomain = "login_hint_cookie_domain"
-	fMCPAllowPrivateNets   = "mcp_allow_private_networks"
 	fMCPGoogleID           = "mcp_google_client_id"
 	fMCPGoogleSecret       = "mcp_google_client_secret"
 	fMCPSlackID            = "mcp_slack_client_id"
@@ -138,9 +137,9 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fPlcURL),
 		},
 		&cli.BoolFlag{
-			Name:    fInsecureWebhooks,
-			Usage:   "Let syncers register notification endpoints (authorizeSpaceSync) at private addresses and over http, and deliver to them. For test beds and local development only: the endpoints come from callers",
-			Sources: getSources(fInsecureWebhooks),
+			Name:    fAllowPrivateNets,
+			Usage:   "Let pear reach loopback and private-network addresses (and syncer notification endpoints over http) on outbound calls to hosts that callers and org admins choose: notification endpoints, MCP servers, and the authorities of spaces hosted elsewhere. Pear refuses these by default. Only allowed with --debug, for test beds and local development",
+			Sources: getSources(fAllowPrivateNets),
 		},
 		&cli.StringFlag{
 			Name:    fUiDevProxy,
@@ -215,11 +214,6 @@ func getFlags() []cli.Flag {
 			Name:    fLoginHintCookieDomain,
 			Usage:   "Parent domain (e.g. habitat.network) to scope the signed-in user's login-hint cookie to, so apps on its subdomains can read it and skip asking for a handle. Must cover --domain. Empty keeps the cookie on pear's own host",
 			Sources: getSources(fLoginHintCookieDomain),
-		},
-		&cli.BoolFlag{
-			Name:    fMCPAllowPrivateNets,
-			Usage:   "Development only: let org MCP servers and their authorization servers live on loopback or private-network addresses, which pear otherwise refuses to connect to.",
-			Sources: getSources(fMCPAllowPrivateNets),
 		},
 		&cli.StringFlag{
 			Name:    fMCPGoogleID,
