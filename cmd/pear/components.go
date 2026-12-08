@@ -282,9 +282,11 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 
 	// A write to a space hosted elsewhere queues a notifyRepoUpdate job for
-	// the space's authority in the write's transaction.
+	// the space's authority in the write's transaction, and a notifyRepoUpdate
+	// from an external writer queues a fetch of its records in its own.
 	spacesStore := spaces.NewStore(
-		database.WithContext(ctx), notifiers, hive, repoupdate.NewQueue(jobQueue),
+		database.WithContext(ctx), notifiers, hive,
+		repoupdate.NewQueue(jobQueue), remotesync.NewQueue(jobQueue),
 	)
 
 	emailResolver := habitat_identity.NewEmailResolver(
@@ -450,15 +452,17 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		return nil, err
 	}
 
-	// External writers (members on their own PDSes) only notifyWrite; the
-	// remote syncer fetches their records from there so subscribe streams
-	// carry them, and wakes the streams as it stores them.
+	// External writers (members on their own PDSes) only notifyRepoUpdate;
+	// the remote syncer works the fetch job each one queues, pulling their
+	// records from there so subscribe streams carry them, and wakes the
+	// streams as it stores them.
 	remoteSync, err := remotesync.New(
 		spacesStore, defaultDir, hive, hostKey, httpx.NewClient(), spaceEvents,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup remote sync: %w", err)
 	}
+	jobs.AddWorker(jobQueue, remoteSync)
 
 	// A repo kept here in a space hosted elsewhere tells that space's authority
 	// when it changes; the authority is reached like any other public host

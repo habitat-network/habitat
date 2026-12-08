@@ -35,3 +35,29 @@ func (noRepoUpdates) QueueRepoUpdate(
 ) error {
 	return nil
 }
+
+// RemoteSyncQueue queues a fetch of an external writer's records: a repo in
+// a space this host is authority for, kept on the writer's own PDS. The
+// [Store] queues one in the transaction that records the writer's new rev
+// ([Store.RegisterRemoteWrite], [Store.ImportWriters]), so a committed rev is
+// never left unfetched: if the job can't be queued, the notification fails
+// and the writer's PDS retries it. package remotesync implements it.
+type RemoteSyncQueue interface {
+	// QueueRemoteSync queues the fetch in tx.
+	QueueRemoteSync(
+		ctx context.Context,
+		tx *gorm.DB,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+	) error
+}
+
+// noRemoteSyncs is the [RemoteSyncQueue] of a store given none: it fetches
+// nothing.
+type noRemoteSyncs struct{}
+
+func (noRemoteSyncs) QueueRemoteSync(
+	context.Context, *gorm.DB, habitat_syntax.SpaceURI, syntax.DID,
+) error {
+	return nil
+}
