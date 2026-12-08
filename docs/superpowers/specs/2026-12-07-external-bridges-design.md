@@ -1,6 +1,6 @@
 # Bridges: external systems into group spaces with mirrored permissions — design
 
-Status: draft for review, 2026-12-07. Nothing is built.
+Status: draft for review, 2026-12-08. Nothing is built.
 
 ## Intent
 
@@ -69,8 +69,12 @@ These make the system a failure even if it otherwise works:
   DID, only for the org's mapped domain.
 - **Credentials today:** `mcpgateway` holds third-party OAuth tokens per
   member for MCP endpoints. No org-level source credential exists.
-- **Jobs today:** no framework. The precedent is the `space_repo_updates`
-  leased outbox and ticker loops in pear's errgroup.
+- **Jobs today:** `internal/jobs` wraps River on pear's own database
+  (Postgres in production, SQLite for development and tests, where River's
+  support is experimental). It has one default queue, `AddWorker`,
+  `Insert` / `InsertTx` on a GORM transaction, and a UI at `/riverui`.
+  `repoupdate` and `notify` already run on it. It does not yet expose named
+  queues or periodic jobs.
 - **Storage:** GORM on Postgres and SQLite, both required. Blobs max 5 MiB.
 
 ## Approaches
@@ -451,10 +455,19 @@ where we differ:
 
 ### Jobs
 
-Use **River** (`github.com/riverqueue/river`), a Go job queue that stores
-jobs in the application's own database. A thin package `internal/jobs` wraps
-it so the rest of pear registers handlers by kind and does not import River
-directly.
+Bridge jobs run on the existing `internal/jobs` queue (River). Each job kind
+is a `river.JobArgs` with a `river.Worker`, registered with `jobs.AddWorker`
+where pear builds its queue, as `repoupdate` and `notify` do. Jobs caused by
+a write (a link record, a membership change) are inserted with
+`Queue.InsertTx` in that write's transaction.
+
+`internal/jobs` needs two small additions, as options on `jobs.New`:
+
+- **Named queues** with their own worker limits: `bridge_access` (permission
+  and identity work) and `bridge_content` (crawl, backfill, prune), so a
+  backfill cannot starve a permission sync or pear's existing jobs on the
+  default queue.
+- **Periodic jobs** (`river.PeriodicJob`), for the scheduler tick.
 
 What River gives us that the design needs:
 
@@ -475,8 +488,13 @@ per connection at a time, access first), which River does not do natively.
 The handler takes a Postgres advisory lock on the connection id and snoozes
 if it is held.
 
-Workers run in pear's errgroup by default. `pear run bridge-worker` runs
-workers alone, so crawling can move to its own process without code changes.
+Scheduling: one periodic job, `bridge.schedule`, runs every minute and
+inserts whatever is due for each connection as a unique job, from the
+cadence and last-run columns in `bridge_connections`. Cadences therefore
+live in our table, per connection, and not in River's static periodic list.
+
+Workers run inside pear with the rest of the queue. Jobs and failures are
+visible in `/riverui`; the admin UI shows the per-connection view.
 
 Onyx, for comparison, uses Celery with a Redis broker: a beat process
 enqueues "check for X" tasks every 15-30 seconds, several worker pools
@@ -484,14 +502,12 @@ enqueues "check for X" tasks every 15-30 seconds, several worker pools
 fences, and Postgres holds attempt rows. We get the same roles from River
 with no broker and no second datastore.
 
-**Database.** River's Postgres driver is the mature one. It also publishes a
-SQLite driver, so this design does not depend on removing SQLite from pear.
-If SQLite is removed (a separate decision and a separate change), the bridge
-gets simpler in three places: one migration set instead of two, advisory
-locks and `SKIP LOCKED` without a fallback, and no dialect branches in the
-engine's queries. While SQLite stays, the builder must confirm the SQLite
-driver supports unique jobs and periodic jobs before relying on them, and
-the per-connection lock needs a table-based fallback.
+**Database.** Production is Postgres. On SQLite (development and tests)
+the per-connection lock has no advisory locks, so it falls back to a
+conditional update on a `locked_until` column in `bridge_connections`; the
+builder may use that one mechanism on both dialects. If SQLite is later
+removed from pear, the bridge needs one migration set instead of two and no
+dialect branches.
 
 Alternatives not chosen: a hand-rolled queue generalising
 `space_repo_updates` (we would rebuild what River has), and Temporal or
@@ -570,7 +586,7 @@ its parent.
 
 Each phase is its own plan.
 
-1. `internal/jobs`, the engine tables, the connector contract, the access
+1. The `internal/jobs` additions, the engine tables, the connector contract, the access
    shapes for `Nobody` / `Members` / `Org`, and a fake in-memory connector
    with tests that prove each invariant.
 2. Identity link records, the derived index, resolution, and the `oidc` and
@@ -583,8 +599,7 @@ Each phase is its own plan.
 ## Left to the builder
 
 - Exact Go type names and package split under `internal/bridge`.
-- How River's transactions are joined to GORM's (`riverdatabasesql` over the
-  same `*sql.DB`), and where River's own migrations sit beside goose.
+- The shape of the named-queue and periodic-job options on `jobs.New`.
 - How `Lifecycle.SetPolicy` is opened up for policy-kind changes.
 - Whether group-owned `memberspace` and `relationspace` spaces are created
   through `spacepolicy.Lifecycle` directly or through a new trusted method on
