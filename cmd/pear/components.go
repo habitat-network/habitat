@@ -424,10 +424,13 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		return nil, fmt.Errorf("setup llm gateway store: %w", err)
 	}
 
+	// XRPC calls pear forwards go to a host named by a DID the caller chose
+	// (a repo's PDS, an Atproto-Proxy service).
 	pdsForwarding := forwarding.NewPDSForwarding(
 		validator,
 		pdsClientFactory,
 		defaultDir,
+		outboundClient,
 	)
 
 	searchConfigStore := searchconfig.NewStore(spacesStore)
@@ -507,6 +510,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if allowPrivate {
 		app.WebhookClient = outboundClient
 	}
+	app.ForwardClient = outboundClient
 	return app, nil
 }
 

@@ -60,6 +60,9 @@ type App struct {
 	// registrations with (and allows http endpoints); nil uses a client that
 	// only reaches public addresses.
 	WebhookClient *http.Client
+	// ForwardClient is the client the Atproto-Proxy service proxy reaches
+	// caller-named services with.
+	ForwardClient *http.Client
 	// BskyAppView is the AppView getProfiles falls back to for Bluesky
 	// profiles; empty uses Bluesky's public one.
 	BskyAppView   string

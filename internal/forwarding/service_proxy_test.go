@@ -17,6 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,7 +44,12 @@ func neverNext(t *testing.T) http.Handler {
 }
 
 func TestServiceProxyNoHeader_CallsNext(t *testing.T) {
-	sp := NewServiceProxy(authntest.NewFailureValidator(), nil, identity.NewMockDirectory())
+	sp := NewServiceProxy(
+		authntest.NewFailureValidator(),
+		nil,
+		identity.NewMockDirectory(),
+		httpx.NewClient(),
+	)
 
 	nextCalled := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +70,7 @@ func TestServiceProxyMalformedHeader_Returns400(t *testing.T) {
 		successValidator(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
+		httpx.NewClient(),
 	)
 
 	w := httptest.NewRecorder()
@@ -96,6 +103,7 @@ func TestServiceProxy_ProtectedMethod_Returns400(t *testing.T) {
 		successValidator(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
+		httpx.NewClient(),
 	)
 
 	for _, method := range []string{
@@ -140,7 +148,7 @@ func proxyTo(
 		DID:      syntax.DID(targetDID),
 		Services: map[string]identity.ServiceEndpoint{"svc": {URL: target.URL}},
 	})
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir)
+	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, "/xrpc/"+nsid, strings.NewReader(`{}`))
@@ -206,6 +214,8 @@ func TestServiceProxy_PassesBackOnlyAllowedHeaders(t *testing.T) {
 	require.Equal(t, "application/json", w.Header().Get("Content-Type"))
 	require.Equal(t, "5", w.Header().Get("Retry-After"))
 	require.Equal(t, "rev1", w.Header().Get("Atproto-Repo-Rev"))
+	require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+	require.Equal(t, "default-src 'none'; sandbox", w.Header().Get("Content-Security-Policy"))
 	require.Empty(t, w.Header().Get("Set-Cookie"))
 	require.Empty(t, w.Header().Get("X-Custom"))
 	require.JSONEq(t, `{"ok":true}`, w.Body.String())
@@ -259,7 +269,12 @@ func TestServiceProxy_UpstreamFailureIsRebuilt(t *testing.T) {
 }
 
 func TestServiceProxyAuthFails_Returns401(t *testing.T) {
-	sp := NewServiceProxy(authntest.NewFailureValidator(), nil, identity.NewMockDirectory())
+	sp := NewServiceProxy(
+		authntest.NewFailureValidator(),
+		nil,
+		identity.NewMockDirectory(),
+		httpx.NewClient(),
+	)
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
@@ -275,6 +290,7 @@ func TestServiceProxyDIDResolutionFails_Returns502(t *testing.T) {
 		successValidator(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
+		httpx.NewClient(),
 	)
 
 	w := httptest.NewRecorder()
@@ -299,6 +315,7 @@ func TestServiceProxyServiceNotFound_Returns400(t *testing.T) {
 		successValidator(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		dir,
+		httpx.NewClient(),
 	)
 
 	w := httptest.NewRecorder()
@@ -332,7 +349,7 @@ func TestServiceProxyIntegration_ForwardsWithServiceAuth(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atproto_labeler": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir)
+	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
@@ -407,7 +424,7 @@ func TestServiceProxyIntegration_DoesNotDuplicateCORSHeaders(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atgrp": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir)
+	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(
@@ -441,7 +458,7 @@ func TestServiceProxyNotHostedCaller_Returns403(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atproto_labeler": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator("did:plc:12345"), h, dir)
+	sp := NewServiceProxy(successValidator("did:plc:12345"), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
