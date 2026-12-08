@@ -214,3 +214,100 @@ func cidString(c cid.Cid) string {
 	}
 	return c.String()
 }
+
+// follower folds a repo's oplog the way a syncer that verifies it does
+// (external/jetstream-spaces, stageOps): from the head it last verified, it
+// pages the log, checks each op against its own index, and checks the last
+// page's commit against the set hash it folded.
+type follower struct {
+	index map[string]cid.Cid
+	hash  spacecommit.LtHash
+	rev   syntax.TID
+}
+
+// follow reads the log after the follower's head, pageSize ops at a time.
+func (f *follower) follow(
+	t *testing.T, s *spaces.Store, space habitat_syntax.SpaceURI, pageSize int,
+) {
+	t.Helper()
+	if f.index == nil {
+		f.index = map[string]cid.Cid{}
+	}
+	cursor := spaces.OpsAfter(f.rev)
+	last := f.rev
+	seen := map[spaces.OpCursor]bool{}
+	for {
+		page, err := s.ListRepoOps(t.Context(), space, alice, cursor, pageSize)
+		require.NoError(t, err)
+		for _, op := range page.Ops {
+			require.Greater(t, op.Rev, f.rev, "an op at or before the verified head")
+			require.GreaterOrEqual(t, op.Rev, last, "ops out of revision order")
+			last = op.Rev
+			path := op.Collection.String() + "/" + op.Rkey.String()
+			current, exists := f.index[path]
+			if op.Prev.Defined() {
+				require.True(t, exists, "%s: replaces a record the index lacks", path)
+				require.Equal(t, current, op.Prev, "%s: prev is not the indexed version", path)
+			} else {
+				require.False(t, exists, "%s: a create of a record the index holds", path)
+			}
+			if exists {
+				f.hash.Remove(spacecommit.RecordElement(op.Collection, op.Rkey, current.String()))
+			}
+			if op.Deletes() {
+				delete(f.index, path)
+				continue
+			}
+			f.hash.Add(spacecommit.RecordElement(op.Collection, op.Rkey, op.Cid.String()))
+			f.index[path] = op.Cid
+		}
+		if len(page.Ops) < pageSize {
+			require.NotNil(t, page.Commit)
+			require.GreaterOrEqual(t, page.Commit.Rev, last.String())
+			require.True(t, page.Commit.Matches(&f.hash), "the folded hash is not the head's")
+			f.rev = syntax.TID(page.Commit.Rev)
+			return
+		}
+		require.False(t, seen[page.Next], "a repeated cursor")
+		seen[page.Next] = true
+		cursor = page.Next
+	}
+}
+
+// A syncer that verifies the oplog op by op stays in step through updates,
+// deletes, a record written again after its delete, batches and writes that
+// change nothing, whatever its page size.
+func TestOplogVerifiesForAFollower(t *testing.T) {
+	for _, pageSize := range []int{1, 2, 3, 100} {
+		s, space := newOplogSpace(t)
+		ctx := t.Context()
+		var f follower
+		step := func(writes ...spaces.Write) {
+			t.Helper()
+			_, err := s.ApplyWrites(ctx, space, alice, writes)
+			require.NoError(t, err)
+		}
+		del := func(rkey syntax.RecordKey) spaces.Write {
+			return spaces.Write{Action: spaces.WriteDelete, Collection: noteCollection, Rkey: rkey}
+		}
+
+		step(putWrite(t, "a", "one"), putWrite(t, "b", "one"), putWrite(t, "c", "one"))
+		f.follow(t, s, space, pageSize)
+		require.Len(t, f.index, 3)
+
+		// Written twice and deleted between two syncs.
+		step(putWrite(t, "a", "two"))
+		step(putWrite(t, "a", "three"), del("b"))
+		// Deleted and written again, in one batch and across two.
+		step(del("c"), putWrite(t, "c", "two"))
+		step(del("a"))
+		step(putWrite(t, "a", "four"), putWrite(t, "d", "one"))
+		// Nothing changes.
+		step(putWrite(t, "d", "one"))
+		f.follow(t, s, space, pageSize)
+		require.Len(t, f.index, 3, "a, c and d")
+
+		// Nothing new.
+		f.follow(t, s, space, pageSize)
+	}
+}
