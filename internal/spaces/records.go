@@ -28,9 +28,13 @@ type spaceRecord struct {
 	// ValueJSON is the record as JSON in the database's native JSON type. The
 	// record's DAG-CBOR block is rebuilt from it when needed (see cbor).
 	ValueJSON datatypes.JSON
-	Rev       syntax.TID `gorm:"uniqueIndex"`
-	Cid       string
-	PrevCid   string // cid of the record's prior version, for the oplog
+	// Rev is the revision of the batch that last wrote the record, which the
+	// other records of that batch share.
+	Rev syntax.TID
+	Cid string
+	// PrevCid is the cid of the record's prior version, which tells the event
+	// log a create from an update.
+	PrevCid string
 	// Seq is the record's latest write's position in the event log. Every
 	// write resets it to 0, pending, and [Store.SequenceEvents] gives it the
 	// next seq once the write has committed.
@@ -51,7 +55,6 @@ type Record struct {
 	Rkey       syntax.RecordKey
 	Value      map[string]any
 	Rev        string
-	Prev       string
 	Cid        cid.Cid
 	UpdatedAt  time.Time
 }

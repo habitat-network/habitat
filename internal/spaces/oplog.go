@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -217,35 +219,149 @@ func (s *Store) RepoSnapshot(
 	return commit, blocks, nil
 }
 
-// ListRepoOps returns a repo's operations within a space after a given
-// revision, ordered by revision ascending, for incremental sync. commit is
-// the repo's current commit, returned with every page as the proposal
-// requires. The head is read inside the same locked transaction as the
-// ops, so on the last page (fewer than limit ops) it is the commit over
-// exactly the state these ops leave the caller at, never a write that
-// landed between the two reads. commit is nil when the repo has never
-// been written.
+// spaceOp is one operation of a repo's log: a record created, updated or
+// deleted. The log is append-only. The ops of one batch share its Rev and are
+// ordered by Idx, so (Rev, Idx) orders a repo's whole log and is what
+// [Store.ListRepoOps] pages by.
+//
+// An op holds no value: the record's current value is in [spaceRecord], and
+// the value of a version since replaced is not kept.
+type spaceOp struct {
+	// SpaceRef holds the parts of Space and is the key
+	SpaceRef habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
+	Repo     syntax.DID                   `gorm:"primaryKey"`
+	Rev      syntax.TID                   `gorm:"primaryKey"`
+	// Idx is the op's position in its batch, from 0.
+	Idx        int `gorm:"primaryKey;autoIncrement:false"`
+	Collection syntax.NSID
+	Rkey       syntax.RecordKey
+	// Cid is the record's CID after the op, empty for a delete.
+	Cid string
+	// Prev is the record's CID before the op, empty for a create.
+	Prev      string
+	CreatedAt time.Time
+}
+
+// Op is one operation of a repo's log, as [Store.ListRepoOps] returns it.
+type Op struct {
+	// Rev is the revision of the batch the op was applied in, and Idx its
+	// position in that batch.
+	Rev        syntax.TID
+	Idx        int
+	Collection syntax.NSID
+	Rkey       syntax.RecordKey
+	// Cid is the record's CID after the op, undefined for a delete.
+	Cid cid.Cid
+	// Prev is the record's CID before the op, undefined for a create.
+	Prev cid.Cid
+	// Value is the record the op wrote. It is nil for a delete, and for a
+	// write whose record has changed since: the log keeps what happened, not
+	// every version, and a later op carries the record's current value.
+	Value map[string]any
+	// Time is when the op was applied.
+	Time time.Time
+}
+
+// Deletes reports whether the op deleted its record.
+func (o Op) Deletes() bool { return !o.Cid.Defined() }
+
+// OpCursor is a position in a repo's log, after which [Store.ListRepoOps]
+// lists. It is "<rev>", after every op of that revision, or "<rev>/<idx>",
+// after one op of it, when a page ended inside a batch. The empty cursor is
+// the start of the log.
+type OpCursor string
+
+// OpsAfter is the position after every op of rev, which is how a syncer that
+// has applied a repo up to rev asks for what followed.
+func OpsAfter(rev syntax.TID) OpCursor { return OpCursor(rev) }
+
+// ParseOpCursor validates a cursor received from a caller. It returns
+// [ErrInvalidCursor] for one [Store.ListRepoOps] could not have issued.
+func ParseOpCursor(raw string) (OpCursor, error) {
+	if raw == "" {
+		return "", nil
+	}
+	rev, idx, partial := strings.Cut(raw, "/")
+	if _, err := syntax.ParseTID(rev); err != nil {
+		return "", ErrInvalidCursor
+	}
+	if partial {
+		// Only the form opCursor writes: no sign, no leading zeros.
+		n, err := strconv.Atoi(idx)
+		if err != nil || n < 0 || strconv.Itoa(n) != idx {
+			return "", ErrInvalidCursor
+		}
+	}
+	return OpCursor(raw), nil
+}
+
+// opCursor is the position after op idx of rev.
+func opCursor(rev syntax.TID, idx int) OpCursor {
+	return OpCursor(rev.String() + "/" + strconv.Itoa(idx))
+}
+
+// parts splits the cursor. partial is false when it covers the whole rev.
+func (c OpCursor) parts() (rev syntax.TID, idx int, partial bool) {
+	r, i, partial := strings.Cut(string(c), "/")
+	if partial {
+		// A cursor that doesn't parse is rejected by ParseOpCursor; one made
+		// here always does.
+		idx, _ = strconv.Atoi(i)
+	}
+	return syntax.TID(r), idx, partial
+}
+
+// Covers reports whether a consumer at this cursor has every op up to and
+// including those of rev, so it has nothing to fetch from a repo whose head
+// is rev.
+func (c OpCursor) Covers(rev syntax.TID) bool {
+	at, _, partial := c.parts()
+	return at > rev || (at == rev && !partial)
+}
+
+// OpsPage is one page of a repo's log.
+type OpsPage struct {
+	Ops []Op
+	// Next is the position after the last op of the page, to pass back for
+	// the page after it. It is empty when the page is.
+	Next OpCursor
+	// Commit is the repo's current commit, or nil when the repo has never
+	// been written.
+	Commit *spacecommit.Commit
+}
+
+// ListRepoOps returns a page of a repo's operations within a space after a
+// position in its log, oldest first, for incremental sync. A page of fewer
+// than limit ops is the last. The page's commit is the repo's current
+// commit, returned with every page as the proposal requires. The head is
+// read inside the same locked transaction as the ops, so on the last page it
+// is the commit over exactly the state these ops leave the caller at, never
+// a write that landed between the two reads.
+//
+// A position past the repo's head is [ErrRevTooFar].
 func (s *Store) ListRepoOps(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
 	repo syntax.DID,
-	since string,
+	after OpCursor,
 	limit int,
-) (records []Record, commit *spacecommit.Commit, err error) {
+) (_ OpsPage, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.ListRepoOps", trace.WithAttributes(
 		telemetry.Space(uri),
 		telemetry.Repo(repo),
-		attribute.String("habitat.since", since),
+		attribute.String("habitat.since", string(after)),
 		attribute.Int("habitat.limit", limit),
 	))
 	defer func() { telemetry.End(span, err) }()
 	if limit <= 0 {
 		limit = 100
 	}
+	afterRev, afterIdx, partial := after.parts()
 	var headRev syntax.TID
 	var headHash []byte
 	var headFound bool
-	var rows []spaceRecord
+	var rows []spaceOp
+	current := map[recordKey]spaceRecord{}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockRepo(tx, uri, repo); err != nil {
 			return err
@@ -256,67 +372,118 @@ func (s *Store) ListRepoOps(
 			return fmt.Errorf("repo head: %w", err)
 		}
 		headRev, headHash, headFound = rev, h.Sum(), found
-		if since != "" && found && since > string(rev) {
+		if found && afterRev > rev {
 			return ErrRevTooFar
 		}
 
-		query := tx.Unscoped().
-			Model(&spaceRecord{}).
-			Scopes(habitat_syntax.InSpace(uri)).
-			Where("repo = ?", repo)
-		if since != "" {
-			query = query.Where("rev > ?", since)
+		query := tx.Scopes(habitat_syntax.InSpace(uri)).Where("repo = ?", repo)
+		switch {
+		case partial:
+			query = query.Where("rev > ? OR (rev = ? AND idx > ?)", afterRev, afterRev, afterIdx)
+		case afterRev != "":
+			query = query.Where("rev > ?", afterRev)
 		}
-		return query.Order("rev ASC").Limit(limit).Find(&rows).Error
+		// One more than the page, to tell whether it ends inside a batch.
+		if err := query.Order("rev ASC, idx ASC").Limit(limit + 1).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		// The records the page's ops wrote, as they are now, for the values.
+		var keys [][]any
+		for _, row := range rows[:min(limit, len(rows))] {
+			if row.Cid != "" {
+				keys = append(keys, []any{row.Collection, row.Rkey})
+			}
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		var records []spaceRecord
+		if err := tx.Scopes(habitat_syntax.InSpace(uri)).
+			Where("repo = ? AND (collection, rkey) IN ?", repo, keys).
+			Find(&records).Error; err != nil {
+			return err
+		}
+		for _, r := range records {
+			current[recordKey{r.Collection, r.Rkey}] = r
+		}
+		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("list repo ops: %w", err)
+		return OpsPage{}, fmt.Errorf("list repo ops: %w", err)
+	}
+
+	var page OpsPage
+	if headFound {
+		page.Commit = new(spacecommit.New(uri, repo, headRev.String(), headHash))
+	}
+	// The rev of the op after the page, if there is one: when it is the last
+	// op's rev too, the page ends inside a batch.
+	var following syntax.TID
+	if len(rows) > limit {
+		following = rows[limit].Rev
+		rows = rows[:limit]
 	}
 	span.SetAttributes(
 		attribute.Int("habitat.ops", len(rows)),
 		attribute.String("habitat.head_rev", headRev.String()),
 	)
-
-	records = make([]Record, len(rows))
+	if len(rows) == 0 {
+		return page, nil
+	}
+	page.Ops = make([]Op, len(rows))
 	for i, row := range rows {
-		value, err := row.decode()
-		if err != nil {
-			return nil, nil, err
+		op := Op{
+			Rev:        row.Rev,
+			Idx:        row.Idx,
+			Collection: row.Collection,
+			Rkey:       row.Rkey,
+			Time:       row.CreatedAt,
 		}
-		if row.DeletedAt.Valid {
-			records[i] = Record{
-				Owner:      row.Repo,
-				Collection: row.Collection,
-				Rkey:       row.Rkey,
-				Rev:        string(row.Rev),
-				Prev:       row.PrevCid,
-				UpdatedAt:  row.DeletedAt.Time,
-				// empty cid and value
-			}
-		} else {
-			records[i] = Record{
-				Owner:      row.Repo,
-				Collection: row.Collection,
-				Rkey:       row.Rkey,
-				Value:      value,
-				Rev:        string(row.Rev),
-				Prev:       row.PrevCid,
-				UpdatedAt:  row.UpdatedAt,
-				Cid:        cid.MustParse(row.Cid),
+		if op.Cid, err = parseOptionalCid(row.Cid); err != nil {
+			return OpsPage{}, fmt.Errorf("op %s/%d cid: %w", row.Rev, row.Idx, err)
+		}
+		if op.Prev, err = parseOptionalCid(row.Prev); err != nil {
+			return OpsPage{}, fmt.Errorf("op %s/%d prev: %w", row.Rev, row.Idx, err)
+		}
+		// Only the version the record still holds has a value to give.
+		if r, ok := current[recordKey{row.Collection, row.Rkey}]; ok && r.Cid == row.Cid {
+			if op.Value, err = r.decode(); err != nil {
+				return OpsPage{}, fmt.Errorf("op %s/%d value: %w", row.Rev, row.Idx, err)
 			}
 		}
+		page.Ops[i] = op
 	}
-	if headFound {
-		commit = new(spacecommit.New(uri, repo, headRev.String(), headHash))
+	last := rows[len(rows)-1]
+	page.Next = OpsAfter(last.Rev)
+	if following == last.Rev {
+		page.Next = opCursor(last.Rev, last.Idx)
 	}
-	return records, commit, nil
+	return page, nil
+}
+
+// recordKey names a record within a repo.
+type recordKey struct {
+	collection syntax.NSID
+	rkey       syntax.RecordKey
+}
+
+// parseOptionalCid parses a stored CID, where the empty string is none.
+func parseOptionalCid(raw string) (cid.Cid, error) {
+	if raw == "" {
+		return cid.Undef, nil
+	}
+	return cid.Parse(raw)
 }
 
 // ListRepoHeads returns the latest oplog revision of every repo with local
 // records, across all spaces, read from the oplog: a deletion counts as
 // a revision, so a repo whose records were all deleted is still listed at
 // the revision of its last deletion. Consumers of [Store.ListRepoOps]
-// compare it with their own cursor to find repos they are behind on.
+// compare it with their own cursor (see [OpCursor.Covers]) to find repos
+// they are behind on.
 func (s *Store) ListRepoHeads(ctx context.Context) (_ []RepoHead, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.ListRepoHeads")
 	defer func() { telemetry.End(span, err) }()
@@ -325,8 +492,7 @@ func (s *Store) ListRepoHeads(ctx context.Context) (_ []RepoHead, err error) {
 		Repo                         syntax.DID
 		Rev                          syntax.TID
 	}
-	// Unscoped, so deleted records' tombstones count towards the head.
-	if err := s.db.WithContext(ctx).Unscoped().Model(&spaceRecord{}).
+	if err := s.db.WithContext(ctx).Model(&spaceOp{}).
 		Select("space_owner, space_type, space_skey, repo, MAX(rev) AS rev").
 		Group("space_owner, space_type, space_skey, repo").
 		Scan(&rows).Error; err != nil {

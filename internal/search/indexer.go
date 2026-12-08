@@ -13,7 +13,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -26,9 +25,9 @@ type RepoSource interface {
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
 		repo syntax.DID,
-		since string,
+		after spaces.OpCursor,
 		limit int,
-	) ([]spaces.Record, *spacecommit.Commit, error)
+	) (spaces.OpsPage, error)
 	ListRepoHeads(ctx context.Context) ([]spaces.RepoHead, error)
 	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceString) (bool, error)
 	GetRecord(
@@ -456,9 +455,9 @@ func (x *Indexer) staleWork(
 		space habitat_syntax.SpaceURI
 		repo  syntax.DID
 	}
-	indexed := make(map[repoKey]string, len(cursors))
+	indexed := make(map[repoKey]spaces.OpCursor, len(cursors))
 	for _, c := range cursors {
-		indexed[repoKey{c.Space, c.Repo}] = c.Rev
+		indexed[repoKey{c.Space, c.Repo}] = spaces.OpCursor(c.Rev)
 	}
 	// A deleted space's records stay behind as tombstones, so its repos still
 	// have heads. Skip those, and delete the space if it was indexed.
@@ -477,7 +476,7 @@ func (x *Indexer) staleWork(
 	}
 	var stale []job
 	for _, h := range heads {
-		if indexed[repoKey{h.Space, h.Repo}] >= h.Rev.String() {
+		if indexed[repoKey{h.Space, h.Repo}].Covers(h.Rev) {
 			continue
 		}
 		ok, err := spaceExists(h.Space)
@@ -515,15 +514,17 @@ func (x *Indexer) indexRepo(
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 ) error {
-	cursor, err := x.index.Cursor(ctx, space, repo)
+	stored, err := x.index.Cursor(ctx, space, repo)
 	if err != nil {
 		return err
 	}
+	// Positions the indexer saved itself, so they are taken as they are.
+	cursor := spaces.OpCursor(stored)
 	// Loaded on the first page with documents, and again after a page that
 	// changes it.
 	var access *Access
 	for {
-		ops, _, err := source.ListRepoOps(ctx, space, repo, cursor, opsPageSize)
+		page, err := source.ListRepoOps(ctx, space, repo, cursor, opsPageSize)
 		if errors.Is(err, spaces.ErrRevTooFar) {
 			// The cursor is ahead of the repo, which happens when a space is
 			// deleted and recreated with the same URI. Start the repo over.
@@ -533,6 +534,7 @@ func (x *Indexer) indexRepo(
 		if err != nil {
 			return err
 		}
+		ops := page.Ops
 		if len(ops) == 0 {
 			return nil
 		}
@@ -556,10 +558,10 @@ func (x *Indexer) indexRepo(
 		}
 		// Save the cursor only after the index write, so a crash in between
 		// replays the page rather than skipping it.
-		cursor = ops[len(ops)-1].Rev
+		cursor = page.Next
 		if err := x.index.SetCursor(
 			ctx,
-			RepoCursor{Space: space, Repo: repo, Rev: cursor},
+			RepoCursor{Space: space, Repo: repo, Rev: string(cursor)},
 		); err != nil {
 			return err
 		}
@@ -626,7 +628,7 @@ func spaceAccess(
 }
 
 // changesAccess reports whether ops write a permission record.
-func changesAccess(ops []spaces.Record) bool {
+func changesAccess(ops []spaces.Op) bool {
 	for _, op := range ops {
 		if accessCollections[op.Collection] {
 			return true
@@ -636,7 +638,7 @@ func changesAccess(ops []spaces.Record) bool {
 }
 
 // hasDocuments reports whether ops write a record that gets indexed.
-func hasDocuments(ops []spaces.Record) bool {
+func hasDocuments(ops []spaces.Op) bool {
 	for _, op := range ops {
 		if op.Value != nil && !habitat_syntax.ReservedCollections.Contains(op.Collection) {
 			return true
@@ -646,24 +648,35 @@ func hasDocuments(ops []spaces.Record) bool {
 }
 
 // apply writes one page of ops to the index, each document readable per
-// access. The oplog holds one op per record, its latest state, so a page
-// never touches a record twice.
+// access. The oplog holds every op, so a page can touch a record more than
+// once: only the record's last op in the page is applied. An op that wrote a
+// version since replaced has no value and is skipped, since the op that
+// replaced it, in this page or a later one, carries the record's state.
 func (x *Indexer) apply(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
-	ops []spaces.Record,
+	ops []spaces.Op,
 	access *Access,
 ) error {
+	last := map[habitat_syntax.SpaceRecordURI]int{}
+	for i, op := range ops {
+		if op.Deletes() || op.Value != nil {
+			last[habitat_syntax.ConstructSpaceRecordURI(space, repo, op.Collection, op.Rkey)] = i
+		}
+	}
 	var docs []Document
 	var deleted []habitat_syntax.SpaceRecordURI
 	// revs are the revisions written, by operation, for the lag metric.
-	revs := map[string][]string{}
-	for _, op := range ops {
+	revs := map[string][]syntax.TID{}
+	for i, op := range ops {
 		if habitat_syntax.ReservedCollections.Contains(op.Collection) {
 			continue
 		}
 		uri := habitat_syntax.ConstructSpaceRecordURI(space, repo, op.Collection, op.Rkey)
+		if at, ok := last[uri]; !ok || at != i {
+			continue
+		}
 		doc, ok := x.document(ctx, uri, op, access)
 		if !ok {
 			deleted = append(deleted, uri)
@@ -686,9 +699,7 @@ func (x *Indexer) apply(
 		for _, rev := range rs {
 			// A record is searchable once its page is written, so its lag is
 			// from its revision's timestamp to now.
-			if tid, err := syntax.ParseTID(rev); err == nil {
-				m.indexLag.Record(ctx, secondsSince(tid.Time()), set)
-			}
+			m.indexLag.Record(ctx, secondsSince(rev.Time()), set)
 		}
 	}
 	slog.DebugContext(ctx, "search: indexed repo page",
@@ -703,15 +714,14 @@ func (x *Indexer) apply(
 func (x *Indexer) document(
 	ctx context.Context,
 	uri habitat_syntax.SpaceRecordURI,
-	op spaces.Record,
+	op spaces.Op,
 	access *Access,
 ) (Document, bool) {
 	ctx, span := tracer.Start(ctx, "search.indexer document", trace.WithAttributes(
-		append(telemetry.Record(uri), telemetry.Rev(op.Rev))...,
+		append(telemetry.Record(uri), telemetry.Rev(op.Rev.String()))...,
 	))
 	defer span.End()
-	if op.Value == nil {
-		// A tombstone: the record was deleted.
+	if op.Deletes() {
 		span.SetAttributes(operationKey.String("delete"))
 		return Document{}, false
 	}
@@ -736,7 +746,7 @@ func (x *Indexer) document(
 		Space:      uri.SpaceURI(),
 		Repo:       repo,
 		Collection: op.Collection,
-		Rev:        syntax.TID(op.Rev),
+		Rev:        op.Rev,
 		Text:       text,
 		Blobs:      blobs,
 		// Collections will choose these through their search config; until

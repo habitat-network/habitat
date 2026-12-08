@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
+	"github.com/ipfs/go-cid"
 )
 
 func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
@@ -50,13 +52,25 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		limit = 100
 	}
 
-	// The cursor is the rev of the last op on the previous page, and takes
-	// precedence over since (the caller's sync position) as the lexicon says.
-	since := params.Since
+	// The cursor is the position after the last op of the previous page, and
+	// takes precedence over since (the caller's sync position) as the
+	// lexicon says.
+	var after spaces.OpCursor
 	if params.Cursor != "" {
-		since = params.Cursor
+		after, err = spaces.ParseOpCursor(params.Cursor)
+		if err != nil {
+			httpx.WriteError(ctx, w, "InvalidCursor", "invalid cursor", http.StatusBadRequest)
+			return
+		}
+	} else if params.Since != "" {
+		since, err := syntax.ParseTID(params.Since)
+		if err != nil {
+			httpx.WriteInvalidRequest(ctx, w, "since is not a revision", err)
+			return
+		}
+		after = spaces.OpsAfter(since)
 	}
-	records, commit, err := p.spacesStore.ListRepoOps(ctx, spaceURI, repoDID, since, limit)
+	page, err := p.spacesStore.ListRepoOps(ctx, spaceURI, repoDID, after, limit)
 	if errors.Is(err, spaces.ErrRevTooFar) {
 		httpx.WriteError(ctx, w, "RevNotFound",
 			"since revision is ahead of the repo head", http.StatusBadRequest)
@@ -68,12 +82,12 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 	}
 	// The lexicon requires the commit on every page, so a repo with none
 	// does not exist as far as sync is concerned.
-	if commit == nil {
+	if page.Commit == nil {
 		httpx.WriteRepoNotFound(ctx, w, spaces.ErrRepoNotFound)
 		return
 	}
 	// Every page carries the current commit, so every page carries its MAC.
-	if err := mac.setCommit(w, *commit); err != nil {
+	if err := mac.setCommit(w, *page.Commit); err != nil {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
@@ -81,45 +95,38 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 	// full one may not be, and if it happens to end on the head the next,
 	// empty page ends the listing.
 	var cursor string
-	if len(records) == limit {
-		cursor = records[len(records)-1].Rev
+	if len(page.Ops) == limit {
+		cursor = string(page.Next)
 	}
 
-	ops := make([]comatproto.ComAtprotoSpaceListRepoOpsOpEntry, len(records))
-	for i, rec := range records {
+	ops := make([]comatproto.ComAtprotoSpaceListRepoOpsOpEntry, len(page.Ops))
+	for i, op := range page.Ops {
 		ops[i] = comatproto.ComAtprotoSpaceListRepoOpsOpEntry{
-			Rev:        rec.Rev,
-			Collection: rec.Collection.String(),
-			Rkey:       rec.Rkey.String(),
-			Prev:       opPrev(rec),
-			Cid:        opCid(rec),
+			Rev:        op.Rev.String(),
+			Collection: op.Collection.String(),
+			Rkey:       op.Rkey.String(),
+			Prev:       cidOrNull(op.Prev),
+			Cid:        cidOrNull(op.Cid),
 		}
-		// A delete has no value, which is left out rather than null.
-		if !params.ExcludeValues && rec.Value != nil {
-			ops[i].Value = rec.Value
+		// Left out, rather than null, for a delete and for a write whose
+		// record has changed since.
+		if !params.ExcludeValues && op.Value != nil {
+			ops[i].Value = op.Value
 		}
 	}
 	output := comatproto.ComAtprotoSpaceListRepoOpsOutput{
 		Ops:    ops,
 		Cursor: cursor,
-		Commit: commit.ToXRPC(),
+		Commit: page.Commit.ToXRPC(),
 	}
 	httpx.WriteJSON(r.Context(), w, http.StatusOK, output)
 }
 
-// opPrev is an op's previous cid, or nil (encoded as null, as the lexicon
-// requires) for a create, which has none.
-func opPrev(rec spaces.Record) *string {
-	if rec.Prev == "" {
+// cidOrNull is c, or nil (encoded as null, as the lexicon requires) when it
+// is undefined: an op's cid for a delete, and its prev for a create.
+func cidOrNull(c cid.Cid) *string {
+	if !c.Defined() {
 		return nil
 	}
-	return &rec.Prev
-}
-
-// opCid is an op's cid, or nil (encoded as null) for a delete.
-func opCid(rec spaces.Record) *string {
-	if !rec.Cid.Defined() {
-		return nil
-	}
-	return new(rec.Cid.String())
+	return new(c.String())
 }

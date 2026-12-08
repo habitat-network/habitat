@@ -268,6 +268,12 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 			Delete(&spaceRecord{}).Error; err != nil {
 			return err
 		}
+		// And the repos' logs: a space recreated at this URI starts new ones.
+		if err := tx.
+			Scopes(habitat_syntax.InSpace(uri)).
+			Delete(&spaceOp{}).Error; err != nil {
+			return err
+		}
 		// And the blob references those records held.
 		if err := tx.
 			Scopes(habitat_syntax.InSpace(uri)).

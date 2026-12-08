@@ -14,10 +14,11 @@
 // MAC-authenticated commit at the head of the oplog before any of them is
 // stored.
 //
-// The oplog may be compacted (pear's keeps only each record's latest op), so
-// it can't be replayed from its start. A writer fetched for the first time,
-// or whose ops don't add up, is instead read whole with
-// com.atproto.space.getRepo, and followed through its oplog from there.
+// A host may truncate its oplog (pear's starts at each record's latest op as
+// of when it began keeping one), so it can't be replayed from its start. A
+// writer fetched for the first time, or whose ops don't add up, is instead
+// read whole with com.atproto.space.getRepo, and followed through its oplog
+// from there.
 package remotesync
 
 import (
@@ -362,6 +363,12 @@ type repoReader struct {
 // op's prev is the version it replaced, which state holds only if it is the
 // repo's state at since: a compacted oplog read from further back doesn't
 // add up.
+//
+// Pages after the first are asked for by the cursor the page before gave,
+// which may point inside a revision, where since could only skip the rest of
+// it. An op that wrote a version since replaced comes without its value: it
+// is folded into the state but not returned, and the op that replaced it is
+// returned as replacing what the skipped op did.
 func (r *repoReader) fetch(
 	ctx context.Context,
 	since syntax.TID,
@@ -369,8 +376,17 @@ func (r *repoReader) fetch(
 ) (spaces.RemoteSync, error) {
 	result := spaces.RemoteSync{Rev: since, State: state}
 	var head *spacecommit.Commit
+	// skipped maps a record whose last op read had no value to the version
+	// before the first such op: what the next op with a value replaces, as
+	// far as what is stored here goes.
+	type recordKey struct {
+		collection syntax.NSID
+		rkey       syntax.RecordKey
+	}
+	skipped := map[recordKey]string{}
+	cursor, fetched := "", 0
 	for {
-		page, commit, err := r.listRepoOps(ctx, result.Rev)
+		page, commit, err := r.listRepoOps(ctx, since, cursor)
 		if err != nil {
 			return spaces.RemoteSync{}, err
 		}
@@ -385,10 +401,23 @@ func (r *repoReader) fetch(
 			if op.Cid != "" {
 				result.State.Add(spacecommit.RecordElement(op.Collection, op.Rkey, op.Cid))
 			}
-			result.Ops = append(result.Ops, op)
 			result.Rev = op.Rev
+			key := recordKey{op.Collection, op.Rkey}
+			before, replaced := skipped[key]
+			if op.Cid != "" && op.Value == nil {
+				if !replaced {
+					skipped[key] = op.Prev
+				}
+				continue
+			}
+			if replaced {
+				op.Prev = before
+				delete(skipped, key)
+			}
+			result.Ops = append(result.Ops, op)
 		}
-		if len(result.Ops) > maxOps {
+		fetched += len(page.Ops)
+		if fetched > maxOps {
 			return spaces.RemoteSync{}, fmt.Errorf("more than %d ops to fetch", maxOps)
 		}
 		if commit != nil {
@@ -397,6 +426,12 @@ func (r *repoReader) fetch(
 		if page.Cursor == "" || len(page.Ops) == 0 {
 			break
 		}
+		cursor = page.Cursor
+	}
+	if len(skipped) > 0 {
+		// A version said to be replaced, with no op that replaces it.
+		return spaces.RemoteSync{}, fmt.Errorf(
+			"%w: %d records have no current value", ErrInvalidOps, len(skipped))
 	}
 	if head == nil {
 		// The oplog's head was never reached: the repo has no commit yet.
@@ -411,16 +446,21 @@ func (r *repoReader) fetch(
 	return result, nil
 }
 
-// listRepoOps reads one page of ops after since, returning the commit when
-// the page reaches the oplog's head, authenticated by the page's MAC.
+// listRepoOps reads one page of ops after since, or after cursor when a
+// page before gave one, returning the commit when the page reaches the
+// oplog's head, authenticated by the page's MAC.
 func (r *repoReader) listRepoOps(
 	ctx context.Context,
 	since syntax.TID,
+	cursor string,
 ) (comatproto.ComAtprotoSpaceListRepoOpsOutput, *spacecommit.Commit, error) {
 	var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 	q := url.Values{"limit": {strconv.Itoa(pageSize)}}
 	if since != "" {
 		q.Set("since", since.String())
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
 	}
 	resp, keyShare, secret, err := r.do(ctx, listRepoOps, q, "application/json")
 	if err != nil {
@@ -552,7 +592,10 @@ func remoteOp(entry comatproto.ComAtprotoSpaceListRepoOpsOpEntry) (spaces.Remote
 		return op, nil
 	}
 	if entry.Value == nil {
-		return spaces.RemoteOp{}, fmt.Errorf("op %s/%s has no value", collection, rkey)
+		// The record has changed since: the op names the version it wrote,
+		// which the commit covers, but that version is no longer served.
+		op.Cid = *entry.Cid
+		return op, nil
 	}
 	raw, err := json.Marshal(entry.Value)
 	if err != nil {

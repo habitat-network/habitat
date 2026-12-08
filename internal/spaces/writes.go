@@ -95,9 +95,9 @@ func (s *Store) DeleteRecord(
 // repo atomically: either every write lands or none does. results is
 // parallel to writes. A create of an existing record fails with
 // [ErrRecordAlreadyExists]; an update or delete of a missing one fails with
-// [ErrRecordNotFound]; a put creates or updates, whichever applies. Each
-// write is assigned its own revision, except one that leaves its record
-// unchanged, and the repo's syncers are notified once, with the final head.
+// [ErrRecordNotFound]; a put creates or updates, whichever applies. The
+// batch is one revision of the repo, with one op per write that changes its
+// record, and the repo's syncers are notified once, with the new head.
 //
 // The same call writes a repo in a space whose authority is another host.
 // This store then keeps the repo, its commit and its operation log as it
@@ -173,28 +173,36 @@ func (s *Store) applyWrites(
 			return err
 		}
 		span.SetAttributes(attribute.Int("habitat.writes", len(writes)))
-		h, last, err := loadRepoHashForWrite(tx, spaceURI, repo)
+		h, head, err := loadRepoHashForWrite(tx, spaceURI, repo)
 		if err != nil {
 			return fmt.Errorf("failed to load repo hash: %w", err)
 		}
+		// The batch is one revision of the repo, which sorts after its head
+		// whichever instance's clock minted that. Its ops are numbered in
+		// the order they apply.
+		rev := revAfter(s.clock, head)
 		results = make([]WriteResult, len(writes))
+		ops := 0
 		for i, w := range writes {
-			// Each rev sorts after the repo's head and the write before it,
-			// whichever instance's clock minted those.
-			rev := revAfter(s.clock, last)
-			last = rev
-			var changed bool
-			results[i], changed, err = applyWrite(tx, spaceURI, repo, rev, w, &h)
+			var op *spaceOp
+			results[i], op, err = s.applyWrite(tx, spaceURI, repo, rev, w, &h)
 			if err != nil {
 				return err
 			}
-			if changed {
-				headRev = rev
+			if op == nil {
+				continue
+			}
+			op.Idx = ops
+			ops++
+			if err := tx.Create(op).Error; err != nil {
+				return fmt.Errorf("log op: %w", err)
 			}
 		}
-		if headRev == "" {
+		if ops == 0 {
+			// Nothing changed, so the repo takes no revision.
 			return nil
 		}
+		headRev = rev
 		headHash = h.Sum()
 		// The batch is one revision of the space, however many records it wrote.
 		if remote {
@@ -242,19 +250,20 @@ func (s *Store) applyWrites(
 // applyWrite applies one write of a batch at rev and folds it into the repo's
 // LtHash h. A put is resolved here, against the record as the batch has left
 // it so far: it creates the record if there is none and updates it otherwise.
-// changed is false for a write that leaves the record as it was, an update or
-// put of the value it already holds, which takes no revision.
-func applyWrite(
+// It returns the op to log, or nil for a write that leaves the record as it
+// was, an update or put of the value it already holds, which is no op.
+func (s *Store) applyWrite(
 	tx *gorm.DB,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	rev syntax.TID,
 	w Write,
 	h *spacecommit.LtHash,
-) (_ WriteResult, changed bool, _ error) {
+) (WriteResult, *spaceOp, error) {
 	rkey := w.Rkey
 	if rkey == "" && (w.Action == WriteCreate || w.Action == WritePut) {
-		rkey = syntax.RecordKey(rev)
+		// Its own TID, not the rev, which the batch's other writes share.
+		rkey = syntax.RecordKey(s.clock.Next())
 	}
 	uri := habitat_syntax.ConstructSpaceRecordURI(space, repo, w.Collection, rkey)
 	var existing spaceRecord
@@ -263,26 +272,34 @@ func applyWrite(
 		Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
 		First(&existing).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return WriteResult{}, false, fmt.Errorf("failed to get existing record: %w", err)
+		return WriteResult{}, nil, fmt.Errorf("failed to get existing record: %w", err)
 	}
 	exists := err == nil
 	if w.SwapCID != "" && (!exists || existing.Cid != w.SwapCID) {
-		return WriteResult{}, false, fmt.Errorf("%s: %w", uri, ErrRecordChanged)
+		return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordChanged)
+	}
+	op := &spaceOp{
+		SpaceRef:   habitat_syntax.ToModel(space),
+		Repo:       repo,
+		Rev:        rev,
+		Collection: w.Collection,
+		Rkey:       rkey,
+		Prev:       existing.Cid,
 	}
 
 	switch w.Action {
 	case WriteCreate:
 		if exists {
-			return WriteResult{}, false, fmt.Errorf("%s: %w", uri, ErrRecordAlreadyExists)
+			return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordAlreadyExists)
 		}
 	case WriteUpdate:
 		if !exists {
-			return WriteResult{}, false, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
+			return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
 		}
 	case WritePut:
 	case WriteDelete:
 		if !exists {
-			return WriteResult{}, false, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
+			return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
 		}
 		if err := tx.Model(&spaceRecord{}).
 			Scopes(habitat_syntax.InSpace(space)).
@@ -293,23 +310,23 @@ func applyWrite(
 				"prev_cid":   existing.Cid,
 				"seq":        0,
 			}).Error; err != nil {
-			return WriteResult{}, false, fmt.Errorf("delete record: %w", err)
+			return WriteResult{}, nil, fmt.Errorf("delete record: %w", err)
 		}
 		h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
 		// A deleted record no longer authorizes reads of the blobs it referenced.
 		if err := setBlobRefs(tx, space, repo, w.Collection, rkey, nil); err != nil {
-			return WriteResult{}, false, err
+			return WriteResult{}, nil, err
 		}
-		return WriteResult{URI: uri}, true, nil
+		return WriteResult{URI: uri}, op, nil
 	default:
-		return WriteResult{}, false, fmt.Errorf("unknown write action %q", w.Action)
+		return WriteResult{}, nil, fmt.Errorf("unknown write action %q", w.Action)
 	}
 
 	newCid := w.Value.cid
 	result := WriteResult{URI: uri, Cid: &newCid}
 	if exists {
 		if existing.Cid == newCid.String() {
-			return result, false, nil
+			return result, nil, nil
 		}
 		h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
 	}
@@ -324,12 +341,13 @@ func applyWrite(
 		PrevCid:    existing.Cid,
 		Cid:        newCid.String(),
 	}).Error; err != nil {
-		return WriteResult{}, false, fmt.Errorf("failed to save record: %w", err)
+		return WriteResult{}, nil, fmt.Errorf("failed to save record: %w", err)
 	}
 	// Clear this record's prior blob references and set them to exactly what
 	// its new value references.
 	if err := setBlobRefs(tx, space, repo, w.Collection, rkey, w.Value.blobs); err != nil {
-		return WriteResult{}, false, err
+		return WriteResult{}, nil, err
 	}
-	return result, true, nil
+	op.Cid = newCid.String()
+	return result, op, nil
 }

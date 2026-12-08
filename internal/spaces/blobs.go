@@ -230,7 +230,8 @@ func setBlobRefs(
 // more than once.
 func BackfillBlobRefs(tx *gorm.DB) error {
 	// spaceRecord has a composite primary key, which FindInBatches can't page
-	// by, so page by rev, which is unique per record.
+	// by, so page by rev. This runs as a migration from before the oplog,
+	// when every write took its own rev and the column was unique.
 	const batchSize = 500
 	var after syntax.TID
 	for {

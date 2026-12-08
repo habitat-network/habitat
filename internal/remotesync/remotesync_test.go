@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,9 +71,13 @@ type fakePDS struct {
 	current map[syntax.RecordKey]string
 	// badMAC serves a commit MAC under the wrong secret.
 	badMAC bool
-	// compact serves only each record's latest op, as pear's oplog keeps
-	// it: an op's prev may name a version that was never served.
+	// compact serves only each record's latest op, as a truncated oplog
+	// does: an op's prev may name a version that was never served.
 	compact bool
+	// full serves every op, as pear's oplog does: one that wrote a version
+	// since replaced comes without its value, and a page's cursor is a
+	// position that since can't express.
+	full bool
 }
 
 func newFakePDS(t *testing.T, space habitat_syntax.SpaceURI, orgKey atcrypto.PublicKey) *fakePDS {
@@ -185,14 +190,26 @@ func (p *fakePDS) listRepoOps(
 ) {
 	t := p.t
 	since := syntax.TID(r.URL.Query().Get("since"))
+	// The full oplog's cursor is how many ops the caller has read.
+	skip := 0
+	if cursor := r.URL.Query().Get("cursor"); p.full && cursor != "" {
+		var err error
+		skip, err = strconv.Atoi(strings.TrimPrefix(cursor, "read:"))
+		require.NoError(t, err, "cursor %q", cursor)
+		since = ""
+	} else if cursor != "" {
+		// Otherwise the cursor is the last rev read. It wins over since.
+		since = syntax.TID(cursor)
+	}
 	latest := map[syntax.RecordKey]syntax.TID{}
 	for _, op := range p.ops {
 		latest[op.rkey] = op.rev
 	}
 	var page []comatproto.ComAtprotoSpaceListRepoOpsOpEntry
 	rest := 0
-	for _, op := range p.ops {
-		if op.rev <= since || (p.compact && latest[op.rkey] != op.rev) {
+	read := 0
+	for i, op := range p.ops {
+		if i < skip || op.rev <= since || (p.compact && latest[op.rkey] != op.rev) {
 			continue
 		}
 		if len(page) == p.pageSize {
@@ -210,17 +227,21 @@ func (p *fakePDS) listRepoOps(
 		if op.prev != "" {
 			entry.Prev = new(op.prev)
 		}
-		if op.value != nil {
+		if op.value != nil && (!p.full || latest[op.rkey] == op.rev) {
 			entry.Value = op.value
 			if op.badValue {
 				entry.Value = map[string]any{"$type": noteNSID.String(), "text": "forged"}
 			}
 		}
 		page = append(page, entry)
+		read = i + 1
 	}
 	out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: page}
 	if len(page) > 0 {
 		out.Cursor = page[len(page)-1].Rev
+		if p.full {
+			out.Cursor = "read:" + strconv.Itoa(read)
+		}
 	}
 	if len(p.ops) > 0 {
 		rev, data := p.head()
@@ -668,4 +689,37 @@ func TestSyncerPublicClientRefusesPrivateAddress(t *testing.T) {
 		env.syncer.Sync(t.Context(), env.space, member), httpx.ErrNonPublicAddress)
 	require.Zero(t, requests.Load())
 	require.Zero(t, env.notifier.writes)
+}
+
+// A full oplog, as pear serves: every op is listed, the ones whose version
+// was since replaced without a value, and pages are followed by cursor.
+func TestSyncerFollowsAFullOplog(t *testing.T) {
+	env, teardown := setupSyncer(t)
+	defer teardown()
+	ctx := t.Context()
+	env.pds.full = true
+
+	env.pds.put("a", "one")
+	env.notifyWrite(t)
+	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
+	require.Equal(t, []string{"a create one"}, env.commits(t))
+
+	// Between two fetches: a is edited twice, b comes and goes, c is written
+	// twice from nothing.
+	env.pds.put("a", "one, edited")
+	env.pds.put("b", "two")
+	env.pds.put("a", "one, edited again")
+	env.pds.put("b", "")
+	env.pds.put("c", "three")
+	env.pds.put("c", "three, edited")
+	env.notifyWrite(t)
+	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
+	// a's update replaces the version stored here, and c is new here.
+	require.Equal(t, []string{"a update one, edited again", "c create three, edited"},
+		env.commits(t))
+	remote, err := env.store.GetRemoteRepo(ctx, env.space, member)
+	require.NoError(t, err)
+	require.False(t, remote.Behind())
+	_, head := env.pds.head()
+	require.Equal(t, head, remote.State.Sum())
 }

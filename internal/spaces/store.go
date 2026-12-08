@@ -192,6 +192,7 @@ func Models() []any {
 		&spaceRecord{},
 		&spaceRepo{},
 		&spaceRepoHead{},
+		&spaceOp{},
 		&blobRef{},
 		&deletedSpace{},
 		&spaceEventSeq{},

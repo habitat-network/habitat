@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -163,8 +163,11 @@ func TestServer_ListRepoOps(t *testing.T) {
 			Ops []map[string]any `json:"ops"`
 		}
 		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &out))
-		require.Len(t, out.Ops, 1, nsid)
+		require.Len(t, out.Ops, 2, nsid)
+		// Neither the delete nor the create it undid carries a value.
 		require.NotContains(t, out.Ops[0], "value", nsid)
+		require.NotContains(t, out.Ops[1], "value", nsid)
+		require.Nil(t, out.Ops[1]["cid"], nsid)
 
 	})
 
@@ -285,12 +288,15 @@ func TestServer_ListRepoOps(t *testing.T) {
 		)
 		require.Equal(t, http.StatusOK, code)
 
-		require.Len(t, output.Ops, 2)
+		require.Len(t, output.Ops, 3)
 		require.Contains(t, output.Ops[0], "prev")
 		require.Nil(t, output.Ops[0]["prev"])
 		require.NotEmpty(t, output.Ops[0]["cid"])
+		// The create of k2 was replaced since, so it has no value to give.
+		require.NotContains(t, output.Ops[1], "value")
 		// The update of k2 does carry its prev.
-		require.NotEmpty(t, output.Ops[1]["prev"])
+		require.Equal(t, output.Ops[1]["cid"], output.Ops[2]["prev"])
+		require.Contains(t, output.Ops[2], "value")
 	})
 
 	// TestServer_ListRepoOpsSinceAheadRejects pins that a since beyond the repo
@@ -301,8 +307,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		coll := syntax.NSID("network.habitat.note")
 		putRecord(t, uri, coll, "k1", map[string]any{"v": 1})
 
-		// A TID-like string that sorts after any real TID (base32 is a-z + 2-7).
-		ahead := strings.Repeat("z", 13)
+		ahead := syntax.NewTIDFromTime(time.Now().Add(time.Hour), 0).String()
 		var body atclient.ErrorBody
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps,
@@ -312,4 +317,47 @@ func TestServer_ListRepoOps(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, code)
 		require.Equal(t, "RevNotFound", body.Name)
 	})
+}
+
+// TestServer_ListRepoOpsPagesThroughABatch pins the cursor: a batch is one
+// rev, so a page that ends inside it must hand out a cursor that resumes at
+// the batch's next op, which a rev alone could not say.
+func TestServer_ListRepoOpsPagesThroughABatch(t *testing.T) {
+	ts := pearserver_testutil.NewTestServer(t)
+	store := ts.SpaceStore
+	uri, err := store.CreateSpace(t.Context(), org, groupTp, "batch",
+		spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
+	coll := syntax.NSID("network.habitat.note")
+	var writes []spaces.Write
+	for _, rkey := range []syntax.RecordKey{"a", "b", "c"} {
+		writes = append(writes, spaces.Write{
+			Action: spaces.WritePut, Collection: coll, Rkey: rkey,
+			Value: spaces_testutil.MustMarshalRecord(t, map[string]any{"k": rkey.String()}),
+		})
+	}
+	_, err = store.ApplyWrites(t.Context(), uri, owner, writes)
+	require.NoError(t, err)
+
+	client := httpx_testutil.NewTestXRPCClient(t)
+	var rkeys []string
+	params := url.Values{"space": {uri.String()}, "repo": {owner.String()}, "limit": {"2"}}
+	for {
+		var out comatproto.ComAtprotoSpaceListRepoOpsOutput
+		require.Equal(t, http.StatusOK, client.Query(ts.Server.ListRepoOps, params, &out))
+		for _, op := range out.Ops {
+			rkeys = append(rkeys, op.Rkey)
+		}
+		if out.Cursor == "" {
+			break
+		}
+		params.Set("cursor", out.Cursor)
+	}
+	require.Equal(t, []string{"a", "b", "c"}, rkeys)
+
+	params.Set("cursor", "not-a-cursor")
+	var body atclient.ErrorBody
+	require.Equal(t, http.StatusBadRequest, client.Query(ts.Server.ListRepoOps, params, &body))
+	require.Equal(t, "InvalidCursor", body.Name)
 }
