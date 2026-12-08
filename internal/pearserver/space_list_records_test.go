@@ -10,7 +10,6 @@ import (
 
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
@@ -49,7 +48,7 @@ func TestServer_ListRecords(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	var output recordwire.SpaceListRecordsOutput
+	var output listRecordsOutput
 	code := httpx_testutil.NewTestXRPCClient(t).Query(
 		ts.Server.ListRecords,
 		url.Values{

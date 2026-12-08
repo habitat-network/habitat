@@ -1,4 +1,4 @@
-// Package opt converts between plain values and the pointer fields indigo's
+// Package opt converts between plain values and the pointer fields
 // lexgen generates for optional lexicon properties.
 package opt
 

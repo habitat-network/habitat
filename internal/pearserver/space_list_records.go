@@ -1,17 +1,17 @@
 package pearserver
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/opt"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -70,25 +70,35 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list records: %w", err))
 		return
 	}
-	views := make([]recordwire.SpaceListRecordsRecord, len(records))
+	views := make([]comatproto.SpaceListRecords_Record, len(records))
 	for i, rec := range records {
-		views[i] = recordwire.SpaceListRecordsRecord{
-			SpaceListRecords_Record: comatproto.SpaceListRecords_Record{
-				Collection: rec.Collection.String(),
-				Rkey:       rec.Rkey.String(),
-				Cid:        rec.Cid.String(),
-			},
+		views[i] = comatproto.SpaceListRecords_Record{
+			Collection: rec.Collection.String(),
+			Rkey:       rec.Rkey.String(),
+			Cid:        rec.Cid.String(),
 		}
 		if !excludeValuesParam {
-			views[i].Value = rec.Value
+			value, err := recordValueJSON(rec.Value)
+			if err != nil {
+				httpx.WriteServerError(ctx, w, err)
+				return
+			}
+			views[i].Value = value
 		}
 	}
 	httpx.WriteJSON(
 		ctx,
 		w,
-		recordwire.SpaceListRecordsOutput{
-			SpaceListRecords_Output: comatproto.SpaceListRecords_Output{Cursor: opt.String(next)},
-			Records:                 views,
-		},
+		comatproto.SpaceListRecords_Output{Cursor: opt.String(next), Records: views},
 	)
+}
+
+// recordValueJSON encodes a stored record value for an optional `value` field.
+func recordValueJSON(value map[string]any) (*json.RawMessage, error) {
+	b, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("marshal record value: %w", err)
+	}
+	raw := json.RawMessage(b)
+	return &raw, nil
 }

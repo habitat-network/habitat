@@ -7,8 +7,8 @@ package atgrp
 import (
 	"context"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	lexutil "github.com/bluesky-social/indigo/lex/util"
+	comatproto "github.com/habitat-network/habitat/api/comatproto"
 )
 
 // RequestJoin_Input is the input argument to a org.atgrp.requestJoin call.

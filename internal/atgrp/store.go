@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"gorm.io/gorm"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"

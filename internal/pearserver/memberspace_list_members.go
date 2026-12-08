@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -36,9 +36,9 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list members: %w", err))
 		return
 	}
-	members := make([]*comatproto.MemberspaceDefs_Member, len(entries))
+	members := make([]comatproto.MemberspaceDefs_Member, len(entries))
 	for i, entry := range entries {
-		members[i] = &comatproto.MemberspaceDefs_Member{
+		members[i] = comatproto.MemberspaceDefs_Member{
 			Did: entry.DID.String(), Read: entry.Read, Write: entry.Write,
 		}
 	}

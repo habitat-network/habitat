@@ -16,11 +16,11 @@ import (
 	"net/url"
 	"time"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	lexutil "github.com/bluesky-social/indigo/lex/util"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/riverqueue/river"
 	"gorm.io/gorm"
 

@@ -7,17 +7,16 @@ import (
 	"net/url"
 	"testing"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/ipfs/go-cid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -111,13 +110,13 @@ func TestServer_SpaceMACs(t *testing.T) {
 		repo syntax.DID,
 		keyShare string,
 		secret []byte,
-		commit *comatproto.SpaceDefs_Commit,
+		commit comatproto.SpaceDefs_Commit,
 	) {
 		t.Helper()
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		require.Equal(t, spacecommit.AcceptSignatureHeader, w.Header().Get("Vary"))
 		require.NoError(t,
-			spacecommit.FromXRPC(*commit).Verify(uri, repo, w.Header(), keyShare, secret))
+			spacecommit.FromXRPC(commit).Verify(uri, repo, w.Header(), keyShare, secret))
 	}
 
 	for name, tc := range map[string]struct {
@@ -139,7 +138,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 	t.Run("listRepoOps MACs the head commit", func(t *testing.T) {
 		header, keyShare, secret := encapsulate(t, ts.HostKEMKey, spacecommit.CommitMACType)
 		w := macCall(t, credTS.Server.ListRepoOps, repoParams(owner), header)
-		var out recordwire.SpaceListRepoOpsOutput
+		var out listRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
 	})
@@ -151,7 +150,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		params.Set("limit", "1")
 		w := macCall(t, credTS.Server.ListRepoOps, params, header)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out recordwire.SpaceListRepoOpsOutput
+		var out listRepoOpsOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		require.NotEmpty(t, out.Cursor)
 		verifyCommit(t, w, owner, keyShare, secret, out.Commit)
@@ -174,7 +173,7 @@ func TestServer_SpaceMACs(t *testing.T) {
 		params.Set("rkey", "k1")
 		w := macCall(t, credTS.Server.GetRecord, params, header)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var out recordwire.SpaceGetRecordOutput
+		var out getRecordOutput
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		require.Equal(t, recordCID.String(), out.Cid)
 		require.NoError(t, spacecommit.VerifyRecordMAC(

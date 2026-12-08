@@ -51,7 +51,7 @@ type ModDefs_EventView_Event struct {
 	ModDefs_TagEvent    *ModDefs_TagEvent
 }
 
-func (t *ModDefs_EventView_Event) MarshalJSON() ([]byte, error) {
+func (t ModDefs_EventView_Event) MarshalJSON() ([]byte, error) {
 	if t.ModDefs_AppealEvent != nil {
 		t.ModDefs_AppealEvent.LexiconTypeID = "org.atgrp.mod.defs#appealEvent"
 		return json.Marshal(t.ModDefs_AppealEvent)

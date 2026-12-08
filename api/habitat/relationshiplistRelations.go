@@ -22,7 +22,7 @@ type RelationshipListRelations_Output_Relations_Elem struct {
 	RelationshipListRelations_UserRelationView  *RelationshipListRelations_UserRelationView
 }
 
-func (t *RelationshipListRelations_Output_Relations_Elem) MarshalJSON() ([]byte, error) {
+func (t RelationshipListRelations_Output_Relations_Elem) MarshalJSON() ([]byte, error) {
 	if t.RelationshipListRelations_SpaceRelationView != nil {
 		t.RelationshipListRelations_SpaceRelationView.LexiconTypeID = "network.habitat.relationship.listRelations#spaceRelationView"
 		return json.Marshal(t.RelationshipListRelations_SpaceRelationView)

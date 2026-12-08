@@ -6,8 +6,8 @@ import (
 	"context"
 	"encoding/json"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"

@@ -5,7 +5,7 @@
 package atgrp
 
 import (
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
+	comatproto "github.com/habitat-network/habitat/api/comatproto"
 )
 
 // The group's label values and the reports it accepts. Written by the group in the members space.

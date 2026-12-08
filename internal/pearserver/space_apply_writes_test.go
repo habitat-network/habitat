@@ -5,12 +5,11 @@ import (
 	"net/url"
 	"testing"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/stretchr/testify/require"
 
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -61,7 +60,7 @@ func TestServer_ApplyWrites(t *testing.T) {
 		require.Contains(t, first.Uri, "/network.habitat.note/a")
 		require.NotNil(t, out.Results[3].SpaceApplyWrites_DeleteResult)
 
-		var got recordwire.SpaceGetRecordOutput
+		var got getRecordOutput
 		code = client.Query(ts.Server.GetRecord, url.Values{
 			"space": {uri.String()}, "collection": {"network.habitat.note"},
 			"rkey": {"a"}, "repo": {"did:plc:owner"},
@@ -97,7 +96,7 @@ func TestServer_ApplyWrites(t *testing.T) {
 		code := client.Procedure(ts.Server.ApplyWrites,
 			comatproto.SpaceApplyWrites_Input{
 				Space: uri.String(), Repo: "did:plc:alice",
-				Writes: []*comatproto.SpaceApplyWrites_Input_Writes_Elem{},
+				Writes: []comatproto.SpaceApplyWrites_Input_Writes_Elem{},
 			}, &out)
 		require.Equal(t, http.StatusBadRequest, code)
 	})

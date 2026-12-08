@@ -1,16 +1,16 @@
 package pearserver
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -66,11 +66,14 @@ func (p *PearServer) GetRecord(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	httpx.WriteJSON(r.Context(), w, recordwire.SpaceGetRecordOutput{
-		SpaceGetRecord_Output: comatproto.SpaceGetRecord_Output{
-			Uri: uri,
-			Cid: rec.Cid.String(),
-		},
-		Value: rec.Value,
+	value, err := json.Marshal(rec.Value)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("marshal record value: %w", err))
+		return
+	}
+	httpx.WriteJSON(r.Context(), w, comatproto.SpaceGetRecord_Output{
+		Uri:   uri,
+		Cid:   rec.Cid.String(),
+		Value: value,
 	})
 }

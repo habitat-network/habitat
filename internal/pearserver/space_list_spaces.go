@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -47,9 +47,9 @@ func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list spaces: %w", err))
 		return
 	}
-	views := make([]*comatproto.SpaceListSpaces_SpaceView, len(spaces))
+	views := make([]comatproto.SpaceListSpaces_SpaceView, len(spaces))
 	for i, uri := range spaces {
-		views[i] = &comatproto.SpaceListSpaces_SpaceView{Space: uri.AtSpace().String()}
+		views[i] = comatproto.SpaceListSpaces_SpaceView{Space: uri.AtSpace().String()}
 	}
 	httpx.WriteJSON(ctx, w, comatproto.SpaceListSpaces_Output{Spaces: views})
 }

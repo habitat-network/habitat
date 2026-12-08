@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"testing"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/stretchr/testify/require"
 
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
@@ -36,7 +36,7 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 	var none struct{}
 	code := client.Procedure(ts.Server.PutMembers, comatproto.MemberspacePutMembers_Input{
 		Space: uri.String(),
-		Members: []*comatproto.MemberspaceDefs_Member{
+		Members: []comatproto.MemberspaceDefs_Member{
 			{Did: "did:plc:alice", Read: true, Write: true},
 			{Did: "did:plc:bob", Read: true, Write: true},
 		},
@@ -48,7 +48,7 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 	// A member can be read-only, but write needs read.
 	code = client.Procedure(ts.Server.PutMembers, comatproto.MemberspacePutMembers_Input{
 		Space: uri.String(),
-		Members: []*comatproto.MemberspaceDefs_Member{
+		Members: []comatproto.MemberspaceDefs_Member{
 			{Did: "did:plc:dave", Read: true, Write: false},
 		},
 	}, &none)
@@ -57,7 +57,7 @@ func TestServer_PutAndRemoveMembers(t *testing.T) {
 	var apiErr atclient.ErrorBody
 	code = client.Procedure(ts.Server.PutMembers, comatproto.MemberspacePutMembers_Input{
 		Space: uri.String(),
-		Members: []*comatproto.MemberspaceDefs_Member{
+		Members: []comatproto.MemberspaceDefs_Member{
 			{Did: "did:plc:carol", Read: false, Write: true},
 		},
 	}, &apiErr)
@@ -97,7 +97,7 @@ func TestServer_PutMembersRequiresMemberspacePolicy(t *testing.T) {
 		ts.Server.PutMembers,
 		comatproto.MemberspacePutMembers_Input{
 			Space: uri.String(),
-			Members: []*comatproto.MemberspaceDefs_Member{
+			Members: []comatproto.MemberspaceDefs_Member{
 				{Did: "did:plc:alice", Read: true, Write: true},
 			},
 		},

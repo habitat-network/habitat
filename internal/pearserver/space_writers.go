@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	lexutil "github.com/bluesky-social/indigo/lex/util"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -69,10 +69,10 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 	if len(repos) > limit {
 		repos = repos[:limit]
 	}
-	views := make([]*comatproto.SpaceListWriters_Output_Repos_Elem, len(repos))
+	views := make([]comatproto.SpaceListWriters_Output_Repos_Elem, len(repos))
 	for i, repo := range repos {
 		if repo.Removed {
-			views[i] = &comatproto.SpaceListWriters_Output_Repos_Elem{
+			views[i] = comatproto.SpaceListWriters_Output_Repos_Elem{
 				SpaceDefs_RepoRemoved: &comatproto.SpaceDefs_RepoRemoved{
 					Repo:     repo.DID.String(),
 					SpaceRev: repo.SpaceRev.String(),
@@ -80,7 +80,7 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		views[i] = &comatproto.SpaceListWriters_Output_Repos_Elem{
+		views[i] = comatproto.SpaceListWriters_Output_Repos_Elem{
 			SpaceDefs_RepoWrite: &comatproto.SpaceDefs_RepoWrite{
 				Repo:     repo.DID.String(),
 				RepoRev:  repo.Rev,

@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -82,24 +82,24 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := comatproto.SpaceApplyWrites_Output{
-		Results: make([]*comatproto.SpaceApplyWrites_Output_Results_Elem, len(results)),
+		Results: make([]comatproto.SpaceApplyWrites_Output_Results_Elem, len(results)),
 	}
 	for i, res := range results {
 		switch writes[i].Action {
 		case spaces.WriteCreate:
-			out.Results[i] = &comatproto.SpaceApplyWrites_Output_Results_Elem{
+			out.Results[i] = comatproto.SpaceApplyWrites_Output_Results_Elem{
 				SpaceApplyWrites_CreateResult: &comatproto.SpaceApplyWrites_CreateResult{
 					Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
 				},
 			}
 		case spaces.WriteUpdate:
-			out.Results[i] = &comatproto.SpaceApplyWrites_Output_Results_Elem{
+			out.Results[i] = comatproto.SpaceApplyWrites_Output_Results_Elem{
 				SpaceApplyWrites_UpdateResult: &comatproto.SpaceApplyWrites_UpdateResult{
 					Uri: res.URI.AtSpace().String(), Cid: res.Cid.String(),
 				},
 			}
 		default:
-			out.Results[i] = &comatproto.SpaceApplyWrites_Output_Results_Elem{
+			out.Results[i] = comatproto.SpaceApplyWrites_Output_Results_Elem{
 				SpaceApplyWrites_DeleteResult: &comatproto.SpaceApplyWrites_DeleteResult{},
 			}
 		}

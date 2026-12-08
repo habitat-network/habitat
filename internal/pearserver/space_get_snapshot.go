@@ -49,8 +49,8 @@ func (p *PearServer) GetSnapshot(w http.ResponseWriter, r *http.Request) {
 		events[i] = json.RawMessage(e)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	// The events are already encoded, and a #commit's record is any record,
-	// which the generated union can't decode, so they are passed through.
+	// The events are already encoded, so they are passed through rather than
+	// decoded into the generated union.
 	_ = json.NewEncoder(w).Encode(struct {
 		habitat.SpaceGetSnapshot_Output
 		Events []json.RawMessage `json:"events"`

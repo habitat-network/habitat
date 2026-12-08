@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"testing"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/authn"

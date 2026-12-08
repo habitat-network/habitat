@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -54,6 +54,6 @@ func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(ctx, w, comatproto.SpaceGetLatestCommit_Output{
-		Commit: new(commit.ToXRPC()),
+		Commit: commit.ToXRPC(),
 	})
 }

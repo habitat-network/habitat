@@ -214,14 +214,12 @@ func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
 		if *cursor > next {
 			// Like Jetstream: a cursor from the future (another host's, say)
 			// starts at the live tip, after saying so.
-			frame, err := messageFrame(infoPayload{
+			frame, err := messageFrame(habitat.SpaceSubscribe_Info{
 				LexiconTypeID: infoType,
-				SpaceSubscribe_Info: habitat.SpaceSubscribe_Info{
-					Name: "FutureCursor",
-					Message: opt.String(fmt.Sprintf(
-						"cursor %d is beyond the next seq %d; starting at the live tip",
-						*cursor, next)),
-				},
+				Name:          "FutureCursor",
+				Message: opt.String(fmt.Sprintf(
+					"cursor %d is beyond the next seq %d; starting at the live tip",
+					*cursor, next)),
 			})
 			if err != nil {
 				return err
@@ -414,25 +412,10 @@ const (
 	infoType         = "network.habitat.space.subscribe#info"
 )
 
-// commitPayload is a #commit message. The lexicon's record is unknown, which
-// indigo's lexgen types as a LexiconTypeDecoder that only holds registered
-// record types, so the record value is carried as-is.
-type commitPayload struct {
-	habitat.SpaceSubscribe_Commit
-	Record map[string]any `json:"record,omitempty"`
-}
-
-// infoPayload is an #info message. lexgen gives #info no $type field because
-// no union in the lexicon names it.
-type infoPayload struct {
-	LexiconTypeID string `json:"$type"`
-	habitat.SpaceSubscribe_Info
-}
-
 func eventObject(event spaces.Event) (any, error) {
 	switch e := event.(type) {
 	case spaces.CommitEvent:
-		payload := commitPayload{SpaceSubscribe_Commit: habitat.SpaceSubscribe_Commit{
+		payload := habitat.SpaceSubscribe_Commit{
 			LexiconTypeID: commitType,
 			Seq:           int64(e.Seq),
 			Space:         e.Space.AtSpace().String(),
@@ -444,9 +427,13 @@ func eventObject(event spaces.Event) (any, error) {
 			Operation:  string(e.Operation),
 			Collection: e.Collection.String(),
 			Rkey:       e.Rkey.String(),
-		}}
+		}
 		if e.Operation != spaces.WriteDelete {
-			payload.Record = e.Value
+			record, err := json.Marshal(e.Value)
+			if err != nil {
+				return nil, fmt.Errorf("marshal record: %w", err)
+			}
+			payload.Record = (*json.RawMessage)(&record)
 			payload.Cid = opt.String(e.Cid.String())
 		}
 		return payload, nil

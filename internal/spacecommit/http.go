@@ -1,9 +1,9 @@
 package spacecommit
 
 import (
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	lexutil "github.com/bluesky-social/indigo/lex/util"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )

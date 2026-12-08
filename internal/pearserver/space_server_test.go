@@ -8,9 +8,9 @@ import (
 	"net/url"
 	"testing"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/stretchr/testify/require"
 
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
@@ -94,7 +94,7 @@ func TestServer_Space(t *testing.T) {
 				ts.Server.PutMembers,
 				comatproto.MemberspacePutMembers_Input{
 					Space: uri.String(),
-					Members: []*comatproto.MemberspaceDefs_Member{
+					Members: []comatproto.MemberspaceDefs_Member{
 						{Did: "did:plc:alice", Read: true, Write: true},
 					},
 				},
@@ -114,7 +114,7 @@ func TestServer_Space(t *testing.T) {
 				ts.Server.PutMembers,
 				comatproto.MemberspacePutMembers_Input{
 					Space: uri.String(),
-					Members: []*comatproto.MemberspaceDefs_Member{
+					Members: []comatproto.MemberspaceDefs_Member{
 						{Did: "did:plc:alice", Read: true, Write: true},
 					},
 				},
@@ -228,7 +228,7 @@ func TestServer_Space(t *testing.T) {
 			ts.Server.PutMembers,
 			comatproto.MemberspacePutMembers_Input{
 				Space: uri.String(),
-				Members: []*comatproto.MemberspaceDefs_Member{
+				Members: []comatproto.MemberspaceDefs_Member{
 					{Did: alice.String(), Read: true, Write: true},
 				},
 			},

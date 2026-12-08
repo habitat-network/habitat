@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"

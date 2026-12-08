@@ -6,13 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/stretchr/testify/require"
 
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -54,7 +53,7 @@ func TestServer_PutRecord(t *testing.T) {
 		require.Equal(t, http.StatusOK, putCode)
 		require.Contains(t, putOutput.Uri, "/network.habitat.note/my-note")
 
-		var getOutput recordwire.SpaceGetRecordOutput
+		var getOutput getRecordOutput
 		getCode := client.Query(
 			ts.Server.GetRecord,
 			url.Values{

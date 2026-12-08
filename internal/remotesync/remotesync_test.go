@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	_ "github.com/bluesky-social/indigo/atproto/auth" // registers the ES256K signing method
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 	"github.com/stretchr/testify/require"
@@ -228,7 +228,7 @@ func (p *fakePDS) listRepoOps(
 		rev, data := p.head()
 		commit := spacecommit.New(p.space, member, rev.String(), data)
 		require.NoError(t, spacecommit.SetCommitMAC(w.Header(), commit, macReq, macSecret))
-		out.Commit = new(commit.ToXRPC())
+		out.Commit = commit.ToXRPC()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	require.NoError(t, json.NewEncoder(w).Encode(out))

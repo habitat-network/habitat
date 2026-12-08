@@ -42,11 +42,9 @@ var (
 	ErrReservedSpace = errors.New("group configuration space is reserved")
 )
 
-// Policy is a space's policy: the full configuration of how access to the
-// space is decided. Type selects which configuration fields apply.
-// PolicyRecord is a com.atproto.space.policy record. indigo's
-// atproto.SpacePolicy closes the policy union over the com.atproto policies,
-// so it can't carry an org.atgrp.policy.
+// PolicyRecord is a com.atproto.space.policy record. The generated
+// comatproto.SpacePolicy's union only decodes the com.atproto policies, so it
+// can't carry an org.atgrp.policy.
 type PolicyRecord struct {
 	LexiconTypeID string `json:"$type"`
 	Policy        any    `json:"policy"`
@@ -61,6 +59,8 @@ func NewPolicyRecord(policy any) PolicyRecord {
 	}
 }
 
+// Policy is a space's policy: the full configuration of how access to the
+// space is decided. Type selects which configuration fields apply.
 type Policy struct {
 	Type           string   `json:"$type"`
 	PublicRead     bool     `json:"publicRead,omitempty"`

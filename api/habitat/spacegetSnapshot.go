@@ -27,7 +27,7 @@ type SpaceGetSnapshot_Output_Events_Elem struct {
 	SpaceSubscribe_SpaceDeleted *SpaceSubscribe_SpaceDeleted
 }
 
-func (t *SpaceGetSnapshot_Output_Events_Elem) MarshalJSON() ([]byte, error) {
+func (t SpaceGetSnapshot_Output_Events_Elem) MarshalJSON() ([]byte, error) {
 	if t.SpaceSubscribe_Commit != nil {
 		t.SpaceSubscribe_Commit.LexiconTypeID = "network.habitat.space.subscribe#commit"
 		return json.Marshal(t.SpaceSubscribe_Commit)

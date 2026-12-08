@@ -13,9 +13,9 @@ import (
 	"net/http"
 	"strings"
 
-	comatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	lexutil "github.com/bluesky-social/indigo/lex/util"
+	"github.com/habitat-network/habitat/api/comatproto"
 
 	"github.com/habitat-network/habitat/internal/opt"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -140,7 +140,7 @@ func (d *Deliverer) notifyWebhooks(
 			}
 		}
 		body, err := json.Marshal(comatproto.SpaceNotifySpaceUpdate_Input{
-			Space: space.AtSpace().String(), Token: h.Token, Update: payload,
+			Space: space.AtSpace().String(), Token: h.Token, Update: *payload,
 		})
 		if err != nil {
 			slog.ErrorContext(ctx, "notify: marshal notifySpaceUpdate", "err", err)

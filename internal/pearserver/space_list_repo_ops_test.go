@@ -15,7 +15,6 @@ import (
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -109,7 +108,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		putRecord(t, uri, coll, "k1", map[string]any{"x": 1})
 		putRecord(t, uri, coll, "k2", map[string]any{"x": 2})
 
-		var output recordwire.SpaceListRepoOpsOutput
+		var output listRepoOpsOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps, url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}}, &output,
 		)
@@ -129,7 +128,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		uri := newSpace(t, "head-commit")
 		putRecord(t, uri, groupTp, "k1", map[string]any{"x": 1})
 
-		var out recordwire.SpaceListRepoOpsOutput
+		var out listRepoOpsOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps, url.Values{"space": {uri.String()}, "repo": {owner.String()}}, &out,
 		)
@@ -177,7 +176,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 
 		client := httpx_testutil.NewTestXRPCClient(t)
 
-		var first recordwire.SpaceListRepoOpsOutput
+		var first listRepoOpsOutput
 		client.Query(
 			ts.Server.ListRepoOps,
 			url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}},
@@ -185,7 +184,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		)
 		require.Len(t, first.Ops, 2)
 
-		var second recordwire.SpaceListRepoOpsOutput
+		var second listRepoOpsOutput
 		client.Query(
 			ts.Server.ListRepoOps,
 			url.Values{
@@ -205,8 +204,8 @@ func TestServer_ListRepoOps(t *testing.T) {
 		putRecord(t, uri, coll, "k2", map[string]any{"x": 2})
 
 		client := httpx_testutil.NewTestXRPCClient(t)
-		query := func(cursor string) recordwire.SpaceListRepoOpsOutput {
-			var out recordwire.SpaceListRepoOpsOutput
+		query := func(cursor string) listRepoOpsOutput {
+			var out listRepoOpsOutput
 			params := url.Values{"space": {uri.String()}, "repo": {owner.String()}, "limit": {"1"}}
 			if cursor != "" {
 				params.Set("cursor", cursor)
@@ -234,7 +233,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		coll := syntax.NSID("network.habitat.note")
 		putRecord(t, uri, coll, "k1", map[string]any{"text": "hello"})
 
-		var output recordwire.SpaceListRepoOpsOutput
+		var output listRepoOpsOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps, url.Values{"space": {uri.String()}, "repo": {"did:plc:owner"}}, &output,
 		)
@@ -251,7 +250,7 @@ func TestServer_ListRepoOps(t *testing.T) {
 		coll := syntax.NSID("network.habitat.note")
 		putRecord(t, uri, coll, "k1", map[string]any{"text": "hello"})
 
-		var output recordwire.SpaceListRepoOpsOutput
+		var output listRepoOpsOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Query(
 			ts.Server.ListRepoOps,
 			url.Values{
