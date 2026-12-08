@@ -131,6 +131,7 @@ const (
 // Server runs subscribe streams over the event log.
 type Server struct {
 	source       Source
+	sequencer    *sequencer
 	roles        Authorizer
 	broadcaster  *Broadcaster
 	pageSize     int
@@ -161,6 +162,7 @@ func NewServer(
 ) *Server {
 	s := &Server{
 		source:       source,
+		sequencer:    &sequencer{source: source},
 		roles:        roles,
 		broadcaster:  broadcaster,
 		pageSize:     DefaultPageSize,
@@ -211,7 +213,7 @@ func (s *Server) Run(ctx context.Context, conn Conn, sub Subscription) error {
 }
 
 func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
-	head, err := s.source.SequenceEvents(ctx)
+	head, err := s.sequencer.sequence(ctx)
 	if err != nil {
 		return fmt.Errorf("sequence events: %w", err)
 	}
@@ -242,9 +244,10 @@ func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
 	for {
 		// Taken before reading, so a write during the read still wakes us.
 		wake := s.broadcaster.Wait()
-		// Called for its side effect: it numbers rows written since the last
-		// call, which ListEvents only returns once numbered.
-		if _, err := s.source.SequenceEvents(ctx); err != nil {
+		// Called for its side effect: it numbers events written since the
+		// last run, which ListEvents only returns once numbered. Streams
+		// woken by the same write share one run.
+		if _, err := s.sequencer.sequence(ctx); err != nil {
 			return fmt.Errorf("sequence events: %w", err)
 		}
 		// Scan to the end of the log as it is now, then wait for more.
