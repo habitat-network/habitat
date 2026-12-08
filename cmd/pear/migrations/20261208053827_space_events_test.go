@@ -62,7 +62,14 @@ func TestSpaceEventsBackfillOnSQLite(t *testing.T) {
 		{Seq: 1, Kind: "commit", SpaceSkey: "kept", Rkey: "a", Operation: "create", Cid: "cid-a"},
 		{Seq: 2, Kind: "commit", SpaceSkey: "kept", Rkey: "b", Operation: "update", Cid: "cid-b2"},
 		{Seq: 3, Kind: "commit", SpaceSkey: "kept", Rkey: "c", Operation: "delete"},
-		{Seq: 4, Kind: "remote_commit", SpaceSkey: "kept", Rkey: "x", Operation: "create", Cid: "cid-x"},
+		{
+			Seq:       4,
+			Kind:      "remote_commit",
+			SpaceSkey: "kept",
+			Rkey:      "x",
+			Operation: "create",
+			Cid:       "cid-x",
+		},
 		{Seq: 6, Kind: "space_deleted", SpaceSkey: "gone"},
 	}, events)
 }
