@@ -129,9 +129,15 @@ func (s *Store) SequenceEvents(ctx context.Context) (head EventSeq, err error) {
 		}
 	}
 	span.SetAttributes(attribute.Int("habitat.events.sequenced", sequenced))
+	return eventLogHead(db)
+}
+
+// eventLogHead reads the log's head: the latest seq assigned, or 0 when the
+// log is empty. Sequencing commits its seqs and the head together, in order,
+// so once a head is read every event at or below it is visible.
+func eventLogHead(db *gorm.DB) (EventSeq, error) {
 	var row spaceEventSeq
-	err = db.Where("id = ?", eventSeqRow).Limit(1).Find(&row).Error
-	if err != nil {
+	if err := db.Where("id = ?", eventSeqRow).Limit(1).Find(&row).Error; err != nil {
 		return 0, fmt.Errorf("read event log head: %w", err)
 	}
 	return row.Seq, nil
@@ -243,7 +249,7 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 		for _, d := range deletions {
 			head++
 			if err := tx.Model(&deletedSpace{}).
-				Where("owner = ? AND type = ? AND skey = ?", d.Owner, d.Type, d.Skey).
+				Scopes(spaceWhere(habitat_syntax.ConstructSpaceURI(d.Owner, d.Type, d.Skey))).
 				Update("seq", head).Error; err != nil {
 				return fmt.Errorf("sequence space deletion: %w", err)
 			}
@@ -265,6 +271,12 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 // ListEvents returns the sequenced events at seq >= cursor that match
 // filter, in seq order, at most limit of them. Fewer than limit means the
 // caller has reached the head.
+//
+// Events live in three tables, read one after another, while sequencers keep
+// numbering. The log's head is read first and bounds all three reads, so
+// they see the same log: without it a later read could return an event
+// numbered after an earlier read ran, and the caller's cursor would move
+// past the lower seqs that earlier read had missed, for good.
 func (s *Store) ListEvents(
 	ctx context.Context,
 	filter EventFilter,
@@ -282,8 +294,17 @@ func (s *Store) ListEvents(
 	// 0 marks a pending row, which isn't in the log yet.
 	cursor = max(cursor, 1)
 	db := s.db.WithContext(ctx)
+	head, err := eventLogHead(db)
+	if err != nil {
+		return nil, err
+	}
+	span.SetAttributes(attribute.Int64("habitat.events.head", int64(head)))
+	if head < cursor {
+		return nil, nil
+	}
 
-	recordQuery := db.Unscoped().Model(&spaceRecord{}).Where("seq >= ?", cursor)
+	recordQuery := db.Unscoped().Model(&spaceRecord{}).
+		Where("seq >= ? AND seq <= ?", cursor, head)
 	if len(filter.Spaces) > 0 {
 		recordQuery = recordQuery.Where(
 			"(space_owner, space_type, space_skey) IN ?",
@@ -302,7 +323,8 @@ func (s *Store) ListEvents(
 	}
 
 	// Records external repos hold on their own PDSes, as fetched from there.
-	remoteQuery := db.Unscoped().Model(&spaceRemoteRecord{}).Where("seq >= ?", cursor)
+	remoteQuery := db.Unscoped().Model(&spaceRemoteRecord{}).
+		Where("seq >= ? AND seq <= ?", cursor, head)
 	if len(filter.Spaces) > 0 {
 		remoteQuery = remoteQuery.Where(
 			"(space_owner, space_type, space_skey) IN ?",
@@ -320,7 +342,8 @@ func (s *Store) ListEvents(
 		return nil, fmt.Errorf("list remote record events: %w", err)
 	}
 
-	deletionQuery := db.Model(&deletedSpace{}).Where("seq >= ?", cursor)
+	deletionQuery := db.Model(&deletedSpace{}).
+		Where("seq >= ? AND seq <= ?", cursor, head)
 	if len(filter.Spaces) > 0 {
 		cond, args := spaceKeyCondition(filter.Spaces)
 		deletionQuery = deletionQuery.Where(cond, args...)

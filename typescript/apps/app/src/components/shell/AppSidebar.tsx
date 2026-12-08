@@ -24,6 +24,7 @@ import {
 } from "internal/components/ui";
 import {
   AppWindow,
+  BookOpen,
   Building2,
   ChevronsUpDown,
   FolderOpen,
@@ -315,6 +316,31 @@ function MemberCard({
             }
           />
           <DropdownMenuContent side="top" align="start" className="min-w-56">
+            <DropdownMenuItem
+              render={
+                <a
+                  href="https://api.habitat.network"
+                  target="_blank"
+                  rel="noreferrer"
+                />
+              }
+            >
+              <BookOpen />
+              Documentation
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              render={
+                <a
+                  href="https://discord.gg/6QKKf3EEpz"
+                  target="_blank"
+                  rel="noreferrer"
+                />
+              }
+            >
+              <img src="/connectors/discord.svg" alt="" className="size-4" />
+              Discord
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={async () => {
                 await signOut();
