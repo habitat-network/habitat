@@ -84,6 +84,7 @@ func TestServer_GetSession(t *testing.T) {
 			authntest.NewSuccessValidator(&authn.CredentialInfo{Subject: remoteDID}),
 			pdsoauth.NewDummyClientFactory(fakePDS.URL),
 			pdsoauth.NewDummyDirectory(fakePDS.URL),
+			fakePDS.Client(),
 		)
 		ts := pearserver_testutil.NewTestServer(t,
 			pearserver_testutil.WithValidator(authntest.NewSuccessValidator(

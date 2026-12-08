@@ -38,6 +38,7 @@ var (
 	fMCPTextOverrides      = "mcp_text_overrides"
 	fLoginHintCookieDomain = "login_hint_cookie_domain"
 	fMCPAllowPrivateNets   = "mcp_allow_private_networks"
+	fForwardAllowPrivNets  = "forwarding_allow_private_networks"
 	fMCPGoogleID           = "mcp_google_client_id"
 	fMCPGoogleSecret       = "mcp_google_client_secret"
 	fMCPSlackID            = "mcp_slack_client_id"
@@ -220,6 +221,11 @@ func getFlags() []cli.Flag {
 			Name:    fMCPAllowPrivateNets,
 			Usage:   "Development only: let org MCP servers and their authorization servers live on loopback or private-network addresses, which pear otherwise refuses to connect to.",
 			Sources: getSources(fMCPAllowPrivateNets),
+		},
+		&cli.BoolFlag{
+			Name:    fForwardAllowPrivNets,
+			Usage:   "Test beds and local development only: let pear forward XRPC calls (repo reads sent to the repo's PDS, and Atproto-Proxy service proxying) to hosts on loopback or private-network addresses, which it otherwise refuses to connect to. Callers choose those hosts.",
+			Sources: getSources(fForwardAllowPrivNets),
 		},
 		&cli.StringFlag{
 			Name:    fMCPGoogleID,

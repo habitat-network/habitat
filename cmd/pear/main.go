@@ -138,7 +138,9 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	})
 
 	// Implement service proxying https://atproto.com/specs/xrpc#service-proxying
-	mux.Use(forwarding.NewServiceProxy(app.Validator, app.Hive, app.HiveDir))
+	mux.Use(forwarding.NewServiceProxy(
+		app.Validator, app.Hive, app.HiveDir, newForwardClient(cmd),
+	))
 
 	// Consolidated server owning the opensocial, memberspace, relationship,
 	// and spaces handler routes.

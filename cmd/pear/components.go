@@ -427,6 +427,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		validator,
 		pdsClientFactory,
 		defaultDir,
+		newForwardClient(cmd),
 	)
 
 	searchConfigStore := searchconfig.NewStore(spacesStore)
@@ -509,6 +510,17 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// client deliveries use.
 	app.WebhookClient = webhookClient
 	return app, nil
+}
+
+// newForwardClient is the client for XRPC calls pear forwards to a host named
+// by a DID the caller chose (a repo's PDS, an Atproto-Proxy service). Such a
+// host is reached like any other public one unless a test bed's or local
+// development's hosts are on a private network.
+func newForwardClient(cmd *cli.Command) *http.Client {
+	if cmd.Bool(fForwardAllowPrivNets) {
+		return httpx.NewClient()
+	}
+	return httpx.NewPublicClient()
 }
 
 // fedSearchSnippetLength is about how many words of context each record
