@@ -1,18 +1,11 @@
-// Reverse proxy for PostHog: the browser SDK sends events and loads its lazy
-// bundles from POSTHOG_PROXY_PATH on this origin, and this forwards them to
-// PostHog. Follows https://posthog.com/docs/advanced/proxy/cloudflare.
+// Reverse proxy for PostHog, served by the /relay-7f3a/$ route: the browser
+// SDK sends events and loads its lazy bundles from POSTHOG_PROXY_PATH on this
+// origin, and this forwards them to PostHog. Follows https://posthog.com/docs/advanced/proxy/cloudflare.
 import {
   POSTHOG_API_HOST,
   POSTHOG_ASSET_HOST,
   POSTHOG_PROXY_PATH,
 } from "@/lib/posthog";
-
-export function isPostHogRequest(url: URL): boolean {
-  return (
-    url.pathname === POSTHOG_PROXY_PATH ||
-    url.pathname.startsWith(`${POSTHOG_PROXY_PATH}/`)
-  );
-}
 
 export async function proxyPostHog(request: Request): Promise<Response> {
   const url = new URL(request.url);
