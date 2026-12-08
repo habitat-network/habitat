@@ -81,21 +81,10 @@ func errorResponse(
 }
 
 func TestWriteErrorSetsJSONContentType(t *testing.T) {
-	t.Run("after another header was set", func(t *testing.T) {
-		status, contentType, body := errorResponse(t, func(w http.ResponseWriter, r *http.Request) {
-			WriteError(r.Context(), w, "SpaceNotFound", "", http.StatusBadRequest)
-		})
-		require.Equal(t, http.StatusBadRequest, status)
-		require.Equal(t, "application/json", contentType)
-		require.JSONEq(t, `{"error":"SpaceNotFound"}`, body)
+	status, contentType, body := errorResponse(t, func(w http.ResponseWriter, r *http.Request) {
+		WriteError(r.Context(), w, "SpaceNotFound", "", http.StatusBadRequest)
 	})
-
-	t.Run("over a content type set for the success response", func(t *testing.T) {
-		status, contentType, _ := errorResponse(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/did+ld+json")
-			WriteError(r.Context(), w, "ServerError", "boom", http.StatusInternalServerError)
-		})
-		require.Equal(t, http.StatusInternalServerError, status)
-		require.Equal(t, "application/json", contentType)
-	})
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, "application/json", contentType)
+	require.JSONEq(t, `{"error":"SpaceNotFound"}`, body)
 }

@@ -32,10 +32,7 @@ func WriteJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
 // WriteError writes an XRPC error body with the given status. A lexicon's
 // *NotFound errors (RecordNotFound, SpaceNotFound, ...) are 400s: 404 is
 // reserved for an XRPC method this host doesn't serve.
-// An error body is always JSON, even over a content type a handler set for
-// its success response.
 func WriteError(ctx context.Context, w http.ResponseWriter, name string, msg string, code int) {
-	w.Header().Del("Content-Type")
 	WriteJSON(ctx, w, code, atclient.ErrorBody{Name: name, Message: msg})
 }
 
