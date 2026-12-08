@@ -131,6 +131,12 @@ const (
 	ManageMembers
 	// ManageGetSpace is reading the space's policy (getSpace).
 	ManageGetSpace
+	// ManageExport is exporting the space's policy, members and writers
+	// (exportSpaceMeta).
+	ManageExport
+	// ManageImport is replacing an existing space's policy, members and
+	// writers from an archive (importSpaceMeta).
+	ManageImport
 )
 
 func (op ManageOp) String() string {
@@ -147,6 +153,10 @@ func (op ManageOp) String() string {
 		return "members"
 	case ManageGetSpace:
 		return "getSpace"
+	case ManageExport:
+		return "export"
+	case ManageImport:
+		return "import"
 	}
 	return "unknown"
 }
@@ -165,7 +175,7 @@ type manageRule struct {
 // decides, and for an unknown op.
 func (op ManageOp) rule() (manageRule, bool) {
 	switch op {
-	case ManageUpdate, ManageRemoveWriter, ManageMembers:
+	case ManageUpdate, ManageRemoveWriter, ManageMembers, ManageExport, ManageImport:
 		return manageRule{action: spacepolicy.ActionManage, manage: scope.ActionUpdate}, true
 	case ManageDelete:
 		return manageRule{action: spacepolicy.ActionManage, manage: scope.ActionDelete}, true

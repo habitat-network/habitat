@@ -27,7 +27,8 @@ func TestServer_RemoveWriterShowsInListWriters(t *testing.T) {
 	cred := &authntest.Verifier{}
 	ts := pearserver_testutil.NewTestServer(t,
 		pearserver_testutil.WithVerifier(
-			authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: owner}},
+			// The space's authority, which alone removes its writers.
+			authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: org}},
 		),
 		pearserver_testutil.WithVerifier(authn.ValidatorMethodSpaceCredential, cred),
 	)

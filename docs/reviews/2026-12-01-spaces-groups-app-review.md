@@ -180,7 +180,7 @@ Two rules need a decision recorded in code rather than a new method:
 Each step is one PR, with real `Caller` tests replacing the success validator for the handlers it moves.
 
 1. **Outside pearserver** (forwarding, identity, mcpserver through a `VerifyToken` on the OAuth verifier). No behaviour change.
-2. **Add `DelegateRead` and `Reads`; move `getDelegationToken`, `subscribe`, `getSnapshot`, `searchRecords`.** Closes A1 and the stream half of A6. Refuse group logins that grant no space or rpc scope (A2).
+2. **Add `DelegateRead` and `Reads`; move `getDelegationToken`, `subscribe`, `getSnapshot`, `searchRecords`.** Closes A1 and the stream half of A6. A2 is not fixed at login: a group may sign in for identity alone, and a session that carries no access is refused by each action instead (decided on #1803).
 3. **Lifecycle, memberspace, `removeWriter`, export and import meta** through `ManageSpace`. Change atgrp's `*As` functions to take `scope.Set`. Closes A5. Make `importSpaceMeta` one transaction (A13).
 4. **Writes, clear and import** through `WriteRepo`, with one explicit rule for spaces hosted elsewhere. `guardAtgrpWrites` takes `authn.GroupSession`. Closes A3 and A8.
 5. **Relationship** through `HoldRole` (and fix A10 while there).
@@ -557,7 +557,7 @@ Each was checked by grep for users.
 Small PRs, security first. Items in one step are independent of each other.
 
 1. **Stop the open holes.** N1 with the shared forward core; N2 and N3 by switching clients; J3 (River UI off the public mux); G1 (blob reference check); J6 (content type).
-2. **Group sessions.** Refuse `actor == group` in `LoadAccess` (GR1); then section 3.3 steps 1 and 2 (`DelegateRead`, `Reads`, refuse scopeless group logins). Closes A1, A2, GR1 and most of A6.
+2. **Group sessions.** Refuse `actor == group` in `LoadAccess` (GR1); then section 3.3 steps 1 and 2 (`DelegateRead`, `Reads`). Closes A1, GR1 and most of A6. A2 closes with the last handler moved to `Caller`.
 3. **Shutdown and logging.** J1, J2, J8, J9; section 8.2.
 4. **The outbox.** Section 4.2, then 4.3 (remote sync on River) and 7.2 (indexing on River). Fix J5 while there.
 5. **Rest of the `Caller` migration.** Section 3.3 steps 3 to 7, then 3.5 and 3.6.

@@ -11,7 +11,6 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -108,17 +107,20 @@ func (p *PearServer) RemoveWriter(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
-	).Validate(w, r); !ok {
-		return
-	}
 	repo, ok := httpx.ParseDIDInput(ctx, w, input.Repo, "repo")
 	if !ok {
 		return
 	}
-	err := p.spacesStore.RemoveWriter(ctx, spaceURI, repo)
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ManageSpace(ctx, spaceURI, authn.ManageRemoveWriter); err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	err = p.spacesStore.RemoveWriter(ctx, spaceURI, repo)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
 		return

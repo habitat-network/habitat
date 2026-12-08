@@ -11,7 +11,6 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -63,18 +62,20 @@ func (p *PearServer) UpdateSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "policy is required", err)
 		return
 	}
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ManageSpace(ctx, spaceURI, authn.ManageUpdate); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	policy, err := spaces.ParsePolicy(rawPolicy)
 	if !writePolicyError(ctx, w, err) {
 		return
 	}
-	err = p.setPolicy(ctx, credInfo, spaceURI, policy)
+	err = p.setPolicy(ctx, caller, spaceURI, policy)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
 		return
@@ -158,7 +159,7 @@ func (p *PearServer) requireMemberspace(
 // writers in step; no other space can move to or from a group policy.
 func (p *PearServer) setPolicy(
 	ctx context.Context,
-	cred *authn.CredentialInfo,
+	caller authn.Caller,
 	uri habitat_syntax.SpaceURI,
 	policy spaces.Policy,
 ) error {
@@ -175,6 +176,8 @@ func (p *PearServer) setPolicy(
 		)
 	}
 	// A group's policy is changed as the group by a session whose authorizer's
-	// live roles allow it.
-	return p.groups.UpdateSpacePolicyAs(ctx, uri, cred.Authorizer, cred.Scopes, policy)
+	// live roles allow it. Any other caller names no authorizer, which the
+	// store refuses.
+	session, _ := caller.AsGroupSession()
+	return p.groups.UpdateSpacePolicyAs(ctx, uri, session.Authorizer, session.Scopes, policy)
 }
