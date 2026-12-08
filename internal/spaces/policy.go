@@ -339,6 +339,6 @@ func (s *Store) saveSpacePolicy(
 
 func (s *Store) spacePolicyRow(ctx context.Context, uri habitat_syntax.SpaceURI) *gorm.DB {
 	return s.db.WithContext(ctx).
-		Where("owner = ? AND type = ? AND skey = ?", uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
+		Scopes(spaceWhere(uri)).
 		Model(&space{})
 }
