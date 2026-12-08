@@ -24,6 +24,7 @@ import (
 	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
@@ -307,6 +308,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 			ts.Validator,
 			pdsoauth.NewDummyClientFactory("http://127.0.0.1:1"),
 			pdsoauth.NewDummyDirectory("http://127.0.0.1:1"),
+			httpx.NewClient(),
 		)
 	}
 

@@ -3,8 +3,6 @@ package forwarding
 import (
 	"context"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,7 +12,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
-	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // targetRoutedMethods maps XRPC method names that should be forwarded to the
@@ -48,16 +45,21 @@ type PDSForwarding struct {
 
 var _ http.Handler = (*PDSForwarding)(nil)
 
+// NewPDSForwarding forwards XRPC calls pear doesn't serve to a PDS.
+// targetClient reaches the PDS of whichever repo an unauthenticated caller
+// names, so it should refuse non-public addresses, as [httpx.NewPublicClient]
+// does; redirects are refused whatever the client.
 func NewPDSForwarding(
 	validator authn.RequestValidator,
 	pdsClientFactory pdsoauth.HttpClientFactory,
 	dir identity.Directory,
+	targetClient *http.Client,
 ) *PDSForwarding {
 	return &PDSForwarding{
 		validator:        validator,
 		pdsClientFactory: pdsClientFactory,
 		dir:              dir,
-		plainHTTPClient:  httpx.NewClient(),
+		plainHTTPClient:  withoutRedirects(targetClient),
 	}
 }
 
@@ -67,24 +69,17 @@ func (p *PDSForwarding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if paramName, ok := targetRoutedMethods[method]; ok {
 		target := r.URL.Query().Get(paramName)
 		if target == "" {
-			utils.LogAndHTTPError(
+			httpx.WriteInvalidRequest(
 				r.Context(), w,
-				fmt.Errorf("missing required query param: %s", paramName),
-				"[pds forwarding]: missing target param",
-				http.StatusBadRequest,
+				"missing required query param: "+paramName,
+				nil,
 			)
 			return
 		}
 
 		atid, err := syntax.ParseAtIdentifier(target)
 		if err != nil {
-			utils.LogAndHTTPError(
-				r.Context(),
-				w,
-				err,
-				"[pds forwarding]: invalid target identifier",
-				http.StatusBadRequest,
-			)
+			httpx.WriteInvalidRequest(r.Context(), w, "invalid "+paramName, err)
 			return
 		}
 
@@ -94,130 +89,50 @@ func (p *PDSForwarding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.serveCallerPDS(w, r)
 }
 
+// serveTargetPDS forwards a public read to the PDS of the repo it names. The
+// caller is unauthenticated and chooses the repo, and so the host: nothing of
+// the caller's but the allowlisted headers goes there.
 func (p *PDSForwarding) serveTargetPDS(
 	w http.ResponseWriter,
 	r *http.Request,
-	caller syntax.AtIdentifier,
+	target syntax.AtIdentifier,
 ) {
+	ctx := r.Context()
 	if r.Header.Get(forwardedHeader) != "" {
-		httpx.WriteRepoNotFound(
-			r.Context(), w,
-			fmt.Errorf("%s has no repo on this host", caller),
-		)
+		httpx.WriteRepoNotFound(ctx, w, fmt.Errorf("%s has no repo on this host", target))
 		return
 	}
 	// Use context.Background() to avoid cached context cancelled errors: https://github.com/bluesky-social/indigo/pull/1345
-	id, err := p.dir.Lookup(context.Background(), caller)
+	id, err := p.dir.Lookup(context.Background(), target)
 	if err != nil {
-		utils.LogAndHTTPError(
-			r.Context(),
-			w,
-			err,
-			"[pds forwarding]: failed to lookup target identity",
-			http.StatusBadGateway,
-		)
+		writeUpstreamUnreachable(ctx, w, "failed to look up target identity", err)
 		return
 	}
 
 	pdsEndpoint, ok := id.Services["atproto_pds"]
 	if !ok {
-		utils.LogAndHTTPError(
-			r.Context(), w,
+		writeUpstreamUnreachable(
+			ctx, w, "target has no PDS service",
 			fmt.Errorf("no atproto_pds service for %s", id.DID),
-			"[pds forwarding]: target has no PDS service",
-			http.StatusBadGateway,
 		)
 		return
 	}
 
 	pdsURL, err := url.Parse(pdsEndpoint.URL)
 	if err != nil {
-		utils.LogAndHTTPError(
-			r.Context(),
-			w,
-			err,
-			"[pds forwarding]: failed to parse target PDS URL",
-			http.StatusInternalServerError,
-		)
+		writeUpstreamUnreachable(ctx, w, "target has an invalid PDS URL", err)
 		return
 	}
 
-	requestURI, err := url.Parse(r.URL.RequestURI())
-	if err != nil {
-		utils.LogAndHTTPError(
-			r.Context(),
-			w,
-			err,
-			"[pds forwarding]: failed to parse request URI",
-			http.StatusInternalServerError,
-		)
-		return
-	}
-	targetURL := pdsURL.ResolveReference(requestURI)
-
-	var body io.Reader
-	if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-		body = r.Body
-	}
-
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), body)
-	if err != nil {
-		utils.LogAndHTTPError(
-			r.Context(),
-			w,
-			err,
-			"[pds forwarding]: failed to create forwarding request",
-			http.StatusInternalServerError,
-		)
-		return
-	}
-
-	req.Header = r.Header.Clone()
-	for _, h := range strings.Split(req.Header.Get("Connection"), ",") {
-		req.Header.Del(strings.TrimSpace(h))
-	}
-	req.Header.Del("Connection")
-	req.Header.Del("Upgrade")
-	req.Header.Del("Keep-Alive")
-	req.Header.Del("Transfer-Encoding")
-	req.Header.Del("Te")
-	// Strip auth headers — these are public endpoints and forwarding them to a
-	// third-party PDS would be a security issue.
-	req.Header.Del("Authorization")
-	req.Header.Del("DPoP")
-	req.Header.Set(forwardedHeader, "1")
-
-	resp, err := p.plainHTTPClient.Do(req)
-	if err != nil {
-		utils.LogAndHTTPError(
-			r.Context(),
-			w,
-			err,
-			"[pds forwarding]: failed to forward request to target PDS",
-			http.StatusBadGateway,
-		)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	for key, values := range resp.Header {
-		for _, value := range values {
-			w.Header().Set(key, value)
-		}
-	}
-	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, resp.Body); err != nil {
-		if utils.ShouldLog(err) {
-			slog.ErrorContext(
-				r.Context(),
-				"[pds forwarding]: failed to copy response body",
-				"err",
-				err,
-			)
-		}
-	}
+	forward(
+		w, r, pdsURL.ResolveReference(requestReference(r)), p.plainHTTPClient,
+		func(h http.Header) { h.Set(forwardedHeader, "1") },
+		upstreamIdleTimeout,
+	)
 }
 
+// serveCallerPDS forwards an authenticated call to the caller's own PDS, with
+// the PDS session pear holds for them.
 func (p *PDSForwarding) serveCallerPDS(w http.ResponseWriter, r *http.Request) {
 	credInfo, ok := p.validator.Request(
 		authn.WithMethods(authn.ValidatorMethodOAuth),
@@ -225,83 +140,19 @@ func (p *PDSForwarding) serveCallerPDS(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Only pass body for methods that support it
-	var body io.Reader
-	if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-		body = r.Body
-	}
-
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, r.URL.RequestURI(), body)
-	if err != nil {
-		utils.LogAndHTTPError(
-			r.Context(),
-			w,
-			err,
-			"[pds forwarding]: failed to create forwarding request",
-			http.StatusInternalServerError,
-		)
-		return
-	}
-	// Copy headers from original request, stripping hop-by-hop headers that
-	// must not be forwarded (e.g. Connection: upgrade, which HTTP/2 rejects).
-	req.Header = r.Header.Clone()
-	for _, h := range strings.Split(req.Header.Get("Connection"), ",") {
-		req.Header.Del(strings.TrimSpace(h))
-	}
-	req.Header.Del("Connection")
-	req.Header.Del("Upgrade")
-	req.Header.Del("Keep-Alive")
-	req.Header.Del("Transfer-Encoding")
-	req.Header.Del("Te")
 
 	dpopClient, err := p.pdsClientFactory.NewClient(r.Context(), credInfo.Subject)
 	if err != nil {
-		utils.LogAndHTTPError(
-			r.Context(),
-			w,
-			err,
-			"[pds forwarding]: failed to create dpop client",
-			http.StatusInternalServerError,
-		)
-
+		httpx.WriteServerError(r.Context(), w, fmt.Errorf("create PDS client: %w", err))
 		return
 	}
 
-	// Forward the request using the dpopClient
-	resp, err := dpopClient.Do(req)
-	if err != nil {
-		// dpopClient.Do only returns an error for transport-level failures (network
-		// errors, signing errors, etc.) — never for PDS auth failures, which come
-		// back as valid HTTP responses. So always return 502 here.
-		utils.LogAndHTTPError(
-			r.Context(),
-			w,
-			err,
-			"[pds forwarding]: failed to forward request",
-			http.StatusBadGateway,
-		)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	// Copy response headers
-	for key, values := range resp.Header {
-		for _, value := range values {
-			w.Header().Set(key, value)
-		}
-	}
-	// Set the status code
-	w.WriteHeader(resp.StatusCode)
-	// Copy response body
-	if _, err := io.Copy(w, resp.Body); err != nil {
-		// Log error but can't change status code at this point
-		if utils.ShouldLog(err) {
-			slog.ErrorContext(
-				r.Context(),
-				"[pds forwarding]: failed to copy response body",
-				"err",
-				err,
-			)
-		}
-		return
-	}
+	// The client resolves the path against the caller's PDS and authorizes
+	// the request itself.
+	forward(w, r, requestReference(r), dpopClient, nil, upstreamIdleTimeout)
+}
+
+// requestReference is r's path and query, to resolve against an upstream host.
+func requestReference(r *http.Request) *url.URL {
+	return &url.URL{Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
 }
