@@ -567,33 +567,39 @@ func loadRepoHash(
 	return spacecommit.Load(row.Hash), row.Rev, true, nil
 }
 
-// loadRepoHashForWrite reads the LtHash state a local write folds into. With
-// no local state cached (no head, as for a remote writer, which has only a
-// digest its own PDS reported), the state is rebuilt from the records this
-// host holds for the repo. That is the empty state for a repo never written
-// here, but a repo written here before its PDS reported it still has those
-// records, and the commit must cover every record the repo serves.
+// loadRepoHashForWrite reads the LtHash state a local write folds into, and
+// the repo's latest rev, which the write's revs must sort after. With no
+// local state cached (no head, as for a remote writer, which has only a
+// digest its own PDS reported), both are rebuilt from the records this host
+// holds for the repo. That is the empty state for a repo never written here,
+// but a repo written here before its PDS reported it still has those records,
+// and the commit must cover every record the repo serves.
 func loadRepoHashForWrite(
 	tx *gorm.DB,
 	space habitat_syntax.SpaceString,
 	repo syntax.DID,
-) (spacecommit.LtHash, error) {
-	h, _, found, err := loadRepoHash(tx, space, repo)
+) (spacecommit.LtHash, syntax.TID, error) {
+	h, head, found, err := loadRepoHash(tx, space, repo)
 	if err != nil || found {
-		return h, err
+		return h, head, err
 	}
+	// Unscoped: a deleted record's tombstone is an op too, and the next rev
+	// must pass it.
 	var rows []spaceRecord
-	if err := tx.
+	if err := tx.Unscoped().
 		Scopes(habitat_syntax.InSpace(space)).
 		Where("repo = ?", repo).
-		Select("collection", "rkey", "cid").
+		Select("collection", "rkey", "cid", "rev", "deleted_at").
 		Find(&rows).Error; err != nil {
-		return spacecommit.LtHash{}, fmt.Errorf("rebuild repo hash: %w", err)
+		return spacecommit.LtHash{}, "", fmt.Errorf("rebuild repo hash: %w", err)
 	}
 	for _, row := range rows {
-		h.Add(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
+		head = max(head, row.Rev)
+		if !row.DeletedAt.Valid {
+			h.Add(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
+		}
 	}
-	return h, nil
+	return h, head, nil
 }
 
 // saveRepoHash persists a locally-written repo's LtHash state and rev as its
@@ -651,7 +657,9 @@ func (s *Store) advanceSpaceRev(
 		First(&sp).Error; err != nil {
 		return "", "", fmt.Errorf("lock space: %w", err)
 	}
-	cur := s.clock.Next()
+	// Past the stored revision even when it was minted by an instance whose
+	// clock runs ahead of this one's.
+	cur := revAfter(s.clock, sp.Rev)
 	if err := tx.Model(&space{}).
 		Where("owner = ? AND type = ? AND skey = ?",
 			uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey()).
@@ -1775,13 +1783,16 @@ func (s *Store) applyWrites(
 			return err
 		}
 		span.SetAttributes(attribute.Int("habitat.writes", len(writes)))
-		h, err := loadRepoHashForWrite(tx, spaceURI, repo)
+		h, last, err := loadRepoHashForWrite(tx, spaceURI, repo)
 		if err != nil {
 			return fmt.Errorf("failed to load repo hash: %w", err)
 		}
 		results = make([]WriteResult, len(writes))
 		for i, w := range writes {
-			rev := s.clock.Next()
+			// Each rev sorts after the repo's head and the write before it,
+			// whichever instance's clock minted those.
+			rev := revAfter(s.clock, last)
+			last = rev
 			var changed bool
 			results[i], changed, err = applyWrite(tx, spaceURI, repo, rev, w, &h)
 			if err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 	"gorm.io/datatypes"
@@ -109,4 +110,18 @@ func (r spaceRecord) cbor() ([]byte, error) {
 		return nil, fmt.Errorf("record json re-encodes to cid %s, want %s", got, r.Cid)
 	}
 	return raw, nil
+}
+
+// revAfter returns the clock's next TID, or the TID just after prev when the
+// clock has not passed prev. Each store has its own clock, so a revision
+// stored by another instance, whose clock runs ahead, can sort after
+// clock.Next(); callers pass the stored head, read under the lock that
+// serializes its writers, so the revisions of one repo or space only ever go
+// up.
+func revAfter(clock *syntax.TIDClock, prev syntax.TID) syntax.TID {
+	rev := clock.Next()
+	if rev > prev {
+		return rev
+	}
+	return syntax.NewTIDFromInteger(prev.Integer() + 1)
 }
