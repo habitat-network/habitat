@@ -446,21 +446,22 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// External writers (members on their own PDSes) only notifyWrite; the
 	// remote syncer fetches their records from there so subscribe streams
 	// carry them, and wakes the streams as it stores them.
+	//
+	// A repo kept here in a space hosted elsewhere tells that space's authority
+	// when it changes. Both hosts come from DID documents, so they are reached
+	// like any other public host unless a test bed's hosts are on a private
+	// network.
+	didHostClient := httpx.NewPublicClient()
+	if cmd.Bool(fInsecureWebhooks) {
+		didHostClient = httpx.NewClient()
+	}
 	remoteSync, err := remotesync.New(
-		spacesStore, defaultDir, hive, hostKey, httpx.NewClient(), spaceEvents,
+		spacesStore, defaultDir, hive, hostKey, didHostClient, spaceEvents,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup remote sync: %w", err)
 	}
-
-	// A repo kept here in a space hosted elsewhere tells that space's authority
-	// when it changes; the authority is reached like any other public host
-	// unless a test bed's hosts are on a private network.
-	repoUpdateClient := httpx.NewPublicClient()
-	if cmd.Bool(fInsecureWebhooks) {
-		repoUpdateClient = httpx.NewClient()
-	}
-	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, repoUpdateClient))
+	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, didHostClient))
 
 	app := pearapp.New(
 		database,

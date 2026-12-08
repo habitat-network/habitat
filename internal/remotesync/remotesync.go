@@ -133,6 +133,9 @@ func WithSweepInterval(d time.Duration) Option {
 // keys with dir, signs space credentials with the owner's key from keys, or
 // with hostKey for spaces the host itself owns (as authorizeSpaceSync does),
 // and tells notifier of every write it stores, so subscribe streams wake.
+// httpc makes the calls: it should refuse non-public addresses, as
+// [httpx.NewPublicClient] does, since a writer's PDS endpoint comes from its
+// DID document.
 func New(
 	store Store,
 	dir identity.Directory,
@@ -146,12 +149,18 @@ func New(
 	if err != nil {
 		return nil, fmt.Errorf("generate credential key: %w", err)
 	}
+	// A writer's PDS must answer the call itself: the request carries a space
+	// credential, which is not for any host it redirects to.
+	client := *httpc
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	s := &Syncer{
 		store:         store,
 		dir:           dir,
 		keys:          keys,
 		hostKey:       hostKey,
-		httpc:         httpc,
+		httpc:         &client,
 		notifier:      notifier,
 		bindKey:       bindKey,
 		sweepInterval: DefaultSweepInterval,

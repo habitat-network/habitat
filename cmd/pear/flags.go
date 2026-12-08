@@ -139,7 +139,7 @@ func getFlags() []cli.Flag {
 		},
 		&cli.BoolFlag{
 			Name:    fInsecureWebhooks,
-			Usage:   "Let syncers register notification endpoints (authorizeSpaceSync) at private addresses and over http, and deliver to them. For test beds and local development only: the endpoints come from callers",
+			Usage:   "Let syncers register notification endpoints (authorizeSpaceSync) at private addresses and over http, and deliver to them; also let pear call space hosts and members' PDSes named by DID documents at private addresses. For test beds and local development only: the endpoints come from callers",
 			Sources: getSources(fInsecureWebhooks),
 		},
 		&cli.StringFlag{
