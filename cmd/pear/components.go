@@ -414,10 +414,16 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		return nil, fmt.Errorf("setup mcp gateway store: %w", err)
 	}
 
+	// Org admins choose their connections' base URLs, so pear only calls
+	// public addresses, unless a local model server is allowed.
+	llmClient := httpx.NewPublicClient()
+	if cmd.Bool(fLLMAllowPrivateNets) {
+		llmClient = httpx.NewClient()
+	}
 	llmStore, err := llmgateway.NewStore(
 		database,
 		credKey,
-		llmgateway.NewModelFactory(httpx.NewClient()),
+		llmgateway.NewModelFactory(llmClient),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup llm gateway store: %w", err)

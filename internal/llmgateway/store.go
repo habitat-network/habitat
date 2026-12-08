@@ -110,6 +110,13 @@ var (
 	// ErrAPIKeyNotSupported is returned when giving an API key to a provider
 	// that takes none.
 	ErrAPIKeyNotSupported = errors.New("this provider doesn't take an API key")
+	// ErrBaseURLNeedsAPIKey is returned when changing the base URL of a
+	// connection that has an API key without giving a new one: the stored
+	// key is for the host it was stored with, and would be sent to the new
+	// one.
+	ErrBaseURLNeedsAPIKey = errors.New(
+		"changing the base URL requires giving the API key again, or remove and re-add the connection",
+	)
 )
 
 // namePattern restricts connection names to a limited, predictable character
@@ -155,7 +162,8 @@ func IsConfigError(err error) bool {
 		errors.Is(err, ErrInvalidBaseURL) ||
 		errors.Is(err, ErrBaseURLNotSupported) ||
 		errors.Is(err, ErrMissingAPIKey) ||
-		errors.Is(err, ErrAPIKeyNotSupported)
+		errors.Is(err, ErrAPIKeyNotSupported) ||
+		errors.Is(err, ErrBaseURLNeedsAPIKey)
 }
 
 // ConnectionID identifies a connection within its org. It's equal to the
@@ -193,7 +201,9 @@ type NewConnection struct {
 type ConnectionUpdate struct {
 	Description *string
 	Model       *string
-	BaseURL     *string
+	// BaseURL moves the connection to another host. If the connection has
+	// an API key, APIKey must be set too: see [ErrBaseURLNeedsAPIKey].
+	BaseURL *string
 	// APIKey replaces the stored key. A pointer to "" deletes it.
 	APIKey *string
 }
@@ -321,9 +331,12 @@ func (s *Store) Update(
 			}
 			row.Model = *update.Model
 		}
-		if update.BaseURL != nil {
+		if update.BaseURL != nil && *update.BaseURL != row.BaseURL {
 			if err := validateBaseURL(row.Provider, *update.BaseURL); err != nil {
 				return err
+			}
+			if row.APIKeyEnc != "" && update.APIKey == nil {
+				return ErrBaseURLNeedsAPIKey
 			}
 			row.BaseURL = *update.BaseURL
 		}

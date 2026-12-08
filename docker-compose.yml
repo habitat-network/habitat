@@ -27,6 +27,8 @@ x-dev-env: &devEnv
   OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
   HABITAT_MCP_TEXT_OVERRIDES: 'true'
   HABITAT_MCP_ALLOW_PRIVATE_NETWORKS: 'true'
+  # A local model server (e.g. Ollama on the host) as an org's LLM connection.
+  HABITAT_LLM_ALLOW_PRIVATE_NETWORKS: 'true'
   # Throwaway dev keys (same values the old moon-based dev env used).
   HABITAT_SPACE_SIGNING_KEY: z42txZeYVsanuqfQUQ4eDQEaKC2X21LjDgVc3MPk9k32BVzd
   HABITAT_PDS_CRED_ENCRYPT_KEY: WRlpsucNQl8AVO1qNN+T+hzbVtYjdoF21QfF+0uDJSM=

@@ -38,6 +38,7 @@ var (
 	fMCPTextOverrides      = "mcp_text_overrides"
 	fLoginHintCookieDomain = "login_hint_cookie_domain"
 	fMCPAllowPrivateNets   = "mcp_allow_private_networks"
+	fLLMAllowPrivateNets   = "llm_allow_private_networks"
 	fMCPGoogleID           = "mcp_google_client_id"
 	fMCPGoogleSecret       = "mcp_google_client_secret"
 	fMCPSlackID            = "mcp_slack_client_id"
@@ -220,6 +221,11 @@ func getFlags() []cli.Flag {
 			Name:    fMCPAllowPrivateNets,
 			Usage:   "Development only: let org MCP servers and their authorization servers live on loopback or private-network addresses, which pear otherwise refuses to connect to.",
 			Sources: getSources(fMCPAllowPrivateNets),
+		},
+		&cli.BoolFlag{
+			Name:    fLLMAllowPrivateNets,
+			Usage:   "Let org LLM connections call base URLs on loopback or private-network addresses, which pear otherwise refuses to connect to. Needed for a local model server (e.g. Ollama on this host or network); org admins choose the base URLs, so set it only where every org's admins may reach those networks through pear.",
+			Sources: getSources(fLLMAllowPrivateNets),
 		},
 		&cli.StringFlag{
 			Name:    fMCPGoogleID,
