@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
@@ -317,12 +318,12 @@ func TestServer_Space(t *testing.T) {
 	})
 }
 
-// TestServer_Space_Unauthorized uses a failing validator, so it needs its
+// TestServer_Space_Unauthorized refuses every credential, so it needs its
 // own server.
 func TestServer_Space_Unauthorized(t *testing.T) {
-	ts := pearserver_testutil.NewTestServer(t,
-		pearserver_testutil.WithValidator(authntest.NewFailureValidator()),
-	)
+	ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithVerifier(
+		authn.ValidatorMethodOAuth, &authntest.Verifier{Err: authn.ErrNoCredential},
+	))
 
 	var out struct{}
 	code := httpx_testutil.NewTestXRPCClient(t).Procedure(

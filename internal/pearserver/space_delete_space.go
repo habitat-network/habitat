@@ -11,7 +11,6 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -28,14 +27,16 @@ func (p *PearServer) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cred, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
-	err := p.deleteSpace(ctx, cred, spaceURI)
+	if err := caller.ManageSpace(ctx, spaceURI, authn.ManageDelete); err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	err = p.deleteSpace(ctx, caller, spaceURI)
 	if errors.Is(err, spaces.ErrReservedSpace) || errors.Is(err, atgrp.ErrWriteForbidden) {
 		httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 		return
@@ -54,7 +55,7 @@ func (p *PearServer) DeleteSpace(w http.ResponseWriter, r *http.Request) {
 // which also removes its index entry.
 func (p *PearServer) deleteSpace(
 	ctx context.Context,
-	cred *authn.CredentialInfo,
+	caller authn.Caller,
 	uri habitat_syntax.SpaceURI,
 ) error {
 	current, err := p.spacesStore.GetSpacePolicy(ctx, uri)
@@ -62,7 +63,10 @@ func (p *PearServer) deleteSpace(
 		return err
 	}
 	if current.Type == spaces.PolicyAtgrp {
-		return p.groups.DeleteSpaceAs(ctx, uri, cred.Authorizer, cred.Scopes)
+		// Only a group session deletes a group's space: any other caller
+		// names no authorizer, which the store refuses.
+		session, _ := caller.AsGroupSession()
+		return p.groups.DeleteSpaceAs(ctx, uri, session.Authorizer, session.Scopes)
 	}
 	return p.lifecycle.Delete(ctx, uri)
 }

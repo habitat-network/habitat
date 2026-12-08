@@ -11,7 +11,6 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -124,10 +123,13 @@ func (p *PearServer) ExportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
-	).Validate(w, r); !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ManageSpace(ctx, spaceURI, authn.ManageExport); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	meta, err := p.exportSpaceMeta(r, spaceURI)
@@ -197,10 +199,14 @@ func (p *PearServer) exportSpaceMeta(
 // account. For one that does, the caller must own it.
 func (p *PearServer) ImportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
 	if !ok {
+		p.fail(w, r, authn.ErrNoCredential)
 		return
 	}
 	meta, err := spaces.ReadSpaceMetaStar(
@@ -223,9 +229,9 @@ func (p *PearServer) ImportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := p.importSpaceMeta(r, credInfo.Subject, meta); err != nil {
+	if err := p.importSpaceMeta(r, caller, subject, meta); err != nil {
 		switch {
-		case errors.Is(err, errNotSpaceAuthority):
+		case errors.Is(err, authn.ErrDenied):
 			httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 		case errors.Is(err, spaces.ErrUnsupportedPolicy):
 			writePolicyError(ctx, w, err)
@@ -235,11 +241,12 @@ func (p *PearServer) ImportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var errNotSpaceAuthority = errors.New("not authorized to import this space")
-
+// importSpaceMeta restores meta's space as caller, whose account is subject.
+// It returns an error wrapping [authn.ErrDenied] when caller may not.
 func (p *PearServer) importSpaceMeta(
 	r *http.Request,
-	caller syntax.DID,
+	caller authn.Caller,
+	subject syntax.DID,
 	meta *spaces.SpaceMeta,
 ) error {
 	ctx := r.Context()
@@ -249,18 +256,14 @@ func (p *PearServer) importSpaceMeta(
 		return fmt.Errorf("check space: %w", err)
 	}
 	if exists {
-		decision, err := p.enforcer.Authorize(ctx, spacepolicy.Request{
-			Space: uri, Actor: spacepolicy.UserActor{DID: caller}, Action: spacepolicy.ActionManage,
-		})
-		if err != nil {
-			return fmt.Errorf("check authority: %w", err)
-		} else if !decision.Allowed {
-			return errNotSpaceAuthority
+		if err := caller.ManageSpace(ctx, uri, authn.ManageImport); err != nil {
+			return fmt.Errorf("replace space: %w", err)
 		}
 	} else {
-		// Anyone could otherwise claim a space under another account's name.
-		if caller != uri.SpaceAuthority() {
-			return errNotSpaceAuthority
+		// Only the authority's own account creates a space, so nobody claims
+		// one under another account's name.
+		if err := caller.ManageSpace(ctx, uri, authn.ManageCreate); err != nil {
+			return fmt.Errorf("create space: %w", err)
 		}
 		if _, err := p.lifecycle.Create(
 			ctx, uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey(), meta.Policy,
@@ -268,7 +271,7 @@ func (p *PearServer) importSpaceMeta(
 			return fmt.Errorf("create space: %w", err)
 		}
 		if _, err := p.permStore.SetUserRelation(
-			ctx, caller, uri, habitat_syntax.SpaceRoleOwner,
+			ctx, subject, uri, habitat_syntax.SpaceRoleOwner,
 		); err != nil {
 			return fmt.Errorf("make caller owner: %w", err)
 		}
@@ -280,7 +283,7 @@ func (p *PearServer) importSpaceMeta(
 		}
 	}
 	if meta.Policy.Type == spaces.PolicyMemberSpace {
-		if err := p.replaceMembers(r, caller, uri, meta.Members); err != nil {
+		if err := p.replaceMembers(r, subject, uri, meta.Members); err != nil {
 			return err
 		}
 	}

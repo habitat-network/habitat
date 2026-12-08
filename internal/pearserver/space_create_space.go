@@ -38,12 +38,6 @@ func parseSkeyInput(
 // with the caller as its authority and stores the requested policy.
 func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
-	if !ok {
-		return
-	}
 	var input comatproto.ComAtprotoSpaceCreateSpaceInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
@@ -70,15 +64,38 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
+	if !ok {
+		p.fail(w, r, authn.ErrNoCredential)
+		return
+	}
+	// Without a key the space's key isn't known until it is made, so only a
+	// grant for any key covers it.
+	asked := habitat_syntax.ConstructSpaceURI(subject, spaceType, skey)
+	err = caller.ManageSpace(ctx, asked, authn.ManageCreate)
+	if errors.Is(err, authn.ErrDenied) {
+		// There is no space yet whose existence a denial could give away.
+		httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
+		return
+	} else if err != nil {
+		p.fail(w, r, err)
+		return
+	}
 
 	var uri habitat_syntax.SpaceURI
 	if policy.Type == spaces.PolicyAtgrp {
-		// Only a group's own account creates its spaces here, through a
-		// session whose authorizer's live roles allow it. A subject that isn't
-		// a group has no members space.
+		// Only a group creates spaces under a group policy, through a
+		// session whose authorizer's live roles allow it. The store checks
+		// that again with the write, and a subject that isn't a group has
+		// no members space.
+		session, _ := caller.AsGroupSession()
 		uri, err = p.groups.CreateSpaceAs(
-			ctx, credInfo.Subject, credInfo.Authorizer, credInfo.Scopes,
-			spaceType, skey, policy,
+			ctx, subject, session.Authorizer, session.Scopes, spaceType, skey, policy,
 		)
 		if errors.Is(err, spaces.ErrSpaceNotFound) {
 			httpx.WriteInvalidRequest(ctx, w, "the caller is not a group", err)
@@ -89,7 +106,7 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		uri, err = p.lifecycle.Create(ctx, credInfo.Subject, spaceType, skey, policy)
+		uri, err = p.lifecycle.Create(ctx, subject, spaceType, skey, policy)
 	}
 	if errors.Is(err, spacepolicy.ErrSpaceAlreadyExists) ||
 		errors.Is(err, spaces.ErrSpaceAlreadyExists) {
@@ -99,10 +116,7 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("create space: %w", err))
 		return
 	}
-	httpx.WriteJSON(
-		ctx,
-		w, http.StatusOK,
-
-		comatproto.ComAtprotoSpaceCreateSpaceOutput{Space: uri.AtSpace().String()})
-
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceCreateSpaceOutput{
+		Space: uri.AtSpace().String(),
+	})
 }

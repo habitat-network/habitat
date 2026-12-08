@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -457,6 +458,9 @@ func TestAuthorizePersonalRecordWritesResolvesPuts(t *testing.T) {
 		ctx, MembersSpace(testGroup), member, token, []spaces.Write{write}))
 }
 
+// held is what a session of the test group holds with scopes in its token.
+func held(scopes []string) scope.Set { return groupPermissions(testGroup, scopes) }
+
 func TestUpdateSpacePolicyAsChecksTheAuthorizer(t *testing.T) {
 	s, _ := canonicalMembers(t)
 	ctx := t.Context()
@@ -468,20 +472,28 @@ func TestUpdateSpacePolicyAsChecksTheAuthorizer(t *testing.T) {
 		{Role: AdminRole, Read: true, Write: true},
 	}}
 
-	require.ErrorIs(t, s.UpdateSpacePolicyAs(ctx, members, "", scopes, next), ErrWriteForbidden)
-	require.ErrorIs(t, s.UpdateSpacePolicyAs(ctx, members, member, scopes, next), ErrWriteForbidden)
 	require.ErrorIs(
-		t, s.UpdateSpacePolicyAs(ctx, members, creator, []string{memberAdminScope}, next),
+		t,
+		s.UpdateSpacePolicyAs(ctx, members, "", held(scopes), next),
 		ErrWriteForbidden,
 	)
 	require.ErrorIs(
 		t,
-		s.UpdateSpacePolicyAs(ctx, members, creator, scopes, spaces.Policy{
+		s.UpdateSpacePolicyAs(ctx, members, member, held(scopes), next),
+		ErrWriteForbidden,
+	)
+	require.ErrorIs(
+		t, s.UpdateSpacePolicyAs(ctx, members, creator, held([]string{memberAdminScope}), next),
+		ErrWriteForbidden,
+	)
+	require.ErrorIs(
+		t,
+		s.UpdateSpacePolicyAs(ctx, members, creator, held(scopes), spaces.Policy{
 			Type: spaces.PolicyAtgrp, PublicRead: true, Grants: next.Grants,
 		}),
 		ErrMembersSpaceFixed,
 	)
-	require.NoError(t, s.UpdateSpacePolicyAs(ctx, members, creator, scopes, next))
+	require.NoError(t, s.UpdateSpacePolicyAs(ctx, members, creator, held(scopes), next))
 	stored, err := s.spaces.GetSpacePolicy(ctx, members)
 	require.NoError(t, err)
 	require.Len(t, stored.Grants, 2)
@@ -507,23 +519,23 @@ func TestCreateAndDeleteSpaceAsCheckTheAuthorizer(t *testing.T) {
 		"an admin without manage": {creator, []string{memberAdminScope}},
 	} {
 		_, err := s.CreateSpaceAs(
-			ctx, testGroup, tc.authorizer, tc.scopes, docsType, "docs", policy,
+			ctx, testGroup, tc.authorizer, held(tc.scopes), docsType, "docs", policy,
 		)
 		require.ErrorIs(t, err, ErrWriteForbidden, name)
 	}
 	_, err := s.CreateSpaceAs(
-		ctx, testGroup, creator, scopes, habitat_syntax.AtgrpMetaSpaceType, "self", policy,
+		ctx, testGroup, creator, held(scopes), habitat_syntax.AtgrpMetaSpaceType, "self", policy,
 	)
 	require.ErrorIs(t, err, spaces.ErrReservedSpace)
 	_, err = s.CreateSpaceAs(
-		ctx, testGroup, creator, scopes, docsType, "docs",
+		ctx, testGroup, creator, held(scopes), docsType, "docs",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.ErrorIs(t, err, spaces.ErrUnsupportedPolicy)
-	_, err = s.CreateSpaceAs(ctx, creator, member, scopes, docsType, "docs", policy)
+	_, err = s.CreateSpaceAs(ctx, creator, member, held(scopes), docsType, "docs", policy)
 	require.ErrorIs(t, err, spaces.ErrSpaceNotFound, "a caller that isn't a group is told so first")
 
-	uri, err := s.CreateSpaceAs(ctx, testGroup, creator, scopes, docsType, "docs", policy)
+	uri, err := s.CreateSpaceAs(ctx, testGroup, creator, held(scopes), docsType, "docs", policy)
 	require.NoError(t, err)
 
 	// Deleting likewise.
@@ -536,16 +548,18 @@ func TestCreateAndDeleteSpaceAsCheckTheAuthorizer(t *testing.T) {
 		"a plain member":          {member, scopes},
 		"an admin without manage": {creator, []string{"space:*?collection=*&manage=create"}},
 	} {
-		err := s.DeleteSpaceAs(ctx, uri, tc.authorizer, tc.scopes)
+		err := s.DeleteSpaceAs(ctx, uri, tc.authorizer, held(tc.scopes))
 		require.ErrorIs(t, err, ErrWriteForbidden, name)
 	}
 	require.ErrorIs(
-		t, s.DeleteSpaceAs(ctx, MembersSpace(testGroup), creator, scopes), spaces.ErrReservedSpace,
+		t,
+		s.DeleteSpaceAs(ctx, MembersSpace(testGroup), creator, held(scopes)),
+		spaces.ErrReservedSpace,
 	)
 	_, err = s.spaces.GetSpacePolicy(ctx, uri)
 	require.NoError(t, err, "a refused delete leaves the space")
 
-	require.NoError(t, s.DeleteSpaceAs(ctx, uri, creator, scopes))
+	require.NoError(t, s.DeleteSpaceAs(ctx, uri, creator, held(scopes)))
 	_, err = s.spaces.GetSpacePolicy(ctx, uri)
 	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
 }

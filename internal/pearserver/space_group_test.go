@@ -27,9 +27,9 @@ import (
 // TestServer_GroupSpaces drives createSpace, updateSpace and deleteSpace as a
 // group's own account, which manages every space of the group.
 func TestServer_GroupSpaces(t *testing.T) {
-	cred := &authn.CredentialInfo{Subject: owner, Method: authn.ValidatorMethodOAuth}
+	session := &authntest.Verifier{}
 	ts := pearserver_testutil.NewTestServer(
-		t, pearserver_testutil.WithValidator(authntest.NewSuccessValidator(cred)),
+		t, pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
 	)
 	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
 		t.Context(),
@@ -40,9 +40,13 @@ func TestServer_GroupSpaces(t *testing.T) {
 		},
 	)
 	require.NoError(t, err)
-	cred.Subject = group
-	cred.Authorizer = owner
-	cred.Scopes = []string{"space:*?collection=*&manage=create&manage=update&manage=delete"}
+	session.Caller = authn.GroupSession{
+		Group:      group,
+		Authorizer: owner,
+		Scopes: scope.Granted(
+			[]string{"space:*?collection=*&manage=create&manage=update&manage=delete"}, group,
+		),
+	}
 
 	call := func(t *testing.T, h http.HandlerFunc, nsid string, in any) (int, string) {
 		t.Helper()
@@ -111,9 +115,9 @@ func TestServer_GroupSpaces(t *testing.T) {
 // made as a group against the session's scopes and its authorizer's live
 // roles.
 func TestServer_GroupSpacesCheckTheSession(t *testing.T) {
-	cred := &authn.CredentialInfo{Subject: owner, Method: authn.ValidatorMethodOAuth}
+	session := &authntest.Verifier{}
 	ts := pearserver_testutil.NewTestServer(
-		t, pearserver_testutil.WithValidator(authntest.NewSuccessValidator(cred)),
+		t, pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
 	)
 	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
 		t.Context(),
@@ -129,9 +133,15 @@ func TestServer_GroupSpacesCheckTheSession(t *testing.T) {
 		t.Context(), group, plain, []string{atgrp.MemberRole},
 	)
 	require.NoError(t, err)
-	cred.Subject = group
 	manage := []string{"space:*?collection=*&manage=create&manage=update&manage=delete"}
 	readOnly := []string{"space:*?collection=*"}
+	// as makes the next request the group's session authorized by authorizer
+	// with scopes in its token.
+	as := func(authorizer syntax.DID, scopes []string) {
+		session.Caller = authn.GroupSession{
+			Group: group, Authorizer: authorizer, Scopes: scope.Granted(scopes, group),
+		}
+	}
 
 	call := func(t *testing.T, h http.HandlerFunc, nsid string, in any) (int, string) {
 		t.Helper()
@@ -175,37 +185,39 @@ func TestServer_GroupSpacesCheckTheSession(t *testing.T) {
 
 	// A member whose roles don't manage spaces can't make one, even with a
 	// token that asks for it.
-	cred.Authorizer, cred.Scopes = plain, manage
+	as(plain, manage)
 	code, body := create(t, "plain")
 	require.Equal(t, http.StatusForbidden, code, body)
 	require.False(t, exists(t, "plain"))
 	// An administrator's token must hold manage=create.
-	cred.Authorizer, cred.Scopes = owner, readOnly
+	as(owner, readOnly)
 	code, body = create(t, "narrow")
 	require.Equal(t, http.StatusForbidden, code, body)
 	require.False(t, exists(t, "narrow"))
 	// A group session needs an authorizer.
-	cred.Authorizer, cred.Scopes = "", manage
+	as("", manage)
 	code, body = create(t, "nobody")
 	require.Equal(t, http.StatusForbidden, code, body)
 	require.False(t, exists(t, "nobody"))
 
-	cred.Authorizer, cred.Scopes = owner, manage
+	as(owner, manage)
 	code, body = create(t, "notes")
 	require.Equal(t, http.StatusOK, code, body)
 
-	cred.Authorizer, cred.Scopes = plain, manage
-	code, body = remove(t, "notes")
-	require.Equal(t, http.StatusForbidden, code, body)
-	cred.Authorizer, cred.Scopes = owner, readOnly
-	code, body = remove(t, "notes")
-	require.Equal(t, http.StatusForbidden, code, body)
-	cred.Authorizer, cred.Scopes = "", manage
-	code, body = remove(t, "notes")
-	require.Equal(t, http.StatusForbidden, code, body)
+	// A session that may not delete the space is told it is not there, as
+	// any caller a space does not admit is.
+	for _, refused := range []struct {
+		authorizer syntax.DID
+		scopes     []string
+	}{{plain, manage}, {owner, readOnly}, {"", manage}} {
+		as(refused.authorizer, refused.scopes)
+		code, body = remove(t, "notes")
+		require.Equal(t, http.StatusBadRequest, code, body)
+		require.Contains(t, body, "SpaceNotFound")
+	}
 	require.True(t, exists(t, "notes"))
 
-	cred.Authorizer, cred.Scopes = owner, manage
+	as(owner, manage)
 	code, body = remove(t, "notes")
 	require.Equal(t, http.StatusOK, code, body)
 	require.False(t, exists(t, "notes"))
@@ -509,4 +521,104 @@ func TestServer_GroupSessionSnapshot(t *testing.T) {
 		code, _ := snapshot(t)
 		require.Equal(t, http.StatusBadRequest, code)
 	})
+}
+
+// TestServer_GroupSessionManagesMemberspace checks the lifecycle and member
+// methods on a group's space that is not under a group policy, such as an
+// invite inbox. The space's policy admits the group as its authority, so
+// only the session's scopes and its authorizer's roles stand in the way.
+func TestServer_GroupSessionManagesMemberspace(t *testing.T) {
+	ctx := t.Context()
+	session := &authntest.Verifier{}
+	ts := pearserver_testutil.NewTestServer(
+		t, pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
+	)
+	groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
+	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
+		ctx,
+		atgrp.CreateGroupInput{
+			Handle:  "gardeners",
+			Creator: owner,
+			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		},
+	)
+	require.NoError(t, err)
+	plain := syntax.DID("did:plc:plain")
+	_, err = groups.CreateMembership(ctx, group, plain, []string{atgrp.MemberRole})
+	require.NoError(t, err)
+	inbox, err := ts.SpaceStore.CreateSpace(
+		ctx, group, "com.example.inbox", "self", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+
+	manage := []string{"space:*?collection=*&manage=create&manage=update&manage=delete"}
+	readOnly := []string{"space:*?collection=*"}
+	as := func(authorizer syntax.DID, scopes []string) {
+		session.Caller = authn.GroupSession{
+			Group: group, Authorizer: authorizer, Scopes: scope.Granted(scopes, group),
+		}
+	}
+	post := func(h http.HandlerFunc, in any) int {
+		body, err := json.Marshal(in)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+		return w.Code
+	}
+	get := func(h http.HandlerFunc) int {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(
+			http.MethodGet, "/?"+url.Values{"space": {inbox.String()}}.Encode(), http.NoBody,
+		))
+		return w.Code
+	}
+	// Each method, in an order that leaves the space for the next.
+	methods := []struct {
+		name string
+		call func() int
+	}{
+		{"putMembers", func() int {
+			return post(ts.Server.PutMembers, map[string]any{
+				"space":   inbox.String(),
+				"members": []any{map[string]any{"did": alice.String(), "read": true}},
+			})
+		}},
+		{"listMembers", func() int { return get(ts.Server.ListMembers) }},
+		{"removeMembers", func() int {
+			return post(ts.Server.RemoveMembers, map[string]any{
+				"space": inbox.String(), "dids": []string{alice.String()},
+			})
+		}},
+		{"removeWriter", func() int {
+			return post(ts.Server.RemoveWriter, map[string]any{
+				"space": inbox.String(), "repo": alice.String(),
+			})
+		}},
+		{"exportSpaceMeta", func() int { return get(ts.Server.ExportSpaceMeta) }},
+		{"updateSpace", func() int {
+			return post(ts.Server.UpdateSpace, map[string]any{
+				"space": inbox.String(),
+				"policy": map[string]any{
+					"$type": "com.atproto.memberspace.policy", "publicRead": true,
+				},
+			})
+		}},
+		{"deleteSpace", func() int {
+			return post(ts.Server.DeleteSpace, map[string]any{"space": inbox.String()})
+		}},
+	}
+	for _, method := range methods {
+		t.Run(method.name, func(t *testing.T) {
+			as(plain, manage)
+			require.Equal(
+				t, http.StatusBadRequest, method.call(), "the member's roles do not manage spaces",
+			)
+			as(owner, readOnly)
+			require.Equal(t, http.StatusBadRequest, method.call(), "the token does not manage")
+			session.Caller = authn.Account{DID: group}
+			require.Equal(t, http.StatusBadRequest, method.call(), "the group's bare account")
+			as(owner, manage)
+			require.Equal(t, http.StatusOK, method.call(), "an admin's session that manages")
+		})
+	}
 }

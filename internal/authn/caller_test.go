@@ -225,6 +225,8 @@ func spaceQuestions(repo syntax.DID) []question {
 		{name: "delete", lacking: withoutManage, ask: manage(authn.ManageDelete)},
 		{name: "removeWriter", lacking: withoutManage, ask: manage(authn.ManageRemoveWriter)},
 		{name: "members", lacking: withoutManage, ask: manage(authn.ManageMembers)},
+		{name: "export", lacking: withoutManage, ask: manage(authn.ManageExport)},
+		{name: "import", lacking: withoutManage, ask: manage(authn.ManageImport)},
 		{name: "getSpace", lacking: withoutRead, ask: manage(authn.ManageGetSpace)},
 	}
 }
@@ -799,6 +801,7 @@ func TestServiceIsTrustedAsItsAccountButNeverManages(t *testing.T) {
 		for _, op := range []authn.ManageOp{
 			authn.ManageCreate, authn.ManageUpdate, authn.ManageDelete,
 			authn.ManageRemoveWriter, authn.ManageMembers, authn.ManageGetSpace,
+			authn.ManageExport, authn.ManageImport,
 		} {
 			require.ErrorIs(
 				t, h.access.Service(alice).ManageSpace(ctx, h.personal, op), authn.ErrDenied, op,
@@ -954,6 +957,7 @@ func TestManageOpString(t *testing.T) {
 		authn.ManageCreate: "create", authn.ManageUpdate: "update",
 		authn.ManageDelete: "delete", authn.ManageRemoveWriter: "removeWriter",
 		authn.ManageMembers: "members", authn.ManageGetSpace: "getSpace",
+		authn.ManageExport: "export", authn.ManageImport: "import",
 		authn.ManageOp(0): "unknown",
 	}
 	for op, name := range names {

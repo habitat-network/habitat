@@ -7,7 +7,6 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 )
 
 // ListMembers implements com.atproto.memberspace.listMembers. The member list
@@ -24,11 +23,13 @@ func (p *PearServer) ListMembers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ManageSpace(ctx, spaceURI, authn.ManageMembers); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	if !p.requireMemberspace(ctx, w, spaceURI) {
