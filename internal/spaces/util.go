@@ -3,6 +3,7 @@ package spaces
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -124,4 +125,14 @@ func revAfter(clock *syntax.TIDClock, prev syntax.TID) syntax.TID {
 		return rev
 	}
 	return syntax.NewTIDFromInteger(prev.Integer() + 1)
+}
+
+// likeEscaper escapes the LIKE wildcards in a value interpolated into a
+// pattern, for use with "ESCAPE '\'". A DID can legitimately carry both: a
+// did:web holding a port percent-encodes it (did:web:example.com%3A8080), and %
+// would otherwise match anything.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(s string) string {
+	return likeEscaper.Replace(s)
 }
