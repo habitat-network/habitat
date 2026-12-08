@@ -45,7 +45,7 @@ func (p *PearServer) UploadBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(ctx, w, habitat.RepoUploadBlob_Output{
 		Cid: opt.String(c.String()),
-		Blob: &lexutil.LexBlob{
+		Blob: lexutil.LexBlob{
 			Ref:      lexutil.LexLink(c),
 			MimeType: mimeType,
 			Size:     size,

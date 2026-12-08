@@ -75,6 +75,6 @@ func (p *PearServer) UpdateLlmConnection(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	httpx.WriteJSON(ctx, w, habitat.LlmUpdateConnection_Output{
-		Connection: new(llmConnectionToAPI(conn)),
+		Connection: llmConnectionToAPI(conn),
 	})
 }

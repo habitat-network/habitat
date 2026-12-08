@@ -74,7 +74,9 @@ func (Config) Type() syntax.NSID { return Type }
 
 // MarshalJSON implements [spacepolicy.Config].
 func (c Config) MarshalJSON() ([]byte, error) {
-	return spacepolicy.MarshalTyped(Type, c.Lexicon)
+	lexicon := c.Lexicon
+	lexicon.LexiconTypeID = Type.String()
+	return json.Marshal(lexicon)
 }
 
 // Check implements [spacepolicy.Config]: read needs the reader role, write

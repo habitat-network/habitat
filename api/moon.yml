@@ -1,11 +1,10 @@
 tasks:
   generate:
-    command: ./generate.sh
+    command: go generate .
     inputs:
-    - /lexgen.json
     - /lexicons/**/*.json
-    - generate.sh
-    - cborgen/main.go
+    - generate.go
+    - lexgen/**/*.go
     options:
       cache: false
     preset: server

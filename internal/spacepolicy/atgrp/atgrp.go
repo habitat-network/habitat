@@ -106,9 +106,10 @@ func (Config) Type() syntax.NSID { return Type }
 func (c Config) MarshalJSON() ([]byte, error) {
 	lexicon := c.Lexicon
 	if lexicon.Grants == nil {
-		lexicon.Grants = []*atgrp_api.Policy_Grant{}
+		lexicon.Grants = []atgrp_api.Policy_Grant{}
 	}
-	return spacepolicy.MarshalTyped(Type, lexicon)
+	lexicon.LexiconTypeID = Type.String()
+	return json.Marshal(lexicon)
 }
 
 // Check implements [spacepolicy.Config]. Read is allowed for anyone under

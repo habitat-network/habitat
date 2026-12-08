@@ -85,7 +85,7 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 func (p *PearServer) buildProfileViews(
 	ctx context.Context,
 	dids []syntax.DID,
-) []*habitat.ActorGetProfiles_ProfileView {
+) []habitat.ActorGetProfiles_ProfileView {
 	appViewCtx, cancel := context.WithTimeout(ctx, appViewTimeout)
 	defer cancel()
 	bskyProfiles, err := utils.FetchProfiles(appViewCtx, p.bskyAppView, nil, dids)
@@ -97,7 +97,7 @@ func (p *PearServer) buildProfileViews(
 		bskyByDID[syntax.DID(profile.Did)] = profile
 	}
 
-	views := make([]*habitat.ActorGetProfiles_ProfileView, len(dids))
+	views := make([]habitat.ActorGetProfiles_ProfileView, len(dids))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, profileReadConcurrency)
 	for i, did := range dids {
@@ -119,8 +119,8 @@ func (p *PearServer) profileView(
 	ctx context.Context,
 	did syntax.DID,
 	fromAppView *bsky.ActorDefs_ProfileViewDetailed,
-) *habitat.ActorGetProfiles_ProfileView {
-	view := &habitat.ActorGetProfiles_ProfileView{
+) habitat.ActorGetProfiles_ProfileView {
+	view := habitat.ActorGetProfiles_ProfileView{
 		Did:    did.String(),
 		Handle: did.String(),
 	}

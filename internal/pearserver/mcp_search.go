@@ -3,6 +3,7 @@ package pearserver
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -13,7 +14,6 @@ import (
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/opt"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/search"
 )
 
@@ -120,36 +120,43 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	httpx.WriteJSON(ctx, w, newMCPSearchOutput(page))
+	out, err := newMCPSearchOutput(page)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, err)
+		return
+	}
+	httpx.WriteJSON(ctx, w, out)
 }
 
-func newMCPSearchOutput(page fedsearch.Page) recordwire.McpSearchOutput {
-	out := recordwire.McpSearchOutput{
-		McpSearch_Output: habitat.McpSearch_Output{
-			Backends: make([]*habitat.McpSearch_Backend, len(page.Backends)),
-			Cursor:   opt.String(page.Cursor),
-			Ranking:  string(page.Ranking),
-		},
-		Results: make([]recordwire.McpSearchResult, len(page.Results)),
+func newMCPSearchOutput(page fedsearch.Page) (habitat.McpSearch_Output, error) {
+	out := habitat.McpSearch_Output{
+		Backends: make([]habitat.McpSearch_Backend, len(page.Backends)),
+		Cursor:   opt.String(page.Cursor),
+		Ranking:  string(page.Ranking),
+		Results:  make([]habitat.McpSearch_Result, len(page.Results)),
 	}
 	for i, r := range page.Results {
-		out.Results[i] = recordwire.McpSearchResult{McpSearch_Result: habitat.McpSearch_Result{
+		out.Results[i] = habitat.McpSearch_Result{
 			Backend: string(r.Backend), Kind: string(r.Kind), Id: r.ID,
 			Title: opt.String(r.Title), Url: opt.String(r.URL), Snippet: opt.String(r.Snippet),
-		}}
+		}
 		var record search.RecordData
 		if r.Kind == search.ResultKind && json.Unmarshal(r.Data, &record) == nil {
-			out.Results[i].Record = &recordwire.McpSearchRecord{
-				McpSearch_Record: habitat.McpSearch_Record{
-					Space:      record.Space.AtSpace().String(),
-					Collection: opt.String(record.Collection.String()),
-				},
-				Value: record.Value,
+			out.Results[i].Record = &habitat.McpSearch_Record{
+				Space:      record.Space.AtSpace().String(),
+				Collection: opt.String(record.Collection.String()),
+			}
+			if record.Value != nil {
+				value, err := json.Marshal(record.Value)
+				if err != nil {
+					return habitat.McpSearch_Output{}, fmt.Errorf("marshal record value: %w", err)
+				}
+				out.Results[i].Record.Value = (*json.RawMessage)(&value)
 			}
 		}
 	}
 	for i, b := range page.Backends {
-		out.Backends[i] = &habitat.McpSearch_Backend{
+		out.Backends[i] = habitat.McpSearch_Backend{
 			Id:     string(b.ID),
 			Kind:   string(b.Kind),
 			Name:   b.Name,
@@ -168,5 +175,5 @@ func newMCPSearchOutput(page fedsearch.Page) recordwire.McpSearchOutput {
 			)
 		}
 	}
-	return out
+	return out, nil
 }

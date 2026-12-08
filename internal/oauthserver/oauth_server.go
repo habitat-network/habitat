@@ -1040,7 +1040,7 @@ func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var output habitat.ListConnectedApps_Output
-	output.Apps = make([]*habitat.ListConnectedApps_App, 0, len(rows))
+	output.Apps = make([]habitat.ListConnectedApps_App, 0, len(rows))
 	for _, row := range rows {
 		fositeClient, err := o.storage.GetClient(ctx, row.ClientID)
 		if err != nil {
@@ -1056,7 +1056,7 @@ func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) 
 		}
 
 		c, _ := fositeClient.(clientDisplay)
-		output.Apps = append(output.Apps, &habitat.ListConnectedApps_App{
+		output.Apps = append(output.Apps, habitat.ListConnectedApps_App{
 			ClientID:  row.ClientID,
 			ClientUri: c.displayURI(),
 			LastUsed:  row.UpdatedAt.Format(time.RFC3339Nano),

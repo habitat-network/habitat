@@ -34,10 +34,10 @@ func (p *PearServer) ListServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]*habitat.McpListServers_ServerWithStatus, len(servers))
+	out := make([]habitat.McpListServers_ServerWithStatus, len(servers))
 	for i, server := range servers {
-		out[i] = &habitat.McpListServers_ServerWithStatus{
-			Server:    new(mcpServerToAPI(server.Server)),
+		out[i] = habitat.McpListServers_ServerWithStatus{
+			Server:    mcpServerToAPI(server.Server),
 			Connected: server.Connected,
 		}
 	}

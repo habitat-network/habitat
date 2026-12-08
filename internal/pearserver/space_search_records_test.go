@@ -8,12 +8,12 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/opt"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/search/searchtest"
 	"github.com/habitat-network/habitat/internal/searchconfig"
@@ -93,16 +93,16 @@ func TestServer_SearchRecords(t *testing.T) {
 	otherURI := putIndexed(other, "k1", "apple tart", "did:plc:someone")
 
 	client := httpx_testutil.NewTestXRPCClient(t)
-	search := func(params url.Values) (int, recordwire.SpaceSearchRecordsOutput) {
+	search := func(params url.Values) (int, habitat.SpaceSearchRecords_Output) {
 		// Search one org at a time, unless the test names its own.
 		if !params.Has("org") && !params.Has("space") {
 			params.Set("org", org.String())
 		}
-		var out recordwire.SpaceSearchRecordsOutput
+		var out habitat.SpaceSearchRecords_Output
 		code := client.Query(ts.Server.SearchRecords, params, &out)
 		return code, out
 	}
-	uris := func(out recordwire.SpaceSearchRecordsOutput) []string {
+	uris := func(out habitat.SpaceSearchRecords_Output) []string {
 		got := []string{}
 		for _, r := range out.Records {
 			got = append(got, r.Uri)
@@ -118,7 +118,7 @@ func TestServer_SearchRecords(t *testing.T) {
 		require.Equal(t, readableURI, rec.Uri)
 		require.Equal(t, readable.AtSpace().String(), rec.Space)
 		require.NotEmpty(t, rec.Cid)
-		require.Equal(t, map[string]any{"text": "apple pie"}, rec.Value)
+		require.JSONEq(t, `{"text":"apple pie"}`, string(rec.Value))
 		require.Contains(t, opt.Val(rec.Snippet), "<mark>pie</mark>")
 
 		code, out = search(url.Values{"q": {"apple"}})
@@ -194,7 +194,7 @@ func TestServer_SearchRecords(t *testing.T) {
 	})
 
 	t.Run("searches one org at a time", func(t *testing.T) {
-		var out recordwire.SpaceSearchRecordsOutput
+		var out habitat.SpaceSearchRecords_Output
 		code := client.Query(ts.Server.SearchRecords, url.Values{"q": {"apple"}}, &out)
 		require.Equal(t, http.StatusBadRequest, code, "org or space is required")
 
@@ -220,7 +220,7 @@ func TestServer_SearchRecords(t *testing.T) {
 				Method: authn.ValidatorMethodSpaceCredential,
 			})),
 		)
-		var out recordwire.SpaceSearchRecordsOutput
+		var out habitat.SpaceSearchRecords_Output
 		code := client.Query(credTS.Server.SearchRecords, url.Values{"q": {"apple"}}, &out)
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, []string{otherURI}, uris(out))
@@ -240,7 +240,7 @@ func TestServer_SearchRecords(t *testing.T) {
 	})
 
 	t.Run("is unsupported without an index", func(t *testing.T) {
-		var out recordwire.SpaceSearchRecordsOutput
+		var out habitat.SpaceSearchRecords_Output
 		code := client.Query(pearserver_testutil.NewTestServer(t).Server.SearchRecords,
 			url.Values{"q": {"apple"}}, &out)
 		require.Equal(t, http.StatusNotImplemented, code)

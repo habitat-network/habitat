@@ -37,7 +37,7 @@ func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	views := make([]*habitat.RelationshipListRelations_Output_Relations_Elem, 0)
+	views := make([]habitat.RelationshipListRelations_Output_Relations_Elem, 0)
 
 	if subjectType != "space" {
 		userViews, err := p.listUserRelationViews(

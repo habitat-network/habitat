@@ -1,20 +1,20 @@
 // Package recordwire holds the XRPC input and output types for endpoints whose
 // lexicons carry a record value (`unknown`) or a space policy (an open union).
 //
-// indigo's lexgen types an `unknown` as a lexutil.LexiconTypeDecoder, which
-// only holds record types registered with lexutil and fails on any other, and
-// its unions decode only the members the lexicons name, dropping any other.
-// Pear stores and serves records of any collection under policies such as
-// org.atgrp.policy, so these types embed the generated ones and carry those
-// fields as plain JSON.
+// indigo's api/atproto package is generated in lexgen's legacy mode, which
+// types an `unknown` as a lexutil.LexiconTypeDecoder that only holds record
+// types registered with lexutil and fails on any other, and whose unions decode
+// only the members the lexicons name, dropping any other. Pear stores and
+// serves records of any collection under policies such as org.atgrp.policy, so
+// these types embed the generated ones and carry those fields as plain JSON.
+// Our own lexicons (api/habitat, api/atgrp) are generated with
+// json.RawMessage for `unknown` and need no wrapper.
 package recordwire
 
 import (
 	"encoding/json"
 
 	comatproto "github.com/bluesky-social/indigo/api/atproto"
-
-	"github.com/habitat-network/habitat/api/habitat"
 )
 
 // SpaceGetRecordOutput is com.atproto.space.getRecord's output.
@@ -70,34 +70,4 @@ type SpaceCreateSpaceInput struct {
 type SpaceUpdateSpaceInput struct {
 	comatproto.SpaceUpdateSpace_Input
 	Policy json.RawMessage `json:"policy"`
-}
-
-// SpaceSearchRecordsRecord is a network.habitat.space.searchRecords#record.
-type SpaceSearchRecordsRecord struct {
-	habitat.SpaceSearchRecords_Record
-	Value map[string]any `json:"value"`
-}
-
-// SpaceSearchRecordsOutput is network.habitat.space.searchRecords's output.
-type SpaceSearchRecordsOutput struct {
-	habitat.SpaceSearchRecords_Output
-	Records []SpaceSearchRecordsRecord `json:"records"`
-}
-
-// McpSearchRecord is a network.habitat.mcp.search#record.
-type McpSearchRecord struct {
-	habitat.McpSearch_Record
-	Value map[string]any `json:"value,omitempty"`
-}
-
-// McpSearchResult is a network.habitat.mcp.search#result.
-type McpSearchResult struct {
-	habitat.McpSearch_Result
-	Record *McpSearchRecord `json:"record,omitempty"`
-}
-
-// McpSearchOutput is network.habitat.mcp.search's output.
-type McpSearchOutput struct {
-	habitat.McpSearch_Output
-	Results []McpSearchResult `json:"results"`
 }

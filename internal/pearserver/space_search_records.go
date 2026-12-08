@@ -1,6 +1,7 @@
 package pearserver
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,7 +12,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/opt"
-	"github.com/habitat-network/habitat/internal/recordwire"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -138,21 +138,22 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := recordwire.SpaceSearchRecordsOutput{
-		SpaceSearchRecords_Output: habitat.SpaceSearchRecords_Output{
-			Cursor: opt.String(page.Cursor),
-		},
-		Records: make([]recordwire.SpaceSearchRecordsRecord, len(page.Matches)),
+	out := habitat.SpaceSearchRecords_Output{
+		Cursor:  opt.String(page.Cursor),
+		Records: make([]habitat.SpaceSearchRecords_Record, len(page.Matches)),
 	}
 	for i, m := range page.Matches {
-		out.Records[i] = recordwire.SpaceSearchRecordsRecord{
-			SpaceSearchRecords_Record: habitat.SpaceSearchRecords_Record{
-				Uri:     m.URI.AtSpace().String(),
-				Space:   m.Record.Space.AtSpace().String(),
-				Cid:     m.Record.Cid.String(),
-				Snippet: opt.String(m.Snippet),
-			},
-			Value: m.Record.Value,
+		value, err := json.Marshal(m.Record.Value)
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("marshal record value: %w", err))
+			return
+		}
+		out.Records[i] = habitat.SpaceSearchRecords_Record{
+			Uri:     m.URI.AtSpace().String(),
+			Space:   m.Record.Space.AtSpace().String(),
+			Cid:     m.Record.Cid.String(),
+			Snippet: opt.String(m.Snippet),
+			Value:   value,
 		}
 	}
 	httpx.WriteJSON(ctx, w, out)
