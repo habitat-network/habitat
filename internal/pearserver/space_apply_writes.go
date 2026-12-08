@@ -96,7 +96,7 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 			out.Results[i] = comatproto.ComAtprotoSpaceApplyWritesDeleteResult{}
 		}
 	}
-	httpx.WriteJSON(ctx, w, out)
+	httpx.WriteJSON(ctx, w, http.StatusOK, out)
 }
 
 // parseApplyWritesOp validates one entry of the writes union and converts it

@@ -64,5 +64,5 @@ func (p *PearServer) ListBlobs(w http.ResponseWriter, r *http.Request) {
 	if out.Cids == nil {
 		out.Cids = []string{}
 	}
-	httpx.WriteJSON(ctx, w, out)
+	httpx.WriteJSON(ctx, w, http.StatusOK, out)
 }

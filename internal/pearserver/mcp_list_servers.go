@@ -46,5 +46,5 @@ func (p *PearServer) ListServers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatMcpListServersOutput{Servers: out})
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatMcpListServersOutput{Servers: out})
 }

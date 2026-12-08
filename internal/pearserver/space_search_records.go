@@ -145,5 +145,5 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 			Snippet: m.Snippet,
 		}
 	}
-	httpx.WriteJSON(ctx, w, out)
+	httpx.WriteJSON(ctx, w, http.StatusOK, out)
 }

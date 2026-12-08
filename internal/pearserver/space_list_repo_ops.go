@@ -104,7 +104,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		Cursor: cursor,
 		Commit: commit.ToXRPC(),
 	}
-	httpx.WriteJSON(r.Context(), w, output)
+	httpx.WriteJSON(r.Context(), w, http.StatusOK, output)
 }
 
 // opPrev is an op's previous cid, or nil (encoded as null, as the lexicon

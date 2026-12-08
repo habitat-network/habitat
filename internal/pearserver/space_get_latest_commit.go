@@ -56,7 +56,8 @@ func (p *PearServer) GetLatestCommit(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, err)
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceGetLatestCommitOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceGetLatestCommitOutput{
 		Commit: commit.ToXRPC(),
 	})
+
 }

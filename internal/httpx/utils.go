@@ -9,18 +9,20 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atclient"
 )
 
-func WriteJSON(ctx context.Context, w http.ResponseWriter, v any) {
+// WriteJSON writes v as a JSON body with the given status. It sets the
+// content type before WriteHeader, which freezes the headers, and respects one
+// the caller already set: DID documents are served as application/did+ld+json.
+func WriteJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
 	bytes, err := json.Marshal(v)
 	if err != nil {
 		slog.ErrorContext(ctx, "marshal json", "err", err)
 		WriteError(ctx, w, "marshal json", err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// Respect a Content-Type the caller already set: DID documents are served as
-	// application/did+ld+json, not application/json.
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "application/json")
 	}
+	w.WriteHeader(status)
 	_, err = w.Write(bytes)
 	if err != nil {
 		slog.ErrorContext(ctx, "write json", "err", err)
@@ -30,14 +32,11 @@ func WriteJSON(ctx context.Context, w http.ResponseWriter, v any) {
 // WriteError writes an XRPC error body with the given status. A lexicon's
 // *NotFound errors (RecordNotFound, SpaceNotFound, ...) are 400s: 404 is
 // reserved for an XRPC method this host doesn't serve.
-//
-// The content type is set here, before WriteHeader: once a handler or a
-// middleware has called w.Header(), net/http freezes the headers at
-// WriteHeader and would drop the one WriteJSON sets afterwards.
+// An error body is always JSON, even over a content type a handler set for
+// its success response.
 func WriteError(ctx context.Context, w http.ResponseWriter, name string, msg string, code int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	WriteJSON(ctx, w, atclient.ErrorBody{Name: name, Message: msg})
+	w.Header().Del("Content-Type")
+	WriteJSON(ctx, w, code, atclient.ErrorBody{Name: name, Message: msg})
 }
 
 func WriteInvalidRequest(ctx context.Context, w http.ResponseWriter, msg string, err error) {

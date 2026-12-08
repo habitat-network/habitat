@@ -62,6 +62,7 @@ func (p *PearServer) SetUserRelation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("add user relation: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w,
+	httpx.WriteJSON(ctx, w, http.StatusOK,
 		habitat.NetworkHabitatRelationshipSetUserRelationOutput{Uri: uri.AtSpace().String()})
+
 }

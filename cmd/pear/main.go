@@ -222,7 +222,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 			Build(),
 	))
 	mux.HandleFunc("/client-metadata.json", func(w http.ResponseWriter, r *http.Request) {
-		httpx.WriteJSON(r.Context(), w, app.OAuthClient.ClientMetadata())
+		httpx.WriteJSON(r.Context(), w, http.StatusOK, app.OAuthClient.ClientMetadata())
 	})
 
 	mux.HandleFunc(

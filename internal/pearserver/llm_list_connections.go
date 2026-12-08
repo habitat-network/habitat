@@ -41,5 +41,10 @@ func (p *PearServer) ListLlmConnections(w http.ResponseWriter, r *http.Request) 
 	for i, conn := range conns {
 		out[i] = llmConnectionToAPI(conn)
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatLlmListConnectionsOutput{Connections: out})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		http.StatusOK,
+		habitat.NetworkHabitatLlmListConnectionsOutput{Connections: out},
+	)
 }

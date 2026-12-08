@@ -42,5 +42,10 @@ func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 	for i, did := range dids {
 		out[i] = did.String()
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRelationshipResolveRelationsOutput{Dids: out})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		http.StatusOK,
+		habitat.NetworkHabitatRelationshipResolveRelationsOutput{Dids: out},
+	)
 }
