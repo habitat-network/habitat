@@ -200,3 +200,57 @@ func TestStoreUpdateValidation(t *testing.T) {
 	require.Equal(t, "on-prem", updated.Description)
 	require.Equal(t, "llama3", updated.Model)
 }
+
+// A connection's API key is for the host it was stored with: moving the
+// connection to another host must not send that key there.
+func TestStoreUpdateBaseURLNeedsNewAPIKey(t *testing.T) {
+	org := syntax.DID("did:web:a.example.com")
+	s, built := newStore(t)
+	_, err := s.Add(t.Context(), org, llmgateway.NewConnection{
+		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o",
+		BaseURL: "https://openrouter.ai/api/v1", APIKey: "sk-secret",
+	})
+	require.NoError(t, err)
+
+	elsewhere := "https://elsewhere.example.com/v1"
+	_, err = s.Update(t.Context(), org, "gpt", llmgateway.ConnectionUpdate{BaseURL: &elsewhere})
+	require.ErrorIs(t, err, llmgateway.ErrBaseURLNeedsAPIKey)
+	require.True(t, llmgateway.IsConfigError(err))
+	conn, err := s.Get(t.Context(), org, "gpt")
+	require.NoError(t, err)
+	require.Equal(t, "https://openrouter.ai/api/v1", conn.BaseURL)
+
+	// Sending the stored base URL back, as an editor's form does, changes
+	// nothing and needs no key.
+	same, desc := "https://openrouter.ai/api/v1", "router"
+	conn, err = s.Update(t.Context(), org, "gpt", llmgateway.ConnectionUpdate{
+		BaseURL: &same, Description: &desc,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "router", conn.Description)
+
+	// With a key for the new host, the connection moves.
+	newKey := "sk-elsewhere"
+	conn, err = s.Update(t.Context(), org, "gpt", llmgateway.ConnectionUpdate{
+		BaseURL: &elsewhere, APIKey: &newKey,
+	})
+	require.NoError(t, err)
+	require.Equal(t, elsewhere, conn.BaseURL)
+	_, err = s.Model(t.Context(), org, "gpt")
+	require.NoError(t, err)
+	require.Equal(t, llmgateway.ModelConfig{
+		Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o",
+		BaseURL: elsewhere, APIKey: "sk-elsewhere",
+	}, (*built)[0])
+
+	// A connection without a key has none to protect.
+	_, err = s.Add(t.Context(), org, llmgateway.NewConnection{
+		Name: "local", Provider: llmgateway.ProviderOllama, Model: "llama3",
+		BaseURL: "http://localhost:11434",
+	})
+	require.NoError(t, err)
+	moved := "http://ollama.example.com:11434"
+	conn, err = s.Update(t.Context(), org, "local", llmgateway.ConnectionUpdate{BaseURL: &moved})
+	require.NoError(t, err)
+	require.Equal(t, moved, conn.BaseURL)
+}

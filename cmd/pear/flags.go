@@ -138,7 +138,7 @@ func getFlags() []cli.Flag {
 		},
 		&cli.BoolFlag{
 			Name:    fAllowPrivateNets,
-			Usage:   "Let pear reach loopback and private-network addresses (and syncer notification endpoints over http) on outbound calls to hosts that callers and org admins choose: notification endpoints, MCP servers, the authorities of spaces hosted elsewhere, and the PDSes and services pear forwards XRPC calls to. Pear refuses these by default. For test beds and local development",
+			Usage:   "Let pear reach loopback and private-network addresses (and syncer notification endpoints over http) on outbound calls to hosts that callers and org admins choose: notification endpoints, MCP servers, LLM connections, the authorities of spaces hosted elsewhere, and the PDSes and services pear forwards XRPC calls to. Pear refuses these by default. For test beds and local development",
 			Sources: getSources(fAllowPrivateNets),
 		},
 		&cli.StringFlag{
