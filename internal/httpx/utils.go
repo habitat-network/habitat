@@ -30,7 +30,12 @@ func WriteJSON(ctx context.Context, w http.ResponseWriter, v any) {
 // WriteError writes an XRPC error body with the given status. A lexicon's
 // *NotFound errors (RecordNotFound, SpaceNotFound, ...) are 400s: 404 is
 // reserved for an XRPC method this host doesn't serve.
+//
+// The content type is set here, before WriteHeader: once a handler or a
+// middleware has called w.Header(), net/http freezes the headers at
+// WriteHeader and would drop the one WriteJSON sets afterwards.
 func WriteError(ctx context.Context, w http.ResponseWriter, name string, msg string, code int) {
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	WriteJSON(ctx, w, atclient.ErrorBody{Name: name, Message: msg})
 }

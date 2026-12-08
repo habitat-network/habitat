@@ -303,6 +303,9 @@ func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Re
 
 func writeMCPOAuthError(ctx context.Context, w http.ResponseWriter, code, description string) {
 	w.Header().Set("Cache-Control", "no-store")
+	// Headers are frozen at WriteHeader, so the content type WriteJSON sets
+	// would be dropped; set it first.
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
 	httpx.WriteJSON(ctx, w, map[string]string{"error": code, "error_description": description})
 }
