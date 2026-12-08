@@ -287,6 +287,37 @@ func TestServerGroupSessionInvitesAreCheckedAgainstTheAuthorizer(t *testing.T) {
 	}
 }
 
+// In the group's own spaces under another policy, such as a doc's, the
+// session answers for writing in the space, not yet for each collection.
+func TestServerGroupSessionWritesItsOtherSpaces(t *testing.T) {
+	g := newGroupWrites(t)
+	docs, err := g.ts.SpaceStore.CreateSpace(
+		t.Context(), g.group, "network.habitat.docs", "doc",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+
+	g.asGroup(g.plain)
+	require.Equal(t, http.StatusBadRequest, g.put(docs, g.group, noteColl, "self"))
+	g.asGroup("")
+	require.Equal(t, http.StatusBadRequest, g.put(docs, g.group, noteColl, "self"))
+	g.asGroup(owner)
+	// A token for one collection of the space's type, as the app's is.
+	g.caller.Caller = authn.GroupSession{
+		Group: g.group, Authorizer: owner,
+		Scopes: scope.Granted([]string{
+			"space:network.habitat.docs?collection=network.habitat.docs.crdt",
+		}, g.group),
+	}
+	require.Equal(t, http.StatusOK, g.put(docs, g.group, noteColl, "self"))
+	// A token that writes nothing in the space's type is refused.
+	g.caller.Caller = authn.GroupSession{
+		Group: g.group, Authorizer: owner,
+		Scopes: scope.Granted([]string{"space:org.atgrp.members?collection=*"}, g.group),
+	}
+	require.Equal(t, http.StatusBadRequest, g.put(docs, g.group, noteColl, "other"))
+}
+
 // An account takes its own records out of a space that no longer lets it
 // write, and writes nothing new there.
 func TestServerAccountDeletesItsRecordsWithoutWriteAccess(t *testing.T) {

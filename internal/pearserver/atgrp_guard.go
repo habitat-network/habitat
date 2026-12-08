@@ -20,13 +20,19 @@ import (
 // need the records themselves. It answers failures on w and returns ok false
 // for them.
 //
-// A group session's writes are always checked against its token and its
-// authorizer's live roles, record by record. In one of the group's own
-// spaces under an org.atgrp.policy they never reach the store directly: they
-// are checked, applied and reconciled together, and returned as results with
-// handled set. Anywhere else (an inbox the group invites into, a space
-// hosted elsewhere) they are checked here and handled is false, so the
-// caller applies them as usual.
+// A group session's writes in one of the group's own spaces under an
+// org.atgrp.policy never reach the store directly: they are checked record
+// by record against its token and its authorizer's live roles, applied and
+// reconciled together, and returned as results with handled set. In a space
+// of another authority (an inbox the group invites into, a space hosted
+// elsewhere) each record is checked the same way here, and handled is false
+// so the caller applies them as usual.
+//
+// In the group's own spaces under any other policy (a doc's relationspace,
+// say) the session is held to WriteRepo alone, which asks whether its token
+// and its authorizer may write in the space at all. Checking each collection
+// there too waits on the clients: the app's group token names only some of
+// the collections it writes in those spaces.
 //
 // A member writing in their own name is checked only in a group's
 // configuration spaces, where nothing but their confirmation may be written;
@@ -61,11 +67,13 @@ func (p *PearServer) guardWrites(
 			}
 			return results, true, true
 		}
-		err = p.groups.AuthorizeSessionWrites(
-			ctx, space, session.Group, session.Authorizer, session.Scopes, writes,
-		)
-		if !p.writeAtgrpError(w, r, err) {
-			return nil, false, false
+		if space.SpaceAuthority() != session.Group {
+			err = p.groups.AuthorizeSessionWrites(
+				ctx, space, session.Group, session.Authorizer, session.Scopes, writes,
+			)
+			if !p.writeAtgrpError(w, r, err) {
+				return nil, false, false
+			}
 		}
 		token = session.Scopes
 	}

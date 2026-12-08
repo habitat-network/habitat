@@ -134,9 +134,9 @@ func (s *Store) AuthorizeGroupRecordWrites(
 }
 
 // AuthorizeSessionWrites checks writes a group session makes to the group's
-// repo in a space the group's own policy does not govern: someone's inbox,
-// where the group writes its invites, or any space on this host or another
-// that lets the group write. Each record must be one that both token and
+// repo in a space of another authority: someone's inbox, where the group
+// writes its invites, or any space on this host or another that lets the
+// group write. Each record must be one that both token and
 // the current roles of authorizer, the member who authorized the session,
 // allow in space; a put, which is not resolved here, must be allowed as a
 // create and as an update. The group's own spaces under a group policy go
