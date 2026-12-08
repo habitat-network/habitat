@@ -54,7 +54,7 @@ func TestServeWebSocketStreamsUntilSubscriberCloses(t *testing.T) {
 	log.add(spaceA, "1")
 	conn, result := setupWebSocket(t, log, Subscription{
 		Query:  Query{Cursor: new(spaces.EventSeq(0))},
-		Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}},
+		Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 	})
 	require.Equal(t, []string{"commit 1 1"}, summary([]frame{readWSFrame(t, conn)}))
 
@@ -68,7 +68,7 @@ func TestServeWebSocketRejectsClientData(t *testing.T) {
 	conn, result := setupWebSocket(
 		t,
 		&fakeLog{},
-		Subscription{Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}}},
+		Subscription{Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}}},
 	)
 	require.NoError(
 		t,
@@ -98,7 +98,7 @@ func TestServeWebSocketRequiresUpgrade(t *testing.T) {
 	server := NewServer(&fakeLog{}, &fakeRoles{}, NewBroadcaster())
 	w := httptest.NewRecorder()
 	err := server.ServeWebSocket(w, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-		Subscription{Reader: UserReader{DID: alice, Scope: scope.Unrestricted{}}})
+		Subscription{Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}}})
 	require.Error(t, err)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }

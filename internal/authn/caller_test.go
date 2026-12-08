@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,7 @@ func (f fakeRoles) CheckUserHasSpaceRole(
 // host is a pear host with one group and a few spaces, backed by real
 // stores, and the access rules callers are checked against.
 type host struct {
+	groups   *atgrp.Store
 	access   *authn.Access
 	enforced *authn.Access // the same rules, with account scopes enforced
 	roles    fakeRoles
@@ -129,7 +131,7 @@ func setupHost(t *testing.T) host {
 	}
 	require.NoError(t, groups.Leave(ctx, group, former))
 
-	h := host{group: group, roles: fakeRoles{}}
+	h := host{groups: groups, group: group, roles: fakeRoles{}}
 	h.docs, err = groups.CreateSpace(ctx, group, docsType, "docs", spaces.Policy{
 		Type:   spaces.PolicyAtgrp,
 		Grants: []spaces.AtgrpGrant{{Role: atgrp.AdminRole, Read: true, Write: true}},
@@ -670,6 +672,113 @@ func TestDelegateRead(t *testing.T) {
 	})
 }
 
+// TestReads checks what a read across spaces (subscribe, getSnapshot,
+// searchRecords) runs as for each kind of caller.
+func TestReads(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	elsewhere := habitat_syntax.ConstructSpaceURI(
+		"did:plc:elsewhere", "com.example.space", "remote",
+	)
+	access := func(t *testing.T, grant authn.ReadGrant, space habitat_syntax.SpaceURI) scope.Read {
+		t.Helper()
+		got, err := grant.Limit.ReadAccess(ctx, space)
+		require.NoError(t, err)
+		return got
+	}
+
+	t.Run("an account reads as itself, within its token", func(t *testing.T) {
+		grant, err := h.access.Account(bob, granted(bob, "atproto", readScope)).Reads(ctx)
+		require.NoError(t, err)
+		require.Equal(t, bob, grant.Reader)
+		require.Empty(t, grant.Space)
+		require.Zero(t, grant.ExpiresAt)
+		require.Equal(t, scope.ReadAll, access(t, grant, h.personal))
+
+		// A stream carries no more than the token grants, enforced or not.
+		grant, err = h.access.Account(bob, granted(bob, "atproto")).Reads(ctx)
+		require.NoError(t, err)
+		require.Equal(t, scope.ReadNone, access(t, grant, h.personal))
+	})
+
+	t.Run("a service reads as its account, unnarrowed", func(t *testing.T) {
+		grant, err := h.access.Service(bob).Reads(ctx)
+		require.NoError(t, err)
+		require.Equal(t, bob, grant.Reader)
+		require.Equal(t, scope.ReadAll, access(t, grant, h.personal))
+	})
+
+	t.Run("a group's bare DID is refused", func(t *testing.T) {
+		_, err := h.access.Account(h.group, fullScopes(h.group)).Reads(ctx)
+		require.ErrorIs(t, err, authn.ErrDenied)
+		_, err = h.access.Service(h.group).Reads(ctx)
+		require.ErrorIs(t, err, authn.ErrDenied)
+	})
+
+	t.Run("a space credential reads its space until it expires", func(t *testing.T) {
+		expires := time.Now().Add(time.Hour)
+		grant, err := h.access.SpaceCredential(
+			authn.SpaceCredential{Space: h.personal, ExpiresAt: expires},
+		).Reads(ctx)
+		require.NoError(t, err)
+		require.Equal(t, h.personal, grant.Space)
+		require.Empty(t, grant.Reader)
+		require.Equal(t, expires, grant.ExpiresAt)
+	})
+
+	t.Run("a group session reads as far as its authorizer does now", func(t *testing.T) {
+		full := fullScopes(h.group)
+		reads := func(t *testing.T, authorizer syntax.DID, scopes scope.Set) authn.ReadGrant {
+			t.Helper()
+			grant, err := h.access.GroupSession(h.group, authorizer, scopes).Reads(ctx)
+			require.NoError(t, err)
+			require.Equal(t, h.group, grant.Reader)
+			return grant
+		}
+		byAdmin := reads(t, admin, full)
+		require.Equal(t, scope.ReadAll, access(t, byAdmin, h.docs))
+		require.Equal(t, scope.ReadAll, access(t, byAdmin, h.inbox))
+		require.Equal(
+			t, scope.ReadNone, access(t, byAdmin, elsewhere),
+			"the admin role reads only the group's own spaces",
+		)
+
+		byMember := reads(t, member, full)
+		require.Equal(t, scope.ReadNone, access(t, byMember, h.docs))
+		require.Equal(
+			t, scope.ReadAll, access(t, byMember, h.shared), "the space grants its members reads",
+		)
+
+		require.Equal(t, scope.ReadAll, access(t, reads(t, roamer, full), elsewhere))
+		require.Equal(
+			t, scope.ReadNone,
+			access(t, reads(t, admin, granted(h.group, "atproto", writeScope)), h.docs),
+			"the token does not read",
+		)
+
+		for _, authorizer := range []syntax.DID{former, outsider, "", h.group} {
+			_, err := h.access.GroupSession(h.group, authorizer, full).Reads(ctx)
+			require.ErrorIs(t, err, authn.ErrDenied, authorizer)
+		}
+	})
+
+	t.Run("a group session's grant stops reading when its authorizer leaves", func(t *testing.T) {
+		leaver := syntax.DID("did:plc:leaver")
+		groups := h.groups
+		_, err := groups.CreateMembership(ctx, h.group, leaver, []string{atgrp.AdminRole})
+		require.NoError(t, err)
+		grant, err := h.access.GroupSession(h.group, leaver, fullScopes(h.group)).Reads(ctx)
+		require.NoError(t, err)
+		require.Equal(t, scope.ReadAll, access(t, grant, h.docs))
+
+		require.NoError(t, groups.Leave(ctx, h.group, leaver))
+		require.Equal(
+			t, scope.ReadNone, access(t, grant, h.docs),
+			"a stream opened before the authorizer left carries nothing after",
+		)
+	})
+}
+
 func TestServiceIsTrustedAsItsAccountButNeverManages(t *testing.T) {
 	h := setupHost(t)
 	ctx := t.Context()
@@ -828,6 +937,8 @@ func TestCallerDeniesWithoutAccessRules(t *testing.T) {
 					t, caller.HoldRole(ctx, space, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
 				)
 			}
+			_, err := caller.Reads(ctx)
+			require.ErrorIs(t, err, authn.ErrDenied)
 			for _, group := range []syntax.DID{h.group, ""} {
 				require.ErrorIs(t, caller.GroupMember(ctx, group), authn.ErrDenied)
 				require.ErrorIs(
@@ -926,6 +1037,11 @@ func TestCallerReportsWhatItCouldNotDecide(t *testing.T) {
 	// Delegating asks whether the account is a group, or what its member holds.
 	for _, name := range []string{"account", "group session"} {
 		err := callers[name].DelegateRead(ctx, space)
+		require.ErrorIs(t, err, errRulesDown, name)
+		require.NotErrorIs(t, err, authn.ErrDenied, name)
+	}
+	for _, name := range []string{"account", "service", "group session"} {
+		_, err := callers[name].Reads(ctx)
 		require.ErrorIs(t, err, errRulesDown, name)
 		require.NotErrorIs(t, err, authn.ErrDenied, name)
 	}

@@ -83,6 +83,24 @@ func (c Account) DelegateRead(ctx context.Context, space habitat_syntax.SpaceURI
 	return c.scoped(access, c.Scopes.ReadAccess(space) == scope.ReadAll, "reading the space")
 }
 
+// Reads implements [Caller]. An account reads the spaces it may read that
+// its token's scopes cover: a stream carries no more than the client was
+// granted, whether or not scopes are enforced elsewhere. A group's account
+// does not read across spaces: its token names no member to bound it.
+func (c Account) Reads(ctx context.Context) (ReadGrant, error) {
+	access, err := c.access.ready()
+	if err != nil {
+		return ReadGrant{}, err
+	}
+	if c.DID == "" {
+		return ReadGrant{}, denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return ReadGrant{}, err
+	}
+	return ReadGrant{Reader: c.DID, Limit: fixedLimit{c.Scopes}}, nil
+}
+
 // WriteRepo implements [Caller]. An account writes only its own repo.
 func (c Account) WriteRepo(
 	ctx context.Context,

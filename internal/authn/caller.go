@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
@@ -48,6 +49,9 @@ type Caller interface {
 	// may ask as the account. The space need not be hosted here, so no
 	// space's policy is consulted.
 	DelegateRead(ctx context.Context, space habitat_syntax.SpaceURI) error
+	// Reads asks to read across spaces, as subscribe, getSnapshot and
+	// searchRecords do, and answers what such a read runs as.
+	Reads(ctx context.Context) (ReadGrant, error)
 	// WriteRepo asks to write records to repo in space. It is the check
 	// before a write: rules that depend on the records themselves belong to
 	// the write path.
@@ -78,6 +82,37 @@ type Caller interface {
 	// spanAttributes name the caller on its request's span, so a trace can
 	// be found by the calling account or space.
 	spanAttributes() []attribute.KeyValue
+}
+
+// ReadGrant is what a read across spaces runs as. It is either one Space,
+// all of it, or a Reader's spaces narrowed by Limit.
+type ReadGrant struct {
+	// Space is the one space a space credential reads. When set, the read
+	// carries that space alone and Reader is empty.
+	Space habitat_syntax.SpaceURI
+	// Reader is the account the read runs as. The read carries a space only
+	// when the space's policy lets Reader read it.
+	Reader syntax.DID
+	// Limit is how much of each such space the credential covers.
+	Limit ReadLimit
+	// ExpiresAt is when the credential expires, which ends a stream opened
+	// with it. It is zero for a credential that is checked another way.
+	ExpiresAt time.Time
+}
+
+// ReadLimit is how much of each space a credential lets its account read. It
+// may change while a read is running, so a long read asks again as it goes.
+type ReadLimit interface {
+	ReadAccess(ctx context.Context, space habitat_syntax.SpaceURI) (scope.Read, error)
+}
+
+// fixedLimit is the [ReadLimit] of a credential whose reach does not change.
+type fixedLimit struct{ limit scope.Limit }
+
+func (f fixedLimit) ReadAccess(
+	_ context.Context, space habitat_syntax.SpaceURI,
+) (scope.Read, error) {
+	return f.limit.ReadAccess(space), nil
 }
 
 // ManageOp is an operation on a space itself.
