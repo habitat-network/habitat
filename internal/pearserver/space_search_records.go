@@ -60,8 +60,8 @@ func (p *PearServer) SearchRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	q := search.Query{
 		Text:          query.Get("q"),
-		Limit:         int(limitParam),
-		SnippetLength: int(snippetLengthParam),
+		Limit:         limitParam,
+		SnippetLength: snippetLengthParam,
 		Cursor:        query.Get("cursor"),
 	}
 	for _, c := range query["collection"] {

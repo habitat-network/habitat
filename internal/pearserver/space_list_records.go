@@ -58,7 +58,7 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 		spaceURI,
 		repo,
 		filterCollection,
-		int(limitParam),
+		limitParam,
 		q.Get("cursor"),
 		false, /* reverse */
 	)

@@ -44,7 +44,7 @@ func (p *PearServer) ListBlobs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit := int(limitParam)
+	limit := limitParam
 	if limit == 0 {
 		limit = defaultListBlobsLimit
 	}

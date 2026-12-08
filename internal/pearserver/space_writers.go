@@ -52,7 +52,7 @@ func (p *PearServer) ListWriters(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	limit := int(limitParam)
+	limit := limitParam
 	if limit <= 0 {
 		limit = 100
 	} else if limit > 1000 {

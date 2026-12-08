@@ -15,12 +15,12 @@ func QueryInt(
 	w http.ResponseWriter,
 	q url.Values,
 	name string,
-) (int64, bool) {
+) (int, bool) {
 	raw := q.Get(name)
 	if raw == "" {
 		return 0, true
 	}
-	v, err := strconv.ParseInt(raw, 10, 64)
+	v, err := strconv.Atoi(raw)
 	if err != nil {
 		WriteInvalidRequest(ctx, w, "invalid "+name, err)
 		return 0, false

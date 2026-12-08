@@ -52,7 +52,7 @@ func (p *PearServer) ListRepoOps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit := int(limitParam)
+	limit := limitParam
 	if limit <= 0 {
 		limit = 100
 	}
