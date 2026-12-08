@@ -12,6 +12,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/authn/authnhttp"
 	"github.com/habitat-network/habitat/internal/did"
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
@@ -35,18 +36,18 @@ func effectiveHost(r *http.Request) string {
 type Server struct {
 	hive          hive.Hive
 	directory     *EmailDirectory
-	validator     authn.RequestValidator
+	authn         *authn.Authenticator
 	pdsForwarding *forwarding.PDSForwarding
 }
 
-// NewServer constructs the hive HTTP server. The validator is required to
+// NewServer constructs the hive HTTP server. The authenticator is required to
 // authenticate the caller for endpoints that mint things using the identity's
 // signing key (e.g. com.atproto.server.getServiceAuth). Options configure the
 // identity resolution directory, which resolves through base and, with
 // WithEmailResolver, also resolves work emails.
 func NewServer(
 	hive hive.Hive,
-	validator authn.RequestValidator,
+	authenticator *authn.Authenticator,
 	pdsForwarding *forwarding.PDSForwarding,
 	domain string,
 	hostKey atcrypto.PrivateKeyExportable,
@@ -64,7 +65,7 @@ func NewServer(
 	return &Server{
 		hive:          hive,
 		directory:     directory,
-		validator:     validator,
+		authn:         authenticator,
 		pdsForwarding: pdsForwarding,
 	}, nil
 }
@@ -76,10 +77,14 @@ func NewServer(
 // fetching the same signing key, with no changes needed on their end.
 func (s *Server) GetServiceAuth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := s.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	caller, err := s.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		authnhttp.WriteError(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
 	if !ok {
+		authnhttp.WriteError(w, r, authn.ErrNoCredential)
 		return
 	}
 
@@ -108,7 +113,7 @@ func (s *Server) GetServiceAuth(w http.ResponseWriter, r *http.Request) {
 		lxm = &parsed
 	}
 
-	privKey, err := s.hive.PrivateKeyForDID(ctx, credInfo.Subject)
+	privKey, err := s.hive.PrivateKeyForDID(ctx, subject)
 	if errors.Is(err, identity.ErrDIDNotFound) {
 		s.pdsForwarding.ServeHTTP(w, r)
 		return
@@ -116,7 +121,7 @@ func (s *Server) GetServiceAuth(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("fetching signing key: %w", err))
 		return
 	}
-	token, err := utils.ServiceAuthToken(privKey, credInfo.Subject, aud, lxm, ttl)
+	token, err := utils.ServiceAuthToken(privKey, subject, aud, lxm, ttl)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("signing service auth: %w", err))
 		return

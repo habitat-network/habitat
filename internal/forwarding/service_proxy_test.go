@@ -21,11 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// successValidator authenticates the given DID as a user.
-func successValidator(did syntax.DID) authn.RequestValidator {
-	return authntest.NewSuccessValidator(&authn.CredentialInfo{
-		Subject: did,
-	})
+// authenticatesAs authenticates every request as the account did.
+func authenticatesAs(did syntax.DID) *authn.Authenticator {
+	return authntest.AuthenticatesAs(authn.Account{DID: did})
 }
 
 func newTestServiceProxyHive(t *testing.T) hive.Hive {
@@ -45,7 +43,7 @@ func neverNext(t *testing.T) http.Handler {
 
 func TestServiceProxyNoHeader_CallsNext(t *testing.T) {
 	sp := NewServiceProxy(
-		authntest.NewFailureValidator(),
+		authntest.Refuses(),
 		nil,
 		identity.NewMockDirectory(),
 		httpx.NewClient(),
@@ -67,7 +65,7 @@ func TestServiceProxyNoHeader_CallsNext(t *testing.T) {
 
 func TestServiceProxyMalformedHeader_Returns400(t *testing.T) {
 	sp := NewServiceProxy(
-		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		authenticatesAs(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
 		httpx.NewClient(),
@@ -100,7 +98,7 @@ func TestServiceProxyMalformedHeader_Returns400(t *testing.T) {
 
 func TestServiceProxy_ProtectedMethod_Returns400(t *testing.T) {
 	sp := NewServiceProxy(
-		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		authenticatesAs(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
 		httpx.NewClient(),
@@ -148,7 +146,7 @@ func proxyTo(
 		DID:      syntax.DID(targetDID),
 		Services: map[string]identity.ServiceEndpoint{"svc": {URL: target.URL}},
 	})
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, httpx.NewClient())
+	sp := NewServiceProxy(authenticatesAs(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, "/xrpc/"+nsid, strings.NewReader(`{}`))
@@ -270,7 +268,7 @@ func TestServiceProxy_UpstreamFailureIsRebuilt(t *testing.T) {
 
 func TestServiceProxyAuthFails_Returns401(t *testing.T) {
 	sp := NewServiceProxy(
-		authntest.NewFailureValidator(),
+		authntest.Refuses(),
 		nil,
 		identity.NewMockDirectory(),
 		httpx.NewClient(),
@@ -282,12 +280,33 @@ func TestServiceProxyAuthFails_Returns401(t *testing.T) {
 	sp(neverNext(t)).ServeHTTP(w, r)
 
 	require.Equal(t, http.StatusUnauthorized, w.Code)
+	// The challenge is what makes an OAuth client refresh its token.
+	require.Equal(t, `Bearer error="invalid_token"`, w.Header().Get("WWW-Authenticate"))
+}
+
+// Only an OAuth session may have pear sign service auth for it: a request
+// with no credential the OAuth server takes is unauthenticated.
+func TestServiceProxyNoCredential_Returns401(t *testing.T) {
+	sp := NewServiceProxy(
+		authn.NewAuthenticator(nil, nil, nil, nil),
+		nil,
+		identity.NewMockDirectory(),
+		httpx.NewClient(),
+	)
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
+	r.Header.Set("Atproto-Proxy", "did:web:labeler.example.com#atproto_labeler")
+	sp(neverNext(t)).ServeHTTP(w, r)
+
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	require.Empty(t, w.Header().Get("WWW-Authenticate"))
 }
 
 func TestServiceProxyDIDResolutionFails_Returns502(t *testing.T) {
 	// Empty directory — LookupDID will not find the target DID.
 	sp := NewServiceProxy(
-		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		authenticatesAs(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
 		httpx.NewClient(),
@@ -312,7 +331,7 @@ func TestServiceProxyServiceNotFound_Returns400(t *testing.T) {
 		},
 	})
 	sp := NewServiceProxy(
-		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		authenticatesAs(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		dir,
 		httpx.NewClient(),
@@ -349,7 +368,7 @@ func TestServiceProxyIntegration_ForwardsWithServiceAuth(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atproto_labeler": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, httpx.NewClient())
+	sp := NewServiceProxy(authenticatesAs(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
@@ -424,7 +443,7 @@ func TestServiceProxyIntegration_DoesNotDuplicateCORSHeaders(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atgrp": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir, httpx.NewClient())
+	sp := NewServiceProxy(authenticatesAs(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(
@@ -458,7 +477,7 @@ func TestServiceProxyNotHostedCaller_Returns403(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atproto_labeler": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator("did:plc:12345"), h, dir, httpx.NewClient())
+	sp := NewServiceProxy(authenticatesAs("did:plc:12345"), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)

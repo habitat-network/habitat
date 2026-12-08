@@ -81,7 +81,7 @@ func TestServer_GetSession(t *testing.T) {
 		remoteDID := syntax.DID(remoteDIDStr)
 
 		fwd := forwarding.NewPDSForwarding(
-			authntest.NewSuccessValidator(&authn.CredentialInfo{Subject: remoteDID}),
+			authntest.AuthenticatesAs(authn.Account{DID: remoteDID}),
 			pdsoauth.NewDummyClientFactory(fakePDS.URL),
 			pdsoauth.NewDummyDirectory(fakePDS.URL),
 			fakePDS.Client(),

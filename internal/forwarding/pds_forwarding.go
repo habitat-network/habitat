@@ -10,6 +10,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/authn/authnhttp"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 )
@@ -37,7 +38,7 @@ var targetRoutedMethods = map[string]string{
 const forwardedHeader = "X-Habitat-Pds-Forwarded"
 
 type PDSForwarding struct {
-	validator        authn.RequestValidator
+	authn            *authn.Authenticator
 	pdsClientFactory pdsoauth.HttpClientFactory
 	dir              identity.Directory
 	plainHTTPClient  *http.Client
@@ -50,13 +51,13 @@ var _ http.Handler = (*PDSForwarding)(nil)
 // names, so it should refuse non-public addresses, as [httpx.NewPublicClient]
 // does; redirects are refused whatever the client.
 func NewPDSForwarding(
-	validator authn.RequestValidator,
+	authenticator *authn.Authenticator,
 	pdsClientFactory pdsoauth.HttpClientFactory,
 	dir identity.Directory,
 	targetClient *http.Client,
 ) *PDSForwarding {
 	return &PDSForwarding{
-		validator:        validator,
+		authn:            authenticator,
 		pdsClientFactory: pdsClientFactory,
 		dir:              dir,
 		plainHTTPClient:  withoutRedirects(targetClient),
@@ -134,14 +135,18 @@ func (p *PDSForwarding) serveTargetPDS(
 // serveCallerPDS forwards an authenticated call to the caller's own PDS, with
 // the PDS session pear holds for them.
 func (p *PDSForwarding) serveCallerPDS(w http.ResponseWriter, r *http.Request) {
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		authnhttp.WriteError(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
 	if !ok {
+		authnhttp.WriteError(w, r, authn.ErrNoCredential)
 		return
 	}
 
-	dpopClient, err := p.pdsClientFactory.NewClient(r.Context(), credInfo.Subject)
+	dpopClient, err := p.pdsClientFactory.NewClient(r.Context(), subject)
 	if err != nil {
 		httpx.WriteServerError(r.Context(), w, fmt.Errorf("create PDS client: %w", err))
 		return

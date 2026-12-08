@@ -139,7 +139,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 
 	// Implement service proxying https://atproto.com/specs/xrpc#service-proxying
 	mux.Use(forwarding.NewServiceProxy(
-		app.Validator, app.Hive, app.HiveDir, app.ForwardClient,
+		app.Authenticator, app.Hive, app.HiveDir, app.ForwardClient,
 	))
 
 	// Consolidated server owning the opensocial, memberspace, relationship,
@@ -183,7 +183,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc("/client-metadata", pearApp.GetClientMetadata)
 
 	idServer, err := habitat_identity.NewServer(
-		app.Hive, app.Validator, app.PDSForwarding, app.Domain, app.HostKey,
+		app.Hive, app.Authenticator, app.PDSForwarding, app.Domain, app.HostKey,
 		habitat_identity.NewDirectory(cmd.String(fPlcURL)),
 		habitat_identity.WithEmailResolver(app.EmailResolver),
 	)

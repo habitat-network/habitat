@@ -200,15 +200,13 @@ func (c *connectedServers) Downstream(
 // staticToken accepts Token as Caller's.
 type staticToken struct{}
 
-var _ authn.RawMethod = staticToken{}
+var _ mcpserver.TokenVerifier = staticToken{}
 
-func (staticToken) ValidateRaw(
-	_ context.Context, token string, _ ...string,
-) (*authn.CredentialInfo, bool, error) {
+func (staticToken) VerifyToken(_ context.Context, token string) (authn.Caller, error) {
 	if token != Token {
-		return nil, false, nil
+		return nil, authn.ErrInvalidToken
 	}
-	return &authn.CredentialInfo{Subject: Caller}, true, nil
+	return authn.Account{DID: Caller}, nil
 }
 
 // directory resolves Org, the only identity the server looks up.

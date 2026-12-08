@@ -26,3 +26,16 @@ func (v *Verifier) Authenticate(*http.Request) (authn.Caller, error) {
 	}
 	return v.Caller, nil
 }
+
+// AuthenticatesAs returns an [authn.Authenticator] that authenticates every
+// OAuth request as caller, for handlers that only ask who is calling. The
+// caller is checked against no access rules, so it is denied every question.
+func AuthenticatesAs(caller authn.Caller) *authn.Authenticator {
+	return authn.NewAuthenticator(nil, &Verifier{Caller: caller}, nil, nil)
+}
+
+// Refuses returns an [authn.Authenticator] that refuses every OAuth request
+// as carrying an invalid access token.
+func Refuses() *authn.Authenticator {
+	return authn.NewAuthenticator(nil, &Verifier{Err: authn.ErrInvalidToken}, nil, nil)
+}

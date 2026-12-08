@@ -944,7 +944,14 @@ func (o *OAuthServer) Validate(
 // token and names who it identifies, a person's own session or a group's
 // session with the member who authorized it. It writes no response.
 func (o *OAuthServer) Authenticate(r *http.Request) (authn.Caller, error) {
-	cred, _, err := o.ValidateRaw(r.Context(), tokenFromRequest(r))
+	return o.VerifyToken(r.Context(), tokenFromRequest(r))
+}
+
+// VerifyToken verifies an access token presented outside an XRPC request,
+// as the MCP endpoint's bearer tokens are, and names who it identifies as
+// [OAuthServer.Authenticate] does.
+func (o *OAuthServer) VerifyToken(ctx context.Context, token string) (authn.Caller, error) {
+	cred, _, err := o.ValidateRaw(ctx, token)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", authn.ErrInvalidToken, err)
 	}

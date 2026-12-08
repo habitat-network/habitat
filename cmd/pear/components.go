@@ -432,7 +432,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// XRPC calls pear forwards go to a host named by a DID the caller chose
 	// (a repo's PDS, an Atproto-Proxy service).
 	pdsForwarding := forwarding.NewPDSForwarding(
-		validator,
+		authenticator,
 		pdsClientFactory,
 		defaultDir,
 		outboundClient,
