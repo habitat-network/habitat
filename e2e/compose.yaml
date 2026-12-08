@@ -37,11 +37,10 @@ services:
       # Resolves the PDS accounts' did:plc DIDs against the local directory.
       HABITAT_PLC_URL: http://plc:2582
       # The app's space syncer registers for notifications at its own origin,
-      # which is on this private network.
-      HABITAT_INSECURE_WEBHOOKS: "true"
-      # The members' PDS, and pear itself (a service-proxy target), are on
-      # this private network too.
-      HABITAT_FORWARDING_ALLOW_PRIVATE_NETWORKS: "true"
+      # which is on this private network. Private networks are only allowed in
+      # debug mode.
+      HABITAT_DEBUG: "true"
+      HABITAT_ALLOW_PRIVATE_NETWORKS: "true"
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]

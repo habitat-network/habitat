@@ -26,10 +26,7 @@ x-dev-env: &devEnv
   # (see internal/telemetry/otel.go), all of which the LGTM collector accepts.
   OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
   HABITAT_MCP_TEXT_OVERRIDES: 'true'
-  HABITAT_MCP_ALLOW_PRIVATE_NETWORKS: 'true'
-  # pear.local.habitat.network, which did:web:*.test identities name as their
-  # PDS and which service proxying calls back into, is a loopback address.
-  HABITAT_FORWARDING_ALLOW_PRIVATE_NETWORKS: 'true'
+  HABITAT_ALLOW_PRIVATE_NETWORKS: 'true'
   # Throwaway dev keys (same values the old moon-based dev env used).
   HABITAT_SPACE_SIGNING_KEY: z42txZeYVsanuqfQUQ4eDQEaKC2X21LjDgVc3MPk9k32BVzd
   HABITAT_PDS_CRED_ENCRYPT_KEY: WRlpsucNQl8AVO1qNN+T+hzbVtYjdoF21QfF+0uDJSM=
