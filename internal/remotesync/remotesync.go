@@ -29,7 +29,6 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/atdata"
@@ -38,10 +37,10 @@ import (
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpsig"
@@ -63,7 +62,6 @@ type Store interface {
 		space habitat_syntax.SpaceURI,
 		repo syntax.DID,
 	) (spaces.RemoteRepo, error)
-	ListRemoteReposBehind(ctx context.Context) ([]spaces.RemoteRepo, error)
 	ApplyRemoteSync(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
@@ -83,13 +81,6 @@ type OwnerKeys interface {
 var ErrInvalidOps = errors.New("remote ops do not match the repo's commit")
 
 const (
-	// DefaultSweepInterval is how often the sweep job looks for writers that
-	// are behind, such as those whose fetches kept failing or whose
-	// notifyWrite came in while pear was down.
-	DefaultSweepInterval = 5 * time.Minute
-	// maxSyncAttempts is how many times a writer's fetch is attempted before
-	// it is left to the next sweep.
-	maxSyncAttempts = 8
 	// pageSize is how many ops one listRepoOps page asks for.
 	pageSize = 500
 	// maxOps bounds how many ops one sync fetches before it stores any, since
@@ -100,12 +91,20 @@ const (
 )
 
 // SyncArgs is the job that fetches one external writer's records into one
-// space. Every notifyWrite queues one, after the write it reports is
-// registered, so the job sees it. Jobs for the same writer take turns (see
-// [Syncer.Work]), and one that finds the writer caught up does nothing.
+// space. The spaces store queues one, through [Queue], in the transaction of
+// every notifyRepoUpdate it registers (a stale one included) and of every
+// writer a space migration imports, so the job sees the rev it was queued
+// for. If it can't be queued, the notification fails and the writer's PDS
+// retries it, as the spaces proposal requires. Jobs for the same writer take
+// turns (see [Syncer.Work]), and one that finds the writer caught up does
+// nothing.
+//
+// A failed fetch is retried with River's default attempts and backoff
+// (about three weeks). There is no periodic sweep: a writer whose fetch gives
+// up is fetched again on its next notification.
 //
 // They aren't River unique jobs: River's uniqueness also covers a running
-// job, so a notifyWrite arriving as a fetch finishes would be dropped.
+// job, so a notification arriving as a fetch finishes would be dropped.
 type SyncArgs struct {
 	Space habitat_syntax.SpaceURI `json:"space"`
 	Repo  syntax.DID              `json:"repo"`
@@ -114,29 +113,29 @@ type SyncArgs struct {
 // Kind implements [river.JobArgs].
 func (SyncArgs) Kind() string { return "remote_sync" }
 
-// InsertOpts implements [river.JobArgsWithInsertOpts].
-func (SyncArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{MaxAttempts: maxSyncAttempts}
+// Queue queues fetches as [SyncArgs] jobs on a [jobs.Queue]. It implements
+// spaces.RemoteSyncQueue.
+type Queue struct {
+	jobs *jobs.Queue
 }
 
-// SweepArgs is the periodic job that queues a [SyncArgs] for every writer
-// that is behind.
-type SweepArgs struct{}
+// NewQueue returns a Queue inserting into q, which must have a [Syncer]
+// registered with jobs.AddWorker before anything is queued.
+func NewQueue(q *jobs.Queue) *Queue { return &Queue{jobs: q} }
 
-// Kind implements [river.JobArgs].
-func (SweepArgs) Kind() string { return "remote_sync_sweep" }
-
-// Jobs inserts sync jobs. jobs.Queue satisfies it.
-type Jobs interface {
-	Insert(
-		ctx context.Context,
-		args river.JobArgs,
-		opts *river.InsertOpts,
-	) (*rivertype.JobInsertResult, error)
+// QueueRemoteSync inserts the fetch's job in tx.
+func (q *Queue) QueueRemoteSync(
+	ctx context.Context,
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	_, err := q.jobs.InsertTx(ctx, tx, SyncArgs{Space: space, Repo: repo}, nil)
+	return err
 }
 
 // Syncer fetches external writers' records. It is the River worker for
-// [SyncArgs]; [Register] sets it up on a queue.
+// [SyncArgs].
 type Syncer struct {
 	river.WorkerDefaults[SyncArgs]
 
@@ -146,7 +145,6 @@ type Syncer struct {
 	hostKey  atcrypto.PrivateKey
 	httpc    *http.Client
 	notifier spaces.Notifier
-	jobs     Jobs
 	// bindKey is the P-256 key the syncer's space credentials are bound to
 	// (cnf.kid): every request presenting one is signed with it.
 	bindKey *atcrypto.PrivateKeyP256
@@ -197,8 +195,7 @@ func (k *keyedMutex) lock(key writerKey) func() {
 // New returns a Syncer storing into store. It resolves writers' PDSes and
 // keys with dir, signs space credentials with the owner's key from keys, or
 // with hostKey for spaces the host itself owns (as authorizeSpaceSync does),
-// tells notifier of every write it stores, so subscribe streams wake, and
-// queues its fetches on jobs.
+// and tells notifier of every write it stores, so subscribe streams wake.
 func New(
 	store Store,
 	dir identity.Directory,
@@ -206,7 +203,6 @@ func New(
 	hostKey atcrypto.PrivateKey,
 	httpc *http.Client,
 	notifier spaces.Notifier,
-	jobs Jobs,
 ) (*Syncer, error) {
 	bindKey, err := atcrypto.GeneratePrivateKeyP256()
 	if err != nil {
@@ -219,28 +215,9 @@ func New(
 		hostKey:  hostKey,
 		httpc:    httpc,
 		notifier: notifier,
-		jobs:     jobs,
 		bindKey:  bindKey,
 		fetching: &keyedMutex{locks: map[writerKey]*keyedLock{}},
 	}, nil
-}
-
-// Register adds s's workers to q and schedules the sweep every interval,
-// starting when q starts.
-func Register(q *jobs.Queue, s *Syncer, interval time.Duration) {
-	jobs.AddWorker(q, s)
-	jobs.AddWorker(q, &sweeper{store: s.store, jobs: s.jobs})
-	jobs.AddPeriodic(q, interval, SweepArgs{})
-}
-
-// Queue asks for repo's records in space to be fetched.
-func (s *Syncer) Queue(
-	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-) error {
-	_, err := s.jobs.Insert(ctx, SyncArgs{Space: space, Repo: repo}, nil)
-	return err
 }
 
 // Work implements [river.Worker]: it fetches the writer, after any other
@@ -249,28 +226,6 @@ func (s *Syncer) Work(ctx context.Context, job *river.Job[SyncArgs]) error {
 	unlock := s.fetching.lock(writerKey{space: job.Args.Space, repo: job.Args.Repo})
 	defer unlock()
 	return s.Sync(ctx, job.Args.Space, job.Args.Repo)
-}
-
-// sweeper is the River worker for [SweepArgs].
-type sweeper struct {
-	river.WorkerDefaults[SweepArgs]
-
-	store Store
-	jobs  Jobs
-}
-
-// Work implements [river.Worker]: it queues every writer that is behind.
-func (w *sweeper) Work(ctx context.Context, _ *river.Job[SweepArgs]) error {
-	repos, err := w.store.ListRemoteReposBehind(ctx)
-	if err != nil {
-		return fmt.Errorf("list writers behind: %w", err)
-	}
-	for _, r := range repos {
-		if _, err := w.jobs.Insert(ctx, SyncArgs{Space: r.Space, Repo: r.Repo}, nil); err != nil {
-			return fmt.Errorf("queue %s in %s: %w", r.Repo, r.Space, err)
-		}
-	}
-	return nil
 }
 
 // Sync fetches the ops repo has written to space since it was last fetched,

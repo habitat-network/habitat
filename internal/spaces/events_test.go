@@ -361,12 +361,11 @@ func testExternalWritersRecords(t *testing.T, s *spaces.Store) {
 	require.ErrorIs(t, err, spaces.ErrRepoNotRemote)
 
 	require.NoError(t, s.RegisterRemoteWrite(ctx, space, external, rev2, []byte("digest")))
-	behind, err := s.ListRemoteReposBehind(ctx)
+	remote, err := s.GetRemoteRepo(ctx, space, external)
 	require.NoError(t, err)
-	require.Len(t, behind, 1)
-	require.Equal(t, external, behind[0].Repo)
-	require.Empty(t, behind[0].SyncedRev)
-	require.Equal(t, rev2, behind[0].ReportedRev)
+	require.True(t, remote.Behind())
+	require.Empty(t, remote.SyncedRev)
+	require.Equal(t, rev2, remote.ReportedRev)
 
 	require.NoError(t, s.ApplyRemoteSync(ctx, space, external, spaces.RemoteSync{
 		Ops: []spaces.RemoteOp{
@@ -376,9 +375,9 @@ func testExternalWritersRecords(t *testing.T, s *spaces.Store) {
 		Rev:     rev2,
 		Rebuild: true,
 	}))
-	behind, err = s.ListRemoteReposBehind(ctx)
+	remote, err = s.GetRemoteRepo(ctx, space, external)
 	require.NoError(t, err)
-	require.Empty(t, behind)
+	require.False(t, remote.Behind())
 	require.Equal(t, []string{
 		"did:plc:alice network.habitat.note/a create",
 		"did:plc:external network.habitat.note/x create",
@@ -408,7 +407,7 @@ func testExternalWritersRecords(t *testing.T, s *spaces.Store) {
 		Repos:       []syntax.DID{external},
 		Collections: []syntax.NSID{likeCollection},
 	}))
-	remote, err := s.GetRemoteRepo(ctx, space, external)
+	remote, err = s.GetRemoteRepo(ctx, space, external)
 	require.NoError(t, err)
 	require.Equal(t, rev3, remote.SyncedRev)
 	require.False(t, remote.Behind())

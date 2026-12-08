@@ -141,43 +141,6 @@ func (s *Store) GetRemoteRepo(
 	return remote, nil
 }
 
-// ListRemoteReposBehind lists the external writers whose PDS reported a
-// rev past what has been fetched.
-func (s *Store) ListRemoteReposBehind(ctx context.Context) ([]RemoteRepo, error) {
-	var rows []struct {
-		habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
-		Repo                         syntax.DID
-		ReportedRev                  syntax.TID
-		SyncedRev                    *syntax.TID
-		State                        []byte
-	}
-	err := s.db.WithContext(ctx).Table("space_repos AS r").
-		Select("r.space_owner, r.space_type, r.space_skey, r.repo, r.rev AS reported_rev, s.rev AS synced_rev, s.state").
-		Joins("LEFT JOIN space_remote_syncs AS s ON s.space_owner = r.space_owner AND s.space_type = r.space_type AND s.space_skey = r.space_skey AND s.repo = r.repo").
-		Where(remoteWriter("r")).
-		Where("r.deleted_at IS NULL").
-		Where("r.removed IS NULL OR r.removed = ?", false).
-		Where("s.rev IS NULL OR s.rev < r.rev").
-		Order("r.space_owner, r.space_type, r.space_skey, r.repo").
-		Scan(&rows).Error
-	if err != nil {
-		return nil, fmt.Errorf("list remote repos: %w", err)
-	}
-	repos := make([]RemoteRepo, len(rows))
-	for i, row := range rows {
-		repos[i] = RemoteRepo{
-			Space:       row.URI(),
-			Repo:        row.Repo,
-			ReportedRev: row.ReportedRev,
-			State:       spacecommit.Load(row.State),
-		}
-		if row.SyncedRev != nil {
-			repos[i].SyncedRev = *row.SyncedRev
-		}
-	}
-	return repos, nil
-}
-
 // ApplyRemoteSync stores a batch of ops fetched from an external writer
 // and the fetch position after it, in one transaction. Each op becomes
 // its record's latest write in the event log.
