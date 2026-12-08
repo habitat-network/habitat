@@ -325,7 +325,7 @@ function MemberCard({
               }
             >
               <BookOpen />
-              API documentation
+              Documentation
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
