@@ -83,6 +83,17 @@ func searchIndexOptions(cmd *cli.Command) []search.MeilisearchOption {
 func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error) {
 	meter := otel.Meter("habitat-meter")
 
+	// Outbound calls to hosts that callers and org admins choose only reach
+	// public addresses, unless a debug test bed allows its private network.
+	allowPrivate, err := allowPrivateNetworks(cmd)
+	if err != nil {
+		return nil, err
+	}
+	outboundClient := httpx.NewPublicClient
+	if allowPrivate {
+		outboundClient = httpx.NewClient
+	}
+
 	// The gorm handle is named database so that db keeps referring to
 	// internal/db.
 	database, err := db.New(cmd.String(fDB))
@@ -238,8 +249,8 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	notifier := notify.NewNotifier(notifyStore, jobQueue)
 	var webhookClient *http.Client
 	senderOpts := []notify.SenderOption{}
-	if cmd.Bool(fInsecureWebhooks) {
-		webhookClient = httpx.NewClient()
+	if allowPrivate {
+		webhookClient = outboundClient()
 		senderOpts = append(senderOpts, notify.WithWebhookClient(webhookClient))
 	}
 	jobs.AddWorker(jobQueue, notify.NewSender(notifyStore, senderOpts...))
@@ -376,10 +387,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token
 	// requests only reach public addresses unless allowed for development.
-	mcpClient := httpx.NewPublicClient()
-	if cmd.Bool(fMCPAllowPrivateNets) {
-		mcpClient = httpx.NewClient()
-	}
+	mcpClient := outboundClient()
 	mcpGatewayStore, err := mcpgateway.NewStore(
 		database,
 		encryptedKV,
@@ -415,11 +423,8 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 
 	// Org admins choose their connections' base URLs, so pear only calls
-	// public addresses, unless a local model server is allowed.
-	llmClient := httpx.NewPublicClient()
-	if cmd.Bool(fLLMAllowPrivateNets) {
-		llmClient = httpx.NewClient()
-	}
+	// public addresses, unless a debug test bed allows a local model server.
+	llmClient := outboundClient()
 	llmStore, err := llmgateway.NewStore(
 		database,
 		credKey,
@@ -462,11 +467,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// A repo kept here in a space hosted elsewhere tells that space's authority
 	// when it changes; the authority is reached like any other public host
 	// unless a test bed's hosts are on a private network.
-	repoUpdateClient := httpx.NewPublicClient()
-	if cmd.Bool(fInsecureWebhooks) {
-		repoUpdateClient = httpx.NewClient()
-	}
-	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, repoUpdateClient))
+	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, outboundClient()))
 
 	app := pearapp.New(
 		database,
@@ -575,4 +576,23 @@ func setupFGA(ctx context.Context, cmd *cli.Command) (fgastore.Store, error) {
 		return nil, fmt.Errorf("setup fga sqlite store %q: %w", fgaPath, err)
 	}
 	return fga, nil
+}
+
+// errPrivateNetsNeedDebug is returned when --allow_private_networks is set
+// without --debug.
+var errPrivateNetsNeedDebug = fmt.Errorf(
+	"--%s is only allowed with --%s", fAllowPrivateNets, fDebug,
+)
+
+// allowPrivateNetworks reports whether outbound calls to caller- and
+// admin-chosen hosts may reach private addresses. It refuses the flag outside
+// debug mode so a production config cannot turn the guard off.
+func allowPrivateNetworks(cmd *cli.Command) (bool, error) {
+	if !cmd.Bool(fAllowPrivateNets) {
+		return false, nil
+	}
+	if !cmd.Bool(fDebug) {
+		return false, errPrivateNetsNeedDebug
+	}
+	return true, nil
 }
