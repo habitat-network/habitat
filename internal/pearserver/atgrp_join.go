@@ -36,7 +36,7 @@ func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 	ref, err := p.groups.Join(ctx, group, credInfo.Subject, input.Invite)
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):
-		httpx.WriteError(ctx, w, "GroupNotFound", "", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "GroupNotFound", "", http.StatusBadRequest)
 	case errors.Is(err, atgrp.ErrInvalidInvite):
 		httpx.WriteError(ctx, w, "InvalidInvite", "", http.StatusBadRequest)
 	case errors.Is(err, atgrp.ErrJoinClosed):
@@ -71,7 +71,7 @@ func (p *PearServer) AtgrpLeaveGroup(w http.ResponseWriter, r *http.Request) {
 	err := p.groups.Leave(ctx, group, credInfo.Subject)
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):
-		httpx.WriteError(ctx, w, "GroupNotFound", "", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "GroupNotFound", "", http.StatusBadRequest)
 	case errors.Is(err, atgrp.ErrLastAdmin):
 		httpx.WriteInvalidRequest(ctx, w, "the last administrator cannot leave", err)
 	case err != nil:

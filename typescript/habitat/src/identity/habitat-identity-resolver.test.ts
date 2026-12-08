@@ -182,12 +182,12 @@ describe("HabitatIdentityResolver", () => {
 });
 
 describe("HabitatIdentityResolver error handling", () => {
-  it("throws with status and xrpcError for a 404 DidNotFound", async () => {
+  it("throws with status and xrpcError for a 400 DidNotFound", async () => {
     server.use(
       http.get(`${DEFAULT_HABITAT_SERVICE_URL}${XRPC_PATH}`, () =>
         HttpResponse.json(
           { error: "DidNotFound", message: "DID not found" },
-          { status: 404 },
+          { status: 400 },
         ),
       ),
     );
@@ -197,7 +197,7 @@ describe("HabitatIdentityResolver error handling", () => {
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(HabitatIdentityResolverError);
-    expect((error as HabitatIdentityResolverError).status).toBe(404);
+    expect((error as HabitatIdentityResolverError).status).toBe(400);
     expect((error as HabitatIdentityResolverError).xrpcError).toBe(
       "DidNotFound",
     );

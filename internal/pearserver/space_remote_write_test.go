@@ -125,7 +125,7 @@ func TestServer_WriteInviteToRemoteInbox(t *testing.T) {
 			},
 			&del,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("applyWrites writes an invite too", func(t *testing.T) {

@@ -180,7 +180,7 @@ func (s *Server) ResolveDID(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, err := s.directory.LookupDID(ctx, did)
 	if errors.Is(err, identity.ErrDIDNotFound) {
-		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusBadRequest)
 		return
 	}
 	if err != nil {
@@ -211,7 +211,7 @@ func (s *Server) ResolveHandle(w http.ResponseWriter, r *http.Request) {
 		err = identity.ErrHandleNotFound
 	}
 	if errors.Is(err, identity.ErrHandleNotFound) {
-		httpx.WriteError(ctx, w, "HandleNotFound", "handle not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "HandleNotFound", "handle not found", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, identity.ErrInvalidHandle) {
@@ -237,11 +237,11 @@ func (s *Server) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, err := s.directory.LookupIdentifier(ctx, identifier)
 	if errors.Is(err, identity.ErrDIDNotFound) {
-		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, identity.ErrHandleNotFound) {
-		httpx.WriteError(ctx, w, "HandleNotFound", "handle not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "HandleNotFound", "handle not found", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, identity.ErrInvalidHandle) {

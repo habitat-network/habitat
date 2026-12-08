@@ -88,7 +88,7 @@ func TestServer_ApplyWrites(t *testing.T) {
 			Collection: "network.habitat.note", Rkey: "missing",
 			Value: map[string]any{"text": "x"},
 		})
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("rejects an unknown write type and a missing rkey", func(t *testing.T) {

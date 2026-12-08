@@ -87,7 +87,7 @@ func TestServer_GetBlobErrors(t *testing.T) {
 			url.Values{"space": {otherSpace.String()}, "cid": {uploaded.Cid}},
 			&out,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 }
 
@@ -123,7 +123,7 @@ func TestServer_GetRecordErrors(t *testing.T) {
 			},
 			&out,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 }
 
@@ -193,7 +193,7 @@ func TestServer_DeleteRelationSuccess(t *testing.T) {
 			habitat.NetworkHabitatRelationshipDeleteRelationInput{Uri: uri.String()},
 			&out,
 		)
-		require.Equal(t, http.StatusNotFound, code)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("rejects a malformed body", func(t *testing.T) {
@@ -289,5 +289,5 @@ func TestServer_LlmUpdateConnectionNotFound(t *testing.T) {
 		habitat.NetworkHabitatLlmUpdateConnectionInput{Org: orgDID, Id: "missing"},
 		&out,
 	)
-	require.Equal(t, http.StatusNotFound, code)
+	require.Equal(t, http.StatusBadRequest, code)
 }

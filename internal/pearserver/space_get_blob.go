@@ -47,12 +47,12 @@ func (p *PearServer) GetBlob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check blob reference: %w", err))
 		return
 	} else if !referenced {
-		httpx.WriteError(ctx, w, "BlobNotFound", "blob not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "BlobNotFound", "blob not found", http.StatusBadRequest)
 		return
 	}
 	mimeType, data, err := p.blobStore.GetBlob(ctx, c)
 	if errors.Is(err, spaces.ErrBlobNotFound) {
-		httpx.WriteError(ctx, w, "BlobNotFound", "blob not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "BlobNotFound", "blob not found", http.StatusBadRequest)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("get blob: %w", err))
