@@ -455,9 +455,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// External writers (members on their own PDSes) only notifyRepoUpdate;
 	// the remote syncer works the fetch job each one queues, pulling their
 	// records from there so subscribe streams carry them, and wakes the
-	// streams as it stores them.
+	// streams as it stores them. Their PDSes come from DID documents, so
+	// they are reached like any other caller-chosen host.
 	remoteSync, err := remotesync.New(
-		spacesStore, defaultDir, hive, hostKey, httpx.NewClient(), spaceEvents,
+		spacesStore, defaultDir, hive, hostKey, outboundClient, spaceEvents,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup remote sync: %w", err)

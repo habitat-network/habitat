@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/httpsig"
+	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -324,6 +326,21 @@ type testEnv struct {
 // whose PDS is a fakePDS, and a Syncer for it.
 func setupSyncer(t *testing.T) (*testEnv, func()) {
 	t.Helper()
+	return setupSyncerWith(
+		t,
+		func(pds *fakePDS) http.Handler { return pds },
+		func(server *httptest.Server) *http.Client { return server.Client() },
+	)
+}
+
+// setupSyncerWith is setupSyncer with the member's PDS endpoint answered by
+// serve's handler, and the Syncer calling it with client's client.
+func setupSyncerWith(
+	t *testing.T,
+	serve func(*fakePDS) http.Handler,
+	client func(*httptest.Server) *http.Client,
+) (*testEnv, func()) {
+	t.Helper()
 	db := db_testutil.NewDB(t, spaces.Models())
 	require.NoError(t, jobs.Migrate(t.Context(), db))
 	queue, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
@@ -346,7 +363,7 @@ func setupSyncer(t *testing.T) (*testEnv, func()) {
 	orgPub, err := orgKey.PublicKey()
 	require.NoError(t, err)
 	pds := newFakePDS(t, space, orgPub)
-	server := httptest.NewServer(pds)
+	server := httptest.NewServer(serve(pds))
 
 	kemPub, err := pds.kem.PublicKey()
 	require.NoError(t, err)
@@ -364,7 +381,7 @@ func setupSyncer(t *testing.T) (*testEnv, func()) {
 	require.NoError(t, err)
 	notifier := &countingNotifier{}
 	syncer, err := New(
-		store, dir, ownerKeys{key: orgKey}, hostKey, server.Client(), notifier,
+		store, dir, ownerKeys{key: orgKey}, hostKey, client(server), notifier,
 	)
 	require.NoError(t, err)
 	// The store queues jobs from the start; tests that want them worked
@@ -602,3 +619,53 @@ const (
 	waitFor = 5 * time.Second
 	tick    = 10 * time.Millisecond
 )
+
+// A writer's PDS endpoint comes from its DID document, and each request
+// carries a space credential: the PDS must answer itself, not send the
+// request on to another host.
+func TestSyncerDoesNotFollowRedirects(t *testing.T) {
+	var redirected atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		redirected.Add(1)
+	}))
+	defer target.Close()
+	env, teardown := setupSyncerWith(
+		t,
+		func(*fakePDS) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			})
+		},
+		func(server *httptest.Server) *http.Client { return server.Client() },
+	)
+	defer teardown()
+
+	env.pds.put("a", "one")
+	env.notifyWrite(t)
+	require.Error(t, env.syncer.Sync(t.Context(), env.space, member))
+	require.Zero(t, redirected.Load())
+	require.Zero(t, env.notifier.writes)
+}
+
+// With the client pear gives it by default, the Syncer does not call a PDS
+// endpoint at a non-public address.
+func TestSyncerPublicClientRefusesPrivateAddress(t *testing.T) {
+	var requests atomic.Int64
+	env, teardown := setupSyncerWith(
+		t,
+		func(*fakePDS) http.Handler {
+			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				requests.Add(1)
+			})
+		},
+		func(*httptest.Server) *http.Client { return httpx.NewPublicClient() },
+	)
+	defer teardown()
+
+	env.pds.put("a", "one")
+	env.notifyWrite(t)
+	require.ErrorIs(t,
+		env.syncer.Sync(t.Context(), env.space, member), httpx.ErrNonPublicAddress)
+	require.Zero(t, requests.Load())
+	require.Zero(t, env.notifier.writes)
+}

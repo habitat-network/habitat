@@ -208,12 +208,18 @@ func New(
 	if err != nil {
 		return nil, fmt.Errorf("generate credential key: %w", err)
 	}
+	// A writer's PDS must answer the call itself: the request carries a space
+	// credential, which is not for any host it redirects to.
+	client := *httpc
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	return &Syncer{
 		store:    store,
 		dir:      dir,
 		keys:     keys,
 		hostKey:  hostKey,
-		httpc:    httpc,
+		httpc:    &client,
 		notifier: notifier,
 		bindKey:  bindKey,
 		fetching: &keyedMutex{locks: map[writerKey]*keyedLock{}},
