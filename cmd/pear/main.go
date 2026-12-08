@@ -67,6 +67,9 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return fmt.Errorf("setup open telemetry for metric/trace/log collection: %w", err)
 	}
+	// Install the OTel log handler before building components, so anything
+	// that captures slog.Default (River, its UI) logs to OTel.
+	slog.SetDefault(log.New(log.WithStdout(cmd.Bool(fDebug))))
 	slog.InfoContext(notifyCtx, "successfully set up open telemetry")
 
 	tracer := otel.Tracer("pear/main")
@@ -294,7 +297,6 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.PathPrefix("/xrpc/").HandlerFunc(http.NotFound)
 
 	startupSpan.End()
-	slog.SetDefault(log.New(log.WithStdout(cmd.Bool(fDebug))))
 
 	s := &http.Server{
 		Handler: mux,
