@@ -53,8 +53,8 @@ type deletedSpace struct {
 	Type      syntax.NSID             `gorm:"primaryKey"`
 	Skey      habitat_syntax.SpaceKey `gorm:"primaryKey"`
 	DeletedAt time.Time
-	// Seq is the deletion's position in the event log; 0 until
-	// [Store.SequenceEvents] gives it one.
+	// Seq was the deletion's position in the event log, which is now its
+	// [spaceEvent]'s. Unread, and dropped with spaceRecord's old columns.
 	Seq EventSeq `gorm:"not null;default:0;index"`
 }
 
@@ -95,7 +95,14 @@ func (s *Store) CreateSpace(
 		}
 		// Recreating a deleted space makes it a new space: it no longer
 		// answers SpaceDeleted, and pending deletion notices for the old one
-		// stop rather than purge syncers' copies of this one.
+		// stop rather than purge syncers' copies of this one. Its deletion
+		// leaves the event log with it.
+		if err := tx.
+			Scopes(habitat_syntax.InSpace(uri)).
+			Where("kind = ?", eventSpaceDeleted).
+			Delete(&spaceEvent{}).Error; err != nil {
+			return err
+		}
 		return tx.
 			Scopes(spaceWhere(uri)).
 			Delete(&deletedSpace{}).Error
@@ -262,10 +269,17 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 	defer func() { telemetry.End(span, err) }()
 	// everything after this point is idempotent — use a transaction
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Drop the records for this space
-		if err := tx.
+		// Drop the records for this space, for good.
+		if err := tx.Unscoped().
 			Scopes(habitat_syntax.InSpace(uri)).
 			Delete(&spaceRecord{}).Error; err != nil {
+			return err
+		}
+		// And their events: the space's deletion event, below, supersedes
+		// them, and replaces the one of an earlier deletion.
+		if err := tx.
+			Scopes(habitat_syntax.InSpace(uri)).
+			Delete(&spaceEvent{}).Error; err != nil {
 			return err
 		}
 		// And the repos' logs: a space recreated at this URI starts new ones.
@@ -282,7 +296,7 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 		}
 
 		// And the copies of external writers' records, with how far they were
-		// fetched: the space's deletion event supersedes them.
+		// fetched.
 		if err := tx.Unscoped().
 			Scopes(habitat_syntax.InSpace(uri)).
 			Delete(&spaceRemoteRecord{}).Error; err != nil {
@@ -319,13 +333,22 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 			return ErrSpaceNotFound
 		}
 
+		if err := putEvent(tx, spaceEvent{
+			SpaceRef: habitat_syntax.ToModel(uri),
+			Kind:     eventSpaceDeleted,
+			// Ordered among pending events like a write made now.
+			Rev:  s.clock.Next(),
+			Time: time.Now(),
+		}); err != nil {
+			return err
+		}
+
 		// Keep a tombstone so the space answers SpaceDeleted from now on.
 		return tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{
 				{Name: "owner"}, {Name: "type"}, {Name: "skey"},
 			},
-			// A redeleted space is a new deletion, so it is sequenced again.
-			DoUpdates: clause.AssignmentColumns([]string{"deleted_at", "seq"}),
+			DoUpdates: clause.AssignmentColumns([]string{"deleted_at"}),
 		}).Create(&deletedSpace{
 			Owner:     uri.SpaceAuthority(),
 			Type:      uri.SpaceType(),

@@ -11,9 +11,9 @@ import (
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 )
 
-// spaceOpsBackfill is the migration's statement that starts the oplog from
-// the records table, read from the file so the test runs it as written.
-func spaceOpsBackfill(t *testing.T, path string) string {
+// migrationBackfill is the data a migration moves once its tables exist, from
+// its first INSERT on, read from the file so the test runs it as written.
+func migrationBackfill(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -50,7 +50,7 @@ func TestSpaceOpsBackfillOnSQLite(t *testing.T) {
 		VALUES ('did:plc:org', 'network.habitat.group', 'gone', ?)`, now).Error)
 
 	require.NoError(t, db.Exec(
-		spaceOpsBackfill(t, "sqlite/20261208051643_space_ops.sql")).Error)
+		migrationBackfill(t, "sqlite/20261208051643_space_ops.sql")).Error)
 
 	type op struct {
 		SpaceSkey string

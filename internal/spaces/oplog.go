@@ -105,21 +105,28 @@ func loadRepoHashForWrite(
 	if err != nil || found {
 		return h, head, err
 	}
-	// Unscoped: a deleted record's tombstone is an op too, and the next rev
-	// must pass it.
 	var rows []spaceRecord
-	if err := tx.Unscoped().
+	if err := tx.
 		Scopes(habitat_syntax.InSpace(space)).
 		Where("repo = ?", repo).
-		Select("collection", "rkey", "cid", "rev", "deleted_at").
+		Select("collection", "rkey", "cid").
 		Find(&rows).Error; err != nil {
 		return spacecommit.LtHash{}, "", fmt.Errorf("rebuild repo hash: %w", err)
 	}
 	for _, row := range rows {
-		head = max(head, row.Rev)
-		if !row.DeletedAt.Valid {
-			h.Add(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
-		}
+		h.Add(spacecommit.RecordElement(row.Collection, row.Rkey, row.Cid))
+	}
+	// The repo's last op, a delete included, is the rev to pass.
+	var last []syntax.TID
+	if err := tx.Model(&spaceOp{}).
+		Scopes(habitat_syntax.InSpace(space)).
+		Where("repo = ?", repo).
+		Order("rev DESC").Limit(1).
+		Pluck("rev", &last).Error; err != nil {
+		return spacecommit.LtHash{}, "", fmt.Errorf("rebuild repo head: %w", err)
+	}
+	if len(last) > 0 {
+		head = last[0]
 	}
 	return h, head, nil
 }

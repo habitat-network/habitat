@@ -30,17 +30,18 @@ type spaceRecord struct {
 	ValueJSON datatypes.JSON
 	// Rev is the revision of the batch that last wrote the record, which the
 	// other records of that batch share.
-	Rev syntax.TID
-	Cid string
-	// PrevCid is the cid of the record's prior version, which tells the event
-	// log a create from an update.
-	PrevCid string
-	// Seq is the record's latest write's position in the event log. Every
-	// write resets it to 0, pending, and [Store.SequenceEvents] gives it the
-	// next seq once the write has committed.
-	Seq       EventSeq `gorm:"not null;default:0;index"`
+	Rev       syntax.TID
+	Cid       string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+
+	// The event log's columns from before it was a table of its own
+	// ([spaceEvent]), no longer written. PrevCid and Seq are unread.
+	// DeletedAt still hides the rows a host that predates the event table
+	// soft-deletes, which is why the columns stay until none is running: a
+	// record is now deleted by removing its row.
+	PrevCid   string
+	Seq       EventSeq `gorm:"not null;default:0;index"`
 	DeletedAt gorm.DeletedAt
 }
 
