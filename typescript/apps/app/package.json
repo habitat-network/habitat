@@ -13,8 +13,7 @@
     "test": "wrangler types && vitest run",
     "cf-typegen": "wrangler types",
     "db:migrate-local": "CI=1 wrangler d1 migrations apply app --local",
-    "deploy": "pnpm run build && wrangler deploy",
-    "deploy:relay": "wrangler deploy -c wrangler.relay.jsonc"
+    "deploy": "pnpm run build && wrangler deploy"
   },
   "dependencies": {
     "@atproto/identity": "catalog:",

@@ -194,10 +194,7 @@ Optional: `VITE_POSTHOG_KEY` (the project's `phc_` key) and `VITE_POSTHOG_HOST`
 PostHog. Vite inlines them at build time, so set them in the environment that
 runs `pnpm deploy` (or in Workers Builds' build variables), not as wrangler
 `vars`. The browser sends PostHog traffic to `/relay-7f3a` on the app's own
-origin, so tracker blockers don't drop it. A separate Worker, `app-relay`
-(`src/relay/worker.ts`, `wrangler.relay.jsonc`), forwards it to PostHog, so
-it stays out of the app Worker's traces. Deploy it with `pnpm deploy:relay`,
-then apply `terraform/cloudflare` for its route. Set its `POSTHOG_API_HOST` to
-match `VITE_POSTHOG_HOST`. Local dev talks to PostHog directly. Session
-replay, heatmaps and exception autocapture also need turning on in the PostHog
-project's settings.
+origin, which the Worker forwards to PostHog (`src/server/posthogProxy.ts`), so
+tracker blockers don't drop it. A zone trace rule in `terraform/cloudflare`
+keeps those requests out of traces. Session replay, heatmaps and exception
+autocapture also need turning on in the PostHog project's settings.
