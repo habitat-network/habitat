@@ -2,19 +2,30 @@
 // rule in terraform/cloudflare keeps it out of traces): the browser
 // SDK sends events and loads its lazy bundles from POSTHOG_PROXY_PATH on this
 // origin, and this forwards them to PostHog. Follows https://posthog.com/docs/advanced/proxy/cloudflare.
-import {
-  POSTHOG_API_HOST,
-  POSTHOG_ASSET_HOST,
-  POSTHOG_PROXY_PATH,
-} from "@/lib/posthog";
+import { env } from "cloudflare:workers";
+import { POSTHOG_PROXY_PATH } from "@/lib/posthog";
+
+// posthogHosts derives PostHog's hosts for the project's region from the
+// Worker's POSTHOG_HOST var: https://us.i.posthog.com (the default) or
+// https://eu.i.posthog.com. Static assets (the toolbar, session replay and
+// surveys bundles the SDK lazy-loads) are served from a separate host.
+export function posthogHosts() {
+  const api = new URL(env.POSTHOG_HOST || "https://us.i.posthog.com").host;
+  return {
+    api,
+    asset: api.replace(".i.posthog.com", "-assets.i.posthog.com"),
+    ui: `https://${api.replace(".i.posthog.com", ".posthog.com")}`,
+  };
+}
 
 export async function proxyPostHog(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.slice(POSTHOG_PROXY_PATH.length) || "/";
   const isAsset = path.startsWith("/static/") || path.startsWith("/array/");
+  const hosts = posthogHosts();
   const upstream = new URL(
     path + url.search,
-    `https://${isAsset ? POSTHOG_ASSET_HOST : POSTHOG_API_HOST}`,
+    `https://${isAsset ? hosts.asset : hosts.api}`,
   );
 
   // Static bundles are cached at Cloudflare's edge like any static file.

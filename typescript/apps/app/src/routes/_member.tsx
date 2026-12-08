@@ -1,10 +1,10 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useParams } from "@tanstack/react-router";
 import { SidebarInset, SidebarProvider } from "internal/components/ui";
-import posthog from "posthog-js";
 import { useEffect, useSyncExternalStore } from "react";
 import { ShellSkeleton } from "@/components/shell/Skeletons";
 import { AppSidebar } from "@/components/shell/AppSidebar";
+import { identifyMember } from "@/lib/posthog";
 import { myGroupsQuery } from "@/lib/queries/groups";
 import { getMember } from "@/server/fns/auth";
 
@@ -19,7 +19,7 @@ export const Route = createFileRoute("/_member")({
     // Ties this browser's PostHog events to the member, by DID, before
     // anything behind sign-in renders. Runs again on each navigation under
     // this layout, which PostHog ignores while the DID is unchanged.
-    posthog.identify(member.did, { handle: member.handle });
+    identifyMember(member);
     return { member };
   },
   loader: ({ context }) => context.queryClient.ensureQueryData(myGroupsQuery),

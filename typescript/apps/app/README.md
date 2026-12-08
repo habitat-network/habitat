@@ -189,12 +189,12 @@ Create the D1 database (`wrangler d1 create app`, paste its id into
 `APP_BASE_URL`, `APP_HABITAT_URL` and `APP_RUN_DOMAIN` are `vars` in
 `wrangler.jsonc`. Apps need a wildcard DNS record and a Workers route for
 `*.<APP_RUN_DOMAIN>/*` pointing at this Worker.
-Optional: `VITE_POSTHOG_KEY` (the project's `phc_` key) and `VITE_POSTHOG_HOST`
-(`https://eu.i.posthog.com` for an EU project; US is the default) turn on
-PostHog. Vite inlines them at build time, so set them in the environment that
-runs `pnpm deploy` (or in Workers Builds' build variables), not as wrangler
-`vars`. The browser sends PostHog traffic to `/relay-7f3a` on the app's own
-origin, which the Worker forwards to PostHog (`src/server/posthogProxy.ts`), so
-tracker blockers don't drop it. A zone trace rule in `terraform/cloudflare`
-keeps those requests out of traces. Session replay, heatmaps and exception
-autocapture also need turning on in the PostHog project's settings.
+PostHog is on when `POSTHOG_KEY` (the project's `phc_` key, public and
+write-only) is set in `wrangler.jsonc`'s `vars`. Set `POSTHOG_HOST` to
+`https://eu.i.posthog.com` for an EU project; US is the default. The browser
+gets the key from the root route's loader, and sends PostHog traffic to
+`/relay-7f3a` on the app's own origin. The Worker forwards that to PostHog
+(`src/server/posthogProxy.ts`), so tracker blockers don't drop it. A zone trace
+rule in `terraform/cloudflare` keeps those requests out of traces. Session
+replay, heatmaps and exception autocapture also need turning on in the PostHog
+project's settings.

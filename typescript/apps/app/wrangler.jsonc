@@ -62,6 +62,12 @@
     // PDS. Empty means the Habitat resolver.
     "APP_HANDLE_RESOLVER": "",
     "APP_PLC_URL": "",
+    // PostHog's project key (phc_..., public and write-only, so fine to
+    // commit) and region host. An empty key leaves PostHog off. The browser
+    // gets the key from the root route's loader and sends events through
+    // the app's /relay-7f3a proxy (src/server/posthogProxy.ts).
+    "POSTHOG_KEY": "",
+    "POSTHOG_HOST": "https://us.i.posthog.com",
   },
   // Preview builds (Workers Builds on non-production branches) reuse the
   // production values. That includes the production D1 database, so
@@ -73,6 +79,8 @@
       "APP_RUN_DOMAIN": "apps.habitat.network",
       "APP_HANDLE_RESOLVER": "",
       "APP_PLC_URL": "",
+      "POSTHOG_KEY": "",
+      "POSTHOG_HOST": "https://us.i.posthog.com",
     },
     "d1_databases": [
       {
