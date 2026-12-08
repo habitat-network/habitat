@@ -37,6 +37,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { Member } from "@/server/fns/auth";
+import posthog from "posthog-js";
 import { signOut } from "@/server/fns/auth";
 import type { GroupSummary } from "@/server/fns/groups";
 import {
@@ -343,6 +344,7 @@ function MemberCard({
             <DropdownMenuItem
               onClick={async () => {
                 await signOut();
+                posthog.reset();
                 queryClient.clear();
                 await navigate({ to: "/login" });
               }}

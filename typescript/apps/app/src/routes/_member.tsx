@@ -1,6 +1,7 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useParams } from "@tanstack/react-router";
 import { SidebarInset, SidebarProvider } from "internal/components/ui";
+import posthog from "posthog-js";
 import { useEffect, useSyncExternalStore } from "react";
 import { ShellSkeleton } from "@/components/shell/Skeletons";
 import { AppSidebar } from "@/components/shell/AppSidebar";
@@ -13,7 +14,14 @@ const LAST_GROUP_KEY = "habitat.lastGroup";
 // there is no session (getMember's NotSignedIn), and puts the signed-in
 // member in route context. It renders the sidebar around every page.
 export const Route = createFileRoute("/_member")({
-  beforeLoad: async () => ({ member: await getMember() }),
+  beforeLoad: async () => {
+    const member = await getMember();
+    // Ties this browser's PostHog events to the member, by DID, before
+    // anything behind sign-in renders. Runs again on each navigation under
+    // this layout, which PostHog ignores while the DID is unchanged.
+    posthog.identify(member.did, { handle: member.handle });
+    return { member };
+  },
   loader: ({ context }) => context.queryClient.ensureQueryData(myGroupsQuery),
   // Don't render this layout on the server: beforeLoad (the session check)
   // and the groups loader take a couple of seconds, and SSR would hold the
