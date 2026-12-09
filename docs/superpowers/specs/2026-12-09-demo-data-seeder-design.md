@@ -167,6 +167,13 @@ Under `lexicons/network/habitat/`, following `docs.json` (a `"type":
 | `network.habitat.gdrive.sharedFile` | `network.habitat.gdrive.file` |
 | `network.habitat.jira.project` | `network.habitat.jira.project.info`, `network.habitat.jira.issue` |
 
+The new space lexicons are also bundled into pear (`lexicons/atgrp.go`
+embed, read by `internal/scope/parse.go`) together with one permission
+set, `network.habitat.authConnector`, covering record and manage access
+to the five types. That gives the seeder one `include:` scope and a
+readable consent screen (my call). It means the target pear must be
+built from this branch or later.
+
 Record fields come from what the benchmark documents carry:
 
 - **`slack.channel.thread`** (one record per thread, which is the
@@ -256,9 +263,12 @@ Steps, in order:
 8. Upload records with `applyWrites`, batched per space.
 9. Print a summary: spaces created or already present, records written.
 
-Re-runs: `SpaceAlreadyExists` counts as present; member and relation
-writes are upserts; records are written as updates keyed by their fixed
-rkeys. A failed run can simply be run again.
+Re-runs (my call): "changes nothing" means no new writes, not just the
+same end state. `SpaceAlreadyExists` counts as present. Identical record
+puts are already no-ops in the store. `setUserRelation` and
+`setSpaceRelation` stamp a new `createdAt` on every call, so the seeder
+reads existing members and relations (`listMembers`, `listRelations`)
+and writes only what differs. A failed run can simply be run again.
 
 ### Running it
 
@@ -275,7 +285,10 @@ the tool documents this.
   fixture documents written for the test (not benchmark content): seed,
   then assert that a member can read the spaces they should, cannot read
   the ones they should not, that team-inherited and per-file access work,
-  and that a second run makes no changes.
+  and that a second run makes no changes (space revisions unchanged).
+- The end-to-end test is run on demand like the rest of `integration/`,
+  not gated in `moon ci` (my call). Search visibility is checked by hand
+  and described in the tool's README rather than asserted in the test.
 
 ## Left to the builder
 
