@@ -1,0 +1,10 @@
+{
+  "title": "Notes for Sam",
+  "owner": "Maria Example",
+  "path": "shared_drives/eng/notes/sam.json",
+  "doc_type": "doc",
+  "created_at": "2025-02-01",
+  "last_modified": "2025-02-03",
+  "content": "Sam, here is the context on the crumb tray redesign.",
+  "dataset_doc_uuid": "test-fixture-4"
+}

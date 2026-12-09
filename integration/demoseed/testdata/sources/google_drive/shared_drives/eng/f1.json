@@ -1,0 +1,16 @@
+{
+  "title": "Toaster firmware rollout plan",
+  "owner": "Ava Example",
+  "drive_area": "shared_drives",
+  "path": "shared_drives/eng/rollouts/toaster-firmware.json",
+  "doc_type": "doc",
+  "created_at": "2025-01-15",
+  "last_modified": "2025-01-16",
+  "collaborators": ["Maria Example"],
+  "team": "eng",
+  "status": "final",
+  "tags": ["rollout", "firmware"],
+  "linked_artifacts": ["jira://INT-1"],
+  "content": "Roll out in three rings. Stop if more than two toasters burn a slice.",
+  "dataset_doc_uuid": "test-fixture-3"
+}

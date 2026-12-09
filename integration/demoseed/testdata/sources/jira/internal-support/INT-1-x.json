@@ -1,0 +1,20 @@
+{
+  "key": "INT-1",
+  "project": "internal-support",
+  "issue_type": "Bug",
+  "summary": "Toaster reboots when the lever is pressed twice",
+  "status": "In Progress",
+  "priority": "P2",
+  "severity": "Sev2",
+  "created_at": "2025-03-12",
+  "updated_at": "2025-03-14",
+  "reporter": "Noah Example",
+  "assignee": "Ava Example",
+  "environment": ["prod"],
+  "components": ["firmware"],
+  "labels": ["reboot"],
+  "linked_issues": ["INT-2"],
+  "description": "Pressing the lever twice within a second restarts the controller.",
+  "comments": ["2025-03-12 Noah Example: seen on two units."],
+  "dataset_doc_uuid": "test-fixture-5"
+}

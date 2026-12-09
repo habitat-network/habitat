@@ -1,0 +1,12 @@
+{
+  "channel": "eng-private",
+  "thread_ts": "1700000001",
+  "first_message_ts": "1700000001",
+  "last_message_ts": "1700000040",
+  "participants": ["ava", "maria"],
+  "text": "ava: The canary for the toaster firmware is green.\nmaria: Rolling it to the breakfast fleet now.",
+  "original_location": "slack/priv/1700000001-a.json",
+  "title_field_name": "channel",
+  "content_field_names": ["text"],
+  "dataset_doc_uuid": "test-fixture-1"
+}

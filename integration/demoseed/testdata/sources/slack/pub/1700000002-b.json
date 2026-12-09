@@ -1,0 +1,9 @@
+{
+  "channel": "general",
+  "thread_ts": "1700000002",
+  "first_message_ts": "1700000002",
+  "last_message_ts": "1700000002",
+  "participants": ["noah"],
+  "text": "noah: Bagels are in the kitchen.",
+  "dataset_doc_uuid": "test-fixture-2"
+}
