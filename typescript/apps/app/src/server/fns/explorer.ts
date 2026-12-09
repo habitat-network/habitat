@@ -12,18 +12,17 @@ import { com } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
-import { requireGroupAdmin } from "@/server/group/access";
-import { requireConnected } from "@/server/group/connection";
 import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { catchWhen, errorNamed } from "@/server/xrpc/errors";
 
 // The records explorer (a dev page): a group's spaces, their writers, and
 // the records each writer holds, read straight from com.atproto.space.*
-// with no schema. The group's own repo is read with its session; any other
-// writer's repo with the group's space credential, at the repo's own host
-// (which may be an outside PDS). Every read is one the group's admin role
-// allows, so only an admin may use it.
+// with no schema. Every read is made as the signed-in member, so it shows
+// only what they may see: their own repo with their own session, and every
+// other repo (the group's, other members') with their space credential, at
+// the repo's own host (which may be an outside PDS). A space their roles
+// don't let them read refuses the credential.
 
 const space = com.atproto.space;
 
@@ -44,15 +43,6 @@ export interface ExplorerRecordPage {
 }
 
 const ExplorerFns = {
-  // gate checks the member may explore org: an admin of a connected group.
-  gate: Effect.fnUntraced(function* (did: DidString, org: DidString) {
-    yield* requireConnected(org);
-    yield* requireGroupAdmin(
-      did,
-      org,
-      "Only an admin of this group can explore its records.",
-    );
-  }),
   // ref parses a space URI that must belong to org.
   ref: (org: DidString, uri: string) =>
     Effect.try({
@@ -73,16 +63,15 @@ const ExplorerFns = {
 const toJson = (value: unknown) =>
   JSON.stringify(lexToJson(value as LexValue), null, 2);
 
-// listExplorerSpaces lists the group's spaces (those the group holds a repo
-// in, as listSpaces answers), optionally of one type.
+// listExplorerSpaces lists the group's spaces the member holds a repo in
+// (what their PDS's listSpaces answers), optionally of one type.
 export const listExplorerSpaces = createServerFn({ method: "GET" })
   .validator(orgInput({ spaceType: Schema.optional(Schema.String) }))
   .handler(
     orgFn("explorer.listSpaces", function* ({ did, org }, { spaceType }) {
       const orgDid = org as DidString;
-      yield* ExplorerFns.gate(did, orgDid);
       const xrpc = yield* Xrpc;
-      const body = yield* xrpc.asGroup(orgDid).call(space.listSpaces.main, {
+      const body = yield* xrpc.asUser(did).call(space.listSpaces.main, {
         params: {
           spaceDid: orgDid,
           spaceType: spaceType as NsidString | undefined,
@@ -92,45 +81,29 @@ export const listExplorerSpaces = createServerFn({ method: "GET" })
     }),
   );
 
-// getExplorerSpace reads a space's policy and its writers.
+// getExplorerSpace lists a space's writers. Its policy isn't shown:
+// getSpace answers only the space's authority.
 export const getExplorerSpace = createServerFn({ method: "GET" })
   .validator(orgInput(SpaceInput))
   .handler(
     orgFn("explorer.getSpace", function* ({ did, org }, input) {
-      const orgDid = org as DidString;
-      yield* ExplorerFns.gate(did, orgDid);
-      const ref = yield* ExplorerFns.ref(orgDid, input.space);
-      const xrpc = yield* Xrpc;
-      const credentials = yield* SpaceCredentials;
-      const [policy, writers] = yield* Effect.all(
-        [
-          xrpc
-            .asGroup(orgDid)
-            .call(space.getSpace.main, { params: { space: ref } })
-            .pipe(Effect.map((s) => toJson(s.policy))),
-          credentials
-            .asGroup(orgDid)
-            .listWriters(ref)
-            .pipe(
-              Effect.map((repos) =>
-                repos.flatMap((w) => {
-                  const removed = space.defs.repoRemoved.isTypeOf(w);
-                  return removed || space.defs.repoWrite.isTypeOf(w)
-                    ? [
-                        {
-                          repo: w.repo as string,
-                          removed,
-                          spaceRev: w.spaceRev as string,
-                        },
-                      ]
-                    : [];
-                }),
-              ),
-            ),
-        ],
-        { concurrency: "unbounded" },
-      );
-      return { space: ref as string, policy, writers };
+      const ref = yield* ExplorerFns.ref(org as DidString, input.space);
+      const repos = yield* (yield* SpaceCredentials)
+        .asUser(did)
+        .listWriters(ref);
+      const writers = repos.flatMap((w) => {
+        const removed = space.defs.repoRemoved.isTypeOf(w);
+        return removed || space.defs.repoWrite.isTypeOf(w)
+          ? [
+              {
+                repo: w.repo as string,
+                removed,
+                spaceRev: w.spaceRev as string,
+              },
+            ]
+          : [];
+      });
+      return { space: ref as string, writers };
     }),
   );
 
@@ -147,13 +120,12 @@ export const listExplorerRecords = createServerFn({ method: "GET" })
   .handler(
     orgFn("explorer.listRecords", function* ({ did, org }, input) {
       const orgDid = org as DidString;
-      yield* ExplorerFns.gate(did, orgDid);
       const ref = yield* ExplorerFns.ref(orgDid, input.space);
       const repo = input.repo as DidString;
       const collection = input.collection as NsidString | undefined;
       const page =
-        repo === orgDid
-          ? yield* (yield* Xrpc).asGroup(orgDid).call(space.listRecords.main, {
+        repo === did
+          ? yield* (yield* Xrpc).asUser(did).call(space.listRecords.main, {
               params: {
                 space: ref,
                 repo,
@@ -163,7 +135,7 @@ export const listExplorerRecords = createServerFn({ method: "GET" })
               },
             })
           : yield* (yield* SpaceCredentials)
-              .asGroup(orgDid)
+              .asUser(did)
               .raw(repo)
               .listRecords(ref, collection, input.cursor);
       return {
@@ -186,13 +158,12 @@ export const getExplorerRecord = createServerFn({ method: "GET" })
   .handler(
     orgFn("explorer.getRecord", function* ({ did, org }, input) {
       const orgDid = org as DidString;
-      yield* ExplorerFns.gate(did, orgDid);
       const ref = yield* ExplorerFns.ref(orgDid, input.space);
       const repo = input.repo as DidString;
       const body =
-        repo === orgDid
+        repo === did
           ? yield* (yield* Xrpc)
-              .asGroup(orgDid)
+              .asUser(did)
               .call(space.getRecord.main, {
                 params: {
                   space: ref,
@@ -206,14 +177,11 @@ export const getExplorerRecord = createServerFn({ method: "GET" })
                   Effect.succeed(undefined),
                 ),
               )
-          : yield* (yield* SpaceCredentials)
-              .asGroup(orgDid)
-              .raw(repo)
-              .getRecord({
-                space: ref,
-                collection: input.collection,
-                rkey: input.rkey,
-              });
+          : yield* (yield* SpaceCredentials).asUser(did).raw(repo).getRecord({
+              space: ref,
+              collection: input.collection,
+              rkey: input.rkey,
+            });
       if (!body) return null;
       return {
         uri: body.uri as string,

@@ -46,12 +46,13 @@ import {
 } from "@/server/fns/explorer";
 
 // The records explorer (dev only, see AppSidebar): the group's spaces and
-// records, read straight from com.atproto.space.*. Where it is is a space
+// records, read straight from com.atproto.space.* as the signed-in member,
+// so it shows only what they may read. Where it is is a space
 // URI in the `uri` search param, cut off at any segment:
 //
 //   at:space/<org>                         the group's space types
 //   at:space/<org>/<type>                  the spaces of that type
-//   at:space/<org>/<type>/<skey>           one space: policy and writers
+//   at:space/<org>/<type>/<skey>           one space: its writers
 //   .../<skey>/<repo>                      a writer's collections
 //   .../<repo>/<collection>                its records in that collection
 //   .../<collection>/<rkey>                one record
@@ -78,7 +79,7 @@ function ExplorerPage() {
             Records explorer <Badge variant="secondary">Dev</Badge>
           </span>
         }
-        description="The group's spaces and records, read from com.atproto.space"
+        description="The group's spaces and records you can read, from com.atproto.space"
       />
       <PageBody className="flex flex-col gap-4">
         <JumpBar key={uri ?? ""} org={org} current={path} />
@@ -249,7 +250,7 @@ function SpaceTypes({ org }: { org: string }) {
   }
   const types = [...counts].sort(([a], [b]) => a.localeCompare(b));
   if (types.length === 0)
-    return <Empty>The group holds a repo in none of its spaces.</Empty>;
+    return <Empty>You hold a repo in none of this group's spaces.</Empty>;
   return (
     <Listing
       heading="Space type"
@@ -278,7 +279,7 @@ function Spaces({ org, spaceType }: { org: string; spaceType: string }) {
     .map((uri) => uri.split("/").slice(3).join("/"))
     .sort();
   if (skeys.length === 0)
-    return <Empty>The group holds a repo in no space of this type.</Empty>;
+    return <Empty>You hold a repo in no space of this type.</Empty>;
   return (
     <Listing
       heading="Space key"
@@ -294,7 +295,7 @@ function Spaces({ org, spaceType }: { org: string; spaceType: string }) {
   );
 }
 
-// SpaceView is one space: its policy and its writers.
+// SpaceView is one space: its writers.
 function SpaceView({
   org,
   path,
@@ -309,9 +310,7 @@ function SpaceView({
     queryFn: () => getExplorerSpace({ data: { org, space } }),
   });
   if (!info.data) return <Pending query={info} />;
-  const writers = info.data.writers.some((w) => w.repo === org)
-    ? info.data.writers
-    : [{ repo: org, removed: false, spaceRev: "" }, ...info.data.writers];
+  const writers = info.data.writers;
   return (
     <div className="flex flex-col gap-4">
       <section className="flex flex-col gap-2">
@@ -348,10 +347,6 @@ function SpaceView({
             ))}
           </TableBody>
         </Table>
-      </section>
-      <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium">Policy</h2>
-        <Json value={info.data.policy} label="Space policy" />
       </section>
     </div>
   );
