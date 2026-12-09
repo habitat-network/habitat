@@ -1,0 +1,27 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.gdrive.drive.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Describes a Google shared drive. Written once under the literal key 'self' in the drive's space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The drive's name.",
+            "maxLength": 256
+          },
+          "description": {
+            "type": "string",
+            "description": "What the drive is for.",
+            "maxLength": 2048
+          }
+        }
+      }
+    }
+  }
+}

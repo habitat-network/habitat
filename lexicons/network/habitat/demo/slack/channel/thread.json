@@ -1,0 +1,44 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.slack.channel.thread",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One Slack thread: a root message and its replies, flattened to text. The record key is the thread's thread_ts, which is unique within its channel.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["threadTs", "text"],
+        "properties": {
+          "threadTs": {
+            "type": "string",
+            "description": "Slack's timestamp id of the thread's root message.",
+            "maxLength": 64
+          },
+          "firstMessageTs": {
+            "type": "string",
+            "description": "Timestamp id of the first message in the thread.",
+            "maxLength": 64
+          },
+          "lastMessageTs": {
+            "type": "string",
+            "description": "Timestamp id of the last message in the thread.",
+            "maxLength": 64
+          },
+          "participants": {
+            "type": "array",
+            "description": "Display names of the people and bots who posted in the thread, as the source shows them. Not DIDs.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "type": "string",
+            "description": "The thread's messages in order, each prefixed with its author's display name.",
+            "maxLength": 1048576
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.gdrive.sharedFile",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A Google Drive file whose sharing differs from its drive's. The space key is the file's Google id, and the space holds that one network.habitat.demo.gdrive.file record under the same key. Access is decided by the space's relations (network.habitat.relationspace): it inherits each role from its drive's space, and adds the people and teams the file is shared with directly.",
+      "key": "any",
+      "title": "Shared Google Drive file",
+      "collections": ["network.habitat.demo.gdrive.file"]
+    }
+  }
+}

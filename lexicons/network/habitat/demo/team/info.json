@@ -1,0 +1,27 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.team.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Describes a team. Written once under the literal key 'self' in the team's space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The team's display name.",
+            "maxLength": 256
+          },
+          "description": {
+            "type": "string",
+            "description": "What the team does.",
+            "maxLength": 2048
+          }
+        }
+      }
+    }
+  }
+}

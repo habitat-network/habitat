@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.slack.channel.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Describes a Slack channel. Written once under the literal key 'self' in the channel's space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["name", "isPrivate"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The channel's name, without the leading '#'.",
+            "maxLength": 256
+          },
+          "isPrivate": {
+            "type": "boolean",
+            "description": "True for a private channel. A public channel's member list is everyone in the workspace."
+          },
+          "description": {
+            "type": "string",
+            "description": "The channel's purpose.",
+            "maxLength": 2048
+          }
+        }
+      }
+    }
+  }
+}

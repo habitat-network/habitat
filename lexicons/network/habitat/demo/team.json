@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.team",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A team (a directory group) in a demo organization. The space key is the group's id in the source directory. The space holds no content of its own beyond an info record: it exists so other spaces can grant a role to everyone on the team. Access is decided by the space's relations (network.habitat.relationspace): leads are managers, members are readers.",
+      "key": "any",
+      "title": "Team",
+      "collections": ["network.habitat.demo.team.info"]
+    }
+  }
+}

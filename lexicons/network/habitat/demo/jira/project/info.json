@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.jira.project.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Describes a Jira project. Written once under the literal key 'self' in the project's space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["name", "projectKey"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The project's name.",
+            "maxLength": 256
+          },
+          "projectKey": {
+            "type": "string",
+            "description": "The project key that prefixes its issue keys, like INT.",
+            "maxLength": 32
+          },
+          "description": {
+            "type": "string",
+            "description": "What the project tracks.",
+            "maxLength": 2048
+          }
+        }
+      }
+    }
+  }
+}

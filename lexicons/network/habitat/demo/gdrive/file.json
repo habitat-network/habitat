@@ -1,0 +1,79 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.gdrive.file",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Google Drive file with its text content. The record key is the file's Google id. It lives in its drive's space, or in its own network.habitat.demo.gdrive.sharedFile space when it has sharing of its own.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["title", "content"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The file's title.",
+            "maxLength": 1024
+          },
+          "owner": {
+            "type": "string",
+            "description": "Display name of the file's owner, as the source shows it. Not a DID.",
+            "maxLength": 256
+          },
+          "docType": {
+            "type": "string",
+            "description": "The kind of file.",
+            "knownValues": ["doc", "sheet", "slides", "pdf"],
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "description": "The file's folder path within the drive.",
+            "maxLength": 2048
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "When the file was created, as the source gives it (a date, not necessarily RFC 3339).",
+            "maxLength": 64
+          },
+          "lastModified": {
+            "type": "string",
+            "description": "When the file was last modified, as the source gives it.",
+            "maxLength": 64
+          },
+          "collaborators": {
+            "type": "array",
+            "description": "Display names of people who worked on the file. Informational only: access comes from the space, not from this list.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string",
+            "description": "The file's status, like 'draft' or 'final'.",
+            "maxLength": 64
+          },
+          "tags": {
+            "type": "array",
+            "description": "Free-form tags.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linkedArtifacts": {
+            "type": "array",
+            "description": "References to related items in other systems, as free text.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "content": {
+            "type": "string",
+            "description": "The file's text content.",
+            "maxLength": 1048576
+          }
+        }
+      }
+    }
+  }
+}
