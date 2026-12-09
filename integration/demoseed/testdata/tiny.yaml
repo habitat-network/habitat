@@ -1,0 +1,40 @@
+# A tiny manifest for tests. Document paths are relative to testdata/sources.
+teams:
+  - id: runtime
+    name: Serving Runtime
+    leads: [ava@acme.com]
+    members: [maria@acme.com]
+  - id: sales
+    name: Sales
+    members: [noah@acme.com]
+slack:
+  - id: C01PRIV
+    name: eng-private
+    private: true
+    members: [ava@acme.com, maria@acme.com]
+    threads:
+      - slack/priv/1700000001-a.json
+  - id: C02PUB
+    name: general
+    threads:
+      - slack/pub/1700000002-b.json
+gdrive:
+  - id: 0ADRIVE1
+    name: engineering
+    grants:
+      - { team: runtime, role: writer }
+      - { team: sales, role: reader }
+    files:
+      - id: F1
+        path: google_drive/shared_drives/eng/f1.json
+      - id: F2
+        path: google_drive/shared_drives/eng/f2.json
+        shares:
+          - { user: sam@acme.com, role: reader }
+jira:
+  - key: INT
+    name: Internal Support
+    grants:
+      - { team: runtime, role: writer }
+    issues:
+      - jira/internal-support/INT-1-x.json
