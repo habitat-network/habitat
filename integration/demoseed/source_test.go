@@ -97,3 +97,49 @@ func TestRecordTooLarge(t *testing.T) {
 	require.ErrorContains(t, err, "1 MB")
 	require.ErrorContains(t, err, "big.json")
 }
+
+// The benchmark does not always call a document's body "text" or "content":
+// each document names its body fields in content_field_names.
+func TestBodyComesFromContentFieldNames(t *testing.T) {
+	path := writeTemp(t, "messages.json", map[string]any{
+		"thread_ts":           "1700000009",
+		"messages":            "ava: hello\nmaria: hi",
+		"content_field_names": []string{"messages"},
+	})
+	r, err := ThreadRecord(path)
+	require.NoError(t, err)
+	require.Equal(t, "ava: hello\nmaria: hi", r.Value["text"])
+	require.NotContains(t, r.Value, "messages")
+
+	path = writeTemp(t, "body.json", map[string]any{
+		"title":               "A doc",
+		"body":                "The body.",
+		"content_field_names": []string{"body"},
+	})
+	r, err = FileRecord(path, "B1")
+	require.NoError(t, err)
+	require.Equal(t, "The body.", r.Value["content"])
+}
+
+func TestBodyJoinsSeveralContentFields(t *testing.T) {
+	path := writeTemp(t, "sheet.json", map[string]any{
+		"title":               "A sheet",
+		"summary":             "Budget for next year.",
+		"rows":                []any{"q1,10", map[string]any{"q": "q2", "n": 12}},
+		"content_field_names": []string{"summary", "rows", "absent"},
+	})
+	r, err := FileRecord(path, "S1")
+	require.NoError(t, err)
+	require.Equal(t,
+		"summary:\nBudget for next year.\n\nrows:\nq1,10\n{\"n\":12,\"q\":\"q2\"}",
+		r.Value["content"])
+}
+
+func TestBodyMissingEverywhere(t *testing.T) {
+	path := writeTemp(t, "empty.json", map[string]any{
+		"title": "A doc", "content_field_names": []string{"body"},
+	})
+	_, err := FileRecord(path, "E1")
+	require.ErrorContains(t, err, `"content"`)
+	require.ErrorContains(t, err, "empty.json")
+}

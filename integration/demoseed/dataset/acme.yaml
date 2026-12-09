@@ -1,0 +1,513 @@
+# The demo organization "Acme": who is on which team, who is in which Slack
+# channel, which teams can open which drive and Jira project, and which
+# sample documents go where.
+#
+# People are emails: x@acme.com is the local test identity x.test
+# (did:web:x.test). sam@acme.com is on no team and in no private channel.
+#
+# Document paths are relative to generated_data/sources in EnterpriseRAG-Bench
+# at the commit pinned in fetch.go. The documents themselves are downloaded at
+# run time and never committed. Channel, drive and file ids are made up in
+# each source's style, because the benchmark has none; a file id is "1" plus
+# the first 27 hex characters of the SHA-256 of its path.
+#
+# Generated once from the benchmark's file list (the first N documents by
+# name in each directory), then kept by hand.
+
+teams:
+  - id: runtime
+    name: Serving Runtime
+    leads: [ava@acme.com]
+    members: [maria@acme.com, ryan@acme.com]
+  - id: product
+    name: Product
+    leads: [priya@acme.com]
+    members: [alex@acme.com]
+  - id: sales
+    name: Sales
+    leads: [dylan@acme.com]
+    members: [chloe@acme.com, liam@acme.com]
+  - id: finance
+    name: Finance
+    leads: [zoe@acme.com]
+    members: [omar@acme.com]
+  - id: support
+    name: Support
+    leads: [noah@acme.com]
+    members: [liam@acme.com]
+
+slack:
+  - id: C01GENERAL0
+    name: general
+    threads:
+      - slack/general/1702501234-worker-image-extract-deadlock.json
+      - slack/general/1702991234-kv-prefetch-int8-fp16-bench.json
+      - slack/general/1705004321-cutcraft-originate-and-telemetry-lint.json
+      - slack/general/1708201234-tenant-salt-kv-duplication-investigation.json
+      - slack/general/1709004321-friday-one-track-playlist.json
+      - slack/general/1709998888-handsfree-rollout-fallback-ux-clarify.json
+      - slack/general/1710664320-daily-async-highlights-asks.json
+      - slack/general/1711203456-taco-tuesday-poll.json
+      - slack/general/1711209876-lunch-poll-meme-kudos.json
+      - slack/general/1712003456-engine-slot-shift-canary-readiness.json
+      - slack/general/1712345670-breadcrumb-mini-sheet-migration.json
+      - slack/general/1712345678-fragmentation-mitigation-multihead-qbatch-experiments.json
+      - slack/general/1712349999-finales-and-soundtracks-bracket.json
+      - slack/general/1712468000-ruby-ffi-minimal-support-interop.json
+      - slack/general/1712503077-midnight-birb-loop-reactathon.json
+      - slack/general/1713332222-observe-beta-tight-scope-tradeoffs.json
+      - slack/general/1714209876-tiny-one-liner-showdown.json
+      - slack/general/1714501234-ingest-fanout-sla-contracts-and-repair-hypotheses.json
+      - slack/general/1715009999-sunlit-desk-dog-emoji-brigade.json
+      - slack/general/1715054321-kb-brushup-micro-sprint-coord.json
+  - id: C02ANNOUNCE
+    name: announcements
+    threads:
+      - slack/announcements/1707500000-ceo-ops-signal-and-policy-shift.json
+      - slack/announcements/1708456123-command-checkpoint-founder-notes-on-baremetal-qa-risks.json
+      - slack/announcements/1708854321-object-backup-agent-strip-encryptmeta-triage.json
+      - slack/announcements/1709001234-notify-bridge-suppressed-pages-and-stale-handoff.json
+      - slack/announcements/1709456789-kms-annotation-signature-drift-publish-hold.json
+      - slack/announcements/1709501234-founders-friday-bulletline-action-asks.json
+      - slack/announcements/1710001234-embeddings-api-batching-spec.json
+      - slack/announcements/1710584321-admin-console-credit-grant-failure.json
+      - slack/announcements/1710938400-fastjson-cve-emergency-patch.json
+      - slack/announcements/1711001234-client-side-throttle-sample-app-burst.json
+  - id: C03ENGRUNTM
+    name: eng-runtime
+    private: true
+    members: [ava@acme.com, maria@acme.com, ryan@acme.com, priya@acme.com]
+    threads:
+      - slack/eng-runtime/1623456789-host-edge-preparse-netcosts.json
+      - slack/eng-runtime/1661234567-prefetch-tilemap-proposal-thread.json
+      - slack/eng-runtime/1688342123-provenance-extraction-deep-dive.json
+      - slack/eng-runtime/1688883332-hot-range-sampler-compact-on-write-probe.json
+      - slack/eng-runtime/1689002468-concurrency-reorder-flake-signal-check.json
+      - slack/eng-runtime/1689991234-pinned-dma-buf-consistency-allocator-guardrails.json
+      - slack/eng-runtime/1690012345-proactive-degrade-fallback-heuristics-thread.json
+      - slack/eng-runtime/1690054321-dma-buf-handoff-proto-hybrid.json
+      - slack/eng-runtime/1691234567-micro-compaction-hotrange-probe.json
+      - slack/eng-runtime/1691400000-image-provenance-kms-coord.json
+      - slack/eng-runtime/1692009999-dma-handshake-refactor-thread.json
+      - slack/eng-runtime/1695123456-evict-interface-idempotency-probe.json
+      - slack/eng-runtime/1698743210-pr-oscillator-latency-review-ping.json
+      - slack/eng-runtime/1698765432-cache-lens-tenancy-route-signal.json
+      - slack/eng-runtime/1698800123-streaming-slimroll-configup.json
+      - slack/eng-runtime/1699200000-implicit-routing-coercion-discussion.json
+      - slack/eng-runtime/1699993333-proxy-memcopy-kernel-fallback.json
+      - slack/eng-runtime/1699998888-cross-tenant-slab-granularity-checkin.json
+      - slack/eng-runtime/1699999999-alloc-companion-hints-canary.json
+      - slack/eng-runtime/1700004321-capacity-handshake-pilot-prep.json
+  - id: C04ENGONCAL
+    name: eng-oncall
+    private: true
+    members: [ava@acme.com, maria@acme.com, noah@acme.com]
+    threads:
+      - slack/eng-oncall/1009876543-shift-pass-retry-queue-mitigation.json
+      - slack/eng-oncall/1019876543-saturn-pool-fallback-lane-and-staged-heat-pulse.json
+      - slack/eng-oncall/1685004321-latency-hotpath-notify-handoff.json
+      - slack/eng-oncall/1688004321.json
+      - slack/eng-oncall/1695008888-pd-p99-surge-miniwave-mitigation.json
+      - slack/eng-oncall/1698456789-bridgeplaybook-auto-impact-draft.json
+      - slack/eng-oncall/1698503210-tokenizer-backlog-p95-pd.json
+      - slack/eng-oncall/1698894743-routing-cascade-handoff-training-and-action-tracker.json
+      - slack/eng-oncall/1699156780-pd-autochain-latency-probe-handoff.json
+      - slack/eng-oncall/1699900000-sudden-travel-overnight-handoff-5xx-spike.json
+      - slack/eng-oncall/1699997777-alerting-rule-preview-tenant-sample-debate.json
+      - slack/eng-oncall/1699999999-runbook-clarify-hotstop-provenance.json
+      - slack/eng-oncall/1700001234-stability-bridge-roster-and-rollback-readiness.json
+      - slack/eng-oncall/1700004321-lastmin-primary-passoff-airport-delay.json
+      - slack/eng-oncall/1700005000-shift-transfer-incident-ops-brief.json
+      - slack/eng-oncall/1701205555-evening-ratewave-passback-handoff.json
+      - slack/eng-oncall/1701234567-pd-latency-p99-customer-facing-assess.json
+      - slack/eng-oncall/1701240000.json
+      - slack/eng-oncall/1702001234-primary-swap-latency-mitigation.json
+      - slack/eng-oncall/1702509876-solara-dedicated-bespoke-batch-mitigation.json
+  - id: C05SALES000
+    name: sales
+    private: true
+    members: [dylan@acme.com, chloe@acme.com, liam@acme.com]
+    threads:
+      - slack/sales/1672508279-prompt-fidelity-migration-playbook.json
+      - slack/sales/1689998888-airgap-hsm-attest-sla-sow.json
+      - slack/sales/1692509999-gw-grpcweb-sse-fragmentation-trailers.json
+      - slack/sales/1698101234-nova-enterprise-sla-queueing-batching-blockers.json
+      - slack/sales/1698204567-global-egress-mapping-subproc-gaplist.json
+      - slack/sales/1698805123-venari-rfi-hybrid-deploy-embed-sla.json
+      - slack/sales/1699987654-celerityhealth-proxy-eip-signed-header-handoff.json
+      - slack/sales/1700000000-auth-exceptions-spike-testing-mapping-ops.json
+      - slack/sales/1700000001-atlasai-poc-mixedload-plan.json
+      - slack/sales/1700000456-telemetry-lazyinit-canary-success.json
+      - slack/sales/1700432100-novabank-poc-auth-sync-ops.json
+      - slack/sales/1701020304-stormbridge-swap-preflight-ops-qna.json
+      - slack/sales/1701129988-acmecorp-scaling-sync.json
+      - slack/sales/1701129999-preflight-presales-capacity-checkpoint.json
+      - slack/sales/1701234567-signer-poa-eu-msa-routing.json
+  - id: C06FINANCE0
+    name: finance
+    private: true
+    members: [zoe@acme.com, omar@acme.com, ava@acme.com]
+    threads:
+      - slack/finance/1623456789-overnight-burncard-model-shift-dashboard.json
+      - slack/finance/1701256789-stream-toolcall-orphan-accounting-rollout.json
+      - slack/finance/1702501234-atm-withdrawal-foreign-fee-reimbursement.json
+      - slack/finance/1705001234-micro-snippet-sync-retry-backoff-go-fix.json
+      - slack/finance/1707214800-upgrade-downgrade-creditflow-recon-escalation.json
+      - slack/finance/1708453210-cloud-image-privacy-and-tagging-kickoff.json
+      - slack/finance/1709123456-bluefjord-retry-draft-duplicate-invoice.json
+      - slack/finance/1709987654-idempotency-format-webhook-replay.json
+      - slack/finance/1710601234-invoice-pdf-layout-clarify.json
+      - slack/finance/1710701234-eur-gbp-multientity-billing-and-card.json
+      - slack/finance/1711004321-aegis-eu2-dedicated-latency-orchestration.json
+      - slack/finance/1711101000-q2-spend-guidance-vendor-ops.json
+      - slack/finance/1711112222-batch-gen-glitch-missing-gpu-lines-dupes.json
+      - slack/finance/1711126789-zenbridge-poc-compliance-packaging-request.json
+      - slack/finance/1711141234-midnight-usage-skip-reprocess.json
+
+gdrive:
+  - id: 0ACompanyDrv01PVA
+    name: company
+    grants:
+      - { team: runtime, role: reader }
+      - { team: product, role: reader }
+      - { team: sales, role: reader }
+      - { team: finance, role: reader }
+      - { team: support, role: reader }
+    files:
+      - id: 1bf45884ee1e5e56cee59e52a310
+        path: google_drive/shared_drives/company/2025-benefits-overview.json
+      - id: 15bd8f7463b9b9bc4aae643ce2d3
+        path: google_drive/shared_drives/company/adaptive-evidence-capture-playbook.json
+      - id: 13dbe19c40bc4907d478b0c89321
+        path: google_drive/shared_drives/company/adoption-symphony-qbr-agenda-facilitation-checklist.json
+      - id: 1a48a390fd90dc25cccede744bb3
+        path: google_drive/shared_drives/company/audit-events-compatibility-playbook-v0p4.json
+      - id: 167658435f1224f2538544aa8a03
+        path: google_drive/shared_drives/company/audit-log-compression-query-cost-prd-sketch.json
+      - id: 11e4ae5693bc645da4532b5041f5
+        path: google_drive/shared_drives/company/batching-sla-slipback-mitigation-notes.json
+      - id: 113ae31720332a6646728d34e31d
+        path: google_drive/shared_drives/company/bfloat16-reduction-sensitivity-and-fallback-protocols.json
+      - id: 17d4f64f31ce870f3adbc1d444ae
+        path: google_drive/shared_drives/company/catalog-decision-flows-and-version-lock-wireframes.json
+      - id: 144561f66e4f4b6e314c5dfe5768
+        path: google_drive/shared_drives/company/clarity-week-decision-grid-and-allstaff-orientation-v0-1.json
+      - id: 12aab50b326d746da0071f00d69a
+        path: google_drive/shared_drives/company/competitor-flipbook-answers-shared-vs-dedicated-inference.json
+      - id: 1119486fc2fefc84d7956d4f1aaa
+        path: google_drive/shared_drives/company/context-scaling-heatmap-probe-yuval.json
+      - id: 183be7336b7b60f1b3bb5c0df4a4
+        path: google_drive/shared_drives/company/dashboard-signal-symphony-and-trace-pivots.json
+      - id: 15da87171468a51df6d8e2cc31cf
+        path: google_drive/shared_drives/company/deployment-ebb-and-flow-weekly-ops-journal.json
+      - id: 19867eceb5c4ccca820e169dc5f2
+        path: google_drive/shared_drives/company/embed-robustness-noise-length-probe-suite.json
+      - id: 118822af6447440ff990e500c58c
+        path: google_drive/shared_drives/company/emily-scribbles-micro-plan-2026-03-19.json
+      - id: 1bfdff4b8534dabfb5c1fdf5e06c
+        path: google_drive/shared_drives/company/emit-stage-handoff-corpus.json
+      - id: 1aa80d5685afea18cc8eb1e15bc1
+        path: google_drive/shared_drives/company/engineer-1on1-scratch-initiative-review-jasmin-hu-mar11-2026.json
+      - id: 1ab5114bc4dbbb8ebdf68fc11929
+        path: google_drive/shared_drives/company/executive-update-pricing-and-metering-feb-2026.json
+      - id: 1d5691021eeea68fa343358108d0
+        path: google_drive/shared_drives/company/field-notes-paper-garden-curation-2026-11.json
+      - id: 1447a6f8966b4f36fb2a0b81525a
+        path: google_drive/shared_drives/company/followflow-batch-pad-zoe-2026-10-21.json
+      - id: 14de05fb949ce2f5a28f37eec72e
+        path: google_drive/shared_drives/company/h100-profile-benchmark-results-sheet.json
+      - id: 1d9a5b21cfb194175abc195589b0
+        path: google_drive/shared_drives/company/human-in-loop-trigger-map-and-weighting-lab-wip.json
+      - id: 14ca30a8d4611009a440a4f15b84
+        path: google_drive/shared_drives/company/hybrid-burst-governor-operator-prd-wip.json
+      - id: 162bd1f00b073ed969a86e60e23b
+        path: google_drive/shared_drives/company/inference-deal-ops-playbook.json
+      - id: 13bf17ed001a792593a31a1d3c0c
+        path: google_drive/shared_drives/company/integration-warroom-takeaways-2027-11-25.json
+  - id: 0AEngDrive0002PVA
+    name: engineering
+    grants:
+      - { team: runtime, role: writer }
+      - { team: product, role: reader }
+    files:
+      - id: 1371dc27f6bcaeb9bb6b393ba73b
+        path: google_drive/shared_drives/engineering/serving-runtime/1on1-playbook-aisha-ryan-may12-2026.json
+        shares:
+          - { user: sam@acme.com, role: reader }
+      - id: 113f8fe87afe701e8b1c2bedf5e3
+        path: google_drive/shared_drives/engineering/serving-runtime/2026-02-22-p1-kv-cache-fragmentation-latency-postmortem.json
+      - id: 1699c333c5d0f699637ede7979be
+        path: google_drive/shared_drives/engineering/serving-runtime/a100-h100-l40s-interference-profile-multi-sku-summary.json
+      - id: 11ffe61a9412281b1d73115b3d83
+        path: google_drive/shared_drives/engineering/serving-runtime/accumulator-safeguards-proposal.json
+      - id: 15e100425eb3a9cfe68964aae5cc
+        path: google_drive/shared_drives/engineering/serving-runtime/ack-driven-splitting-and-scheduler-effects-on-streaming-latency-nov-2026.json
+      - id: 1fd56676f6ae55536c2b7c6ea31d
+        path: google_drive/shared_drives/engineering/serving-runtime/activation-aware-quant-scheduler-field-notes-apr2026.json
+      - id: 1b50aeffcf991181d17776c898b4
+        path: google_drive/shared_drives/engineering/serving-runtime/activation-mirroring-crossplane-protocol-wip.json
+      - id: 1047befe21bc5bc6a477be8705ec
+        path: google_drive/shared_drives/engineering/serving-runtime/activation-oscillation-degradation-int8-awq-fp8-mar2026.json
+      - id: 1e3ab6bd312b4e3bc2806731cc75
+        path: google_drive/shared_drives/engineering/serving-runtime/activation-paging-kv-staging-playbook.json
+      - id: 137da29a50aba418708ac6775091
+        path: google_drive/shared_drives/engineering/serving-runtime/activation-scale-readiness-playbook.json
+      - id: 1c533ffe3c6abfb1cea59685bc49
+        path: google_drive/shared_drives/engineering/serving-runtime/activation-slicing-fragmented-kv-routing-proposal.json
+      - id: 11a0e572fb870f38a819266a4a90
+        path: google_drive/shared_drives/engineering/serving-runtime/actor-session-isolation-scaling-rfc-sync.json
+      - id: 122230c5ea39249245fa16d82421
+        path: google_drive/shared_drives/engineering/serving-runtime/ad-hoc-interlock-owners-parachute-plan-mar-2029.json
+      - id: 121564fc97f0a716625174e73f95
+        path: google_drive/shared_drives/engineering/serving-runtime/adapter-negotiation-soft-contracts-for-toolcalls.json
+      - id: 16ce462f0a303a5755a251aab2cf
+        path: google_drive/shared_drives/engineering/serving-runtime/adapter-shim-economic-profiling-and-sla-guidelines.json
+      - id: 10cbb5cb01e3d18c2f65d0e84c09
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-admission-and-backpressure-draft.json
+      - id: 1d28ccddf1de8685cd8f05048d23
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-batch-binning-and-kernel-routing-rfc.json
+      - id: 1e17083b9f266e239ff9c28be7b6
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-batch-strategy-throughput-latency-tradeoffs.json
+      - id: 12512e41a8e8d3a32584252765fb
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-batch-threshold-audit.json
+      - id: 1f27c42f7615559345302d17d58d
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-batcher-impact-case-study.json
+      - id: 19d18429602e996e5c5723159221
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-checkpointing-and-bandwidth-elasticity-casebook.json
+      - id: 1139c469dfd3173a7c2d5d382c91
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-chunk-reclamation-and-cuda-scaling-notes.json
+      - id: 1fd0413d6130a572f05398c82bcb
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-chunk-sizing-vs-fixed-sizing-benchmark-apr-2027.json
+      - id: 103aec95f86e0d3a1bbe2c7da6e3
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-clock-governors-kv-heatmap-playbook.json
+      - id: 1b2b9b39aba785b13e8d231ad5ba
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-coalescing-playbook-sprint-28.json
+      - id: 180bba24142b1e4d0ac58bbe4702
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-comm-sparsity-pipeline-stall-autopsy.json
+      - id: 1eb1a6d80de5062877685d3c21c3
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-concurrency-allocator-cost-playtest.json
+      - id: 1ef4afd6123b1f9694a8e411c65e
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-cross-stage-kernel-tiling-and-topology-adaptation-draft.json
+      - id: 15565e5dc6c4560ccdb323b991ad
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-delta-slotting-and-epochal-hinting-experiments.json
+      - id: 17dff643691cdfb41af66a5be256
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-eject-and-warmup-protocol.json
+      - id: 1118abded189f03b8ad5fb27ac4e
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-exponent-tracking-stitching-proposal.json
+      - id: 15412b90c58279edce390e7eb7bd
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-hinting-prefetch-playtest-notes.json
+      - id: 1ab5607b78ea8357e46a98cc3b30
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-int8-awq-safety-kv-invariants-v2.json
+      - id: 13edccf12efa0ecb8fd4c9038715
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-kernel-degradation-hypotheses.json
+      - id: 12714f9774543ddb240f9cf7f0b0
+        path: google_drive/shared_drives/engineering/serving-runtime/adaptive-kernel-multiplexer-for-streaming-decoding.json
+  - id: 0AFinLegal0003PVA
+    name: finance-and-legal
+    grants:
+      - { team: finance, role: manager }
+    files:
+      - id: 1489c520af027abef006fb8839e2
+        path: google_drive/shared_drives/finance-and-legal/20-week-gpu-runway-and-dynamic-price-test-plan.json
+        shares:
+          - { team: sales, role: reader }
+      - id: 1f3f389418d7e08ad5187992f1a7
+        path: google_drive/shared_drives/finance-and-legal/adaptive-prefetching-bursty-workloads-savings-playbook-2026.json
+      - id: 1dc3811bce59a7fb490699c7cca3
+        path: google_drive/shared_drives/finance-and-legal/adaptive-runway-grid-hiring-swaps-and-price-corridor-prototype.json
+      - id: 16fbb9f4650b54bd5614cdade978
+        path: google_drive/shared_drives/finance-and-legal/adaptive-slab-hire-cadence-and-price-gating-prototype-jul2027.json
+      - id: 14ab946d7886558ab5e4e62bb90c
+        path: google_drive/shared_drives/finance-and-legal/adaptive-staffing-lattice-with-tiered-price-triggers-q2-2026.json
+      - id: 1cb61336ac8666eec0e2389f2bc2
+        path: google_drive/shared_drives/finance-and-legal/allocative-shadow-budgeting-gpu-constraint-scan.json
+      - id: 1d5d87346661c8dc5e5bb56c8fa9
+        path: google_drive/shared_drives/finance-and-legal/audit-logging-gap-analysis-wip.json
+      - id: 12e540a5f7d440910d02c90020d5
+        path: google_drive/shared_drives/finance-and-legal/azimuth-runway-hc-tuning-playbook-mar2026.json
+      - id: 1f2eebb93ed90a0c1bfe21e8cb79
+        path: google_drive/shared_drives/finance-and-legal/banded-commitment-sensitivity-lab.json
+      - id: 13932381e22ca97d4fb855046672
+        path: google_drive/shared_drives/finance-and-legal/billing-variance-root-cause-workbook.json
+      - id: 15f12a80a6419b17d43814a44909
+        path: google_drive/shared_drives/finance-and-legal/boutique-capacity-tilt-and-contingent-hire-protocol.json
+      - id: 1d12abb2ddc1dd6a21b40b011d4a
+        path: google_drive/shared_drives/finance-and-legal/bridge-hc-phasing-price-point-sensitivity-aug2026.json
+      - id: 1fb5ac60a1d52ce9a0fa983daa66
+        path: google_drive/shared_drives/finance-and-legal/bridging-credit-satellite-pool-hiring-spline-jun2026.json
+      - id: 1e307901e7b5347c8c1f49c2c8f9
+        path: google_drive/shared_drives/finance-and-legal/budget-runway-surge-coupling-playbook-may2026.json
+      - id: 1d106764e8f5f18d71f6727ebdf0
+        path: google_drive/shared_drives/finance-and-legal/buffered-burn-forecast-and-price-shock-matrix.json
+      - id: 15edfcca13fe768358f1da6ebeea
+        path: google_drive/shared_drives/finance-and-legal/burn-velocity-linked-pricing-scenarios.json
+      - id: 1cf2f9628595b3f71bd84d928aa8
+        path: google_drive/shared_drives/finance-and-legal/burndown-to-sla-coverage-mapping-and-discount-heuristics.json
+      - id: 1fd7508b1a031a27495ff8d7aa9c
+        path: google_drive/shared_drives/finance-and-legal/burndown-token-to-hire-ladder-probe-feb2027.json
+      - id: 133ea3e1bf2805673051637aee5a
+        path: google_drive/shared_drives/finance-and-legal/burnflow-labor-elasticity-slab-simulator-apr2029.json
+      - id: 136a3ea00e40878a6a69ba4bdc78
+        path: google_drive/shared_drives/finance-and-legal/burst-capacity-hc-rebalancing-and-price-sensitivities-nov2026.json
+  - id: 0AGoToMkt00004PVA
+    name: go-to-market
+    grants:
+      - { team: sales, role: writer }
+      - { team: product, role: reader }
+    files:
+      - id: 19256d6bfd445ac1d60ae20360df
+        path: google_drive/shared_drives/go-to-market/45s-technical-flip-brief-wip.json
+        shares:
+          - { user: ava@acme.com, role: writer }
+      - id: 151a336053a3eda1b8ca266c8e2c
+        path: google_drive/shared_drives/go-to-market/60s-inference-qualify-framework.json
+      - id: 135f6ecaa807ff358937b4197687
+        path: google_drive/shared_drives/go-to-market/7-day-kpi-habit-sprint-notes-noelle-rivera.json
+      - id: 106a932bdd14fd312a10c1108d0e
+        path: google_drive/shared_drives/go-to-market/abm-pilot-metrics-dashboard-spec.json
+      - id: 1b7b74355f94d94c52824c72768e
+        path: google_drive/shared_drives/go-to-market/abm-pilot-week-by-week-plan.json
+      - id: 13cbce8d896eb05f10c1f7146bda
+        path: google_drive/shared_drives/go-to-market/account-centric-inference-playbook-slate.json
+      - id: 10afbe31e063597d34576f6cbd13
+        path: google_drive/shared_drives/go-to-market/account-slicing-scorecard-runbook.json
+      - id: 1a094d304cf489e96ee8b988f760
+        path: google_drive/shared_drives/go-to-market/activation-metrics-definition-and-sql-notes.json
+      - id: 1ead081d0cacee1569807e50db70
+        path: google_drive/shared_drives/go-to-market/adapter-program-quick-win-playbook-prototype.json
+      - id: 1ca26407886ffd18a41c2dcf7487
+        path: google_drive/shared_drives/go-to-market/adaptive-lane-synthesizer-and-tenant-fallback-notes.json
+      - id: 1b197fef071c3f376c6710bd89a3
+        path: google_drive/shared_drives/go-to-market/adaptive-sellframe-cost-latency-differentiator-rough.json
+      - id: 1419bf4870d6e4aa4c35b3b7972a
+        path: google_drive/shared_drives/go-to-market/adhoc-coverage-roster-snapshot-2026-03-22.json
+      - id: 1fd6d3836d60978cadb15fb715a2
+        path: google_drive/shared_drives/go-to-market/adoption-velocity-risk-heatmap.json
+      - id: 1fdbc6be963f517e79b837a3755a
+        path: google_drive/shared_drives/go-to-market/ai-platform-trial-playbook-for-cx-ambassadors-draft.json
+      - id: 1c0dbd6e910c6eaac177928e0274
+        path: google_drive/shared_drives/go-to-market/alert-phasing-and-synthetic-heartbeats-experiment-notes.json
+      - id: 1d4eb3108e9b501ef3844e30597f
+        path: google_drive/shared_drives/go-to-market/alignment-patterns-for-inference-buyers.json
+      - id: 17ff53cd75f9199d7230f082a20b
+        path: google_drive/shared_drives/go-to-market/alliance-outreach-daily-docket.json
+      - id: 15f6bb06ce052adbce29ec8ded96
+        path: google_drive/shared_drives/go-to-market/alliances-listing-copy-and-infra-readiness.json
+      - id: 13b92538a716c9a3ffd494e164f4
+        path: google_drive/shared_drives/go-to-market/always-on-inference-playbook-brief.json
+      - id: 1945db5041d29963433fd89ef2c6
+        path: google_drive/shared_drives/go-to-market/ambush-containment-llm-api-weakpoints-brief.json
+
+jira:
+  - key: INT
+    name: Internal Support
+    grants:
+      - { team: support, role: writer }
+      - { team: runtime, role: reader }
+    issues:
+      - jira/internal-support/INT-1000001-boot-random-delay-after-suspend-windows-provision.json
+      - jira/internal-support/INT-1000013-mesh-band-steer-dhcp-suppression-causes-vpn-handshake-stall.json
+      - jira/internal-support/INT-1000202-temporary-elevation-window-mismatch-console-approval-email.json
+      - jira/internal-support/INT-1000450-permission-shadowing-llm-debugger-provisioning.json
+      - jira/internal-support/INT-1000456-hyperv-virtual-switch-proxy-bypass-windows.json
+      - jira/internal-support/INT-100100-jit-env-bootstrap-session-policy-size-limit.json
+      - jira/internal-support/INT-100101-tenant-scoped-slack-app-provisioning-gateway.json
+      - jira/internal-support/INT-100102-svc-provisioner-scim-rate-limit-concurrency-conflict.json
+      - jira/internal-support/INT-100111-just-in-time-access-approval-appears-granted-but-no-console-permissions.json
+      - jira/internal-support/INT-100120-ephemeral-org-reader-bridge-for-security-perm-scan.json
+      - jira/internal-support/INT-100124-zero-dollar-invoice-with-withholding-tax-flag-blocking-supplier-netting.json
+      - jira/internal-support/INT-100200-ephemeral-arn-normalization-boot-failure.json
+      - jira/internal-support/INT-100202-okta-group-expiry-blocks-temp-featureflags-console-access.json
+      - jira/internal-support/INT-100210-authlatch-sso-scim-vpc-ephemeral-seats-procurement.json
+      - jira/internal-support/INT-100234-okta-attr-deprecation-partial-rbac-grant-featureflag-console.json
+      - jira/internal-support/INT-1002345-intermittent-blackhole-after-ssid-roam-with-zero-trust-agent.json
+      - jira/internal-support/INT-1003141-service-onboarding-sso-tenant-alias-mismatch.json
+      - jira/internal-support/INT-100345-edge-proxy-header-mangling-ephemeral-token-exchange-runbook.json
+      - jira/internal-support/INT-1003456-create-runtime-ops-incident-orchestration-channel-with-thread-to-confluence-and-jira-synchronization.json
+      - jira/internal-support/INT-1004040-staggered-scim-model-lab-role-grant.json
+      - jira/internal-support/INT-100455-device-guid-collision-post-depot-image-intune-policy-flap.json
+      - jira/internal-support/INT-1004766-stale-socket-bind-after-dock-hotplug-wifi-roam.json
+      - jira/internal-support/INT-100500-okta-lease-refresh-lag-prevents-temp-role-activation-console.json
+      - jira/internal-support/INT-1005234-gcp-to-aws-federated-identity-bridge-access-failure.json
+      - jira/internal-support/INT-1005553-microphone-fails-enumeration-after-bios-flash-secureboot-toggle.json
+      - jira/internal-support/INT-100707-device-attestation-key-rotation-cli-session-binding-failure.json
+      - jira/internal-support/INT-100818-manager-attribute-loop-blocks-provision.json
+      - jira/internal-support/INT-100901-environment-access-tag-stripping-blocks-ops-onboard-script.json
+      - jira/internal-support/INT-100987-scoped-network-and-kv-metadata-extract-for-eu-data-rectification.json
+      - jira/internal-support/INT-100999-identity-proxy-header-truncation-blocks-console-onboarding.json
+      - jira/internal-support/INT-101010-approval-link-encoding-non-ascii-jit-failure.json
+      - jira/internal-support/INT-101011-unscoped-session-propagation-blocks-temp-role-grant.json
+      - jira/internal-support/INT-1011111-ephemeral-authz-cache-invalidations-blocking-jit-env-provision.json
+      - jira/internal-support/INT-101202-passwordless-ssolink-validation-token-rotation-mismatch.json
+      - jira/internal-support/INT-101234-permission-entropy-mismatch-prod-sandbox-access.json
+      - jira/internal-support/INT-101515-identity-proxy-claim-normalization-blocks-support-token-issuance.json
+      - jira/internal-support/INT-10158-remote-to-onsite-asset-shipment-plus-temp-badge-provisioning.json
+      - jira/internal-support/INT-1023456-jit-cloud-identity-bridging-for-llm-debug-access.json
+      - jira/internal-support/INT-103824-schedule-sensitive-space-export-with-conditional-slack-digest-gateway.json
+      - jira/internal-support/INT-10411-perf-canary-false-positive-alert-on-kernel-selection-metrics.json
+      - jira/internal-support/INT-10412-access-request-statuspage-component-registry.json
+      - jira/internal-support/INT-1042-access-request-fleet-readiness-dashboard-permissions.json
+      - jira/internal-support/INT-10430-incident-comms-template-macro-in-support-tooling.json
+      - jira/internal-support/INT-104321-mfa-push-approval-attack-ci-token-creation.json
+      - jira/internal-support/INT-10527-corpcard-merchant-refund-not-posted-expense-reversal.json
+      - jira/internal-support/INT-1059-warehouse-backfill-job-causing-timeouts.json
+      - jira/internal-support/INT-10624-roaming-causes-vpn-binding-to-stale-interface.json
+      - jira/internal-support/INT-10992-request-access-cost-model-dashboards.json
+      - jira/internal-support/INT-11021-access-request-release-signing-operator-role.json
+      - jira/internal-support/INT-11048-ci-secret-rotation-for-signing-pipeline.json
+  - key: SUP
+    name: Customer Support
+    grants:
+      - { team: support, role: writer }
+      - { team: sales, role: reader }
+    issues:
+      - jira/customer-support/SUP-1000001-edge-cookie-scope-clash-breaks-pin-during-canary-override.json
+      - jira/customer-support/SUP-1000007-sse-keepalive-suppression-and-duplicate-heartbeat-resume.json
+      - jira/customer-support/SUP-100001-tls-0rtt-replay-causes-streaming-duplication-private-deploy.json
+      - jira/customer-support/SUP-100007-service-token-scope-stripping-adfs-ops-jobs.json
+      - jira/customer-support/SUP-100012-saved-dashboard-filter-presets-reset-on-report-edit.json
+      - jira/customer-support/SUP-1000123-prefetch-probe-interleaving-causes-pin-latency-spread.json
+      - jira/customer-support/SUP-100020-timebounded-forensic-export-with-dup-suppression-and-cert-rotation-proof.json
+      - jira/customer-support/SUP-100023-orphaned-rate-adjustment-applied-to-tenant-invoice.json
+      - jira/customer-support/SUP-1000443-eviction-leak-after-gpu-driver-crash-causing-autoscaler-panic.json
+      - jira/customer-support/SUP-100045-misaligned-embedding-stride-causing-rerank-queueing.json
+      - jira/customer-support/SUP-1000459-prolonged-stall-and-client-504-on-deep-priming.json
+      - jira/customer-support/SUP-1000500-handshake-ripple-conn-reuse-upstream-throttle-crashloop.json
+      - jira/customer-support/SUP-100101-ws-ping-halfclose-missing-terminal-fragment.json
+      - jira/customer-support/SUP-100111-postback-dedupe-fingerprint-collision-invoice-spike.json
+      - jira/customer-support/SUP-100112-batch-upload-5xx-backpressure-runtime-hang.json
+      - jira/customer-support/SUP-100123-elevated-first-token-latency-and-504s-after-runtime-swap.json
+      - jira/customer-support/SUP-1001234-markdown-codeblock-truncation-and-progress-duplication-on-reconnect.json
+      - jira/customer-support/SUP-100128-cascading-api-key-handovers-tenant-429s.json
+      - jira/customer-support/SUP-100200-console-query-cache-stale-after-api-key-rotation.json
+      - jira/customer-support/SUP-1002003-synchronous-prefetch-timer-drift-causing-short-lived-gpu-starvation.json
+      - jira/customer-support/SUP-100202-client-flowcontrol-pauses-final-token-on-ws-upgrade.json
+      - jira/customer-support/SUP-1002024-orchestrator-window-leak-exposing-opaque-429s-for-mixed-latency-flows.json
+      - jira/customer-support/SUP-1002025-pinned-session-transfer-during-preemptive-backfill.json
+      - jira/customer-support/SUP-1002026-dns-flip-to-secondary-edge-on-pin-refresh.json
+      - jira/customer-support/SUP-100208-route-affinity-shortlived-token-sync-429s.json
+      - jira/customer-support/SUP-10021-dedicated-pool-throughput-dips-with-eviction-spikes.json
+      - jira/customer-support/SUP-100237-interactive-tool-negotiation-prefetch-roundtrips-cause-e2e-slowness.json
+      - jira/customer-support/SUP-100245-trace-id-normalization-causes-webhook-duplicates.json
+      - jira/customer-support/SUP-1002451-token-prefetch-amplification-triggering-runtime-watchdog-resets.json
+      - jira/customer-support/SUP-1002543-evening-5xx-floor-proxy-queue-packing-and-runtime-worker-swap.json
+      - jira/customer-support/SUP-100271-multiplexed-http2-out-of-order-retry-budget-toolchain.json
+      - jira/customer-support/SUP-100274-final-sse-probe-merge-truncates-embed.json
+      - jira/customer-support/SUP-100275-stream-early-termination-inflight-batched-ws-handshake.json
+      - jira/customer-support/SUP-1003002-low-priority-webhook-429s-after-priority-smoothing.json
+      - jira/customer-support/SUP-100301-tenant-residency-stickiness-reset-after-api-key-rotation-causing-latency-variance.json
+      - jira/customer-support/SUP-100314-saved-filter-sharing-tracehook-bleed.json
+      - jira/customer-support/SUP-1003147-edge-fanout-thread-affinity-shift-5xx-elev.json
+      - jira/customer-support/SUP-100342-optimizer-economy-fallback-and-safe-demote-procedure.json
+      - jira/customer-support/SUP-100345-artifact-download-tls-session-pool-sharing.json
+      - jira/customer-support/SUP-1003456-ws-multiplex-stale-ack-causing-partial-delta.json
+      - jira/customer-support/SUP-100412-unapplied-billing-credit-after-console-estimate-invalidated-coupon.json
+      - jira/customer-support/SUP-100420-per-request-scope-rotation-tool-binding.json
+      - jira/customer-support/SUP-100424-shared-ephemeral-idempotency-key-batch-streaming-duplicates.json
+      - jira/customer-support/SUP-100432-falkon-embed-index-reconciliation-and-auditlog-gap-major-incident.json
+      - jira/customer-support/SUP-1004327-multiplexed-keepalive-jitter-truncates-terminal-json.json
+      - jira/customer-support/SUP-1004444-rate-controller-epoch-swap-triggering-staggered-429s-for-dedicated-tenant.json
+      - jira/customer-support/SUP-100451-apigw-thundering-herd-leading-to-runtime-failures.json
+      - jira/customer-support/SUP-100457-slow-eviction-of-prefetch-requests-in-continuous-batcher-causing-interleaved-p99-spikes.json
+      - jira/customer-support/SUP-100483-prefetch-slab-thrash-timeouts-on-very-long-max_tokens.json
+      - jira/customer-support/SUP-100500-polaris-logistics-hsm-rotation-stream-flap-billing-exposure.json

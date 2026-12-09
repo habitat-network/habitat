@@ -94,23 +94,50 @@ type Project struct {
 	Issues []string `yaml:"issues"`
 }
 
-// Load reads and validates a manifest. Unknown YAML keys are errors, so a
-// misspelled field is not silently ignored.
+// Load reads and validates a manifest file.
 func Load(path string) (*Manifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
+	m, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return m, nil
+}
+
+// Parse reads and validates a manifest. Unknown YAML keys are errors, so a
+// misspelled field is not silently ignored.
+func Parse(data []byte) (*Manifest, error) {
 	var m Manifest
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&m); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	if err := m.Validate(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	return &m, nil
+}
+
+// DocumentPaths returns the path of every document the manifest names, in
+// manifest order.
+func (m *Manifest) DocumentPaths() []string {
+	var paths []string
+	for _, c := range m.Slack {
+		paths = append(paths, c.Threads...)
+	}
+	for _, d := range m.GDrive {
+		for _, f := range d.Files {
+			paths = append(paths, f.Path)
+		}
+	}
+	for _, p := range m.Jira {
+		paths = append(paths, p.Issues...)
+	}
+	return paths
 }
 
 var emailLocalPart = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)

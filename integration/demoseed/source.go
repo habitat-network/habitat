@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
@@ -29,6 +31,10 @@ type fieldKind int
 const (
 	kindString fieldKind = iota
 	kindStrings
+	// kindBody is a document's text. The benchmark usually keeps it under
+	// the field's own name, but each document names its body fields in
+	// content_field_names, and some use other names or several fields.
+	kindBody
 )
 
 // field maps one field of a benchmark document to a record field. Source
@@ -45,7 +51,7 @@ var threadFields = []field{
 	{"first_message_ts", "firstMessageTs", kindString, false},
 	{"last_message_ts", "lastMessageTs", kindString, false},
 	{"participants", "participants", kindStrings, false},
-	{"text", "text", kindString, true},
+	{"text", "text", kindBody, true},
 }
 
 var fileFields = []field{
@@ -59,7 +65,7 @@ var fileFields = []field{
 	{"status", "status", kindString, false},
 	{"tags", "tags", kindStrings, false},
 	{"linked_artifacts", "linkedArtifacts", kindStrings, false},
-	{"content", "content", kindString, true},
+	{"content", "content", kindBody, true},
 }
 
 var issueFields = []field{
@@ -138,6 +144,17 @@ func readDocument(file, collection string, fields []field) (map[string]any, erro
 	}
 	value := map[string]any{"$type": collection}
 	for _, f := range fields {
+		if f.kind == kindBody {
+			body, err := documentBody(doc, f.source)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", file, err)
+			}
+			if body == "" {
+				return nil, fmt.Errorf("%s: missing required field %q", file, f.source)
+			}
+			value[f.record] = body
+			continue
+		}
 		raw, ok := doc[f.source]
 		if !ok || string(raw) == "null" {
 			if f.required {
@@ -170,4 +187,76 @@ func readDocument(file, collection string, fields []field) (map[string]any, erro
 		}
 	}
 	return value, nil
+}
+
+// documentBody returns a document's text: the named field when it is there,
+// otherwise the fields the document lists in content_field_names. Several
+// fields are joined under their names; a list is one item per line.
+func documentBody(doc map[string]json.RawMessage, name string) (string, error) {
+	if raw, ok := doc[name]; ok {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", fmt.Errorf("field %q is not a string", name)
+		}
+		return s, nil
+	}
+	var names []string
+	if raw, ok := doc["content_field_names"]; ok {
+		if err := json.Unmarshal(raw, &names); err != nil {
+			return "", errors.New(`field "content_field_names" is not a list of strings`)
+		}
+	}
+	var parts []string
+	for _, n := range names {
+		raw, ok := doc[n]
+		if !ok || string(raw) == "null" {
+			continue
+		}
+		text, err := bodyText(raw)
+		if err != nil {
+			return "", fmt.Errorf("field %q: %w", n, err)
+		}
+		if text == "" {
+			continue
+		}
+		if len(names) > 1 {
+			text = n + ":\n" + text
+		}
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
+// bodyText flattens one body field to text: a string as it is, a list as one
+// item per line, anything else as JSON.
+func bodyText(raw json.RawMessage) (string, error) {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s, nil
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return compactJSON(raw)
+	}
+	lines := make([]string, 0, len(items))
+	for _, item := range items {
+		var line string
+		if json.Unmarshal(item, &line) != nil {
+			var err error
+			if line, err = compactJSON(item); err != nil {
+				return "", err
+			}
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func compactJSON(raw json.RawMessage) (string, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", err
+	}
+	out, err := json.Marshal(v)
+	return string(out), err
 }

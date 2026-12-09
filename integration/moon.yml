@@ -21,3 +21,10 @@ tasks:
     options:
       cache: false
       runInCI: false
+  # Loads the demo Slack / Drive / Jira dataset into an org; see demoseed/README.md.
+  #   moon run integration:demoseed -- -pear https://pear.local.habitat.network -org acme.test
+  demoseed:
+    command: go run ./demoseed
+    options:
+      cache: false
+      runInCI: false
