@@ -140,3 +140,18 @@ fields joined.
 ```bash
 go test ./demoseed
 ```
+
+These use a fake pear and documents written for the tests.
+
+There is also an end-to-end check against a running local pear, run by hand
+(it is not part of `moon ci`). It seeds `testdata/tiny.yaml` into a real org,
+asks you to approve in the browser as an admin of that org, then checks
+through pear that team-inherited and per-file access work, that people
+without a grant are denied, and that a second run writes nothing:
+
+```bash
+DEMOSEED_PEAR=https://pear.local.habitat.network DEMOSEED_ORG=acme.test go test -tags e2e ./demoseed -run TestE2ESeedTiny -v
+```
+
+Use a freshly created org: the test's spaces (`C01PRIV`, `0ADRIVE1`, …) are
+never removed.
