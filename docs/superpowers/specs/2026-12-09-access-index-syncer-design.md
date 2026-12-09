@@ -313,8 +313,11 @@ against `tuples`, and writes the difference.
 
 - **Space grants.** Affected by a `PolicyEvent`, a `SpaceDeletedEvent`, and a
   commit in a relation collection. Desired tuples are the space's authority
-  plus its policy's `Grants`. A deleted or missing space has none. On
-  deletion it also removes tuples that name the space as a subject.
+  plus its policy's `Grants`. A deleted or missing space has none. Tuples
+  on other spaces that name a deleted space as their subject are left
+  alone: the relation record that produced them still exists, they grant
+  nobody once the subject has no tuples, and search needs them to find the
+  downstream spaces (section 7).
 - **Group roles.** Affected by a commit to a group's membership records. The
   unit is one member in one group; desired tuples are `assignee` on each role
   `atgrp.Store.MemberRoles` returns for them.
@@ -326,8 +329,14 @@ members space's policy grants, for any access.
 
 **`access.Queries`** is a concrete type (review 6.5) with the read side:
 `Check(user, access, space)`, `ListSpaces(user, access, spaceType)`,
-`ListSubjects(space, access)`, `Dependents(space)`, `Inheriting(space,
-access)`. No contextual tuples: the authority and group members are real
+`ListSubjects(space, access)`, `Downstream(space)`, `Inheriting(space,
+access)`, and `Audience(space)`.
+
+- `Downstream(space)` is every space whose access depends on who holds
+  access to space: those with a tuple naming it as subject, transitively.
+- `Audience(space)` is who can read space, expanded through space subjects
+  down to users, public and roles. Roles are returned as roles, not expanded
+  to their assignees. No contextual tuples: the authority and group members are real
 tuples now.
 
 Relation **records** are written by relationspace, not by this package:
@@ -351,11 +360,19 @@ Removed:
 
 - `CommitEvent` → put or delete the document. Blob text as today.
 - `SpaceDeletedEvent` → `DeleteSpace`.
-- `PolicyEvent`, or a commit in a relation collection → `SetSpaceAccess` for
-  the space and for `access.Queries.Dependents(space)`.
-- A space's `search.Access` is derived from its `Grants`: public, users with
-  `read`, role subjects as `CommunityRoles` (still resolved at query time),
-  space subjects flattened with `Queries.ListSubjects`.
+- A permission change recomputes stored audiences. A permission change is a
+  `PolicyEvent`, a `SpaceDeletedEvent`, or a commit in a relation
+  collection. Search calls `SetSpaceAccess` for the event's space and for
+  every space in `access.Queries.Downstream(space)`.
+- Each document keeps its space's audience, and a query filters on it, as
+  today. The audience is `access.Queries.Audience(space)`: public, users,
+  and roles as `CommunityRoles`.
+- Roles stay unexpanded all the way through space subjects, and are resolved
+  for the caller at query time as today. So a group membership change needs
+  no recompute anywhere, including for spaces that reach the group through a
+  space relation.
+- Search runs behind the access index (section 2), so `Downstream` and
+  `Audience` already reflect the event being handled.
 
 Removed from search: the job queue, the sweep, `NotifyWrite` and the other
 `Notifier` methods, the per-repo cursor methods on `search.Index`, and
