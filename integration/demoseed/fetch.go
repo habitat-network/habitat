@@ -43,7 +43,7 @@ func Fetch(ctx context.Context, hc *http.Client, baseURL, cacheDir string, paths
 // download writes to a temp file and renames it into place, so an
 // interrupted download is never mistaken for a cached document.
 func download(ctx context.Context, hc *http.Client, url, dest string) (err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func download(ctx context.Context, hc *http.Client, url, dest string) (err error
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: %s", url, resp.Status)
 	}

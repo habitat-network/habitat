@@ -130,10 +130,17 @@ fields joined.
 - Search will not show these records: the collections are not registered for
   the org.
 - Local pear only.
-- The seeder asks for these scopes: `atproto`; for each of the five space
-  types `space:<type>?authority=<org DID>&collection=*&action=read&action=create&action=update&action=delete&manage=create&manage=update`;
-  and `rpc:` for `network.habitat.relationship.setUserRelation`,
-  `setSpaceRelation` and `listRelations`.
+- The seeder asks for `atproto` and
+  `space:*?authority=<org DID>&collection=*&action=read&action=create&action=update&manage=create&manage=update`:
+  reading and writing records in any of the org's spaces, and creating and
+  managing them, but no deleting. It names every space type, not just the
+  five above, because pear only issues an org token to a client whose id is
+  at most 384 bytes, and a localhost client's id carries its whole scope: one
+  scope per type does not fit. The session is still limited to what the
+  approving member's roles allow.
+- Pear's consent page has no "deny" that redirects back. To decline, close
+  the tab and press Ctrl-C in the terminal; otherwise the seeder gives up
+  after 5 minutes. Nothing is written either way.
 
 ## Tests
 

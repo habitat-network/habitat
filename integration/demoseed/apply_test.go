@@ -21,7 +21,7 @@ const testOrg = "did:web:acme.test"
 // fakePear is an in-memory stand-in for the pear endpoints the seeder uses.
 // Its request and response shapes follow internal/pearserver: space URIs are
 // accepted in the at:// and at:space/ forms and returned in the at:space/
-// form, relation subjects come back in the at:// form, and a missing space
+// form, as are relation subjects, and a missing space
 // is a 400 named SpaceNotFound.
 type fakePear struct {
 	t        *testing.T
@@ -31,6 +31,11 @@ type fakePear struct {
 	batches  []int                 // putMembers batch sizes, in order
 	applied  []applyWritesInput    // applyWrites bodies, in order
 	pageSize int
+	// hidden spaces answer getSpace with SpaceNotFound although they exist,
+	// as pear does for a caller it will not show the space to. hideOnce
+	// spaces do so for the first getSpace only.
+	hidden   map[string]bool
+	hideOnce map[string]bool
 }
 
 type fakeSpace struct {
@@ -184,7 +189,14 @@ func (f *fakePear) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		reply(map[string]any{"space": atSpace(uri), "policy": map[string]any{"$type": s.policyType}})
+		if f.hidden[uri] || f.hideOnce[uri] {
+			delete(f.hideOnce, uri)
+			xrpcFail(w, 400, "SpaceNotFound", "")
+			return
+		}
+		reply(
+			map[string]any{"space": atSpace(uri), "policy": map[string]any{"$type": s.policyType}},
+		)
 
 	case "com.atproto.space.createSpace":
 		var policy struct {
@@ -255,17 +267,25 @@ func (f *fakePear) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		relations := []map[string]any{}
 		for did, role := range s.users {
 			relations = append(relations, map[string]any{
-				"$type":   "network.habitat.relationship.listRelations#userRelationView",
-				"subject": did, "relation": role, "object": atSpace(uri),
-				"uri": atSpace(uri) + "/" + testOrg + "/network.habitat.relationship.userRelation/x",
+				"$type":    "network.habitat.relationship.listRelations#userRelationView",
+				"subject":  did,
+				"relation": role,
+				"object":   atSpace(uri),
+				"uri": atSpace(
+					uri,
+				) + "/" + testOrg + "/network.habitat.relationship.userRelation/x",
 			})
 		}
 		for _, rel := range s.relations {
 			relations = append(relations, map[string]any{
-				"$type":   "network.habitat.relationship.listRelations#spaceRelationView",
-				"subject": rel.Subject, "subjectRole": rel.SubjectRole,
-				"relation": rel.Relation, "object": atSpace(uri),
-				"uri": atSpace(uri) + "/" + testOrg + "/network.habitat.relationship.spaceRelation/x",
+				"$type":       "network.habitat.relationship.listRelations#spaceRelationView",
+				"subject":     atSpace(rel.Subject),
+				"subjectRole": rel.SubjectRole,
+				"relation":    rel.Relation,
+				"object":      atSpace(uri),
+				"uri": atSpace(
+					uri,
+				) + "/" + testOrg + "/network.habitat.relationship.spaceRelation/x",
 			})
 		}
 		reply(map[string]any{"relations": relations})
@@ -550,4 +570,51 @@ func TestApplyStopsOnUnauthorized(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, xerr.Status)
 	require.Equal(t, "AuthMissing", xerr.Name)
 	require.Empty(t, f.spaces)
+}
+
+// Pear returns a space relation's subject in the at:space/ form; the seeder
+// compares it with the at:// form it builds.
+func TestCanonicalSpaceURI(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"at:space form", "at:space/did:web:acme.test/network.habitat.demo.team/runtime",
+			"at://did:web:acme.test/space/network.habitat.demo.team/runtime"},
+		{"already canonical", "at://did:web:acme.test/space/network.habitat.demo.team/runtime",
+			"at://did:web:acme.test/space/network.habitat.demo.team/runtime"},
+		{"not a space uri", "did:web:ava.test", "did:web:ava.test"},
+		{"truncated", "at:space/did:web:acme.test", "at:space/did:web:acme.test"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, canonicalSpaceURI(tt.in))
+		})
+	}
+}
+
+// A space the first look missed (created meanwhile, or not shown to this
+// session) still has its policy checked before anything is written into it.
+func TestApplyChecksPolicyOfSpaceFoundOnCreate(t *testing.T) {
+	f, c := newFakePear(t)
+	uri := SpaceRef{TypeChannel, "C01PRIV"}.URI(testOrg)
+	f.spaces[uri] = newFakeSpace(PolicyRelationSpace)
+	f.hideOnce = map[string]bool{uri: true}
+
+	_, err := Apply(t.Context(), c, testOrg, buildTiny(t), io.Discard)
+	require.ErrorContains(t, err, "C01PRIV")
+	require.ErrorContains(t, err, "policy")
+	require.Empty(t, f.spaces[uri].records)
+	require.Empty(t, f.spaces[uri].members)
+	require.Empty(t, f.batches)
+}
+
+func TestApplyStopsAtSpaceItCannotRead(t *testing.T) {
+	f, c := newFakePear(t)
+	uri := SpaceRef{TypeChannel, "C01PRIV"}.URI(testOrg)
+	f.spaces[uri] = newFakeSpace(PolicyMemberSpace)
+	f.hidden = map[string]bool{uri: true}
+
+	_, err := Apply(t.Context(), c, testOrg, buildTiny(t), io.Discard)
+	require.ErrorContains(t, err, "C01PRIV")
+	require.ErrorContains(t, err, "cannot read")
+	require.Empty(t, f.spaces[uri].records)
+	require.Empty(t, f.batches)
 }

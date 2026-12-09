@@ -77,6 +77,15 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 		f.token = r.PostForm
 		challenge := f.par.Get("code_challenge")
 		f.mu.Unlock()
+		// Pear records a group's grant under a record key derived from the
+		// client id, and fails the exchange when that key would be too long.
+		if _, err := habitat_syntax.AppAccessRkey(r.PostForm.Get("client_id")); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "server_error", "error_description": err.Error(),
+			})
+			return
+		}
 		sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
 		if r.PostForm.Get("code") != "code-1" ||
 			base64.RawURLEncoding.EncodeToString(sum[:]) != challenge {
@@ -102,7 +111,7 @@ func browser(t *testing.T) func(string) {
 		go func() {
 			resp, err := http.Get(u)
 			if err == nil {
-				resp.Body.Close()
+				_ = resp.Body.Close()
 			}
 		}()
 	}
@@ -141,6 +150,7 @@ func TestAuthorizeHappyPath(t *testing.T) {
 	require.Equal(t, redirect, parsed.Query().Get("redirect_uri"))
 	require.Equal(t, Scope(testOrg), parsed.Query().Get("scope"))
 	require.Regexp(t, `^http://127\.0\.0\.1:\d+/callback$`, redirect)
+	require.LessOrEqual(t, len(clientID), maxClientIDBytes)
 
 	require.Equal(t, "authorization_code", f.token.Get("grant_type"))
 	require.Equal(t, clientID, f.token.Get("client_id"))
@@ -150,7 +160,11 @@ func TestAuthorizeHappyPath(t *testing.T) {
 	require.NotEmpty(t, f.token.Get("code_verifier"))
 
 	// The loopback listener is closed once the flow ends.
-	_, err = net.DialTimeout("tcp", strings.TrimPrefix(strings.TrimSuffix(redirect, "/callback"), "http://"), time.Second)
+	_, err = net.DialTimeout(
+		"tcp",
+		strings.TrimPrefix(strings.TrimSuffix(redirect, "/callback"), "http://"),
+		time.Second,
+	)
 	require.Error(t, err)
 }
 
@@ -203,17 +217,17 @@ func TestAuthorizeReportsTokenError(t *testing.T) {
 	require.ErrorContains(t, err, "invalid_grant")
 }
 
-func TestScopeNamesEverySpaceType(t *testing.T) {
-	s := Scope(testOrg)
-	fields := strings.Fields(s)
+func TestScopeCoversSpacesAndStaysShort(t *testing.T) {
+	fields := strings.Fields(Scope(testOrg))
 	require.Contains(t, fields, "atproto")
-	for _, spaceType := range SpaceTypes {
-		require.Contains(t, s, "space:"+spaceType+"?")
-	}
+	require.Len(t, fields, 2)
+	// The scope travels inside the localhost client id, which pear caps
+	// (see maxClientIDBytes); leave room for the redirect URI.
+	require.Less(t, len(url.QueryEscape(Scope(testOrg))), 250)
 }
 
 // TestScopeIsAcceptedByPear parses the scope with pear's own scope package
-// and checks it covers what the seeder does.
+// and checks it covers what the seeder does, for the org's spaces only.
 func TestScopeIsAcceptedByPear(t *testing.T) {
 	org := syntax.DID(testOrg)
 	var raws []string
@@ -236,20 +250,12 @@ func TestScopeIsAcceptedByPear(t *testing.T) {
 			require.True(t, set.AllowsRecord(space, syntax.NSID(spaceType+".info"), action),
 				"%s %s.info", action, spaceType)
 		}
+		require.False(t, set.AllowsManage(space, scope.ActionDelete), "never deletes a space")
 
-		// Nothing outside the org, and nothing of another type.
 		other, err := habitat_syntax.ParseSpaceURI(
 			SpaceRef{spaceType, "some-key"}.URI("did:web:other.test"))
 		require.NoError(t, err)
-		require.False(t, set.WritesIn(other))
-	}
-	docs, err := habitat_syntax.ParseSpaceURI(SpaceRef{"network.habitat.docs", "k"}.URI(testOrg))
-	require.NoError(t, err)
-	require.False(t, set.WritesIn(docs))
-
-	for _, method := range []string{"setUserRelation", "setSpaceRelation", "listRelations"} {
-		require.True(t, set.Allows(scope.RPC{
-			Method: scope.Selector("network.habitat.relationship." + method), Aud: scope.Any,
-		}), method)
+		require.False(t, set.WritesIn(other), "nothing outside the org")
+		require.Equal(t, scope.ReadNone, set.ReadAccess(other))
 	}
 }

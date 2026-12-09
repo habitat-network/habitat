@@ -27,24 +27,28 @@ type AuthConfig struct {
 	HTTP    *http.Client
 }
 
-// Scope is what the seeder asks for: reading, writing and managing spaces of
-// its five types under the org, and the relationship calls it makes. It is
+// maxClientIDBytes is the longest client id pear will issue a group-session
+// token to: it files the grant under a record key (512 characters at most)
+// that is the base64url of the client id. A localhost client carries its
+// whole scope in its client id, so the scope has to be short.
+const maxClientIDBytes = 384
+
+// Scope is what the seeder asks for: reading and writing records in the
+// org's spaces, and creating and managing those spaces. It is
 // space-separated, as OAuth scopes are.
+//
+// It names every space type rather than the seeder's five: one space: scope
+// per type does not fit in a client id pear accepts (see maxClientIDBytes).
+// The session is still limited to the org's own spaces and to what the
+// approving member's roles allow, and it cannot delete records or spaces.
+// The relationship calls need no scope of their own.
 func Scope(orgDID string) string {
-	scopes := []string{"atproto"}
-	for _, spaceType := range SpaceTypes {
-		// The collection must be explicit: pear holds no declaration of
-		// these types' collections to fall back on.
-		scopes = append(scopes, "space:"+spaceType+
-			"?authority="+orgDID+
-			"&collection=*"+
-			"&action=read&action=create&action=update&action=delete"+
-			"&manage=create&manage=update")
-	}
-	for _, method := range []string{"setUserRelation", "setSpaceRelation", "listRelations"} {
-		scopes = append(scopes, "rpc:network.habitat.relationship."+method+"?aud=*")
-	}
-	return strings.Join(scopes, " ")
+	return "atproto space:*?authority=" + orgDID +
+		// The collection must be explicit: a wildcard type has no declared
+		// collections to fall back on, and would grant no writes.
+		"&collection=*" +
+		"&action=read&action=create&action=update" +
+		"&manage=create&manage=update"
 }
 
 type authServerMetadata struct {
@@ -67,7 +71,12 @@ func Authorize(ctx context.Context, cfg AuthConfig) (string, error) {
 	defer cancel()
 
 	var meta authServerMetadata
-	if err := getJSON(ctx, cfg.HTTP, cfg.Pear+"/.well-known/oauth-authorization-server", &meta); err != nil {
+	if err := getJSON(
+		ctx,
+		cfg.HTTP,
+		cfg.Pear+"/.well-known/oauth-authorization-server",
+		&meta,
+	); err != nil {
 		return "", fmt.Errorf("reading pear's OAuth metadata: %w", err)
 	}
 	if meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" || meta.PAREndpoint == "" {
@@ -85,6 +94,13 @@ func Authorize(ctx context.Context, cfg AuthConfig) (string, error) {
 		"redirect_uri": {redirectURI},
 		"scope":        {cfg.Scope},
 	}.Encode()
+	if len(clientID) > maxClientIDBytes {
+		_ = listener.Close()
+		return "", fmt.Errorf(
+			"the OAuth client id is %d bytes; pear accepts at most %d (shorten the scope)",
+			len(clientID), maxClientIDBytes,
+		)
+	}
 	state, verifier := randomToken(), randomToken()
 	challenge := sha256.Sum256([]byte(verifier))
 
@@ -95,10 +111,10 @@ func Authorize(ctx context.Context, cfg AuthConfig) (string, error) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if result.err != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, "<p>Authorization failed: %s</p><p>You can close this tab.</p>",
+			_, _ = fmt.Fprintf(w, "<p>Authorization failed: %s</p><p>You can close this tab.</p>",
 				html.EscapeString(result.err.Error()))
 		} else {
-			fmt.Fprint(w, "<p>Approved. You can close this tab and go back to the terminal.</p>")
+			_, _ = fmt.Fprint(w, "<p>You can close this tab and go back to the terminal.</p>")
 		}
 		select {
 		case results <- result:
@@ -107,7 +123,7 @@ func Authorize(ctx context.Context, cfg AuthConfig) (string, error) {
 	})
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 
 	var pushed struct {
 		RequestURI string `json:"request_uri"`
@@ -139,7 +155,10 @@ func Authorize(ctx context.Context, cfg AuthConfig) (string, error) {
 	case result = <-results:
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", fmt.Errorf("timed out after %s waiting for approval in the browser", cfg.Timeout)
+			return "", fmt.Errorf(
+				"timed out after %s waiting for approval in the browser",
+				cfg.Timeout,
+			)
 		}
 		return "", ctx.Err()
 	}
@@ -193,7 +212,7 @@ func randomToken() string {
 }
 
 func getJSON(ctx context.Context, hc *http.Client, u string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
 		return err
 	}
@@ -201,7 +220,12 @@ func getJSON(ctx context.Context, hc *http.Client, u string, out any) error {
 }
 
 func postForm(ctx context.Context, hc *http.Client, u string, form url.Values, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		u,
+		strings.NewReader(form.Encode()),
+	)
 	if err != nil {
 		return err
 	}
@@ -214,7 +238,7 @@ func doJSON(hc *http.Client, req *http.Request, out any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return err

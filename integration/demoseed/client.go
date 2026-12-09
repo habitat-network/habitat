@@ -50,7 +50,7 @@ func (c *Client) query(ctx context.Context, nsid string, params url.Values, out 
 	if len(params) > 0 {
 		u += "?" + params.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (c *Client) do(req *http.Request, nsid string, out any) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", nsid, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("%s: %w", nsid, err)
@@ -110,7 +110,10 @@ func (c *Client) do(req *http.Request, nsid string, out any) error {
 
 // GetSpace returns the $type of a space's policy. found is false when the
 // space does not exist.
-func (c *Client) GetSpace(ctx context.Context, space string) (policyType string, found bool, err error) {
+func (c *Client) GetSpace(
+	ctx context.Context,
+	space string,
+) (policyType string, found bool, err error) {
 	var out struct {
 		Policy struct {
 			Type string `json:"$type"`
@@ -224,7 +227,10 @@ func (c *Client) SetUserRelation(ctx context.Context, space, did, role string) e
 
 // SetSpaceRelation gives everyone holding subjectRole on the subject space a
 // role on a space.
-func (c *Client) SetSpaceRelation(ctx context.Context, space, subject, subjectRole, role string) error {
+func (c *Client) SetSpaceRelation(
+	ctx context.Context,
+	space, subject, subjectRole, role string,
+) error {
 	return c.procedure(ctx, "network.habitat.relationship.setSpaceRelation",
 		habitat.NetworkHabitatRelationshipSetSpaceRelationInput{
 			Space: space, Subject: subject, SubjectRole: subjectRole, Relation: role,
@@ -242,7 +248,10 @@ func (c *Client) CheckUserRelation(ctx context.Context, space, did, role string)
 
 // ListRecords returns the values of every record of one collection that repo
 // wrote in a space, by record key.
-func (c *Client) ListRecords(ctx context.Context, space, repo, collection string) (map[string]any, error) {
+func (c *Client) ListRecords(
+	ctx context.Context,
+	space, repo, collection string,
+) (map[string]any, error) {
 	records := map[string]any{}
 	cursor := ""
 	for {

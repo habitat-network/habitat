@@ -42,7 +42,13 @@ func (s Space) policy() string {
 // Apply reads what the org already has and writes only what differs from d.
 // It never deletes: members, relations and records the manifest does not
 // name are left alone. It logs one line per space.
-func Apply(ctx context.Context, c *Client, orgDID string, d *Desired, log io.Writer) (Summary, error) {
+func Apply(
+	ctx context.Context,
+	c *Client,
+	orgDID string,
+	d *Desired,
+	log io.Writer,
+) (Summary, error) {
 	var sum Summary
 
 	// Look at every space before writing to any, so a space that exists
@@ -71,7 +77,12 @@ func Apply(ctx context.Context, c *Client, orgDID string, d *Desired, log io.Wri
 			err := c.CreateSpace(ctx, s.Ref.Type, s.Ref.SKey, s.policy())
 			switch {
 			case isXRPCError(err, "SpaceAlreadyExists"):
-				// Created since we looked; treat it as present.
+				// It was there after all: created since we looked, or pear
+				// would not show it to this session (which it also reports
+				// as not found). Its policy has not been checked yet.
+				if err := checkExisting(ctx, c, orgDID, s); err != nil {
+					return sum, err
+				}
 			case err != nil:
 				return sum, fmt.Errorf("%s: %w", s.Ref, err)
 			default:
@@ -92,9 +103,11 @@ func Apply(ctx context.Context, c *Client, orgDID string, d *Desired, log io.Wri
 		if err := applyRecords(ctx, c, orgDID, uri, s, &sum); err != nil {
 			return sum, fmt.Errorf("%s: %w", s.Ref, err)
 		}
-		fmt.Fprintf(log,
+		_, _ = fmt.Fprintf(
+			log,
 			"%s %s: %d members added, %d relations set, records: %d created, %d updated, %d unchanged\n",
-			state, s.Ref,
+			state,
+			s.Ref,
 			sum.MembersAdded-before.MembersAdded,
 			sum.RelationsSet-before.RelationsSet,
 			sum.RecordsCreated-before.RecordsCreated,
@@ -103,6 +116,24 @@ func Apply(ctx context.Context, c *Client, orgDID string, d *Desired, log io.Wri
 		)
 	}
 	return sum, nil
+}
+
+// checkExisting makes sure a space that turned out to exist can be read and
+// has the policy the seeder needs, before anything is written into it.
+func checkExisting(ctx context.Context, c *Client, orgDID string, s Space) error {
+	policy, found, err := c.GetSpace(ctx, s.Ref.URI(orgDID))
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s: %w", s.Ref, err)
+	case !found:
+		return fmt.Errorf(
+			"%s already exists, but this session cannot read it; "+
+				"approve as an admin of the org", s.Ref)
+	case policy != s.policy():
+		return fmt.Errorf("%s already exists with policy %q, but the seeder needs %q",
+			s.Ref, policy, s.policy())
+	}
+	return nil
 }
 
 // applyMembers adds the members who are missing or lack read or write
@@ -139,7 +170,13 @@ func applyMembers(ctx context.Context, c *Client, uri string, s Space, sum *Summ
 // applyRelations sets the relations that are absent or hold another role.
 // Setting one that is already right would still rewrite its record, so
 // those are skipped.
-func applyRelations(ctx context.Context, c *Client, orgDID, uri string, s Space, sum *Summary) error {
+func applyRelations(
+	ctx context.Context,
+	c *Client,
+	orgDID, uri string,
+	s Space,
+	sum *Summary,
+) error {
 	if len(s.UserRelations) == 0 && len(s.SpaceRelations) == 0 {
 		return nil
 	}

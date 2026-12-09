@@ -89,7 +89,12 @@ func TestE2ESeedTiny(t *testing.T) {
 		{"sales has no grant on the project", didNoah, RoleReader, project, false},
 	}
 	for _, check := range checks {
-		allowed, err := c.CheckUserRelation(ctx, check.space.URI(orgDID), check.did, string(check.role))
+		allowed, err := c.CheckUserRelation(
+			ctx,
+			check.space.URI(orgDID),
+			check.did,
+			string(check.role),
+		)
 		require.NoError(t, err)
 		require.Equal(t, check.want, allowed,
 			"%s as %s of %s (%s)", check.did, check.role, check.space, check.why)

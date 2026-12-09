@@ -24,7 +24,7 @@ var defaultManifest []byte
 func main() {
 	hc := &http.Client{Timeout: 2 * time.Minute}
 	if err := run(context.Background(), os.Args[1:], os.Stdout, hc); err != nil {
-		fmt.Fprintln(os.Stderr, "demoseed:", err)
+		_, _ = fmt.Fprintln(os.Stderr, "demoseed:", err)
 		os.Exit(1)
 	}
 }
@@ -33,8 +33,16 @@ func run(ctx context.Context, args []string, stdout io.Writer, hc *http.Client) 
 	fs := flag.NewFlagSet("demoseed", flag.ContinueOnError)
 	pear := fs.String("pear", "", "pear's origin, e.g. https://pear.local.habitat.network")
 	org := fs.String("org", "", "the org to seed: its handle or DID")
-	manifestPath := fs.String("manifest", "", "manifest file (default: the built-in dataset/acme.yaml)")
-	cache := fs.String("cache", "", "where downloaded documents are kept (default: ~/.cache/habitat/demoseed)")
+	manifestPath := fs.String(
+		"manifest",
+		"",
+		"manifest file (default: the built-in dataset/acme.yaml)",
+	)
+	cache := fs.String(
+		"cache",
+		"",
+		"where downloaded documents are kept (default: ~/.cache/habitat/demoseed)",
+	)
 	dryRun := fs.Bool("dry-run", false, "print the planned spaces and stop; needs no -pear or -org")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -91,8 +99,10 @@ func run(ctx context.Context, args []string, stdout io.Writer, hc *http.Client) 
 		OrgDID: orgDID,
 		Scope:  Scope(orgDID),
 		Open: func(u string) {
-			fmt.Fprintf(stdout,
-				"Open this URL and approve as a member who is an admin of %s:\n\n  %s\n\n", *org, u)
+			_, _ = fmt.Fprintf(stdout,
+				"Open this URL and approve as a member who is an admin of %s:\n\n  %s\n\n"+
+					"Waiting up to 5 minutes for approval. To decline, press Ctrl-C here.\n\n",
+				*org, u)
 			openBrowser(u)
 		},
 		Timeout: 5 * time.Minute,
@@ -112,22 +122,33 @@ func printPlan(w io.Writer, d *Desired) {
 	members, relations, records := 0, 0, 0
 	for _, s := range d.Spaces {
 		r := len(s.UserRelations) + len(s.SpaceRelations)
-		fmt.Fprintf(w, "%-70s %d members, %d relations, %d records\n",
+		_, _ = fmt.Fprintf(w, "%-70s %d members, %d relations, %d records\n",
 			s.Ref, len(s.Members), r, len(s.Records))
 		members += len(s.Members)
 		relations += r
 		records += len(s.Records)
 	}
-	fmt.Fprintf(w, "\n%d spaces, %d members, %d relations, %d records. Nothing was written.\n",
-		len(d.Spaces), members, relations, records)
+	_, _ = fmt.Fprintf(
+		w,
+		"\n%d spaces, %d members, %d relations, %d records. Nothing was written.\n",
+		len(d.Spaces),
+		members,
+		relations,
+		records,
+	)
 }
 
 func printSummary(w io.Writer, s Summary) {
-	fmt.Fprintf(w, "\nSpaces: %d created, %d already present\n", s.SpacesCreated, s.SpacesExisting)
-	fmt.Fprintf(w, "Members added: %d\nRelations set: %d\n", s.MembersAdded, s.RelationsSet)
-	fmt.Fprintf(w, "Records: %d created, %d updated, %d unchanged\n",
+	_, _ = fmt.Fprintf(
+		w,
+		"\nSpaces: %d created, %d already present\n",
+		s.SpacesCreated,
+		s.SpacesExisting,
+	)
+	_, _ = fmt.Fprintf(w, "Members added: %d\nRelations set: %d\n", s.MembersAdded, s.RelationsSet)
+	_, _ = fmt.Fprintf(w, "Records: %d created, %d updated, %d unchanged\n",
 		s.RecordsCreated, s.RecordsUpdated, s.RecordsUnchanged)
-	fmt.Fprintf(w, "Total writes: %d\n", s.Writes())
+	_, _ = fmt.Fprintf(w, "Total writes: %d\n", s.Writes())
 }
 
 // openBrowser tries the OS's opener. The URL has already been printed, so a
