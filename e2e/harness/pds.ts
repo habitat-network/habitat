@@ -53,6 +53,9 @@ export const PDS_ACCOUNTS = {
   // tests/jetstream-spaces.spec.ts: creates a group and lends jetstream-spaces
   // read access to it.
   ivy: { handle: `ivy.${PDS_HANDLE_DOMAIN}`, password: "ivy-e2e-password" },
+  // tests/mcp-scopes.spec.ts: creates a group, adds an MCP server to it and
+  // authorizes MCP clients with different consents.
+  judy: { handle: `judy.${PDS_HANDLE_DOMAIN}`, password: "judy-e2e-password" },
 } as const;
 
 export type PdsAccountName = keyof typeof PDS_ACCOUNTS;
