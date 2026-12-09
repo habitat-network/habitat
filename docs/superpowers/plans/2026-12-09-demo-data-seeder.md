@@ -77,27 +77,511 @@ integration/moon.yml   add the demoseed task
 **Interfaces:**
 - Produces: Go record types in `github.com/habitat-network/habitat/api/habitat` named by lexgen from the NSIDs (e.g. `NetworkHabitatDemoSlackChannelThread`). Later tasks use the JSON field names below, not the Go type names.
 
-- [ ] **Step 1: Write the five space-type lexicons**, modeled on `lexicons/network/habitat/docs.json` (`"type": "space"`, `"key": "any"`, a `title`, a `description` saying which permission boundary the space mirrors, and `collections`):
+- [ ] **Step 1: Write the twelve lexicon files** under `lexicons/network/habitat/demo/` with exactly these contents (formatted like the existing lexicons). Space types follow `lexicons/network/habitat/docs.json`; records follow `lexicons/network/habitat/docs/info.json`. Dates are plain strings because the benchmark's are not RFC 3339. People are display strings, not DIDs.
 
-| id | collections |
-|---|---|
-| `network.habitat.demo.team` | `network.habitat.demo.team.info` |
-| `network.habitat.demo.slack.channel` | `…slack.channel.info`, `…slack.channel.thread` |
-| `network.habitat.demo.gdrive.drive` | `…gdrive.drive.info`, `network.habitat.demo.gdrive.file` |
-| `network.habitat.demo.gdrive.sharedFile` | `network.habitat.demo.gdrive.file` |
-| `network.habitat.demo.jira.project` | `…jira.project.info`, `network.habitat.demo.jira.issue` |
+`team.json`
 
-- [ ] **Step 2: Write the seven record lexicons**, modeled on `lexicons/network/habitat/docs/info.json`. `info` records use `"key": "literal:self"`; the others `"key": "any"`. Fields (required in bold; arrays are arrays of strings; dates are plain strings, since the benchmark's are not RFC 3339):
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.team",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A team (a directory group) in a demo organization. The space key is the group's id in the source directory. The space holds no content of its own beyond an info record: it exists so other spaces can grant a role to everyone on the team. Access is decided by the space's relations (network.habitat.relationspace): leads are managers, members are readers.",
+      "key": "any",
+      "title": "Team",
+      "collections": [
+        "network.habitat.demo.team.info"
+      ]
+    }
+  }
+}
+```
 
-| id | fields |
-|---|---|
-| `…team.info` | **`name`**, `description` |
-| `…slack.channel.info` | **`name`**, **`isPrivate`** (boolean), `description` |
-| `…slack.channel.thread` | **`threadTs`**, **`text`**, `firstMessageTs`, `lastMessageTs`, `participants` |
-| `…gdrive.drive.info` | **`name`**, `description` |
-| `…gdrive.file` | **`title`**, **`content`**, `owner`, `docType`, `path`, `createdAt`, `lastModified`, `collaborators`, `status`, `tags`, `linkedArtifacts` |
-| `…jira.project.info` | **`name`**, **`projectKey`**, `description` |
-| `…jira.issue` | **`key`**, **`summary`**, `description`, `issueType`, `status`, `priority`, `severity`, `createdAt`, `updatedAt`, `reporter`, `assignee`, `components`, `labels`, `linkedIssues` |
+`team/info.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.team.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Describes a team. Written once under the literal key 'self' in the team's space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The team's display name.",
+            "maxLength": 256
+          },
+          "description": {
+            "type": "string",
+            "description": "What the team does.",
+            "maxLength": 2048
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`slack/channel.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.slack.channel",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A Slack channel. The space key is the channel's Slack id (like C04RUNTIME1). The space's member list (com.atproto.memberspace) is the channel's member list, so only people in the channel can read its threads. A public channel lists every member of the workspace.",
+      "key": "any",
+      "title": "Slack channel",
+      "collections": [
+        "network.habitat.demo.slack.channel.info",
+        "network.habitat.demo.slack.channel.thread"
+      ]
+    }
+  }
+}
+```
+
+`slack/channel/info.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.slack.channel.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Describes a Slack channel. Written once under the literal key 'self' in the channel's space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": [
+          "name",
+          "isPrivate"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The channel's name, without the leading '#'.",
+            "maxLength": 256
+          },
+          "isPrivate": {
+            "type": "boolean",
+            "description": "True for a private channel. A public channel's member list is everyone in the workspace."
+          },
+          "description": {
+            "type": "string",
+            "description": "The channel's purpose.",
+            "maxLength": 2048
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`slack/channel/thread.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.slack.channel.thread",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One Slack thread: a root message and its replies, flattened to text. The record key is the thread's thread_ts, which is unique within its channel.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "threadTs",
+          "text"
+        ],
+        "properties": {
+          "threadTs": {
+            "type": "string",
+            "description": "Slack's timestamp id of the thread's root message.",
+            "maxLength": 64
+          },
+          "firstMessageTs": {
+            "type": "string",
+            "description": "Timestamp id of the first message in the thread.",
+            "maxLength": 64
+          },
+          "lastMessageTs": {
+            "type": "string",
+            "description": "Timestamp id of the last message in the thread.",
+            "maxLength": 64
+          },
+          "participants": {
+            "type": "array",
+            "description": "Display names of the people and bots who posted in the thread, as the source shows them. Not DIDs.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "type": "string",
+            "description": "The thread's messages in order, each prefixed with its author's display name.",
+            "maxLength": 1048576
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`gdrive/drive.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.gdrive.drive",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A Google Drive shared drive. The space key is the drive's Google id. Access is decided by the space's relations (network.habitat.relationspace): each team with access to the drive is granted a role through a space relation to its network.habitat.demo.team space. Files that are shared exactly as the drive is live here; a file with sharing of its own lives in a network.habitat.demo.gdrive.sharedFile space instead.",
+      "key": "any",
+      "title": "Google shared drive",
+      "collections": [
+        "network.habitat.demo.gdrive.drive.info",
+        "network.habitat.demo.gdrive.file"
+      ]
+    }
+  }
+}
+```
+
+`gdrive/drive/info.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.gdrive.drive.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Describes a Google shared drive. Written once under the literal key 'self' in the drive's space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The drive's name.",
+            "maxLength": 256
+          },
+          "description": {
+            "type": "string",
+            "description": "What the drive is for.",
+            "maxLength": 2048
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`gdrive/sharedFile.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.gdrive.sharedFile",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A Google Drive file whose sharing differs from its drive's. The space key is the file's Google id, and the space holds that one network.habitat.demo.gdrive.file record under the same key. Access is decided by the space's relations (network.habitat.relationspace): it inherits each role from its drive's space, and adds the people and teams the file is shared with directly.",
+      "key": "any",
+      "title": "Shared Google Drive file",
+      "collections": [
+        "network.habitat.demo.gdrive.file"
+      ]
+    }
+  }
+}
+```
+
+`gdrive/file.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.gdrive.file",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Google Drive file with its text content. The record key is the file's Google id. It lives in its drive's space, or in its own network.habitat.demo.gdrive.sharedFile space when it has sharing of its own.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "title",
+          "content"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The file's title.",
+            "maxLength": 1024
+          },
+          "owner": {
+            "type": "string",
+            "description": "Display name of the file's owner, as the source shows it. Not a DID.",
+            "maxLength": 256
+          },
+          "docType": {
+            "type": "string",
+            "description": "The kind of file.",
+            "knownValues": [
+              "doc",
+              "sheet",
+              "slides",
+              "pdf"
+            ],
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "description": "The file's folder path within the drive.",
+            "maxLength": 2048
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "When the file was created, as the source gives it (a date, not necessarily RFC 3339).",
+            "maxLength": 64
+          },
+          "lastModified": {
+            "type": "string",
+            "description": "When the file was last modified, as the source gives it.",
+            "maxLength": 64
+          },
+          "collaborators": {
+            "type": "array",
+            "description": "Display names of people who worked on the file. Informational only: access comes from the space, not from this list.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string",
+            "description": "The file's status, like 'draft' or 'final'.",
+            "maxLength": 64
+          },
+          "tags": {
+            "type": "array",
+            "description": "Free-form tags.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linkedArtifacts": {
+            "type": "array",
+            "description": "References to related items in other systems, as free text.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "content": {
+            "type": "string",
+            "description": "The file's text content.",
+            "maxLength": 1048576
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`jira/project.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.jira.project",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A Jira project. The space key is the project key (like INT). Access is decided by the space's relations (network.habitat.relationspace): each team with a role in the project is granted it through a space relation to its network.habitat.demo.team space.",
+      "key": "any",
+      "title": "Jira project",
+      "collections": [
+        "network.habitat.demo.jira.project.info",
+        "network.habitat.demo.jira.issue"
+      ]
+    }
+  }
+}
+```
+
+`jira/project/info.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.jira.project.info",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Describes a Jira project. Written once under the literal key 'self' in the project's space.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": [
+          "name",
+          "projectKey"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The project's name.",
+            "maxLength": 256
+          },
+          "projectKey": {
+            "type": "string",
+            "description": "The project key that prefixes its issue keys, like INT.",
+            "maxLength": 32
+          },
+          "description": {
+            "type": "string",
+            "description": "What the project tracks.",
+            "maxLength": 2048
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`jira/issue.json`
+
+```json
+{
+  "lexicon": 1,
+  "id": "network.habitat.demo.jira.issue",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Jira issue. The record key is the issue key (like INT-1000001).",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "key",
+          "summary"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The issue key.",
+            "maxLength": 64
+          },
+          "issueType": {
+            "type": "string",
+            "description": "The issue's type.",
+            "knownValues": [
+              "Bug",
+              "Task",
+              "Story",
+              "Incident",
+              "Service Request"
+            ],
+            "maxLength": 64
+          },
+          "summary": {
+            "type": "string",
+            "description": "The issue's one-line summary.",
+            "maxLength": 1024
+          },
+          "description": {
+            "type": "string",
+            "description": "The issue's full description.",
+            "maxLength": 1048576
+          },
+          "status": {
+            "type": "string",
+            "description": "The issue's workflow status, like 'In Progress'.",
+            "maxLength": 64
+          },
+          "priority": {
+            "type": "string",
+            "description": "The issue's priority, like 'P2'.",
+            "maxLength": 64
+          },
+          "severity": {
+            "type": "string",
+            "description": "The issue's severity, like 'Sev2'.",
+            "maxLength": 64
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "When the issue was created, as the source gives it (a date, not necessarily RFC 3339).",
+            "maxLength": 64
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "When the issue was last updated, as the source gives it.",
+            "maxLength": 64
+          },
+          "reporter": {
+            "type": "string",
+            "description": "Display name of the person who reported the issue. Not a DID.",
+            "maxLength": 256
+          },
+          "assignee": {
+            "type": "string",
+            "description": "Display name of the person the issue is assigned to. Not a DID.",
+            "maxLength": 256
+          },
+          "components": {
+            "type": "array",
+            "description": "The project components the issue touches.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "labels": {
+            "type": "array",
+            "description": "The issue's labels.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linkedIssues": {
+            "type": "array",
+            "description": "Keys of related issues.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+- [ ] **Step 2: Check them.** Every file parses as JSON, each `id` matches its path, and every NSID in a space type's `collections` has a record lexicon file. Expected: 5 space types, 7 record types.
 
 - [ ] **Step 3: Generate.** Run `moon run api:generate` at the repo root and the TypeScript API generate task (`moon run api:generate` resolves both per `lexgen.json` and `typescript/api`; check `typescript/api/moon.yml` for the exact task id).
 Expected: new `api/habitat/demo_*.go` files and TS files; `go build ./api/...` passes; `git status` shows only new generated files plus the lexicons.
