@@ -538,9 +538,9 @@ Expected: PASS.
 
 - [ ] **Step 1: Implement the picker and the form fields**
 
-- [ ] **Step 2: Typecheck**
+- [ ] **Step 2: Build and lint**
 
-Run: `moon run pear-pages:typecheck`
+Run: `moon run pear-pages:build pear-pages:lint-check`
 Expected: PASS.
 
 - [ ] **Step 3: Run the acceptance test**
