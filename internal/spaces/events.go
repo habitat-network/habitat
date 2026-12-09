@@ -356,16 +356,16 @@ func (s *Store) ListEvents(
 	return events, nil
 }
 
-// eventRecord is the SQL condition joining the log, aliased e, to the live
-// row of the record an event is about, in a records table aliased alias.
+// eventRecord is the SQL condition joining the log, aliased e, to the row
+// of the record an event is about, in a records table aliased alias.
 func eventRecord(alias string) string {
-	cond := alias + ".deleted_at IS NULL"
+	conds := make([]string, 0, 6)
 	for _, column := range []string{
 		"space_owner", "space_type", "space_skey", "repo", "collection", "rkey",
 	} {
-		cond += " AND " + alias + "." + column + " = e." + column
+		conds = append(conds, alias+"."+column+" = e."+column)
 	}
-	return cond
+	return strings.Join(conds, " AND ")
 }
 
 // collectionCondition is filter's collection constraint on the log, aliased

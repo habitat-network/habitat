@@ -34,15 +34,6 @@ type spaceRecord struct {
 	Cid       string
 	CreatedAt time.Time
 	UpdatedAt time.Time
-
-	// The event log's columns from before it was a table of its own
-	// ([spaceEvent]), no longer written. PrevCid and Seq are unread.
-	// DeletedAt still hides the rows a host that predates the event table
-	// soft-deletes, which is why the columns stay until none is running: a
-	// record is now deleted by removing its row.
-	PrevCid   string
-	Seq       EventSeq `gorm:"not null;default:0;index"`
-	DeletedAt gorm.DeletedAt
 }
 
 // Record is a single record within a space

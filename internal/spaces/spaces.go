@@ -53,9 +53,6 @@ type deletedSpace struct {
 	Type      syntax.NSID             `gorm:"primaryKey"`
 	Skey      habitat_syntax.SpaceKey `gorm:"primaryKey"`
 	DeletedAt time.Time
-	// Seq was the deletion's position in the event log, which is now its
-	// [spaceEvent]'s. Unread, and dropped with spaceRecord's old columns.
-	Seq EventSeq `gorm:"not null;default:0;index"`
 }
 
 // CreateSpace creates a space governed by policy, which every space must
@@ -145,7 +142,6 @@ func (s *Store) ListSpaces(
 				AND r.space_type = space_repos.space_type
 				AND r.space_skey = space_repos.space_skey
 				AND r.repo = space_repos.repo
-				AND r.deleted_at IS NULL
 		)`)
 	if filterOwner != nil || filterType != nil {
 		if filterOwner != nil {
@@ -270,7 +266,7 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 	// everything after this point is idempotent — use a transaction
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Drop the records for this space, for good.
-		if err := tx.Unscoped().
+		if err := tx.
 			Scopes(habitat_syntax.InSpace(uri)).
 			Delete(&spaceRecord{}).Error; err != nil {
 			return err
@@ -297,7 +293,7 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 
 		// And the copies of external writers' records, with how far they were
 		// fetched.
-		if err := tx.Unscoped().
+		if err := tx.
 			Scopes(habitat_syntax.InSpace(uri)).
 			Delete(&spaceRemoteRecord{}).Error; err != nil {
 			return err

@@ -330,7 +330,7 @@ func (s *Store) applyWrite(
 		}
 		// The row goes for good: the log keeps that the record was deleted,
 		// not what it held.
-		if err := tx.Unscoped().
+		if err := tx.
 			Scopes(habitat_syntax.InSpace(space)).
 			Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
 			Delete(&spaceRecord{}).Error; err != nil {

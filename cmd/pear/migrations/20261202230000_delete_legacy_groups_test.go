@@ -23,6 +23,9 @@ func TestDeleteLegacyGroups(t *testing.T) {
 	d := db_testutil.NewDB(t)
 	// Without stores (as here) the migration has nothing to do.
 	require.NoError(t, Run(ctx, PearMigrationContext{DB: d}))
+	// The migration ran while records were soft-deleted, and skips those.
+	// The column has been dropped since (20261208061635).
+	require.NoError(t, d.Exec(`ALTER TABLE space_records ADD COLUMN deleted_at datetime`).Error)
 
 	fga, err := fgastore.NewMemory(ctx)
 	require.NoError(t, err)

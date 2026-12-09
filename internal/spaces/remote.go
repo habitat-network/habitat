@@ -41,12 +41,6 @@ type spaceRemoteRecord struct {
 	Rev       syntax.TID
 	CreatedAt time.Time
 	UpdatedAt time.Time
-
-	// The event log's columns from before it was a table of its own, kept
-	// as spaceRecord's are and for the same reason.
-	PrevCid   string
-	Seq       EventSeq `gorm:"not null;default:0;index"`
-	DeletedAt gorm.DeletedAt
 }
 
 // spaceRemoteSync is how far the space host has fetched an external repo:
@@ -221,7 +215,7 @@ func applyRemoteOp(
 		Time:       time.Now(),
 	}
 	if op.Cid == "" {
-		deleted := tx.Unscoped().
+		deleted := tx.
 			Scopes(habitat_syntax.InSpace(space)).
 			Where("repo = ? AND collection = ? AND rkey = ?", repo, op.Collection, op.Rkey).
 			Delete(&spaceRemoteRecord{})
@@ -248,7 +242,7 @@ func applyRemoteOp(
 			{Name: "rkey"},
 		},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"value", "cid", "rev", "updated_at", "deleted_at",
+			"value", "cid", "rev", "updated_at",
 		}),
 	}).Create(&spaceRemoteRecord{
 		SpaceRef:   habitat_syntax.ToModel(space),
