@@ -27,8 +27,8 @@ every client, and record reads are bounded by space policy alone.
   `space:` scopes, on top of space policy.
 - Tool lists stay live: nothing about a server's tools is stored at consent
   except the names the user hand-picked.
-- Tokens from non-MCP (atproto) clients keep working on the MCP endpoint,
-  under the same scopes.
+- Non-MCP (atproto) clients keep working on the MCP endpoint through an org
+  identity's session, under the same scopes.
 - An MCP token is only good at MCP endpoints.
 
 ## Non-goals
@@ -108,14 +108,29 @@ Parsed in `internal/scope` alongside `space:` and `rpc:`:
 
 **Issued to any other client** (atproto client metadata, JWT bearer):
 
-- Still accepted on the MCP endpoint, including under the DPoP scheme.
-- No org audience and no picker: the client requests `mcp_tool:`,
-  `mcp_res:`, `mcp_prompt:` and `space:` scopes like any other scope, and
-  the existing consent screen shows them in readable form.
-- Its scopes are enforced on the MCP endpoint exactly as an MCP client's
-  are. A token without them sees no connected servers and reads no records.
-- Not being org-bound, its `mcp_*` scopes apply by server name at whichever
-  org's endpoint it calls. *(my call)*
+MCP scopes are supported only on an org identity's session: a group session
+whose `sub` is the org and whose `authorizer` is the member who approved it.
+A member's own identity lives with their PDS, which may not support MCP
+scopes, so a member's personal session carries none.
+
+- A group session is accepted on the MCP endpoint, including under the DPoP
+  scheme, only at its own org's endpoint: `sub` must be the org in the path.
+  That binds it to the org without an audience.
+- No picker: the client requests `mcp_tool:`, `mcp_res:`, `mcp_prompt:` and
+  `space:` scopes like any other scope, and the existing consent screen
+  shows them in readable form.
+- Connected servers are the authorizer's: every gateway lookup for a group
+  session runs as the authorizer, not the subject.
+- Its scopes are enforced exactly as an MCP client's are. Record reads keep
+  the group-session rule: what the token's `space:` scopes and the
+  authorizer's current roles both allow.
+- Group consent narrows requested scopes to what the authorizer's roles
+  grant (`grantableScopes`). `mcp_*` scopes are not role permissions: any
+  current member may grant them, and they pass through that narrowing.
+  *(my call)*
+- A personal session from a non-MCP client is refused on the MCP endpoint
+  with a 403, and `mcp_*` scopes requested for a personal session are
+  dropped at consent. *(my call)*
 
 ### Consent screen (MCP clients)
 
@@ -182,7 +197,9 @@ Authorize access
 ### Enforcement
 
 Every request to the MCP endpoint, from any kind of client, is checked
-against the token's scopes, as the user named in the token:
+against the token's scopes. Connected servers are reached as the user the
+token names: `sub` for an MCP client's token, `authorizer` for a group
+session.
 
 | Path | Needs |
 |---|---|
@@ -251,7 +268,10 @@ drift apart.
   an MCP-audience token.
 - Gateway: each row of the enforcement table, with tokens granted
   everything, a whole server, picked tools, tools without resources, and
-  nothing; wrong-org and legacy MCP-client tokens get 401; an atproto
-  client's DPoP token with `mcp_tool:` and `space:` scopes works at any org
-  endpoint and one without them sees nothing.
+  nothing; wrong-org and legacy MCP-client tokens get 401; a group
+  session's DPoP token with `mcp_tool:` and `space:` scopes works at its
+  own org's endpoint as the authorizer, is refused at another org's, and
+  sees nothing without the scopes; a personal non-MCP session gets 403.
+- Group consent keeps `mcp_*` scopes for a member; personal consent drops
+  them.
 - e2e: authorize an MCP client with picked tools and see only those listed.
