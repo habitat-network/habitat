@@ -1010,6 +1010,9 @@ func (o *OAuthServer) Validate(
 	ctx := r.Context()
 	token := tokenFromRequest(r)
 	credInfo, ok, err := o.ValidateRaw(ctx, token, scopes...)
+	if err == nil && ok {
+		err = o.refuseMCPAudience(credInfo)
+	}
 	if err != nil || !ok {
 		// TODO: we should delegate the response to o.provider.WriteIntrospectionError(ctx, err)
 		// Unfortunately that was returning a 200 http response, so we write our own error here.
@@ -1038,6 +1041,9 @@ func (o *OAuthServer) Authenticate(r *http.Request) (authn.Caller, error) {
 // [OAuthServer.VerifyMCPToken] instead.
 func (o *OAuthServer) verifyToken(ctx context.Context, token string) (authn.Caller, error) {
 	cred, _, err := o.ValidateRaw(ctx, token)
+	if err == nil {
+		err = o.refuseMCPAudience(cred)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", authn.ErrInvalidToken, err)
 	}
@@ -1052,6 +1058,21 @@ func (o *OAuthServer) verifyToken(ctx context.Context, token string) (authn.Call
 		DID:    cred.Subject,
 		Scopes: scope.Granted(cred.Scopes, cred.Subject),
 	}, nil
+}
+
+// refuseMCPAudience returns an error if cred was issued to an MCP client, so
+// its audience is an org's MCP endpoint. Such a token is scoped to what its
+// holder chose at consent for that endpoint, and the XRPC API does not enforce
+// those per-server and per-tool grants (network.habitat.mcp.search, for one,
+// searches every connected server), so it is refused there.
+func (o *OAuthServer) refuseMCPAudience(cred *authn.CredentialInfo) error {
+	prefix := o.mcpResource() + "/"
+	for _, aud := range cred.Audience {
+		if strings.HasPrefix(aud, prefix) {
+			return errors.New("token is for the MCP endpoint, not the API")
+		}
+	}
+	return nil
 }
 
 // WithAccess sets the access rules the callers of VerifyMCPToken's sessions

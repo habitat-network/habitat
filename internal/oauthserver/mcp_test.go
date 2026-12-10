@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/habitat-network/habitat/internal/authn"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -562,4 +563,34 @@ func TestMCPRefreshKeepsAudienceAndScopes(t *testing.T) {
 	require.True(t, ok)
 	require.Contains(t, cred.Scopes, "mcp_tool:slack?tools=a")
 	require.Contains(t, cred.Scopes, spaceScope)
+}
+
+// TestXRPCRefusesMCPToken checks that a token issued to an MCP client, whose
+// audience is an org's MCP endpoint, authenticates nothing on the XRPC API.
+// (A token issued to an atproto client still passes: see the Authenticate and
+// Validate cases of TestValidate in oauth_server_test.go.)
+func TestXRPCRefusesMCPToken(t *testing.T) {
+	ts := setupMCPTest(t)
+	clientID := ts.register(t)
+	loc := ts.authorize(t, clientID)
+	tok := ts.exchangeCode(t, clientID, loc.Query().Get("code"))
+	access, _ := tok["access_token"].(string)
+
+	r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	r.Header.Set("Authorization", "Bearer "+access)
+
+	caller, err := ts.Authenticate(r)
+	require.ErrorIs(t, err, authn.ErrInvalidToken)
+	require.Nil(t, caller)
+
+	w := httptest.NewRecorder()
+	cred, ok := ts.Validate(w, r)
+	require.False(t, ok)
+	require.Nil(t, cred)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	require.Contains(t, w.Header().Get("WWW-Authenticate"), "invalid_token")
+
+	// The MCP endpoint keeps accepting it.
+	_, err = ts.VerifyMCPToken(t.Context(), access)
+	require.NoError(t, err)
 }
