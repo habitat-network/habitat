@@ -71,7 +71,14 @@ function HomePage() {
   const connect = useMutation({
     mutationFn: (server: McpServerView["server"]) =>
       connectMcpServer({ data: { org, id: server.id } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["mcp", org] }),
+    onSuccess: async ({ authorizationUrl }) => {
+      // An OAuth server hands back the provider's sign-in page: go there.
+      if (authorizationUrl) {
+        window.location.href = authorizationUrl;
+        return;
+      }
+      await queryClient.invalidateQueries({ queryKey: ["mcp", org] });
+    },
     onError: (e) =>
       toast.add({
         type: "error",
@@ -180,7 +187,17 @@ function HomePage() {
                       key={s.server.id}
                       server={s.server}
                       connected={s.connected}
-                      onConnect={() => connect.mutate(s.server)}
+                      disabled={connect.isPending}
+                      onConnect={() =>
+                        // A token server needs the member's token, which
+                        // its own page asks for.
+                        s.server.authType === "token"
+                          ? void navigate({
+                              to: "/g/$org/mcp/$serverId",
+                              params: { org, serverId: s.server.id },
+                            })
+                          : connect.mutate(s.server)
+                      }
                     />
                   ))}
                 </div>
@@ -220,10 +237,12 @@ function HomePage() {
 function ServerItem({
   server,
   connected,
+  disabled,
   onConnect,
 }: {
   server: McpServerView["server"];
   connected: boolean;
+  disabled?: boolean;
   onConnect: () => void;
 }) {
   const display = mcpServerDisplay(server);
@@ -231,7 +250,9 @@ function ServerItem({
     <Item
       variant="outline"
       size="xs"
-      render={connected ? undefined : <button type="button" />}
+      render={
+        connected ? undefined : <button type="button" disabled={disabled} />
+      }
       onClick={connected ? undefined : onConnect}
       className={cn(
         "w-auto shrink-0",
