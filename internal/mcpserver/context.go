@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -115,10 +116,10 @@ type contextAgent struct {
 func (a *contextAgent) handler() mcp.ToolHandlerFor[getContextInput, getContextOutput] {
 	return func(
 		ctx context.Context,
-		_ *mcp.CallToolRequest,
+		req *mcp.CallToolRequest,
 		input getContextInput,
 	) (*mcp.CallToolResult, getContextOutput, error) {
-		session, err := ctxSessionAt(ctx, a.org)
+		session, err := sessionAt(req, a.org)
 		if err != nil {
 			return nil, getContextOutput{}, err
 		}
@@ -162,20 +163,57 @@ func (a *contextAgent) page(
 	if a.search == nil {
 		return getContextOutput{}, errInvalidCursor
 	}
-	page, err := a.search.Continue(ctx, session.Actor, cursor, contextPageSize, contextTimeout)
+	c, err := fedsearch.DecodeCursor(cursor)
+	if err != nil {
+		return getContextOutput{}, errInvalidCursor
+	}
+	h, err := a.search.Get(ctx, c.Search, session.Actor)
+	if errors.Is(err, fedsearch.ErrNotFound) {
+		return getContextOutput{}, errInvalidCursor
+	}
+	if err != nil {
+		return getContextOutput{}, err
+	}
+	// A search is of the org it started at; another org's endpoint doesn't
+	// serve its pages, whose records that org's session may not read.
+	if h.Org() != session.Org {
+		return getContextOutput{}, errInvalidCursor
+	}
+	page, err := h.Next(ctx, fedsearch.NextOptions{
+		Backend: c.Backend, Offset: c.Offset, Limit: contextPageSize, Timeout: contextTimeout,
+	})
 	if errors.Is(err, fedsearch.ErrInvalidCursor) || errors.Is(err, fedsearch.ErrNotFound) {
 		return getContextOutput{}, errInvalidCursor
 	}
 	if err != nil {
 		return getContextOutput{}, err
 	}
-	keep, _, err := contextSearch(ctx, session, a.searchTools)
+	keep, reads, err := contextSearch(ctx, session, a.searchTools)
 	if err != nil {
 		return getContextOutput{}, err
 	}
+	// The search ran under the grant its first request carried. This
+	// request's may read less of a space, so drop records it doesn't cover.
+	page.Results = slices.DeleteFunc(page.Results, func(r fedsearch.Result) bool {
+		return r.Kind == search.ResultKind && !readsRecord(ctx, reads, r)
+	})
 	out := getContextOutput{SuggestedTools: []suggestedTool{}}
 	fillFromPage(ctx, &out, page, keep)
 	return out, nil
+}
+
+// readsRecord reports whether grant lets the session read the record r, a
+// Habitat record result. A result it can't read the space of is not readable.
+func readsRecord(ctx context.Context, grant *authn.ReadGrant, r fedsearch.Result) bool {
+	if grant == nil || grant.Limit == nil {
+		return false
+	}
+	var record search.RecordData
+	if err := json.Unmarshal(r.Data, &record); err != nil {
+		return false
+	}
+	access, err := grant.Limit.ReadAccess(ctx, record.Space)
+	return err == nil && access != scope.ReadNone
 }
 
 // contextSearch is what get_context searches for session: the backends its
@@ -339,10 +377,10 @@ func callToolHandler(
 ) mcp.ToolHandlerFor[callToolInput, any] {
 	return func(
 		ctx context.Context,
-		_ *mcp.CallToolRequest,
+		req *mcp.CallToolRequest,
 		input callToolInput,
 	) (*mcp.CallToolResult, any, error) {
-		session, err := ctxSessionAt(ctx, org)
+		session, err := sessionAt(req, org)
 		if err != nil {
 			return nil, nil, err
 		}

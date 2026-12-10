@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/fedsearch"
+	kvtestutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/scope"
 )
@@ -183,11 +185,25 @@ func TestMCPGrantReadPerRequest(t *testing.T) {
 	servers := newFakeConnectedServers()
 	servers.connect(caller, testOrg, "github", fake.URL, nil)
 	servers.connect(caller, testOrg, "slack", fake.URL, nil)
+	githubSearch := &countingBackend{id: "mcp:github/issues"}
+	slackSearch := &countingBackend{id: "mcp:slack/messages"}
+	svc := fedsearch.NewService(
+		kvtestutil.NewEncrypted(t),
+		[]fedsearch.Resolver{
+			countingResolver{backends: []*countingBackend{githubSearch, slackSearch}},
+		},
+	)
+	t.Cleanup(svc.Wait)
+	searchTools := fakeSearchTools{
+		githubSearch.id: {server: "github", tool: "ping"},
+		slackSearch.id:  {server: "slack", tool: "ping"},
+	}
+	access := setupHost(t).access
 	tokens := fakeTokens{sessions: map[string]authn.MCPSession{
-		"wide":   boundSession(caller, testOrg, "mcp_tool:*"),
-		"narrow": boundSession(caller, testOrg, "mcp_tool:github?tools=ping"),
+		"wide":   scopedSession(access, caller, testOrg, "mcp_tool:*"),
+		"narrow": scopedSession(access, caller, testOrg, "mcp_tool:github?tools=ping"),
 	}}
-	httpServer := newSessionTestServer(t, tokens, servers)
+	httpServer := newSessionTestServer(t, tokens, servers, WithSearch(svc, searchTools))
 
 	bearer := &swappableBearer{token: "wide"}
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
@@ -209,6 +225,48 @@ func TestMCPGrantReadPerRequest(t *testing.T) {
 	require.NotContains(t, narrow, "github:echo")
 	require.NotContains(t, narrow, "slack:ping")
 	require.Contains(t, narrow, "get_record")
+
+	// call_tool and get_context read the narrow token too, not the wide one
+	// that opened the MCP session.
+	callTool := func(name string) string {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name: "call_tool", Arguments: map[string]any{
+				"name": name, "arguments": map[string]any{"text": "hi"},
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, res.IsError, "%s: %+v", name, res)
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	require.Equal(t, `unknown tool "nope"`, callTool("github:nope"))
+	require.Equal(
+		t,
+		`unknown tool "nope"`,
+		strings.Replace(callTool("github:echo"), "echo", "nope", 1),
+	)
+	require.Equal(t, `no connected app "nope"`, callTool("nope:ping"))
+	require.Equal(t, `no connected app "nope"`,
+		strings.Replace(callTool("slack:ping"), "slack", "nope", 1))
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "call_tool", Arguments: map[string]any{"name": "github:ping"},
+	})
+	require.NoError(t, err)
+	require.False(t, res.IsError, "%+v", res)
+
+	githubSearch.calls.Store(0)
+	slackSearch.calls.Store(0)
+	out, err := callGetContext(t, session, map[string]any{
+		"query": "ping pong echo", "max_tools": maxSuggestedTools,
+	})
+	require.NoError(t, err)
+	svc.Wait()
+	var suggested []string
+	for _, tool := range out.SuggestedTools {
+		suggested = append(suggested, tool.Name)
+	}
+	require.Equal(t, []string{"github:ping"}, suggested)
+	require.Equal(t, int32(1), githubSearch.calls.Load())
+	require.Equal(t, int32(0), slackSearch.calls.Load())
 }
 
 // sendOnSession POSTs a tools/list on the MCP session sessionID to the

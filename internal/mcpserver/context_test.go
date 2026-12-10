@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -16,10 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	kvtestutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/reranker"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/search/searchtest"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -318,6 +321,78 @@ func TestGetContextPaginates(t *testing.T) {
 		require.ErrorAs(t, err, &rpcErr)
 		require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code)
 	})
+}
+
+// A cursor is for the org whose endpoint started the search: another org's
+// endpoint can't page it, even for the same actor.
+func TestGetContextCursorBelongsToItsOrg(t *testing.T) {
+	ctx := t.Context()
+	caller := syntax.DID("did:plc:caller")
+	a := &fakeBackend{id: "mcp:a/search"}
+	b := &fakeBackend{id: "mcp:b/search"}
+	for i := range 8 {
+		a.results = append(a.results, fedsearch.Result{
+			Kind: "item", ID: fmt.Sprint(i), Title: fmt.Sprintf("%d-a", i),
+		})
+		b.results = append(b.results, fedsearch.Result{
+			Kind: "item", ID: fmt.Sprint(i), Title: fmt.Sprintf("%d-b", i),
+		})
+	}
+	svc, _ := newTestSearch(t, a, b)
+	httpServer := newContextTestServer(
+		t, newFakeConnectedServers(), WithSearch(svc, idSearchTools{}),
+	)
+	session, err := connectAs(t, ctx, httpServer.URL, caller.String())
+	require.NoError(t, err)
+	defer func() { _ = session.Close() }()
+	first, err := callGetContext(t, session, map[string]any{"query": "x", "max_tools": 0})
+	require.NoError(t, err)
+	require.NotNil(t, first.NextCursor)
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	elsewhere, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   httpServer.URL + Path + "/" + otherOrg.String(),
+		HTTPClient: &http.Client{Transport: bearerTransport{token: caller.String()}},
+	}, nil)
+	require.NoError(t, err)
+	defer func() { _ = elsewhere.Close() }()
+	_, err = callGetContext(t, elsewhere, map[string]any{"cursor": *first.NextCursor})
+	var rpcErr *jsonrpc.Error
+	require.ErrorAs(t, err, &rpcErr)
+	require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code)
+
+	// Its own org still pages it.
+	second, err := callGetContext(t, session, map[string]any{"cursor": *first.NextCursor})
+	require.NoError(t, err)
+	require.Len(t, second.Results, 6)
+}
+
+// onlyReads lets a session read the one space it names.
+type onlyReads struct{ space habitat_syntax.SpaceURI }
+
+func (o onlyReads) ReadAccess(
+	_ context.Context, space habitat_syntax.SpaceURI,
+) (scope.Read, error) {
+	if space == o.space {
+		return scope.ReadAll, nil
+	}
+	return scope.ReadNone, nil
+}
+
+func TestReadsRecordFollowsTheCurrentGrant(t *testing.T) {
+	ctx := t.Context()
+	result := func(space habitat_syntax.SpaceURI) fedsearch.Result {
+		data, err := json.Marshal(search.RecordData{Space: space})
+		require.NoError(t, err)
+		return fedsearch.Result{Kind: search.ResultKind, Data: data}
+	}
+	granted := habitat_syntax.SpaceURI("ats://did:plc:o/network.habitat.space/granted")
+	refused := habitat_syntax.SpaceURI("ats://did:plc:o/network.habitat.space/refused")
+	grant := &authn.ReadGrant{Limit: onlyReads{space: granted}}
+
+	require.True(t, readsRecord(ctx, grant, result(granted)))
+	require.False(t, readsRecord(ctx, grant, result(refused)))
+	require.False(t, readsRecord(ctx, nil, result(granted)), "no read grant reads nothing")
 }
 
 // idSearchTools reads the server and tool behind a backend straight from its

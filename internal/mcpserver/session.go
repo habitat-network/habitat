@@ -29,8 +29,10 @@ func sessionOf(req mcp.Request) (authn.MCPSession, error) {
 	return sessionFrom(extra.TokenInfo)
 }
 
-// ctxSession returns the session of the request ctx belongs to, for handlers
-// that are given only a context.
+// ctxSession returns the session of the HTTP request ctx belongs to. It is for
+// middleware only: a handler's ctx belongs to the request that opened its MCP
+// session, so its token may not be the one of the request being handled. A
+// handler reads sessionOf its request.
 func ctxSession(ctx context.Context) (authn.MCPSession, error) {
 	return sessionFrom(auth.TokenInfoFromContext(ctx))
 }
@@ -54,15 +56,6 @@ func sessionFrom(info *auth.TokenInfo) (authn.MCPSession, error) {
 // refused one bound to another org.
 func sessionAt(req mcp.Request, org syntax.DID) (authn.MCPSession, error) {
 	s, err := sessionOf(req)
-	if err != nil {
-		return authn.MCPSession{}, err
-	}
-	return atOrg(s, org), nil
-}
-
-// ctxSessionAt is sessionAt for handlers given only a context.
-func ctxSessionAt(ctx context.Context, org syntax.DID) (authn.MCPSession, error) {
-	s, err := ctxSession(ctx)
 	if err != nil {
 		return authn.MCPSession{}, err
 	}
