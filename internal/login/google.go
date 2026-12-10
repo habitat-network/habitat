@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -149,6 +150,17 @@ func (p *googleProvider) GetCredentials(
 		return nil, fmt.Errorf("google credentials not found: %w", err)
 	}
 	return &creds, nil
+}
+
+// SignedIn reports whether credentials are stored for the email loginID.
+func (p *googleProvider) SignedIn(ctx context.Context, loginID string) (bool, error) {
+	if _, err := p.GetCredentials(ctx, loginID); err != nil {
+		if errors.Is(err, keyval.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get google credentials: %w", err)
+	}
+	return true, nil
 }
 
 // googleIDTokenLeeway is the clock-skew allowance applied to iat/exp

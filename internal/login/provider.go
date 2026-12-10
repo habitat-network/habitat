@@ -43,4 +43,8 @@ type Provider interface {
 		query url.Values,
 		providerStateKey string,
 	) (loginId string, profile Profile, err error)
+
+	// SignedIn reports whether the provider still holds credentials for loginID
+	// from an earlier Exchange. It has no side effects.
+	SignedIn(ctx context.Context, loginID string) (bool, error)
 }

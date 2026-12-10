@@ -20,6 +20,8 @@ type PassthroughProvider struct {
 	LoginID     string
 	RedirectURI string
 	Server      *httptest.Server
+	// SignedOut lists login IDs for which SignedIn reports false.
+	SignedOut map[string]bool
 }
 
 // NewPassthroughProvider creates a PassthroughProvider with an httptest server
@@ -64,6 +66,10 @@ func (p *PassthroughProvider) Exchange(
 	providerStateKey string,
 ) (loginID string, profile login.Profile, err error) {
 	return p.LoginID, login.Profile{}, nil
+}
+
+func (p *PassthroughProvider) SignedIn(_ context.Context, loginID string) (bool, error) {
+	return !p.SignedOut[loginID], nil
 }
 
 var _ login.Provider = (*PassthroughProvider)(nil)

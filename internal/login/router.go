@@ -128,6 +128,22 @@ func (r *Router) Authorize(
 	return r.Pds.Authorize(ctx, did.String())
 }
 
+// SignedIn reports whether the provider that would sign did in, routed exactly
+// as Authorize does, still holds its credentials.
+func (r *Router) SignedIn(ctx context.Context, did syntax.DID) (bool, error) {
+	if r.passthroughLogin(ctx, did) {
+		return r.Passthrough.SignedIn(ctx, did.String())
+	}
+	// email-domain member login
+	if provider, email, ok, err := r.emailLogin(ctx, did); err != nil {
+		return false, err
+	} else if ok {
+		return provider.SignedIn(ctx, string(email))
+	}
+	// Everything else signs in through its PDS.
+	return r.Pds.SignedIn(ctx, did.String())
+}
+
 func (r *Router) Exchange(
 	ctx context.Context,
 	did syntax.DID,

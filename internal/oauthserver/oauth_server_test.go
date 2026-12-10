@@ -1572,6 +1572,10 @@ type statefulProvider struct {
 	loginID      string
 }
 
+func (p *statefulProvider) SignedIn(_ context.Context, _ string) (bool, error) {
+	return true, nil
+}
+
 func (p *statefulProvider) Authorize(
 	_ context.Context,
 	loginHint string,

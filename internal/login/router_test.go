@@ -26,6 +26,14 @@ type stubProvider struct {
 	exchangeErr  error
 	loginHint    string
 	exchanges    int
+	// signedIn is what SignedIn reports; signedInID records the loginID it was asked about.
+	signedIn   bool
+	signedInID string
+}
+
+func (p *stubProvider) SignedIn(_ context.Context, loginID string) (bool, error) {
+	p.signedInID = loginID
+	return p.signedIn, nil
 }
 
 func (p *stubProvider) Authorize(
@@ -269,4 +277,37 @@ func TestLoginRouterEmailDomainLaterMembers(t *testing.T) {
 	// Signing in again keeps the roles the member holds.
 	signIn(t, alice, "alice@acme.com")
 	requireAdmitted(t, alice, []string{atgrp.AdminRole, atgrp.MemberRole})
+}
+
+func TestRouterSignedInRoutesLikeAuthorize(t *testing.T) {
+	emailStore, _, orgDID := newEmailOrg(t)
+	alice := syntax.DID("did:web:alice.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "alice@acme.com", orgDID, alice))
+	passthroughDID := syntax.DID("did:web:carol" + login.PassthroughHandleSuffix)
+	other := syntax.DID("did:web:unknown.example.com")
+
+	pds := &stubProvider{signedIn: false}
+	google := &stubProvider{signedIn: true}
+	passthrough := &stubProvider{signedIn: true}
+	router := &login.Router{
+		Pds:         pds,
+		Google:      google,
+		Passthrough: passthrough,
+		EmailStore:  emailStore,
+	}
+
+	signedIn, err := router.SignedIn(t.Context(), passthroughDID)
+	require.NoError(t, err)
+	require.True(t, signedIn)
+	require.Equal(t, passthroughDID.String(), passthrough.signedInID)
+
+	signedIn, err = router.SignedIn(t.Context(), alice)
+	require.NoError(t, err)
+	require.True(t, signedIn)
+	require.Equal(t, "alice@acme.com", google.signedInID)
+
+	signedIn, err = router.SignedIn(t.Context(), other)
+	require.NoError(t, err)
+	require.False(t, signedIn)
+	require.Equal(t, other.String(), pds.signedInID)
 }
