@@ -23,6 +23,8 @@ type PassthroughProvider struct {
 	Server      *httptest.Server
 	// SignedOut lists login IDs for which SignedIn reports false.
 	SignedOut map[string]bool
+	// SignedInErr, if set, is the error SignedIn returns.
+	SignedInErr error
 	// AuthorizeCalls counts calls to Authorize.
 	AuthorizeCalls atomic.Int64
 }
@@ -73,6 +75,9 @@ func (p *PassthroughProvider) Exchange(
 }
 
 func (p *PassthroughProvider) SignedIn(_ context.Context, loginID string) (bool, error) {
+	if p.SignedInErr != nil {
+		return false, p.SignedInErr
+	}
 	return !p.SignedOut[loginID], nil
 }
 

@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -14,37 +15,46 @@ import (
 
 // sessionFor returns the DID of r's user session when it may stand in for a
 // provider login on requester: there is a session, the request does not ask
-// for the account prompt, and stillSignedIn reports true for the DID. A
-// session whose account is no longer signed in is ended. ok is false in
-// every other case.
+// for the account prompt or name another account, and stillSignedIn reports
+// true for the DID. A session whose account is no longer signed in is ended.
+// ok is false in every other case, including when reading the session or
+// checking its account fails: those are logged, the session is kept, and the
+// request takes the provider login as it would without one.
 func (o *OAuthServer) sessionFor(
 	ctx context.Context, w http.ResponseWriter, r *http.Request,
 	requester fosite.AuthorizeRequester,
 	stillSignedIn func(context.Context, syntax.DID) (bool, error),
-) (did syntax.DID, ok bool, err error) {
+) (did syntax.DID, ok bool) {
 	if asksForAccount(requester) {
-		return "", false, nil
+		return "", false
 	}
 	session, ok, err := o.userSessions.Read(ctx, w, r)
 	if err != nil {
-		return "", false, fmt.Errorf("read user session: %w", err)
+		slog.WarnContext(ctx, "failed to read user session", "err", err)
+		return "", false
 	}
 	if !ok {
-		return "", false, nil
+		return "", false
+	}
+	// A request for another account leaves the session's account alone.
+	subject := requester.GetSession().GetSubject()
+	if subject != "" && subject != session.DID.String() {
+		return "", false
 	}
 	signedIn, err := stillSignedIn(ctx, session.DID)
 	if err != nil {
-		return "", false, fmt.Errorf("check sign-in of %s: %w", session.DID, err)
+		slog.WarnContext(ctx, "failed to check session sign-in", "did", session.DID, "err", err)
+		return "", false
 	}
 	if !signedIn {
 		// The provider let go of the account's credentials: the session can't
 		// vouch for it anymore.
 		if err := o.userSessions.End(ctx, w, r); err != nil {
-			return "", false, fmt.Errorf("end user session: %w", err)
+			slog.WarnContext(ctx, "failed to end user session", "did", session.DID, "err", err)
 		}
-		return "", false, nil
+		return "", false
 	}
-	return session.DID, true, nil
+	return session.DID, true
 }
 
 // continueWithSession continues the authorization request requestKey names as
@@ -66,7 +76,12 @@ func (o *OAuthServer) continueWithSession(
 		return
 	}
 	if requester.GetSession().GetSubject() != did.String() {
-		httpx.WriteInvalidRequest(ctx, w, "session no longer matches the authorization request", nil)
+		httpx.WriteInvalidRequest(
+			ctx,
+			w,
+			"session no longer matches the authorization request",
+			nil,
+		)
 		return
 	}
 	o.continueToConsent(ctx, w, r, cookie, requestKey, requester, loginProof{

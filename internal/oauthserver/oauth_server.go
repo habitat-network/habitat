@@ -358,12 +358,7 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	did := syntax.DID(requester.GetSession().GetSubject())
 	// The browser's pear session can stand in for the provider login, for its
 	// own account only (see sessionFor).
-	sessionDID, hasSession, err := o.sessionFor(ctx, w, r, requester, o.loginRouter.SignedIn)
-	if err != nil {
-		o.metrics.authorizeErr(ctx, err, "read_user_session")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to read session: %w", err))
-		return
-	}
+	sessionDID, hasSession := o.sessionFor(ctx, w, r, requester, o.loginRouter.SignedIn)
 	// No login hint: sign in as the session's account, which outranks the
 	// remembered one below.
 	if did == "" && hasSession {
