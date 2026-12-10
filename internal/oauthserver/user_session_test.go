@@ -1,6 +1,9 @@
 package oauthserver
 
 import (
+	"context"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -93,8 +96,14 @@ func newSessionTestServerWithGroups(
 // sessionTestAuthorizeURL is an authorize request from a localhost client
 // asking for no scopes, so a completed sign-in redirects straight back to it.
 func sessionTestAuthorizeURL(base string, loginHint string) string {
+	return sessionTestAuthorizeURLWith(base, loginHint, nil)
+}
+
+// sessionTestAuthorizeURLWith is sessionTestAuthorizeURL with extra query
+// parameters (e.g. scope, prompt) set on it.
+func sessionTestAuthorizeURLWith(base string, loginHint string, extra url.Values) string {
 	clientID := "http://localhost/?redirect_uri=" + url.QueryEscape(sessionTestRedirectURI)
-	return base + "/authorize?" + url.Values{
+	q := url.Values{
 		"response_type":         {"code"},
 		"client_id":             {clientID},
 		"redirect_uri":          {sessionTestRedirectURI},
@@ -102,7 +111,9 @@ func sessionTestAuthorizeURL(base string, loginHint string) string {
 		"code_challenge":        {oauth2.S256ChallengeFromVerifier(oauth2.GenerateVerifier())},
 		"code_challenge_method": {"S256"},
 		"login_hint":            {loginHint},
-	}.Encode()
+	}
+	maps.Copy(q, extra)
+	return base + "/authorize?" + q.Encode()
 }
 
 // signIn drives /authorize?login_hint=<handle> through the provider callback
@@ -234,4 +245,214 @@ func TestOrgSignInStartsSessionForMember(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, memberDID, s.DID)
 	require.NotEqual(t, orgDID, s.DID)
+}
+
+// withScopes asks for a scope, so the client has something to consent to.
+var withScopes = url.Values{"scope": {"atproto"}}
+
+// authorizeHop GETs an authorize URL and returns where its 303 sends the
+// browser, without following it.
+func authorizeHop(t *testing.T, client *http.Client, authorizeURL string) string {
+	t.Helper()
+	resp, err := client.Get(authorizeURL)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	return resp.Header.Get("Location")
+}
+
+// forgetRememberedLogin drops the login-hint cookie from client's jar,
+// leaving its session.
+func forgetRememberedLogin(t *testing.T, client *http.Client, base string) {
+	t.Helper()
+	u, err := url.Parse(base)
+	require.NoError(t, err)
+	client.Jar.SetCookies(u, []*http.Cookie{{Name: LoginHintCookieName, Path: "/", MaxAge: -1}})
+}
+
+// setJarCookies stores the cookies rec set as if base had set them.
+func setJarCookies(t *testing.T, client *http.Client, base string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	u, err := url.Parse(base)
+	require.NoError(t, err)
+	client.Jar.SetCookies(u, rec.Result().Cookies())
+}
+
+// pendingSubject returns the subject of the authorization request client's
+// cookie points at.
+func pendingSubject(t *testing.T, o *OAuthServer, client *http.Client, base string) string {
+	t.Helper()
+	u, err := url.Parse(base)
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodGet, base, http.NoBody)
+	for _, c := range client.Jar.Cookies(u) {
+		r.AddCookie(c)
+	}
+	cookie, err := o.sessionStore.Get(r, sessionName)
+	require.NoError(t, err)
+	requestKey, _ := cookie.Values[requestKeyCookie].(string)
+	require.NotEmpty(t, requestKey)
+	requester, err := o.storage.GetPARSession(t.Context(), requestKey)
+	require.NoError(t, err)
+	return requester.GetSession().GetSubject()
+}
+
+func TestAuthorizeSkipsProviderWithSession(t *testing.T) {
+	_, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	calls := pds.AuthorizeCalls.Load()
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "did:plc:alice", withScopes))
+
+	require.Equal(t, consentPath, loc)
+	require.Equal(t, calls, pds.AuthorizeCalls.Load(), "the provider should not be asked again")
+	resp, err := client.Get(server.URL + "/oauth/consent")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "the session should count as the sign-in")
+}
+
+func TestAuthorizeWithSessionAndNoHintUsesSession(t *testing.T) {
+	oauthServer, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	forgetRememberedLogin(t, client, server.URL)
+	calls := pds.AuthorizeCalls.Load()
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "", withScopes))
+
+	require.Equal(t, consentPath, loc)
+	require.Equal(t, calls, pds.AuthorizeCalls.Load())
+	require.Equal(t, "did:plc:alice", pendingSubject(t, oauthServer, client, server.URL))
+}
+
+// TestAuthorizeSessionOutranksRememberedLogin: with no login hint, the
+// session's account wins over the remembered one.
+func TestAuthorizeSessionOutranksRememberedLogin(t *testing.T) {
+	oauthServer, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	rec := httptest.NewRecorder()
+	oauthServer.loginHint.set(t.Context(), rec, nil, "did:plc:bob")
+	setJarCookies(t, client, server.URL, rec)
+	calls := pds.AuthorizeCalls.Load()
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "", withScopes))
+
+	require.Equal(t, consentPath, loc)
+	require.Equal(t, calls, pds.AuthorizeCalls.Load())
+	require.Equal(t, "did:plc:alice", pendingSubject(t, oauthServer, client, server.URL))
+}
+
+func TestAuthorizeNoScopesFinishesWithSession(t *testing.T) {
+	_, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	calls := pds.AuthorizeCalls.Load()
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURL(server.URL, "did:plc:alice"))
+
+	u, err := url.Parse(loc)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(loc, sessionTestRedirectURI), "got %s", loc)
+	require.NotEmpty(t, u.Query().Get("code"))
+	require.Equal(t, calls, pds.AuthorizeCalls.Load())
+}
+
+func TestAuthorizeDifferentHintIgnoresSession(t *testing.T) {
+	oauthServer, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	alice := jarSession(t, client, server.URL)
+	require.NotNil(t, alice)
+	calls := pds.AuthorizeCalls.Load()
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "did:plc:bob", withScopes))
+
+	require.True(t, strings.HasPrefix(loc, pds.Server.URL), "should go to the provider, got %s", loc)
+	require.Equal(t, calls+1, pds.AuthorizeCalls.Load())
+	_, ok := readSession(t, oauthServer, alice.Value)
+	require.True(t, ok, "asking for another account leaves the session alone")
+}
+
+func TestAuthorizePromptLoginIgnoresSession(t *testing.T) {
+	for _, prompt := range []string{"login", "select_account"} {
+		t.Run(prompt, func(t *testing.T) {
+			_, server, client, pds := newSessionTestServer(t)
+			signIn(t, client, server.URL, "did:plc:alice")
+			extra := url.Values{"scope": {"atproto"}, "prompt": {prompt}}
+
+			loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "did:plc:alice", extra))
+			require.True(t, strings.HasPrefix(loc, pds.Server.URL), "should go to the provider, got %s", loc)
+
+			loc = authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "", extra))
+			require.Equal(t, disambiguationPath, loc)
+		})
+	}
+}
+
+// TestAuthorizeSessionWithoutCredentialsFallsBack: a session whose account
+// the provider no longer holds credentials for is ended, not used.
+func TestAuthorizeSessionWithoutCredentialsFallsBack(t *testing.T) {
+	oauthServer, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	alice := jarSession(t, client, server.URL)
+	require.NotNil(t, alice)
+	pds.SignedOut = map[string]bool{"did:plc:alice": true}
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "did:plc:alice", withScopes))
+
+	require.True(t, strings.HasPrefix(loc, pds.Server.URL), "should go to the provider, got %s", loc)
+	_, ok := readSession(t, oauthServer, alice.Value)
+	require.False(t, ok, "the session should be ended")
+	require.Nil(t, jarSession(t, client, server.URL), "the session cookie should be expired")
+}
+
+func TestAuthorizeEndedSessionTakesProvider(t *testing.T) {
+	_, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	resp, err := client.Post(server.URL+"/forget", "", http.NoBody)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "did:plc:alice", withScopes))
+	require.True(t, strings.HasPrefix(loc, pds.Server.URL), "should go to the provider, got %s", loc)
+
+	loc = authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "", withScopes))
+	require.Equal(t, disambiguationPath, loc)
+}
+
+// TestAuthorizeGroupSessionTakesOpensocial: a session is never for a group,
+// but if one were, the group's own sign-in still runs.
+func TestAuthorizeGroupSessionTakesOpensocial(t *testing.T) {
+	groups, _, orgDID := newTestGroup(t, "did:web:example.did.com")
+	oauthServer, server, client, pds := newSessionTestServerWithGroups(t, groups)
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, server.URL, http.NoBody)
+	require.NoError(t, oauthServer.userSessions.Start(t.Context(), rec, r, orgDID))
+	setJarCookies(t, client, server.URL, rec)
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, orgDID.String(), withScopes))
+
+	require.Equal(t, opensocialPath, loc)
+	require.Zero(t, pds.AuthorizeCalls.Load())
+}
+
+// failingSessions is a UserSessions whose Read fails.
+type failingSessions struct {
+	UserSessions
+}
+
+func (failingSessions) Read(
+	context.Context, http.ResponseWriter, *http.Request,
+) (usersession.Session, bool, error) {
+	return usersession.Session{}, false, errors.New("store down")
+}
+
+func TestAuthorizeSessionReadErrorFails(t *testing.T) {
+	oauthServer, server, client, _ := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	oauthServer.userSessions = failingSessions{UserSessions: oauthServer.userSessions}
+
+	resp, err := client.Get(sessionTestAuthorizeURLWith(server.URL, "did:plc:alice", withScopes))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 }

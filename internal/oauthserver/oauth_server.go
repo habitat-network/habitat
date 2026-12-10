@@ -356,6 +356,24 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	did := syntax.DID(requester.GetSession().GetSubject())
+	// The browser's pear session can stand in for the provider login, for its
+	// own account only (see sessionFor).
+	sessionDID, hasSession, err := o.sessionFor(ctx, w, r, requester, o.loginRouter.SignedIn)
+	if err != nil {
+		o.metrics.authorizeErr(ctx, err, "read_user_session")
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to read session: %w", err))
+		return
+	}
+	// No login hint: sign in as the session's account, which outranks the
+	// remembered one below.
+	if did == "" && hasSession {
+		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, sessionDID); err != nil {
+			o.metrics.authorizeErr(ctx, err, "update_subject")
+			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
+			return
+		}
+		did = sessionDID
+	}
 	// No login hint: sign in as whoever last signed in through pear, unless the
 	// client asked for the account prompt.
 	usingRemembered := false
@@ -395,6 +413,10 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Redirect(w, r, opensocialPath, http.StatusSeeOther)
+		return
+	}
+	if hasSession && did == sessionDID {
+		o.continueWithSession(ctx, w, r, session, requestKey, did)
 		return
 	}
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
