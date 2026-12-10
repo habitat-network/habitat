@@ -24,16 +24,22 @@ import { Route as WsDocIdRouteImport } from './routes/ws.$docId'
 import { Route as MemberGOrgRouteImport } from './routes/_member/g.$org'
 import { Route as MemberGOrgIndexRouteImport } from './routes/_member/g.$org/index'
 import { Route as MemberGOrgAppsRouteImport } from './routes/_member/g.$org/apps'
-import { Route as MemberGOrgExplorerRouteImport } from './routes/_member/g.$org/explorer'
+import { Route as MemberGOrgExplorerRouteRouteImport } from './routes/_member/g.$org/explorer/route'
 import { Route as MemberGOrgFilesRouteImport } from './routes/_member/g.$org/files'
 import { Route as MemberGOrgMembersRouteImport } from './routes/_member/g.$org/members'
 import { Route as MemberGOrgRolesRouteImport } from './routes/_member/g.$org/roles'
 import { Route as MemberGOrgSearchRouteImport } from './routes/_member/g.$org/search'
 import { Route as MemberGOrgSettingsRouteImport } from './routes/_member/g.$org/settings'
 import { Route as MemberGOrgDocsDocIdRouteImport } from './routes/_member/g.$org/docs.$docId'
+import { Route as MemberGOrgExplorerIndexRouteImport } from './routes/_member/g.$org/explorer/index'
 import { Route as MemberGOrgMcpIndexRouteImport } from './routes/_member/g.$org/mcp.index'
 import { Route as MemberGOrgMcpServerIdRouteImport } from './routes/_member/g.$org/mcp.$serverId'
 import { Route as MemberGOrgMcpNewRouteImport } from './routes/_member/g.$org/mcp.new'
+import { Route as MemberGOrgExplorerSpaceTypeIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/index'
+import { Route as MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/index'
+import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/$repo/index'
+import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/$repo/$collection/index'
+import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
 
 const MemberRoute = MemberRouteImport.update({
   id: '/_member',
@@ -110,7 +116,7 @@ const MemberGOrgAppsRoute = MemberGOrgAppsRouteImport.update({
   path: '/apps',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
-const MemberGOrgExplorerRoute = MemberGOrgExplorerRouteImport.update({
+const MemberGOrgExplorerRouteRoute = MemberGOrgExplorerRouteRouteImport.update({
   id: '/explorer',
   path: '/explorer',
   getParentRoute: () => MemberGOrgRoute,
@@ -145,6 +151,11 @@ const MemberGOrgDocsDocIdRoute = MemberGOrgDocsDocIdRouteImport.update({
   path: '/docs/$docId',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
+const MemberGOrgExplorerIndexRoute = MemberGOrgExplorerIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => MemberGOrgExplorerRouteRoute,
+} as any)
 const MemberGOrgMcpIndexRoute = MemberGOrgMcpIndexRouteImport.update({
   id: '/mcp/',
   path: '/mcp/',
@@ -160,6 +171,36 @@ const MemberGOrgMcpNewRoute = MemberGOrgMcpNewRouteImport.update({
   path: '/mcp/new',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
+const MemberGOrgExplorerSpaceTypeIndexRoute =
+  MemberGOrgExplorerSpaceTypeIndexRouteImport.update({
+    id: '/$spaceType/',
+    path: '/$spaceType/',
+    getParentRoute: () => MemberGOrgExplorerRouteRoute,
+  } as any)
+const MemberGOrgExplorerSpaceTypeSkeyIndexRoute =
+  MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport.update({
+    id: '/$spaceType/$skey/',
+    path: '/$spaceType/$skey/',
+    getParentRoute: () => MemberGOrgExplorerRouteRoute,
+  } as any)
+const MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute =
+  MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport.update({
+    id: '/$spaceType/$skey/$repo/',
+    path: '/$spaceType/$skey/$repo/',
+    getParentRoute: () => MemberGOrgExplorerRouteRoute,
+  } as any)
+const MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute =
+  MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRouteImport.update({
+    id: '/$spaceType/$skey/$repo/$collection/',
+    path: '/$spaceType/$skey/$repo/$collection/',
+    getParentRoute: () => MemberGOrgExplorerRouteRoute,
+  } as any)
+const MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute =
+  MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRouteImport.update({
+    id: '/$spaceType/$skey/$repo/$collection/$rkey',
+    path: '/$spaceType/$skey/$repo/$collection/$rkey',
+    getParentRoute: () => MemberGOrgExplorerRouteRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof MemberIndexRoute
@@ -174,8 +215,8 @@ export interface FileRoutesByFullPath {
   '/relay-7f3a/$': typeof Relay7f3aSplatRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/g/$org': typeof MemberGOrgRouteWithChildren
+  '/g/$org/explorer': typeof MemberGOrgExplorerRouteRouteWithChildren
   '/g/$org/apps': typeof MemberGOrgAppsRoute
-  '/g/$org/explorer': typeof MemberGOrgExplorerRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
   '/g/$org/roles': typeof MemberGOrgRolesRoute
@@ -185,7 +226,13 @@ export interface FileRoutesByFullPath {
   '/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
   '/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
   '/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/g/$org/explorer/': typeof MemberGOrgExplorerIndexRoute
   '/g/$org/mcp/': typeof MemberGOrgMcpIndexRoute
+  '/g/$org/explorer/$spaceType/': typeof MemberGOrgExplorerSpaceTypeIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/$collection/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
@@ -200,7 +247,6 @@ export interface FileRoutesByTo {
   '/ws/$docId': typeof WsDocIdRoute
   '/': typeof MemberIndexRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
-  '/g/$org/explorer': typeof MemberGOrgExplorerRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
   '/g/$org/roles': typeof MemberGOrgRolesRoute
@@ -210,7 +256,13 @@ export interface FileRoutesByTo {
   '/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
   '/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
   '/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/g/$org/explorer': typeof MemberGOrgExplorerIndexRoute
   '/g/$org/mcp': typeof MemberGOrgMcpIndexRoute
+  '/g/$org/explorer/$spaceType': typeof MemberGOrgExplorerSpaceTypeIndexRoute
+  '/g/$org/explorer/$spaceType/$skey': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/$collection': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -227,8 +279,8 @@ export interface FileRoutesById {
   '/ws/$docId': typeof WsDocIdRoute
   '/_member/': typeof MemberIndexRoute
   '/_member/g/$org': typeof MemberGOrgRouteWithChildren
+  '/_member/g/$org/explorer': typeof MemberGOrgExplorerRouteRouteWithChildren
   '/_member/g/$org/apps': typeof MemberGOrgAppsRoute
-  '/_member/g/$org/explorer': typeof MemberGOrgExplorerRoute
   '/_member/g/$org/files': typeof MemberGOrgFilesRoute
   '/_member/g/$org/members': typeof MemberGOrgMembersRoute
   '/_member/g/$org/roles': typeof MemberGOrgRolesRoute
@@ -238,7 +290,13 @@ export interface FileRoutesById {
   '/_member/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
   '/_member/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
   '/_member/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/_member/g/$org/explorer/': typeof MemberGOrgExplorerIndexRoute
   '/_member/g/$org/mcp/': typeof MemberGOrgMcpIndexRoute
+  '/_member/g/$org/explorer/$spaceType/': typeof MemberGOrgExplorerSpaceTypeIndexRoute
+  '/_member/g/$org/explorer/$spaceType/$skey/': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
+  '/_member/g/$org/explorer/$spaceType/$skey/$repo/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
+  '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute
+  '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -255,8 +313,8 @@ export interface FileRouteTypes {
     | '/relay-7f3a/$'
     | '/ws/$docId'
     | '/g/$org'
-    | '/g/$org/apps'
     | '/g/$org/explorer'
+    | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
     | '/g/$org/roles'
@@ -266,7 +324,13 @@ export interface FileRouteTypes {
     | '/g/$org/docs/$docId'
     | '/g/$org/mcp/$serverId'
     | '/g/$org/mcp/new'
+    | '/g/$org/explorer/'
     | '/g/$org/mcp/'
+    | '/g/$org/explorer/$spaceType/'
+    | '/g/$org/explorer/$spaceType/$skey/'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/$collection/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
@@ -281,7 +345,6 @@ export interface FileRouteTypes {
     | '/ws/$docId'
     | '/'
     | '/g/$org/apps'
-    | '/g/$org/explorer'
     | '/g/$org/files'
     | '/g/$org/members'
     | '/g/$org/roles'
@@ -291,7 +354,13 @@ export interface FileRouteTypes {
     | '/g/$org/docs/$docId'
     | '/g/$org/mcp/$serverId'
     | '/g/$org/mcp/new'
+    | '/g/$org/explorer'
     | '/g/$org/mcp'
+    | '/g/$org/explorer/$spaceType'
+    | '/g/$org/explorer/$spaceType/$skey'
+    | '/g/$org/explorer/$spaceType/$skey/$repo'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/$collection'
   id:
     | '__root__'
     | '/_member'
@@ -307,8 +376,8 @@ export interface FileRouteTypes {
     | '/ws/$docId'
     | '/_member/'
     | '/_member/g/$org'
-    | '/_member/g/$org/apps'
     | '/_member/g/$org/explorer'
+    | '/_member/g/$org/apps'
     | '/_member/g/$org/files'
     | '/_member/g/$org/members'
     | '/_member/g/$org/roles'
@@ -318,7 +387,13 @@ export interface FileRouteTypes {
     | '/_member/g/$org/docs/$docId'
     | '/_member/g/$org/mcp/$serverId'
     | '/_member/g/$org/mcp/new'
+    | '/_member/g/$org/explorer/'
     | '/_member/g/$org/mcp/'
+    | '/_member/g/$org/explorer/$spaceType/'
+    | '/_member/g/$org/explorer/$spaceType/$skey/'
+    | '/_member/g/$org/explorer/$spaceType/$skey/$repo/'
+    | '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+    | '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -445,7 +520,7 @@ declare module '@tanstack/react-router' {
       id: '/_member/g/$org/explorer'
       path: '/explorer'
       fullPath: '/g/$org/explorer'
-      preLoaderRoute: typeof MemberGOrgExplorerRouteImport
+      preLoaderRoute: typeof MemberGOrgExplorerRouteRouteImport
       parentRoute: typeof MemberGOrgRoute
     }
     '/_member/g/$org/files': {
@@ -490,6 +565,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MemberGOrgDocsDocIdRouteImport
       parentRoute: typeof MemberGOrgRoute
     }
+    '/_member/g/$org/explorer/': {
+      id: '/_member/g/$org/explorer/'
+      path: '/'
+      fullPath: '/g/$org/explorer/'
+      preLoaderRoute: typeof MemberGOrgExplorerIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
     '/_member/g/$org/mcp/': {
       id: '/_member/g/$org/mcp/'
       path: '/mcp'
@@ -511,12 +593,76 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MemberGOrgMcpNewRouteImport
       parentRoute: typeof MemberGOrgRoute
     }
+    '/_member/g/$org/explorer/$spaceType/': {
+      id: '/_member/g/$org/explorer/$spaceType/'
+      path: '/$spaceType'
+      fullPath: '/g/$org/explorer/$spaceType/'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/$skey/': {
+      id: '/_member/g/$org/explorer/$spaceType/$skey/'
+      path: '/$spaceType/$skey'
+      fullPath: '/g/$org/explorer/$spaceType/$skey/'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/$skey/$repo/': {
+      id: '/_member/g/$org/explorer/$spaceType/$skey/$repo/'
+      path: '/$spaceType/$skey/$repo'
+      fullPath: '/g/$org/explorer/$spaceType/$skey/$repo/'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/': {
+      id: '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/'
+      path: '/$spaceType/$skey/$repo/$collection'
+      fullPath: '/g/$org/explorer/$spaceType/$skey/$repo/$collection/'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey': {
+      id: '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+      path: '/$spaceType/$skey/$repo/$collection/$rkey'
+      fullPath: '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
   }
 }
 
+interface MemberGOrgExplorerRouteRouteChildren {
+  MemberGOrgExplorerIndexRoute: typeof MemberGOrgExplorerIndexRoute
+  MemberGOrgExplorerSpaceTypeIndexRoute: typeof MemberGOrgExplorerSpaceTypeIndexRoute
+  MemberGOrgExplorerSpaceTypeSkeyIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
+  MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
+  MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute
+  MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute
+}
+
+const MemberGOrgExplorerRouteRouteChildren: MemberGOrgExplorerRouteRouteChildren =
+  {
+    MemberGOrgExplorerIndexRoute: MemberGOrgExplorerIndexRoute,
+    MemberGOrgExplorerSpaceTypeIndexRoute:
+      MemberGOrgExplorerSpaceTypeIndexRoute,
+    MemberGOrgExplorerSpaceTypeSkeyIndexRoute:
+      MemberGOrgExplorerSpaceTypeSkeyIndexRoute,
+    MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute:
+      MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute,
+    MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute:
+      MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute,
+    MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute:
+      MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute,
+  }
+
+const MemberGOrgExplorerRouteRouteWithChildren =
+  MemberGOrgExplorerRouteRoute._addFileChildren(
+    MemberGOrgExplorerRouteRouteChildren,
+  )
+
 interface MemberGOrgRouteChildren {
+  MemberGOrgExplorerRouteRoute: typeof MemberGOrgExplorerRouteRouteWithChildren
   MemberGOrgAppsRoute: typeof MemberGOrgAppsRoute
-  MemberGOrgExplorerRoute: typeof MemberGOrgExplorerRoute
   MemberGOrgFilesRoute: typeof MemberGOrgFilesRoute
   MemberGOrgMembersRoute: typeof MemberGOrgMembersRoute
   MemberGOrgRolesRoute: typeof MemberGOrgRolesRoute
@@ -530,8 +676,8 @@ interface MemberGOrgRouteChildren {
 }
 
 const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
+  MemberGOrgExplorerRouteRoute: MemberGOrgExplorerRouteRouteWithChildren,
   MemberGOrgAppsRoute: MemberGOrgAppsRoute,
-  MemberGOrgExplorerRoute: MemberGOrgExplorerRoute,
   MemberGOrgFilesRoute: MemberGOrgFilesRoute,
   MemberGOrgMembersRoute: MemberGOrgMembersRoute,
   MemberGOrgRolesRoute: MemberGOrgRolesRoute,

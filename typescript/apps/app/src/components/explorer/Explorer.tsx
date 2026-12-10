@@ -1,6 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { z } from "zod";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Badge,
   Breadcrumb,
@@ -25,19 +24,15 @@ import {
 } from "internal/components/ui";
 import { CircleAlert, Database } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
-import {
-  EmptyState,
-  PageBody,
-  PageHeader,
-} from "@/components/shell/PageHeader";
+import { EmptyState } from "@/components/shell/PageHeader";
 import {
   EXPLORER_LEVELS,
   type ExplorerPath,
   formatExplorerUri,
   parseExplorerUri,
-  spaceOf,
   truncate,
 } from "@/lib/explorerUri";
+import { explorerLink } from "@/lib/explorerLinks";
 import {
   getExplorerRecord,
   getExplorerSpace,
@@ -45,64 +40,14 @@ import {
   listExplorerSpaces,
 } from "@/server/fns/explorer";
 
-// The records explorer (dev only, see AppSidebar): the group's spaces and
-// records, read straight from com.atproto.space.* as the signed-in member,
-// so it shows only what they may read. Where it is is a space
-// URI in the `uri` search param, cut off at any segment:
-//
-//   at:space/<org>                         the group's space types
-//   at:space/<org>/<type>                  the spaces of that type
-//   at:space/<org>/<type>/<skey>           one space: its writers
-//   .../<skey>/<repo>                      a writer's collections
-//   .../<repo>/<collection>                its records in that collection
-//   .../<collection>/<rkey>                one record
-//
-// Typing a partial URI into the bar goes straight to that level.
-
-export const Route = createFileRoute("/_member/g/$org/explorer")({
-  validateSearch: z.object({ uri: z.string().optional() }),
-  component: ExplorerPage,
-});
-
-function ExplorerPage() {
-  const { org } = Route.useParams();
-  const { uri } = Route.useSearch();
-  const parsed = uri ? parseExplorerUri(uri) : { path: { did: org } };
-  const path: ExplorerPath | null =
-    "path" in parsed && parsed.path.did === org ? parsed.path : null;
-
-  return (
-    <>
-      <PageHeader
-        title={
-          <span className="flex items-center gap-2">
-            Records explorer <Badge variant="secondary">Dev</Badge>
-          </span>
-        }
-        description="The group's spaces and records you can read, from com.atproto.space"
-      />
-      <PageBody className="flex flex-col gap-4">
-        <JumpBar key={uri ?? ""} org={org} current={path} />
-        {path ? (
-          <>
-            <Crumbs org={org} path={path} />
-            <Level org={org} path={path} />
-          </>
-        ) : (
-          <ErrorNote>
-            {"error" in parsed
-              ? parsed.error
-              : `${uri} isn't one of this group's spaces`}
-          </ErrorNote>
-        )}
-      </PageBody>
-    </>
-  );
-}
+// The records explorer's parts (dev only, see AppSidebar): the address
+// bar and breadcrumbs its layout route shows above every level, and each
+// level's listing. Every read is made as the signed-in member, so it shows
+// only what they may read (see server/fns/explorer.ts).
 
 // JumpBar takes a partial space URI and goes to it. One in another group
 // goes to that group's explorer, where its membership check applies.
-function JumpBar({
+export function JumpBar({
   org,
   current,
 }: {
@@ -120,11 +65,7 @@ function JumpBar({
       return;
     }
     setError(null);
-    void navigate({
-      to: "/g/$org/explorer",
-      params: { org: parsed.path.did },
-      search: { uri: formatExplorerUri(parsed.path) },
-    });
+    void navigate(explorerLink(parsed.path.did, parsed.path));
   };
   return (
     <form onSubmit={submit} className="flex flex-col gap-1">
@@ -157,9 +98,7 @@ function ExplorerLink({
 }) {
   return (
     <Link
-      to="/g/$org/explorer"
-      params={{ org }}
-      search={{ uri: formatExplorerUri(path) }}
+      {...explorerLink(org, path)}
       className={className ?? "font-mono hover:underline"}
     >
       {children}
@@ -167,7 +106,7 @@ function ExplorerLink({
   );
 }
 
-function Crumbs({ org, path }: { org: string; path: ExplorerPath }) {
+export function Crumbs({ org, path }: { org: string; path: ExplorerPath }) {
   const depth = EXPLORER_LEVELS.filter((l) => path[l] !== undefined).length;
   return (
     <Breadcrumb>
@@ -184,13 +123,7 @@ function Crumbs({ org, path }: { org: string; path: ExplorerPath }) {
                 ) : (
                   <BreadcrumbLink
                     render={
-                      <Link
-                        to="/g/$org/explorer"
-                        params={{ org }}
-                        search={{
-                          uri: formatExplorerUri(truncate(path, i + 1)),
-                        }}
-                      />
+                      <Link {...explorerLink(org, truncate(path, i + 1))} />
                     }
                   >
                     {label}
@@ -205,39 +138,8 @@ function Crumbs({ org, path }: { org: string; path: ExplorerPath }) {
   );
 }
 
-// Level shows the deepest segment path names.
-function Level({ org, path }: { org: string; path: ExplorerPath }) {
-  const space = spaceOf(path);
-  if (path.spaceType === undefined) return <SpaceTypes org={org} />;
-  if (space === undefined)
-    return <Spaces org={org} spaceType={path.spaceType} />;
-  if (path.repo === undefined)
-    return <SpaceView org={org} path={path} space={space} />;
-  if (path.collection === undefined)
-    return <Collections org={org} path={path} space={space} repo={path.repo} />;
-  if (path.rkey === undefined)
-    return (
-      <Records
-        org={org}
-        path={path}
-        space={space}
-        repo={path.repo}
-        collection={path.collection}
-      />
-    );
-  return (
-    <RecordView
-      org={org}
-      space={space}
-      repo={path.repo}
-      collection={path.collection}
-      rkey={path.rkey}
-    />
-  );
-}
-
 // SpaceTypes lists the types of the group's spaces, with how many of each.
-function SpaceTypes({ org }: { org: string }) {
+export function SpaceTypes({ org }: { org: string }) {
   const spaces = useQuery({
     queryKey: ["explorer", org, "spaces"],
     queryFn: () => listExplorerSpaces({ data: { org } }),
@@ -269,7 +171,7 @@ function SpaceTypes({ org }: { org: string }) {
 }
 
 // Spaces lists the group's spaces of one type, by space key.
-function Spaces({ org, spaceType }: { org: string; spaceType: string }) {
+export function Spaces({ org, spaceType }: { org: string; spaceType: string }) {
   const spaces = useQuery({
     queryKey: ["explorer", org, "spaces", spaceType],
     queryFn: () => listExplorerSpaces({ data: { org, spaceType } }),
@@ -296,7 +198,7 @@ function Spaces({ org, spaceType }: { org: string; spaceType: string }) {
 }
 
 // SpaceView is one space: its writers.
-function SpaceView({
+export function SpaceView({
   org,
   path,
   space,
@@ -373,7 +275,7 @@ function useRecordPages(
 
 // Collections lists the collections a writer has records in, from the
 // pages of its records loaded so far.
-function Collections({
+export function Collections({
   org,
   path,
   space,
@@ -416,7 +318,7 @@ function Collections({
 }
 
 // Records lists a writer's records in one collection.
-function Records({
+export function Records({
   org,
   path,
   space,
@@ -466,7 +368,7 @@ function Records({
 }
 
 // RecordView is one record's value.
-function RecordView({
+export function RecordView({
   org,
   space,
   repo,
@@ -578,7 +480,7 @@ function Pending({ query }: { query: { error: Error | null } }) {
   );
 }
 
-function ErrorNote({ children }: { children: ReactNode }) {
+export function ErrorNote({ children }: { children: ReactNode }) {
   return (
     <div className="flex items-start gap-2 rounded-lg border border-destructive/30 p-3 text-sm text-destructive">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
