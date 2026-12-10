@@ -21,7 +21,7 @@ import { AppEnv, CurrentSession, Database } from "@/server/effect/services";
 import { GroupAccess } from "@/server/group/access";
 import { requireOrg } from "@/server/group/gate";
 import { GroupHosts } from "@/server/hosts/groupHosts";
-import { memoryViews } from "@/server/fns/memories";
+import { memoryViews } from "@/server/memories/views";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { FakePear, holdGroup, MEMBER_ROLE } from "./fakeGroup";
 import { fakeXrpc } from "./fakeXrpc";
