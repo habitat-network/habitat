@@ -727,22 +727,39 @@ func (o *OAuthServer) continueToConsent(
 		return
 	}
 
+	if !o.saveLoginProof(ctx, w, r, cookie, requestKey, proof) {
+		return
+	}
+	http.Redirect(w, r, consentPath, http.StatusSeeOther)
+	o.metrics.callbackSuccess()
+}
+
+// saveLoginProof stores proof and the request requestKey names in cookie and
+// saves it, for the consent page to act on. It returns false once it has
+// written an error response.
+func (o *OAuthServer) saveLoginProof(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	cookie *sessions.Session,
+	requestKey string,
+	proof loginProof,
+) bool {
 	// Consent must use this request and the account just authenticated, not an
 	// account provided in the consent URL or a later parallel sign-in.
 	raw, err := json.Marshal(proof)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, err)
-		return
+		return false
 	}
 	cookie.Values[requestKeyCookie] = requestKey
 	cookie.Values[loginProofCookie] = string(raw)
 	if err := cookie.Save(r, w); err != nil {
 		o.metrics.callbackErr(ctx, err, "save_cookie")
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-		return
+		return false
 	}
-	http.Redirect(w, r, consentPath, http.StatusSeeOther)
-	o.metrics.callbackSuccess()
+	return true
 }
 
 // issuerFor returns the "iss" this server should identify itself as for an
