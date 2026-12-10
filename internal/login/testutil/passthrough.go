@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 
 	"github.com/habitat-network/habitat/internal/login"
@@ -20,6 +21,12 @@ type PassthroughProvider struct {
 	LoginID     string
 	RedirectURI string
 	Server      *httptest.Server
+	// SignedOut lists login IDs for which SignedIn reports false.
+	SignedOut map[string]bool
+	// SignedInErr, if set, is the error SignedIn returns.
+	SignedInErr error
+	// AuthorizeCalls counts calls to Authorize.
+	AuthorizeCalls atomic.Int64
 }
 
 // NewPassthroughProvider creates a PassthroughProvider with an httptest server
@@ -51,6 +58,7 @@ func (p *PassthroughProvider) Authorize(
 	ctx context.Context,
 	loginHint string,
 ) (redirectURI string, state string, providerStateKey string, err error) {
+	p.AuthorizeCalls.Add(1)
 	if p.LoginID == "" {
 		p.LoginID = loginHint
 	}
@@ -64,6 +72,13 @@ func (p *PassthroughProvider) Exchange(
 	providerStateKey string,
 ) (loginID string, profile login.Profile, err error) {
 	return p.LoginID, login.Profile{}, nil
+}
+
+func (p *PassthroughProvider) SignedIn(_ context.Context, loginID string) (bool, error) {
+	if p.SignedInErr != nil {
+		return false, p.SignedInErr
+	}
+	return !p.SignedOut[loginID], nil
 }
 
 var _ login.Provider = (*PassthroughProvider)(nil)

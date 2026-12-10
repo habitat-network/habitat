@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/usersession"
 	"github.com/ory/fosite"
 )
 
@@ -215,10 +217,15 @@ func validateRedirectURI(raw string) error {
 // HandleMCPAuthorize validates the client's authorization request — PKCE and
 // scope are enforced by the shared fosite config (see NewOAuthServer), only
 // the "resource" parameter (RFC 8707) is MCP-specific: it is required, and
-// must name an org's endpoint (see resolveMCPOrg) — and redirects the
-// browser to the pear-pages handle prompt (MCPAuthorizePagePath), storing the
-// pending request under the same request-key cookie HandleAuthorize uses so
-// the shared HandleCallback can pick it up once the user signs in. That page
+// must name an org's endpoint (see resolveMCPOrg) — and stores the pending
+// request under the same request-key cookie HandleAuthorize uses so the
+// shared HandleCallback can pick it up once the user signs in.
+//
+// When the browser's pear session may sign the request in (see
+// mcpSessionAccount: the request names no account or the session's, and does
+// not ask for the account prompt), it skips the handle prompt and the
+// provider login and redirects straight to the consent page. Otherwise it
+// redirects to the pear-pages handle prompt (MCPAuthorizePagePath), which
 // POSTs the entered handle back to HandleMCPAuthorizeSubmit.
 func (o *OAuthServer) HandleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -265,7 +272,8 @@ func (o *OAuthServer) HandleMCPAuthorize(w http.ResponseWriter, r *http.Request)
 		)
 		return
 	}
-	ar.SetSession(newSession())
+	sess := newSession()
+	ar.SetSession(sess)
 	requestKey, err := randomToken(24)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("generate request id: %w", err))
@@ -278,6 +286,10 @@ func (o *OAuthServer) HandleMCPAuthorize(w http.ResponseWriter, r *http.Request)
 	session.Values[requestKeyCookie] = requestKey
 	if err := session.Save(r, w); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
+		return
+	}
+	if did, ok := o.mcpSessionAccount(ctx, w, r, ar, sess, requestKey); ok {
+		o.continueWithSession(ctx, w, r, session, requestKey, did)
 		return
 	}
 	clientName := ""
@@ -306,21 +318,28 @@ type mcpAuthorizeSubmitRequest struct {
 }
 
 // HandleMCPAuthorizeSubmit resolves the handle submitted from
-// MCPAuthorizePagePath to a DID and starts that DID's sign-in through
-// o.loginRouter — the same routing HandleAuthorize uses, so an MCP client
-// signs a user in exactly the way the org they belong to requires (PDS,
-// Google, or password). The pending request is found via the request-key
-// cookie HandleMCPAuthorize set; the provider's opaque flow state is stashed
-// back into that same cookie for the shared HandleCallback to pick up once
-// the login completes.
+// MCPAuthorizePagePath to a DID and answers {"redirect": ...} with where the
+// page sends the browser next. When the browser's pear session is for that
+// account and may stand in for its login (see submittedSessionAccount), that
+// is the consent page, with no provider login. Otherwise it starts that DID's
+// sign-in through o.loginRouter — the same routing HandleAuthorize uses, so
+// an MCP client signs a user in exactly the way the org they belong to
+// requires (PDS, Google, or password) — and the redirect is the provider's.
+// The pending request is found via the request-key cookie HandleMCPAuthorize
+// set; the provider's opaque flow state is stashed back into that same cookie
+// for the shared HandleCallback to pick up once the login completes. A
+// request another origin's page sends is refused (see refuseCrossOrigin).
 func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if o.refuseCrossOrigin(w, r) {
+		return
+	}
 	session, err := o.sessionStore.Get(r, sessionName)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get cookie: %w", err))
 		return
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
+	requestKey := pendingRequestKey(session)
 	if _, err := o.storage.GetPARSession(ctx, requestKey); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "unknown or expired authorization request", err)
 		return
@@ -349,6 +368,18 @@ func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	if o.submittedSessionAccount(ctx, w, r, requestKey, did) {
+		if !o.saveLoginProof(ctx, w, r, session, requestKey, loginProof{
+			RequestKey: requestKey,
+			Subject:    did,
+		}) {
+			return
+		}
+		o.metrics.authorizeSuccess(ctx)
+		httpx.WriteJSON(ctx, w, http.StatusOK, map[string]string{"redirect": consentPath})
+		return
+	}
+
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
 	if err != nil {
 		httpx.WriteError(
@@ -368,6 +399,71 @@ func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Re
 		return
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK, map[string]string{"redirect": redirect})
+}
+
+// mcpSessionAccount returns the account of the browser's user session when
+// it may sign in the MCP authorization request ar, stored under requestKey
+// with session sess, without the handle prompt: the request names no account
+// in its login_hint or names the session's, and sessionFor accepts the
+// session. The request's stored subject is then set to that account. ok is
+// false in every other case, including any failure, and the request takes
+// the handle prompt as it would without a session.
+func (o *OAuthServer) mcpSessionAccount(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	ar fosite.AuthorizeRequester,
+	sess *session,
+	requestKey string,
+) (did syntax.DID, ok bool) {
+	// Without a session to use, don't resolve the hint: that is a lookup,
+	// and for a work email may provision an identity.
+	if _, err := r.Cookie(usersession.CookieName); err != nil || asksForAccount(ar) {
+		return "", false
+	}
+	var hinted syntax.DID
+	if hint := r.Form.Get("login_hint"); hint != "" {
+		resolved, err := o.resolveLoginHint(ctx, hint)
+		if err != nil || resolved == "" {
+			return "", false
+		}
+		hinted = resolved
+		// Only in memory, so that sessionFor leaves a session for another
+		// account alone; the stored request is set once an account is chosen.
+		sess.SetSubject(hinted.String())
+	}
+	did, ok = o.sessionFor(ctx, w, r, ar, o.loginRouter.SignedIn)
+	if !ok || (hinted != "" && did != hinted) {
+		return "", false
+	}
+	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
+		slog.WarnContext(ctx, "failed to set request subject from session", "err", err)
+		return "", false
+	}
+	return did, true
+}
+
+// submittedSessionAccount reports whether the browser's user session may
+// stand in for the provider login of did, the account submitted at the handle
+// prompt for the request requestKey names, whose stored subject is already
+// did. It is false in every other case, including any failure.
+func (o *OAuthServer) submittedSessionAccount(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	requestKey string,
+	did syntax.DID,
+) bool {
+	requester, err := o.storage.GetPARSession(ctx, requestKey)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to get request", "err", err)
+		return false
+	}
+	if requester.GetSession().GetSubject() != did.String() {
+		return false
+	}
+	sessionDID, ok := o.sessionFor(ctx, w, r, requester, o.loginRouter.SignedIn)
+	return ok && sessionDID == did
 }
 
 func writeMCPOAuthError(ctx context.Context, w http.ResponseWriter, code, description string) {

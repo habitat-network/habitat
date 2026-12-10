@@ -27,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/usersession"
 )
 
 // The dummy directory resolves every handle to this DID.
@@ -99,6 +100,9 @@ type createGroupRun struct {
 	// sign in, if they were.
 	groupsAtSignIn int
 	signedIn       bool
+	// sessionCookie is the habitat_session cookie the browser ended with,
+	// if any.
+	sessionCookie *http.Cookie
 }
 
 // createGroupPage is what GET /oauth/create-group describes.
@@ -126,9 +130,14 @@ func (p signInRecorder) Authorize(
 
 // runCreateGroup drives an authorization request with prompt=create, and
 // loginHint on its authorize URL if not empty, through the create-group
-// page, which submits form.
+// page, which submits form. Each of adjust is applied to the OAuthServer
+// before the request starts.
 func runCreateGroup(
-	t *testing.T, creator *fakeCreator, loginHint string, form url.Values,
+	t *testing.T,
+	creator *fakeCreator,
+	loginHint string,
+	form url.Values,
+	adjust ...func(*OAuthServer),
 ) createGroupRun {
 	t.Helper()
 	secret, err := encrypt.GenerateKey()
@@ -150,8 +159,12 @@ func runCreateGroup(
 		creator,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
+	for _, f := range adjust {
+		f(oauthServer)
+	}
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -244,6 +257,7 @@ func runCreateGroup(
 	run.status = res.StatusCode
 	run.body = string(body)
 	run.server = oauthServer
+	run.sessionCookie = jarSession(t, server.Client(), server.URL)
 	return *run
 }
 
@@ -285,6 +299,23 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		subject, ok := caller.Subject()
 		require.True(t, ok)
 		require.Equal(t, testGroup, subject)
+
+		// The browser's pear session is the creator's, not the new group's.
+		require.NotNil(t, run.sessionCookie)
+		userSession, ok := readSession(t, run.server, run.sessionCookie.Value)
+		require.True(t, ok)
+		require.Equal(t, testCreator, userSession.DID)
+	})
+
+	t.Run("creates the group without a session when one can't start", func(t *testing.T) {
+		creator := &fakeCreator{}
+		run := runCreateGroup(t, creator, "", form, func(o *OAuthServer) {
+			o.userSessions = failingStart{UserSessions: o.userSessions}
+		})
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		require.Len(t, creator.created, 1)
+		require.NotEmpty(t, run.token, "the client should still get its token")
+		require.Nil(t, run.sessionCookie)
 	})
 
 	t.Run("creates the group only after the creator signs in", func(t *testing.T) {

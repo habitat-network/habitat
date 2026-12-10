@@ -54,3 +54,8 @@ func (p *passthroughProvider) Exchange(
 ) (string, Profile, error) {
 	return query.Get("login_hint"), Profile{}, nil
 }
+
+// SignedIn is always true: the passthrough provider has nothing to lose.
+func (p *passthroughProvider) SignedIn(_ context.Context, _ string) (bool, error) {
+	return true, nil
+}

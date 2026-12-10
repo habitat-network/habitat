@@ -2,9 +2,11 @@ package login
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 )
 
@@ -46,4 +48,21 @@ func (p *pdsProvider) Exchange(
 		return "", Profile{}, fmt.Errorf("process pds callback: %w", err)
 	}
 	return sess.AccountDID.String(), Profile{}, nil
+}
+
+// SignedIn reports whether the OAuth store holds a session for the DID in
+// loginID. Presence only: the session's tokens are not checked or refreshed.
+func (p *pdsProvider) SignedIn(ctx context.Context, loginID string) (bool, error) {
+	did, err := syntax.ParseDID(loginID)
+	if err != nil {
+		return false, fmt.Errorf("parse login id as did: %w", err)
+	}
+	// The store keeps one session per DID and ignores the session ID.
+	if _, err := p.app.Store.GetSession(ctx, did, ""); err != nil {
+		if errors.Is(err, pdsoauth.ErrSessionNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get pds session: %w", err)
+	}
+	return true, nil
 }

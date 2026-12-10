@@ -38,6 +38,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/usersession"
 )
 
 // newTestGroup creates an org.atgrp group with creator as its admin, backed
@@ -70,6 +71,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 			nil,
 			nil,
 			"",
+			usersession.New(keyval_testutil.New(t)),
 		)
 		require.Error(t, err)
 	})
@@ -95,6 +97,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 
@@ -198,6 +201,7 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 
@@ -311,6 +315,7 @@ func TestOAuthServerE2E(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err, "failed to setup oauth server")
 
@@ -485,6 +490,7 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err, "failed to setup oauth server")
 
@@ -709,6 +715,7 @@ func TestValidate(t *testing.T) {
 			nil,
 			nil,
 			"",
+			usersession.New(keyval_testutil.New(t)),
 		)
 		require.NoError(t, srvErr)
 		return s, p
@@ -827,6 +834,7 @@ func TestValidateWithScopeChecking(t *testing.T) {
 			nil,
 			nil,
 			"",
+			usersession.New(keyval_testutil.New(t)),
 		)
 		require.NoError(t, srvErr)
 		return s, p
@@ -934,6 +942,7 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 
@@ -1108,6 +1117,7 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 
@@ -1240,6 +1250,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 
@@ -1419,6 +1430,7 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 
@@ -1523,6 +1535,7 @@ func TestListConnectedAppsSkipsUnresolvableClients(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 
@@ -1570,6 +1583,10 @@ type statefulProvider struct {
 	redirectBase string
 	redirectURI  string
 	loginID      string
+}
+
+func (p *statefulProvider) SignedIn(_ context.Context, _ string) (bool, error) {
+	return true, nil
 }
 
 func (p *statefulProvider) Authorize(
@@ -1624,6 +1641,7 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 

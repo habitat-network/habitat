@@ -36,6 +36,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
+	"github.com/habitat-network/habitat/internal/usersession"
 )
 
 // App holds pear's stores and services.
@@ -72,8 +73,12 @@ type App struct {
 	SpacesStore   *spaces.Store
 	EmailResolver *habitat_identity.EmailResolver
 	OAuthServer   *oauthserver.OAuthServer
-	ServiceAuth   *authn.AtprotoServiceAuthMethod
-	PermStore     perms.Store
+	// UserSessions is pear's own browser session, which OAuthServer starts
+	// on sign-in and ends on forget-login. Nothing reads it here yet: it is
+	// exposed for the upcoming memory share page.
+	UserSessions *usersession.Manager
+	ServiceAuth  *authn.AtprotoServiceAuthMethod
+	PermStore    perms.Store
 	// Enforcer decides access to every space under the space's policy.
 	Enforcer  *spacepolicy.Enforcer
 	Validator authn.RequestValidator
@@ -140,6 +145,7 @@ func New(
 	spacesStore *spaces.Store,
 	emailResolver *habitat_identity.EmailResolver,
 	oauthServer *oauthserver.OAuthServer,
+	userSessions *usersession.Manager,
 	serviceAuth *authn.AtprotoServiceAuthMethod,
 	permStore perms.Store,
 	enforcer *spacepolicy.Enforcer,
@@ -184,6 +190,7 @@ func New(
 		SpacesStore:           spacesStore,
 		EmailResolver:         emailResolver,
 		OAuthServer:           oauthServer,
+		UserSessions:          userSessions,
 		ServiceAuth:           serviceAuth,
 		PermStore:             permStore,
 		Enforcer:              enforcer,

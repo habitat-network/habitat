@@ -187,3 +187,47 @@ func TestVerifyGoogleIDToken(t *testing.T) {
 		require.Contains(t, err.Error(), "unexpected id token issuer")
 	})
 }
+
+func TestGoogleSignedIn(t *testing.T) {
+	clientID := "test-client-id.apps.googleusercontent.com"
+	p, err := NewGoogleProvider(
+		clientID,
+		"test-secret",
+		"https://example.com/callback",
+		keyval_testutil.NewEncrypted(t),
+		keyval_testutil.New(t),
+	)
+	require.NoError(t, err)
+
+	idToken := makeIDToken(t, defaultTestClaims(clientID, "user@gmail.com"))
+	tokenServer := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "at",
+				"expires_in":   3600,
+				"token_type":   "Bearer",
+				"id_token":     idToken,
+			}))
+		}),
+	)
+	defer tokenServer.Close()
+	gp := p.(*googleProvider)
+	gp.oauthCfg.Endpoint.TokenURL = tokenServer.URL
+
+	signedIn, err := p.SignedIn(t.Context(), "user@gmail.com")
+	require.NoError(t, err)
+	require.False(t, signedIn)
+
+	_, _, key, err := p.Authorize(t.Context(), "")
+	require.NoError(t, err)
+	var gs googleProviderState
+	require.NoError(t, gp.kv.Get(t.Context(), key, &gs))
+	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, tokenServer.Client())
+	_, _, err = p.Exchange(ctx, url.Values{"code": {"c"}, "state": {gs.State}}, key)
+	require.NoError(t, err)
+
+	signedIn, err = p.SignedIn(t.Context(), "user@gmail.com")
+	require.NoError(t, err)
+	require.True(t, signedIn)
+}

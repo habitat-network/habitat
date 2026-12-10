@@ -11,6 +11,7 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/usersession"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
 )
@@ -46,6 +47,7 @@ func TestNormalizeLoopbackRedirect(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 

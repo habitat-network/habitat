@@ -26,6 +26,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	"github.com/habitat-network/habitat/internal/usersession"
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
@@ -57,6 +58,7 @@ func TestValidator(t *testing.T) {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 

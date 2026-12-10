@@ -55,6 +55,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
+	"github.com/habitat-network/habitat/internal/usersession"
 )
 
 // searchIndexName names the Meilisearch index of space records; their
@@ -315,6 +316,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	groups := atgrp.NewStore(database, spacesStore)
 	loginRouter.Groups = groups
 
+	userSessions := usersession.New(kv.Namespace("user_session"))
 	oauthServer, err := oauthserver.NewOAuthServer(
 		oauthSecret,
 		loginRouter,
@@ -331,6 +333,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		atgrp.NewProvisioner(database, spacesStore, hive),
 		emailResolver,
 		oauthserver.CookieDomain(cmd.String(fLoginHintCookieDomain)),
+		userSessions,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup oauth server: %w", err)
@@ -505,6 +508,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		spacesStore,
 		emailResolver,
 		oauthServer,
+		userSessions,
 		serviceAuth,
 		permStore,
 		enforcer,

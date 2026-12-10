@@ -80,6 +80,9 @@ test.describe("MCP scopes", () => {
       page,
       account,
       org,
+      // judy signed in earlier in this browser, so her pear session takes
+      // her straight to consent, with no handle prompt or PDS sign-in.
+      expectSession: true,
       consent: async (p) => {
         await p.getByRole("button", { name: "Authorize" }).click();
       },

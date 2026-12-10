@@ -33,6 +33,7 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		nil, // spaces store
 		nil, // email resolver
 		nil, // oauth server
+		nil, // user sessions
 		nil, // service auth
 		nil, // perm store
 		nil, // enforcer

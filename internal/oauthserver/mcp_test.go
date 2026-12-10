@@ -19,6 +19,7 @@ import (
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
+	"github.com/habitat-network/habitat/internal/usersession"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -74,6 +75,7 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		nil,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 	servers := newFakeConnectedServers()
@@ -440,7 +442,7 @@ func (ts *mcpTestServer) pendingRequest(t *testing.T) (string, fosite.AuthorizeR
 	}
 	cookie, err := ts.sessionStore.Get(r, sessionName)
 	require.NoError(t, err)
-	key, _ := cookie.Values[requestKeyCookie].(string)
+	key := pendingRequestKey(cookie)
 	require.NotEmpty(t, key)
 	requester, err := ts.storage.GetPARSession(t.Context(), key)
 	require.NoError(t, err)
