@@ -14,7 +14,13 @@ import { PEAR_ORIGIN } from "../harness/pear";
 test.describe("MCP scopes", () => {
   test.describe.configure({ mode: "serial" });
 
-  const HABITAT_TOOLS = ["call_tool", "get_blob", "get_context", "get_record"];
+  const HABITAT_TOOLS = [
+    "call_tool",
+    "create_memory",
+    "get_blob",
+    "get_context",
+    "get_record",
+  ];
   let org: string;
   let picked: McpSession;
 
