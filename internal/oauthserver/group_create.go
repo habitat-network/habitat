@@ -119,6 +119,17 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPost:
+		if o.refuseCrossOrigin(w, r) {
+			return
+		}
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	session, err := o.sessionStore.Get(r, sessionName)
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
@@ -152,11 +163,6 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		httpx.WriteJSON(ctx, w, http.StatusOK, out)
-		return
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, POST")
-		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	form := createGroupForm{

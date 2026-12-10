@@ -1534,6 +1534,11 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	// The client named the member signing in: that's who signs in.
 	memberID := loadSignInHint(session).DID
 	if memberID == "" {

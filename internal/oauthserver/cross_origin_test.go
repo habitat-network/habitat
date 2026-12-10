@@ -2,6 +2,7 @@ package oauthserver
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -87,4 +88,61 @@ func TestStateChangingEndpointsRefuseCrossSitePosts(t *testing.T) {
 
 	_, ok := readSession(t, oauthServer, alice.Value)
 	require.True(t, ok, "a cross-site forget-login must not end the session")
+}
+
+// TestOpensocialRefusesHead: HEAD is a safe method that cross-origin checks
+// let through, so it must not run the sign-in a POST does.
+func TestOpensocialRefusesHead(t *testing.T) {
+	oauthServer, server, client, pds := orgSignInTest(t, "did:plc:alice")
+	calls := pds.AuthorizeCalls.Load()
+
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodHead,
+		server.URL+"/oauth/opensocial?handle=did:plc:alice",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
+	require.Empty(t, resp.Header.Get("Location"))
+	require.Equal(t, calls, pds.AuthorizeCalls.Load(), "the provider should not be asked")
+	r := httptest.NewRequest(http.MethodGet, server.URL, http.NoBody)
+	u, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	for _, c := range client.Jar.Cookies(u) {
+		r.AddCookie(c)
+	}
+	cookie, err := oauthServer.sessionStore.Get(r, sessionName)
+	require.NoError(t, err)
+	require.NotContains(t, cookie.Values, loginProofCookie, "no login proof may be written")
+}
+
+// TestCreateGroupRefusesCrossSitePost: the create-group form can't be
+// submitted from another site's page.
+func TestCreateGroupRefusesCrossSitePost(t *testing.T) {
+	oauthServer, _, _, pds := newSessionTestServer(t)
+	creator := &fakeCreator{}
+	oauthServer.groupCreator = creator
+	form := url.Values{
+		"handle": {"gardeners"}, "displayName": {"Gardeners"}, "creator": {"alice.example.com"},
+	}
+	r := httptest.NewRequest(
+		http.MethodPost, "/oauth/create-group", strings.NewReader(form.Encode()),
+	)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "https://evil.example")
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+
+	oauthServer.HandleCreateGroup(rec, r)
+
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Zero(t, pds.AuthorizeCalls.Load())
+	require.Empty(t, creator.created)
 }
