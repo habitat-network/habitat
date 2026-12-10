@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -207,6 +208,60 @@ func TestMCPGrantReadPerRequest(t *testing.T) {
 	require.NotContains(t, narrow, "github:echo")
 	require.NotContains(t, narrow, "slack:ping")
 	require.Contains(t, narrow, "get_record")
+}
+
+// sendOnSession POSTs a tools/list on the MCP session sessionID to the
+// endpoint of org, presenting token, and returns the response's status and
+// body.
+func sendOnSession(
+	t *testing.T, serverURL string, org syntax.DID, session *mcp.ClientSession, token string,
+) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(
+		t.Context(), http.MethodPost, serverURL+Path+"/"+org.String(),
+		strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}`),
+	)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Mcp-Session-Id", session.ID())
+	req.Header.Set("Mcp-Protocol-Version", session.InitializeResult().ProtocolVersion)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(body)
+}
+
+// An MCP session belongs to the org it was opened at: its ID used at another
+// org's endpoint is refused, whether the token is bound to that org or to
+// none.
+func TestMCPEndpointRefusesSessionFromAnotherOrg(t *testing.T) {
+	ctx := t.Context()
+	caller := syntax.DID("did:plc:caller")
+	tokens := fakeTokens{sessions: map[string]authn.MCPSession{
+		"ours":   boundSession(caller, testOrg, "mcp_tool:*"),
+		"theirs": boundSession(caller, otherOrg, "mcp_tool:*"),
+	}}
+	httpServer := newSessionTestServer(t, tokens, nil)
+
+	session, err := connectAs(t, ctx, httpServer.URL, "ours")
+	require.NoError(t, err)
+	defer func() { _ = session.Close() }()
+
+	status, body := sendOnSession(t, httpServer.URL, testOrg, session, "ours")
+	require.Equal(t, http.StatusOK, status, body)
+	require.Contains(t, body, "get_record")
+
+	for _, token := range []string{"theirs", caller.String()} {
+		status, body := sendOnSession(t, httpServer.URL, otherOrg, session, token)
+		require.NotContains(t, body, "get_record", token)
+		if status == http.StatusOK {
+			require.Contains(t, body, `"error"`, token)
+		}
+	}
 }
 
 func TestSessionOfReadsTheVerifiedSession(t *testing.T) {

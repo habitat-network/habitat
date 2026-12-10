@@ -18,6 +18,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
@@ -169,6 +170,8 @@ func New(
 			mergeConnectedResourcesMiddleware(connectedServers, org),
 			proxyConnectedResourcesMiddleware(connectedServers, org),
 		)
+		// Added last, so it runs before every other middleware.
+		mcpServer.AddReceivingMiddleware(sameOrgMiddleware(org))
 		return mcpServer
 	}
 
@@ -275,6 +278,10 @@ func boundToOrg(
 			http.NotFound(w, r)
 			return
 		}
+		// The org the path names, for sameOrgMiddleware. Set here, after any
+		// value the client sent is overwritten, so only this handler names it.
+		r = r.Clone(ctx)
+		r.Header.Set(pathOrgHeader, ident.DID.String())
 		if session.Org != "" && session.Org != ident.DID {
 			w.Header().Set("WWW-Authenticate", fmt.Sprintf(
 				"Bearer error=%q, resource_metadata=%q", "invalid_token", metadataURL,
@@ -284,6 +291,42 @@ func boundToOrg(
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// pathOrgHeader carries the DID of the org a request's path names from
+// boundToOrg to sameOrgMiddleware. go-sdk hands a method handler the request's
+// headers but not its URL.
+const pathOrgHeader = "Habitat-Mcp-Path-Org"
+
+// errOtherOrgSession refuses a request on an MCP session opened at another
+// org's endpoint.
+var errOtherOrgSession = &jsonrpc.Error{
+	Code:    jsonrpc.CodeInvalidRequest,
+	Message: "the MCP session was opened at another org's endpoint",
+}
+
+// sameOrgMiddleware refuses every request on an MCP server for org that did
+// not come through org's own endpoint, or whose token is bound to another
+// org. go-sdk finds an existing MCP session by its ID alone, whatever the
+// path, so without this a session opened at one org's endpoint could be used
+// through another's.
+func sameOrgMiddleware(org syntax.DID) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			extra := req.GetExtra()
+			if extra == nil || extra.Header.Get(pathOrgHeader) != org.String() {
+				return nil, errOtherOrgSession
+			}
+			session, err := sessionOf(req)
+			if err != nil {
+				return nil, err
+			}
+			if session.Org != "" && session.Org != org {
+				return nil, errOtherOrgSession
+			}
+			return next(ctx, method, req)
+		}
+	}
 }
 
 // Handler serves the per-org MCP endpoints. Mount it at the prefix Path.

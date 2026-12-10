@@ -110,10 +110,12 @@ const testOrg = syntax.DID("did:plc:org")
 // testOrgHandle is a handle that resolves to testOrg in newTestDirectory.
 const testOrgHandle = syntax.Handle("org.example.com")
 
-// newTestDirectory returns an identity directory knowing testOrg by DID and handle.
+// newTestDirectory returns an identity directory knowing testOrg and
+// otherOrg by DID and handle.
 func newTestDirectory() identity.Directory {
 	dir := identity.NewMockDirectory()
 	dir.Insert(identity.Identity{DID: testOrg, Handle: testOrgHandle})
+	dir.Insert(identity.Identity{DID: otherOrg, Handle: "other.example.com"})
 	return dir
 }
 

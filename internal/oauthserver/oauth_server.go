@@ -1064,10 +1064,11 @@ func WithAccess(access *authn.Access) utils.Opt[OAuthServer] {
 // VerifyMCPToken verifies an access token presented to an org's MCP endpoint
 // and returns its session:
 //
-//   - a token issued to an MCP client is bound to the org of its audience and
-//     acts as its subject;
-//   - a group session is bound to its group and uses the connected servers of
-//     the member who authorized it;
+//   - a group session, from any client, is bound to its group and uses the
+//     connected servers of the member who authorized it; one issued to an MCP
+//     client must have its group as its audience's org;
+//   - any other token issued to an MCP client is bound to the org of its
+//     audience and acts as its subject;
 //   - a person's own session from any other client is bound to no org.
 //
 // Every session's caller is held to the token's scopes. A token that fails
@@ -1093,15 +1094,23 @@ func (o *OAuthServer) mcpSession(
 		Grant:  scope.GrantedMCP(cred.Scopes),
 		Scopes: cred.Scopes,
 	}
-	if org, err := o.mcpOrgOf(cred.Audience); err == nil {
-		session.Org = org
-		session.Caller = o.access.ScopedAccount(cred.Subject, scopes)
-		return session, nil
-	}
+	org, audienceErr := o.mcpOrgOf(cred.Audience)
 	if cred.Authorizer != "" {
+		// A group session, from any client, is bound to its group. An MCP
+		// client's must also have been granted for that group's endpoint.
+		if audienceErr == nil && org != cred.Subject {
+			return authn.MCPSession{}, fmt.Errorf(
+				"%w: the group session's audience names another org", authn.ErrInvalidToken,
+			)
+		}
 		session.Actor = cred.Authorizer
 		session.Org = cred.Subject
 		session.Caller = o.access.GroupSession(cred.Subject, cred.Authorizer, scopes)
+		return session, nil
+	}
+	if audienceErr == nil {
+		session.Org = org
+		session.Caller = o.access.ScopedAccount(cred.Subject, scopes)
 		return session, nil
 	}
 	// Only a client registered through MCP dynamic registration is granted an

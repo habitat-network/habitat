@@ -19,6 +19,19 @@ func (ts *mcpTestServer) mintMCPToken(
 	t *testing.T, clientID string, withAudience bool, scopes ...string,
 ) string {
 	t.Helper()
+	return ts.mintMCPSessionToken(t, clientID, mcpTestDID, "", withAudience, scopes...)
+}
+
+// mintMCPSessionToken is mintMCPToken for subject's session, which
+// authorizer authorized when it is a group session.
+func (ts *mcpTestServer) mintMCPSessionToken(
+	t *testing.T,
+	clientID string,
+	subject, authorizer syntax.DID,
+	withAudience bool,
+	scopes ...string,
+) string {
+	t.Helper()
 	ts.startAuthorize(t, clientID)
 	key, pending := ts.pendingRequest(t)
 	record := requestRecordFrom(pending)
@@ -31,10 +44,11 @@ func (ts *mcpTestServer) mintMCPToken(
 		requester.GrantScope(s)
 	}
 	resp, err := ts.provider.NewAuthorizeResponse(t.Context(), requester, &session{
-		Subject:  mcpTestDID,
-		ClientID: clientID,
-		Scopes:   scopes,
-		Audience: requester.GetGrantedAudience(),
+		Subject:    subject.String(),
+		Authorizer: authorizer.String(),
+		ClientID:   clientID,
+		Scopes:     scopes,
+		Audience:   requester.GetGrantedAudience(),
 	})
 	require.NoError(t, err)
 	require.NoError(t, ts.storage.DeletePARSession(t.Context(), key))
@@ -61,6 +75,31 @@ func TestVerifyMCPTokenBindsMCPClientTokenToItsOrg(t *testing.T) {
 	require.False(t, session.Grant.AllowsTool("slack", "post"))
 	require.Equal(t,
 		access.ScopedAccount(mcpTestDID, scope.Granted(raws, mcpTestDID)), session.Caller)
+}
+
+// An MCP client authorized as a group's session is the group session: bound
+// to its group, which must be the org of its audience, and acting through its
+// authorizer's connected servers.
+func TestVerifyMCPTokenMCPClientGroupSession(t *testing.T) {
+	ts := setupMCPTest(t)
+	access := authn.NewAccess(nil, nil, nil)
+	WithAccess(access)(ts.OAuthServer)
+	clientID := ts.register(t)
+	raws := []string{"mcp", "mcp_tool:*"}
+
+	token := ts.mintMCPSessionToken(t, clientID, mcpTestOrgDID, testMember, true, raws...)
+	session, err := ts.VerifyMCPToken(t.Context(), token)
+	require.NoError(t, err)
+	require.Equal(t, syntax.DID(mcpTestOrgDID), session.Org)
+	require.Equal(t, testMember, session.Actor)
+	require.Equal(t,
+		access.GroupSession(mcpTestOrgDID, testMember, scope.Granted(raws, mcpTestOrgDID)),
+		session.Caller)
+
+	// A group session whose audience names another org is refused.
+	token = ts.mintMCPSessionToken(t, clientID, testGroup, testMember, true, raws...)
+	_, err = ts.VerifyMCPToken(t.Context(), token)
+	require.ErrorIs(t, err, authn.ErrInvalidToken)
 }
 
 func TestVerifyMCPTokenRefusesUnboundMCPToken(t *testing.T) {
