@@ -240,6 +240,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc("/oauth/authorize", app.OAuthServer.HandleAuthorize)
 	mux.HandleFunc("/oauth/par", app.OAuthServer.HandlePAR)
 	mux.HandleFunc("/oauth/consent", app.OAuthServer.HandleConsent)
+	mux.HandleFunc(oauthserver.MCPConsentToolsPath, app.OAuthServer.HandleMCPConsentTools)
 	mux.HandleFunc("/oauth/opensocial", app.OAuthServer.HandleOpensocial)
 	mux.HandleFunc("/oauth/create-group", app.OAuthServer.HandleCreateGroup)
 	mux.HandleFunc("/oauth/token", app.OAuthServer.HandleToken)

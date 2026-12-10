@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -158,6 +159,10 @@ type OAuthServer struct {
 	// loginHint remembers who last signed in, so a later authorize request
 	// without a login hint can skip the handle prompt (see HandleAuthorize).
 	loginHint *loginHintCookie
+
+	// connectedServers lists members' connected MCP servers for an MCP
+	// client's consent; nil when there are none (see WithConnectedServers).
+	connectedServers ConnectedServers
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -641,15 +646,18 @@ func (o *OAuthServer) continueToConsent(
 	proof loginProof,
 ) {
 	// Nothing for the user to approve: finish the flow immediately instead of
-	// bouncing through the consent page.
-	if len(requester.GetRequestedScopes()) == 0 {
+	// bouncing through the consent page. An MCP client always asks for nothing
+	// but chooses its connected servers there.
+	_, isMCP := requester.GetClient().(*dynamicClient)
+	if len(requester.GetRequestedScopes()) == 0 && !isMCP {
 		if err := cookie.Save(r, w); err != nil {
 			o.metrics.callbackErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
 			return
 		}
 		o.finishAuthorize(
-			ctx, w, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+			ctx, w, requestKey, requester, proof.Authorizer,
+			o.issuerFor(requester.GetClient()), nil,
 		)
 		return
 	}
@@ -769,6 +777,47 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	o.provider.WriteAccessResponse(ctx, w, req, resp)
 }
 
+// pendingConsent is the authorization request a consent call acts on, and
+// the sign-in that proved who may approve it.
+type pendingConsent struct {
+	requestKey string
+	requester  fosite.AuthorizeRequester
+	proof      loginProof
+}
+
+// loadPendingConsent finds the authorization request the request-key and
+// login-proof cookies name, checking the sign-in still matches it. Otherwise
+// it writes the error and returns false.
+func (o *OAuthServer) loadPendingConsent(
+	w http.ResponseWriter, r *http.Request,
+) (pendingConsent, bool) {
+	ctx := r.Context()
+	session, err := o.sessionStore.Get(r, sessionName)
+	if err != nil {
+		o.metrics.callbackErr(ctx, err, "get_cookie")
+		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
+		return pendingConsent{}, false
+	}
+	requestKey, _ := session.Values[requestKeyCookie].(string)
+	raw, _ := session.Values[loginProofCookie].(string)
+	var proof loginProof
+	if json.Unmarshal([]byte(raw), &proof) != nil || proof.RequestKey != requestKey ||
+		proof.Subject == "" {
+		httpx.WriteUnauthorized(ctx, w, "complete sign-in before approving access", nil)
+		return pendingConsent{}, false
+	}
+	requester, err := o.storage.GetPARSession(ctx, requestKey)
+	if err != nil || requester.GetSession().GetSubject() != proof.Subject.String() {
+		httpx.WriteInvalidRequest(ctx, w, "login no longer matches the authorization request", nil)
+		return pendingConsent{}, false
+	}
+	if proof.Authorizer != "" &&
+		!o.requireGroupAuthorizer(ctx, w, proof.Subject, proof.Authorizer) {
+		return pendingConsent{}, false
+	}
+	return pendingConsent{requestKey: requestKey, requester: requester, proof: proof}, true
+}
+
 // HandleConsent serves the pending authorization request's details on GET
 // and processes the user's approval of the requested OAuth scopes on POST.
 // Both retrieve the stored authorization request via the request_key held in
@@ -777,6 +826,11 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 //  1. Grants all requested scopes
 //  2. Creates and writes the OAuth authorization response, redirecting the
 //     user agent back to the client application with an authorization code.
+//
+// For an MCP client, the GET also names the org and lists the user's
+// connected servers there, and the POST carries the mcp_* scopes the user
+// chose as repeated "scope" form fields (see chosenMCPScopes); none chosen
+// grants none.
 func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
@@ -785,39 +839,22 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := o.sessionStore.Get(r, sessionName)
-	if err != nil {
-		o.metrics.callbackErr(ctx, err, "get_cookie")
-		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
+	pending, ok := o.loadPendingConsent(w, r)
+	if !ok {
 		return
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
-	raw, _ := session.Values[loginProofCookie].(string)
-	var proof loginProof
-	if json.Unmarshal([]byte(raw), &proof) != nil || proof.RequestKey != requestKey ||
-		proof.Subject == "" {
-		httpx.WriteUnauthorized(ctx, w, "complete sign-in before approving access", nil)
-		return
-	}
-	requester, err := o.storage.GetPARSession(ctx, requestKey)
-	if err != nil || requester.GetSession().GetSubject() != proof.Subject.String() {
-		httpx.WriteInvalidRequest(ctx, w, "login no longer matches the authorization request", nil)
-		return
-	}
-	if proof.Authorizer != "" &&
-		!o.requireGroupAuthorizer(ctx, w, proof.Subject, proof.Authorizer) {
-		return
-	}
+	requester, proof := pending.requester, pending.proof
 	scopes, ok := o.grantableScopes(
 		ctx, w, proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
 	)
 	if !ok {
 		return
 	}
+	_, isMCP := requester.GetClient().(*dynamicClient)
 	if r.Method == http.MethodGet {
 		c, _ := requester.GetClient().(clientDisplay)
 		described, spaceTypes := scope.Describe(scopes)
-		httpx.WriteJSON(ctx, w, http.StatusOK, map[string]any{
+		body := map[string]any{
 			"scopes":     scopes,
 			"described":  described,
 			"spaceTypes": spaceTypes,
@@ -827,17 +864,44 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 			"logoUri":    c.logoURI(),
 			"tosUri":     c.tosURI(),
 			"policyUri":  c.policyURI(),
-		})
-
+		}
+		if isMCP {
+			details, err := o.mcpConsentDetails(ctx, pending)
+			if err != nil {
+				httpx.WriteServerError(ctx, w, err)
+				return
+			}
+			maps.Copy(body, details)
+		}
+		httpx.WriteJSON(ctx, w, http.StatusOK, body)
 		return
 	}
+	var chosen []string
+	if isMCP {
+		if err := r.ParseForm(); err != nil {
+			httpx.WriteInvalidRequest(ctx, w, "invalid consent form", err)
+			return
+		}
+		var err error
+		chosen, err = o.chosenMCPScopes(ctx, pending, r.PostForm["scope"])
+		if errors.Is(err, errInvalidMCPConsent) {
+			httpx.WriteInvalidRequest(ctx, w, err.Error(), err)
+			return
+		}
+		if err != nil {
+			httpx.WriteServerError(ctx, w, err)
+			return
+		}
+	}
 	o.finishAuthorize(
-		ctx, w, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+		ctx, w, pending.requestKey, requester, proof.Authorizer,
+		o.issuerFor(requester.GetClient()), chosen,
 	)
 }
 
 // finishAuthorize grants the requester's requested scopes, or for an MCP
-// client the scopes of its org (see mcpScopes) along with the org endpoint
+// client the scopes of its org and the mcp_* scopes chosen at consent (see
+// mcpScopes) along with the org endpoint
 // HandleMCPAuthorize granted as the audience, and writes the fosite authorize
 // response, redirecting the user agent back to the client application with
 // an authorization code. It deletes the underlying PAR
@@ -851,6 +915,7 @@ func (o *OAuthServer) finishAuthorize(
 	requester fosite.AuthorizeRequester,
 	authorizer syntax.DID,
 	issuer string,
+	chosenMCP []string,
 ) {
 	scopes, ok := o.grantableScopes(
 		ctx, w, syntax.DID(requester.GetSession().GetSubject()), authorizer,
@@ -868,7 +933,7 @@ func (o *OAuthServer) finishAuthorize(
 			httpx.WriteServerError(ctx, w, fmt.Errorf("MCP request has no org: %w", err))
 			return
 		}
-		scopes = mcpScopes(org)
+		scopes = mcpScopes(org, chosenMCP)
 	}
 	if err := o.storage.DeletePARSession(ctx, requestKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "delete_request")

@@ -456,7 +456,7 @@ func listToolsForServers(
 	out := make([][]*mcp.Tool, len(servers))
 	mcpgateway.ForEach(ctx, servers, mcpgateway.DefaultServerTimeout,
 		func(ctx context.Context, i int, server *mcpgateway.Server) {
-			tools, err := listToolsForServer(ctx, connectedServers, caller, server)
+			tools, err := ListToolsForServer(ctx, connectedServers, caller, server)
 			if err != nil {
 				slog.WarnContext(
 					ctx, "mcp: listing tools for connected server",
@@ -469,8 +469,8 @@ func listToolsForServers(
 	return out
 }
 
-// listToolsForServer lists server's tools, unnamespaced, as caller.
-func listToolsForServer(
+// ListToolsForServer lists server's tools, unnamespaced, as caller.
+func ListToolsForServer(
 	ctx context.Context,
 	connectedServers mcpgateway.ConnectedServers,
 	caller syntax.DID,

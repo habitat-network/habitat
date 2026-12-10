@@ -42,8 +42,9 @@ const (
 // onto an httptest.Server, mirroring how cmd/pear/main.go mounts them.
 type mcpTestServer struct {
 	*OAuthServer
-	http   *httptest.Server
-	client *http.Client
+	http    *httptest.Server
+	client  *http.Client
+	servers *fakeConnectedServers
 }
 
 func setupMCPTest(t *testing.T) *mcpTestServer {
@@ -74,6 +75,8 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		"",
 	)
 	require.NoError(t, err)
+	servers := newFakeConnectedServers()
+	WithConnectedServers(servers)(srv)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(MCPMetadataPath, srv.HandleMCPMetadata)
@@ -82,6 +85,8 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 	mux.HandleFunc(MCPAuthorizeSubmitPath, srv.HandleMCPAuthorizeSubmit)
 	mux.HandleFunc(MCPTokenPath, srv.HandleToken)
 	mux.HandleFunc("/oauth-callback", srv.HandleCallback)
+	mux.HandleFunc("/oauth/consent", srv.HandleConsent)
+	mux.HandleFunc(MCPConsentToolsPath, srv.HandleMCPConsentTools)
 	httpServer := httptest.NewTLSServer(mux)
 	t.Cleanup(httpServer.Close)
 	pds.RedirectURI = httpServer.URL + "/oauth-callback"
@@ -97,6 +102,7 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		OAuthServer: srv,
 		http:        httpServer,
 		client:      client,
+		servers:     servers,
 	}
 }
 
@@ -165,15 +171,13 @@ func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) (int, map[str
 	return resp.StatusCode, out
 }
 
-// authorize drives the flow from the client's initial authorize request
-// through the handle prompt and the (fake) PDS login, and returns the
-// response that redirects back to the MCP client with an authorization code.
-// The redirect HandleMCPAuthorizeSubmit returns points at the passthrough
-// login provider's own test server, which immediately redirects again to
-// this server's /oauth-callback — hence the two hops.
-// authorize runs the MCP authorize flow through to the final redirect back to
-// the client and returns that redirect's location.
-func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
+// signIn drives the flow from the client's initial authorize request
+// through the handle prompt and the (fake) PDS login, and returns where the
+// callback redirects: the consent page. The redirect
+// HandleMCPAuthorizeSubmit returns points at the passthrough login provider's
+// own test server, which immediately redirects again to this server's
+// /oauth-callback — hence the two hops.
+func (ts *mcpTestServer) signIn(t *testing.T, clientID string) *url.URL {
 	t.Helper()
 	ts.startAuthorize(t, clientID)
 	status, out := ts.submitHandle(t, mcpTestDID)
@@ -190,6 +194,32 @@ func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	loc, err = resp.Location()
 	require.NoError(t, err)
+	return loc
+}
+
+// consent POSTs the user's choice of mcp_* scopes to the consent endpoint and
+// returns the response's status and, for a redirect, its location.
+func (ts *mcpTestServer) consent(t *testing.T, scopes ...string) (int, *url.URL) {
+	t.Helper()
+	resp, err := ts.client.PostForm(ts.http.URL+"/oauth/consent", url.Values{"scope": scopes})
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	if resp.StatusCode != http.StatusSeeOther {
+		return resp.StatusCode, nil
+	}
+	loc, err := resp.Location()
+	require.NoError(t, err)
+	return resp.StatusCode, loc
+}
+
+// authorize runs the MCP authorize flow through to the final redirect back to
+// the client, consenting to every connected server, and returns that
+// redirect's location.
+func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
+	t.Helper()
+	require.Equal(t, consentPath, ts.signIn(t, clientID).Path)
+	status, loc := ts.consent(t, "mcp_tool:*", "mcp_res:*", "mcp_prompt:*")
+	require.Equal(t, http.StatusSeeOther, status)
 	return loc
 }
 
@@ -403,7 +433,7 @@ func (ts *mcpTestServer) pendingRequest(t *testing.T) (string, fosite.AuthorizeR
 	t.Helper()
 	u, err := url.Parse(ts.http.URL)
 	require.NoError(t, err)
-	r := httptest.NewRequest(http.MethodGet, ts.http.URL, nil)
+	r := httptest.NewRequest(http.MethodGet, ts.http.URL, http.NoBody)
 	for _, c := range ts.client.Jar.Cookies(u) {
 		r.AddCookie(c)
 	}

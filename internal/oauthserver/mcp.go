@@ -92,12 +92,11 @@ func (o *OAuthServer) resolveMCPOrg(ctx context.Context, resource string) (synta
 
 // mcpScopes are the scopes an MCP client is granted for org: mcp, read access
 // to org's spaces (those org is the authority of), and the mcp_* scopes the
-// user chose. Until consent offers that choice, every server's tools,
-// resources and prompts are granted.
-func mcpScopes(org syntax.DID) []string {
+// user chose at consent (see chosenMCPScopes).
+func mcpScopes(org syntax.DID, chosen []string) []string {
 	return append(
 		[]string{scopeMCP, "space:*?authority=" + org.String() + "&action=read"},
-		anyMCPServerScopes()...,
+		chosen...,
 	)
 }
 
