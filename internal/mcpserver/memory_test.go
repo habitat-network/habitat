@@ -400,7 +400,11 @@ func TestCreateMemorySpecificPeopleURL(t *testing.T) {
 					// The member picks people on the share page, which commits.
 					mems.mu.Lock()
 					mems.status = func(memory.StageID) (memory.Status, error) {
-						return memory.Status{State: memory.StateCommitted, URI: memoryRecord}, nil
+						return memory.Status{
+							State: memory.StateCommitted,
+							Draft: memory.Draft{Org: testOrg, Creator: memoryMember},
+							URI:   memoryRecord,
+						}, nil
 					}
 					mems.mu.Unlock()
 					return &mcp.ElicitResult{Action: "accept"}, nil
@@ -480,8 +484,9 @@ func TestCreateMemoryURLOnlyClient(t *testing.T) {
 }
 
 func TestCreateMemoryAwaitShare(t *testing.T) {
+	draft := memory.Draft{Org: testOrg, Creator: memoryMember}
 	pending := func(memory.StageID) (memory.Status, error) {
-		return memory.Status{State: memory.StatePending}, nil
+		return memory.Status{State: memory.StatePending, Draft: draft}, nil
 	}
 
 	t.Run("gives up after the wait", func(t *testing.T) {
@@ -525,9 +530,11 @@ func TestCreateMemoryAwaitShare(t *testing.T) {
 			mems.status = func(memory.StageID) (memory.Status, error) {
 				polls++
 				if polls < 3 {
-					return memory.Status{State: memory.StatePending}, nil
+					return memory.Status{State: memory.StatePending, Draft: draft}, nil
 				}
-				return memory.Status{State: memory.StateCommitted, URI: memoryRecord}, nil
+				return memory.Status{
+					State: memory.StateCommitted, Draft: draft, URI: memoryRecord,
+				}, nil
 			}
 			tool := &memoryTool{memories: mems, dir: newTestDirectory(), org: testOrg}
 			start := time.Now()
@@ -649,6 +656,74 @@ func TestCreateMemoryRetryOfExpiredStage(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.IsError)
 	require.Contains(t, toolText(res), "call create_memory again")
+}
+
+// TestCreateMemoryRefusesStageFromAnotherOrg retries with the stage id of a
+// draft staged at another org's endpoint: the stage is treated as not found,
+// and nothing about it is saved, discarded or shown.
+func TestCreateMemoryRefusesStageFromAnotherOrg(t *testing.T) {
+	const foreign = memory.StageID("FOREIGN")
+	tests := []struct {
+		name      string
+		responses mcp.InputResponseMap
+		// status answers Status for the foreign stage, if set.
+		status func(memory.StageID) (memory.Status, error)
+	}{
+		{
+			name:      "commit",
+			responses: mcp.InputResponseMap{audienceKey: answer(choiceEveryone)},
+		},
+		{
+			name:      "specific people",
+			responses: mcp.InputResponseMap{audienceKey: answer(choiceSpecific)},
+		},
+		{
+			name: "await share",
+			responses: mcp.InputResponseMap{
+				shareKey: &mcp.ElicitResult{Action: "accept"},
+			},
+			status: func(memory.StageID) (memory.Status, error) {
+				return memory.Status{
+					State: memory.StateCommitted,
+					Draft: memory.Draft{Org: otherOrg, Creator: memoryMember},
+					URI:   memoryRecord,
+				}, nil
+			},
+		},
+		{
+			name:      "decline",
+			responses: mcp.InputResponseMap{audienceKey: &mcp.ElicitResult{Action: "decline"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mems := newFakeMemories()
+			mems.drafts[foreign] = memory.Draft{
+				Org: otherOrg, Creator: memoryMember, Content: "the other org's secret",
+			}
+			mems.status = tt.status
+			srv := newStatelessMemoryServer(t, mems)
+			session := manualClient(t, srv.URL)
+
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+				Name:           "create_memory",
+				Arguments:      map[string]any{"content": "note"},
+				InputResponses: tt.responses,
+				RequestState:   string(foreign),
+			})
+			require.NoError(t, err)
+
+			require.Empty(t, mems.recordedCommits())
+			require.Empty(t, mems.recordedDiscards())
+			require.NotContains(t, toolText(res), "secret")
+			require.Empty(t, res.InputRequests)
+			if !res.IsError {
+				out := memoryOutput(t, res)
+				require.False(t, out.Saved)
+				require.Empty(t, out.URI)
+			}
+		})
+	}
 }
 
 func TestCreateMemoryInvalidDraft(t *testing.T) {

@@ -110,17 +110,26 @@ func (m *memoryTool) handler() mcp.ToolHandlerFor[createMemoryInput, createMemor
 		case stepFirst:
 			return m.first(ctx, req, session.Org, actor, in, form, url)
 		case stepCommit:
+			if err := m.checkStage(ctx, id, actor); err != nil {
+				return nil, createMemoryOutput{}, memoryError(err)
+			}
 			return m.commit(ctx, id, actor, step.audience)
 		case stepAskShare:
 			if !url {
 				return nil, createMemoryOutput{}, errBadAnswer
 			}
+			if err := m.checkStage(ctx, id, actor); err != nil {
+				return nil, createMemoryOutput{}, memoryError(err)
+			}
 			return m.askShare(id), createMemoryOutput{}, nil
 		case stepAwaitShare:
 			return m.awaitShare(ctx, req, id, actor)
 		case stepDiscard:
-			if err := m.memories.Discard(ctx, id, actor); err != nil &&
-				!errors.Is(err, memory.ErrNotFound) {
+			err := m.checkStage(ctx, id, actor)
+			if err == nil {
+				err = m.memories.Discard(ctx, id, actor)
+			}
+			if err != nil && !errors.Is(err, memory.ErrNotFound) {
 				return nil, createMemoryOutput{}, memoryError(err)
 			}
 			return nil, createMemoryOutput{Message: "Nothing was saved."}, nil
@@ -132,6 +141,26 @@ func (m *memoryTool) handler() mcp.ToolHandlerFor[createMemoryInput, createMemor
 			return nil, createMemoryOutput{}, fmt.Errorf("unknown create_memory step %T", step)
 		}
 	}
+}
+
+// checkStage checks the stage id, which a retry names in its request state,
+// was staged at this endpoint's org. One staged at another org's endpoint is
+// [memory.ErrNotFound], so a retry can't save, discard or reveal it here.
+func (m *memoryTool) checkStage(ctx context.Context, id memory.StageID, actor syntax.DID) error {
+	status, err := m.memories.Status(ctx, id, actor)
+	if err != nil {
+		return err
+	}
+	return m.ownStage(status)
+}
+
+// ownStage is [memory.ErrNotFound] for a stage staged at another org's
+// endpoint.
+func (m *memoryTool) ownStage(status memory.Status) error {
+	if status.Draft.Org != m.org {
+		return memory.ErrNotFound
+	}
+	return nil
 }
 
 // first stages the memory in a first call and asks who can see it, or saves
@@ -220,6 +249,9 @@ func (m *memoryTool) awaitShare(
 	defer ticker.Stop()
 	for {
 		status, err := m.memories.Status(ctx, id, actor)
+		if err == nil {
+			err = m.ownStage(status)
+		}
 		switch {
 		case errors.Is(err, memory.ErrNotFound):
 			return nil, createMemoryOutput{
