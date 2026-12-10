@@ -28,6 +28,7 @@ import {
   Brain,
   Building2,
   ChevronsUpDown,
+  Database,
   Fingerprint,
   FolderOpen,
   Home,
@@ -102,6 +103,16 @@ export function AppSidebar({
           icon: Settings,
           also: ["/g/$org/members", "/g/$org/roles"],
         },
+        // The records explorer is a dev-only tool.
+        ...(import.meta.env.DEV
+          ? [
+              {
+                to: "/g/$org/explorer" as const,
+                label: "Records explorer",
+                icon: Database,
+              },
+            ]
+          : []),
       ]
     : [];
 
@@ -148,7 +159,8 @@ type GroupPath =
   | "/g/$org/apps"
   | "/g/$org/mcp"
   | "/g/$org/identities"
-  | "/g/$org/settings";
+  | "/g/$org/settings"
+  | "/g/$org/explorer";
 
 interface NavItem {
   to: GroupPath;

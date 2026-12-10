@@ -60,10 +60,6 @@ import (
 	"github.com/habitat-network/habitat/internal/usersession"
 )
 
-// searchIndexName names the Meilisearch index of space records; their
-// cursors are in <name>_cursors.
-const searchIndexName = "space_records"
-
 // searchIndexOptions returns the settings of the search index the flags
 // describe.
 func searchIndexOptions(cmd *cli.Command) []search.MeilisearchOption {
@@ -282,7 +278,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 			ctx,
 			meilisearchURL,
 			cmd.String(fMeilisearchAPIKey),
-			searchIndexName,
+			cmd.String(fSearchIndex),
 			searchIndexOptions(cmd)...,
 		)
 		if err != nil {

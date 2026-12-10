@@ -193,9 +193,18 @@ function OrganizationsPage() {
           <CardContent>
             <ItemGroup className="gap-2">
               {groups.length === 0 && (
-                <p className="text-sm text-muted-foreground">
-                  You're not in any organizations yet. Use Create to start one.
-                </p>
+                <div className="flex flex-col items-start gap-3">
+                  <p className="text-sm text-muted-foreground">
+                    You're not in any organizations yet.
+                  </p>
+                  <Button
+                    onClick={() => create.mutate()}
+                    disabled={create.isPending}
+                  >
+                    <Plus />
+                    Create an organization
+                  </Button>
+                </div>
               )}
               {groups.map((g) => (
                 <Item key={g.did} variant="outline">

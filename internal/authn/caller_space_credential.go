@@ -83,16 +83,28 @@ func (c SpaceCredential) WriteRepo(context.Context, habitat_syntax.SpaceURI, syn
 	return c.refuse("write")
 }
 
+// RemoveFromRepo implements [Caller].
+func (c SpaceCredential) RemoveFromRepo(
+	context.Context, habitat_syntax.SpaceURI, syntax.DID,
+) error {
+	return c.refuse("write")
+}
+
 // ManageSpace implements [Caller].
 func (c SpaceCredential) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp) error {
 	return c.refuse("manage spaces")
 }
 
-// HoldRole implements [Caller].
+// HoldRole implements [Caller]. A credential reads its own space, so there
+// it stands for the reader role, which lets a service syncing the space
+// read who holds what in it. It holds no other role.
 func (c SpaceCredential) HoldRole(
-	context.Context, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+	ctx context.Context, space habitat_syntax.SpaceURI, role habitat_syntax.SpaceRole,
 ) error {
-	return c.refuse("hold roles")
+	if role != habitat_syntax.SpaceRoleReader {
+		return c.refuse("hold the " + string(role) + " role")
+	}
+	return c.ReadSpace(ctx, space)
 }
 
 // GroupMember implements [Caller].

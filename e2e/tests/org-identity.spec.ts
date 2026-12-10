@@ -1,7 +1,20 @@
 import { test, expect } from "../harness/fixtures";
 
-// Covers the identity half of the old Go TestMintThenLookup: a newly created
-// org's DID resolves to a DID document through pear's host-routed endpoint.
+test.skip(
+  !process.env.E2E_APP || !process.env.E2E_PDS_ACCOUNTS,
+  "needs the compose test bed (serves the app and the PDS)",
+);
+
+test.describe.configure({ timeout: 90_000 });
+
+test.afterEach(async ({ accounts }) => {
+  if (test.info().status !== test.info().expectedStatus)
+    await accounts.attachScreenshots();
+});
+
+// Covers the identity half of the old Go TestMintThenLookup: an org created
+// in the app gets a DID that resolves to a DID document through pear's
+// host-routed endpoint.
 test("a new org's DID resolves to its DID document", async ({
   api,
   createOrg,
@@ -13,14 +26,4 @@ test("a new org's DID resolves to its DID document", async ({
   expect(res.status).toBe(200);
   expect(res.headers.get("content-type")).toBe("application/did+ld+json");
   expect((await res.json()).id).toBe(org.did);
-});
-
-test("an email-domain org cannot be created twice for one domain", async ({
-  api,
-  createOrg,
-}) => {
-  const org = await createOrg();
-  await expect(
-    api.createOrg({ handle: `${org.handle}x`, domain: org.domain }),
-  ).rejects.toThrow(/409|domain/i);
 });

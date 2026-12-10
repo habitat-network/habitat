@@ -8,9 +8,9 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -27,10 +27,33 @@ func (p *PearServer) DeleteRelation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse uri", err)
 		return
 	}
-	if _, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpaceRole(uri.SpaceURI(), habitat_syntax.SpaceRoleManager),
-	).Validate(w, r); !ok {
+	caller, ok := p.roleHolder(
+		w,
+		r,
+		uri.SpaceURI(),
+		habitat_syntax.SpaceRoleManager,
+		accountMethods...)
+	if !ok {
+		return
+	}
+	// Ownership is the owners' to take away, as it is theirs to grant.
+	space := uri.SpaceURI()
+	record, err := p.spacesStore.GetRecord(
+		ctx, space, space.SpaceAuthority(), uri.Collection(), uri.Rkey(),
+	)
+	if errors.Is(err, spaces.ErrRecordNotFound) || errors.Is(err, spaces.ErrSpaceNotFound) {
+		httpx.WriteError(ctx, w, "RelationNotFound", "", http.StatusBadRequest)
+		return
+	} else if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("get relation: %w", err))
+		return
+	}
+	refusal := ""
+	if relation, _ := record.Value["relation"].(string); relation ==
+		string(habitat_syntax.SpaceRoleOwner) {
+		refusal = "caller must be owner to remove an owner"
+	}
+	if !p.authorizeOwnerChange(ctx, w, caller, space, refusal) {
 		return
 	}
 	err = p.permStore.DeleteRelation(ctx, uri)
