@@ -531,3 +531,42 @@
   - the app lists it only for the audience.
 
   Rerun `integration/mcp-evals` by hand.
+
+### Task 11: End-to-end test — create, share in the browser, see it in the app
+
+Added at the user's request after Tasks 1–10.
+
+**Files:**
+- Create: `e2e/tests/memories.spec.ts`
+- Modify: `e2e/harness/mcpClient.ts` (let a client declare elicitation capabilities and pass an elicitation handler), and `e2e/harness/pages/` if a page object for the app's Memories page or the share page helps.
+
+**Interfaces:**
+- Consumes:
+  - the `create_memory` tool (Task 4);
+  - the share page `/ui/memory/share?id=` (Task 7): the radio "Specific people", a member search input, member chips, and the button "Save memory"; after saving it shows "Saved. You can close this tab and return to your assistant.";
+  - the app route `/g/<org>/memories` (Task 9), with the sidebar item "Memories";
+  - `authorizeMcpClient` / `connectWithToken` / `pearFetch` (harness/mcpClient.ts), and the `accounts` fixture (`accounts.as(name)` gives `{page, account, app}`). See `tests/mcp-scopes.spec.ts` for org setup and `tests/groups.spec.ts` / `member-login.spec.ts` for adding members.
+
+**Scenario** (one serial describe):
+1. Owner A creates an org and adds members B and C.
+2. A authorizes an MCP client (`authorizeMcpClient`, all apps). The client declares elicitation `{form: {}, url: {}}`.
+3. The client calls `create_memory` with a distinctive title and content (e.g. `E2E memory <random>`). Its elicitation handler works like this:
+   - **Form request:** assert the schema offers the options `everyone`, `private` and `specific`, then answer `{action:"accept", content:{audience:"specific"}}`.
+   - **URL request:**
+     1. Assert the URL starts with `PEAR_ORIGIN + "/ui/memory/share?id="`.
+     2. Open it in A's browser `page`, which holds A's pear session from the authorize step.
+     3. Confirm the draft title shows and "Specific people" is selected.
+     4. Search for B, pick B, and click "Save memory".
+     5. Wait for the saved copy.
+     6. Return `{action:"accept"}`.
+4. The tool result has `saved: true` and an `uri` starting with `at:space/<org>/network.habitat.memory.space/`.
+5. B opens the app at `/g/<org>/memories` (and via the sidebar item "Memories"). The memory's title is visible within the indexing delay; use Playwright's polling `expect(...).toBeVisible({timeout})` with a generous timeout, as other app specs do. The audience label is "2 people".
+6. C opens the same page. The memory is **not** listed. Assert after B has seen it, so indexing has caught up.
+7. A sees it too.
+
+- [ ] **Step 1: Extend the harness.** Elicitation support in `mcpClient.ts` should be optional, so existing specs are unchanged.
+- [ ] **Step 2: Write the spec.**
+- [ ] **Step 3: Verify.**
+  - Run `moon run e2e:lint-check e2e:typecheck e2e:format-check` (it must pass).
+  - Run the spec itself where the compose test bed can run. It needs Docker, so it is CI only here; record that.
+- [ ] **Step 4: Commit.** Message `test(e2e): create a memory, share it in the browser, see it in the app`.
