@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	kvtestutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
@@ -335,13 +336,26 @@ func (idSearchTools) SearchTool(id fedsearch.BackendID) (mcpgateway.ServerName, 
 func TestGetContextRecordSearchHonoursScopes(t *testing.T) {
 	f := setupScopeFixture(t)
 	idx := searchtest.NewIndex(t)
-	for _, uri := range []habitat_syntax.SpaceRecordURI{f.mine, f.theirs, f.note, f.private} {
-		// Readable by anyone as far as the index goes, so only the token's
-		// scopes decide.
+	// Each record is indexed readable by those its space's policy lets read:
+	// the group's admins for docs, its members for notes, and admin alone for
+	// admin's personal space.
+	readers := func(principals search.Principals) search.Access {
+		return search.Access{Principals: principals}
+	}
+	roleOf := func(role string) search.Access {
+		return readers(search.Principals{CommunityRoles: []search.CommunityRole{{
+			Community: f.host.group, Role: role,
+		}}})
+	}
+	for uri, access := range map[habitat_syntax.SpaceRecordURI]search.Access{
+		f.mine:    roleOf(atgrp.AdminRole),
+		f.theirs:  roleOf(atgrp.AdminRole),
+		f.note:    roleOf(atgrp.MemberRole),
+		f.private: readers(search.Principals{Users: []syntax.DID{f.host.admin}}),
+	} {
 		require.NoError(t, idx.Put(t.Context(), search.Document{
 			URI: uri, Space: uri.SpaceURI(), Repo: uri.Repo(), Collection: uri.Collection(),
-			Rev: syntax.NewTIDNow(0), Text: "garden " + string(uri.Rkey()),
-			Access: search.Access{Public: true},
+			Rev: syntax.NewTIDNow(0), Text: "garden " + string(uri.Rkey()), Access: access,
 		}))
 	}
 	svc := fedsearch.NewService(kvtestutil.NewEncrypted(t), []fedsearch.Resolver{
@@ -380,7 +394,11 @@ func TestGetContextRecordSearchHonoursScopes(t *testing.T) {
 		require.ElementsMatch(t, urls(f.mine, f.note), found(t, selfToken))
 	})
 	t.Run("a group session finds what its token and authorizer both allow", func(t *testing.T) {
+		// Never the authorizer's personal space: only the group's own spaces
+		// are searched.
 		require.ElementsMatch(t, urls(f.mine, f.theirs, f.note), found(t, groupToken))
+		// A plain member's session finds the members' record, not the
+		// admins'.
 		require.ElementsMatch(t, urls(f.note), found(t, memberGroupToken))
 	})
 }

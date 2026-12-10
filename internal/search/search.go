@@ -112,6 +112,12 @@ type Query struct {
 	// a page can come back short. A nil ReadLimit limits nothing. It is the
 	// shape of authn.ReadLimit, which callers pass.
 	ReadLimit ReadLimit
+	// ReadSelf is the repo a [scope.ReadSelf] answer of ReadLimit covers.
+	// Empty means the caller's own.
+	ReadSelf syntax.DID
+	// OrgOnly searches Org alone, leaving out the everyone org (see
+	// [WithEveryoneOrg]).
+	OrgOnly bool
 }
 
 // ReadLimit is how much of each space a credential lets its caller read: every

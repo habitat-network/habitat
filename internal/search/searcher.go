@@ -127,22 +127,26 @@ func (s *Searcher) Search(ctx context.Context, caller syntax.DID, q Query) (_ Pa
 	trace.SpanFromContext(ctx).SetAttributes(
 		attribute.Int("habitat.search.reader.community_roles", len(reader.CommunityRoles)),
 	)
-	page, err := s.scoped(ctx, q, true)
+	page, err := s.scoped(ctx, q, !q.OrgOnly)
 	if err != nil || q.ReadLimit == nil {
 		return page, err
 	}
-	page.Matches, err = withinLimit(ctx, caller, q.ReadLimit, page.Matches)
+	self := q.ReadSelf
+	if self == "" {
+		self = caller
+	}
+	page.Matches, err = withinLimit(ctx, self, q.ReadLimit, page.Matches)
 	if err != nil {
 		return Page{}, err
 	}
 	return page, nil
 }
 
-// withinLimit keeps the matches limit lets caller read: every repo of a space
-// it reads all of, and caller's own repo of one it reads only that of. The
-// cursor still continues past the matches it drops.
+// withinLimit keeps the matches limit covers: every repo of a space it reads
+// all of, and self's repo of one it reads only that of. The cursor still
+// continues past the matches it drops.
 func withinLimit(
-	ctx context.Context, caller syntax.DID, limit ReadLimit, matches []Match,
+	ctx context.Context, self syntax.DID, limit ReadLimit, matches []Match,
 ) ([]Match, error) {
 	access := make(map[habitat_syntax.SpaceURI]scope.Read)
 	kept := make([]Match, 0, len(matches))
@@ -156,7 +160,7 @@ func withinLimit(
 			}
 			access[space] = read
 		}
-		if read == scope.ReadAll || read == scope.ReadSelf && m.URI.Repo() == caller {
+		if read == scope.ReadAll || read == scope.ReadSelf && m.URI.Repo() == self {
 			kept = append(kept, m)
 		}
 	}

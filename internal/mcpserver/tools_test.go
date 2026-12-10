@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
@@ -485,6 +486,16 @@ func setupScopeFixture(t *testing.T) scopeFixture {
 	require.NoError(t, err)
 	_, err = h.groups.CreateMembership(ctx, h.group, member, []string{atgrp.MemberRole})
 	require.NoError(t, err)
+	// Both confirm their memberships, so search counts them as members.
+	for _, did := range []syntax.DID{h.admin, member} {
+		_, _, err = h.spaces.PutRecord(
+			ctx, atgrp.MembersSpace(h.group), did, atgrp.ConfirmationCollection, "self",
+			spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+				CreatedAt: "2026-12-01T00:00:00Z",
+			}),
+		)
+		require.NoError(t, err)
+	}
 	f.personal, err = h.spaces.CreateSpace(
 		ctx, h.admin, "network.habitat.space.type", "personal",
 		spaces.Policy{Type: spaces.PolicyMemberSpace},

@@ -70,16 +70,35 @@ func TestResolverBackendSearchesAsCaller(t *testing.T) {
 		Space: space, Collection: "com.example.note", Value: map[string]any{"text": "hi"},
 	}, data)
 
-	// A search started with what the session reads runs as its reader,
-	// limited as it is, in place of the caller.
+	// A search started with what the session reads still matches what the
+	// caller may read, limited as the session is.
 	limit := readSelf{}
 	_, err = b.Search(ctx, fedsearch.Query{Text: "hi", Limit: 24, Reads: &authn.ReadGrant{
-		Reader: "did:plc:group", Limit: limit,
+		Reader: "did:plc:caller", Limit: limit,
 	}})
 	require.NoError(t, err)
-	require.Equal(t, syntax.DID("did:plc:group"), fake.caller)
-	require.Equal(t, limit, fake.query.ReadLimit)
+	require.Equal(t, syntax.DID("did:plc:caller"), fake.caller)
+	require.Equal(t, Query{
+		Text: "hi", Org: "did:plc:org", Limit: 24, SnippetLength: 40,
+		ReadLimit: limit, ReadSelf: "did:plc:caller",
+	}, fake.query)
 
+	// A group session's read runs as its group, the org: the caller (its
+	// authorizer) finds candidates in the org's own spaces only.
+	_, err = b.Search(ctx, fedsearch.Query{Text: "hi", Limit: 24, Reads: &authn.ReadGrant{
+		Reader: "did:plc:org", Limit: limit,
+	}})
+	require.NoError(t, err)
+	require.Equal(t, syntax.DID("did:plc:caller"), fake.caller)
+	require.Equal(t, Query{
+		Text: "hi", Org: "did:plc:org", Limit: 24, SnippetLength: 40,
+		ReadLimit: limit, ReadSelf: "did:plc:org", OrgOnly: true,
+	}, fake.query)
+
+	_, err = b.Search(ctx, fedsearch.Query{Text: "hi", Reads: &authn.ReadGrant{
+		Reader: "did:plc:other-org", Limit: limit,
+	}})
+	require.Error(t, err, "a read as another account must be the org's")
 	_, err = b.Search(ctx, fedsearch.Query{Text: "hi", Reads: &authn.ReadGrant{Space: space}})
 	require.Error(t, err, "a space credential does not search across spaces")
 

@@ -80,11 +80,11 @@ type Query struct {
 	// Limit is how many results to ask of each backend; zero means
 	// [DefaultBackendLimit].
 	Limit int
-	// Reads, when set, is what a search of Habitat's own records runs as, in
-	// place of the search's caller: the session behind the search may read
-	// less than its caller's account, as a group session or a scoped token
-	// does. It is not stored with the search: backends only run when the
-	// search starts.
+	// Reads, when set, is what a search of Habitat's own records runs as:
+	// the session behind the search may read less than its caller's account,
+	// as a scoped token does, or read as another account, as a group session
+	// reads as its group. It is not stored with the search: backends only
+	// run when the search starts.
 	Reads *authn.ReadGrant `json:"-"`
 }
 
