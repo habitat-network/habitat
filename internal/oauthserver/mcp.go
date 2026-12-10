@@ -217,10 +217,15 @@ func validateRedirectURI(raw string) error {
 // HandleMCPAuthorize validates the client's authorization request — PKCE and
 // scope are enforced by the shared fosite config (see NewOAuthServer), only
 // the "resource" parameter (RFC 8707) is MCP-specific: it is required, and
-// must name an org's endpoint (see resolveMCPOrg) — and redirects the
-// browser to the pear-pages handle prompt (MCPAuthorizePagePath), storing the
-// pending request under the same request-key cookie HandleAuthorize uses so
-// the shared HandleCallback can pick it up once the user signs in. That page
+// must name an org's endpoint (see resolveMCPOrg) — and stores the pending
+// request under the same request-key cookie HandleAuthorize uses so the
+// shared HandleCallback can pick it up once the user signs in.
+//
+// When the browser's pear session may sign the request in (see
+// mcpSessionAccount: the request names no account or the session's, and does
+// not ask for the account prompt), it skips the handle prompt and the
+// provider login and redirects straight to the consent page. Otherwise it
+// redirects to the pear-pages handle prompt (MCPAuthorizePagePath), which
 // POSTs the entered handle back to HandleMCPAuthorizeSubmit.
 func (o *OAuthServer) HandleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -313,13 +318,17 @@ type mcpAuthorizeSubmitRequest struct {
 }
 
 // HandleMCPAuthorizeSubmit resolves the handle submitted from
-// MCPAuthorizePagePath to a DID and starts that DID's sign-in through
-// o.loginRouter — the same routing HandleAuthorize uses, so an MCP client
-// signs a user in exactly the way the org they belong to requires (PDS,
-// Google, or password). The pending request is found via the request-key
-// cookie HandleMCPAuthorize set; the provider's opaque flow state is stashed
-// back into that same cookie for the shared HandleCallback to pick up once
-// the login completes.
+// MCPAuthorizePagePath to a DID and answers {"redirect": ...} with where the
+// page sends the browser next. When the browser's pear session is for that
+// account and may stand in for its login (see submittedSessionAccount), that
+// is the consent page, with no provider login. Otherwise it starts that DID's
+// sign-in through o.loginRouter — the same routing HandleAuthorize uses, so
+// an MCP client signs a user in exactly the way the org they belong to
+// requires (PDS, Google, or password) — and the redirect is the provider's.
+// The pending request is found via the request-key cookie HandleMCPAuthorize
+// set; the provider's opaque flow state is stashed back into that same cookie
+// for the shared HandleCallback to pick up once the login completes. A
+// request another origin's page sends is refused (see refuseCrossOrigin).
 func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if o.refuseCrossOrigin(w, r) {
@@ -330,7 +339,7 @@ func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Re
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get cookie: %w", err))
 		return
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
+	requestKey := pendingRequestKey(session)
 	if _, err := o.storage.GetPARSession(ctx, requestKey); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "unknown or expired authorization request", err)
 		return

@@ -186,7 +186,12 @@ func TestMCPSubmitPromptLoginTakesProvider(t *testing.T) {
 	status, out := ts.submitHandle(t, "did:plc:alice")
 
 	require.Equal(t, http.StatusOK, status, out)
-	require.True(t, strings.HasPrefix(out["redirect"], ts.pds.Server.URL), "got %s", out["redirect"])
+	require.True(
+		t,
+		strings.HasPrefix(out["redirect"], ts.pds.Server.URL),
+		"got %s",
+		out["redirect"],
+	)
 	require.Equal(t, calls+1, ts.pds.AuthorizeCalls.Load())
 }
 
@@ -199,7 +204,12 @@ func TestMCPSubmitSignedOutSessionTakesProvider(t *testing.T) {
 	status, out := ts.submitHandle(t, "did:plc:alice")
 
 	require.Equal(t, http.StatusOK, status, out)
-	require.True(t, strings.HasPrefix(out["redirect"], ts.pds.Server.URL), "got %s", out["redirect"])
+	require.True(
+		t,
+		strings.HasPrefix(out["redirect"], ts.pds.Server.URL),
+		"got %s",
+		out["redirect"],
+	)
 	require.False(t, ts.sessionKept(t), "the session should be ended")
 }
 

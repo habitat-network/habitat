@@ -124,7 +124,7 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
 		return
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
+	requestKey := pendingRequestKey(session)
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
 	if err != nil || !asksToCreate(requester) {
 		httpx.WriteInvalidRequest(ctx, w, "unknown or expired authorization request", nil)

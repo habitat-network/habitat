@@ -442,7 +442,7 @@ func (ts *mcpTestServer) pendingRequest(t *testing.T) (string, fosite.AuthorizeR
 	}
 	cookie, err := ts.sessionStore.Get(r, sessionName)
 	require.NoError(t, err)
-	key, _ := cookie.Values[requestKeyCookie].(string)
+	key := pendingRequestKey(cookie)
 	require.NotEmpty(t, key)
 	requester, err := ts.storage.GetPARSession(t.Context(), key)
 	require.NoError(t, err)

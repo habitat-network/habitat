@@ -123,6 +123,13 @@ type loginProof struct {
 	Authorizer syntax.DID `json:"a,omitempty"`
 }
 
+// pendingRequestKey returns the key of the authorization request session's
+// request-key cookie names, empty for none.
+func pendingRequestKey(session *sessions.Session) string {
+	key, _ := session.Values[requestKeyCookie].(string)
+	return key
+}
+
 func loadLoginHops(session *sessions.Session) map[string]loginHop {
 	hops := map[string]loginHop{}
 	if raw, ok := session.Values[loginHopsCookie].(string); ok {
@@ -140,7 +147,9 @@ type EmailIdentityResolver interface {
 // UserSessions is the part of *usersession.Manager the OAuth server uses.
 type UserSessions interface {
 	Start(ctx context.Context, w http.ResponseWriter, r *http.Request, did syntax.DID) error
-	Read(ctx context.Context, w http.ResponseWriter, r *http.Request) (usersession.Session, bool, error)
+	Read(
+		ctx context.Context, w http.ResponseWriter, r *http.Request,
+	) (usersession.Session, bool, error)
 	End(ctx context.Context, w http.ResponseWriter, r *http.Request) error
 }
 
@@ -346,17 +355,22 @@ func fositeErrReason(err error) string {
 //
 // This handler initiates the authorization flow by:
 //  1. Validating the client's authorize request
-//  2. Resolving the user's atproto handle
-//  3. Initiating authorization with the user's PDS
-//  4. Storing the request context in a cookie session
-//  5. Redirecting to the PDS for user authentication
+//  2. Working out the account to sign in: the login_hint (or "handle")
+//     parameter; without one, the account of the browser's pear session, or
+//     else the remembered login (see LoginHintCookieName); without any, the
+//     handle prompt (disambiguationPath)
+//  3. Sending a group account to its sign-in page (opensocialPath), and a
+//     prompt=create request to the create-group page
+//  4. When the browser's pear session is for that account and may stand in
+//     for its login (see sessionFor), skipping the provider and going
+//     straight to the consent page (see continueWithSession)
+//  5. Otherwise, storing the request context in a cookie session and
+//     redirecting to the account's login provider, whose callback
+//     (HandleCallback) continues the flow
 //
-// The request must include a "handle" form parameter with the user's handle
-// (e.g., "alice.bsky.social").
-//
-// Returns an error if the authorization request is invalid or if any step in the
-// authorization process fails. OAuth-specific errors are written directly to the
-// response using the OAuth error format.
+// prompt=login and prompt=select_account ignore both the session and the
+// remembered login. Errors are written directly to the response, in the
+// OAuth error format where they are OAuth errors.
 func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	session, err := o.sessionStore.Get(r, sessionName)
@@ -517,7 +531,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 	} else if r.FormValue("request_uri") != "" {
 		cookieSession.Values[requestKeyCookie] = r.URL.Query().Get("request_uri")
 	}
-	requestKey, _ := cookieSession.Values[requestKeyCookie].(string)
+	requestKey := pendingRequestKey(cookieSession)
 	if r.FormValue("disambiguation") != "" {
 		did, err := o.resolveLoginHint(ctx, r.FormValue("disambiguation"))
 		if err != nil {
@@ -989,7 +1003,7 @@ func (o *OAuthServer) loadPendingConsent(
 		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
 		return pendingConsent{}, false
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
+	requestKey := pendingRequestKey(session)
 	raw, _ := session.Values[loginProofCookie].(string)
 	var proof loginProof
 	if json.Unmarshal([]byte(raw), &proof) != nil || proof.RequestKey != requestKey ||
@@ -1493,7 +1507,7 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
 		return
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
+	requestKey := pendingRequestKey(session)
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "unknown or expired authorization request", nil)

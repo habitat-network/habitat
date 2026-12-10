@@ -121,17 +121,17 @@ func sessionTestAuthorizeURLWith(base string, loginHint string, extra url.Values
 }
 
 // signIn drives /authorize?login_hint=<handle> through the provider callback
-// to completion and returns the final response.
-func signIn(t *testing.T, client *http.Client, base string, handle string) *http.Response {
+// to completion and returns where the final redirect sends the browser.
+func signIn(t *testing.T, client *http.Client, base string, handle string) *url.URL {
 	t.Helper()
 	resp, err := client.Get(sessionTestAuthorizeURL(base, handle))
 	require.NoError(t, err)
 	return followToClient(t, client, resp)
 }
 
-// followToClient follows resp's redirects until one leaves for the client's
-// redirect URI, and returns that response, its body closed.
-func followToClient(t *testing.T, client *http.Client, resp *http.Response) *http.Response {
+// followToClient follows resp's redirects, closing each body, until one
+// leaves for the client's redirect URI, and returns that redirect's target.
+func followToClient(t *testing.T, client *http.Client, resp *http.Response) *url.URL {
 	t.Helper()
 	for range 10 {
 		_ = resp.Body.Close()
@@ -140,7 +140,7 @@ func followToClient(t *testing.T, client *http.Client, resp *http.Response) *htt
 		require.NoError(t, err)
 		if strings.HasPrefix(loc.String(), sessionTestRedirectURI) {
 			require.NotEmpty(t, loc.Query().Get("code"), "sign-in should finish with a code")
-			return resp
+			return loc
 		}
 		resp, err = client.Get(loc.String())
 		require.NoError(t, err)
@@ -296,7 +296,7 @@ func pendingSubject(t *testing.T, o *OAuthServer, client *http.Client, base stri
 	}
 	cookie, err := o.sessionStore.Get(r, sessionName)
 	require.NoError(t, err)
-	requestKey, _ := cookie.Values[requestKeyCookie].(string)
+	requestKey := pendingRequestKey(cookie)
 	require.NotEmpty(t, requestKey)
 	requester, err := o.storage.GetPARSession(t.Context(), requestKey)
 	require.NoError(t, err)

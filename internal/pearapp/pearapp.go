@@ -73,7 +73,8 @@ type App struct {
 	EmailResolver *habitat_identity.EmailResolver
 	OAuthServer   *oauthserver.OAuthServer
 	// UserSessions is pear's own browser session, which OAuthServer starts
-	// on sign-in and ends on forget-login.
+	// on sign-in and ends on forget-login. Nothing reads it here yet: it is
+	// exposed for the upcoming memory share page.
 	UserSessions *usersession.Manager
 	ServiceAuth  *authn.AtprotoServiceAuthMethod
 	PermStore    perms.Store

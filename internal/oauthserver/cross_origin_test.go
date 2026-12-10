@@ -10,13 +10,14 @@ import (
 )
 
 // postFrom POSTs form to base+path with the headers a browser sends for a
-// request from a page at origin, whose relation to base is fetchSite.
+// request from a page at origin, whose relation to base is fetchSite, and
+// returns the response's status and Location.
 func postFrom(
 	t *testing.T,
 	client *http.Client,
 	base, path, origin, fetchSite string,
 	form url.Values,
-) *http.Response {
+) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(
 		t.Context(), http.MethodPost, base+path, strings.NewReader(form.Encode()),
@@ -28,7 +29,7 @@ func postFrom(
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	_ = resp.Body.Close()
-	return resp
+	return resp.StatusCode, resp.Header.Get("Location")
 }
 
 // TestConsentRefusesCrossSitePost: a page on another site can open
@@ -41,17 +42,16 @@ func TestConsentRefusesCrossSitePost(t *testing.T) {
 	loc := authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, "", withScopes))
 	require.Equal(t, consentPath, loc)
 
-	resp := postFrom(
+	status, loc := postFrom(
 		t, client, server.URL, "/oauth/consent", "https://evil.example", "cross-site", nil,
 	)
 
-	require.Equal(t, http.StatusForbidden, resp.StatusCode)
-	require.Empty(t, resp.Header.Get("Location"), "no code may leave for the client")
+	require.Equal(t, http.StatusForbidden, status)
+	require.Empty(t, loc, "no code may leave for the client")
 
-	resp = postFrom(t, client, server.URL, "/oauth/consent", server.URL, "same-origin", nil)
+	status, loc = postFrom(t, client, server.URL, "/oauth/consent", server.URL, "same-origin", nil)
 
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-	loc = resp.Header.Get("Location")
+	require.Equal(t, http.StatusSeeOther, status)
 	require.True(t, strings.HasPrefix(loc, sessionTestRedirectURI), "got %s", loc)
 	u, err := url.Parse(loc)
 	require.NoError(t, err)
@@ -74,16 +74,16 @@ func TestStateChangingEndpointsRefuseCrossSitePosts(t *testing.T) {
 		"/forget",
 	} {
 		for _, site := range []string{"cross-site", "same-site"} {
-			resp := postFrom(
+			status, _ := postFrom(
 				t, client, server.URL, path, "https://evil.example", site,
 				url.Values{"handle": {"did:plc:alice"}},
 			)
-			require.Equal(t, http.StatusForbidden, resp.StatusCode, "%s from %s", path, site)
+			require.Equal(t, http.StatusForbidden, status, "%s from %s", path, site)
 		}
 	}
 	// An old browser sends only Origin.
-	resp := postFrom(t, client, server.URL, "/forget", "https://evil.example", "", nil)
-	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	status, _ := postFrom(t, client, server.URL, "/forget", "https://evil.example", "", nil)
+	require.Equal(t, http.StatusForbidden, status)
 
 	_, ok := readSession(t, oauthServer, alice.Value)
 	require.True(t, ok, "a cross-site forget-login must not end the session")
