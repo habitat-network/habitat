@@ -20,9 +20,42 @@ export async function fetchSession(): Promise<PearSession | null> {
   return (await res.json()) as PearSession;
 }
 
+// A clean path (no empty, "." or ".." segments; one trailing slash allowed).
+function isCleanPath(p: string): boolean {
+  const segments = p.split("/").slice(1);
+  if (segments[segments.length - 1] === "") {
+    segments.pop();
+  }
+  return segments.every((s) => s !== "" && s !== "." && s !== "..");
+}
+
+// Mirrors validReturnTo in internal/oauthserver/user_session_endpoints.go:
+// a clean path under /ui/ with an optional query, no fragment or backslash,
+// where percent-encoded dot segments (%2e) count too.
+export function isSafeReturnTo(p: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  if (!p.startsWith("/ui/") || /[\\#\u0000-\u001f\u007f]/.test(p)) {
+    return false;
+  }
+  const [rawPath] = p.split("?", 1);
+  if (!isCleanPath(rawPath)) {
+    return false;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return false;
+  }
+  return decoded.startsWith("/ui/") && isCleanPath(decoded);
+}
+
 // The pear-pages URL (including the /ui base path) that signs the user in
-// and comes back to returnTo, which must be a path starting with /ui/.
+// and comes back to returnTo, which must satisfy isSafeReturnTo.
 export function signInUrl(returnTo: string): string {
+  if (!isSafeReturnTo(returnTo)) {
+    throw new Error(`unsafe return_to: ${returnTo}`);
+  }
   return `${SIGN_IN_PATH}?return_to=${encodeURIComponent(returnTo)}`;
 }
 

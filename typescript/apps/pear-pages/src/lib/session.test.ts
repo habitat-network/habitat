@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchSession, signInUrl } from "./session";
+import { fetchSession, isSafeReturnTo, signInUrl } from "./session";
 
 function mockFetch(status: number, body: unknown) {
   const fn = vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -35,5 +35,30 @@ describe("signInUrl", () => {
     expect(signInUrl("/ui/memory/share?id=a b")).toBe(
       "/ui/login/session?return_to=%2Fui%2Fmemory%2Fshare%3Fid%3Da%20b",
     );
+  });
+});
+
+describe("isSafeReturnTo", () => {
+  it.each(["/ui/", "/ui/a/b?x=1", "/ui/a/", "/ui/a?next=/../x"])(
+    "accepts %s",
+    (p) => expect(isSafeReturnTo(p)).toBe(true),
+  );
+  it.each([
+    "/ui/../x",
+    "/ui/%2e%2e/x",
+    "/ui/%2E/x",
+    "/ui/./x",
+    "/ui//x",
+    "/ui/a#b",
+    "/ui/a\\b",
+    "//evil.com",
+    "/oauth/x",
+    "/ui",
+    "/ui/%zz",
+    "/ui/a\nb",
+  ])("rejects %s", (p) => expect(isSafeReturnTo(p)).toBe(false));
+
+  it("signInUrl throws on unsafe input", () => {
+    expect(() => signInUrl("/ui/../x")).toThrow();
   });
 });

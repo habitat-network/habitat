@@ -8,7 +8,7 @@ import {
 } from "internal/components/ui";
 import { readRememberedLogin } from "internal";
 import { pageTitle } from "@/components/Brand";
-import { fetchSession } from "@/lib/session";
+import { fetchSession, isSafeReturnTo } from "@/lib/session";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { useForm } from "react-hook-form";
@@ -39,10 +39,12 @@ function SessionLoginPage() {
     defaultValues: { handle: readRememberedLogin()?.handle ?? "" },
   });
 
-  // Already signed in: skip the form. Only follow same-site /ui/ paths; the
-  // server enforces the same rule on submit.
+  const safe = isSafeReturnTo(returnTo);
+
+  // Already signed in: skip the form. Only follow paths the server would
+  // accept as return_to.
   useEffect(() => {
-    if (!returnTo.startsWith("/ui/") || returnTo.startsWith("//")) {
+    if (!safe) {
       return;
     }
     fetchSession()
@@ -54,7 +56,7 @@ function SessionLoginPage() {
       .catch(() => {
         // Fall through to the form.
       });
-  }, [returnTo]);
+  }, [returnTo, safe]);
 
   const onSubmit = async ({ handle }: FormValues) => {
     try {
@@ -63,20 +65,34 @@ function SessionLoginPage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ handle, return_to: returnTo }),
       });
-      const body = (await res.json()) as {
+      const body = (await res.json().catch(() => ({}))) as {
         redirect?: string;
         message?: string;
       };
       if (!res.ok) {
-        throw new Error(body.message || "Sign in failed");
+        throw new Error(body.message || "Sign in failed. Try again.");
       }
-      window.location.href = body.redirect ?? "";
+      if (!body.redirect) {
+        throw new Error("Sign in failed. Try again.");
+      }
+      window.location.href = body.redirect;
     } catch (err) {
       setError("root", {
         message: err instanceof Error ? err.message : "Unknown error",
       });
     }
   };
+
+  if (!safe) {
+    return (
+      <div className="flex w-full max-w-md flex-col gap-4">
+        <h1 className="text-2xl font-semibold">Can't sign in</h1>
+        <p className="text-sm text-muted-foreground">
+          This sign-in link is not valid. Go back and try again.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex w-full max-w-md flex-col gap-4">
