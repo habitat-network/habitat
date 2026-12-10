@@ -2,14 +2,18 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -19,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -412,40 +417,298 @@ func TestObjectOrNil(t *testing.T) {
 	require.Nil(t, objectOrNil("text"))
 }
 
-// allowAll is a SpaceAuthorizer that lets every caller read every space.
-type allowAll struct{}
+// scopeFixture is a host whose group has a docs space only its admins read,
+// in which admin and the group each wrote a record, a notes space its
+// members read, with a record of admin's, and admin's own personal space,
+// with one record. Each record references its own blob. Its server verifies
+// the tokens named below.
+type scopeFixture struct {
+	host   testHost
+	tokens fakeTokens
+	blobs  BlobGetter
+	server *httptest.Server
 
-func (allowAll) Authorize(context.Context, spacepolicy.Request) (spacepolicy.Decision, error) {
-	return spacepolicy.Decision{Allowed: true}, nil
+	docs     habitat_syntax.SpaceURI
+	notes    habitat_syntax.SpaceURI
+	personal habitat_syntax.SpaceURI
+
+	// mine is admin's record in docs, theirs the group's, note admin's in
+	// notes, and private admin's record in personal. missing is in docs but
+	// was never written.
+	mine, theirs, note, private, missing habitat_syntax.SpaceRecordURI
+	// The blob each record references, and one no record does.
+	mineBlob, theirsBlob, privateBlob, missingBlob cid.Cid
 }
 
-// fakeBlobRefs is a spaces.BlobReferencer over a fixed set of references, one
-// blob per space.
-type fakeBlobRefs map[habitat_syntax.SpaceURI]cid.Cid
+const (
+	// orgToken is an MCP client's token for admin, bound to the group and
+	// reading every space of the group.
+	orgToken = "org"
+	// selfToken is the same reading only admin's own repo in them.
+	selfToken = "self"
+	// docsToken is the same reading only the group's docs spaces.
+	docsToken = "docs"
+	// groupToken is the group's own session, which admin authorized,
+	// reading every space.
+	groupToken = "group"
+	// memberGroupToken is the group's own session, which a plain member
+	// authorized, reading every space.
+	memberGroupToken = "member-group"
+)
 
-func (f fakeBlobRefs) BlobReferenced(
-	_ context.Context, space habitat_syntax.SpaceURI, c cid.Cid,
-) (bool, error) {
-	got, ok := f[space]
-	return ok && got.Equals(c), nil
-}
+const (
+	// docsType is the type of the group's docs space.
+	docsType = syntax.NSID("network.habitat.docs")
+	// member holds only the member role in the fixture's group.
+	member = syntax.DID("did:plc:member")
+)
 
-// A caller who can read a space can't use it to read a blob that only another
-// space references, however they learned its CID.
-func TestReadBlobRequiresSpaceToReferenceBlob(t *testing.T) {
+func setupScopeFixture(t *testing.T) scopeFixture {
+	t.Helper()
 	ctx := t.Context()
-	store := spaces_testutil.NewTestBlobStore(t)
-	caller := syntax.DID("did:plc:caller")
-	spaceA := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.test/a")
-	spaceB := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.test/b")
-	c, _, err := store.PutBlob(ctx, "text/plain", []byte("belongs to a"))
-	require.NoError(t, err)
-	blobs := spaces.NewSpaceBlobs(fakeBlobRefs{spaceA: c}, store)
+	h := setupHost(t)
+	f := scopeFixture{host: h}
 
-	contents, err := readBlob(ctx, blobs, allowAll{}, caller, spaceA, c, "uri")
+	var err error
+	f.docs, err = h.groups.CreateSpace(ctx, h.group, docsType, "docs", spaces.Policy{
+		Type:   spaces.PolicyAtgrp,
+		Grants: []spaces.AtgrpGrant{{Role: atgrp.AdminRole, Read: true, Write: true}},
+	})
 	require.NoError(t, err)
-	require.Equal(t, "belongs to a", contents.Text)
+	notesPolicy := spaces.Policy{
+		Type: spaces.PolicyAtgrp,
+		Grants: []spaces.AtgrpGrant{{
+			Role: atgrp.MemberRole, Read: true,
+			Permissions: []string{"space:network.habitat.notes?action=read"},
+		}},
+	}
+	f.notes, err = h.groups.CreateSpace(ctx, h.group, "network.habitat.notes", "notes", notesPolicy)
+	require.NoError(t, err)
+	_, err = h.groups.CreateMembership(ctx, h.group, member, []string{atgrp.MemberRole})
+	require.NoError(t, err)
+	// Both confirm their memberships, so search counts them as members.
+	for _, did := range []syntax.DID{h.admin, member} {
+		_, _, err = h.spaces.PutRecord(
+			ctx, atgrp.MembersSpace(h.group), did, atgrp.ConfirmationCollection, "self",
+			spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpConfirmation{
+				CreatedAt: "2026-12-01T00:00:00Z",
+			}),
+		)
+		require.NoError(t, err)
+	}
+	f.personal, err = h.spaces.CreateSpace(
+		ctx, h.admin, "network.habitat.space.type", "personal",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
 
-	_, err = readBlob(ctx, blobs, allowAll{}, caller, spaceB, c, "uri")
-	require.ErrorIs(t, err, spaces.ErrBlobNotFound)
+	blobStore := spaces_testutil.NewTestBlobStore(t)
+	put := func(
+		space habitat_syntax.SpaceURI, repo syntax.DID, rkey syntax.RecordKey,
+	) (habitat_syntax.SpaceRecordURI, cid.Cid) {
+		c, _, err := blobStore.PutBlob(ctx, "text/plain", []byte("blob of "+string(rkey)))
+		require.NoError(t, err)
+		uri, _, err := h.spaces.PutRecord(ctx, space, repo, "network.habitat.note", rkey,
+			spaces_testutil.MustMarshalRecord(t, map[string]any{
+				"$type": "network.habitat.note",
+				"text":  "garden " + string(rkey),
+				"file": map[string]any{
+					"$type":    "blob",
+					"ref":      map[string]any{"$link": c.String()},
+					"mimeType": "text/plain",
+					"size":     float64(1),
+				},
+			}),
+		)
+		require.NoError(t, err)
+		return uri, c
+	}
+	f.mine, f.mineBlob = put(f.docs, h.admin, "mine")
+	f.theirs, f.theirsBlob = put(f.docs, h.group, "theirs")
+	f.note, _ = put(f.notes, h.admin, "note")
+	f.private, f.privateBlob = put(f.personal, h.admin, "private")
+	f.missing = habitat_syntax.ConstructSpaceRecordURI(
+		f.docs, h.admin, "network.habitat.note", "missing",
+	)
+	f.missingBlob, err = cid.Decode("bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy")
+	require.NoError(t, err)
+
+	f.tokens = fakeTokens{access: h.access, sessions: map[string]authn.MCPSession{
+		orgToken: scopedSession(h.access, h.admin, h.group,
+			"space:*?authority="+h.group.String()+"&action=read"),
+		selfToken: scopedSession(h.access, h.admin, h.group,
+			"space:*?authority="+h.group.String()+"&action=read_self"),
+		docsToken: scopedSession(h.access, h.admin, h.group,
+			"space:"+docsType.String()+"?authority="+h.group.String()+"&action=read"),
+		groupToken:       scopedGroupSession(h.access, h.group, h.admin, readEverything),
+		memberGroupToken: scopedGroupSession(h.access, h.group, member, readEverything),
+	}}
+	f.blobs = spaces.NewSpaceBlobs(h.spaces, blobStore)
+	f.server = f.serve(t)
+	return f
+}
+
+// serve starts pear's MCP server over the fixture's host with opts.
+func (f scopeFixture) serve(t *testing.T, opts ...Option) *httptest.Server {
+	t.Helper()
+	srv := New(
+		f.tokens, f.host.spaces, f.host.enforcer, newFakeConnectedServers(), f.blobs,
+		f.host.dir, "https://habitat.example", "https://habitat.example/mcp", opts...,
+	)
+	server := httptest.NewServer(srv.Handler())
+	t.Cleanup(server.Close)
+	return server
+}
+
+// scopedSession is an MCP client's session for actor bound to org, granted
+// raws and checked against access.
+func scopedSession(
+	access *authn.Access, actor, org syntax.DID, raws ...string,
+) authn.MCPSession {
+	s := boundSession(actor, org, raws...)
+	s.Caller = access.ScopedAccount(actor, scope.Granted(raws, actor))
+	return s
+}
+
+// scopedGroupSession is group's session, authorized by authorizer, granted
+// raws and checked against access.
+func scopedGroupSession(
+	access *authn.Access, group, authorizer syntax.DID, raws ...string,
+) authn.MCPSession {
+	s := groupSession(group, authorizer, raws...)
+	s.Caller = access.GroupSession(group, authorizer, scope.Granted(raws, group))
+	return s
+}
+
+// getRecord reads uri with token through the get_record tool and through the
+// record resource, requires both to agree, and returns the record's value,
+// or the error both returned.
+func (f scopeFixture) getRecord(
+	t *testing.T, token string, uri habitat_syntax.SpaceRecordURI,
+) (map[string]any, string) {
+	t.Helper()
+	session := connectTo(t, f.server.URL, f.host.group, token)
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "get_record", Arguments: map[string]any{"uri": uri.String()},
+	})
+	require.NoError(t, err)
+	resource, resErr := session.ReadResource(t.Context(), &mcp.ReadResourceParams{
+		URI: recordResourceURI(uri.String()),
+	})
+	if result.IsError {
+		require.Error(t, resErr, "the tool refused %s but the resource did not", uri)
+		require.Len(t, result.Content, 1)
+		text, ok := result.Content[0].(*mcp.TextContent)
+		require.True(t, ok)
+		require.Contains(t, resErr.Error(), text.Text)
+		return nil, text.Text
+	}
+	require.NoError(t, resErr, "the resource refused %s but the tool did not", uri)
+	var fromResource map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resource.Contents[0].Text), &fromResource))
+	value, ok := result.StructuredContent.(map[string]any)["value"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, fromResource["text"], value["text"])
+	return value, ""
+}
+
+// getBlob reads the blob c of space with token through the get_blob tool and
+// through the blob resource, requires both to agree, and returns its text, or
+// the error both returned.
+func (f scopeFixture) getBlob(
+	t *testing.T, token string, space habitat_syntax.SpaceURI, c cid.Cid,
+) (string, string) {
+	t.Helper()
+	session := connectTo(t, f.server.URL, f.host.group, token)
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "get_blob", Arguments: map[string]any{"space": space.String(), "cid": c.String()},
+	})
+	require.NoError(t, err)
+	resource, resErr := session.ReadResource(t.Context(), &mcp.ReadResourceParams{
+		URI: blobResourceURI(space, c),
+	})
+	if result.IsError {
+		require.Error(t, resErr, "the tool refused %s but the resource did not", c)
+		var rpcErr *jsonrpc.Error
+		require.ErrorAs(t, resErr, &rpcErr)
+		require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code, "not found")
+		text, ok := result.Content[0].(*mcp.TextContent)
+		require.True(t, ok)
+		return "", text.Text
+	}
+	require.NoError(t, resErr, "the resource refused %s but the tool did not", c)
+	embedded, ok := result.Content[0].(*mcp.EmbeddedResource)
+	require.True(t, ok)
+	require.Equal(t, resource.Contents[0].Text, embedded.Resource.Text)
+	return embedded.Resource.Text, ""
+}
+
+func TestGetRecordNeedsSpaceScope(t *testing.T) {
+	f := setupScopeFixture(t)
+	_, notFound := f.getRecord(t, orgToken, f.missing)
+	require.NotEmpty(t, notFound)
+
+	t.Run("a token reads a record in a space of its org", func(t *testing.T) {
+		value, refused := f.getRecord(t, orgToken, f.theirs)
+		require.Empty(t, refused)
+		require.Equal(t, "garden theirs", value["text"])
+	})
+
+	t.Run("the same token is refused another authority's space as not found", func(t *testing.T) {
+		_, refused := f.getRecord(t, orgToken, f.private)
+		require.Equal(t, notFound, refused)
+	})
+
+	t.Run("a read_self token reads only its own repo", func(t *testing.T) {
+		value, refused := f.getRecord(t, selfToken, f.mine)
+		require.Empty(t, refused)
+		require.Equal(t, "garden mine", value["text"])
+
+		_, refused = f.getRecord(t, selfToken, f.theirs)
+		require.Equal(t, notFound, refused)
+	})
+
+	t.Run("a group session can't read its authorizer's personal space", func(t *testing.T) {
+		value, refused := f.getRecord(t, groupToken, f.theirs)
+		require.Empty(t, refused)
+		require.Equal(t, "garden theirs", value["text"])
+
+		_, refused = f.getRecord(t, groupToken, f.private)
+		require.Equal(t, notFound, refused)
+	})
+}
+
+func TestGetBlobNeedsSpaceScope(t *testing.T) {
+	f := setupScopeFixture(t)
+	_, notFound := f.getBlob(t, orgToken, f.docs, f.missingBlob)
+	require.NotEmpty(t, notFound)
+
+	t.Run("a token reads a blob in a space of its org", func(t *testing.T) {
+		text, refused := f.getBlob(t, orgToken, f.docs, f.theirsBlob)
+		require.Empty(t, refused)
+		require.Equal(t, "blob of theirs", text)
+	})
+
+	t.Run("the same token is refused another authority's space as not found", func(t *testing.T) {
+		_, refused := f.getBlob(t, orgToken, f.personal, f.privateBlob)
+		require.Equal(t, notFound, refused)
+	})
+
+	t.Run("a read_self token reads only its own repo's blobs", func(t *testing.T) {
+		text, refused := f.getBlob(t, selfToken, f.docs, f.mineBlob)
+		require.Empty(t, refused)
+		require.Equal(t, "blob of mine", text)
+
+		_, refused = f.getBlob(t, selfToken, f.docs, f.theirsBlob)
+		require.Equal(t, notFound, refused)
+	})
+
+	t.Run("a group session can't read its authorizer's personal space", func(t *testing.T) {
+		text, refused := f.getBlob(t, groupToken, f.docs, f.theirsBlob)
+		require.Empty(t, refused)
+		require.Equal(t, "blob of theirs", text)
+
+		_, refused = f.getBlob(t, groupToken, f.personal, f.privateBlob)
+		require.Equal(t, notFound, refused)
+	})
 }

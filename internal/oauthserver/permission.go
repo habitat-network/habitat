@@ -19,9 +19,16 @@ const scopeStrategySelf = syntax.DID("did:web:self.invalid")
 // atgrp.AuthorizeGroupScopes), and each narrowed scope must still read as
 // within what the client registered, or the session's refresh is refused.
 // Scopes the scope package does not handle, such as atproto, match exactly.
+// An mcp_* scope is covered by an identical one or by its kind's wildcard
+// (mcp_tool:* covers every mcp_tool: scope), which is what an MCP client
+// registers (see dynamicClient.GetScopes).
 func scopeStrategy(haystack []string, needle string) bool {
 	if slices.Contains(haystack, needle) {
 		return true
+	}
+	if mcp, ok, err := scope.ParseMCP(needle); ok {
+		wildcard := scope.MCPScope{Kind: mcp.Kind, Server: scope.AnyMCPServer}
+		return err == nil && slices.Contains(haystack, wildcard.String())
 	}
 	wanted, err := scope.Parse(needle, scopeStrategySelf)
 	if err != nil {

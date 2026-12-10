@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -70,12 +71,27 @@ func (b *backend) ID() fedsearch.BackendID { return BackendID }
 func (b *backend) Kind() fedsearch.Kind    { return BackendKind }
 func (b *backend) Name() string            { return "Habitat records" }
 
-// Search runs the record search as the caller; the index enforces who may
-// read what.
+// Search runs the record search as the caller: the index matches only what
+// the caller's account may read. With q.Reads, the read's limit then decides
+// what of that is returned. When the read runs as another account than the
+// caller, as a group session's runs as its group while its caller is the
+// member who authorized it, that account must be the org searched: only the
+// org's own spaces are searched, and a read_self limit covers its repo.
 func (b *backend) Search(ctx context.Context, q fedsearch.Query) ([]fedsearch.Result, error) {
-	page, err := b.resolver.searcher.Search(ctx, b.caller, Query{
+	query := Query{
 		Text: q.Text, Org: b.org, Limit: q.Limit, SnippetLength: b.resolver.snippetLength,
-	})
+	}
+	if q.Reads != nil {
+		if q.Reads.Space != "" || q.Reads.Reader == "" {
+			return nil, errors.New("records search runs as an account, not one space")
+		}
+		if q.Reads.Reader != b.caller && q.Reads.Reader != b.org {
+			return nil, errors.New("records search runs as the caller or as the org searched")
+		}
+		query.ReadLimit, query.ReadSelf = q.Reads.Limit, q.Reads.Reader
+		query.OrgOnly = q.Reads.Reader != b.caller
+	}
+	page, err := b.resolver.searcher.Search(ctx, b.caller, query)
 	if err != nil {
 		return nil, err
 	}

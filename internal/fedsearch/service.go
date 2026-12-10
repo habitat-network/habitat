@@ -77,13 +77,17 @@ func NewService(store keyval.EncryptedKV, resolvers []Resolver, opts ...Option) 
 	return s
 }
 
-// Start starts searching every backend caller has in org for q, in the
-// background, and returns the search to page through with [Search.Next].
+// Start starts searching every backend caller has in org that keep keeps
+// for q, in the background, and returns the search to page through with
+// [Search.Next]. A backend keep drops is never searched or reported; a nil
+// keep keeps every backend.
 //
 // It fails only for an invalid query or if ctx is done. A resolver that fails
 // is reported as an errored backend named after its kind. The backends run
 // past ctx, until they answer or the backend timeout passes.
-func (s *Service) Start(ctx context.Context, caller, org syntax.DID, q Query) (*Search, error) {
+func (s *Service) Start(
+	ctx context.Context, caller, org syntax.DID, q Query, keep Filter,
+) (*Search, error) {
 	q.Text = strings.TrimSpace(q.Text)
 	if q.Text == "" {
 		return nil, ErrEmptyQuery
@@ -95,7 +99,7 @@ func (s *Service) Start(ctx context.Context, caller, org syntax.DID, q Query) (*
 		q.Limit = DefaultBackendLimit
 	}
 
-	backends, failed := s.resolve(ctx, caller, org)
+	backends, failed := s.resolve(ctx, caller, org, keep)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -139,12 +143,16 @@ func (s *Service) Wait() {
 }
 
 // resolve lists caller's backends with every resolver at once. It returns the
-// backends, with duplicate ids dropped, and an errored state for each
-// resolver that failed.
+// backends keep keeps, with duplicate ids dropped, and an errored state for
+// each resolver that failed, if keep keeps its kind's id.
 func (s *Service) resolve(
 	ctx context.Context,
 	caller, org syntax.DID,
+	keep Filter,
 ) ([]Backend, []BackendState) {
+	if keep == nil {
+		keep = func(BackendID) bool { return true }
+	}
 	lists := make([][]Backend, len(s.resolvers))
 	errs := make([]error, len(s.resolvers))
 	var wg sync.WaitGroup
@@ -160,6 +168,9 @@ func (s *Service) resolve(
 	)
 	for i, r := range s.resolvers {
 		if errs[i] != nil {
+			if !keep(BackendID(r.Kind())) {
+				continue
+			}
 			slog.WarnContext(ctx, "fedsearch: list backends", "kind", r.Kind(), "err", errs[i])
 			failed = append(failed, BackendState{
 				ID: BackendID(r.Kind()), Kind: r.Kind(), Name: string(r.Kind()),
@@ -172,7 +183,7 @@ func (s *Service) resolve(
 			continue
 		}
 		for _, b := range lists[i] {
-			if !seen[b.ID()] {
+			if !seen[b.ID()] && keep(b.ID()) {
 				seen[b.ID()] = true
 				backends = append(backends, b)
 			}

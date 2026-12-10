@@ -24,6 +24,7 @@ import (
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
+	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/mcpserver"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/search"
@@ -157,7 +158,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Bool(fMCPTextOverrides) {
 		mcpOpts = append(mcpOpts, mcpserver.WithTextOverrides())
 	}
-	mcpOpts = append(mcpOpts, mcpserver.WithSearch(app.FedSearch))
+	mcpOpts = append(mcpOpts, mcpserver.WithSearch(app.FedSearch, mcpsearch.DefaultRegistry()))
 	if u := cmd.String(fDecisionsURL); u != "" {
 		mcpOpts = append(mcpOpts, mcpserver.WithToolSelector(mcpserver.DecisionSelector{
 			Chooser: decisions.New(
@@ -240,6 +241,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc("/oauth/authorize", app.OAuthServer.HandleAuthorize)
 	mux.HandleFunc("/oauth/par", app.OAuthServer.HandlePAR)
 	mux.HandleFunc("/oauth/consent", app.OAuthServer.HandleConsent)
+	mux.HandleFunc(oauthserver.MCPConsentToolsPath, app.OAuthServer.HandleMCPConsentTools)
 	mux.HandleFunc("/oauth/opensocial", app.OAuthServer.HandleOpensocial)
 	mux.HandleFunc("/oauth/create-group", app.OAuthServer.HandleCreateGroup)
 	mux.HandleFunc("/oauth/token", app.OAuthServer.HandleToken)

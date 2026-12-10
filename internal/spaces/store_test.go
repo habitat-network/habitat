@@ -846,6 +846,14 @@ func TestPutRecord_TracksBlobReferences(t *testing.T) {
 	referenced, err := s.BlobReferenced(t.Context(), uri, c)
 	require.NoError(t, err)
 	require.True(t, referenced)
+
+	// Only the repo whose record references the blob references it.
+	referenced, err = s.RepoBlobReferenced(t.Context(), uri, owner, c)
+	require.NoError(t, err)
+	require.True(t, referenced)
+	referenced, err = s.RepoBlobReferenced(t.Context(), uri, orgID, c)
+	require.NoError(t, err)
+	require.False(t, referenced)
 }
 
 // TestPutRecord_ClearsStaleBlobReferences pins that overwriting a record

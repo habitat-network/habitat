@@ -225,7 +225,7 @@ func TestSpaceCredentialAuthMethod_KeyBinding(t *testing.T) {
 		info, ok := method.Validate(httptest.NewRecorder(), r)
 		require.True(t, ok)
 		require.Equal(t, space, info.Space)
-		require.Equal(t, "did:web:pear.com", info.Audience)
+		require.Equal(t, []string{"did:web:pear.com"}, info.Audience)
 	})
 
 	t.Run("unsigned bound credential rejected", func(t *testing.T) {
@@ -248,7 +248,7 @@ func TestSpaceCredentialAuthMethod_KeyBinding(t *testing.T) {
 			presentCredential(t, target, bound, syncerKey, "did:plc:alice"),
 		)
 		require.True(t, ok)
-		require.Equal(t, "did:plc:alice", info.Audience)
+		require.Equal(t, []string{"did:plc:alice"}, info.Audience)
 	})
 
 	t.Run("signed for another audience rejected", func(t *testing.T) {

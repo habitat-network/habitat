@@ -175,11 +175,18 @@ async function startCompose(): Promise<PearInstance> {
       "jetstream-spaces-1",
       Wait.forHttp("/xrpc/network.bsky.jetstream.spaces.getStatus", 3002),
     )
+    .withWaitStrategy("mock-mcp-1", Wait.forLogMessage("mock mcp listening"))
     // The first run also builds the PLC directory and pulls the PDS image.
     .withStartupTimeout(180_000);
   let started: StartedDockerComposeEnvironment;
   try {
-    started = await environment.up(["pear", "caddy", "jetstream-spaces"]);
+    started = await environment.up([
+      "pear",
+      "caddy",
+      "jetstream-spaces",
+      // Not a dependency of the others: tests/mcp-scopes.spec.ts adds it.
+      "mock-mcp",
+    ]);
   } catch (err) {
     // `up` leaves what it started behind when it fails.
     try {

@@ -22,6 +22,44 @@ coding agent — Claude Code, Cursor, or similar — give it this context up
 front. Copy the block below into your
 project's `CLAUDE.md`, `AGENTS.md`, or equivalent.
 
+## Connecting an MCP client
+
+An MCP client such as Claude Code connects to one organization's Habitat at
+`https://pear.habitat.network/mcp/<org DID>`. The client registers itself and
+signs in with OAuth; per the MCP spec it sends the RFC 8707 `resource`
+parameter, which must be that same URL. Without it, or with the bare `/mcp`,
+authorization fails with `invalid_target`.
+
+At consent the user chooses what the client may reach:
+
+- **All apps**, including ones connected later, or **Choose apps**.
+- For each chosen app, **All tools** or **Choose tools**, and whether to
+  include its resources and prompts.
+
+The choice is stored as scopes on the token:
+
+| Scope | Grants |
+|---|---|
+| `mcp_tool:*` | Every tool of every connected app. |
+| `mcp_tool:<server>?tools=*` | Every tool of `<server>`. |
+| `mcp_tool:<server>?tools=a&tools=b` | Only tools `a` and `b` of `<server>`. |
+| `mcp_res:*` or `mcp_res:<server>` | Resources of every app, or of `<server>`. |
+| `mcp_prompt:*` or `mcp_prompt:<server>` | Prompts of every app, or of `<server>`. |
+
+Habitat's own record tools are covered by
+`space:*?authority=<org DID>&action=read`, added at consent. Apps and tools
+that were not granted are hidden from listings and refused when called.
+
+The token is bound to the org in the URL and only works on
+`/mcp/<org DID>`; the XRPC API refuses it. Tokens issued before scopes existed
+are not bound to an org and are refused. Re-authorize them (in Claude Code,
+`/mcp` and choose Habitat again).
+
+An app that uses atproto OAuth rather than MCP client registration can use
+the MCP endpoint only with an organization session, and needs `mcp_tool:`,
+`mcp_res:` or `mcp_prompt:` scopes requested like any other scope. A member's
+personal session is refused.
+
 ## Template
 
 ````md

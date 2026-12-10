@@ -17,6 +17,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/scope"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -106,6 +107,23 @@ type Query struct {
 	SnippetLength int
 	// Cursor continues a previous result's [Result.Cursor].
 	Cursor string
+	// ReadLimit, when set, is how much of each space the caller's credential
+	// lets it read. [Searcher.Search] drops the matches it does not cover, so
+	// a page can come back short. A nil ReadLimit limits nothing. It is the
+	// shape of authn.ReadLimit, which callers pass.
+	ReadLimit ReadLimit
+	// ReadSelf is the repo a [scope.ReadSelf] answer of ReadLimit covers.
+	// Empty means the caller's own.
+	ReadSelf syntax.DID
+	// OrgOnly searches Org alone, leaving out the everyone org (see
+	// [WithEveryoneOrg]).
+	OrgOnly bool
+}
+
+// ReadLimit is how much of each space a credential lets its caller read: every
+// repo (scope.ReadAll), only the caller's own (scope.ReadSelf), or none.
+type ReadLimit interface {
+	ReadAccess(ctx context.Context, space habitat_syntax.SpaceURI) (scope.Read, error)
 }
 
 // Scope matches the records of the spaces one org owns, limited to

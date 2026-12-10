@@ -3,6 +3,9 @@ import { CHALK_ORIGIN, PDS_ORIGIN, PEAR_ORIGIN } from "../pear";
 import type { PdsAccount } from "../pds";
 import { PageErrors } from "../pageErrors";
 
+/** AUTH_LABELS.manual in the app's lib/mcpConnectors.ts, the Sign-in choice for a server that needs none. */
+const MCP_NO_SIGN_IN = "No sign-in needed";
+
 /**
  * The Habitat app (typescript/apps/app: docs, files and group management, the
  * successor of chalk) served by the compose test bed, signed in with an
@@ -138,6 +141,23 @@ export class ChalkApp {
     await expect(page.getByText(`Invited ${who}`)).toBeVisible();
   }
 
+  /**
+   * Adds a custom MCP server to the group through its Add MCP server page,
+   * with no sign-in on the server, and lands on the server's page.
+   */
+  async addMcpServer(org: string, server: { name: string; url: string }) {
+    const { page } = this;
+    await page.goto(`${CHALK_ORIGIN}/g/${encodeURIComponent(org)}/mcp/new`);
+    await page.getByRole("button", { name: /Custom server/ }).click();
+    await page.getByLabel("Name", { exact: true }).fill(server.name);
+    await page.getByLabel("URL", { exact: true }).fill(server.url);
+    await page.getByRole("combobox").click();
+    await page.getByRole("option", { name: MCP_NO_SIGN_IN }).click();
+    await page.getByRole("button", { name: "Add server" }).click();
+    await page.waitForURL(/\/mcp\/(?!new)[^/]+$/);
+    await this.expectClean();
+  }
+
   /** The doc editor (tiptap). */
   editor() {
     return this.page.locator(".ProseMirror");
@@ -147,7 +167,7 @@ export class ChalkApp {
    * The PDS's own sign-in and consent pages. A browser already signed in to
    * the PDS skips the password and goes straight to consent.
    */
-  private async pdsSignIn(account: PdsAccount) {
+  async pdsSignIn(account: PdsAccount) {
     const { page } = this;
     await page.waitForURL(`${PDS_ORIGIN}/**`);
     const password = page.locator('input[type="password"]');

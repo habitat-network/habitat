@@ -110,6 +110,7 @@ services:
           - erin.pds.habitat-e2e.dev
           - frank.pds.habitat-e2e.dev
           - ivy.pds.habitat-e2e.dev
+          - judy.pds.habitat-e2e.dev
       # jetstream-spaces reaches every service through caddy on this network
       # (see `jetstream-spaces`).
       sync:
@@ -245,6 +246,14 @@ services:
     command: ["node", "/srv/account-stream.mjs"]
     volumes:
       - ./jetstream-spaces/account-stream.mjs:/srv/account-stream.mjs:ro
+
+  # A minimal MCP server (mock-mcp/server.mjs) at http://mock-mcp:8080/mcp for
+  # tests/mcp-scopes.spec.ts to add to a group.
+  mock-mcp:
+    image: node:26-slim
+    command: ["node", "/srv/server.mjs"]
+    volumes:
+      - ./mock-mcp/server.mjs:/srv/server.mjs:ro
 
 volumes:
   pds-data:

@@ -163,7 +163,7 @@ func TestServiceRanksAcrossBackends(t *testing.T) {
 			&fakeBackend{id: "b", titles: []string{"0.7", "0.8"}, delay: 2 * time.Second},
 		}, WithReranker(titleReranker{}))
 
-		h, err := svc.Start(ctx, caller, org, Query{Text: "q"})
+		h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, nil)
 		require.NoError(t, err)
 		first, err := h.Next(ctx, NextOptions{Limit: 2, Timeout: 10 * time.Second, WaitAll: true})
 		require.NoError(t, err)
@@ -208,7 +208,7 @@ func TestServiceServesSlowBackendsLater(t *testing.T) {
 			&fakeBackend{id: "slow", titles: []string{"0.95"}, delay: 20 * time.Second},
 		}, WithReranker(titleReranker{}))
 
-		h, err := svc.Start(ctx, caller, org, Query{Text: "q"})
+		h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, nil)
 		require.NoError(t, err)
 		start := time.Now()
 		first, err := h.Next(ctx, NextOptions{Limit: 1, Timeout: 10 * time.Second, WaitAll: true})
@@ -246,7 +246,7 @@ func TestServiceMixedCursorWaitsForFirstResult(t *testing.T) {
 			&fakeBackend{id: "a", titles: []string{"0.3"}, delay: 5 * time.Second},
 			&fakeBackend{id: "b", titles: []string{"0.6"}, delay: 25 * time.Second},
 		}, WithReranker(titleReranker{}))
-		h, err := svc.Start(ctx, caller, org, Query{Text: "q"})
+		h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, nil)
 		require.NoError(t, err)
 		first, err := h.Next(ctx, NextOptions{Timeout: time.Second, WaitAll: true})
 		require.NoError(t, err)
@@ -281,7 +281,7 @@ func TestServiceReportsBackendFailures(t *testing.T) {
 			&fakeResolver{kind: "other", err: errors.New("db down")},
 		}, WithReranker(titleReranker{}), WithBackendTimeout(20*time.Second))
 
-		h, err := svc.Start(ctx, caller, org, Query{Text: "q"})
+		h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, nil)
 		require.NoError(t, err)
 		page, err := h.Next(ctx, NextOptions{Timeout: time.Minute, WaitAll: true})
 		require.NoError(t, err)
@@ -320,7 +320,7 @@ func TestServiceFallbackRanking(t *testing.T) {
 					&fakeBackend{id: "a", titles: []string{"a1", "a2"}},
 					&fakeBackend{id: "b", titles: []string{"b1"}},
 				}, opts...)
-				h, err := svc.Start(ctx, caller, org, Query{Text: "q"})
+				h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, nil)
 				require.NoError(t, err)
 				page, err := h.Next(ctx, NextOptions{Timeout: time.Second, WaitAll: true})
 				require.NoError(t, err)
@@ -338,12 +338,12 @@ func TestServiceRejectsBadInput(t *testing.T) {
 			&fakeBackend{id: "a", titles: []string{"1", "2"}},
 		}, WithReranker(titleReranker{}))
 
-		_, err := svc.Start(ctx, caller, org, Query{Text: "  "})
+		_, err := svc.Start(ctx, caller, org, Query{Text: "  "}, nil)
 		require.ErrorIs(t, err, ErrEmptyQuery)
-		_, err = svc.Start(ctx, caller, org, Query{Text: "q", Limit: MaxBackendLimit + 1})
+		_, err = svc.Start(ctx, caller, org, Query{Text: "q", Limit: MaxBackendLimit + 1}, nil)
 		require.ErrorIs(t, err, ErrInvalidLimit)
 
-		h, err := svc.Start(ctx, caller, org, Query{Text: "q"})
+		h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, nil)
 		require.NoError(t, err)
 		page, err := h.Next(ctx, NextOptions{Limit: 1, Timeout: time.Second, WaitAll: true})
 		require.NoError(t, err)
@@ -377,7 +377,7 @@ func TestServiceExpiresSearches(t *testing.T) {
 		svc := newService(newMemStore(), []Backend{
 			&fakeBackend{id: "a", titles: []string{"3", "2", "1"}},
 		}, WithReranker(titleReranker{}))
-		h, err := svc.Start(ctx, caller, org, Query{Text: "q"})
+		h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, nil)
 		require.NoError(t, err)
 		page, err := h.Next(ctx, NextOptions{Limit: 1, Timeout: time.Second, WaitAll: true})
 		require.NoError(t, err)
@@ -408,7 +408,7 @@ func TestServiceResumesAfterRestart(t *testing.T) {
 		&fakeBackend{id: "hung", block: hung},
 	}
 	svc := newService(store, backends, WithReranker(titleReranker{}))
-	h, err := svc.Start(ctx, caller, org, Query{Text: "q"})
+	h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, nil)
 	require.NoError(t, err)
 	page, err := h.Next(ctx, NextOptions{Limit: 1, Timeout: 10 * time.Second})
 	require.NoError(t, err)
@@ -442,4 +442,30 @@ func TestCursorRoundTrip(t *testing.T) {
 		_, err := DecodeCursor(bad)
 		require.ErrorIs(t, err, ErrInvalidCursor, bad)
 	}
+}
+
+func TestServiceStartSkipsFilteredBackends(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		kept := &fakeBackend{id: "kept", titles: []string{"1"}}
+		// Searching it would panic, which would report it as errored.
+		dropped := &fakeBackend{id: "dropped", titles: []string{"2"}, panics: true}
+		svc := NewService(newMemStore(), []Resolver{
+			&fakeResolver{kind: "fake", backends: []Backend{kept, dropped}},
+			&fakeResolver{kind: "broken", err: errors.New("down")},
+		})
+
+		h, err := svc.Start(ctx, caller, org, Query{Text: "q"}, func(id BackendID) bool {
+			return id == "kept"
+		})
+		require.NoError(t, err)
+		page, err := h.Next(ctx, NextOptions{Limit: 10, Timeout: time.Second, WaitAll: true})
+		require.NoError(t, err)
+		require.Equal(t, []string{"1"}, titles(page.Results))
+		var ids []BackendID
+		for _, b := range page.Backends {
+			ids = append(ids, b.ID)
+		}
+		require.Equal(t, []BackendID{"kept"}, ids)
+	})
 }

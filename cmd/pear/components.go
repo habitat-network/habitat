@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -29,6 +30,7 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/mcpsearch"
+	"github.com/habitat-network/habitat/internal/mcpserver"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pearapp"
@@ -369,9 +371,13 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		permStore,
 		enforcer,
 	)
+	access := authn.NewAccess(enforcer, permStore, groups)
+	// The MCP endpoint's sessions answer against the same access rules as
+	// XRPC callers.
+	oauthserver.WithAccess(access)(oauthServer)
 	// Handlers move from the validator to the authenticator group by group.
 	authenticator := authn.NewAuthenticator(
-		authn.NewAccess(enforcer, permStore, groups),
+		access,
 		oauthServer,
 		serviceAuth,
 		spaceCredential,
@@ -421,6 +427,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, fmt.Errorf("setup mcp gateway store: %w", err)
 	}
+	// The OAuth server is built before the gateway store, which the consent
+	// screen lists an MCP client's connectable servers from.
+	oauthserver.WithConnectedServers(consentServers{mcpGatewayStore})(oauthServer)
 
 	// Org admins choose their connections' base URLs, so pear only calls
 	// public addresses, unless private networks are allowed for a local model
@@ -527,6 +536,41 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	return app, nil
 }
 
+// consentServers is the gateway store as the OAuth consent screen sees it:
+// a member's connected servers, and a server's tools listed live from it as
+// the member.
+type consentServers struct{ store mcpgateway.Store }
+
+func (c consentServers) ListConnectedServers(
+	ctx context.Context, did, org syntax.DID,
+) ([]*mcpgateway.Server, error) {
+	return c.store.ListConnectedServers(ctx, did, org)
+}
+
+func (c consentServers) ListTools(
+	ctx context.Context, did, org syntax.DID, name mcpgateway.ServerName,
+) ([]oauthserver.ToolInfo, error) {
+	servers, err := c.store.ListConnectedServers(ctx, did, org)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(servers, func(s *mcpgateway.Server) bool { return s.Name == name })
+	if i < 0 {
+		return nil, fmt.Errorf("%s: %w", name, mcpgateway.ErrNotConnected)
+	}
+	ctx, cancel := context.WithTimeout(ctx, mcpgateway.DefaultServerTimeout)
+	defer cancel()
+	tools, err := mcpserver.ListToolsForServer(ctx, c.store, did, servers[i])
+	if err != nil {
+		return nil, err
+	}
+	out := make([]oauthserver.ToolInfo, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, oauthserver.ToolInfo{Name: t.Name, Description: t.Description})
+	}
+	return out, nil
+}
+
 // fedSearchSnippetLength is about how many words of context each record
 // result of a federated search carries: plenty for an agent, as connected
 // apps' results carry up to 2000 characters.
@@ -542,7 +586,7 @@ func setupFedSearch(
 	mcpGatewayStore mcpgateway.Store,
 ) (*fedsearch.Service, error) {
 	resolvers := []fedsearch.Resolver{mcpsearch.NewResolver(
-		mcpGatewayStore, mcpsearch.NewRegistry(mcpsearch.DefaultProviders()...),
+		mcpGatewayStore, mcpsearch.DefaultRegistry(),
 	)}
 	if searcher != nil {
 		resolvers = append(resolvers, search.NewResolver(searcher, fedSearchSnippetLength))

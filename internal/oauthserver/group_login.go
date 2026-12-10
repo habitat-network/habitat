@@ -9,6 +9,7 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 // Groups is how the OAuth server treats Atmosphere Groups: a group signs in
@@ -44,7 +45,9 @@ func (o *OAuthServer) isGroupAccount(ctx context.Context, did syntax.DID) (bool,
 
 // grantableScopes returns the scopes a session for subject may carry. A group
 // session is limited to what its authorizer's roles hold, and is refused if
-// nothing requested remains. Every other session gets what it requested.
+// nothing requested remains. Its mcp_* scopes are kept whatever the roles:
+// they reach the authorizer's own connected servers, which any current
+// member may grant. Every other session gets what it requested.
 func (o *OAuthServer) grantableScopes(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -62,11 +65,23 @@ func (o *OAuthServer) grantableScopes(
 	if !isGroup {
 		return requested, true
 	}
-	granted, err := o.groups.AuthorizeGroupScopes(ctx, subject, authorizer, requested)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to narrow scopes: %w", err))
-		return nil, false
+	var mcp, others []string
+	for _, s := range requested {
+		if _, ok, err := scope.ParseMCP(s); ok && err == nil {
+			mcp = append(mcp, s)
+		} else {
+			others = append(others, s)
+		}
 	}
+	var granted []string
+	if len(others) > 0 {
+		granted, err = o.groups.AuthorizeGroupScopes(ctx, subject, authorizer, others)
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to narrow scopes: %w", err))
+			return nil, false
+		}
+	}
+	granted = append(granted, mcp...)
 	if len(granted) == 0 {
 		httpx.WriteUnauthorized(ctx, w, "your roles grant none of the requested access", nil)
 		return nil, false

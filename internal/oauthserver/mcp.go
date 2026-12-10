@@ -5,13 +5,16 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/ory/fosite"
 )
 
@@ -51,10 +54,71 @@ func (o *OAuthServer) MCPIssuer() string { return o.issuer + MCPIssuerPath }
 
 func (o *OAuthServer) mcpResource() string { return o.issuer + MCPResourcePath }
 
-// isMCPResource reports whether resource identifies an MCP endpoint of this
-// server: the base resource or one of the per-org endpoints beneath it.
-func (o *OAuthServer) isMCPResource(resource string) bool {
-	return resource == o.mcpResource() || strings.HasPrefix(resource, o.mcpResource()+"/")
+// mcpOrgResource is the canonical per-org MCP endpoint, and so the audience
+// of a token issued to an MCP client for org.
+func (o *OAuthServer) mcpOrgResource(org syntax.DID) string {
+	return o.mcpResource() + "/" + org.String()
+}
+
+// errInvalidTarget is RFC 8707's error for a "resource" parameter that is
+// missing, malformed, or names no resource this server serves.
+var errInvalidTarget = &fosite.RFC6749Error{
+	ErrorField:       "invalid_target",
+	DescriptionField: "The requested resource is invalid, missing, unknown, or malformed.",
+	CodeField:        http.StatusBadRequest,
+}
+
+// resolveMCPOrg resolves the org a "resource" parameter names, as
+// <origin>/mcp/<org DID or handle>, to its DID. The bare MCP resource names no
+// org and is refused, as is anything else.
+func (o *OAuthServer) resolveMCPOrg(ctx context.Context, resource string) (syntax.DID, error) {
+	rest, ok := strings.CutPrefix(resource, o.mcpResource()+"/")
+	if !ok || rest == "" || strings.ContainsAny(rest, "/?#") {
+		return "", errInvalidTarget.WithHint(
+			"The 'resource' parameter must name an org's MCP endpoint, " +
+				o.mcpResource() + "/<org handle or DID>.",
+		)
+	}
+	atid, err := syntax.ParseAtIdentifier(rest)
+	if err != nil {
+		return "", errInvalidTarget.WithHintf("%q is not a handle or DID.", rest)
+	}
+	id, err := o.directory.Lookup(ctx, atid)
+	if err != nil {
+		return "", errInvalidTarget.WithHintf("Couldn't resolve the org %q.", rest).WithWrap(err)
+	}
+	return id.DID, nil
+}
+
+// mcpScopes are the scopes an MCP client is granted for org: mcp, read access
+// to org's spaces (those org is the authority of), and the mcp_* scopes the
+// user chose at consent (see chosenMCPScopes).
+func mcpScopes(org syntax.DID, chosen []string) []string {
+	return append(
+		[]string{scopeMCP, "space:*?authority=" + org.String() + "&action=read"},
+		chosen...,
+	)
+}
+
+// anyMCPServerScopes grant every connected server's tools, resources and
+// prompts.
+func anyMCPServerScopes() []string {
+	return []string{
+		scope.MCPScope{Kind: scope.MCPTool, Server: scope.AnyMCPServer}.String(),
+		scope.MCPScope{Kind: scope.MCPResources, Server: scope.AnyMCPServer}.String(),
+		scope.MCPScope{Kind: scope.MCPPrompts, Server: scope.AnyMCPServer}.String(),
+	}
+}
+
+// mcpOrgOf returns the org a token issued to an MCP client was granted for,
+// from its audience.
+func (o *OAuthServer) mcpOrgOf(audience []string) (syntax.DID, error) {
+	for _, aud := range audience {
+		if rest, ok := strings.CutPrefix(aud, o.mcpResource()+"/"); ok {
+			return syntax.ParseDID(rest)
+		}
+	}
+	return "", errors.New("no MCP org audience")
 }
 
 // HandleMCPMetadata serves RFC 8414 authorization server metadata for the MCP
@@ -150,7 +214,8 @@ func validateRedirectURI(raw string) error {
 
 // HandleMCPAuthorize validates the client's authorization request — PKCE and
 // scope are enforced by the shared fosite config (see NewOAuthServer), only
-// the "resource" parameter (RFC 8707) is MCP-specific — and redirects the
+// the "resource" parameter (RFC 8707) is MCP-specific: it is required, and
+// must name an org's endpoint (see resolveMCPOrg) — and redirects the
 // browser to the pear-pages handle prompt (MCPAuthorizePagePath), storing the
 // pending request under the same request-key cookie HandleAuthorize uses so
 // the shared HandleCallback can pick it up once the user signs in. That page
@@ -167,17 +232,25 @@ func (o *OAuthServer) HandleMCPAuthorize(w http.ResponseWriter, r *http.Request)
 		o.provider.WriteAuthorizeError(ctx, w, ar, err)
 		return
 	}
-	if resource := r.Form.Get("resource"); resource != "" && !o.isMCPResource(resource) {
-		o.provider.WriteAuthorizeError(
-			ctx,
-			w,
-			ar,
-			fosite.ErrInvalidRequest.WithHint(
-				"The 'resource' parameter does not identify this MCP server.",
-			),
-		)
+	// The client may ask for nothing but mcp: what it is granted is chosen at
+	// consent (see finishAuthorize). Its registered scopes are wider only so a
+	// grant is admitted again on refresh (see dynamicClient.GetScopes).
+	for _, requested := range ar.GetRequestedScopes() {
+		if requested != scopeMCP {
+			o.provider.WriteAuthorizeError(ctx, w, ar, fosite.ErrInvalidScope.WithHintf(
+				"The OAuth 2.0 Client is not allowed to request scope '%s'.", requested,
+			))
+			return
+		}
+	}
+	org, err := o.resolveMCPOrg(ctx, r.Form.Get("resource"))
+	if err != nil {
+		o.provider.WriteAuthorizeError(ctx, w, ar, err)
 		return
 	}
+	// The token is bound to the org through its audience, the org's canonical
+	// endpoint; storing it as granted carries it through to finishAuthorize.
+	ar.GrantAudience(o.mcpOrgResource(org))
 	// fosite only validates PKCE when generating the authorize *response*
 	// (finishAuthorize, after the user signs in), which is too late to tell an
 	// MCP client its request was malformed. Check it eagerly here instead.

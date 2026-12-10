@@ -16,7 +16,9 @@ test.describe("member login", () => {
       route.fulfill({ status: 200, body: "google" }),
     );
 
-    await page.goto(mcpClient.authorizeUrl().url);
+    await page.goto(
+      mcpClient.authorizeUrl(`${PEAR_ORIGIN}/mcp/${seed.org.did}`).url,
+    );
     await expect(page).toHaveURL(/\/ui\/login\/mcp/);
     await memberLogin.submitIdentifier(`alice@${seed.org.domain}`);
 
@@ -33,10 +35,13 @@ test.describe("member login", () => {
 
   test("rejects an email at a domain no org owns", async ({
     page,
+    seed,
     mcpClient,
     memberLogin,
   }) => {
-    await page.goto(mcpClient.authorizeUrl().url);
+    await page.goto(
+      mcpClient.authorizeUrl(`${PEAR_ORIGIN}/mcp/${seed.org.did}`).url,
+    );
     await memberLogin.submitIdentifier("alice@unclaimed.test");
 
     await memberLogin.expectError("Couldn't sign in with that handle");
@@ -45,10 +50,13 @@ test.describe("member login", () => {
 
   test("rejects an unknown handle", async ({
     page,
+    seed,
     mcpClient,
     memberLogin,
   }) => {
-    await page.goto(mcpClient.authorizeUrl().url);
+    await page.goto(
+      mcpClient.authorizeUrl(`${PEAR_ORIGIN}/mcp/${seed.org.did}`).url,
+    );
     await memberLogin.submitIdentifier("nobody.nowhere.localhost");
 
     await memberLogin.expectError("Couldn't sign in with that handle");

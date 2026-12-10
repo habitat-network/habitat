@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { methodsByAudience, sectionsFor, signsIn } from "./scopes";
+import { mcpLine, methodsByAudience, sectionsFor, signsIn } from "./scopes";
 
 describe("sectionsFor", () => {
   const described = [
@@ -72,5 +72,40 @@ describe("methodsByAudience", () => {
         { resource: "space" },
       ]),
     ).toEqual([["*", ["a.m", "b.m"]]]);
+  });
+});
+
+describe("mcp scopes", () => {
+  it("reads each kind as a sentence", () => {
+    expect(
+      mcpLine({
+        scope: "mcp_tool:slack?tools=a&tools=b",
+        resource: "mcp_tool",
+        server: "slack",
+        tools: ["a", "b"],
+      }),
+    ).toBe("Use a, b of slack");
+    expect(
+      mcpLine({ scope: "mcp_tool:*", resource: "mcp_tool", server: "*" }),
+    ).toBe("Use all tools of all connected apps");
+    expect(
+      mcpLine({ scope: "mcp_res:slack", resource: "mcp_res", server: "slack" }),
+    ).toBe("Read slack's resources");
+    expect(
+      mcpLine({ scope: "mcp_prompt:*", resource: "mcp_prompt", server: "*" }),
+    ).toBe("Use all connected apps' prompts");
+  });
+
+  it("gathers them into one section", () => {
+    const sections = sectionsFor([
+      { scope: "mcp_res:slack", resource: "mcp_res", server: "slack" },
+      { scope: "mcp_prompt:slack", resource: "mcp_prompt", server: "slack" },
+    ]);
+    expect(sections).toHaveLength(1);
+    expect(sections[0].kind).toBe("mcp");
+    expect(sections[0].lines).toEqual([
+      "Read slack's resources",
+      "Use slack's prompts",
+    ]);
   });
 });

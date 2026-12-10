@@ -335,7 +335,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	// Over the server's own database too, so a cursor works on any server
 	// sharing it.
 	fedResolvers := []fedsearch.Resolver{mcpsearch.NewResolver(
-		mcpGatewayStore, mcpsearch.NewRegistry(mcpsearch.DefaultProviders()...),
+		mcpGatewayStore, mcpsearch.DefaultRegistry(),
 	)}
 	if searcher != nil {
 		fedResolvers = append(fedResolvers, search.NewResolver(searcher, 0))

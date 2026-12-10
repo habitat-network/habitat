@@ -128,6 +128,12 @@ func TestSearcher_IncludesEveryoneOrg(t *testing.T) {
 	require.ElementsMatch(t,
 		[]syntax.NSID{"com.example.default", "com.example.e"}, idx.last.Also[0].Collections)
 
+	// A search limited to its org leaves the everyone org out.
+	_, err = s.Search(t.Context(), member, search.Query{Text: "x", Org: orgA, OrgOnly: true})
+	require.NoError(t, err)
+	require.Equal(t, orgA, idx.last.Org)
+	require.Empty(t, idx.last.Also)
+
 	// Searching the everyone org itself doesn't duplicate it.
 	_, err = s.Search(t.Context(), member, search.Query{Text: "x", Org: everyone})
 	require.NoError(t, err)

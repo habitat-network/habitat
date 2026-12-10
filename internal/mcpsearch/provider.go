@@ -8,6 +8,9 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/habitat-network/habitat/internal/fedsearch"
+	"github.com/habitat-network/habitat/internal/mcpgateway"
 )
 
 // ProviderID identifies a Provider, e.g. "slack-messages". It's reported with
@@ -206,6 +209,21 @@ func NewRegistry(providers ...Provider) *Registry {
 		seen[p.ID()] = true
 	}
 	return &Registry{providers: providers}
+}
+
+// SearchTool is the server and tool behind the backend id of a Resolver over
+// r. ok is false for an id that isn't one, or whose provider r doesn't hold.
+func (r *Registry) SearchTool(id fedsearch.BackendID) (mcpgateway.ServerName, string, bool) {
+	server, providerID, ok := parseBackendID(id)
+	if !ok {
+		return "", "", false
+	}
+	for _, p := range r.providers {
+		if p.ID() == providerID {
+			return server, p.ToolName(), true
+		}
+	}
+	return "", "", false
 }
 
 // ForURL returns the providers whose tools the server at serverURL offers,
