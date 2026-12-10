@@ -10,6 +10,10 @@ import {
   Separator,
 } from "internal/components/ui";
 import { pageTitle } from "@/components/Brand";
+import {
+  McpServerPicker,
+  type ConsentServer,
+} from "@/components/McpServerPicker";
 import { ScopeAccordion } from "@/components/ScopeAccordion";
 import {
   fallbackDescribed,
@@ -28,6 +32,10 @@ type ConsentInfo = {
   // scope.Describe.
   described?: DescribedScope[];
   spaceTypes?: SpaceTypes;
+  // org and servers are set for MCP clients: the org they act in and the
+  // user's connected MCP servers there.
+  org?: { did: string; handle: string };
+  servers?: ConsentServer[];
   clientId: string;
   clientName: string;
   clientUri: string;
@@ -61,6 +69,8 @@ function ConsentPage() {
     scopes,
     described,
     spaceTypes,
+    org,
+    servers,
     clientId,
     clientName,
     clientUri,
@@ -112,7 +122,9 @@ function ConsentPage() {
           )}
 
           <p className="text-sm text-muted-foreground">
-            {displayName} is asking for permission to:
+            {servers
+              ? `${displayName} is asking to use ${org?.handle ?? "your organization"}'s Habitat.`
+              : `${displayName} is asking for permission to:`}
           </p>
 
           {signsIn(describedScopes) && (
@@ -190,6 +202,13 @@ function ConsentPage() {
 
       <form method="POST" action="/oauth/consent">
         <fieldset className="flex flex-col gap-4">
+          {servers && (
+            <Card>
+              <CardContent>
+                <McpServerPicker servers={servers} />
+              </CardContent>
+            </Card>
+          )}
           <Button type="submit">Authorize</Button>
         </fieldset>
       </form>
