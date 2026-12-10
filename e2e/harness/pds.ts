@@ -18,23 +18,13 @@ export const PDS_HANDLE_DOMAIN = "pds.habitat-e2e.dev";
  * compose.yaml, since Docker DNS has no wildcards.
  */
 export const PDS_ACCOUNTS = {
-  alice: {
-    handle: `alice.${PDS_HANDLE_DOMAIN}`,
-    password: "alice-e2e-password",
-  },
-  bob: { handle: `bob.${PDS_HANDLE_DOMAIN}`, password: "bob-e2e-password" },
-  // The Habitat app's tests sign in as carol (chalk-docs) and grace
-  // (apps-deploy) and put them in groups; the web client's tests expect alice
-  // and bob in none, since their sign-in lands on the first group they belong
-  // to. Each test has its own account: the two run in parallel, and a second
-  // sign-in as the same account deletes the first one's session.
-  carol: {
-    handle: `carol.${PDS_HANDLE_DOMAIN}`,
-    password: "carol-e2e-password",
-  },
-  grace: {
-    handle: `grace.${PDS_HANDLE_DOMAIN}`,
-    password: "grace-e2e-password",
+  // Signs in for the tests that only need an org to work in: the setup
+  // project (setup/org.setup.ts) creates the shared org as olive, and those
+  // tests use olive's saved session in it. The `createOrg` fixture also
+  // creates as olive by default.
+  olive: {
+    handle: `olive.${PDS_HANDLE_DOMAIN}`,
+    password: "olive-e2e-password",
   },
   // The group tests (tests/groups.spec.ts) switch between these: dave creates
   // a group and invites erin and frank. They are their own accounts so that
@@ -50,15 +40,6 @@ export const PDS_ACCOUNTS = {
   frank: {
     handle: `frank.${PDS_HANDLE_DOMAIN}`,
     password: "frank-e2e-password",
-  },
-  // tests/jetstream-spaces.spec.ts: creates a group and lends jetstream-spaces
-  // read access to it.
-  ivy: { handle: `ivy.${PDS_HANDLE_DOMAIN}`, password: "ivy-e2e-password" },
-  // The `createOrg` fixture's default creator (harness/fixtures.ts): creates
-  // orgs through the app for tests that only need one to exist.
-  olive: {
-    handle: `olive.${PDS_HANDLE_DOMAIN}`,
-    password: "olive-e2e-password",
   },
 } as const;
 

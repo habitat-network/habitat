@@ -1,36 +1,29 @@
 import { test, expect } from "../harness/fixtures";
+import { storageStateFor } from "../harness/state";
 
 test.skip(
   !process.env.E2E_APP || !process.env.E2E_PDS_ACCOUNTS,
   "needs the compose test bed (serves the app and the PDS)",
 );
 
-// A member on the alpha PDS (carol) signs in to the Habitat app (typescript/apps/app,
-// chalk's successor), creates an org.atgrp group (which links it to the app
-// through pear's prompt=create), uploads a file, then creates a doc and edits it. The upload must
-// be listed as soon as it returns, and the edit must survive a reload and
-// show up as the doc's title in the group's files: both arrive through the
-// group's subscribe stream.
-test("a member links a group, creates a doc and edits it", async ({
+test.use({ storageState: storageStateFor("olive") });
+
+// A member on the alpha PDS (olive) works in the shared org in the Habitat app
+// (typescript/apps/app, chalk's successor): uploads a file, then creates a doc
+// and edits it. The upload must be listed as soon as it returns, and the edit
+// must survive a reload and show up as the doc's title in the group's files:
+// both arrive through the group's subscribe stream. Signing in and creating
+// the org (which links it to the app through pear's prompt=create) happen in
+// the setup projects.
+test("a member uploads a file, creates a doc and edits it", async ({
   page,
   chalk,
-  pdsAccounts,
+  org,
 }) => {
-  // carol, not alice or bob: the web client's tests sign in as them and
-  // expect them to belong to no group.
-  const carol = pdsAccounts.carol;
   const title = `Plan ${Date.now().toString(36)}`;
 
-  await test.step("sign in with the PDS account", async () => {
-    await chalk.signIn(carol);
-    await chalk.expectClean();
-  });
-
-  await test.step("create a group, linked to the app from the start", async () => {
-    await chalk.createGroup("E2E Docs", carol);
-    // A group is connected before its pages open; an unconnected one would
-    // have sent the member to Organizations.
-    await expect(page).toHaveURL(/\/g\/[^/]+\/?$/);
+  await test.step("open the shared org", async () => {
+    await chalk.openGroup(org.did, "");
     await chalk.expectClean();
   });
 

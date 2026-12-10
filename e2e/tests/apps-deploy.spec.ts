@@ -1,4 +1,5 @@
 import { test, expect } from "../harness/fixtures";
+import { storageStateFor } from "../harness/state";
 
 test.skip(
   !process.env.E2E_APP || !process.env.E2E_PDS_ACCOUNTS,
@@ -9,22 +10,19 @@ test.skip(
 // and then loads it at its own URL: the app's record is written to the
 // group's space, indexed from its stream, and the runner starts the code in a
 // Dynamic Worker (the LOADER binding, under workerd) from the bundle in pear.
+//
+// olive works in the shared org, signed in by the setup projects.
+test.use({ storageState: storageStateFor("olive") });
+
 test("a member deploys the example app and loads it", async ({
   page,
   chalk,
-  pdsAccounts,
+  org,
 }) => {
-  // grace, not alice or bob: the web client's tests sign in as them and
-  // expect them to belong to no group.
-  const grace = pdsAccounts.grace;
   const name = `Hello ${Date.now().toString(36)}`;
 
-  await test.step("sign in and create a group, linked from the start", async () => {
-    await chalk.signIn(grace);
-    await chalk.createGroup("E2E Apps", grace);
-    // A group is connected before its pages open; an unconnected one would
-    // have sent the member to Organizations.
-    await expect(page).toHaveURL(/\/g\/[^/]+\/?$/);
+  await test.step("open the shared org", async () => {
+    await chalk.openGroup(org.did, "");
     await chalk.expectClean();
   });
 
