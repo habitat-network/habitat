@@ -164,7 +164,32 @@ func (c GroupSession) WriteRepo(
 	if !held.WritesIn(space) {
 		return c.insufficient("writing in the space")
 	}
-	return access.policy(ctx, c.Group, space, spacepolicy.ActionWrite)
+	return access.writePolicy(ctx, c.Group, space)
+}
+
+// RemoveFromRepo implements [Caller]. A group session deletes only from the
+// group's repo, and only where its token and its authorizer's roles both
+// allow writing. Which records it may delete is checked with the write.
+func (c GroupSession) RemoveFromRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" || repo != c.Group {
+		return denied("a group session deletes only from the group's repo")
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if !held.WritesIn(space) {
+		return c.insufficient("deleting from the space")
+	}
+	return nil
 }
 
 // ManageSpace implements [Caller]. A group session creates spaces only under
