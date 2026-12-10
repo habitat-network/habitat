@@ -139,6 +139,13 @@ export class ChalkApp {
     // dialog's buttons and hide them from the accessibility tree.
     await field.press("Enter");
     await expect(page.getByText(`Invited ${who}`)).toBeVisible();
+    // The dialog stays open after an invite, and its "Send invite" button
+    // would make a second invite's "Invite" ambiguous: close it. The first
+    // Escape may only close the field's suggestions, so repeat until it goes.
+    await expect(async () => {
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toBeHidden({ timeout: 1_000 });
+    }).toPass({ timeout: 10_000 });
   }
 
   /**
