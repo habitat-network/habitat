@@ -40,7 +40,11 @@ type countingResolver struct{ backends []*countingBackend }
 
 func (r countingResolver) Kind() fedsearch.Kind { return "fake" }
 
-func (r countingResolver) Backends(context.Context, syntax.DID, syntax.DID) ([]fedsearch.Backend, error) {
+func (r countingResolver) Backends(
+	context.Context,
+	syntax.DID,
+	syntax.DID,
+) ([]fedsearch.Backend, error) {
 	out := make([]fedsearch.Backend, len(r.backends))
 	for i, b := range r.backends {
 		out[i] = b
@@ -204,10 +208,18 @@ func TestGrantEnforcement(t *testing.T) {
 						args["text"] = "hi"
 					}
 					res, err := session.CallTool(ctx, &mcp.CallToolParams{
-						Name: "call_tool", Arguments: map[string]any{"name": name, "arguments": args},
+						Name:      "call_tool",
+						Arguments: map[string]any{"name": name, "arguments": args},
 					})
 					require.NoError(t, err)
-					require.Equal(t, !slices.Contains(c.tools, name), res.IsError, "%s: %+v", name, res)
+					require.Equal(
+						t,
+						!slices.Contains(c.tools, name),
+						res.IsError,
+						"%s: %+v",
+						name,
+						res,
+					)
 				}
 			})
 
@@ -232,8 +244,16 @@ func TestGrantEnforcement(t *testing.T) {
 				require.NoError(t, err)
 				svc.Wait()
 				require.Equal(t, int32(1), records.calls.Load())
-				require.Equal(t, boolCount(slices.Contains(c.tools, "slack:ping")), slackSearch.calls.Load())
-				require.Equal(t, boolCount(slices.Contains(c.tools, "notion:ping")), notionSearch.calls.Load())
+				require.Equal(
+					t,
+					boolCount(slices.Contains(c.tools, "slack:ping")),
+					slackSearch.calls.Load(),
+				)
+				require.Equal(
+					t,
+					boolCount(slices.Contains(c.tools, "notion:ping")),
+					notionSearch.calls.Load(),
+				)
 				for _, r := range out.Results {
 					if st, ok := searchTools[fedsearch.BackendID(r.Source)]; ok {
 						require.Contains(t, c.tools, namespaceTool(string(st.server), st.tool))
@@ -273,9 +293,15 @@ func TestGrantEnforcement(t *testing.T) {
 				}
 
 				// A server's own URI goes to an allowed server that claims it.
-				read, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "memo://notes/1"})
+				read, err := session.ReadResource(
+					ctx,
+					&mcp.ReadResourceParams{URI: "memo://notes/1"},
+				)
 				if len(c.resources) == 0 {
-					_, unclaimed := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "other://x"})
+					_, unclaimed := session.ReadResource(
+						ctx,
+						&mcp.ReadResourceParams{URI: "other://x"},
+					)
 					requireSameRPCError(t, unclaimed, err)
 				} else {
 					require.NoError(t, err)

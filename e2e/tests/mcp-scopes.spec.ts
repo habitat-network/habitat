@@ -87,7 +87,11 @@ test.describe("MCP scopes", () => {
 
     const names = (await client.listTools()).tools.map((t) => t.name);
     expect(names).toEqual(
-      expect.arrayContaining(["mock:echo", "mock:add", "mock:delete_everything"]),
+      expect.arrayContaining([
+        "mock:echo",
+        "mock:add",
+        "mock:delete_everything",
+      ]),
     );
     expect(
       await client.callTool({ name: "mock:add", arguments: { a: 1, b: 2 } }),

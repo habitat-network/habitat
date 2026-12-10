@@ -22,7 +22,10 @@ const REDIRECT_URI = "http://localhost:9999/callback";
 export const pearFetch: FetchLike = (url, init) => {
   const u = new URL(url.toString());
   if (u.origin === PEAR_ORIGIN)
-    return fetch(`http://${process.env.E2E_PEAR_ADDRESS}${u.pathname}${u.search}`, init);
+    return fetch(
+      `http://${process.env.E2E_PEAR_ADDRESS}${u.pathname}${u.search}`,
+      init,
+    );
   return fetch(url, init);
 };
 
@@ -80,6 +83,8 @@ export async function authorizeMcpClient(opts: {
       verifier = v;
     },
     codeVerifier: () => verifier,
+    // Pear's authorization server requires a state of at least 8 characters.
+    state: () => crypto.randomUUID(),
     async redirectToAuthorization(url) {
       const callback = page.waitForRequest((r) =>
         r.url().startsWith(REDIRECT_URI),
@@ -89,7 +94,8 @@ export async function authorizeMcpClient(opts: {
       await new MemberLoginPage(page).submitIdentifier(account.handle);
       await new ChalkApp(page).pdsSignIn(account);
       await consent(page);
-      code = new URL((await callback).url()).searchParams.get("code") ?? undefined;
+      code =
+        new URL((await callback).url()).searchParams.get("code") ?? undefined;
       expect(code, "the authorization code").toBeTruthy();
     },
   };
@@ -111,17 +117,16 @@ export async function authorizeMcpClient(opts: {
     authProvider: provider,
     fetch: pearFetch,
   });
-  await new Client({ name: "e2e", version: "1.0.0" })
-    .connect(first)
-    .then(
-      () => {
-        throw new Error("expected the MCP endpoint to ask for authorization");
-      },
-      (e) => {
-        if (!(e instanceof UnauthorizedError)) throw e;
-      },
-    );
-  if (!code) throw new Error("the browser did not return an authorization code");
+  await new Client({ name: "e2e", version: "1.0.0" }).connect(first).then(
+    () => {
+      throw new Error("expected the MCP endpoint to ask for authorization");
+    },
+    (e) => {
+      if (!(e instanceof UnauthorizedError)) throw e;
+    },
+  );
+  if (!code)
+    throw new Error("the browser did not return an authorization code");
   await first.finishAuth(code);
 
   const { client } = await connect();

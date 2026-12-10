@@ -397,7 +397,12 @@ func TestMCPServerInstructions(t *testing.T) {
 	}
 
 	t.Run("text overrides apply when enabled", func(t *testing.T) {
-		overridable := newContextTestServer(t, servers, WithSearch(svc, idSearchTools{}), WithTextOverrides())
+		overridable := newContextTestServer(
+			t,
+			servers,
+			WithSearch(svc, idSearchTools{}),
+			WithTextOverrides(),
+		)
 
 		instructions, description, err := textSeen(t, overridable.URL, mustEncode(t, custom))
 		require.NoError(t, err)

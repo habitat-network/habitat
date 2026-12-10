@@ -13,7 +13,11 @@ export interface McpClient {
    * challenge, for the MCP endpoint `resource` (RFC 8707), e.g.
    * `${PEAR_ORIGIN}/mcp/<org did>`.
    */
-  authorizeUrl(resource: string): { url: string; codeVerifier: string; state: string };
+  authorizeUrl(resource: string): {
+    url: string;
+    codeVerifier: string;
+    state: string;
+  };
 }
 
 export async function registerMcpClient(

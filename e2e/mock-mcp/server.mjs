@@ -73,7 +73,11 @@ function handle(method, params = {}) {
         throw rpcError(-32002, `unknown resource ${params.uri}`);
       return {
         contents: [
-          { uri: RESOURCE.uri, mimeType: "text/plain", text: "Hello from mock." },
+          {
+            uri: RESOURCE.uri,
+            mimeType: "text/plain",
+            text: "Hello from mock.",
+          },
         ],
       };
     case "prompts/list":
@@ -106,7 +110,11 @@ function answer(msg) {
   // Notifications (no id) get no response body.
   if (msg.id === undefined) return undefined;
   try {
-    return { jsonrpc: "2.0", id: msg.id, result: handle(msg.method, msg.params) };
+    return {
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: handle(msg.method, msg.params),
+    };
   } catch (e) {
     return {
       jsonrpc: "2.0",
