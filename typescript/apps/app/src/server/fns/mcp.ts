@@ -297,3 +297,90 @@ export const listConnectedApps = createServerFn({ method: "GET" }).handler(() =>
     }),
   ),
 );
+
+// McpToolCallView is one entry of the MCP audit log: a tool call made
+// through the group's MCP endpoint.
+export interface McpToolCallView {
+  id: string;
+  calledAt: string;
+  // The account the call was made as, and the member who authorized it when
+  // that account is the group.
+  actor: string;
+  authorizer: string | null;
+  client: {
+    id: string | null;
+    // The OAuth client's registered name, else the MCP clientInfo name.
+    name: string | null;
+    uri: string | null;
+    logoUri: string | null;
+    implementation: string | null;
+  };
+  sessionId: string | null;
+  tool: string;
+  server: string | null;
+  serverTool: string | null;
+  arguments: string | null;
+  argumentsTruncated: boolean;
+  outcome: string;
+  error: string | null;
+  durationMs: number;
+  resultBytes: number;
+}
+
+export interface McpToolCallPage {
+  calls: McpToolCallView[];
+  cursor: string | null;
+}
+
+// listMcpToolCalls reads a page of the group's MCP audit log, newest first.
+// pear shows admins every member's calls and anyone else only their own;
+// mine asks for only the member's own either way.
+export const listMcpToolCalls = createServerFn({ method: "GET" })
+  .validator(
+    orgInput({
+      mine: Schema.optional(Schema.Boolean),
+      cursor: Schema.optional(Schema.String),
+    }),
+  )
+  .handler(
+    orgFn("mcp.toolCalls", function* ({ did, org }, data) {
+      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const page = yield* mcp.call(network.habitat.mcp.listToolCalls.main, {
+        params: {
+          org,
+          ...(data.mine ? { actor: did } : {}),
+          ...(data.cursor ? { cursor: data.cursor } : {}),
+        },
+      });
+      return {
+        calls: page.calls.map((c): McpToolCallView => ({
+          id: c.id,
+          calledAt: c.calledAt,
+          actor: c.actor,
+          authorizer: c.authorizer ?? null,
+          client: {
+            id: c.client.clientId ?? null,
+            name: c.client.name || c.client.implementationName || null,
+            uri: c.client.uri ?? null,
+            logoUri: c.client.logoUri ?? null,
+            implementation: c.client.implementationName
+              ? [c.client.implementationName, c.client.implementationVersion]
+                  .filter(Boolean)
+                  .join(" ")
+              : null,
+          },
+          sessionId: c.sessionId ?? null,
+          tool: c.tool,
+          server: c.server ?? null,
+          serverTool: c.serverTool ?? null,
+          arguments: c.arguments ?? null,
+          argumentsTruncated: c.argumentsTruncated ?? false,
+          outcome: c.outcome,
+          error: c.error ?? null,
+          durationMs: c.durationMs,
+          resultBytes: c.resultBytes ?? 0,
+        })),
+        cursor: page.cursor ?? null,
+      } satisfies McpToolCallPage;
+    }),
+  );

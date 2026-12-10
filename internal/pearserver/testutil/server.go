@@ -28,6 +28,7 @@ import (
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
+	"github.com/habitat-network/habitat/internal/mcpaudit"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/notify"
@@ -378,6 +379,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		BskyAppView:      cmp.Or(ts.BskyAppView, "http://127.0.0.1:1"),
 		ClientMetadata:   clientmetadata.NewResolver(),
 		MCPGatewayStore:  mcpGatewayStore,
+		MCPAudit:         mcpaudit.NewStore(ts.DB),
 		LLMStore:         ts.LLMStore,
 		PDSForwarding:    ts.PDSForwarding,
 		EmailDomainStore: emailDomainStore,

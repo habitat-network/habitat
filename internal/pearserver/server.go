@@ -18,6 +18,7 @@ import (
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/llmgateway"
+	"github.com/habitat-network/habitat/internal/mcpaudit"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/pearapp"
@@ -83,6 +84,11 @@ type PearServer struct {
 	// bskyAppView is where getProfiles reads Bluesky profiles.
 	bskyAppView     string
 	mcpGatewayStore mcpgateway.Store
+	// mcpAudit is the log of tool calls made through the MCP server.
+	mcpAudit *mcpaudit.Store
+	// clients names the OAuth clients in mcpAudit; nil when there is no OAuth
+	// server, which leaves them unnamed.
+	clients ClientInfos
 	// fedSearch answers mcp.search over Habitat records and members'
 	// connected MCP servers.
 	fedSearch *fedsearch.Service
@@ -140,6 +146,7 @@ func New(app *pearapp.App) *PearServer {
 		notifyStore:           app.NotifyStore,
 		clientMeta:            app.ClientMetadata,
 		mcpGatewayStore:       app.MCPGatewayStore,
+		mcpAudit:              app.MCPAudit,
 		fedSearch:             app.FedSearch,
 		llmStore:              app.LLMStore,
 		pdsForwarding:         app.PDSForwarding,
@@ -157,6 +164,9 @@ func New(app *pearapp.App) *PearServer {
 		ps.webhookClient, ps.insecureWebhooks = app.WebhookClient, true
 	} else {
 		ps.webhookClient = httpx.NewPublicClient()
+	}
+	if app.OAuthServer != nil {
+		ps.clients = app.OAuthServer
 	}
 	ps.spaceStream = spacestream.NewServer(app.SpacesStore, app.Enforcer, spaceEvents)
 	ps.registerRoutes()

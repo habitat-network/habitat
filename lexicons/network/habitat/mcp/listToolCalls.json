@@ -1,0 +1,118 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.mcp.listToolCalls",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List the audit log of tool calls made through an org's MCP endpoint, newest first. A member whose roles grant the MCP configuration methods sees every member's calls; any other member sees only the calls they made or authorized.",
+      "parameters": {
+        "type": "params",
+        "required": ["org"],
+        "properties": {
+          "org": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the community whose MCP endpoint was called."
+          },
+          "actor": {
+            "type": "string",
+            "format": "did",
+            "description": "Only list calls made as, or authorized by, this account. Members who can't see every call may only name themselves."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["calls"],
+          "properties": {
+            "calls": {
+              "type": "array",
+              "items": { "type": "ref", "ref": "#toolCall" }
+            },
+            "cursor": { "type": "string" }
+          }
+        }
+      }
+    },
+    "toolCall": {
+      "type": "object",
+      "required": ["id", "calledAt", "actor", "client", "tool", "outcome", "durationMs"],
+      "properties": {
+        "id": { "type": "string" },
+        "calledAt": { "type": "string", "format": "datetime" },
+        "actor": {
+          "type": "string",
+          "format": "did",
+          "description": "The account the call was made as: the member for a personal session, the group for a group session."
+        },
+        "authorizer": {
+          "type": "string",
+          "format": "did",
+          "description": "The member who authorized a group session the call was made with."
+        },
+        "client": { "type": "ref", "ref": "#client" },
+        "sessionId": { "type": "string", "description": "The MCP session the call was made in." },
+        "tool": {
+          "type": "string",
+          "description": "The tool the client called, such as get_context or github:search_issues."
+        },
+        "server": {
+          "type": "string",
+          "description": "The connected MCP server the call ran on, for a namespaced tool or call_tool."
+        },
+        "serverTool": {
+          "type": "string",
+          "description": "The tool that ran on server."
+        },
+        "arguments": {
+          "type": "string",
+          "description": "The call's arguments as JSON text, cut at 8 KiB."
+        },
+        "argumentsTruncated": { "type": "boolean" },
+        "outcome": {
+          "type": "string",
+          "knownValues": ["ok", "toolError", "error"],
+          "description": "ok: the tool returned a result. toolError: the tool returned a result flagged isError. error: the call failed before a result."
+        },
+        "error": { "type": "string" },
+        "durationMs": { "type": "integer" },
+        "resultBytes": { "type": "integer" }
+      }
+    },
+    "client": {
+      "type": "object",
+      "description": "The client that made a call.",
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "description": "The OAuth client the access token was issued to."
+        },
+        "name": {
+          "type": "string",
+          "description": "The OAuth client's registered name."
+        },
+        "uri": { "type": "string", "format": "uri" },
+        "logoUri": { "type": "string", "format": "uri" },
+        "implementationName": {
+          "type": "string",
+          "description": "The name the MCP client gave in initialize's clientInfo."
+        },
+        "implementationVersion": {
+          "type": "string",
+          "description": "The version the MCP client gave in initialize's clientInfo."
+        }
+      }
+    }
+  }
+}

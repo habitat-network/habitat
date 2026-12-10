@@ -71,10 +71,16 @@ func TestVerifyMCPTokenBindsMCPClientTokenToItsOrg(t *testing.T) {
 	require.Equal(t, syntax.DID(mcpTestOrgDID), session.Org)
 	require.Equal(t, syntax.DID(mcpTestDID), session.Actor)
 	require.Equal(t, raws, session.Scopes)
+	require.Equal(t, authn.ClientID(clientID), session.ClientID)
 	require.True(t, session.Grant.AllowsTool("slack", "search"))
 	require.False(t, session.Grant.AllowsTool("slack", "post"))
 	require.Equal(t,
 		access.ScopedAccount(mcpTestDID, scope.Granted(raws, mcpTestDID)), session.Caller)
+
+	info, err := ts.ClientInfo(t.Context(), session.ClientID)
+	require.NoError(t, err)
+	require.Equal(t, session.ClientID, info.ID)
+	require.NotEmpty(t, info.Name)
 }
 
 // An MCP client authorized as a group's session is the group session: bound

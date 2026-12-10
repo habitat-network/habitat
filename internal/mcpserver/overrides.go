@@ -70,6 +70,7 @@ type options struct {
 	search        *fedsearch.Service
 	searchTools   SearchTools
 	selector      ToolSelector
+	audit         AuditLog
 }
 
 // WithSearch makes get_context search with s, which federates the search

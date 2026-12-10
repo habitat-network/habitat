@@ -175,6 +175,11 @@ func New(
 		)
 		// Added last, so it runs before every other middleware.
 		mcpServer.AddReceivingMiddleware(sameOrgMiddleware(org))
+		// Added after everything else so it sees every call, including those
+		// the middleware above answers or refuses without the inner handlers.
+		if o.audit != nil {
+			mcpServer.AddReceivingMiddleware(auditMiddleware(o.audit, org))
+		}
 		return mcpServer
 	}
 

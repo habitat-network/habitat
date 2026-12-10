@@ -28,6 +28,7 @@ import {
   Building2,
   ChevronsUpDown,
   FolderOpen,
+  History,
   Home,
   LogOut,
   Settings,
@@ -94,6 +95,7 @@ export function AppSidebar({
         },
         { to: "/g/$org/roles", label: "Roles & access", icon: Shield },
         { to: "/g/$org/mcp", label: "MCP servers", icon: Plug },
+        { to: "/g/$org/activity", label: "MCP activity", icon: History },
         { to: "/g/$org/settings", label: "Group settings", icon: Settings },
       ]
     : [];
@@ -141,6 +143,7 @@ type GroupPath =
   | "/g/$org/members"
   | "/g/$org/roles"
   | "/g/$org/mcp"
+  | "/g/$org/activity"
   | "/g/$org/settings";
 
 interface NavItem {

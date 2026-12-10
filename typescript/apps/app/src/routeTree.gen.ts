@@ -23,6 +23,7 @@ import { Route as Relay7f3aSplatRouteImport } from './routes/relay-7f3a.$'
 import { Route as WsDocIdRouteImport } from './routes/ws.$docId'
 import { Route as MemberGOrgRouteImport } from './routes/_member/g.$org'
 import { Route as MemberGOrgIndexRouteImport } from './routes/_member/g.$org/index'
+import { Route as MemberGOrgActivityRouteImport } from './routes/_member/g.$org/activity'
 import { Route as MemberGOrgAppsRouteImport } from './routes/_member/g.$org/apps'
 import { Route as MemberGOrgFilesRouteImport } from './routes/_member/g.$org/files'
 import { Route as MemberGOrgMembersRouteImport } from './routes/_member/g.$org/members'
@@ -104,6 +105,11 @@ const MemberGOrgIndexRoute = MemberGOrgIndexRouteImport.update({
   path: '/',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
+const MemberGOrgActivityRoute = MemberGOrgActivityRouteImport.update({
+  id: '/activity',
+  path: '/activity',
+  getParentRoute: () => MemberGOrgRoute,
+} as any)
 const MemberGOrgAppsRoute = MemberGOrgAppsRouteImport.update({
   id: '/apps',
   path: '/apps',
@@ -168,6 +174,7 @@ export interface FileRoutesByFullPath {
   '/relay-7f3a/$': typeof Relay7f3aSplatRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/g/$org': typeof MemberGOrgRouteWithChildren
+  '/g/$org/activity': typeof MemberGOrgActivityRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
@@ -192,6 +199,7 @@ export interface FileRoutesByTo {
   '/relay-7f3a/$': typeof Relay7f3aSplatRoute
   '/ws/$docId': typeof WsDocIdRoute
   '/': typeof MemberIndexRoute
+  '/g/$org/activity': typeof MemberGOrgActivityRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
@@ -219,6 +227,7 @@ export interface FileRoutesById {
   '/ws/$docId': typeof WsDocIdRoute
   '/_member/': typeof MemberIndexRoute
   '/_member/g/$org': typeof MemberGOrgRouteWithChildren
+  '/_member/g/$org/activity': typeof MemberGOrgActivityRoute
   '/_member/g/$org/apps': typeof MemberGOrgAppsRoute
   '/_member/g/$org/files': typeof MemberGOrgFilesRoute
   '/_member/g/$org/members': typeof MemberGOrgMembersRoute
@@ -246,6 +255,7 @@ export interface FileRouteTypes {
     | '/relay-7f3a/$'
     | '/ws/$docId'
     | '/g/$org'
+    | '/g/$org/activity'
     | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
@@ -270,6 +280,7 @@ export interface FileRouteTypes {
     | '/relay-7f3a/$'
     | '/ws/$docId'
     | '/'
+    | '/g/$org/activity'
     | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
@@ -296,6 +307,7 @@ export interface FileRouteTypes {
     | '/ws/$docId'
     | '/_member/'
     | '/_member/g/$org'
+    | '/_member/g/$org/activity'
     | '/_member/g/$org/apps'
     | '/_member/g/$org/files'
     | '/_member/g/$org/members'
@@ -422,6 +434,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MemberGOrgIndexRouteImport
       parentRoute: typeof MemberGOrgRoute
     }
+    '/_member/g/$org/activity': {
+      id: '/_member/g/$org/activity'
+      path: '/activity'
+      fullPath: '/g/$org/activity'
+      preLoaderRoute: typeof MemberGOrgActivityRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
     '/_member/g/$org/apps': {
       id: '/_member/g/$org/apps'
       path: '/apps'
@@ -496,6 +515,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface MemberGOrgRouteChildren {
+  MemberGOrgActivityRoute: typeof MemberGOrgActivityRoute
   MemberGOrgAppsRoute: typeof MemberGOrgAppsRoute
   MemberGOrgFilesRoute: typeof MemberGOrgFilesRoute
   MemberGOrgMembersRoute: typeof MemberGOrgMembersRoute
@@ -510,6 +530,7 @@ interface MemberGOrgRouteChildren {
 }
 
 const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
+  MemberGOrgActivityRoute: MemberGOrgActivityRoute,
   MemberGOrgAppsRoute: MemberGOrgAppsRoute,
   MemberGOrgFilesRoute: MemberGOrgFilesRoute,
   MemberGOrgMembersRoute: MemberGOrgMembersRoute,
@@ -557,12 +578,3 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-  }
-}

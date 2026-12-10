@@ -7,6 +7,7 @@ export * as debug from "./mcp/debug.js";
 export * as defs from "./mcp/defs.js";
 export * as disconnectServer from "./mcp/disconnectServer.js";
 export * as listServers from "./mcp/listServers.js";
+export * as listToolCalls from "./mcp/listToolCalls.js";
 export * as removeServer from "./mcp/removeServer.js";
 export * as search from "./mcp/search.js";
 export * as startAuthorization from "./mcp/startAuthorization.js";

@@ -1111,9 +1111,10 @@ func (o *OAuthServer) mcpSession(
 ) (authn.MCPSession, error) {
 	scopes := scope.Granted(cred.Scopes, cred.Subject)
 	session := authn.MCPSession{
-		Actor:  cred.Subject,
-		Grant:  scope.GrantedMCP(cred.Scopes),
-		Scopes: cred.Scopes,
+		Actor:    cred.Subject,
+		Grant:    scope.GrantedMCP(cred.Scopes),
+		Scopes:   cred.Scopes,
+		ClientID: authn.ClientID(clientID),
 	}
 	org, audienceErr := o.mcpOrgOf(cred.Audience)
 	if cred.Authorizer != "" {

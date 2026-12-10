@@ -5,6 +5,7 @@ import (
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
+	"github.com/habitat-network/habitat/internal/mcpaudit"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
@@ -26,6 +27,7 @@ func Models() []any {
 		hive.Models(),
 		keyval.Models(),
 		llmgateway.Models(),
+		mcpaudit.Models(),
 		mcpgateway.Models(),
 		notify.Models(),
 		oauthserver.Models(),
