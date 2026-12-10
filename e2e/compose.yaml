@@ -110,6 +110,7 @@ services:
           - erin.pds.habitat-e2e.dev
           - frank.pds.habitat-e2e.dev
           - ivy.pds.habitat-e2e.dev
+          - olive.pds.habitat-e2e.dev
       # jetstream-spaces reaches every service through caddy on this network
       # (see `jetstream-spaces`).
       sync:
