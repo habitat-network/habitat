@@ -16,6 +16,7 @@ import {
   PageBody,
   PageHeader,
 } from "@/components/shell/PageHeader";
+import { MCP_TABS, SectionTabs } from "@/components/shell/SectionTabs";
 import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import {
   AUTH_LABELS,
@@ -49,7 +50,7 @@ function McpPage() {
   return (
     <>
       <PageHeader
-        title="MCP servers"
+        title="MCP"
         description="Tools your group's AI clients can use through Habitat"
       >
         {canConfigure && (
@@ -59,6 +60,7 @@ function McpPage() {
           </Button>
         )}
       </PageHeader>
+      <SectionTabs org={org} tabs={MCP_TABS} />
       <PageBody>
         {servers.length === 0 ? (
           <EmptyState icon={<Plug />} title="No MCP servers yet">

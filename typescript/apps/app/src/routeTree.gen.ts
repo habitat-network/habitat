@@ -31,6 +31,9 @@ import { Route as MemberGOrgRolesRouteImport } from './routes/_member/g.$org/rol
 import { Route as MemberGOrgSearchRouteImport } from './routes/_member/g.$org/search'
 import { Route as MemberGOrgSettingsRouteImport } from './routes/_member/g.$org/settings'
 import { Route as MemberGOrgDocsDocIdRouteImport } from './routes/_member/g.$org/docs.$docId'
+import { Route as MemberGOrgIdentitiesIndexRouteImport } from './routes/_member/g.$org/identities.index'
+import { Route as MemberGOrgIdentitiesIdentityIdRouteImport } from './routes/_member/g.$org/identities.$identityId'
+import { Route as MemberGOrgIdentitiesNewRouteImport } from './routes/_member/g.$org/identities.new'
 import { Route as MemberGOrgMcpIndexRouteImport } from './routes/_member/g.$org/mcp.index'
 import { Route as MemberGOrgMcpServerIdRouteImport } from './routes/_member/g.$org/mcp.$serverId'
 import { Route as MemberGOrgMcpNewRouteImport } from './routes/_member/g.$org/mcp.new'
@@ -145,6 +148,23 @@ const MemberGOrgDocsDocIdRoute = MemberGOrgDocsDocIdRouteImport.update({
   path: '/docs/$docId',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
+const MemberGOrgIdentitiesIndexRoute =
+  MemberGOrgIdentitiesIndexRouteImport.update({
+    id: '/identities/',
+    path: '/identities/',
+    getParentRoute: () => MemberGOrgRoute,
+  } as any)
+const MemberGOrgIdentitiesIdentityIdRoute =
+  MemberGOrgIdentitiesIdentityIdRouteImport.update({
+    id: '/identities/$identityId',
+    path: '/identities/$identityId',
+    getParentRoute: () => MemberGOrgRoute,
+  } as any)
+const MemberGOrgIdentitiesNewRoute = MemberGOrgIdentitiesNewRouteImport.update({
+  id: '/identities/new',
+  path: '/identities/new',
+  getParentRoute: () => MemberGOrgRoute,
+} as any)
 const MemberGOrgMcpIndexRoute = MemberGOrgMcpIndexRouteImport.update({
   id: '/mcp/',
   path: '/mcp/',
@@ -183,8 +203,11 @@ export interface FileRoutesByFullPath {
   '/g/$org/settings': typeof MemberGOrgSettingsRoute
   '/g/$org/': typeof MemberGOrgIndexRoute
   '/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
+  '/g/$org/identities/$identityId': typeof MemberGOrgIdentitiesIdentityIdRoute
+  '/g/$org/identities/new': typeof MemberGOrgIdentitiesNewRoute
   '/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
   '/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/g/$org/identities/': typeof MemberGOrgIdentitiesIndexRoute
   '/g/$org/mcp/': typeof MemberGOrgMcpIndexRoute
 }
 export interface FileRoutesByTo {
@@ -208,8 +231,11 @@ export interface FileRoutesByTo {
   '/g/$org/settings': typeof MemberGOrgSettingsRoute
   '/g/$org': typeof MemberGOrgIndexRoute
   '/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
+  '/g/$org/identities/$identityId': typeof MemberGOrgIdentitiesIdentityIdRoute
+  '/g/$org/identities/new': typeof MemberGOrgIdentitiesNewRoute
   '/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
   '/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/g/$org/identities': typeof MemberGOrgIdentitiesIndexRoute
   '/g/$org/mcp': typeof MemberGOrgMcpIndexRoute
 }
 export interface FileRoutesById {
@@ -236,8 +262,11 @@ export interface FileRoutesById {
   '/_member/g/$org/settings': typeof MemberGOrgSettingsRoute
   '/_member/g/$org/': typeof MemberGOrgIndexRoute
   '/_member/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
+  '/_member/g/$org/identities/$identityId': typeof MemberGOrgIdentitiesIdentityIdRoute
+  '/_member/g/$org/identities/new': typeof MemberGOrgIdentitiesNewRoute
   '/_member/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
   '/_member/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/_member/g/$org/identities/': typeof MemberGOrgIdentitiesIndexRoute
   '/_member/g/$org/mcp/': typeof MemberGOrgMcpIndexRoute
 }
 export interface FileRouteTypes {
@@ -264,8 +293,11 @@ export interface FileRouteTypes {
     | '/g/$org/settings'
     | '/g/$org/'
     | '/g/$org/docs/$docId'
+    | '/g/$org/identities/$identityId'
+    | '/g/$org/identities/new'
     | '/g/$org/mcp/$serverId'
     | '/g/$org/mcp/new'
+    | '/g/$org/identities/'
     | '/g/$org/mcp/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -289,8 +321,11 @@ export interface FileRouteTypes {
     | '/g/$org/settings'
     | '/g/$org'
     | '/g/$org/docs/$docId'
+    | '/g/$org/identities/$identityId'
+    | '/g/$org/identities/new'
     | '/g/$org/mcp/$serverId'
     | '/g/$org/mcp/new'
+    | '/g/$org/identities'
     | '/g/$org/mcp'
   id:
     | '__root__'
@@ -316,8 +351,11 @@ export interface FileRouteTypes {
     | '/_member/g/$org/settings'
     | '/_member/g/$org/'
     | '/_member/g/$org/docs/$docId'
+    | '/_member/g/$org/identities/$identityId'
+    | '/_member/g/$org/identities/new'
     | '/_member/g/$org/mcp/$serverId'
     | '/_member/g/$org/mcp/new'
+    | '/_member/g/$org/identities/'
     | '/_member/g/$org/mcp/'
   fileRoutesById: FileRoutesById
 }
@@ -490,6 +528,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MemberGOrgDocsDocIdRouteImport
       parentRoute: typeof MemberGOrgRoute
     }
+    '/_member/g/$org/identities/': {
+      id: '/_member/g/$org/identities/'
+      path: '/identities'
+      fullPath: '/g/$org/identities/'
+      preLoaderRoute: typeof MemberGOrgIdentitiesIndexRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/identities/$identityId': {
+      id: '/_member/g/$org/identities/$identityId'
+      path: '/identities/$identityId'
+      fullPath: '/g/$org/identities/$identityId'
+      preLoaderRoute: typeof MemberGOrgIdentitiesIdentityIdRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/identities/new': {
+      id: '/_member/g/$org/identities/new'
+      path: '/identities/new'
+      fullPath: '/g/$org/identities/new'
+      preLoaderRoute: typeof MemberGOrgIdentitiesNewRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
     '/_member/g/$org/mcp/': {
       id: '/_member/g/$org/mcp/'
       path: '/mcp'
@@ -524,8 +583,11 @@ interface MemberGOrgRouteChildren {
   MemberGOrgSettingsRoute: typeof MemberGOrgSettingsRoute
   MemberGOrgIndexRoute: typeof MemberGOrgIndexRoute
   MemberGOrgDocsDocIdRoute: typeof MemberGOrgDocsDocIdRoute
+  MemberGOrgIdentitiesIdentityIdRoute: typeof MemberGOrgIdentitiesIdentityIdRoute
+  MemberGOrgIdentitiesNewRoute: typeof MemberGOrgIdentitiesNewRoute
   MemberGOrgMcpServerIdRoute: typeof MemberGOrgMcpServerIdRoute
   MemberGOrgMcpNewRoute: typeof MemberGOrgMcpNewRoute
+  MemberGOrgIdentitiesIndexRoute: typeof MemberGOrgIdentitiesIndexRoute
   MemberGOrgMcpIndexRoute: typeof MemberGOrgMcpIndexRoute
 }
 
@@ -539,8 +601,11 @@ const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
   MemberGOrgSettingsRoute: MemberGOrgSettingsRoute,
   MemberGOrgIndexRoute: MemberGOrgIndexRoute,
   MemberGOrgDocsDocIdRoute: MemberGOrgDocsDocIdRoute,
+  MemberGOrgIdentitiesIdentityIdRoute: MemberGOrgIdentitiesIdentityIdRoute,
+  MemberGOrgIdentitiesNewRoute: MemberGOrgIdentitiesNewRoute,
   MemberGOrgMcpServerIdRoute: MemberGOrgMcpServerIdRoute,
   MemberGOrgMcpNewRoute: MemberGOrgMcpNewRoute,
+  MemberGOrgIdentitiesIndexRoute: MemberGOrgIdentitiesIndexRoute,
   MemberGOrgMcpIndexRoute: MemberGOrgMcpIndexRoute,
 }
 
@@ -578,3 +643,12 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
+
+import type { getRouter } from './router.tsx'
+import type { createStart } from '@tanstack/react-start'
+declare module '@tanstack/react-start' {
+  interface Register {
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+  }
+}

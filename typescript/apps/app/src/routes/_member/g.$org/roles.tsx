@@ -32,6 +32,7 @@ import { Plus, Shield, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { EmptyState, PageHeader } from "@/components/shell/PageHeader";
+import { SETTINGS_TABS, SectionTabs } from "@/components/shell/SectionTabs";
 import { cn } from "@/lib/cn";
 import { groupQuery } from "@/lib/queries/groups";
 import { rolesQuery } from "@/lib/queries/members";
@@ -179,11 +180,12 @@ function RolesPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="Roles & access"
+        title="Group settings"
         description="What each role can do in the group"
       >
         {canConfigure && <RoleDialog org={org} />}
       </PageHeader>
+      <SectionTabs org={org} tabs={SETTINGS_TABS} />
       <div className="flex min-h-0 flex-1">
         <nav className="flex w-64 shrink-0 flex-col gap-1 border-r p-3">
           {roles.map((r) => (

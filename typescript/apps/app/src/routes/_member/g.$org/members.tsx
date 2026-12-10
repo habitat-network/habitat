@@ -47,6 +47,7 @@ import {
   PageBody,
   PageHeader,
 } from "@/components/shell/PageHeader";
+import { SETTINGS_TABS, SectionTabs } from "@/components/shell/SectionTabs";
 import { identityResolverUrl } from "@/hooks/useProfiles";
 import { groupLabel, groupQuery } from "@/lib/queries/groups";
 import {
@@ -100,11 +101,12 @@ function MembersPage() {
   return (
     <>
       <PageHeader
-        title="Members"
-        description={`${members.length} in ${groupLabel(group)}`}
+        title="Group settings"
+        description={`${members.length} ${members.length === 1 ? "member" : "members"} in ${groupLabel(group)}`}
       >
         {can.invite && <InviteDialog org={org} />}
       </PageHeader>
+      <SectionTabs org={org} tabs={SETTINGS_TABS} />
       <PageBody>
         <Tabs
           value={tab}
