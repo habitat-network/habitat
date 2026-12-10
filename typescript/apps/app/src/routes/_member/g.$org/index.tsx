@@ -166,8 +166,11 @@ function HomePage() {
                 <Button variant="ghost" className="justify-between w-full">
                   Connections
                   <span className="flex items-center gap-2">
-                    {allConnected && servers.length > 1 && (
-                      <CircleCheck className="size-4 text-emerald-600" />
+                    {allConnected && (
+                      <span className="flex items-center gap-1 text-sm text-emerald-600">
+                        All connected
+                        <CircleCheck className="size-4" />
+                      </span>
                     )}
                     <ChevronRight
                       className={cn(
@@ -180,7 +183,7 @@ function HomePage() {
               }
             ></CollapsibleTrigger>
             <CollapsibleContent className="py-1">
-              {unconnected.length > 0 ? (
+              {servers.length > 0 ? (
                 <div className="flex gap-3 overflow-x-auto">
                   {servers.map((s) => (
                     <ServerItem
@@ -201,7 +204,7 @@ function HomePage() {
                     />
                   ))}
                 </div>
-              ) : servers.length === 0 ? (
+              ) : (
                 <div className="flex p-2 items-center flex-col gap-2">
                   <span className="text-muted-foreground">
                     No connections for this organization
@@ -210,7 +213,7 @@ function HomePage() {
                     Add MCP servers
                   </Button>
                 </div>
-              ) : null}
+              )}
               {servers.length > 0 && (
                 <Button
                   variant="link"
