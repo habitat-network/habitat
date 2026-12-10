@@ -1,32 +1,26 @@
-name: Terraform
+name: Terraform plan
 
 # Plans every root module under terraform/ on pull requests to main and posts the
-# result as one comment on the PR (updated on each push). On a push to main, plans
-# and applies them in order.
+# result as one comment on the PR, updated on each push. Merging applies it
+# (terraform-apply.yml).
 #
 # Setup (once):
 # - Apply terraform/ci by hand; it creates the Workload Identity Federation pool and
-#   the terraform-plan / terraform-apply service accounts this signs in as.
+#   the terraform-plan / terraform-apply service accounts these workflows sign in as.
 # - Repository variables: GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_PLAN_SERVICE_ACCOUNT,
 #   GCP_APPLY_SERVICE_ACCOUNT (terraform/ci's outputs), and RIVERUI_ACCESSORS (a JSON
 #   list, e.g. ["user:someone@example.com"]; see terraform/pear/riverui.tf).
 # - Repository secret CLOUDFLARE_PLAN_API_TOKEN: a read-only Cloudflare token
 #   (zone DNS, Workers, D1 and account settings: read).
 # - Environment "terraform", limited to main, with secret CLOUDFLARE_API_TOKEN: the
-#   same permissions with edit.
+#   same permissions with edit (used by terraform-apply.yml).
 
 on:
   pull_request:
     branches: [main]
     paths:
       - "terraform/**"
-      - ".github/workflows/terraform.yml"
-  push:
-    branches: [main]
-    paths:
-      - "terraform/**"
-      - ".github/workflows/terraform.yml"
-  workflow_dispatch:
+      - ".github/workflows/terraform-plan.yml"
 
 permissions:
   contents: read
@@ -41,7 +35,8 @@ env:
 
 jobs:
   plan:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs get no OIDC token or secrets.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     concurrency:
       group: terraform-plan-${{ github.event.pull_request.number }}
@@ -119,42 +114,3 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$RUNNER_TEMP/comment.md" >/dev/null
           fi
           exit "$failed"
-
-  apply:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment: terraform
-    concurrency:
-      group: terraform-apply
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7
-
-      - id: version
-        # The first `terraform =` line is the version; a later one is proto's plugin.
-        run: echo "terraform=$(grep -m1 '^terraform *=' .prototools | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
-
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ steps.version.outputs.terraform }}
-          terraform_wrapper: false
-
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_APPLY_SERVICE_ACCOUNT }}
-
-      - name: Apply
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          for m in $MODULES; do
-            echo "::group::terraform/$m"
-            terraform -chdir="terraform/$m" init -no-color
-            terraform -chdir="terraform/$m" plan -no-color -out=tfplan
-            terraform -chdir="terraform/$m" apply -no-color tfplan
-            echo "::endgroup::"
-          done
