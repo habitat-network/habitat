@@ -72,7 +72,10 @@
    - Tests: Task 3, and `TestShareRejectsNonMember` (Task 6).
 4. **A member outside the audience** → no `get_record`, no search hit, no app row.
    - Tests: `TestGetRecordMemoryOutsiderDenied` (Task 5), `TestSearchMemoryScopedToAudience` (Task 5), `memoriesFor` outsider case (Task 8).
-5. **The stage expires, or is discarded, while the tool waits on the URL step** → the tool returns "nothing was saved" (not a hang, not an error loop); the page shows the expired copy.
+5. **Memory text in the MCP audit log.** The audit middleware stores every tool call's arguments, and org admins who can configure MCP see all calls on the app's activity page. Unredacted, that would show a private memory's text to admins who were not granted access.
+   - `create_memory` arguments are redacted before the audit entry is recorded.
+   - Test: `TestCreateMemoryAuditRedactsContent` (Task 4).
+6. **The stage expires, or is discarded, while the tool waits on the URL step** → the tool returns "nothing was saved" (not a hang, not an error loop); the page shows the expired copy.
    - Tests: `TestCreateMemoryURLStageExpires` (Task 4); the expired-page test (Task 7).
 
 ---
@@ -179,8 +182,8 @@
      - Everyone: `groups.CreateSpace(org, SpaceType, "self", Policy{Type: PolicyAtgrp, Grants: [{Role: atgrp.MemberRole, Read: true, Write: true}]})`.
      - Otherwise: `lifecycle.Create(org, SpaceType, <stage skey>, Policy{Type: PolicyRelationSpace})`, then `SetUserRelation(creator, manager)` and `SetUserRelation(m, reader)` for each member.
   6. `PutRecord` into the creator's repo, collection `NoteCollection`, stage rkey, value `{content, title?, createdBy: creator, createdAt: now, client?}`.
-  7. Overwrite the stage with the committed marker, keeping the URI and dropping the content, with the remaining TTL (`StageTTL`).
-  8. Delete the lock.
+  7. Overwrite the stage with the committed marker, keeping the URI and dropping the content, with a fresh `StageTTL`.
+  8. Delete the lock. The delete is deferred from step 2, so a failed commit releases the lock too and can be retried at once.
 - **Status and Discard:** both enforce the creator check. Discard of a committed stage is a no-op success.
 
 - [ ] **Step 1: Write failing tests.** Fakes record calls; table-driven where natural.
@@ -214,6 +217,7 @@
 **Files:**
 - Create: `internal/mcpserver/memory.go` (handler and state machine), `internal/mcpserver/memory_test.go`
 - Modify:
+  - `internal/mcpserver/audit.go` (redact `create_memory` arguments)
   - `internal/mcpserver/overrides.go` (option `WithMemories(m Memories)`)
   - `internal/mcpserver/mcpserver.go` (register the tool in `newMCPServer` when the option is set; add the instructions sentence)
   - the tool-list tests (`tools_test.go:219` and others)
@@ -247,6 +251,12 @@
 | retry with `share` accept | Poll `Status` every 500ms until committed, `ErrNotFound`, `ctx.Done()` or 5 minutes. Committed: return the URI and send `NotifyElicitationComplete` (best effort, error logged at debug and ignored, only when `req.Session != nil`). Not found: `saved:false`, "The share link expired or was cancelled; nothing was saved." Timeout: `saved:false`, "The memory will be saved when you finish on the share page." |
 | retry whose stage is gone (`ErrNotFound` from Commit/Status) | Tool error result asking the model to call `create_memory` again. |
 
+- **Reading a call:**
+  - A call with no `RequestState` is a first call. Any other call is a retry.
+  - A retry uses the staged draft and ignores the call's `content`/`title` arguments.
+  - If a retry carries both keys, `share` wins over `audience`.
+  - A retry with a `RequestState` but neither key is a tool error asking the model to call `create_memory` again.
+- **Audit redaction:** in `internal/mcpserver/audit.go`, `toolCallEntry` records `create_memory` arguments as `{"content":"[redacted, N bytes]","title":"[redacted]"}` (title only when one was given). Each round of a multi-round call is its own audit entry; that is accepted.
 - **Form schema:** a single required string property `audience`, offered as `oneOf` const/title pairs:
   - `{"const":"everyone","title":"Everyone in <org name>"}`
   - `{"const":"private","title":"Private"}`
@@ -269,6 +279,9 @@
   - `TestCreateMemoryURLStageExpires`: after the URL accept, the fake Status returns `ErrNotFound`; the result is `saved:false` with "expired". It must return in under 2s.
   - `TestCreateMemoryActsAsSessionActor`: a group session `groupSession(org, member, …)` makes the Draft's `Creator == member` and `Org == testOrg`.
   - `TestCreateMemoryManualRoundTrip`: a client with `MultiRoundTripOptions{Disabled: true}` (check the exact field in SDK `client.go`). The first call returns `NeedsInput()` with key `audience` and non-empty `RequestState`. Retrying with `InputResponses{"audience": accept everyone}` and that state commits.
+  - `TestCreateMemoryAuditRedactsContent`: with `WithAuditLog(fake)`, the recorded entry for a `create_memory` call has tool `create_memory`, and its `Arguments` contain neither the content string nor the title string.
+  - `TestCreateMemoryRetryIgnoresArguments`: a manual retry that changes `content` still commits the staged text.
+  - `TestCreateMemoryRetryWithoutResponse`: a retry with `RequestState` and no input responses is a tool error, with no Commit.
   - Update `TestMCPServerToolsList_NoConnectedServers`: unchanged without the option; a new subtest with `WithMemories` expects `["create_memory","get_blob","get_record"]`.
   - Update `TestMCPServerInstructions` so it still passes with the new sentence.
 - [ ] **Step 2: Run them.** `go test ./internal/mcpserver/ -run 'CreateMemory|ToolsList|Instructions'` should FAIL. This package is Docker-backed: if Docker is absent, verify compilation with `go vet ./internal/mcpserver/` and record the tests as CI only.
@@ -421,10 +434,12 @@
   - `memoryAudiences(db, spaceUris: string[]): Promise<Map<string, {kind:"everyone"} | {kind:"private"} | {kind:"members", count:number}>>`:
     - the `self` space is everyone;
     - only a `manager`/`owner` row is private;
-    - otherwise members, with `count` = the number of distinct subjects.
+    - otherwise members, with `count` = the number of distinct subjects, creator included.
   - `selfSpaceUri(org) = "at:space/" + org + "/network.habitat.memory.space/self"`.
 - **Domain:**
   - Collections: `network.habitat.memory.note` (put → `upsertMemory` from the parsed record, keyed on the event uri; the org is the space authority; del → `deleteMemory`) and `network.habitat.relationship.userRelation` (put/del → access rows, as `handleUserRelation` does in `docs/sink.ts:340`).
+  - `author_did` is the repo the record lives in, never the record's `createdBy` field. Members can write to the shared space with their own tokens, so `createdBy` can be forged; the repo cannot.
+  - A `userRelation` record counts only when it lives in the space authority's (the org's) repo, which is where pear writes grants. One in any other repo is ignored.
   - `spaceDeleted` deletes both tables' rows for that space.
   - Unparseable records are skipped.
   - Register it in `indexer.ts` and add `MEMORY_SPACE_TYPE` to `dedicated`, so docs never sees memory spaces.
@@ -435,6 +450,8 @@
     - replaying is idempotent;
     - a del removes the row;
     - a userRelation put/del makes and removes an access row;
+    - a userRelation in a non-authority repo makes no access row;
+    - a note whose `createdBy` names someone else is stored with `author_did` = the event repo;
     - `spaceDeleted` clears both;
     - a bad record is skipped;
     - **a memory-space event produces no row in `docs`/`doc_access`**.
@@ -471,7 +488,7 @@
 - Rows show:
   - the title, falling back to the first non-empty line of content, truncated;
   - a one-line content preview;
-  - the audience label: "Everyone", "Private", or "N people" with N = count + 1, to include the creator;
+  - the audience label: "Everyone", "Private", or "N people" with N = `count` (which already includes the creator);
   - the author ("You" when it is the viewer);
   - the relative age.
 - Selecting a row (`selected` search param, as in `files.tsx`) opens a detail panel with:
