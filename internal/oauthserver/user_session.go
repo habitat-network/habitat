@@ -11,15 +11,16 @@ import (
 	"github.com/ory/fosite"
 
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/usersession"
 )
 
 // sessionFor returns the DID of r's user session when it may stand in for a
 // provider login on requester: there is a session, the request does not ask
 // for the account prompt or name another account, and stillSignedIn reports
-// true for the DID. A session whose account is no longer signed in is ended.
-// ok is false in every other case, including when reading the session or
-// checking its account fails: those are logged, the session is kept, and the
-// request takes the provider login as it would without one.
+// true for the DID (see vouchFor). ok is false in every other case, including
+// when reading the session or checking its account fails: those are logged,
+// the session is kept, and the request takes the provider login as it would
+// without one. A request for another account never checks or ends the session.
 func (o *OAuthServer) sessionFor(
 	ctx context.Context, w http.ResponseWriter, r *http.Request,
 	requester fosite.AuthorizeRequester,
@@ -28,11 +29,7 @@ func (o *OAuthServer) sessionFor(
 	if asksForAccount(requester) {
 		return "", false
 	}
-	session, ok, err := o.userSessions.Read(ctx, w, r)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to read user session", "err", err)
-		return "", false
-	}
+	session, ok := o.readUserSession(ctx, w, r)
 	if !ok {
 		return "", false
 	}
@@ -41,20 +38,70 @@ func (o *OAuthServer) sessionFor(
 	if subject != "" && subject != session.DID.String() {
 		return "", false
 	}
-	signedIn, err := stillSignedIn(ctx, session.DID)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to check session sign-in", "did", session.DID, "err", err)
+	if !o.vouchFor(ctx, w, r, session.DID, stillSignedIn) {
 		return "", false
+	}
+	return session.DID, true
+}
+
+// sessionAs reports whether r's user session may stand in for a provider
+// login as account on requester: there is a session for account, the request
+// does not ask for the account prompt, and stillSignedIn reports true for
+// account. A session for another account is left alone; one whose account is
+// no longer signed in is ended. Failures reading the session or checking its
+// account are logged, the session is kept, and sessionAs reports false so the
+// request takes the provider login as it would without one.
+func (o *OAuthServer) sessionAs(
+	ctx context.Context, w http.ResponseWriter, r *http.Request,
+	requester fosite.AuthorizeRequester,
+	account syntax.DID,
+	stillSignedIn func(context.Context, syntax.DID) (bool, error),
+) bool {
+	if asksForAccount(requester) || account == "" {
+		return false
+	}
+	session, ok := o.readUserSession(ctx, w, r)
+	if !ok || session.DID != account {
+		return false
+	}
+	return o.vouchFor(ctx, w, r, account, stillSignedIn)
+}
+
+// readUserSession returns r's user session, if it has one. A failure to read
+// it is logged and treated as no session.
+func (o *OAuthServer) readUserSession(
+	ctx context.Context, w http.ResponseWriter, r *http.Request,
+) (usersession.Session, bool) {
+	session, ok, err := o.userSessions.Read(ctx, w, r)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to read user session", "err", err)
+		return usersession.Session{}, false
+	}
+	return session, ok
+}
+
+// vouchFor reports whether the session for did, r's own, can still vouch for
+// it: stillSignedIn reports true. A session whose account is no longer signed
+// in is ended; a failed check is logged and keeps the session.
+func (o *OAuthServer) vouchFor(
+	ctx context.Context, w http.ResponseWriter, r *http.Request,
+	did syntax.DID,
+	stillSignedIn func(context.Context, syntax.DID) (bool, error),
+) bool {
+	signedIn, err := stillSignedIn(ctx, did)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to check session sign-in", "did", did, "err", err)
+		return false
 	}
 	if !signedIn {
 		// The provider let go of the account's credentials: the session can't
 		// vouch for it anymore.
 		if err := o.userSessions.End(ctx, w, r); err != nil {
-			slog.WarnContext(ctx, "failed to end user session", "did", session.DID, "err", err)
+			slog.WarnContext(ctx, "failed to end user session", "did", did, "err", err)
 		}
-		return "", false
+		return false
 	}
-	return session.DID, true
+	return true
 }
 
 // continueWithSession continues the authorization request requestKey names as

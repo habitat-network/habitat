@@ -8,6 +8,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -560,4 +561,152 @@ func TestAuthorizeOtherHintKeepsSignedOutSession(t *testing.T) {
 	)
 	_, ok := readSession(t, oauthServer, alice.Value)
 	require.True(t, ok, "a sign-in as bob should leave alice's session alone")
+}
+
+// onlyMembers is Groups with membership limited to members.
+type onlyMembers struct {
+	Groups
+	members []syntax.DID
+}
+
+func (g onlyMembers) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
+	return slices.Contains(g.members, actor), nil
+}
+
+// orgSignInTest is a server with an org whose only members are members, and a
+// client holding alice's session and an org sign-in request for scopes,
+// waiting at the opensocial page.
+func orgSignInTest(
+	t *testing.T,
+	members ...syntax.DID,
+) (*OAuthServer, *httptest.Server, *http.Client, *login_testutil.PassthroughProvider) {
+	t.Helper()
+	groups, _, orgDID := newTestGroup(t, "did:plc:alice")
+	oauthServer, server, client, pds := newSessionTestServerWithGroups(
+		t,
+		onlyMembers{Groups: groups, members: members},
+	)
+	signIn(t, client, server.URL, "did:plc:alice")
+	require.NotNil(t, jarSession(t, client, server.URL))
+	forgetRememberedLogin(t, client, server.URL)
+
+	loc := authorizeHop(
+		t,
+		client,
+		sessionTestAuthorizeURLWith(server.URL, orgDID.String(), withScopes),
+	)
+	require.Equal(t, opensocialPath, loc)
+	return oauthServer, server, client, pds
+}
+
+// postOrgSignIn submits the opensocial form as handle and returns where its
+// 303 goes, or the status code when it doesn't redirect.
+func postOrgSignIn(t *testing.T, client *http.Client, base, handle string) (int, string) {
+	t.Helper()
+	resp, err := client.PostForm(base+"/oauth/opensocial", url.Values{"handle": {handle}})
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	return resp.StatusCode, resp.Header.Get("Location")
+}
+
+func TestOrgSignInSkipsNestedLoginWithSession(t *testing.T) {
+	_, server, client, pds := orgSignInTest(t, "did:plc:alice")
+	calls := pds.AuthorizeCalls.Load()
+
+	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
+
+	require.Equal(t, http.StatusSeeOther, code)
+	require.Equal(t, consentPath, loc)
+	require.Equal(t, calls, pds.AuthorizeCalls.Load(), "the provider should not be asked")
+	resp, err := client.Get(server.URL + "/oauth/consent")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(
+		t,
+		http.StatusOK,
+		resp.StatusCode,
+		"the session should count as the member's sign-in",
+	)
+}
+
+// TestOrgSignInWithSessionStillChecksMembership: a session never gets a
+// non-member into the org.
+func TestOrgSignInWithSessionStillChecksMembership(t *testing.T) {
+	_, server, client, pds := orgSignInTest(t)
+	calls := pds.AuthorizeCalls.Load()
+
+	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
+
+	require.Equal(t, http.StatusUnauthorized, code)
+	require.Empty(t, loc)
+	require.Equal(t, calls, pds.AuthorizeCalls.Load())
+}
+
+func TestOrgSignInOtherMemberTakesProvider(t *testing.T) {
+	oauthServer, server, client, pds := orgSignInTest(t, "did:plc:alice", "did:plc:bob")
+	alice := jarSession(t, client, server.URL)
+	pds.SignedOut = map[string]bool{"did:plc:alice": true}
+	calls := pds.AuthorizeCalls.Load()
+
+	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:bob")
+
+	require.Equal(t, http.StatusSeeOther, code)
+	require.True(
+		t,
+		strings.HasPrefix(loc, pds.Server.URL),
+		"should go to the provider, got %s",
+		loc,
+	)
+	require.Equal(t, calls+1, pds.AuthorizeCalls.Load())
+	_, ok := readSession(t, oauthServer, alice.Value)
+	require.True(t, ok, "a sign-in as bob should leave alice's session alone")
+}
+
+// TestOrgSignInSignedOutMemberTakesProvider: a member whose credentials the
+// provider let go of signs in again, and their session ends.
+func TestOrgSignInSignedOutMemberTakesProvider(t *testing.T) {
+	oauthServer, server, client, pds := orgSignInTest(t, "did:plc:alice")
+	alice := jarSession(t, client, server.URL)
+	pds.SignedOut = map[string]bool{"did:plc:alice": true}
+
+	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
+
+	require.Equal(t, http.StatusSeeOther, code)
+	require.True(
+		t,
+		strings.HasPrefix(loc, pds.Server.URL),
+		"should go to the provider, got %s",
+		loc,
+	)
+	_, ok := readSession(t, oauthServer, alice.Value)
+	require.False(t, ok, "the session should be ended")
+}
+
+// TestOrgSignInPromptLoginIgnoresSession: prompt=login on the org request
+// always takes the member's provider login.
+func TestOrgSignInPromptLoginIgnoresSession(t *testing.T) {
+	groups, _, orgDID := newTestGroup(t, "did:plc:alice")
+	_, server, client, pds := newSessionTestServerWithGroups(
+		t,
+		onlyMembers{Groups: groups, members: []syntax.DID{"did:plc:alice"}},
+	)
+	signIn(t, client, server.URL, "did:plc:alice")
+	extra := url.Values{"scope": {"atproto"}, "prompt": {"login"}}
+	require.Equal(
+		t,
+		opensocialPath,
+		authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, orgDID.String(), extra)),
+	)
+	calls := pds.AuthorizeCalls.Load()
+
+	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
+
+	require.Equal(t, http.StatusSeeOther, code)
+	require.True(
+		t,
+		strings.HasPrefix(loc, pds.Server.URL),
+		"should go to the provider, got %s",
+		loc,
+	)
+	require.Equal(t, calls+1, pds.AuthorizeCalls.Load())
 }

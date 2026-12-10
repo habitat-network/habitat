@@ -1417,6 +1417,18 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 	if !o.requireGroupAuthorizer(ctx, w, orgDID, memberID) {
 		return
 	}
+	// The member's own session stands in for their provider login.
+	stillSignedIn := func(ctx context.Context, did syntax.DID) (bool, error) {
+		return o.loginRouter.Pds.SignedIn(ctx, did.String())
+	}
+	if o.sessionAs(ctx, w, r, requester, memberID, stillSignedIn) {
+		o.continueToConsent(ctx, w, r, session, requestKey, requester, loginProof{
+			RequestKey: requestKey,
+			Subject:    orgDID,
+			Authorizer: memberID,
+		})
+		return
+	}
 	redirectURL, state, providerStateKey, err := o.loginRouter.Pds.Authorize(ctx, memberID.String())
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get authorize url: %w", err))
