@@ -949,9 +949,15 @@ func TestServiceIsTrustedAsItsAccountButNeverManages(t *testing.T) {
 		}
 		require.ErrorIs(t, service.GroupMember(ctx, h.group), authn.ErrDenied)
 		require.ErrorIs(t, service.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
-		h.roles[fakeRole{h.group, h.inbox, habitat_syntax.SpaceRoleReader}] = true
+		// But for relationship roles, which a group session reaches only
+		// through the proxy: there the group's DID holds what it holds.
 		require.ErrorIs(
 			t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
+		)
+		h.roles[fakeRole{h.group, h.inbox, habitat_syntax.SpaceRoleReader}] = true
+		require.NoError(t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleReader))
+		require.ErrorIs(
+			t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleManager), authn.ErrDenied,
 		)
 	})
 
@@ -1005,9 +1011,20 @@ func TestSpaceCredentialReadsOnlyItsOwnSpace(t *testing.T) {
 		require.NotErrorIs(t, err, authn.ErrCredentialMismatch, q.name)
 	}
 	require.ErrorIs(t, cred.ManageSpace(ctx, h.personal, authn.ManageCreate), authn.ErrDenied)
+	// It reads its space, so there it stands for the reader role and no other.
+	require.NoError(t, cred.HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleReader))
 	require.ErrorIs(
-		t, cred.HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
+		t, cred.HoldRole(ctx, h.lent, habitat_syntax.SpaceRoleReader),
+		authn.ErrCredentialMismatch,
 	)
+	for _, role := range []habitat_syntax.SpaceRole{
+		habitat_syntax.SpaceRoleWriter, habitat_syntax.SpaceRoleManager,
+		habitat_syntax.SpaceRoleOwner,
+	} {
+		err := cred.HoldRole(ctx, h.personal, role)
+		require.ErrorIs(t, err, authn.ErrDenied, role)
+		require.NotErrorIs(t, err, authn.ErrCredentialMismatch, role)
+	}
 	require.ErrorIs(t, cred.GroupMember(ctx, h.group), authn.ErrDenied)
 	require.ErrorIs(t, cred.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
 

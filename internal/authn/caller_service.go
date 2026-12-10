@@ -129,6 +129,13 @@ func (c Service) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp)
 }
 
 // HoldRole implements [Caller].
+//
+// A group's DID is not refused here, unlike everywhere else. A group session
+// reaches the relationship methods through Atproto-Proxy, as the app's does
+// to share a doc, so it arrives as service auth this host signed for the
+// group, with the authorizer gone. Whether that session may have the token
+// is for the signing to check (the review's A4), not for the receiver, which
+// can no longer tell.
 func (c Service) HoldRole(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
@@ -136,9 +143,6 @@ func (c Service) HoldRole(
 ) error {
 	access, err := c.access.ready()
 	if err != nil {
-		return err
-	}
-	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
 		return err
 	}
 	return access.holdsRole(ctx, c.DID, space, role)
