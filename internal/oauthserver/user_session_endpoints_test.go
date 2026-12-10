@@ -360,3 +360,29 @@ func TestCallbackReturnToLocationIsVerbatim(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	require.Equal(t, "/ui/a/b?x=1&y=%2F", resp.Header.Get("Location"))
 }
+
+// TestSignInCallbackSessionStartErrorFails: for pear's own sign-in the
+// session is the whole outcome, so a session that can't start is an error.
+func TestSignInCallbackSessionStartErrorFails(t *testing.T) {
+	oauthServer, server, client, _ := newSessionTestServer(t)
+	oauthServer.userSessions = failingStart{UserSessions: oauthServer.userSessions}
+
+	status, body := postSignIn(t, client, server.URL, "", signInBody{"did:plc:alice", "/ui/x"})
+	require.Equal(t, http.StatusOK, status)
+
+	next := body["redirect"]
+	for range 5 {
+		resp, err := client.Get(next)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusSeeOther {
+			require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+			return
+		}
+		loc, err := resp.Location()
+		require.NoError(t, err)
+		require.NotEqual(t, "/ui/x", loc.Path, "sign-in should not finish without a session")
+		next = loc.String()
+	}
+	t.Fatal("too many redirects")
+}

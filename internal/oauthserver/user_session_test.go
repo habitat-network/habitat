@@ -733,3 +733,79 @@ func TestOrgSignInPromptIgnoresSession(t *testing.T) {
 		})
 	}
 }
+
+// failingStart is a UserSessions whose Start fails.
+type failingStart struct {
+	UserSessions
+}
+
+func (failingStart) Start(context.Context, http.ResponseWriter, *http.Request, syntax.DID) error {
+	return errors.New("store down")
+}
+
+// followToConsent follows resp's redirects until one leaves for the consent
+// page, closing each body.
+func followToConsent(t *testing.T, client *http.Client, resp *http.Response) {
+	t.Helper()
+	for range 10 {
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusSeeOther, resp.StatusCode, "sign-in stopped early")
+		loc, err := resp.Location()
+		require.NoError(t, err)
+		if loc.Path == consentPath {
+			return
+		}
+		resp, err = client.Get(loc.String())
+		require.NoError(t, err)
+	}
+	t.Fatal("too many redirects")
+}
+
+// requireConsentReady requires that the consent page has a signed-in
+// request to show.
+func requireConsentReady(t *testing.T, client *http.Client, base string) {
+	t.Helper()
+	resp, err := client.Get(base + "/oauth/consent")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+// TestCallbackSessionStartErrorStillSignsIn: a session that can't be started
+// costs the browser its session, not the sign-in.
+func TestCallbackSessionStartErrorStillSignsIn(t *testing.T) {
+	t.Run("personal", func(t *testing.T) {
+		oauthServer, server, client, _ := newSessionTestServer(t)
+		oauthServer.userSessions = failingStart{UserSessions: oauthServer.userSessions}
+
+		resp, err := client.Get(
+			sessionTestAuthorizeURLWith(server.URL, "did:plc:alice", withScopes),
+		)
+		require.NoError(t, err)
+		followToConsent(t, client, resp)
+
+		requireConsentReady(t, client, server.URL)
+		require.Nil(t, jarSession(t, client, server.URL))
+	})
+	t.Run("org member", func(t *testing.T) {
+		groups, _, orgDID := newTestGroup(t, "did:web:example.did.com")
+		oauthServer, server, client, _ := newSessionTestServerWithGroups(t, groups)
+		oauthServer.userSessions = failingStart{UserSessions: oauthServer.userSessions}
+		loc := authorizeHop(
+			t,
+			client,
+			sessionTestAuthorizeURLWith(server.URL, orgDID.String(), withScopes),
+		)
+		require.Equal(t, opensocialPath, loc)
+
+		resp, err := client.PostForm(
+			server.URL+"/oauth/opensocial",
+			url.Values{"handle": {"admin.example.com"}},
+		)
+		require.NoError(t, err)
+		followToConsent(t, client, resp)
+
+		requireConsentReady(t, client, server.URL)
+		require.Nil(t, jarSession(t, client, server.URL))
+	})
+}

@@ -130,9 +130,14 @@ func (p signInRecorder) Authorize(
 
 // runCreateGroup drives an authorization request with prompt=create, and
 // loginHint on its authorize URL if not empty, through the create-group
-// page, which submits form.
+// page, which submits form. Each of adjust is applied to the OAuthServer
+// before the request starts.
 func runCreateGroup(
-	t *testing.T, creator *fakeCreator, loginHint string, form url.Values,
+	t *testing.T,
+	creator *fakeCreator,
+	loginHint string,
+	form url.Values,
+	adjust ...func(*OAuthServer),
 ) createGroupRun {
 	t.Helper()
 	secret, err := encrypt.GenerateKey()
@@ -157,6 +162,9 @@ func runCreateGroup(
 		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
+	for _, f := range adjust {
+		f(oauthServer)
+	}
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -297,6 +305,17 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		userSession, ok := readSession(t, run.server, run.sessionCookie.Value)
 		require.True(t, ok)
 		require.Equal(t, testCreator, userSession.DID)
+	})
+
+	t.Run("creates the group without a session when one can't start", func(t *testing.T) {
+		creator := &fakeCreator{}
+		run := runCreateGroup(t, creator, "", form, func(o *OAuthServer) {
+			o.userSessions = failingStart{UserSessions: o.userSessions}
+		})
+		require.Equal(t, http.StatusOK, run.status, run.body)
+		require.Len(t, creator.created, 1)
+		require.NotEmpty(t, run.token, "the client should still get its token")
+		require.Nil(t, run.sessionCookie)
 	})
 
 	t.Run("creates the group only after the creator signs in", func(t *testing.T) {

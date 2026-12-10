@@ -655,9 +655,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if !o.startUserSession(ctx, w, r, hop.GroupAuthorizer) {
-			return
-		}
+		o.tryStartUserSession(ctx, w, r, hop.GroupAuthorizer)
 		o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, loginProof{
 			RequestKey: hop.RequestKey,
 			Subject:    syntax.DID(requester.GetSession().GetSubject()),
@@ -699,9 +697,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The session is the member's, who signed in, not the org's.
-		if !o.startUserSession(ctx, w, r, hop.GroupAuthorizer) {
-			return
-		}
+		o.tryStartUserSession(ctx, w, r, hop.GroupAuthorizer)
 	} else if err := o.loginRouter.Exchange(ctx, did, r.URL.Query(), hop.ProviderStateKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "complete_login")
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
@@ -711,9 +707,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		// Skipped for opensocial org logins above, whose subject is the org,
 		// not the person (their own nested PDS login sets it for them).
 		o.loginHint.set(ctx, w, o.directory, did)
-		if !o.startUserSession(ctx, w, r, did) {
-			return
-		}
+		o.tryStartUserSession(ctx, w, r, did)
 	}
 	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
 }
@@ -767,8 +761,23 @@ func (o *OAuthServer) finishSignIn(
 	w.WriteHeader(http.StatusSeeOther)
 }
 
-// startUserSession starts a pear session for did, who just signed in. It
-// returns false once it has written an error response.
+// tryStartUserSession starts a pear session for did, who just signed in to
+// authorize a client. A failure is logged and the sign-in goes on without a
+// session: the client's authorization does not depend on one.
+func (o *OAuthServer) tryStartUserSession(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	did syntax.DID,
+) {
+	if err := o.userSessions.Start(ctx, w, r, did); err != nil {
+		slog.WarnContext(ctx, "failed to start user session", "did", did, "err", err)
+	}
+}
+
+// startUserSession starts a pear session for did, who just signed in to
+// pear's own pages, where the session is the whole outcome. It returns false
+// once it has written an error response.
 func (o *OAuthServer) startUserSession(
 	ctx context.Context,
 	w http.ResponseWriter,
