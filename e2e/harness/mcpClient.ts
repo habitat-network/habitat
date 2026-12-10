@@ -3,6 +3,8 @@ import {
   Client,
   StreamableHTTPClientTransport,
   UnauthorizedError,
+  type ElicitRequest,
+  type ElicitResult,
   type FetchLike,
   type OAuthClientProvider,
   type OAuthClientInformationMixed,
@@ -36,6 +38,11 @@ export interface McpSession extends Client {
 
 const CONSENT_PATH = /\/ui\/login\/consent/;
 
+/** Answers a server's elicitation/create request, as a person would. */
+export type ElicitHandler = (
+  params: ElicitRequest["params"],
+) => Promise<ElicitResult>;
+
 /**
  * An MCP client, as Claude or Cursor would be, authorized by a member in the
  * browser: connects to the org's MCP endpoint, is sent to /authorize, and
@@ -45,7 +52,9 @@ const CONSENT_PATH = /\/ui\/login\/consent/;
  * straight to consent; `expectSession` asserts that it did (true) or did not
  * (false), and either is accepted when it is left out. The client keeps its
  * registration, tokens and PKCE verifier in memory, and comes back connected
- * with the granted token.
+ * with the granted token. With `elicit`, the connected client declares
+ * elicitation (form and URL modes) and answers the server's elicitation
+ * requests with it; without, it declares no elicitation.
  */
 export async function authorizeMcpClient(opts: {
   page: Page;
@@ -53,8 +62,9 @@ export async function authorizeMcpClient(opts: {
   org: string;
   consent: (page: Page) => Promise<void>;
   expectSession?: boolean;
+  elicit?: ElicitHandler;
 }): Promise<McpSession> {
-  const { page, account, org, consent, expectSession } = opts;
+  const { page, account, org, consent, expectSession, elicit } = opts;
   let clientInfo: OAuthClientInformationMixed | undefined;
   let tokens: OAuthTokens | undefined;
   let verifier = "";
@@ -128,7 +138,14 @@ export async function authorizeMcpClient(opts: {
       authProvider: provider,
       fetch: pearFetch,
     });
-    const client = new Client({ name: "e2e", version: "1.0.0" });
+    const client = new Client(
+      { name: "e2e", version: "1.0.0" },
+      elicit ? { capabilities: { elicitation: { form: {}, url: {} } } } : {},
+    );
+    if (elicit)
+      client.setRequestHandler("elicitation/create", (req) =>
+        elicit(req.params),
+      );
     await client.connect(transport);
     return { client, transport };
   };

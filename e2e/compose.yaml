@@ -111,6 +111,9 @@ services:
           - frank.pds.habitat-e2e.dev
           - ivy.pds.habitat-e2e.dev
           - judy.pds.habitat-e2e.dev
+          - nora.pds.habitat-e2e.dev
+          - omar.pds.habitat-e2e.dev
+          - pia.pds.habitat-e2e.dev
       # jetstream-spaces reaches every service through caddy on this network
       # (see `jetstream-spaces`).
       sync:

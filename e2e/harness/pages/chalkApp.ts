@@ -142,6 +142,21 @@ export class ChalkApp {
   }
 
   /**
+   * Waits for an invite to the group named `name` to show on the
+   * Organizations page. The group's host tells the member's PDS of the
+   * invite in the background (pear's repoupdate sender, every 10s), so the
+   * page is reloaded until it is there.
+   */
+  async waitForInvite(name: string) {
+    const { page } = this;
+    await page.goto(`${CHALK_ORIGIN}/organizations`);
+    await expect(async () => {
+      await page.reload();
+      await expect(page.getByText(name)).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 45_000, intervals: [3_000] });
+  }
+
+  /**
    * Adds a custom MCP server to the group through its Add MCP server page,
    * with no sign-in on the server, and lands on the server's page.
    */
