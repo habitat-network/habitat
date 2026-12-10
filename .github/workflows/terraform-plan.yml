@@ -77,9 +77,17 @@ jobs:
           } > "$body"
           for m in $MODULES; do
             out="$RUNNER_TEMP/$m.txt"
-            # The plan account can read state but not take its lock.
-            if terraform -chdir="terraform/$m" init -no-color >"$out" 2>&1 &&
-              terraform -chdir="terraform/$m" plan -lock=false -no-color >"$out" 2>&1; then
+            note=""
+            # The plan account can read state but not write it. A module that has
+            # never been applied has no state, and init would have to create it, so
+            # plan that one from an empty local state instead.
+            if ! terraform -chdir="terraform/$m" init -no-color >"$out" 2>&1 &&
+              grep -q "storage.objects.create" "$out"; then
+              printf 'terraform {\n  backend "local" {}\n}\n' >"terraform/$m/ci_local_backend_override.tf"
+              terraform -chdir="terraform/$m" init -reconfigure -no-color >"$out" 2>&1
+              note=" (no state yet; planned from empty)"
+            fi
+            if terraform -chdir="terraform/$m" plan -lock=false -no-color >"$out" 2>&1; then
               summary="$(grep -E '^(Plan:|No changes\.)' "$out" | tail -1)"
               status="✅"
             else
@@ -89,7 +97,7 @@ jobs:
             fi
             cat "$out"
             {
-              echo "<details><summary>$status <code>terraform/$m</code>: ${summary:-see run}</summary>"
+              echo "<details><summary>$status <code>terraform/$m</code>: ${summary:-see run}$note</summary>"
               echo
               echo '```'
               # GitHub caps comments at 65536 characters; keep each module's tail.
