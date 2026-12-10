@@ -46,7 +46,8 @@ see them. `create_memory` arguments are redacted first (`audit.go`,
 ## Access
 
 The org owns every memory space, so an org credential, including a group
-session authorized by an org admin, can read Private memories (spec Decision 2).
+session authorized by an org admin, can read Private memories, subject to the
+token's scopes (spec Decision 2).
 A member acting as themselves reads only what they were granted or what is in
 the shared space.
 

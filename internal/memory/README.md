@@ -8,7 +8,8 @@ page endpoints (`internal/memory/sharehttp`). Rationale and decisions:
 ## Who can read a memory
 
 **The org owns every memory space, so an org credential can read Private
-memories.** That includes a group session authorized by an org admin. The spec
+memories, subject to the token's scopes.** That includes a group session
+authorized by an org admin. The spec
 approves this (Decision 2), and the app mirrors memory content. A member acting
 as themselves can read only memories they were granted, or memories in the
 shared space.
@@ -45,9 +46,16 @@ the stage's rkey. keyval holds only temporary state: drafts and commit markers.
 
 Idempotency comes from the keys fixed at stage time (space key, rkey), not from
 any state a commit builds up. Space creation tolerates "already exists", and
-`PutRecord` writes the same rkey, so a retry after a partial failure finishes
-into the same space and record. Committing a committed stage returns the same
-URI.
+`PutRecord` writes the same rkey, so a retry after a partial failure with the
+same audience finishes into the same space and record. Committing a committed
+stage returns the same URI.
+
+A retry may pick a different audience. Before writing, a commit saves the space
+it is about to write into (the stage's target); a later commit whose audience
+lives in another space (the shared `self` space versus the memory's own) first
+deletes the record the earlier attempt may have left there. So a commit to
+Everyone that wrote its record but failed to mark the stage, retried as Private
+or Members, does not leave a copy readable by the whole org.
 
 One commit lock per stage, shared by `Commit` and `Discard`, rejects a
 concurrent call with `ErrCommitInProgress` (it expires after a minute if a
