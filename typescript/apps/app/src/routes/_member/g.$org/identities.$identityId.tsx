@@ -16,9 +16,9 @@ import {
 // One agent identity (demo, wireframe 3B-1): who it acts for, where it has
 // signed in from, and its permission set, which can be edited or revoked.
 
-export const Route = createFileRoute("/_member/g/$org/identities/$identityId")(
-  { component: IdentityPage },
-);
+export const Route = createFileRoute("/_member/g/$org/identities/$identityId")({
+  component: IdentityPage,
+});
 
 function IdentityPage() {
   const { org, identityId } = Route.useParams();

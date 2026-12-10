@@ -159,7 +159,9 @@ function SourceRows({
       <div className="flex min-h-11 items-center gap-2 border-b bg-muted/50 px-3 py-1.5">
         <button
           type="button"
-          aria-label={open ? `Collapse ${source.name}` : `Expand ${source.name}`}
+          aria-label={
+            open ? `Collapse ${source.name}` : `Expand ${source.name}`
+          }
           aria-expanded={open}
           onClick={() => setOpen(!open)}
           className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted"
@@ -172,7 +174,9 @@ function SourceRows({
           id={`src-${source.id}`}
           checked={enabled}
           onCheckedChange={(checked) =>
-            onChange(checked ? { kind: "all", access: "read" } : { kind: "none" })
+            onChange(
+              checked ? { kind: "all", access: "read" } : { kind: "none" },
+            )
           }
         />
         <label
