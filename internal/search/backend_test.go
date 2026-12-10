@@ -9,7 +9,9 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/fedsearch"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -68,7 +70,27 @@ func TestResolverBackendSearchesAsCaller(t *testing.T) {
 		Space: space, Collection: "com.example.note", Value: map[string]any{"text": "hi"},
 	}, data)
 
+	// A search started with what the session reads runs as its reader,
+	// limited as it is, in place of the caller.
+	limit := readSelf{}
+	_, err = b.Search(ctx, fedsearch.Query{Text: "hi", Limit: 24, Reads: &authn.ReadGrant{
+		Reader: "did:plc:group", Limit: limit,
+	}})
+	require.NoError(t, err)
+	require.Equal(t, syntax.DID("did:plc:group"), fake.caller)
+	require.Equal(t, limit, fake.query.ReadLimit)
+
+	_, err = b.Search(ctx, fedsearch.Query{Text: "hi", Reads: &authn.ReadGrant{Space: space}})
+	require.Error(t, err, "a space credential does not search across spaces")
+
 	fake.err = errors.New("meilisearch down")
 	_, err = b.Search(ctx, fedsearch.Query{Text: "hi"})
 	require.Error(t, err)
+}
+
+// readSelf is a ReadLimit reading only the caller's own repo of every space.
+type readSelf struct{}
+
+func (readSelf) ReadAccess(context.Context, habitat_syntax.SpaceURI) (scope.Read, error) {
+	return scope.ReadSelf, nil
 }

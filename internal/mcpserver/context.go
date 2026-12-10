@@ -169,9 +169,33 @@ func (a *contextAgent) page(
 	if err != nil {
 		return getContextOutput{}, err
 	}
+	keep, _, err := contextSearch(ctx, session, a.searchTools)
+	if err != nil {
+		return getContextOutput{}, err
+	}
 	out := getContextOutput{SuggestedTools: []suggestedTool{}}
-	fillFromPage(ctx, &out, page, searchFilter(session, a.searchTools))
+	fillFromPage(ctx, &out, page, keep)
 	return out, nil
+}
+
+// contextSearch is what get_context searches for session: the backends its
+// grant allows (see searchFilter), and what Habitat's record search runs as,
+// the session's own caller rather than its actor's account. A session that may
+// not read across spaces at all searches no records.
+func contextSearch(
+	ctx context.Context, session authn.MCPSession, tools SearchTools,
+) (fedsearch.Filter, *authn.ReadGrant, error) {
+	keep := searchFilter(session, tools)
+	grant, err := session.Caller.Reads(ctx)
+	if errors.Is(err, authn.ErrDenied) {
+		return func(id fedsearch.BackendID) bool {
+			return id != search.BackendID && keep(id)
+		}, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("check what the session reads: %w", err)
+	}
+	return keep, &grant, nil
 }
 
 func (a *contextAgent) gather(
@@ -188,11 +212,14 @@ func (a *contextAgent) gather(
 	)
 	keep := func(fedsearch.BackendID) bool { return false }
 	if a.search != nil {
-		keep = searchFilter(session, a.searchTools)
+		q := fedsearch.Query{Text: query}
+		var err error
+		keep, q.Reads, err = contextSearch(ctx, session, a.searchTools)
+		if err != nil {
+			return getContextOutput{}, err
+		}
 		wg.Go(func() {
-			s, err := a.search.Start(
-				ctx, session.Actor, session.Org, fedsearch.Query{Text: query}, keep,
-			)
+			s, err := a.search.Start(ctx, session.Actor, session.Org, q, keep)
 			if err != nil {
 				pageErr = err
 				return

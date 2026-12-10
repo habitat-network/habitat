@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -70,12 +71,20 @@ func (b *backend) ID() fedsearch.BackendID { return BackendID }
 func (b *backend) Kind() fedsearch.Kind    { return BackendKind }
 func (b *backend) Name() string            { return "Habitat records" }
 
-// Search runs the record search as the caller; the index enforces who may
-// read what.
+// Search runs the record search as the caller, or as q.Reads when set; the
+// index enforces who may read what, and q.Reads' limit how much of it.
 func (b *backend) Search(ctx context.Context, q fedsearch.Query) ([]fedsearch.Result, error) {
-	page, err := b.resolver.searcher.Search(ctx, b.caller, Query{
+	reader := b.caller
+	query := Query{
 		Text: q.Text, Org: b.org, Limit: q.Limit, SnippetLength: b.resolver.snippetLength,
-	})
+	}
+	if q.Reads != nil {
+		if q.Reads.Space != "" || q.Reads.Reader == "" {
+			return nil, errors.New("records search runs as an account, not one space")
+		}
+		reader, query.ReadLimit = q.Reads.Reader, q.Reads.Limit
+	}
+	page, err := b.resolver.searcher.Search(ctx, reader, query)
 	if err != nil {
 		return nil, err
 	}

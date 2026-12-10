@@ -167,9 +167,11 @@ func TestGrantEnforcement(t *testing.T) {
 		notionSearch.id: {server: "notion", tool: "ping"},
 	}
 
+	// Bound to a host's access rules, so get_context searches records.
+	access := setupHost(t).access
 	tokens := fakeTokens{sessions: map[string]authn.MCPSession{}}
 	for _, c := range grantCases {
-		tokens.sessions[c.token()] = boundSession(caller, testOrg, c.scopes...)
+		tokens.sessions[c.token()] = scopedSession(access, caller, testOrg, c.scopes...)
 	}
 	httpServer := newSessionTestServer(t, tokens, servers, WithSearch(svc, searchTools))
 

@@ -20,6 +20,8 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/reranker"
 	"github.com/habitat-network/habitat/internal/search"
+	"github.com/habitat-network/habitat/internal/search/searchtest"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // fakeBackend is a fedsearch backend answering with results, or failing with
@@ -92,11 +94,11 @@ func newContextTestServer(
 	opts ...Option,
 ) *httptest.Server {
 	t.Helper()
-	spacesStore, permStore := setupStores(t)
+	h := setupHost(t)
 	srv := New(
-		fakeTokens{},
-		spacesStore,
-		enforcerFor(t, spacesStore, permStore),
+		fakeTokens{access: h.access},
+		h.spaces,
+		h.enforcer,
 		servers,
 		nil,
 		newTestDirectory(),
@@ -328,4 +330,57 @@ func (idSearchTools) SearchTool(id fedsearch.BackendID) (mcpgateway.ServerName, 
 	}
 	server, tool, ok := strings.Cut(rest, "/")
 	return mcpgateway.ServerName(server), tool, ok
+}
+
+func TestGetContextRecordSearchHonoursScopes(t *testing.T) {
+	f := setupScopeFixture(t)
+	idx := searchtest.NewIndex(t)
+	for _, uri := range []habitat_syntax.SpaceRecordURI{f.mine, f.theirs, f.note, f.private} {
+		// Readable by anyone as far as the index goes, so only the token's
+		// scopes decide.
+		require.NoError(t, idx.Put(t.Context(), search.Document{
+			URI: uri, Space: uri.SpaceURI(), Repo: uri.Repo(), Collection: uri.Collection(),
+			Rev: syntax.NewTIDNow(0), Text: "garden " + string(uri.Rkey()),
+			Access: search.Access{Public: true},
+		}))
+	}
+	svc := fedsearch.NewService(kvtestutil.NewEncrypted(t), []fedsearch.Resolver{
+		search.NewResolver(search.NewSearcher(idx, f.host.groups, f.host.spaces), 0),
+	})
+	t.Cleanup(svc.Wait)
+	server := f.serve(t, WithSearch(svc, idSearchTools{}))
+
+	found := func(t *testing.T, token string) []string {
+		t.Helper()
+		session := connectTo(t, server.URL, f.host.group, token)
+		out, err := callGetContext(t, session, map[string]any{"query": "garden", "max_tools": 0})
+		require.NoError(t, err)
+		require.Empty(t, out.Backends)
+		var urls []string
+		for _, r := range out.Results {
+			urls = append(urls, r.URL)
+		}
+		return urls
+	}
+	urls := func(uris ...habitat_syntax.SpaceRecordURI) []string {
+		out := make([]string, len(uris))
+		for i, uri := range uris {
+			out[i] = uri.String()
+		}
+		return out
+	}
+
+	t.Run("a token reads its org's spaces", func(t *testing.T) {
+		require.ElementsMatch(t, urls(f.mine, f.theirs, f.note), found(t, orgToken))
+	})
+	t.Run("spaces outside the token's scopes are dropped", func(t *testing.T) {
+		require.ElementsMatch(t, urls(f.mine, f.theirs), found(t, docsToken))
+	})
+	t.Run("a read_self token finds only its own repo", func(t *testing.T) {
+		require.ElementsMatch(t, urls(f.mine, f.note), found(t, selfToken))
+	})
+	t.Run("a group session finds what its token and authorizer both allow", func(t *testing.T) {
+		require.ElementsMatch(t, urls(f.mine, f.theirs, f.note), found(t, groupToken))
+		require.ElementsMatch(t, urls(f.note), found(t, memberGroupToken))
+	})
 }

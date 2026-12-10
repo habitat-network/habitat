@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 	"github.com/stretchr/testify/require"
@@ -117,7 +118,7 @@ func TestBlobStoreDistinctContentDistinctCIDs(t *testing.T) {
 }
 
 // fakeBlobReferencer is a BlobReferencer over a fixed set of references, one
-// blob per space.
+// blob per space, each made by a record of the space's authority.
 type fakeBlobReferencer struct {
 	refs map[habitat_syntax.SpaceURI]cid.Cid
 	err  error
@@ -131,6 +132,13 @@ func (f fakeBlobReferencer) BlobReferenced(
 	}
 	got, ok := f.refs[space]
 	return ok && got.Equals(c), nil
+}
+
+func (f fakeBlobReferencer) RepoBlobReferenced(
+	ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID, c cid.Cid,
+) (bool, error) {
+	referenced, err := f.BlobReferenced(ctx, space, c)
+	return referenced && repo == space.SpaceAuthority(), err
 }
 
 func TestSpaceBlobsGetBlob(t *testing.T) {

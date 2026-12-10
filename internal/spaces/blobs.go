@@ -49,10 +49,13 @@ type BlobStore interface {
 	GetBlob(ctx context.Context, c cid.Cid) (mimeType string, data []byte, err error)
 }
 
-// BlobReferencer reports whether a record in a space references a blob.
-// [Store] implements it.
+// BlobReferencer reports whether a record in a space, or in one repo of it,
+// references a blob. [Store] implements it.
 type BlobReferencer interface {
 	BlobReferenced(ctx context.Context, space habitat_syntax.SpaceURI, c cid.Cid) (bool, error)
+	RepoBlobReferenced(
+		ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID, c cid.Cid,
+	) (bool, error)
 }
 
 // SpaceBlobs reads blobs as part of a space. A [BlobStore] is keyed by CID
@@ -81,6 +84,27 @@ func (b *SpaceBlobs) GetBlob(
 	c cid.Cid,
 ) (mimeType string, data []byte, err error) {
 	referenced, err := b.refs.BlobReferenced(ctx, space, c)
+	return b.ifReferenced(ctx, c, referenced, err)
+}
+
+// GetRepoBlob is [SpaceBlobs.GetBlob] for a caller that may read only repo
+// in space: a blob only other repos' records reference yields
+// ErrBlobNotFound.
+func (b *SpaceBlobs) GetRepoBlob(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	c cid.Cid,
+) (mimeType string, data []byte, err error) {
+	referenced, err := b.refs.RepoBlobReferenced(ctx, space, repo, c)
+	return b.ifReferenced(ctx, c, referenced, err)
+}
+
+// ifReferenced returns the blob c when the reference check found it
+// referenced, and ErrBlobNotFound when it did not.
+func (b *SpaceBlobs) ifReferenced(
+	ctx context.Context, c cid.Cid, referenced bool, err error,
+) (string, []byte, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("check blob reference: %w", err)
 	}
@@ -267,10 +291,25 @@ func (s *Store) BlobReferenced(
 	space habitat_syntax.SpaceURI,
 	c cid.Cid,
 ) (bool, error) {
+	return blobReferenced(s.db.WithContext(ctx).Scopes(habitat_syntax.InSpace(space)), c)
+}
+
+// RepoBlobReferenced reports whether cid is referenced by some record of
+// repo within space, for a caller that may read only that repo.
+func (s *Store) RepoBlobReferenced(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	c cid.Cid,
+) (bool, error) {
+	return blobReferenced(s.db.WithContext(ctx).
+		Scopes(habitat_syntax.InSpace(space)).Where("repo = ?", repo.String()), c)
+}
+
+// blobReferenced reports whether one of the references q selects is to c.
+func blobReferenced(q *gorm.DB, c cid.Cid) (bool, error) {
 	var ref blobRef
-	err := s.db.WithContext(ctx).
-		Scopes(habitat_syntax.InSpace(space)).Where("cid = ?", c.String()).
-		First(&ref).Error
+	err := q.Where("cid = ?", c.String()).First(&ref).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
 	} else if err != nil {

@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -112,8 +113,9 @@ func NewSearcher(
 var ErrOrgRequired = errors.New("search requires an org")
 
 // Search runs q as caller, over every space they may read, narrowed to
-// q.Spaces when set. A space caller can't read finds nothing rather than
-// failing, so it can't be told apart from one with no matches.
+// q.Spaces when set and limited by q.ReadLimit. A space caller can't read
+// finds nothing rather than failing, so it can't be told apart from one with
+// no matches.
 func (s *Searcher) Search(ctx context.Context, caller syntax.DID, q Query) (_ Page, err error) {
 	ctx, done := s.startSearch(ctx, "reader", q, telemetry.EndUser(caller))
 	defer func() { done(err) }()
@@ -125,7 +127,43 @@ func (s *Searcher) Search(ctx context.Context, caller syntax.DID, q Query) (_ Pa
 	trace.SpanFromContext(ctx).SetAttributes(
 		attribute.Int("habitat.search.reader.community_roles", len(reader.CommunityRoles)),
 	)
-	return s.scoped(ctx, q, true)
+	page, err := s.scoped(ctx, q, true)
+	if err != nil || q.ReadLimit == nil {
+		return page, err
+	}
+	page.Matches, err = withinLimit(ctx, caller, q.ReadLimit, page.Matches)
+	if err != nil {
+		return Page{}, err
+	}
+	return page, nil
+}
+
+// withinLimit keeps the matches limit lets caller read: every repo of a space
+// it reads all of, and caller's own repo of one it reads only that of. The
+// cursor still continues past the matches it drops.
+func withinLimit(
+	ctx context.Context, caller syntax.DID, limit ReadLimit, matches []Match,
+) ([]Match, error) {
+	access := make(map[habitat_syntax.SpaceURI]scope.Read)
+	kept := make([]Match, 0, len(matches))
+	for _, m := range matches {
+		space := m.URI.SpaceURI()
+		read, ok := access[space]
+		if !ok {
+			var err error
+			if read, err = limit.ReadAccess(ctx, space); err != nil {
+				return nil, fmt.Errorf("check read limit: %w", err)
+			}
+			access[space] = read
+		}
+		if read == scope.ReadAll || read == scope.ReadSelf && m.URI.Repo() == caller {
+			kept = append(kept, m)
+		}
+	}
+	trace.SpanFromContext(ctx).SetAttributes(
+		attribute.Int("habitat.search.limited_matches", len(matches)-len(kept)),
+	)
+	return kept, nil
 }
 
 // SearchSpaces runs q over q.Spaces without checking who may read them, for

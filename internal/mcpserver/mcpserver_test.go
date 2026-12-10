@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -22,7 +23,9 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/fgastore"
+	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
@@ -36,11 +39,13 @@ import (
 // in invalid, "invalid" or the empty token is invalid; one in denied is
 // denied; and any other token verifies as the personal session of the
 // account whose DID is the token string itself, granted every connected
-// server and bound to no org.
+// server and reading every space, and bound to no org. That personal session's
+// caller is checked against access; with no access it is refused every read.
 type fakeTokens struct {
 	sessions map[string]authn.MCPSession
 	invalid  []string
 	denied   []string
+	access   *authn.Access
 }
 
 func (f fakeTokens) VerifyMCPToken(_ context.Context, token string) (authn.MCPSession, error) {
@@ -53,8 +58,16 @@ func (f fakeTokens) VerifyMCPToken(_ context.Context, token string) (authn.MCPSe
 	if slices.Contains(f.denied, token) {
 		return authn.MCPSession{}, fmt.Errorf("%w: test denial", authn.ErrDenied)
 	}
-	return boundSession(syntax.DID(token), "", "mcp_tool:*", "mcp_res:*", "mcp_prompt:*"), nil
+	did := syntax.DID(token)
+	session := boundSession(did, "", "mcp_tool:*", "mcp_res:*", "mcp_prompt:*", readEverything)
+	if f.access != nil {
+		session.Caller = f.access.ScopedAccount(did, scope.Granted(session.Scopes, did))
+	}
+	return session, nil
 }
+
+// readEverything is the space scope reading every space of every authority.
+const readEverything = "space:*?authority=*&action=read"
 
 // bearerTransport adds a static bearer token to every outgoing request, so
 // tests can drive the MCP client as a specific authenticated caller.
@@ -104,6 +117,78 @@ func enforcerFor(t *testing.T, spacesStore *spaces.Store, permStore perms.Store)
 	return enforcer
 }
 
+// testHost is a pear host backed by real stores sharing one database, with
+// one group, whose callers are checked against access.
+type testHost struct {
+	spaces   *spaces.Store
+	enforcer SpaceAuthorizer
+	groups   *atgrp.Store
+	access   *authn.Access
+	dir      *identity.MockDirectory
+
+	// group is an org.atgrp group that admin created, so admin holds its
+	// admin role.
+	group syntax.DID
+	admin syntax.DID
+}
+
+func setupHost(t *testing.T) testHost {
+	t.Helper()
+	ctx := t.Context()
+	db := pear_testutil.NewPearDB(t)
+	fga, err := fgastore.NewMemory(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fga.Close() })
+	store := spaces_testutil.NewTestStore(
+		t, spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga),
+	)
+	groups := atgrp.NewStore(db, store)
+	permStore := perms.NewStore(db, store, fga, groups)
+	_, enforcer, err := policies.NewHosted(
+		store, memberspace.NewStore(db), permStore, managedspace.Disabled{}, groups,
+		"did:web:pear.example.com",
+	)
+	require.NoError(t, err)
+
+	hve, err := hive.NewHive("example.com", "pear.example.com", db)
+	require.NoError(t, err)
+	admin := syntax.DID("did:plc:admin")
+	group, err := atgrp.NewProvisioner(db, store, hve).CreateGroup(ctx, atgrp.CreateGroupInput{
+		Handle:  "gardeners",
+		Creator: admin,
+		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+	})
+	require.NoError(t, err)
+
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{DID: testOrg, Handle: testOrgHandle})
+	dir.Insert(identity.Identity{DID: group, Handle: "gardeners.example.com"})
+	return testHost{
+		spaces:   store,
+		enforcer: enforcer,
+		groups:   groups,
+		access:   authn.NewAccess(enforcer, permStore, groups),
+		dir:      dir,
+		group:    group,
+		admin:    admin,
+	}
+}
+
+// connectTo connects to org's MCP endpoint on the server at serverURL.
+func connectTo(
+	t *testing.T, serverURL string, org syntax.DID, token string,
+) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint:   serverURL + Path + "/" + org.String(),
+		HTTPClient: &http.Client{Transport: bearerTransport{token: token}},
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
 // testOrg is the org every test client connects to the MCP server as scoped to.
 const testOrg = syntax.DID("did:plc:org")
 
@@ -136,7 +221,8 @@ func connectAs(
 
 func TestMCPServerGetRecordTool(t *testing.T) {
 	ctx := t.Context()
-	spacesStore, permStore := setupStores(t)
+	h := setupHost(t)
+	spacesStore := h.spaces
 
 	owner := syntax.DID("did:plc:owner")
 	other := syntax.DID("did:plc:other")
@@ -158,9 +244,9 @@ func TestMCPServerGetRecordTool(t *testing.T) {
 	require.NoError(t, err)
 
 	srv := New(
-		fakeTokens{},
+		fakeTokens{access: h.access},
 		spacesStore,
-		enforcerFor(t, spacesStore, permStore),
+		h.enforcer,
 		nil,
 		nil,
 		newTestDirectory(),
@@ -348,7 +434,8 @@ func TestMCPServerInstructions(t *testing.T) {
 
 func TestMCPServerGetBlobTool(t *testing.T) {
 	ctx := t.Context()
-	spacesStore, permStore := setupStores(t)
+	h := setupHost(t)
+	spacesStore := h.spaces
 	blobs := spaces_testutil.NewTestBlobStore(t)
 
 	owner := syntax.DID("did:plc:owner")
@@ -404,7 +491,7 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 	require.NoError(t, err)
 
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
+		fakeTokens{access: h.access}, spacesStore, h.enforcer,
 		nil, spaces.NewSpaceBlobs(spacesStore, blobs),
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)

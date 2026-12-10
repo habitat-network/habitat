@@ -73,14 +73,17 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //
 //   - tokens verifies bearer tokens presented to the MCP endpoint (in
 //     production, *oauthserver.OAuthServer).
-//   - spacesStore and access back record reads, offered both as a resource
-//     template (resources/read) and the "get_record" tool: access checks
-//     the caller holds at least a reader role on the record's space before
-//     spacesStore returns the record.
-//   - blobs and access back blob reads, offered both as a resource template
-//     (resources/read) and the "get_blob" tool: access checks the caller
-//     holds at least a reader role on the space the request names, and blobs
-//     returns the blob only if that space references it.
+//   - spacesStore backs record reads, offered both as a resource template
+//     (resources/read) and the "get_record" tool. The session's caller must
+//     read the record's space, both by the token's space: scopes and by the
+//     space's policy; a read_self scope reads only its own repo, for which
+//     access, the space policies, is asked whether that repo's owner may
+//     read the space. A record the session may not read answers as one that
+//     does not exist.
+//   - blobs backs blob reads, offered both as a resource template
+//     (resources/read) and the "get_blob" tool, checked as records are, and
+//     returns the blob only if that space (or, for read_self, the caller's
+//     own repo there) references it.
 //   - connectedServers lists the MCP servers of the org named in the
 //     endpoint's path that the caller can reach (see internal/mcpgateway):
 //     every one's tools are merged into
