@@ -163,6 +163,12 @@ services:
     image: *airImage
     profiles: [pear, brain, app]
     working_dir: /workspace
+    # Keys in *devEnv win over anything here (Compose's environment beats
+    # env_file), so dev.env only supplies the extras it defines (MCP OAuth
+    # client ids/secrets, rerank, decisions, ...).
+    env_file:
+      - path: ./dev.env
+        required: false
     environment: *devEnv
     volumes: *goVolumes
     # Args go to the image's air entrypoint; everything after `--` is passed to
