@@ -32,8 +32,7 @@ const sessionTestRedirectURI = "http://127.0.0.1/callback"
 // newSessionTestServer returns an OAuthServer over a passthrough PDS provider,
 // an httptest TLS server routing /authorize, /oauth-callback, /forget,
 // /opensocial and the MCP and /ui-api paths to it, and a cookie-jar client
-// that does not follow redirects. The /ui-api paths are added to the mux in
-// newSessionTestServerWithGroups as their handlers land.
+// that does not follow redirects.
 func newSessionTestServer(
 	t *testing.T,
 ) (*OAuthServer, *httptest.Server, *http.Client, *login_testutil.PassthroughProvider) {
@@ -80,6 +79,8 @@ func newSessionTestServerWithGroups(
 	mux.HandleFunc("POST "+MCPRegisterPath, oauthServer.HandleMCPRegister)
 	mux.HandleFunc("GET "+MCPAuthorizePath, oauthServer.HandleMCPAuthorize)
 	mux.HandleFunc(MCPAuthorizeSubmitPath, oauthServer.HandleMCPAuthorizeSubmit)
+	mux.HandleFunc("GET "+UserSessionPath, oauthServer.HandleUserSession)
+	mux.HandleFunc("POST "+UserSessionSignInPath, oauthServer.HandleUserSessionSignIn)
 	server := httptest.NewTLSServer(mux)
 	t.Cleanup(server.Close)
 	pds.RedirectURI = server.URL + "/oauth-callback"

@@ -78,6 +78,10 @@ type loginHop struct {
 	// Create is the group a prompt=create login creates once GroupAuthorizer,
 	// its creator, has signed in.
 	Create *pendingGroup `json:"c,omitempty"`
+	// ReturnTo, when set, marks a first-party sign-in from pear's own pages
+	// (see HandleUserSessionSignIn): the hop has no RequestKey, and its
+	// callback starts a session for Subject and sends the browser here.
+	ReturnTo string `json:"t,omitempty"`
 }
 
 // saveLoginHop binds the provider's state to the outer request, its subject,
@@ -608,6 +612,11 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "unknown or expired login state", nil)
 		return
 	}
+	if hop.ReturnTo != "" {
+		// A first-party sign-in: there is no authorization request to resume.
+		o.finishSignIn(ctx, w, r, cookie, hop)
+		return
+	}
 	requester, err := o.storage.GetPARSession(ctx, hop.RequestKey)
 	if err != nil || requester.GetSession().GetSubject() != hop.Subject.String() {
 		httpx.WriteInvalidRequest(ctx, w, "login no longer matches the authorization request", nil)
@@ -681,6 +690,41 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
+}
+
+// finishSignIn completes a first-party sign-in hop: once the provider
+// confirms hop.Subject, it remembers the login, starts the account's session
+// and sends the browser to hop.ReturnTo. It never reads authorization
+// requests or mints codes or tokens.
+func (o *OAuthServer) finishSignIn(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	cookie *sessions.Session,
+	hop loginHop,
+) {
+	// Checked when the hop was saved; checked again before redirecting.
+	if !validReturnTo(hop.ReturnTo) {
+		httpx.WriteInvalidRequest(ctx, w, "invalid return_to", nil)
+		return
+	}
+	did := hop.Subject
+	if err := o.loginRouter.Exchange(ctx, did, r.URL.Query(), hop.ProviderStateKey); err != nil {
+		o.metrics.callbackErr(ctx, err, "complete_login")
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
+		return
+	}
+	o.loginHint.set(ctx, w, o.directory, did)
+	if !o.startUserSession(ctx, w, r, did) {
+		return
+	}
+	// Drops the hop takeLoginHop consumed.
+	if err := cookie.Save(r, w); err != nil {
+		o.metrics.callbackErr(ctx, err, "save_cookie")
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
+		return
+	}
+	http.Redirect(w, r, hop.ReturnTo, http.StatusSeeOther)
 }
 
 // startUserSession starts a pear session for did, who just signed in. It

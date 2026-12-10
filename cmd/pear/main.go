@@ -246,6 +246,9 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc("/oauth/create-group", app.OAuthServer.HandleCreateGroup)
 	mux.HandleFunc("/oauth/token", app.OAuthServer.HandleToken)
 	mux.HandleFunc("/oauth/forget-login", app.OAuthServer.HandleForgetLogin).Methods("POST")
+	mux.HandleFunc(oauthserver.UserSessionPath, app.OAuthServer.HandleUserSession).Methods("GET")
+	mux.HandleFunc(oauthserver.UserSessionSignInPath, app.OAuthServer.HandleUserSessionSignIn).
+		Methods("POST")
 	mux.HandleFunc("/xrpc/network.habitat.listConnectedApps", app.OAuthServer.ListConnectedApps)
 
 	// MCP (Model Context Protocol) server. Its endpoints match what MCP
