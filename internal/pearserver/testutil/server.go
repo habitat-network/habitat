@@ -46,6 +46,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	"github.com/habitat-network/habitat/internal/spacestream"
+	"github.com/habitat-network/habitat/internal/usersession"
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
@@ -360,6 +361,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		Authenticator:         authenticator,
 		CredentialRevocations: ts.CredentialRevocations,
 		DelegationTokensSpent: kv.Namespace("space_delegation_spent"),
+		UserSessions:          usersession.New(kv.Namespace("user_session")),
 		DefaultDir:            ts.Directory,
 		// Like pear's own, resolving managed identities through the hive first.
 		HiveDir:          habitat_identity.NewWrappedDirectory(ts.Hive, ts.Directory),

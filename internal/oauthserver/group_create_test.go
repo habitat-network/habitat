@@ -27,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/usersession"
 )
 
 // The dummy directory resolves every handle to this DID.
@@ -99,6 +100,9 @@ type createGroupRun struct {
 	// sign in, if they were.
 	groupsAtSignIn int
 	signedIn       bool
+	// sessionCookie is the habitat_session cookie the browser ended with,
+	// if any.
+	sessionCookie *http.Cookie
 }
 
 // createGroupPage is what GET /oauth/create-group describes.
@@ -150,6 +154,7 @@ func runCreateGroup(
 		creator,
 		nil,
 		"",
+		usersession.New(keyval_testutil.New(t)),
 	)
 	require.NoError(t, err)
 
@@ -244,6 +249,7 @@ func runCreateGroup(
 	run.status = res.StatusCode
 	run.body = string(body)
 	run.server = oauthServer
+	run.sessionCookie = jarSession(t, server.Client(), server.URL)
 	return *run
 }
 
@@ -285,6 +291,12 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		subject, ok := caller.Subject()
 		require.True(t, ok)
 		require.Equal(t, testGroup, subject)
+
+		// The browser's pear session is the creator's, not the new group's.
+		require.NotNil(t, run.sessionCookie)
+		userSession, ok := readSession(t, run.server, run.sessionCookie.Value)
+		require.True(t, ok)
+		require.Equal(t, testCreator, userSession.DID)
 	})
 
 	t.Run("creates the group only after the creator signs in", func(t *testing.T) {

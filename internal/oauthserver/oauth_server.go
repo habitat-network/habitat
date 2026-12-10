@@ -27,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/usersession"
 	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
@@ -132,6 +133,13 @@ type EmailIdentityResolver interface {
 	ResolveEmailIdentity(ctx context.Context, email emaildomain.Email) (*identity.Identity, error)
 }
 
+// UserSessions is the part of *usersession.Manager the OAuth server uses.
+type UserSessions interface {
+	Start(ctx context.Context, w http.ResponseWriter, r *http.Request, did syntax.DID) error
+	Read(ctx context.Context, w http.ResponseWriter, r *http.Request) (usersession.Session, bool, error)
+	End(ctx context.Context, w http.ResponseWriter, r *http.Request) error
+}
+
 // OAuthServer implements an OAuth 2.0 authorization server with AT Protocol integration.
 // It handles OAuth authorization flows, token issuance, and integrates with DPoP
 // for proof-of-possession token binding.
@@ -160,6 +168,10 @@ type OAuthServer struct {
 	// loginHint remembers who last signed in, so a later authorize request
 	// without a login hint can skip the handle prompt (see HandleAuthorize).
 	loginHint *loginHintCookie
+
+	// userSessions holds pear's own browser session: started for the person
+	// who signs in, ended by HandleForgetLogin.
+	userSessions UserSessions
 
 	// connectedServers lists members' connected MCP servers for an MCP
 	// client's consent; nil when there are none (see WithConnectedServers).
@@ -193,6 +205,9 @@ type OAuthServer struct {
 //   - loginHintDomain: the Domain the signed-in user's login-hint cookie is
 //     scoped to so sibling apps can read it (see LoginHintCookieName); empty
 //     keeps it host-only
+//   - userSessions: pear's browser sessions; HandleCallback starts one for
+//     the person who signed in (an org's member, never the org) and
+//     HandleForgetLogin ends it
 //
 // loginRouter also drives the sign-in step for the MCP endpoints' handle
 // prompt (see HandleMCPAuthorizeSubmit): both endpoint sets authenticate the
@@ -212,6 +227,7 @@ func NewOAuthServer(
 	groupCreator GroupCreator,
 	emailResolver EmailIdentityResolver,
 	loginHintDomain CookieDomain,
+	userSessions UserSessions,
 ) (*OAuthServer, error) {
 	config := &fosite.Config{
 		GlobalSecret:               secret,
@@ -285,6 +301,7 @@ func NewOAuthServer(
 		groupCreator:  groupCreator,
 		emailResolver: emailResolver,
 		loginHint:     loginHint,
+		userSessions:  userSessions,
 	}, nil
 }
 
@@ -586,6 +603,9 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if !o.startUserSession(ctx, w, r, hop.GroupAuthorizer) {
+			return
+		}
 		o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, loginProof{
 			RequestKey: hop.RequestKey,
 			Subject:    syntax.DID(requester.GetSession().GetSubject()),
@@ -626,6 +646,10 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		if !o.requireGroupAuthorizer(ctx, w, did, proof.Authorizer) {
 			return
 		}
+		// The session is the member's, who signed in, not the org's.
+		if !o.startUserSession(ctx, w, r, hop.GroupAuthorizer) {
+			return
+		}
 	} else if err := o.loginRouter.Exchange(ctx, did, r.URL.Query(), hop.ProviderStateKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "complete_login")
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
@@ -635,8 +659,27 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		// Skipped for opensocial org logins above, whose subject is the org,
 		// not the person (their own nested PDS login sets it for them).
 		o.loginHint.set(ctx, w, o.directory, did)
+		if !o.startUserSession(ctx, w, r, did) {
+			return
+		}
 	}
 	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
+}
+
+// startUserSession starts a pear session for did, who just signed in. It
+// returns false once it has written an error response.
+func (o *OAuthServer) startUserSession(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	did syntax.DID,
+) bool {
+	if err := o.userSessions.Start(ctx, w, r, did); err != nil {
+		o.metrics.callbackErr(ctx, err, "start_user_session")
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to start session: %w", err))
+		return false
+	}
+	return true
 }
 
 // continueToConsent sends the user on to approve the request proof signed in

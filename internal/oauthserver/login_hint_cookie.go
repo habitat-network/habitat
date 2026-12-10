@@ -15,6 +15,8 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ory/fosite"
+
+	"github.com/habitat-network/habitat/internal/httpx"
 )
 
 const (
@@ -181,10 +183,16 @@ func asksForAccount(requester fosite.AuthorizeRequester) bool {
 	return false
 }
 
-// HandleForgetLogin clears the login-hint cookie, for "sign out" / "not you?"
-// flows that go through pear. Apps on the cookie's domain can also clear it
-// themselves from JavaScript, since it isn't HttpOnly.
+// HandleForgetLogin ends the browser's pear session and clears the
+// login-hint cookie, for "sign out" / "not you?" flows that go through pear.
+// Apps on the hint cookie's domain can also clear it themselves from
+// JavaScript, since it isn't HttpOnly, but only this ends the session.
 func (o *OAuthServer) HandleForgetLogin(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if err := o.userSessions.End(ctx, w, r); err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to end session: %w", err))
+		return
+	}
 	o.loginHint.clear(w)
 	w.WriteHeader(http.StatusNoContent)
 }
