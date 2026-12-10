@@ -27,9 +27,7 @@ smallest thing your users share with a different group of people.
 | Channels or projects that each have their own members | channel or project |
 | Everything with the whole org | org (one space) |
 
-[Drop](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
-makes each uploaded file its own space, so files can later be shared
-differently. Our notes app makes **one space per notebook**, because each
+Our notes app makes **one space per notebook**, because each
 notebook can be shared with a different team.
 
 A space is identified by a URI built from three parts:
@@ -80,7 +78,7 @@ Choose the record key to match how many of the record a space holds:
 - **`tid`**: many records per space, such as notes in a notebook. Keys sort by
   creation time.
 - **`literal:self`**: exactly one per space, such as the notebook's settings.
-  Drop uses this for its one file record per space.
+  Habitat's Files tab uses this for its one file record per space.
 
 Files go in [blobs](https://atproto.com/specs/blob). Upload the file, then
 reference it from a record with a `blob` field. A blob that no record
@@ -97,7 +95,8 @@ patterns per record type:
 | **The org** (org session) | The record belongs to the group rather than to whoever made it. | Notebook settings, a shared file |
 
 If you write as the org but still want to show who made something, store the
-member's DID in the record. Drop does this with an `uploadedBy` field.
+member's DID in the record. Habitat's file record does this with an
+`uploadedBy` field.
 
 Writing as the org requires an org session, which an admin grants once. See
 [Get your app approved by an org](./get-app-approved.mdx).
