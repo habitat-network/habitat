@@ -10,7 +10,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { ChalkApp } from "./pages/chalkApp";
 import { MemberLoginPage } from "./pages/memberLogin";
-import { PEAR_ORIGIN } from "./pear";
+import { PDS_ORIGIN, PEAR_ORIGIN } from "./pear";
 import type { PdsAccount } from "./pds";
 
 const REDIRECT_URI = "http://localhost:9999/callback";
@@ -34,21 +34,27 @@ export interface McpSession extends Client {
   accessToken(): string;
 }
 
+const CONSENT_PATH = /\/ui\/login\/consent/;
+
 /**
  * An MCP client, as Claude or Cursor would be, authorized by a member in the
  * browser: connects to the org's MCP endpoint, is sent to /authorize, and
  * `page` signs in as `account` (handle, then the account's PDS) and runs
- * `consent` on pear's consent screen. The client keeps its registration,
- * tokens and PKCE verifier in memory, and comes back connected with the
- * granted token.
+ * `consent` on pear's consent screen. When the browser already holds a pear
+ * session for `account`, pear skips the handle prompt and the PDS and goes
+ * straight to consent; `expectSession` asserts that it did (true) or did not
+ * (false), and either is accepted when it is left out. The client keeps its
+ * registration, tokens and PKCE verifier in memory, and comes back connected
+ * with the granted token.
  */
 export async function authorizeMcpClient(opts: {
   page: Page;
   account: PdsAccount;
   org: string;
   consent: (page: Page) => Promise<void>;
+  expectSession?: boolean;
 }): Promise<McpSession> {
-  const { page, account, org, consent } = opts;
+  const { page, account, org, consent, expectSession } = opts;
   let clientInfo: OAuthClientInformationMixed | undefined;
   let tokens: OAuthTokens | undefined;
   let verifier = "";
@@ -90,9 +96,25 @@ export async function authorizeMcpClient(opts: {
         r.url().startsWith(REDIRECT_URI),
       );
       await page.goto(url.toString());
-      await expect(page).toHaveURL(/\/ui\/login\/mcp/);
-      await new MemberLoginPage(page).submitIdentifier(account.handle);
-      await new ChalkApp(page).pdsSignIn(account);
+      await expect(page).toHaveURL(/\/ui\/login\/(mcp|consent)/);
+      const usedSession = CONSENT_PATH.test(new URL(page.url()).pathname);
+      if (expectSession !== undefined)
+        expect(
+          usedSession,
+          expectSession
+            ? "the pear session should skip the handle prompt"
+            : "the handle prompt should be shown",
+        ).toBe(expectSession);
+      if (!usedSession) {
+        await new MemberLoginPage(page).submitIdentifier(account.handle);
+        // A session for the account just entered also stands in for the PDS.
+        await page.waitForURL(
+          (u) => u.origin === PDS_ORIGIN || CONSENT_PATH.test(u.pathname),
+        );
+        if (!CONSENT_PATH.test(new URL(page.url()).pathname))
+          await new ChalkApp(page).pdsSignIn(account);
+      }
+      await expect(page).toHaveURL(CONSENT_PATH);
       await consent(page);
       // Keep the whole response: the client checks its "iss" (RFC 9207).
       callbackParams = new URL((await callback).url()).searchParams;
