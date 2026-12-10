@@ -70,7 +70,7 @@ function Chooser({
   onState: (s: ShareLoad | "cancelled") => void;
 }) {
   const { draft, org, members } = load;
-  const [choice, setChoice] = useState<Choice>("everyone");
+  const [choice, setChoice] = useState<Choice>("members");
   const [picked, setPicked] = useState<ShareMember[]>([]);
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");

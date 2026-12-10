@@ -57,6 +57,17 @@ describe("MemorySharePage", () => {
     expect(screen.getByRole("radio", { name: "Specific people" })).toBeTruthy();
   });
 
+  it("starts on Specific people with Save disabled", () => {
+    render(<MemorySharePage id="s1" load={pending} />);
+    expect(
+      isChecked(screen.getByRole("radio", { name: "Specific people" })),
+    ).toBe("true");
+    expect(
+      (screen.getByRole("button", { name: "Save memory" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
   it("disables Save for Specific people until one is picked", () => {
     render(<MemorySharePage id="s1" load={pending} />);
     fireEvent.click(screen.getByRole("radio", { name: "Specific people" }));
@@ -93,6 +104,9 @@ describe("MemorySharePage", () => {
   it("shows a generic error for a rejected pick", async () => {
     stubFetch(400, { message: "x" });
     render(<MemorySharePage id="s1" load={pending} />);
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Everyone in acme.example" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Save memory" }));
     await screen.findByText(
       "Someone you picked isn't a member of this organization.",
@@ -118,6 +132,9 @@ describe("MemorySharePage", () => {
       );
     vi.stubGlobal("fetch", fn);
     render(<MemorySharePage id="s1" load={pending} />);
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Everyone in acme.example" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Save memory" }));
     await screen.findByText(
       "Saved. You can close this tab and return to your assistant.",
