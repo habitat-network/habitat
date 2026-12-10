@@ -45,6 +45,8 @@ type fakeMemories struct {
 	commits  []fakeCommit
 	discards []memory.StageID
 	status   func(memory.StageID) (memory.Status, error)
+	// commitErr, when set, is Commit's error for an audience.
+	commitErr func(memory.Audience) error
 }
 
 func newFakeMemories() *fakeMemories {
@@ -69,6 +71,11 @@ func (f *fakeMemories) Commit(
 	defer f.mu.Unlock()
 	if _, ok := f.drafts[id]; !ok {
 		return "", memory.ErrNotFound
+	}
+	if f.commitErr != nil {
+		if err := f.commitErr(a); err != nil {
+			return "", err
+		}
 	}
 	f.commits = append(f.commits, fakeCommit{id: id, actor: actor, audience: a})
 	return memoryRecord, nil
@@ -875,10 +882,135 @@ func TestRedactMemoryArguments(t *testing.T) {
 		{"content and title", `{"content":"héllo","title":"t"}`,
 			`{"content":"[redacted, 6 bytes]","title":"[redacted]"}`},
 		{"content only", `{"content":"hello"}`, `{"content":"[redacted, 5 bytes]"}`},
+		{"audience chosen by the model",
+			`{"content":"hello","audience":"members","members":["alice.example.com","did:plc:bob"]}`,
+			`{"content":"[redacted, 5 bytes]","audience":"members","members":"2"}`},
 		{"unparseable", `{"content":`, `{"content":"[redacted]"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.JSONEq(t, tc.want, redactMemoryArguments(json.RawMessage(tc.raw)))
 		})
 	}
+}
+
+// memoryPicker is a member of testOrg a model shares memories with.
+const memoryPicker = syntax.DID("did:plc:picker")
+
+// noElicitation fails t if the client is asked anything.
+func noElicitation(t *testing.T) *mcp.ClientOptions {
+	return formAndURL(func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		t.Error("create_memory asked the user, though the model chose who can see the memory")
+		return &mcp.ElicitResult{Action: "decline"}, nil
+	})
+}
+
+// callCreateMemoryWith calls create_memory on session with args.
+func callCreateMemoryWith(
+	t *testing.T, session *mcp.ClientSession, args map[string]any,
+) *mcp.CallToolResult {
+	t.Helper()
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "create_memory", Arguments: args,
+	})
+	require.NoError(t, err)
+	return res
+}
+
+func TestCreateMemoryModelChoosesAudience(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		args         map[string]any
+		wantAudience memory.Audience
+		wantOut      string
+	}{
+		{"everyone", map[string]any{"audience": "everyone"}, memory.Everyone{}, "everyone"},
+		{"private", map[string]any{"audience": "private"}, memory.Private{}, "private"},
+		{
+			"members by DID and handle",
+			map[string]any{
+				"audience": "members",
+				"members":  []string{memoryPicker.String(), "@picker.example.com"},
+			},
+			memory.Members{DIDs: []syntax.DID{memoryPicker, memoryPicker}},
+			"members",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mems := newFakeMemories()
+			srv := newMemoryTestServer(t, WithMemories(mems))
+			session := connectWith(t, srv.URL, testOrg, "member", noElicitation(t), nil)
+
+			args := map[string]any{"content": "standup moved to 10am"}
+			for k, v := range tc.args {
+				args[k] = v
+			}
+			out := memoryOutput(t, callCreateMemoryWith(t, session, args))
+
+			require.True(t, out.Saved)
+			require.Equal(t, tc.wantOut, out.Audience)
+			commits := mems.recordedCommits()
+			require.Len(t, commits, 1)
+			require.Equal(t, tc.wantAudience, commits[0].audience)
+			require.Equal(t, memoryMember, commits[0].actor)
+		})
+	}
+}
+
+func TestCreateMemoryModelAudienceRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     map[string]any
+		wantText string
+	}{
+		{"unknown audience", map[string]any{"audience": "team"}, "audience"},
+		{"members without audience", map[string]any{"members": []string{"did:plc:x"}}, "members"},
+		{"members for everyone", map[string]any{
+			"audience": "everyone", "members": []string{"did:plc:x"},
+		}, "members"},
+		{"no members", map[string]any{"audience": "members"}, "members"},
+		{"unknown handle", map[string]any{
+			"audience": "members", "members": []string{"nobody.example.com"},
+		}, "nobody.example.com"},
+		{"not an identifier", map[string]any{
+			"audience": "members", "members": []string{"not a handle"},
+		}, "not a handle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mems := newFakeMemories()
+			srv := newMemoryTestServer(t, WithMemories(mems))
+			session := connectWith(t, srv.URL, testOrg, "member", noElicitation(t), nil)
+
+			args := map[string]any{"content": "standup moved to 10am"}
+			for k, v := range tc.args {
+				args[k] = v
+			}
+			res := callCreateMemoryWith(t, session, args)
+
+			require.True(t, res.IsError)
+			require.Contains(t, toolText(res), tc.wantText)
+			require.Empty(t, mems.recordedCommits())
+			mems.mu.Lock()
+			defer mems.mu.Unlock()
+			require.Empty(t, mems.drafts, "nothing is staged for an audience refused up front")
+		})
+	}
+}
+
+func TestCreateMemoryModelPicksNonMember(t *testing.T) {
+	mems := newFakeMemories()
+	mems.commitErr = func(memory.Audience) error {
+		return fmt.Errorf("%w: %s", memory.ErrNotMember, memoryPicker)
+	}
+	srv := newMemoryTestServer(t, WithMemories(mems))
+	session := connectWith(t, srv.URL, testOrg, "member", noElicitation(t), nil)
+
+	res := callCreateMemoryWith(t, session, map[string]any{
+		"content": "standup moved to 10am", "audience": "members",
+		"members": []string{memoryPicker.String()},
+	})
+
+	require.True(t, res.IsError)
+	require.Contains(t, toolText(res), memoryPicker.String())
+	require.Contains(t, toolText(res), "not a member")
+	require.Len(t, mems.recordedDiscards(), 1, "the refused draft is discarded")
 }

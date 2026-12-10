@@ -209,6 +209,7 @@ func newTestDirectory() identity.Directory {
 	dir := identity.NewMockDirectory()
 	dir.Insert(identity.Identity{DID: testOrg, Handle: testOrgHandle})
 	dir.Insert(identity.Identity{DID: otherOrg, Handle: "other.example.com"})
+	dir.Insert(identity.Identity{DID: memoryPicker, Handle: "picker.example.com"})
 	return dir
 }
 
