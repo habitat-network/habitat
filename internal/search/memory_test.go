@@ -29,12 +29,15 @@ import (
 
 // TestSearchMemoryScopedToAudience saves memories through the memory service
 // on pear's real stores, lets the indexer index them with the access their
-// spaces' policies give, and searches as two members of the org: a memory
+// spaces' policies give, and searches as three members of the org: a memory
 // is found only by those it was shared with.
 func TestSearchMemoryScopedToAudience(t *testing.T) {
 	ctx := t.Context()
 	const (
-		author   = syntax.DID("did:plc:author")
+		author = syntax.DID("did:plc:author")
+		// reader is the member a Members memory is shared with.
+		reader = syntax.DID("did:plc:reader")
+		// outsider is a member no memory is shared with.
 		outsider = syntax.DID("did:plc:outsider")
 	)
 
@@ -68,7 +71,7 @@ func TestSearchMemoryScopedToAudience(t *testing.T) {
 		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
-	for _, did := range []syntax.DID{author, outsider} {
+	for _, did := range []syntax.DID{author, reader, outsider} {
 		_, err := groups.CreateMembership(ctx, org, did, []string{atgrp.MemberRole})
 		require.NoError(t, err)
 		// A confirmed membership is what search counts as belonging to the
@@ -92,6 +95,8 @@ func TestSearchMemoryScopedToAudience(t *testing.T) {
 	}
 	private := save("the zucchini seeds are in the shed", memory.Private{})
 	everyone := save("zucchini goes in the north bed", memory.Everyone{})
+	shared := save("water the zucchini on fridays",
+		memory.Members{DIDs: []syntax.DID{reader}})
 
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -115,6 +120,8 @@ func TestSearchMemoryScopedToAudience(t *testing.T) {
 		require.NoError(t, err)
 		return matchURIs(page)
 	}
-	require.ElementsMatch(t, []habitat_syntax.SpaceRecordURI{private, everyone}, found(author))
+	require.ElementsMatch(t,
+		[]habitat_syntax.SpaceRecordURI{private, everyone, shared}, found(author))
+	require.ElementsMatch(t, []habitat_syntax.SpaceRecordURI{everyone, shared}, found(reader))
 	require.Equal(t, []habitat_syntax.SpaceRecordURI{everyone}, found(outsider))
 }
