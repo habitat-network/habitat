@@ -28,12 +28,11 @@ import {
   Brain,
   Building2,
   ChevronsUpDown,
+  Fingerprint,
   FolderOpen,
-  History,
   Home,
   LogOut,
   Settings,
-  Shield,
   Plug,
   Users,
   type LucideIcon,
@@ -44,7 +43,6 @@ import { signOut } from "@/server/fns/auth";
 import type { GroupSummary } from "@/server/fns/groups";
 import {
   groupLabel,
-  groupMemberCountQuery,
   groupQuery,
   myGroupProfileQuery,
 } from "@/lib/queries/groups";
@@ -67,10 +65,6 @@ export function AppSidebar({
     ...groupQuery({ org: currentOrg ?? "" }),
     enabled: currentOrg !== null,
   });
-  const { data: memberCount } = useQuery({
-    ...groupMemberCountQuery({ org: currentOrg ?? "" }),
-    enabled: currentOrg !== null,
-  });
   // Outside a group, the member's own Bluesky profile.
   const { data: myProfile } = useQuery(
     myGroupProfileQuery({ org: currentOrg ?? "" }),
@@ -89,16 +83,25 @@ export function AppSidebar({
     : [];
   const manageItems: NavItem[] = currentOrg
     ? [
+        // MCP covers its servers and its activity; Group settings covers
+        // members and roles. Each shows its pages as tabs (SectionTabs).
         {
-          to: "/g/$org/members",
-          label: "Members",
-          icon: Users,
-          badge: memberCount,
+          to: "/g/$org/mcp",
+          label: "MCP",
+          icon: Plug,
+          also: ["/g/$org/activity"],
         },
-        { to: "/g/$org/roles", label: "Roles & access", icon: Shield },
-        { to: "/g/$org/mcp", label: "MCP servers", icon: Plug },
-        { to: "/g/$org/activity", label: "MCP activity", icon: History },
-        { to: "/g/$org/settings", label: "Group settings", icon: Settings },
+        {
+          to: "/g/$org/identities",
+          label: "Agent identities",
+          icon: Fingerprint,
+        },
+        {
+          to: "/g/$org/settings",
+          label: "Group settings",
+          icon: Settings,
+          also: ["/g/$org/members", "/g/$org/roles"],
+        },
       ]
     : [];
 
@@ -143,10 +146,8 @@ type GroupPath =
   | "/g/$org/files"
   | "/g/$org/memories"
   | "/g/$org/apps"
-  | "/g/$org/members"
-  | "/g/$org/roles"
   | "/g/$org/mcp"
-  | "/g/$org/activity"
+  | "/g/$org/identities"
   | "/g/$org/settings";
 
 interface NavItem {
@@ -154,6 +155,8 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   badge?: number;
+  // Other pages under this item, which also make it active.
+  also?: string[];
 }
 
 function NavSection({
@@ -182,7 +185,10 @@ function NavSection({
                 ? pathname === base || pathname === `${base}/`
                 : pathname.startsWith(href)) ||
               (item.to === "/g/$org/files" &&
-                pathname.startsWith(`${base}/docs/`));
+                pathname.startsWith(`${base}/docs/`)) ||
+              (item.also ?? []).some((p) =>
+                pathname.startsWith(p.replace("/g/$org", base)),
+              );
             return (
               <SidebarMenuItem key={item.to}>
                 <SidebarMenuButton

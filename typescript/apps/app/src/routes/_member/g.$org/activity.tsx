@@ -31,6 +31,7 @@ import {
   PageBody,
   PageHeader,
 } from "@/components/shell/PageHeader";
+import { MCP_TABS, SectionTabs } from "@/components/shell/SectionTabs";
 import { useProfiles } from "@/hooks/useProfiles";
 import { groupQuery } from "@/lib/queries/groups";
 import { mcpToolCallsQuery } from "@/lib/queries/mcp";
@@ -80,7 +81,7 @@ function ActivityPage() {
   return (
     <>
       <PageHeader
-        title="MCP activity"
+        title="MCP"
         description={
           seesAll
             ? "Tool calls AI clients made through Habitat for this group"
@@ -105,6 +106,7 @@ function ActivityPage() {
           </ToggleGroup>
         )}
       </PageHeader>
+      <SectionTabs org={org} tabs={MCP_TABS} />
       <PageBody>
         {calls.isPending ? (
           <div className="flex justify-center py-12">

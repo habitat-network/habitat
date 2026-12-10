@@ -22,6 +22,7 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { GroupAvatarField } from "@/components/groups/GroupAvatarField";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
+import { SETTINGS_TABS, SectionTabs } from "@/components/shell/SectionTabs";
 import { groupLabel, groupQuery, myGroupsQuery } from "@/lib/queries/groups";
 import {
   leaveGroup,
@@ -46,6 +47,7 @@ function SettingsPage() {
   return (
     <>
       <PageHeader title="Group settings" description={groupLabel(group)} />
+      <SectionTabs org={org} tabs={SETTINGS_TABS} />
       <PageBody className="flex max-w-3xl flex-col gap-6">
         <GroupProfileCard
           org={org}
