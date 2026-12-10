@@ -142,3 +142,11 @@ func TestServer_GetProfiles(t *testing.T) {
 		)
 	})
 }
+
+func TestPearServerProfileViewsReturnsHandle(t *testing.T) {
+	ts := newProfileServer(t, alice, nil)
+
+	views := ts.Server.ProfileViews(t.Context(), []syntax.DID{localUser})
+	require.Len(t, views, 1)
+	require.Equal(t, "local.example", views[0].Handle)
+}

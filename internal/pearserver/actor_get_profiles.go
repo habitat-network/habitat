@@ -79,14 +79,16 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatActorGetProfilesOutput{
-		Profiles: p.buildProfileViews(ctx, dids),
+		Profiles: p.ProfileViews(ctx, dids),
 	})
 
 }
 
-// buildProfileViews resolves dids' profiles. Every lookup only enriches a
-// view, so a failed one (the AppView down, an identity that won't resolve) leaves that person with less rather than failing the request.
-func (p *PearServer) buildProfileViews(
+// ProfileViews resolves dids' profiles, one view per DID in order. Every lookup
+// only enriches a view, so a failed one (the AppView down, an identity that
+// won't resolve) leaves that person with less rather than failing the request.
+// It does no authorization: callers must already be allowed to see these people.
+func (p *PearServer) ProfileViews(
 	ctx context.Context,
 	dids []syntax.DID,
 ) []habitat.NetworkHabitatActorGetProfilesProfileView {
