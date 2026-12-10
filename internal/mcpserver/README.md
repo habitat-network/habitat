@@ -8,9 +8,19 @@ the rationale in
 
 ## create_memory flow
 
-Input is `content` and an optional `title`. **There is no audience input: the
-model never chooses who can see a memory.** The tool acts as the request's
-session (`sessionAt`), stages a draft, then branches on the client's
+Input is `content`, an optional `title`, and an optional `audience`:
+`everyone`, `private` or `members`, with `members` listing handles or DIDs.
+The model sets `audience` only when the user said who should see the memory.
+The tool acts as the request's session (`sessionAt`).
+
+**With `audience`**, the tool checks it before staging anything: an unknown
+value, `members` without audience `members`, an empty list, or a handle that
+doesn't resolve is a tool error, and nothing is staged. It then stages and
+commits at once, without asking. If the commit fails (for example, someone in
+`members` isn't in the org), the draft is discarded and the error says why, so
+the model can fix its arguments and call again.
+
+**Without `audience`**, the tool stages a draft, then branches on the client's
 elicitation capabilities:
 
 | Client | Result |
@@ -42,6 +52,7 @@ The audit middleware records every tool call's arguments, and org admins can
 see them. `create_memory` arguments are redacted first (`audit.go`,
 `redactMemoryArguments`): content becomes `[redacted, N bytes]` and any title
 `[redacted]`, so a private memory's text never reaches admins through the log.
+An `audience` the model chose is kept, and `members` becomes a count.
 
 ## Access
 

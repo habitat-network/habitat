@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -28,14 +30,21 @@ type Memories interface {
 
 const createMemoryDescription = "Save a memory for the user's org: something the user asked you " +
 	"to remember, such as a fact, decision or preference. Pass the text to remember as " +
-	"content, and optionally a short title. Habitat asks the user who can see the memory, " +
-	"so never ask them yourself."
+	"content, and optionally a short title. When the user has said who should see the " +
+	"memory, pass it as audience (and members); otherwise leave audience out and Habitat " +
+	"asks the user, so never ask them yourself."
 
 type createMemoryInput struct {
 	// Content is the text to remember.
 	Content string `json:"content"`
 	// Title is a short title for the memory.
 	Title string `json:"title,omitempty"`
+	// Audience is who can see the memory, when the model knows; left out,
+	// the user is asked.
+	Audience string `json:"audience,omitempty" jsonschema:"Who can see the memory: everyone (everyone in the org), private (only the user) or members (the user and the people in members). Leave it out unless the user said who should see it: Habitat then asks them."`
+	// Members are the handles or DIDs of the org members who can see a
+	// memory whose audience is "members".
+	Members []string `json:"members,omitempty" jsonschema:"With audience members: the handles or DIDs of the org members who can see the memory, besides the user."`
 }
 
 type createMemoryOutput struct {
@@ -58,6 +67,10 @@ const (
 	choicePrivate  = "private"
 	choiceSpecific = "specific"
 )
+
+// choiceMembers is the audience a model passes, and create_memory reports,
+// for a memory shared with some members.
+const choiceMembers = "members"
 
 const (
 	// shareWait is how long create_memory waits for the user to finish on the
@@ -172,6 +185,15 @@ func (m *memoryTool) first(
 	in createMemoryInput,
 	form, url bool,
 ) (*mcp.CallToolResult, createMemoryOutput, error) {
+	chosen := in.Audience != "" || len(in.Members) > 0
+	var audience memory.Audience
+	if chosen {
+		a, err := m.modelAudience(ctx, in)
+		if err != nil {
+			return nil, createMemoryOutput{}, err
+		}
+		audience = a
+	}
 	draft := memory.Draft{Org: org, Creator: actor, Title: in.Title, Content: in.Content}
 	if info := req.ClientInfo(); info != nil {
 		draft.Client = info.Name
@@ -181,6 +203,8 @@ func (m *memoryTool) first(
 		return nil, createMemoryOutput{}, memoryError(err)
 	}
 	switch {
+	case chosen:
+		return m.commitChosen(ctx, id, actor, audience)
 	case form:
 		return &mcp.CallToolResult{
 			InputRequests: mcp.InputRequestMap{audienceKey: &mcp.ElicitParams{
@@ -224,6 +248,33 @@ func (m *memoryTool) commit(
 	if err != nil {
 		return nil, createMemoryOutput{}, memoryError(err)
 	}
+	return nil, m.saved(ctx, uri, a), nil
+}
+
+// commitChosen saves the stage id for actor, readable by a, which the model
+// chose. When it can't be saved for a, the draft is discarded: the model
+// fixes its arguments and calls create_memory again.
+func (m *memoryTool) commitChosen(
+	ctx context.Context, id memory.StageID, actor syntax.DID, a memory.Audience,
+) (*mcp.CallToolResult, createMemoryOutput, error) {
+	uri, err := m.memories.Commit(ctx, id, actor, a)
+	if err == nil {
+		return nil, m.saved(ctx, uri, a), nil
+	}
+	if derr := m.memories.Discard(ctx, id, actor); derr != nil {
+		slog.DebugContext(ctx, "mcp: discarding a memory that wasn't saved", "err", derr)
+	}
+	if errors.Is(err, memory.ErrNotMember) {
+		return nil, createMemoryOutput{}, fmt.Errorf(
+			"everyone in members must be a member of this organization (%w)", err)
+	}
+	return nil, createMemoryOutput{}, memoryError(err)
+}
+
+// saved is create_memory's output for a memory saved at uri, readable by a.
+func (m *memoryTool) saved(
+	ctx context.Context, uri habitat_syntax.SpaceRecordURI, a memory.Audience,
+) createMemoryOutput {
 	out := createMemoryOutput{Saved: true, URI: uri.String()}
 	switch a.(type) {
 	case memory.Everyone:
@@ -233,10 +284,64 @@ func (m *memoryTool) commit(
 		out.Audience = choicePrivate
 		out.Message = "Saved as a private memory."
 	case memory.Members:
-		out.Audience = "members"
+		out.Audience = choiceMembers
 		out.Message = "Saved for the chosen people."
 	}
-	return nil, out, nil
+	return out
+}
+
+// modelAudience is the audience the model chose for the memory in in, with
+// members named by handle resolved to their DIDs.
+func (m *memoryTool) modelAudience(
+	ctx context.Context, in createMemoryInput,
+) (memory.Audience, error) {
+	if len(in.Members) > 0 && in.Audience != choiceMembers {
+		return nil, errors.New(`members is only for audience "members"`)
+	}
+	switch in.Audience {
+	case choiceEveryone:
+		return memory.Everyone{}, nil
+	case choicePrivate:
+		return memory.Private{}, nil
+	case choiceMembers:
+		if len(in.Members) == 0 {
+			return nil, errors.New(
+				`audience "members" needs the handles or DIDs of who can see the memory in members`)
+		}
+		dids := make([]syntax.DID, 0, len(in.Members))
+		for _, member := range in.Members {
+			did, err := m.resolveMember(ctx, member)
+			if err != nil {
+				return nil, err
+			}
+			dids = append(dids, did)
+		}
+		return memory.Members{DIDs: dids}, nil
+	default:
+		return nil, errors.New(`audience must be "everyone", "private" or "members", ` +
+			"or left out to ask the user")
+	}
+}
+
+// resolveMember is the DID of member, a handle (with or without "@") or a
+// DID.
+func (m *memoryTool) resolveMember(ctx context.Context, member string) (syntax.DID, error) {
+	id, err := syntax.ParseAtIdentifier(strings.TrimPrefix(member, "@"))
+	if err != nil {
+		return "", fmt.Errorf("members: %q is not a handle or DID", member)
+	}
+	if did, err := id.AsDID(); err == nil {
+		return did, nil
+	}
+	handle, err := id.AsHandle()
+	if err != nil {
+		return "", fmt.Errorf("members: %q is not a handle or DID", member)
+	}
+	ident, err := m.dir.LookupHandle(ctx, handle)
+	if err != nil {
+		return "", fmt.Errorf("members: no account was found for %q", member)
+	}
+	return ident.DID, nil
 }
 
 // awaitShare waits for the user to save the stage id on the share page.
@@ -313,6 +418,10 @@ func memoryError(err error) error {
 		return errors.New("you are not a member of this organization")
 	case errors.Is(err, memory.ErrNotFound), errors.Is(err, memory.ErrNotCreator):
 		return errCallAgain
+	case errors.Is(err, memory.ErrTooManyMembers):
+		return fmt.Errorf("a memory can be shared with at most %d people", memory.MaxMembers)
+	case errors.Is(err, memory.ErrNoMembers):
+		return errors.New("members names nobody besides you")
 	case errors.Is(err, memory.ErrCommitInProgress):
 		return errors.New("this memory is being saved; call create_memory again shortly")
 	default:
@@ -453,6 +562,12 @@ func redactMemoryArguments(raw json.RawMessage) string {
 	redacted := map[string]string{"content": fmt.Sprintf("[redacted, %d bytes]", len(in.Content))}
 	if in.Title != "" {
 		redacted["title"] = "[redacted]"
+	}
+	if in.Audience != "" {
+		redacted["audience"] = in.Audience
+	}
+	if len(in.Members) > 0 {
+		redacted["members"] = strconv.Itoa(len(in.Members))
 	}
 	out, err := json.Marshal(redacted)
 	if err != nil {
