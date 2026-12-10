@@ -38,15 +38,11 @@ func (s *Service) Commit(
 		return entry.URI, nil
 	}
 
-	err = s.kv.PutIfAbsent(ctx, lockKey(id), struct{}{}, lockTTL)
-	if errors.Is(err, keyval.ErrAlreadyExists) {
-		return "", ErrCommitInProgress
-	} else if err != nil {
-		return "", fmt.Errorf("lock memory stage: %w", err)
+	unlock, err := s.lock(ctx, id)
+	if err != nil {
+		return "", err
 	}
-	// Released on failure too, so the commit can be retried at once. A lock
-	// that fails to delete expires after lockTTL.
-	defer func() { _ = s.kv.Delete(context.WithoutCancel(ctx), lockKey(id)) }()
+	defer unlock()
 
 	// A commit that held the lock may have finished since the first read.
 	entry, err = s.load(ctx, id, actor)
@@ -77,6 +73,20 @@ func (s *Service) Commit(
 		return "", fmt.Errorf("mark memory committed: %w", err)
 	}
 	return uri, nil
+}
+
+// lock takes the stage's lock, which a commit or discard of id holds while it
+// changes the stage, and returns its release. The release runs on failure
+// too, so the operation can be retried at once; a lock that fails to delete
+// expires after lockTTL.
+func (s *Service) lock(ctx context.Context, id StageID) (func(), error) {
+	err := s.kv.PutIfAbsent(ctx, lockKey(id), struct{}{}, lockTTL)
+	if errors.Is(err, keyval.ErrAlreadyExists) {
+		return nil, ErrCommitInProgress
+	} else if err != nil {
+		return nil, fmt.Errorf("lock memory stage: %w", err)
+	}
+	return func() { _ = s.kv.Delete(context.WithoutCancel(ctx), lockKey(id)) }, nil
 }
 
 // createSpace creates the space for audience a, or finds it already created
@@ -117,19 +127,56 @@ func (s *Service) createSpace(
 	if err != nil {
 		return "", fmt.Errorf("create memory space: %w", err)
 	}
-	if _, err := s.relations.SetUserRelation(
-		ctx, draft.Creator, space, habitat_syntax.SpaceRoleManager,
-	); err != nil {
-		return "", fmt.Errorf("grant creator memory space: %w", err)
-	}
-	for _, reader := range readers {
-		if _, err := s.relations.SetUserRelation(
-			ctx, reader, space, habitat_syntax.SpaceRoleReader,
-		); err != nil {
-			return "", fmt.Errorf("grant member memory space: %w", err)
-		}
+	if err := s.setAudience(ctx, space, draft.Creator, readers); err != nil {
+		return "", err
 	}
 	return space, nil
+}
+
+// setAudience makes creator the manager of space and readers its only other
+// users. An earlier attempt at the same stage may have granted a wider
+// audience to the same space; those grants are revoked, so a retry with
+// fewer people never leaves the dropped ones able to read the memory.
+func (s *Service) setAudience(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	creator syntax.DID,
+	readers []syntax.DID,
+) error {
+	keep := map[syntax.DID]bool{
+		// The org owns the space; its ownership is not a grant to revoke.
+		space.SpaceAuthority(): true,
+		creator:                true,
+	}
+	for _, did := range readers {
+		keep[did] = true
+	}
+	// Every role implies reader, so this lists every user of the space.
+	present, err := s.relations.ListUserSubjects(ctx, space, habitat_syntax.SpaceRoleReader)
+	if err != nil {
+		return fmt.Errorf("list memory space users: %w", err)
+	}
+	for _, did := range present {
+		if keep[did] {
+			continue
+		}
+		if err := s.relations.RevokeUser(ctx, did, space); err != nil {
+			return fmt.Errorf("revoke memory space user: %w", err)
+		}
+	}
+	if _, err := s.relations.SetUserRelation(
+		ctx, creator, space, habitat_syntax.SpaceRoleManager,
+	); err != nil {
+		return fmt.Errorf("grant creator memory space: %w", err)
+	}
+	for _, did := range readers {
+		if _, err := s.relations.SetUserRelation(
+			ctx, did, space, habitat_syntax.SpaceRoleReader,
+		); err != nil {
+			return fmt.Errorf("grant member memory space: %w", err)
+		}
+	}
+	return nil
 }
 
 // readers normalizes a specific-people audience: the creator and duplicates

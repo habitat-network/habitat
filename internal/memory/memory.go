@@ -134,7 +134,7 @@ type Lifecycle interface {
 	) (habitat_syntax.SpaceURI, error)
 }
 
-// Relations grants roles in the per-memory spaces.
+// Relations grants and revokes roles in the per-memory spaces.
 type Relations interface {
 	SetUserRelation(
 		ctx context.Context,
@@ -142,6 +142,15 @@ type Relations interface {
 		space habitat_syntax.SpaceURI,
 		role habitat_syntax.SpaceRole,
 	) (habitat_syntax.SpaceRecordURI, error)
+	// ListUserSubjects lists the users holding role on space, directly or
+	// through a role that implies it.
+	ListUserSubjects(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		role habitat_syntax.SpaceRole,
+	) ([]syntax.DID, error)
+	// RevokeUser removes every role did holds directly on space.
+	RevokeUser(ctx context.Context, did syntax.DID, space habitat_syntax.SpaceURI) error
 }
 
 // Records writes the memory record.

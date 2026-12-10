@@ -87,9 +87,23 @@ func (s *Service) Status(ctx context.Context, id StageID, actor syntax.DID) (Sta
 }
 
 // Discard drops the pending stage id for its creator, actor. Discarding a
-// committed stage does nothing: the memory stays saved.
+// committed stage does nothing: the memory stays saved. While a commit of id
+// runs it returns [ErrCommitInProgress].
 func (s *Service) Discard(ctx context.Context, id StageID, actor syntax.DID) error {
 	entry, err := s.load(ctx, id, actor)
+	if err != nil {
+		return err
+	}
+	if entry.State == StateCommitted {
+		return nil
+	}
+	unlock, err := s.lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// A commit may have finished between the first read and the lock.
+	entry, err = s.load(ctx, id, actor)
 	if err != nil {
 		return err
 	}

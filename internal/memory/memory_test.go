@@ -119,9 +119,12 @@ type relation struct {
 	role  habitat_syntax.SpaceRole
 }
 
+// fakeRelations keeps each space's direct user roles, as perms does: Set
+// replaces a user's role and RevokeUser removes it. calls records every Set.
 type fakeRelations struct {
 	mu    sync.Mutex
 	calls []relation
+	roles map[habitat_syntax.SpaceURI]map[syntax.DID]habitat_syntax.SpaceRole
 }
 
 func (r *fakeRelations) SetUserRelation(
@@ -133,14 +136,64 @@ func (r *fakeRelations) SetUserRelation(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, relation{did, space, role})
+	if r.roles[space] == nil {
+		r.roles[space] = map[syntax.DID]habitat_syntax.SpaceRole{}
+	}
+	r.roles[space][did] = role
 	return habitat_syntax.ConstructSpaceRecordURI(
 		space, did, "network.habitat.relationship.userRelation", "self"), nil
+}
+
+// ListUserSubjects answers for the reader role, which every role implies,
+// including the space authority's ownership.
+func (r *fakeRelations) ListUserSubjects(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+	role habitat_syntax.SpaceRole,
+) ([]syntax.DID, error) {
+	if role != habitat_syntax.SpaceRoleReader {
+		return nil, fmt.Errorf("fake lists only readers, not %s", role)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	dids := []syntax.DID{space.SpaceAuthority()}
+	for did := range r.roles[space] {
+		dids = append(dids, did)
+	}
+	return dids, nil
+}
+
+func (r *fakeRelations) RevokeUser(
+	_ context.Context,
+	did syntax.DID,
+	space habitat_syntax.SpaceURI,
+) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if did == space.SpaceAuthority() {
+		return errors.New("fake: revoking the space authority")
+	}
+	delete(r.roles[space], did)
+	return nil
 }
 
 func (r *fakeRelations) relations() []relation {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]relation(nil), r.calls...)
+}
+
+// users returns the direct roles held on space now.
+func (r *fakeRelations) users(
+	space habitat_syntax.SpaceURI,
+) map[syntax.DID]habitat_syntax.SpaceRole {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	users := map[syntax.DID]habitat_syntax.SpaceRole{}
+	for did, role := range r.roles[space] {
+		users[did] = role
+	}
+	return users
 }
 
 type putCall struct {
@@ -152,10 +205,13 @@ type putCall struct {
 }
 
 // fakeRecords records PutRecord calls; failures counts down calls that fail.
+// With gate set, each call first signals entered, then waits for gate.
 type fakeRecords struct {
 	mu       sync.Mutex
 	calls    []putCall
 	failures int
+	gate     chan struct{}
+	entered  chan struct{}
 }
 
 var errPutFailed = errors.New("put failed")
@@ -168,6 +224,10 @@ func (r *fakeRecords) PutRecord(
 	rkey syntax.RecordKey,
 	value spaces.MarshaledRecord,
 ) (habitat_syntax.SpaceRecordURI, *cid.Cid, error) {
+	if r.gate != nil {
+		r.entered <- struct{}{}
+		<-r.gate
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.failures > 0 {
@@ -201,8 +261,10 @@ func newFixture(t *testing.T) *fixture {
 			creator: true, memberB: true, memberC: true,
 		}},
 		lifecycle: &fakeLifecycle{created: map[habitat_syntax.SpaceURI]bool{}},
-		relations: &fakeRelations{},
-		records:   &fakeRecords{},
+		relations: &fakeRelations{
+			roles: map[habitat_syntax.SpaceURI]map[syntax.DID]habitat_syntax.SpaceRole{},
+		},
+		records: &fakeRecords{},
 	}
 	f.svc = New(f.kv, f.groups, f.lifecycle, f.relations, f.records,
 		func() time.Time { return fixedNow })
@@ -481,32 +543,119 @@ func TestCommitTwiceSameURI(t *testing.T) {
 	require.Len(t, f.records.puts(), 1)
 }
 
+// blockPuts makes every PutRecord wait until the returned release is called,
+// and returns a channel that receives when a PutRecord starts waiting.
+func (f *fixture) blockPuts() (entered <-chan struct{}, release func()) {
+	f.records.gate = make(chan struct{})
+	f.records.entered = make(chan struct{}, 1)
+	return f.records.entered, func() { close(f.records.gate) }
+}
+
 func TestCommitConcurrentOnce(t *testing.T) {
 	f := newFixture(t)
 	id := f.stage(t)
+	entered, release := f.blockPuts()
 
+	type result struct {
+		uri habitat_syntax.SpaceRecordURI
+		err error
+	}
 	const callers = 8
-	uris := make([]habitat_syntax.SpaceRecordURI, callers)
-	errs := make([]error, callers)
+	start := make(chan struct{})
+	results := make(chan result, callers)
 	var wg sync.WaitGroup
-	for i := range callers {
+	for range callers {
 		wg.Go(func() {
-			uris[i], errs[i] = f.svc.Commit(t.Context(), id, creator, Private{})
+			<-start
+			uri, err := f.svc.Commit(t.Context(), id, creator, Private{})
+			results <- result{uri, err}
 		})
 	}
+	close(start)
+
+	// One caller holds the lock, stuck in PutRecord; every other caller
+	// finds it held.
+	<-entered
+	for range callers - 1 {
+		r := <-results
+		require.ErrorIs(t, r.err, ErrCommitInProgress)
+	}
+	release()
 	wg.Wait()
+	winner := <-results
+	require.NoError(t, winner.err)
 
 	final, err := f.svc.Commit(t.Context(), id, creator, Private{})
 	require.NoError(t, err)
-	for i := range callers {
-		if errs[i] != nil {
-			require.ErrorIs(t, errs[i], ErrCommitInProgress)
-			continue
-		}
-		require.Equal(t, final, uris[i])
-	}
+	require.Equal(t, final, winner.uri)
 	require.Len(t, f.records.puts(), 1)
 	require.Len(t, f.lifecycle.createCalls(), 1)
+}
+
+func TestCommitRetryNarrowsAudience(t *testing.T) {
+	tests := []struct {
+		name    string
+		retry   Audience
+		readers map[syntax.DID]habitat_syntax.SpaceRole
+	}{
+		{
+			name:  "private",
+			retry: Private{},
+			readers: map[syntax.DID]habitat_syntax.SpaceRole{
+				creator: habitat_syntax.SpaceRoleManager,
+			},
+		},
+		{
+			name:  "fewer members",
+			retry: Members{DIDs: []syntax.DID{memberB}},
+			readers: map[syntax.DID]habitat_syntax.SpaceRole{
+				creator: habitat_syntax.SpaceRoleManager,
+				memberB: habitat_syntax.SpaceRoleReader,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.records.failures = 1
+			id := f.stage(t)
+			space := habitat_syntax.ConstructSpaceURI(org, SpaceType, f.staged(t, id).SpaceKey)
+
+			_, err := f.svc.Commit(t.Context(), id, creator,
+				Members{DIDs: []syntax.DID{memberB, memberC}})
+			require.ErrorIs(t, err, errPutFailed)
+			require.Len(t, f.relations.users(space), 3)
+
+			uri, err := f.svc.Commit(t.Context(), id, creator, tt.retry)
+			require.NoError(t, err)
+			require.Equal(t, tt.readers, f.relations.users(space))
+			require.Equal(t, space, uri.SpaceURI())
+			require.Len(t, f.records.puts(), 1)
+		})
+	}
+}
+
+func TestDiscardDuringCommit(t *testing.T) {
+	f := newFixture(t)
+	id := f.stage(t)
+	entered, release := f.blockPuts()
+
+	committed := make(chan error, 1)
+	go func() {
+		_, err := f.svc.Commit(t.Context(), id, creator, Private{})
+		committed <- err
+	}()
+	<-entered
+
+	require.ErrorIs(t, f.svc.Discard(t.Context(), id, creator), ErrCommitInProgress)
+	release()
+	require.NoError(t, <-committed)
+
+	// The saved memory's stage survives, and discarding it now is a no-op.
+	require.NoError(t, f.svc.Discard(t.Context(), id, creator))
+	st, err := f.svc.Status(t.Context(), id, creator)
+	require.NoError(t, err)
+	require.Equal(t, StateCommitted, st.State)
 }
 
 func TestCommitRetryAfterPartialFailure(t *testing.T) {
