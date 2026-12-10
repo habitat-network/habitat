@@ -28,6 +28,7 @@ import (
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/login"
+	"github.com/habitat-network/habitat/internal/mcpaudit"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/mcpserver"
@@ -515,6 +516,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		spaceLifecycle,
 		groups,
 		mcpGatewayStore,
+		mcpaudit.NewStore(database),
 		llmStore,
 		pdsForwarding,
 		clientmetadata.NewResolver(),

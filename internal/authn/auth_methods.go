@@ -37,6 +37,10 @@ type CredentialInfo struct {
 	Authorizer syntax.DID
 }
 
+// ClientID is an OAuth client's client_id: an atproto client metadata URL, or
+// the id pear assigned a client registered through the MCP endpoints.
+type ClientID string
+
 type Validator interface {
 	Validate(w http.ResponseWriter, r *http.Request, scopes ...string) (*CredentialInfo, bool)
 }

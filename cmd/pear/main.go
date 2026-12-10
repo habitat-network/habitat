@@ -158,7 +158,10 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Bool(fMCPTextOverrides) {
 		mcpOpts = append(mcpOpts, mcpserver.WithTextOverrides())
 	}
-	mcpOpts = append(mcpOpts, mcpserver.WithSearch(app.FedSearch, mcpsearch.DefaultRegistry()))
+	mcpOpts = append(mcpOpts,
+		mcpserver.WithSearch(app.FedSearch, mcpsearch.DefaultRegistry()),
+		mcpserver.WithAuditLog(app.MCPAudit),
+	)
 	if u := cmd.String(fDecisionsURL); u != "" {
 		mcpOpts = append(mcpOpts, mcpserver.WithToolSelector(mcpserver.DecisionSelector{
 			Chooser: decisions.New(

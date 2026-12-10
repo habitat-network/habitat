@@ -32,6 +32,7 @@ func (p *PearServer) registerRoutes() {
 	p.router.HandleFunc("/xrpc/network.habitat.mcp.updateServer", p.UpdateServer)
 	p.router.HandleFunc("/xrpc/network.habitat.mcp.removeServer", p.RemoveServer)
 	p.router.HandleFunc("/xrpc/network.habitat.mcp.listServers", p.ListServers)
+	p.router.HandleFunc("/xrpc/network.habitat.mcp.listToolCalls", p.ListToolCalls)
 	p.router.HandleFunc("/xrpc/network.habitat.mcp.startAuthorization", p.StartAuthorization)
 	p.router.HandleFunc("/xrpc/network.habitat.mcp.disconnectServer", p.DisconnectServer)
 	p.router.HandleFunc("/xrpc/network.habitat.mcp.search", p.McpSearch)

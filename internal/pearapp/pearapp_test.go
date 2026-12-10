@@ -44,6 +44,7 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		nil, // space lifecycle
 		nil, // groups
 		nil, // mcp gateway store
+		nil, // mcp audit
 		nil, // llm store
 		nil, // pds forwarding
 		nil, // client metadata

@@ -23,6 +23,7 @@ import (
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
+	"github.com/habitat-network/habitat/internal/mcpaudit"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
@@ -92,9 +93,11 @@ type App struct {
 	// refuses.
 	Groups          *atgrp.Store
 	MCPGatewayStore mcpgateway.Store
-	LLMStore        *llmgateway.Store
-	PDSForwarding   *forwarding.PDSForwarding
-	ClientMetadata  *clientmetadata.Resolver
+	// MCPAudit is the log of tool calls made through the MCP server.
+	MCPAudit       *mcpaudit.Store
+	LLMStore       *llmgateway.Store
+	PDSForwarding  *forwarding.PDSForwarding
+	ClientMetadata *clientmetadata.Resolver
 	// SearchIndex is nil when search (--meilisearch_url) is off.
 	SearchIndex search.Index
 	// SearchIndexer is nil when search (--meilisearch_url) is off.
@@ -148,6 +151,7 @@ func New(
 	spaceLifecycle *spacepolicy.Lifecycle,
 	groups *atgrp.Store,
 	mcpGatewayStore mcpgateway.Store,
+	mcpAudit *mcpaudit.Store,
 	llmStore *llmgateway.Store,
 	pdsForwarding *forwarding.PDSForwarding,
 	clientMetadata *clientmetadata.Resolver,
@@ -191,6 +195,7 @@ func New(
 		SpaceLifecycle:        spaceLifecycle,
 		Groups:                groups,
 		MCPGatewayStore:       mcpGatewayStore,
+		MCPAudit:              mcpAudit,
 		LLMStore:              llmStore,
 		PDSForwarding:         pdsForwarding,
 		ClientMetadata:        clientMetadata,

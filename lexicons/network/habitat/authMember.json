@@ -19,6 +19,7 @@
             "network.habitat.mcp.debug",
             "network.habitat.mcp.disconnectServer",
             "network.habitat.mcp.listServers",
+            "network.habitat.mcp.listToolCalls",
             "network.habitat.mcp.removeServer",
             "network.habitat.mcp.search",
             "network.habitat.mcp.startAuthorization",

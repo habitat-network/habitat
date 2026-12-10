@@ -25,4 +25,7 @@ type MCPSession struct {
 	Grant scope.MCPGrant
 	// Scopes are the token's granted scopes as issued.
 	Scopes []string
+	// ClientID is the OAuth client the token was issued to; empty for a token
+	// that names none.
+	ClientID ClientID
 }
