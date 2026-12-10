@@ -82,6 +82,38 @@
     ],
     "worker_loaders": [{ "binding": "LOADER" }],
   },
+  // The demo instance (terraform/demo): Worker app-demo, deployed from the
+  // `demo` branch by .github/workflows/deploy-demo-app.yml. Build it with
+  // CLOUDFLARE_ENV=demo (the Vite plugin picks the environment at build
+  // time). Bindings and vars aren't inherited, so they're all repeated here.
+  // D1 is bound by name: wrangler finds the app-demo database Terraform made.
+  "env": {
+    "demo": {
+      "vars": {
+        "APP_BASE_URL": "https://app-demo.habitat.network",
+        "APP_HABITAT_URL": "https://pear-demo.habitat.network",
+        // No wildcard route for it yet, as in production.
+        "APP_RUN_DOMAIN": "apps-demo.habitat.network",
+        "APP_HANDLE_RESOLVER": "",
+        "APP_PLC_URL": "",
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "DOC", "class_name": "DocRoom" },
+          { "name": "USER_HOST", "class_name": "UserHost" },
+          { "name": "GROUP_HOST", "class_name": "GroupHost" },
+        ],
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "app-demo",
+          "migrations_dir": "drizzle",
+        },
+      ],
+      "worker_loaders": [{ "binding": "LOADER" }],
+    },
+  },
   "dev": { "port": 5181 },
   "observability": {
     // Traces cover the invocation, fetches, D1 and Durable Object calls
