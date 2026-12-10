@@ -52,7 +52,7 @@ export async function authorizeMcpClient(opts: {
   let clientInfo: OAuthClientInformationMixed | undefined;
   let tokens: OAuthTokens | undefined;
   let verifier = "";
-  let code: string | undefined;
+  let callbackParams: URLSearchParams | undefined;
 
   await page.route(`${REDIRECT_URI}**`, (route) =>
     route.fulfill({ status: 200, body: "callback" }),
@@ -94,9 +94,9 @@ export async function authorizeMcpClient(opts: {
       await new MemberLoginPage(page).submitIdentifier(account.handle);
       await new ChalkApp(page).pdsSignIn(account);
       await consent(page);
-      code =
-        new URL((await callback).url()).searchParams.get("code") ?? undefined;
-      expect(code, "the authorization code").toBeTruthy();
+      // Keep the whole response: the client checks its "iss" (RFC 9207).
+      callbackParams = new URL((await callback).url()).searchParams;
+      expect(callbackParams.get("code"), "the authorization code").toBeTruthy();
     },
   };
 
@@ -125,9 +125,9 @@ export async function authorizeMcpClient(opts: {
       if (!(e instanceof UnauthorizedError)) throw e;
     },
   );
-  if (!code)
+  if (!callbackParams)
     throw new Error("the browser did not return an authorization code");
-  await first.finishAuth(code);
+  await first.finishAuth(callbackParams);
 
   const { client } = await connect();
   return Object.assign(client, {
