@@ -28,7 +28,7 @@ func reindex(ctx context.Context, cmd *cli.Command, env taskEnv) error {
 	r := search.NewReindexer(
 		cmd.String(fMeilisearchURL),
 		cmd.String(fMeilisearchAPIKey),
-		searchIndexName,
+		cmd.String(fSearchIndex),
 		search.WithReindexIndexOptions(searchIndexOptions(cmd)...),
 		search.WithReindexIndexerOptions(search.WithBlobs(env.Blobs)),
 	)

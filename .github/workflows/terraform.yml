@@ -1,0 +1,158 @@
+name: Terraform
+
+# Plans every root module under terraform/ on pull requests to main and posts the
+# result as one comment on the PR (updated on each push). On a push to main, plans
+# and applies them in order.
+#
+# Setup (once):
+# - Apply terraform/ci by hand; it creates the Workload Identity Federation pool and
+#   the terraform-plan / terraform-apply service accounts this signs in as.
+# - Repository variables: GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_PLAN_SERVICE_ACCOUNT,
+#   GCP_APPLY_SERVICE_ACCOUNT (terraform/ci's outputs), and RIVERUI_ACCESSORS (a JSON
+#   list, e.g. ["user:someone@example.com"]; see terraform/pear/riverui.tf).
+# - Repository secret CLOUDFLARE_PLAN_API_TOKEN: a read-only Cloudflare token
+#   (zone DNS, Workers, D1 and account settings: read).
+# - Environment "terraform", limited to main, with secret CLOUDFLARE_API_TOKEN: the
+#   same permissions with edit.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Apply order: ci first (it grants the others' access), meilisearch before pear and
+  # demo (both read its state).
+  MODULES: ci meilisearch pear cloudflare demo
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  TF_VAR_riverui_accessors: ${{ vars.RIVERUI_ACCESSORS }}
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    concurrency:
+      group: terraform-plan-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: version
+        run: echo "terraform=$(sed -n 's/^terraform *= *"\(.*\)"/\1/p' .prototools)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ steps.version.outputs.terraform }}
+          terraform_wrapper: false
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SERVICE_ACCOUNT }}
+
+      - name: Plan
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PLAN_API_TOKEN }}
+        run: |
+          body="$RUNNER_TEMP/comment.md"
+          failed=0
+          {
+            echo "<!-- terraform-plan -->"
+            echo "### Terraform plan"
+            echo
+            echo "Commit ${GITHUB_SHA::7} ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). Merging to main applies it."
+            echo
+          } > "$body"
+          for m in $MODULES; do
+            out="$RUNNER_TEMP/$m.txt"
+            # The plan account can read state but not take its lock.
+            if terraform -chdir="terraform/$m" init -no-color >"$out" 2>&1 &&
+              terraform -chdir="terraform/$m" plan -lock=false -no-color >"$out" 2>&1; then
+              summary="$(grep -E '^(Plan:|No changes\.)' "$out" | tail -1)"
+              status="✅"
+            else
+              summary="Plan failed"
+              status="❌"
+              failed=1
+            fi
+            cat "$out"
+            {
+              echo "<details><summary>$status <code>terraform/$m</code>: ${summary:-see run}</summary>"
+              echo
+              echo '```'
+              # GitHub caps comments at 65536 characters; keep each module's tail.
+              tail -c 11000 "$out"
+              echo '```'
+              echo "</details>"
+              echo
+            } >> "$body"
+          done
+          echo "failed=$failed" >> "$GITHUB_ENV"
+
+      - name: Comment on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" \
+            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- terraform-plan -->")))][0].id // empty')"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$RUNNER_TEMP/comment.md" >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$RUNNER_TEMP/comment.md" >/dev/null
+          fi
+          exit "$failed"
+
+  apply:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: terraform
+    concurrency:
+      group: terraform-apply
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: version
+        run: echo "terraform=$(sed -n 's/^terraform *= *"\(.*\)"/\1/p' .prototools)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ steps.version.outputs.terraform }}
+          terraform_wrapper: false
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_APPLY_SERVICE_ACCOUNT }}
+
+      - name: Apply
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          for m in $MODULES; do
+            echo "::group::terraform/$m"
+            terraform -chdir="terraform/$m" init -no-color
+            terraform -chdir="terraform/$m" plan -no-color -out=tfplan
+            terraform -chdir="terraform/$m" apply -no-color tfplan
+            echo "::endgroup::"
+          done
