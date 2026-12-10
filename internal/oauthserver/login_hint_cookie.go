@@ -186,16 +186,17 @@ func asksForAccount(requester fosite.AuthorizeRequester) bool {
 // HandleForgetLogin ends the browser's pear session and clears the
 // login-hint cookie, for "sign out" / "not you?" flows that go through pear.
 // Apps on the hint cookie's domain can also clear it themselves from
-// JavaScript, since it isn't HttpOnly, but only this ends the session.
+// JavaScript, since it isn't HttpOnly, but only this ends the session. The
+// hint is cleared even when the session can't be ended.
 func (o *OAuthServer) HandleForgetLogin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if o.refuseCrossOrigin(w, r) {
 		return
 	}
+	o.loginHint.clear(w)
 	if err := o.userSessions.End(ctx, w, r); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to end session: %w", err))
 		return
 	}
-	o.loginHint.clear(w)
 	w.WriteHeader(http.StatusNoContent)
 }

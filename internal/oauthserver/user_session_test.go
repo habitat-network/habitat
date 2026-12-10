@@ -954,3 +954,33 @@ func TestOrgSignInNoScopesWithSessionShowsConsent(t *testing.T) {
 	require.Equal(t, consentPath, loc)
 	require.Equal(t, calls, pds.AuthorizeCalls.Load())
 }
+
+// failingEnd is a UserSessions whose End fails.
+type failingEnd struct {
+	UserSessions
+}
+
+func (failingEnd) End(context.Context, http.ResponseWriter, *http.Request) error {
+	return errors.New("store down")
+}
+
+// TestForgetLoginClearsHintWhenEndFails: the login hint is forgotten even
+// when the session can't be ended.
+func TestForgetLoginClearsHintWhenEndFails(t *testing.T) {
+	oauthServer, server, client, _ := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	oauthServer.userSessions = failingEnd{UserSessions: oauthServer.userSessions}
+
+	resp, err := client.Post(server.URL+"/forget", "", http.NoBody)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	var cleared bool
+	for _, c := range resp.Cookies() {
+		if c.Name == LoginHintCookieName {
+			cleared = c.MaxAge < 0
+		}
+	}
+	require.True(t, cleared, "should still expire the login hint")
+}

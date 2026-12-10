@@ -1,15 +1,19 @@
 package oauthserver
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/emaildomain"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 )
 
@@ -197,4 +201,59 @@ func TestMCPSubmitSignedOutSessionTakesProvider(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, out)
 	require.True(t, strings.HasPrefix(out["redirect"], ts.pds.Server.URL), "got %s", out["redirect"])
 	require.False(t, ts.sessionKept(t), "the session should be ended")
+}
+
+// countingEmails is an EmailIdentityResolver that counts its lookups and
+// finds no one.
+type countingEmails struct {
+	calls atomic.Int64
+}
+
+func (c *countingEmails) ResolveEmailIdentity(
+	context.Context, emaildomain.Email,
+) (*identity.Identity, error) {
+	c.calls.Add(1)
+	return nil, errors.New("no such email")
+}
+
+// TestMCPAuthorizeResolvesHintOnlyForSession: the login hint is only
+// resolved (which for a work email may provision an identity) when a session
+// could be used for it.
+func TestMCPAuthorizeResolvesHintOnlyForSession(t *testing.T) {
+	hint := url.Values{"login_hint": {"bob@example.com"}}
+
+	t.Run("no session", func(t *testing.T) {
+		oauthServer, server, client, pds := newSessionTestServer(t)
+		emails := &countingEmails{}
+		oauthServer.emailResolver = emails
+		mts := &mcpTestServer{OAuthServer: oauthServer, http: server, client: client}
+		ts := &mcpSessionTest{mcpTestServer: mts, pds: pds, clientID: mts.register(t)}
+
+		loc := ts.authorizeHop(t, hint)
+
+		require.Equal(t, MCPAuthorizePagePath, loc.Path)
+		require.Zero(t, emails.calls.Load())
+	})
+	t.Run("prompt=login", func(t *testing.T) {
+		ts := setupMCPSessionTest(t)
+		emails := &countingEmails{}
+		ts.emailResolver = emails
+
+		loc := ts.authorizeHop(t, url.Values{
+			"login_hint": hint["login_hint"], "prompt": {"login"},
+		})
+
+		require.Equal(t, MCPAuthorizePagePath, loc.Path)
+		require.Zero(t, emails.calls.Load())
+	})
+	t.Run("session", func(t *testing.T) {
+		ts := setupMCPSessionTest(t)
+		emails := &countingEmails{}
+		ts.emailResolver = emails
+
+		loc := ts.authorizeHop(t, hint)
+
+		require.Equal(t, MCPAuthorizePagePath, loc.Path)
+		require.Equal(t, int64(1), emails.calls.Load())
+	})
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/usersession"
 	"github.com/ory/fosite"
 )
 
@@ -406,6 +407,11 @@ func (o *OAuthServer) mcpSessionAccount(
 	sess *session,
 	requestKey string,
 ) (did syntax.DID, ok bool) {
+	// Without a session to use, don't resolve the hint: that is a lookup,
+	// and for a work email may provision an identity.
+	if _, err := r.Cookie(usersession.CookieName); err != nil || asksForAccount(ar) {
+		return "", false
+	}
 	var hinted syntax.DID
 	if hint := r.Form.Get("login_hint"); hint != "" {
 		resolved, err := o.resolveLoginHint(ctx, hint)
