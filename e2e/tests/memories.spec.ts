@@ -160,6 +160,8 @@ test("nora saves a memory over MCP and shares it with omar on the share page", a
   );
   await client.close();
   // pear's consent and share pages are not what the app's checks are about.
+  // The share page never goes network-idle, so go back to the app first.
+  await nora.app.openGroup(group.did, "memories");
   await nora.app.forgetErrors();
 });
 
