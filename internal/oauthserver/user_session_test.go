@@ -662,51 +662,73 @@ func TestOrgSignInOtherMemberTakesProvider(t *testing.T) {
 	require.True(t, ok, "a sign-in as bob should leave alice's session alone")
 }
 
-// TestOrgSignInSignedOutMemberTakesProvider: a member whose credentials the
-// provider let go of signs in again, and their session ends.
-func TestOrgSignInSignedOutMemberTakesProvider(t *testing.T) {
-	oauthServer, server, client, pds := orgSignInTest(t, "did:plc:alice")
-	alice := jarSession(t, client, server.URL)
-	pds.SignedOut = map[string]bool{"did:plc:alice": true}
+// TestOrgSignInPdsSignedOutKeepsSession: a member the PDS holds no
+// credentials for (or can't say) signs in through the PDS, and their session,
+// which may be from another provider, is kept.
+func TestOrgSignInPdsSignedOutKeepsSession(t *testing.T) {
+	for name, setup := range map[string]func(*login_testutil.PassthroughProvider){
+		"signed out": func(pds *login_testutil.PassthroughProvider) {
+			pds.SignedOut = map[string]bool{"did:plc:alice": true}
+		},
+		"check fails": func(pds *login_testutil.PassthroughProvider) {
+			pds.SignedInErr = errors.New("no email provisioned")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			oauthServer, server, client, pds := orgSignInTest(t, "did:plc:alice")
+			alice := jarSession(t, client, server.URL)
+			setup(pds)
+			calls := pds.AuthorizeCalls.Load()
 
-	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
+			code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
 
-	require.Equal(t, http.StatusSeeOther, code)
-	require.True(
-		t,
-		strings.HasPrefix(loc, pds.Server.URL),
-		"should go to the provider, got %s",
-		loc,
-	)
-	_, ok := readSession(t, oauthServer, alice.Value)
-	require.False(t, ok, "the session should be ended")
+			require.Equal(t, http.StatusSeeOther, code)
+			require.True(
+				t,
+				strings.HasPrefix(loc, pds.Server.URL),
+				"should go to the provider, got %s",
+				loc,
+			)
+			require.Equal(t, calls+1, pds.AuthorizeCalls.Load())
+			_, ok := readSession(t, oauthServer, alice.Value)
+			require.True(t, ok, "the session should be kept")
+		})
+	}
 }
 
-// TestOrgSignInPromptLoginIgnoresSession: prompt=login on the org request
-// always takes the member's provider login.
-func TestOrgSignInPromptLoginIgnoresSession(t *testing.T) {
-	groups, _, orgDID := newTestGroup(t, "did:plc:alice")
-	_, server, client, pds := newSessionTestServerWithGroups(
-		t,
-		onlyMembers{Groups: groups, members: []syntax.DID{"did:plc:alice"}},
-	)
-	signIn(t, client, server.URL, "did:plc:alice")
-	extra := url.Values{"scope": {"atproto"}, "prompt": {"login"}}
-	require.Equal(
-		t,
-		opensocialPath,
-		authorizeHop(t, client, sessionTestAuthorizeURLWith(server.URL, orgDID.String(), extra)),
-	)
-	calls := pds.AuthorizeCalls.Load()
+// TestOrgSignInPromptIgnoresSession: prompt=login or select_account on the
+// org request always takes the member's provider login.
+func TestOrgSignInPromptIgnoresSession(t *testing.T) {
+	for _, prompt := range []string{"login", "select_account"} {
+		t.Run(prompt, func(t *testing.T) {
+			groups, _, orgDID := newTestGroup(t, "did:plc:alice")
+			_, server, client, pds := newSessionTestServerWithGroups(
+				t,
+				onlyMembers{Groups: groups, members: []syntax.DID{"did:plc:alice"}},
+			)
+			signIn(t, client, server.URL, "did:plc:alice")
+			extra := url.Values{"scope": {"atproto"}, "prompt": {prompt}}
+			require.Equal(
+				t,
+				opensocialPath,
+				authorizeHop(
+					t,
+					client,
+					sessionTestAuthorizeURLWith(server.URL, orgDID.String(), extra),
+				),
+			)
+			calls := pds.AuthorizeCalls.Load()
 
-	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
+			code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
 
-	require.Equal(t, http.StatusSeeOther, code)
-	require.True(
-		t,
-		strings.HasPrefix(loc, pds.Server.URL),
-		"should go to the provider, got %s",
-		loc,
-	)
-	require.Equal(t, calls+1, pds.AuthorizeCalls.Load())
+			require.Equal(t, http.StatusSeeOther, code)
+			require.True(
+				t,
+				strings.HasPrefix(loc, pds.Server.URL),
+				"should go to the provider, got %s",
+				loc,
+			)
+			require.Equal(t, calls+1, pds.AuthorizeCalls.Load())
+		})
+	}
 }
