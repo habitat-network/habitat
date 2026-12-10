@@ -352,18 +352,42 @@ func TestAuthorizeSessionOutranksRememberedLogin(t *testing.T) {
 	require.Equal(t, "did:plc:alice", pendingSubject(t, oauthServer, client, server.URL))
 }
 
-func TestAuthorizeNoScopesFinishesWithSession(t *testing.T) {
+// TestAuthorizeNoScopesWithSessionShowsConsent: a request for no scopes
+// signed in by the session alone still asks the user, so no site learns who
+// is visiting without them knowing.
+func TestAuthorizeNoScopesWithSessionShowsConsent(t *testing.T) {
 	_, server, client, pds := newSessionTestServer(t)
 	signIn(t, client, server.URL, "did:plc:alice")
 	calls := pds.AuthorizeCalls.Load()
 
 	loc := authorizeHop(t, client, sessionTestAuthorizeURL(server.URL, "did:plc:alice"))
 
+	require.Equal(t, consentPath, loc)
+	require.Equal(t, calls, pds.AuthorizeCalls.Load())
+	resp, err := client.Post(server.URL+"/oauth/consent", "", http.NoBody)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	u, err := resp.Location()
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(u.String(), sessionTestRedirectURI), "got %s", u)
+	require.NotEmpty(t, u.Query().Get("code"))
+}
+
+// TestAuthorizeNoScopesFinishesAfterProviderLogin: a request for no scopes
+// whose user just signed in with their provider finishes at once.
+func TestAuthorizeNoScopesFinishesAfterProviderLogin(t *testing.T) {
+	_, server, client, pds := newSessionTestServer(t)
+
+	loc := authorizeHop(t, client, sessionTestAuthorizeURL(server.URL, "did:plc:alice"))
+	require.True(t, strings.HasPrefix(loc, pds.Server.URL), "got %s", loc)
+	loc = authorizeHop(t, client, loc) // the provider sends the browser back
+	loc = authorizeHop(t, client, loc) // the callback
+
+	require.True(t, strings.HasPrefix(loc, sessionTestRedirectURI), "got %s", loc)
 	u, err := url.Parse(loc)
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(loc, sessionTestRedirectURI), "got %s", loc)
 	require.NotEmpty(t, u.Query().Get("code"))
-	require.Equal(t, calls, pds.AuthorizeCalls.Load())
 }
 
 func TestAuthorizeDifferentHintIgnoresSession(t *testing.T) {
@@ -905,4 +929,28 @@ func TestOrgSignInUnresolvableMemberKeepsSession(t *testing.T) {
 	require.Equal(t, calls+1, pds.AuthorizeCalls.Load())
 	_, ok := readSession(t, oauthServer, alice.Value)
 	require.True(t, ok, "the session should be kept")
+}
+
+// TestOrgSignInNoScopesWithSessionShowsConsent: an org sign-in for no
+// scopes that the member's session stood in for still asks the member.
+func TestOrgSignInNoScopesWithSessionShowsConsent(t *testing.T) {
+	groups, _, orgDID := newTestGroup(t, "did:plc:alice")
+	_, server, client, pds := newSessionTestServerWithGroups(
+		t,
+		onlyMembers{Groups: groups, members: []syntax.DID{"did:plc:alice"}},
+	)
+	signIn(t, client, server.URL, "did:plc:alice")
+	forgetRememberedLogin(t, client, server.URL)
+	require.Equal(
+		t,
+		opensocialPath,
+		authorizeHop(t, client, sessionTestAuthorizeURL(server.URL, orgDID.String())),
+	)
+	calls := pds.AuthorizeCalls.Load()
+
+	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
+
+	require.Equal(t, http.StatusSeeOther, code)
+	require.Equal(t, consentPath, loc)
+	require.Equal(t, calls, pds.AuthorizeCalls.Load())
 }

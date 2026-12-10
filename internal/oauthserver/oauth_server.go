@@ -660,7 +660,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 			RequestKey: hop.RequestKey,
 			Subject:    syntax.DID(requester.GetSession().GetSubject()),
 			Authorizer: hop.GroupAuthorizer,
-		})
+		}, signedInWithProvider)
 		return
 	}
 	did := hop.Subject
@@ -709,7 +709,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		o.loginHint.set(ctx, w, o.directory, did)
 		o.tryStartUserSession(ctx, w, r, did)
 	}
-	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
+	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof, signedInWithProvider)
 }
 
 // finishSignIn completes a first-party sign-in hop: once the provider
@@ -792,8 +792,23 @@ func (o *OAuthServer) startUserSession(
 	return true
 }
 
+// signInSource is how the account in a loginProof proved who it is.
+type signInSource int
+
+const (
+	// signedInWithProvider: the account just signed in with its login
+	// provider.
+	signedInWithProvider signInSource = iota
+	// signedInWithSession: the browser's pear session stood in for the
+	// provider login, with no step from the user.
+	signedInWithSession
+)
+
 // continueToConsent sends the user on to approve the request proof signed in
-// for, or finishes it at once when it asks for no scopes.
+// for. A request for no scopes, from a client that is not an MCP client, is
+// finished at once instead, but only when source is signedInWithProvider: a
+// session signs in with no step from the user, so without the consent page
+// any site could learn who is visiting.
 func (o *OAuthServer) continueToConsent(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -802,12 +817,13 @@ func (o *OAuthServer) continueToConsent(
 	requestKey string,
 	requester fosite.AuthorizeRequester,
 	proof loginProof,
+	source signInSource,
 ) {
 	// Nothing for the user to approve: finish the flow immediately instead of
 	// bouncing through the consent page. An MCP client always asks for nothing
 	// but chooses its connected servers there.
 	_, isMCP := requester.GetClient().(*dynamicClient)
-	if len(requester.GetRequestedScopes()) == 0 && !isMCP {
+	if len(requester.GetRequestedScopes()) == 0 && !isMCP && source == signedInWithProvider {
 		if err := cookie.Save(r, w); err != nil {
 			o.metrics.callbackErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
@@ -1525,7 +1541,7 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 			RequestKey: requestKey,
 			Subject:    orgDID,
 			Authorizer: memberID,
-		})
+		}, signedInWithSession)
 		return
 	}
 	redirectURL, state, providerStateKey, err := o.loginRouter.Pds.Authorize(ctx, memberID.String())

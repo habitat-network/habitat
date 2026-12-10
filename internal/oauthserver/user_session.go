@@ -163,6 +163,6 @@ func (o *OAuthServer) continueWithSession(
 	o.continueToConsent(ctx, w, r, cookie, requestKey, requester, loginProof{
 		RequestKey: requestKey,
 		Subject:    did,
-	})
+	}, signedInWithSession)
 	o.metrics.authorizeSuccess(ctx)
 }
