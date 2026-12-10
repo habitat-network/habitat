@@ -13,7 +13,7 @@ At a high level, every piece of data stored in Habitat is tied to an identity, a
 
 Most SaaS tools keep an org's data in their own database, in their own shape, behind their own API. Habitat stores it once, in repos the org controls, in shapes any app can read. That has a few practical effects:
 
-- **Apps share data instead of copying it.** A record's shape is published as a Lexicon schema under an [NSID](https://atproto.com/specs/nsid), so any app that knows `network.habitat.drop.file` can read a file Drop uploaded. There is no export step or per-app integration.
+- **Apps share data instead of copying it.** A record's shape is published as a Lexicon schema under an [NSID](https://atproto.com/specs/nsid), so any app that knows `network.habitat.drop.file` can read a file uploaded in Habitat. There is no export step or per-app integration.
 - **Data stays with the org, not the app.** Records live in the org's and members' repos on the Organizational Data Server. If an app is removed or replaced, its data remains, and a new app can pick it up.
 - **Authorship is built in.** Every record is tied to a particular identity, so you always know who wrote it: a member, or the org itself.
 - **One set of rules for every app.** Because all data has the same structure, Habitat can apply [permissions](./permissions.mdx), [sync](./sync.mdx) and [search](./search-and-context.mdx) uniformly. Your app doesn't build these itself.
@@ -69,7 +69,7 @@ A blob is the raw bytes of a file: a PDF, an image, a CSV, anything. Blobs have 
 
 ## A record that links a blob
 
-To keep a blob, write a record with a `blob`-typed field and put the reference in it. Drop's file record, `network.habitat.drop.file`, does exactly this. Its Lexicon declares the field:
+To keep a blob, write a record with a `blob`-typed field and put the reference in it. Habitat's file record, `network.habitat.drop.file`, does exactly this. Its Lexicon declares the field:
 
 ```json
 "file": {

@@ -93,10 +93,3 @@ newly approved scopes.
 | `not an admin of this org` | The account that signed in doesn't hold the org's `admin` role. |
 | `sign in with an admin account` | No admin account was provided on the approval screen. |
 | `PDS authenticated a different account` | The admin signed in to their PDS as a different account than the handle they entered. |
-
-## Example
-
-[Drop](https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
-uses this flow to let an admin "connect" an org. See
-`src/server/oauth.ts` for its scopes and client setup, and `startOrgConnect` in
-`src/server/functions.ts` for the `authorize` call.

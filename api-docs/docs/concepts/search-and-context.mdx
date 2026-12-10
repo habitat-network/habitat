@@ -32,7 +32,7 @@ Your app doesn't filter search results for permissions. Habitat does it before r
 
 You choose what's searchable by collection, not by field. Records in every collection are indexed as they're written, but a search only returns records from collections the org **surfaces**. That applies to every search, whether it covers the whole org or one space:
 
-- **Default collections** are surfaced for every org: these are Habitat docs (`network.habitat.docs.markdown`, `.comment`, `.commentReply`) and Drop files (`network.habitat.drop.file`).
+- **Default collections** are surfaced for every org: these are Habitat docs (`network.habitat.docs.markdown`, `.comment`, `.commentReply`) and files (`network.habitat.drop.file`).
 - **Collections an admin adds.** An org admin can curate the list of collections surfaced in search results, through the `network.habitat.search.addCollection` and `removeCollection` endpoints.
 
 This way, an org can decide what appears in shared search and agent context. A new app's records won't suddenly show up in every member's agent. Because records are already indexed, surfacing a collection makes its existing records searchable straight away, with no backfill. 
