@@ -11,6 +11,7 @@ import { registerMcpClient, type McpClient } from "./oauth";
 import type { PdsAccount, PdsAccountName, PdsAccounts } from "./pds";
 import { MemberLoginPage } from "./pages/memberLogin";
 import { ChalkApp } from "./pages/chalkApp";
+import { readSharedOrg, storageStateFor } from "./state";
 
 let orgCounter = 0;
 
@@ -42,10 +43,11 @@ export interface Actor {
 
 /**
  * The accounts of a multi-account test. `as(name)` is that account's browser,
- * signed in to the app (the first call signs in); every account has a browser
- * context of its own, so they stay signed in side by side and a test switches
- * between them by naming one. They last for the whole worker, which is what a
- * serial spec that builds up state across its tests needs.
+ * signed in to the app with the session the `accounts` setup project saved
+ * (harness/state.ts); every account has a browser context of its own, so they
+ * stay signed in side by side and a test switches between them by naming one.
+ * They last for the whole worker, which is what a serial spec that builds up
+ * state across its tests needs.
  */
 export interface Accounts {
   as(name: PdsAccountName): Promise<Actor>;
@@ -72,12 +74,13 @@ async function openAccounts(browser: Browser): Promise<{
             const context = await browser.newContext({
               ignoreHTTPSErrors: true,
               baseURL: PEAR_ORIGIN,
+              storageState: storageStateFor(name),
             });
             contexts.push(context);
             const page = await context.newPage();
             failed.set(name, page);
             const app = new ChalkApp(page);
-            await app.signIn(account);
+            await app.openOrganizations();
             return { name, account, page, app };
           })();
           actors.set(name, actor);
@@ -114,13 +117,19 @@ interface Fixtures {
    */
   pdsAccounts: PdsAccounts;
   /**
-   * Creates an org.atgrp group through the Habitat app, the way a member
-   * does: signed in as `as` (olive by default), Create on the Organizations
-   * page, pear's create-group form, then sign-in and consent at the PDS.
-   * Compose test bed only. The creator's browser comes from `accounts`, so
-   * tests that create as the same account must not run in parallel (a second
-   * sign-in as an account ends the first one's session): mark their spec
-   * serial, or create as an account of their own.
+   * The org the `org` setup project created as olive (setup/org.setup.ts),
+   * shared by every test that only needs an org to work in. Sign in as olive
+   * to work in it: `test.use({ storageState: storageStateFor("olive") })`.
+   * Tests share it, so they must not change who is in it or count on being
+   * the only one writing to it. Compose test bed only.
+   */
+  org: Org;
+  /**
+   * Creates an org.atgrp group of the test's own through the Habitat app, the
+   * way a member does: signed in as `as` (olive by default), Create on the
+   * Organizations page, pear's create-group form, then consent at the PDS.
+   * For a test that changes its org in a way others must not see; the rest
+   * use `org`. Compose test bed only.
    */
   createOrg: (options?: CreateOrgOptions) => Promise<Org>;
   /** A freshly registered OAuth client for driving member sign-in. */
@@ -169,6 +178,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     if (!accounts)
       throw new Error("no PDS in this test bed (E2E_PDS_ACCOUNTS)");
     await use(JSON.parse(accounts) as PdsAccounts);
+  },
+  org: async ({}, use) => {
+    await use(readSharedOrg());
   },
   createOrg: async ({ accounts }, use) => {
     await use(async ({ as = "olive", name, handle } = {}) => {

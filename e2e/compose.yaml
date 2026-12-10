@@ -102,14 +102,9 @@ services:
           - habitat-e2e.dev
           - chalk.habitat-e2e.dev
           - pds.habitat-e2e.dev
-          - alice.pds.habitat-e2e.dev
-          - bob.pds.habitat-e2e.dev
-          - carol.pds.habitat-e2e.dev
-          - grace.pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev
           - frank.pds.habitat-e2e.dev
-          - ivy.pds.habitat-e2e.dev
           - olive.pds.habitat-e2e.dev
       # jetstream-spaces reaches every service through caddy on this network
       # (see `jetstream-spaces`).

@@ -1,4 +1,5 @@
 import { test, expect } from "../harness/fixtures";
+import { storageStateFor } from "../harness/state";
 import { pdsDelegationToken } from "../harness/pds";
 import {
   AppControl,
@@ -15,30 +16,29 @@ test.skip(
   "needs the compose test bed (serves the app, the PDS and jetstream-spaces)",
 );
 
+test.use({ storageState: storageStateFor("olive") });
+
 // jetstream-spaces, the upstream space sync service, follows a group space
-// pear hosts. The test plays the app that runs it: it lists the space in its
-// catalogue and lends the daemon a delegation from the group's creator, whose
-// PDS issues it. The daemon then exchanges that at pear (authorizeSpaceSync)
-// for a space credential, registers for pear's notifications, lists the
-// space's writers, and reads each writer's repo from wherever it is hosted:
-// the group's own from pear, the creator's from the PDS.
+// pear hosts: the shared org's. The test plays the app that runs it: it lists
+// the space in its catalogue and lends the daemon a delegation from the
+// group's creator (olive), whose PDS issues it. The daemon then exchanges
+// that at pear (authorizeSpaceSync) for a space credential, registers for
+// pear's notifications, lists the space's writers, and reads each writer's
+// repo from wherever it is hosted: the group's own from pear, the creator's
+// from the PDS.
 test("jetstream-spaces syncs a group's members space from pear", async ({
   page,
   chalk,
+  org,
   pdsAccounts,
 }) => {
-  // A group's sign-up, then the daemon's catalogue, credential and import
-  // rounds, each of which polls.
+  // The daemon's catalogue, credential and import rounds, each of which polls.
   test.setTimeout(120_000);
-  const ivy = pdsAccounts.ivy;
+  const creator = pdsAccounts[org.creator];
+  const group = org.did;
   let control: AppControl | undefined;
   let events: EventStream | undefined;
   try {
-    await test.step("create a group", async () => {
-      await chalk.signIn(ivy);
-      await chalk.createGroup("E2E Sync", ivy);
-    });
-    const group = chalk.groupDid();
     const space = `at:space/${group}/org.atgrp.members/self`;
     const inSpace = (did: string, collection: string) => (e: SpaceEvent) =>
       e.$type === "network.bsky.jetstream.subscribeEvents#commit" &&
@@ -49,8 +49,8 @@ test("jetstream-spaces syncs a group's members space from pear", async ({
     control = await AppControl.connect({
       address: syncAddress!,
       authorize: async (s) => ({
-        delegationToken: await pdsDelegationToken(pdsAddress!, ivy, s),
-        grantId: `ivy-${ivy.did}`,
+        delegationToken: await pdsDelegationToken(pdsAddress!, creator, s),
+        grantId: `${org.creator}-${creator.did}`,
       }),
     });
     events = await EventStream.open(syncAddress!, {
@@ -63,14 +63,16 @@ test("jetstream-spaces syncs a group's members space from pear", async ({
       // membership.
       await events!.waitFor(inSpace(group, "org.atgrp.role"));
       await events!.waitFor(inSpace(group, "org.atgrp.membership"));
-      // The creator's confirmation lives in her own repo, on her PDS.
-      await events!.waitFor(inSpace(ivy.did, "org.atgrp.confirmation"));
+      // The creator's confirmation lives in their own repo, on their PDS.
+      await events!.waitFor(inSpace(creator.did, "org.atgrp.confirmation"));
     });
 
     await test.step("a later write reaches the stream", async () => {
       // A new role is a record the group writes at pear; pear tells the
       // daemon (notifySpaceUpdate, at the endpoint it registered), which
       // reads the change from pear.
+      // The org is new this run and no other test adds roles to it, so the
+      // role's id is free.
       await chalk.openGroup(group, "roles");
       await page.getByRole("button", { name: "New role" }).click();
       const dialog = page.getByRole("dialog", { name: "New role" });
@@ -87,7 +89,7 @@ test("jetstream-spaces syncs a group's members space from pear", async ({
     await test.step("withdrawing the space removes it from the stream", async () => {
       control!.withdraw(space);
       // A repoRemoved for each author the daemon imported.
-      for (const author of [group, ivy.did])
+      for (const author of [group, creator.did])
         await events!.waitFor(
           (e) =>
             e.$type === "network.bsky.jetstream.subscribeEvents#scope" &&
