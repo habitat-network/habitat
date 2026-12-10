@@ -4,7 +4,9 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -13,6 +15,12 @@ import (
 )
 
 func newTestPDSProvider(t *testing.T) Provider {
+	t.Helper()
+	p, _ := newTestPDSProviderWithApp(t)
+	return p
+}
+
+func newTestPDSProviderWithApp(t *testing.T) (Provider, *pdsoauth.App) {
 	t.Helper()
 	kv := keyval_testutil.New(t)
 	enc, err := keyval.NewEncrypted(kv, encrypt.TestKey)
@@ -30,7 +38,7 @@ func newTestPDSProvider(t *testing.T) Provider {
 		identity.NewMockDirectory(),
 	)
 	require.NoError(t, err)
-	return NewPDSProvider(app)
+	return NewPDSProvider(app), app
 }
 
 func TestPDSProviderAuthorizeUnknownIdentity(t *testing.T) {
@@ -48,5 +56,29 @@ func TestPDSProviderExchangeUnknownState(t *testing.T) {
 		url.Values{"state": {"unknown"}, "code": {"c"}, "iss": {"https://pds.example.com"}},
 		"",
 	)
+	require.Error(t, err)
+}
+
+// SignedIn reports whether pear's OAuth store holds a session for the DID.
+func TestPDSProviderSignedIn(t *testing.T) {
+	p, app := newTestPDSProviderWithApp(t)
+	const did = "did:plc:abcdefghijklmnopqrstuvwx"
+
+	signedIn, err := p.SignedIn(t.Context(), did)
+	require.NoError(t, err)
+	require.False(t, signedIn)
+
+	require.NoError(t, app.Store.SaveSession(t.Context(), oauth.ClientSessionData{
+		AccountDID: syntax.DID(did),
+		SessionID:  "s",
+	}))
+	signedIn, err = p.SignedIn(t.Context(), did)
+	require.NoError(t, err)
+	require.True(t, signedIn)
+}
+
+func TestPDSProviderSignedInRejectsNonDID(t *testing.T) {
+	p := newTestPDSProvider(t)
+	_, err := p.SignedIn(t.Context(), "alice.example.com")
 	require.Error(t, err)
 }
