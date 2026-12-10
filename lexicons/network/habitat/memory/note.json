@@ -1,0 +1,39 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.memory.note",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A memory saved by an AI assistant on behalf of a member. The record lives in the creator's repo, in the memory space chosen when it was saved.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["content", "createdBy", "createdAt"],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "The text of the memory."
+          },
+          "title": {
+            "type": "string",
+            "description": "An optional short title for the memory."
+          },
+          "createdBy": {
+            "type": "string",
+            "format": "did",
+            "description": "The member who saved the memory."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "When the memory was saved."
+          },
+          "client": {
+            "type": "string",
+            "description": "The name of the AI assistant (MCP client) that saved the memory."
+          }
+        }
+      }
+    }
+  }
+}

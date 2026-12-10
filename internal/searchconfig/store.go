@@ -31,6 +31,7 @@ var DefaultCollections = []syntax.NSID{
 	"network.habitat.docs.comment",
 	"network.habitat.docs.commentReply",
 	"network.habitat.drop.file",
+	"network.habitat.memory.note",
 }
 
 // Records is the part of [spaces.Store] a [Store] keeps config records in.
