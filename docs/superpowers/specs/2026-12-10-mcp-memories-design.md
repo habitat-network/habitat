@@ -1,6 +1,7 @@
 # MCP memories (`create_memory`) — design
 
-Status: pending written-spec review. Depends on
+Status: approved in conversation 2026-12-10. Written against the `demo`
+branch (MCP scopes, `authn.MCPSession`). Depends on
 `2026-12-10-pear-user-session-design.md`, which is built first.
 
 ## Intent
@@ -96,8 +97,8 @@ For asking the user:
 | Audience | Space | Policy |
 | --- | --- | --- |
 | Everyone in org | `at:space/<org>/network.habitat.memory.space/self` | `org.atgrp.policy`, grant `member` read + write |
-| Only me | `at:space/<org>/network.habitat.memory.space/<tid>` | relation policy; creator = manager |
-| Specific people | same as "only me" | plus each chosen member = reader |
+| Private | `at:space/<org>/network.habitat.memory.space/<tid>` | relation policy; creator = manager |
+| Specific people | same as "private" | plus each chosen member = reader |
 
 - The note record is always written to the **creator's repo** in that space,
   rkey a fresh TID. Authorship is therefore intrinsic.
@@ -123,30 +124,30 @@ above and is used by both the MCP tool and the share page:
 - `Status(ctx, stageID, actor)` — pending / committed (URI) / gone.
 - `Discard(ctx, stageID, actor)`.
 
-`audience` is a discriminated type: everyone / only-me / members(list).
+`audience` is a discriminated type: everyone / private / members(list).
 
 ### The `create_memory` tool
 
 Input: `content` (required), `title` (optional). No audience argument.
 
-The MCP server keeps the authenticated `authn.Caller` only as a DID today;
-this is its first write path. The tool acts as the token's subject and only
-accepts personal tokens: MCP tokens are personal today, and a group-session
-token (whose subject is the org) is refused with a clear error. MCP clients
-only ever hold the single `mcp` scope (`internal/oauthserver/mcp.go:18-20`);
-whether that is enough consent for this write is an open question below.
+This is the MCP server's first write path. The tool acts as the request's
+`authn.MCPSession` (`sessionAt(req, org)` in `internal/mcpserver/session.go`):
+the creator is `session.Actor` (the token's subject, or the member who
+authorized a group session) and the org is the endpoint's org. It is one of
+Habitat's own tools, so the `mcp_tool:` grant, which governs connected
+servers, does not apply to it.
 
 Flow, by what the client supports (`req.ClientCapabilities().Elicitation`):
 
-1. **No elicitation.** Commit as *only me*. The result says it was saved
+1. **No elicitation.** Commit as *private*. The result says it was saved
    privately because the client cannot ask.
 2. **Form supported.** Stage the draft, then ask:
 
    > Who should be able to see this memory?
-   > ( ) Everyone in *Org name*   ( ) Only me   ( ) Specific people…
+   > ( ) Everyone in *Org name*   ( ) Private   ( ) Specific people…
 
    "Specific people…" is offered only if the client also supports URL mode.
-   - *Everyone* / *Only me* → commit, return the record URI and audience.
+   - *Everyone* / *Private* → commit, return the record URI and audience.
    - *Specific people* → step 3.
    - Decline or cancel → discard; result says nothing was saved.
 3. **URL elicitation** to `<pear origin>/ui/memory/share?id=<stageID>`,
@@ -187,7 +188,7 @@ Route `/ui/memory/share?id=<stageID>`.
 │  └────────────────────────────────────────┘  │
 │  Who can see it?                             │
 │   ( ) Everyone in Acme                       │
-│   ( ) Only me                                │
+│   ( ) Private                                │
 │   (•) Specific people                        │
 │       [ Search members…               ▾ ]    │
 │       ✕ Dana Kim   ✕ Sam Ortiz               │
@@ -246,7 +247,7 @@ Memories                                   [ Search memories… ]
  Vendor contact for audits               3 people · You · 5d ago
  Reach Priya at …
 
- Reminder: renew SOC2 in March           Only you · You · 1w ago
+ Reminder: renew SOC2 in March           Private · You · 1w ago
 ```
 
   Selecting a row opens the full note (markdown rendered), who can see it,
@@ -256,11 +257,17 @@ Memories                                   [ Search memories… ]
 - Empty state explains that assistants connected over MCP can save memories
   here.
 
-## Open questions (awaiting answers)
+## Decisions (answered 2026-12-10)
 
-1. Is the existing `mcp` scope enough consent for `create_memory`?
-2. "Only me" memories are readable by the org itself (org-owned space) and
-   mirrored by the app; is that acceptable, and how should it be worded?
+1. **No new scope.** Any token accepted at the org's MCP endpoint may call
+   `create_memory`; connected clients get it without re-authorizing. The
+   token's `space:` scopes (read-only for MCP clients) are not consulted for
+   this write: the memory service is trusted code that checks org membership
+   itself, and the user is asked through elicitation.
+2. **The org can read private memories.** Per-memory spaces are org-owned,
+   so an org credential can read them and the app mirrors their content.
+   Other members cannot. The choice is labelled "Private" in the form, the
+   share page and the app (not "Only me").
 
 ## Constraints
 
@@ -290,6 +297,5 @@ Memories                                   [ Search memories… ]
 
 - Package, endpoint and table names; exact tool result wording.
 - Whether doc access tables are reused for memories.
-- How the caller's scopes are carried into MCP tool handlers.
 - Order of work inside this project (suggested: lexicons → service → tool →
   share page → search → app).

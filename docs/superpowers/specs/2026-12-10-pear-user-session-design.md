@@ -1,6 +1,6 @@
 # Pear user session — design
 
-Status: approach approved in conversation 2026-12-10, pending written-spec review.
+Status: approved in conversation 2026-12-10. Written against the `demo` branch.
 
 ## Intent
 
@@ -23,7 +23,8 @@ We want a general, revocable user session on pear's own origin that:
   pear.
 - An authorize request for that same account, in that browser, goes straight
   to consent (or straight to completion when it requests no scopes).
-- Sign-out ends the session server-side.
+- The session can be ended server-side (`forget-login`), and expires on its
+  own after 30 days.
 - Pear-pages can ask "who am I?" and can start a sign-in that returns to a
   pear-pages page.
 
@@ -97,7 +98,8 @@ authenticated with their provider:
   `loginProof{RequestKey, Subject}` directly. Otherwise behave exactly as
   today.
 - `HandleMCPAuthorize` / `HandleMCPAuthorizeSubmit`: same rule once the handle
-  resolves to a subject. In addition, when the request carries no usable
+  resolves to a subject. On `demo`, MCP-client authorizations always show
+  consent (the server/tool picker, `mcp_consent.go`); the skip lands there. In addition, when the request carries no usable
   login hint but a session exists, `HandleMCPAuthorize` may use the session's
   DID as the subject and skip the handle prompt page (subject to
   `asksForAccount`).
@@ -162,10 +164,18 @@ on the request, then the session, then the remembered-login cookie. So:
   from JavaScript (`typescript/internal/src/authManager.ts:94-98`). See open
   questions.
 
-## Open questions (awaiting answers)
+## Decisions (answered 2026-12-10)
 
-1. What ends a session when a user signs out of an app?
-2. What is re-checked on each skip, and are Google accounts skipped?
+1. **App sign-out does not end the pear session, for now.** Signing out of
+   an app only clears that app's own state and the hint cookie, as today.
+   The session ends by expiry or by `POST /oauth/forget-login`. Known
+   consequence, accepted: after app sign-out, the next sign-in in that
+   browser goes straight to consent. No SDK or app change in this project.
+2. **Google (email-domain) accounts are skipped too.** On every skip, for
+   every provider, pear re-checks what it can without side effects: the
+   account still resolves, and for an org sign-in the member is still a
+   member (`requireGroupAuthorizer`). The Workspace account is not
+   re-verified during the session's lifetime.
 
 ## Constraints
 
