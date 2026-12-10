@@ -168,15 +168,28 @@ func (o *OAuthServer) sameOrigin(r *http.Request) bool {
 	return origin == issuer.Scheme+"://"+issuer.Host
 }
 
-// validReturnTo reports whether p is a same-origin path under /ui/.
+// validReturnTo reports whether p is a same-origin path under /ui/. The path
+// must already be clean, both as written and once decoded (a trailing slash
+// is allowed), and p may not carry a fragment: browsers and http.Redirect
+// resolve dot segments, so p must mean the same path to every reader.
 func validReturnTo(p string) bool {
-	if !strings.HasPrefix(p, "/ui/") || strings.Contains(p, `\`) {
+	if !strings.HasPrefix(p, "/ui/") || strings.ContainsAny(p, `\#`) {
+		return false
+	}
+	rawPath, _, _ := strings.Cut(p, "?")
+	if !isCleanPath(rawPath) {
 		return false
 	}
 	u, err := url.Parse(p)
 	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" {
 		return false
 	}
-	// "/ui/" cleans to "/ui", so compare with a trailing slash.
-	return strings.HasPrefix(path.Clean(u.Path)+"/", "/ui/")
+	return isCleanPath(u.Path) && strings.HasPrefix(u.Path, "/ui/")
+}
+
+// isCleanPath reports whether path.Clean leaves p as it is, but for a
+// trailing slash.
+func isCleanPath(p string) bool {
+	cleaned := path.Clean(p)
+	return p == cleaned || p == cleaned+"/"
 }

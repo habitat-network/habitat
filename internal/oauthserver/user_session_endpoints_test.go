@@ -22,7 +22,16 @@ func TestValidReturnTo(t *testing.T) {
 	}{
 		{"/ui/memory/share?id=abc", true},
 		{"/ui/", true},
-		{"/ui/x#frag", true},
+		{"/ui/a/b?x=1", true},
+		{"/ui/x/", true},
+		{"/ui/x#frag", false},
+		{"/ui/x#/../../oauth", false},
+		{"/ui/x#/../../oauth/authorize?client_id=https://evil.example/c&request_uri=x", false},
+		{"/ui/x#/../../ui-api/session", false},
+		{"/ui//evil.example", false},
+		{"/ui/./x", false},
+		{"/ui/x/..", false},
+		{"/ui/%2e/x", false},
 		{"", false},
 		{"/", false},
 		{"/uix", false},
@@ -302,4 +311,52 @@ func TestCallbackRefusesBadReturnTo(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	require.Empty(t, resp.Header.Get("Location"))
 	require.Nil(t, jarSession(t, client, server.URL))
+}
+
+// TestCallbackRefusesGroupSubject: a sign-in hop for a group starts no
+// session, even once the provider exchange succeeds.
+func TestCallbackRefusesGroupSubject(t *testing.T) {
+	groups, _, orgDID := newTestGroup(t, "did:web:example.did.com")
+	oauthServer, server, client, _ := newSessionTestServerWithGroups(t, groups)
+	r := httptest.NewRequest(http.MethodGet, server.URL, http.NoBody)
+	cookie, err := oauthServer.sessionStore.Get(r, sessionName)
+	require.NoError(t, err)
+	require.NoError(t, saveLoginHop(cookie, "hop-state", loginHop{
+		Subject: orgDID, ReturnTo: "/ui/x",
+	}))
+	rec := httptest.NewRecorder()
+	require.NoError(t, cookie.Save(r, rec))
+	setJarCookies(t, client, server.URL, rec)
+
+	resp, err := client.Get(server.URL + "/oauth-callback?state=hop-state")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Empty(t, resp.Header.Get("Location"))
+	require.Nil(t, jarSession(t, client, server.URL))
+	for _, c := range resp.Cookies() {
+		require.NotEqual(t, LoginHintCookieName, c.Name, "no login hint for a group")
+	}
+}
+
+// TestCallbackReturnToLocationIsVerbatim: the 303 carries return_to exactly
+// as validated, query included.
+func TestCallbackReturnToLocationIsVerbatim(t *testing.T) {
+	_, server, client, pds := newSessionTestServer(t)
+	status, body := postSignIn(
+		t, client, server.URL, "", signInBody{"did:plc:alice", "/ui/a/b?x=1&y=%2F"},
+	)
+	require.Equal(t, http.StatusOK, status)
+	require.True(t, strings.HasPrefix(body["redirect"], pds.Server.URL))
+
+	resp, err := client.Get(body["redirect"])
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	resp, err = client.Get(resp.Header.Get("Location"))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	require.Equal(t, "/ui/a/b?x=1&y=%2F", resp.Header.Get("Location"))
 }

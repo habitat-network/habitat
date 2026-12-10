@@ -714,6 +714,17 @@ func (o *OAuthServer) finishSignIn(
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
 		return
 	}
+	// Sessions belong to people: fail closed if the account is a group.
+	isGroup, err := o.isGroupAccount(ctx, did)
+	if err != nil {
+		o.metrics.callbackErr(ctx, err, "check_group_account")
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group account: %w", err))
+		return
+	}
+	if isGroup {
+		httpx.WriteInvalidRequest(ctx, w, "sessions are for personal accounts", nil)
+		return
+	}
 	o.loginHint.set(ctx, w, o.directory, did)
 	if !o.startUserSession(ctx, w, r, did) {
 		return
@@ -724,7 +735,10 @@ func (o *OAuthServer) finishSignIn(
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
 		return
 	}
-	http.Redirect(w, r, hop.ReturnTo, http.StatusSeeOther)
+	// Not http.Redirect, which cleans the path (fragment included) and
+	// could turn a validated value into another one.
+	w.Header().Set("Location", hop.ReturnTo)
+	w.WriteHeader(http.StatusSeeOther)
 }
 
 // startUserSession starts a pear session for did, who just signed in. It
