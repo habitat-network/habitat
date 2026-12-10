@@ -8,8 +8,8 @@
 // volume.
 //
 // Secrets are referenced by name from Secret Manager and never appear in this repo or
-// in state; create them (and their first versions) by hand before the first apply.
-// The habitat-demo-* ones are the demo's own; the rest are shared with production.
+// in state. All but habitat-demo-pgurl are production's; create that one (the Neon
+// URL) by hand before the first apply.
 
 locals {
   pear_service_account = "953995456319-compute@developer.gserviceaccount.com"
@@ -23,14 +23,14 @@ locals {
 
   pear_secret_env = merge(
     {
-      // The demo's own.
-      HABITAT_DB                   = "habitat-demo-pgurl"
-      HABITAT_PDS_CRED_ENCRYPT_KEY = "habitat-demo-pds-cred-encrypt-key"
-      HABITAT_OAUTH_CLIENT_SECRET  = "habitat-demo-oauth-client-secret"
-      HABITAT_OAUTH_SERVER_SECRET  = "habitat-demo-oauth-server-secret"
-      HABITAT_SPACE_SIGNING_KEY    = "habitat-demo-space-signing-key"
+      // The demo's own: its Neon database.
+      HABITAT_DB = "habitat-demo-pgurl"
 
-      // Shared with production.
+      // Everything else is production's.
+      HABITAT_PDS_CRED_ENCRYPT_KEY     = "habitat-pds-cred-encrypt-key"
+      HABITAT_OAUTH_CLIENT_SECRET      = "habitat-oauth-client-secret"
+      HABITAT_OAUTH_SERVER_SECRET      = "habitat-oauth-server-secret"
+      HABITAT_SPACE_SIGNING_KEY        = "habitat-space-signing-key"
       HABITAT_GOOGLE_CLIENT_SECRET     = "habitat-google-client-secret"
       HABITAT_NANGO_SECRET_KEY         = "habitat-nango-secret-key"
       OTEL_EXPORTER_OTLP_HEADERS       = "habitat-otlp-headers"
