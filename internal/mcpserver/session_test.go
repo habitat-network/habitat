@@ -44,9 +44,9 @@ func groupSession(group, authorizer syntax.DID, raws ...string) authn.MCPSession
 }
 
 // newSessionTestServer starts pear's MCP server verifying tokens with tokens,
-// with servers as the connected servers.
+// with servers as the connected servers and opts.
 func newSessionTestServer(
-	t *testing.T, tokens fakeTokens, servers mcpgateway.ConnectedServers,
+	t *testing.T, tokens fakeTokens, servers mcpgateway.ConnectedServers, opts ...Option,
 ) *httptest.Server {
 	t.Helper()
 	spacesStore, permStore := setupStores(t)
@@ -59,6 +59,7 @@ func newSessionTestServer(
 		newTestDirectory(),
 		"https://habitat.example",
 		"https://habitat.example/mcp",
+		opts...,
 	)
 	httpServer := httptest.NewServer(srv.Handler())
 	t.Cleanup(httpServer.Close)

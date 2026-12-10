@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -157,7 +158,7 @@ func TestGetContext(t *testing.T) {
 		}}
 		broken := &fakeBackend{id: "mcp:drive/files", err: errors.New("rate limited")}
 		svc, resolver := newTestSearch(t, records, apps, broken)
-		httpServer := newContextTestServer(t, servers, WithSearch(svc))
+		httpServer := newContextTestServer(t, servers, WithSearch(svc, idSearchTools{}))
 		session, err := connectAs(t, ctx, httpServer.URL, caller.String())
 		require.NoError(t, err)
 		defer func() { _ = session.Close() }()
@@ -263,8 +264,8 @@ func TestGetContextPaginates(t *testing.T) {
 	caller := syntax.DID("did:plc:caller")
 	// Two sources: each one's own order is lowest first, but the reranker
 	// puts the highest digit first across both.
-	a := &fakeBackend{id: "a"}
-	b := &fakeBackend{id: "b"}
+	a := &fakeBackend{id: "mcp:a/search"}
+	b := &fakeBackend{id: "mcp:b/search"}
 	for i := range 6 {
 		a.results = append(a.results, fedsearch.Result{
 			Kind: "item", ID: fmt.Sprint(i), Title: fmt.Sprintf("%d-a", i),
@@ -274,7 +275,9 @@ func TestGetContextPaginates(t *testing.T) {
 		})
 	}
 	svc, _ := newTestSearch(t, a, b)
-	httpServer := newContextTestServer(t, newFakeConnectedServers(), WithSearch(svc))
+	httpServer := newContextTestServer(
+		t, newFakeConnectedServers(), WithSearch(svc, idSearchTools{}),
+	)
 	session, err := connectAs(t, ctx, httpServer.URL, caller.String())
 	require.NoError(t, err)
 	defer func() { _ = session.Close() }()
@@ -312,4 +315,17 @@ func TestGetContextPaginates(t *testing.T) {
 		require.ErrorAs(t, err, &rpcErr)
 		require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code)
 	})
+}
+
+// idSearchTools reads the server and tool behind a backend straight from its
+// id, "mcp:<server>/<tool>".
+type idSearchTools struct{}
+
+func (idSearchTools) SearchTool(id fedsearch.BackendID) (mcpgateway.ServerName, string, bool) {
+	rest, ok := strings.CutPrefix(string(id), "mcp:")
+	if !ok {
+		return "", "", false
+	}
+	server, tool, ok := strings.Cut(rest, "/")
+	return mcpgateway.ServerName(server), tool, ok
 }

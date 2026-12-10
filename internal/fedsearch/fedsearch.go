@@ -36,6 +36,10 @@ import (
 // such as "records" or "mcp:slack/slack-messages".
 type BackendID string
 
+// Filter reports whether a search may use the backend id. A nil Filter keeps
+// every backend.
+type Filter func(id BackendID) bool
+
 // Kind is a type of backend, such as "records" or "mcp".
 type Kind string
 

@@ -12,6 +12,7 @@ import (
 	"github.com/yosida95/uritemplate/v3"
 
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 // This file multiplexes the resources and prompts of the caller's connected
@@ -72,15 +73,6 @@ func templateMatches(template, uri string) bool {
 		return false
 	}
 	return tmpl.Regexp().MatchString(uri)
-}
-
-// callerOf is the authenticated caller of req, if any.
-func callerOf(req mcp.Request) (syntax.DID, bool) {
-	extra := req.GetExtra()
-	if extra == nil || extra.TokenInfo == nil || extra.TokenInfo.UserID == "" {
-		return "", false
-	}
-	return syntax.DID(extra.TokenInfo.UserID), true
 }
 
 // connectedCapabilities reports which of resources and prompts a session's
@@ -167,8 +159,10 @@ func listConnected(
 }
 
 // mergeConnectedResourcesMiddleware merges the resources, resource templates
-// and prompts of the caller's connected MCP servers in org into this server's
-// own listings of them. Connected servers' entries all come on the first
+// and prompts of the session actor's connected MCP servers in org into this
+// server's own listings of them: resources and templates of the servers the
+// session's grant allows resources of, and prompts of those it allows
+// prompts of. Connected servers' entries all come on the first
 // page, so later pages (of this server's own) don't repeat them.
 func mergeConnectedResourcesMiddleware(
 	connectedServers mcpgateway.ConnectedServers,
@@ -180,12 +174,13 @@ func mergeConnectedResourcesMiddleware(
 			if err != nil {
 				return result, err
 			}
-			caller, ok := callerOf(req)
-			if !ok {
-				return result, nil
+			session, err := sessionAt(req, org)
+			if err != nil {
+				return nil, err
 			}
-			servers := func() []*mcpgateway.Server {
-				return listConnectedServers(ctx, connectedServers, caller, org)
+			caller := session.Actor
+			servers := func(kind scope.MCPKind) []*mcpgateway.Server {
+				return allowedServers(ctx, connectedServers, session, kind)
 			}
 			switch res := result.(type) {
 			case *mcp.ListResourcesResult:
@@ -193,7 +188,7 @@ func mergeConnectedResourcesMiddleware(
 				if params != nil && params.Cursor != "" {
 					return result, nil
 				}
-				srvs := servers()
+				srvs := servers(scope.MCPResources)
 				for i, l := range listConnected(ctx, connectedServers, caller, srvs, listResources) {
 					name := string(srvs[i].Name)
 					for _, r := range l.resources {
@@ -208,7 +203,7 @@ func mergeConnectedResourcesMiddleware(
 				if params != nil && params.Cursor != "" {
 					return result, nil
 				}
-				srvs := servers()
+				srvs := servers(scope.MCPResources)
 				for i, l := range listConnected(ctx, connectedServers, caller, srvs, listTemplates) {
 					for _, tmpl := range l.templates {
 						namespaced := *tmpl
@@ -221,7 +216,7 @@ func mergeConnectedResourcesMiddleware(
 				if params != nil && params.Cursor != "" {
 					return result, nil
 				}
-				srvs := servers()
+				srvs := servers(scope.MCPPrompts)
 				for i, l := range listConnected(ctx, connectedServers, caller, srvs, listPrompts) {
 					for _, p := range l.prompts {
 						namespaced := *p
@@ -236,9 +231,10 @@ func mergeConnectedResourcesMiddleware(
 }
 
 // proxyConnectedResourcesMiddleware routes resources/read and prompts/get for
-// connected servers' resources and prompts to the caller's connected server
-// that owns them (see the top of this file). Anything else is left to this
-// server's own dispatch, which reports it as not found.
+// connected servers' resources and prompts to the session actor's connected
+// server that owns them (see the top of this file), when the session's grant
+// allows that server's resources or prompts. Anything else is left to this
+// server's own dispatch, or answered, as not found.
 func proxyConnectedResourcesMiddleware(
 	connectedServers mcpgateway.ConnectedServers,
 	org syntax.DID,
@@ -247,11 +243,15 @@ func proxyConnectedResourcesMiddleware(
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch params := req.GetParams().(type) {
 			case *mcp.ReadResourceParams:
-				caller, ok := callerOf(req)
-				if !ok || isOwnResourceURI(params.URI) {
+				if isOwnResourceURI(params.URI) {
 					return next(ctx, method, req)
 				}
-				servers := listConnectedServers(ctx, connectedServers, caller, org)
+				session, err := sessionAt(req, org)
+				if err != nil {
+					return nil, err
+				}
+				caller := session.Actor
+				servers := allowedServers(ctx, connectedServers, session, scope.MCPResources)
 				if serverName, uri, ok := parseConnectedResourceURI(params.URI); ok {
 					server := serverNamed(servers, serverName)
 					if server == nil {
@@ -273,16 +273,18 @@ func proxyConnectedResourcesMiddleware(
 				if !ok {
 					return next(ctx, method, req)
 				}
-				caller, ok := callerOf(req)
-				if !ok {
-					return nil, fmt.Errorf("missing authenticated caller")
+				session, err := sessionAt(req, org)
+				if err != nil {
+					return nil, err
 				}
-				servers := listConnectedServers(ctx, connectedServers, caller, org)
+				servers := allowedServers(ctx, connectedServers, session, scope.MCPPrompts)
 				server := serverNamed(servers, serverName)
 				if server == nil {
 					return next(ctx, method, req)
 				}
-				return getConnectedPrompt(ctx, connectedServers, caller, server, promptName, params)
+				return getConnectedPrompt(
+					ctx, connectedServers, session.Actor, server, promptName, params,
+				)
 			}
 			return next(ctx, method, req)
 		}
@@ -294,6 +296,7 @@ func isOwnResourceURI(uri string) bool {
 	return strings.HasPrefix(uri, recordURIScheme+":") || strings.HasPrefix(uri, blobURIScheme+":")
 }
 
+// serverNamed is the server of servers named name, or nil if none is.
 func serverNamed(servers []*mcpgateway.Server, name string) *mcpgateway.Server {
 	for _, server := range servers {
 		if string(server.Name) == name {

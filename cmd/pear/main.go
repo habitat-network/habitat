@@ -24,6 +24,7 @@ import (
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
+	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/mcpserver"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/search"
@@ -157,7 +158,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Bool(fMCPTextOverrides) {
 		mcpOpts = append(mcpOpts, mcpserver.WithTextOverrides())
 	}
-	mcpOpts = append(mcpOpts, mcpserver.WithSearch(app.FedSearch))
+	mcpOpts = append(mcpOpts, mcpserver.WithSearch(app.FedSearch, mcpsearch.DefaultRegistry()))
 	if u := cmd.String(fDecisionsURL); u != "" {
 		mcpOpts = append(mcpOpts, mcpserver.WithToolSelector(mcpserver.DecisionSelector{
 			Chooser: decisions.New(

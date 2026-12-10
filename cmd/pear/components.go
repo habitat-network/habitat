@@ -581,7 +581,7 @@ func setupFedSearch(
 	mcpGatewayStore mcpgateway.Store,
 ) (*fedsearch.Service, error) {
 	resolvers := []fedsearch.Resolver{mcpsearch.NewResolver(
-		mcpGatewayStore, mcpsearch.NewRegistry(mcpsearch.DefaultProviders()...),
+		mcpGatewayStore, mcpsearch.DefaultRegistry(),
 	)}
 	if searcher != nil {
 		resolvers = append(resolvers, search.NewResolver(searcher, fedSearchSnippetLength))

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -82,7 +83,28 @@ type backend struct {
 }
 
 func (b *backend) ID() fedsearch.BackendID {
-	return fedsearch.BackendID(fmt.Sprintf("mcp:%s/%s", b.server.Name, b.provider.ID()))
+	return backendID(b.server.Name, b.provider.ID())
+}
+
+// backendID is the id of provider's backend on server:
+// "mcp:<server>/<provider>". A server name has no "/", so it splits back
+// unambiguously; see parseBackendID.
+func backendID(server mcpgateway.ServerName, provider ProviderID) fedsearch.BackendID {
+	return fedsearch.BackendID(fmt.Sprintf("%s:%s/%s", BackendKind, server, provider))
+}
+
+// parseBackendID is the inverse of backendID. ok is false for an id that
+// isn't an MCP backend's.
+func parseBackendID(id fedsearch.BackendID) (mcpgateway.ServerName, ProviderID, bool) {
+	rest, ok := strings.CutPrefix(string(id), string(BackendKind)+":")
+	if !ok {
+		return "", "", false
+	}
+	server, provider, ok := strings.Cut(rest, "/")
+	if !ok || server == "" || provider == "" {
+		return "", "", false
+	}
+	return mcpgateway.ServerName(server), ProviderID(provider), true
 }
 
 func (b *backend) Kind() fedsearch.Kind { return BackendKind }

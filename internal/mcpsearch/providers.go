@@ -6,6 +6,11 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 )
 
+// DefaultRegistry is the registry of DefaultProviders.
+func DefaultRegistry() *Registry {
+	return NewRegistry(DefaultProviders()...)
+}
+
 // DefaultProviders are the search tools pear knows how to call, for the
 // connectors in mcpgateway's presets. To support another search tool, add a
 // ToolProvider here (or a custom Provider for a result ToolProvider can't

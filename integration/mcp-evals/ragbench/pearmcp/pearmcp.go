@@ -92,12 +92,11 @@ func Start(slice *corpus.Slice, opts Options) (*Stack, error) {
 		})
 	}
 
+	registry := mcpsearch.DefaultRegistry()
 	serverOpts := []mcpserver.Option{mcpserver.WithSearch(fedsearch.NewService(
 		newMemoryKV(),
-		[]fedsearch.Resolver{mcpsearch.NewResolver(
-			connected, mcpsearch.NewRegistry(mcpsearch.DefaultProviders()...),
-		)},
-	))}
+		[]fedsearch.Resolver{mcpsearch.NewResolver(connected, registry)},
+	), registry)}
 	if opts.Selector != nil {
 		serverOpts = append(serverOpts, mcpserver.WithToolSelector(opts.Selector))
 	}

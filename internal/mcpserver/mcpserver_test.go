@@ -262,7 +262,7 @@ func TestMCPServerInstructions(t *testing.T) {
 	owner := syntax.DID("did:plc:owner")
 	servers := newFakeConnectedServers()
 	svc, _ := newTestSearch(t)
-	httpServer := newContextTestServer(t, servers, WithSearch(svc))
+	httpServer := newContextTestServer(t, servers, WithSearch(svc, idSearchTools{}))
 
 	t.Run("instructions and description say when to search", func(t *testing.T) {
 		session, err := connectAs(t, ctx, httpServer.URL, owner.String())
@@ -311,7 +311,7 @@ func TestMCPServerInstructions(t *testing.T) {
 	}
 
 	t.Run("text overrides apply when enabled", func(t *testing.T) {
-		overridable := newContextTestServer(t, servers, WithSearch(svc), WithTextOverrides())
+		overridable := newContextTestServer(t, servers, WithSearch(svc, idSearchTools{}), WithTextOverrides())
 
 		instructions, description, err := textSeen(t, overridable.URL, mustEncode(t, custom))
 		require.NoError(t, err)
@@ -571,7 +571,9 @@ func TestMCPServerProtectedResourceMetadataIsPerOrg(t *testing.T) {
 func TestMCPServerOrgByHandle(t *testing.T) {
 	ctx := t.Context()
 	svc, resolver := newTestSearch(t)
-	httpServer := newContextTestServer(t, newFakeConnectedServers(), WithSearch(svc))
+	httpServer := newContextTestServer(
+		t, newFakeConnectedServers(), WithSearch(svc, idSearchTools{}),
+	)
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{

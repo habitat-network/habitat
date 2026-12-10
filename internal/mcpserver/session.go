@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -46,4 +47,31 @@ func sessionFrom(info *auth.TokenInfo) (authn.MCPSession, error) {
 		return authn.MCPSession{}, errNoSession
 	}
 	return session, nil
+}
+
+// sessionAt is the session of req at the endpoint of org. A session bound to
+// no org, as a person's own is, acts in org; sameOrgMiddleware has already
+// refused one bound to another org.
+func sessionAt(req mcp.Request, org syntax.DID) (authn.MCPSession, error) {
+	s, err := sessionOf(req)
+	if err != nil {
+		return authn.MCPSession{}, err
+	}
+	return atOrg(s, org), nil
+}
+
+// ctxSessionAt is sessionAt for handlers given only a context.
+func ctxSessionAt(ctx context.Context, org syntax.DID) (authn.MCPSession, error) {
+	s, err := ctxSession(ctx)
+	if err != nil {
+		return authn.MCPSession{}, err
+	}
+	return atOrg(s, org), nil
+}
+
+func atOrg(s authn.MCPSession, org syntax.DID) authn.MCPSession {
+	if s.Org == "" {
+		s.Org = org
+	}
+	return s
 }

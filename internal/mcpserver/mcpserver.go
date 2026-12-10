@@ -152,7 +152,7 @@ func New(
 		}, blobResourceHandler(blobs, access))
 		if connectedServers != nil {
 			agent := &contextAgent{
-				org: org, search: o.search,
+				org: org, search: o.search, searchTools: o.searchTools,
 				connectedServers: connectedServers, selector: o.selector,
 			}
 			mcp.AddTool(mcpServer, &mcp.Tool{

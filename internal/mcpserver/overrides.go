@@ -68,14 +68,18 @@ type Option func(*options)
 type options struct {
 	textOverrides bool
 	search        *fedsearch.Service
+	searchTools   SearchTools
 	selector      ToolSelector
 }
 
 // WithSearch makes get_context search with s, which federates the search
-// across Habitat records and the caller's connected apps. Without it
+// across Habitat records and the caller's connected apps. tools names the
+// search tool behind each connected app's backend of s (in production,
+// mcpsearch.DefaultRegistry), so a session searches only through tools its
+// grant allows; a backend tools doesn't know is never searched. Without it
 // get_context only suggests tools.
-func WithSearch(s *fedsearch.Service) Option {
-	return func(o *options) { o.search = s }
+func WithSearch(s *fedsearch.Service, tools SearchTools) Option {
+	return func(o *options) { o.search, o.searchTools = s, tools }
 }
 
 // WithToolSelector sets how get_context ranks connected servers' tools for a

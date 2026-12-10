@@ -96,7 +96,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var s *fedsearch.Search
-		s, err = p.fedSearch.Start(ctx, credInfo.Subject, org, fedsearch.Query{Text: input.Query})
+		s, err = p.fedSearch.Start(ctx, credInfo.Subject, org, fedsearch.Query{Text: input.Query}, nil)
 		if err == nil {
 			page, err = s.Next(ctx, fedsearch.NextOptions{
 				Limit: limit, Timeout: timeout, WaitAll: true,

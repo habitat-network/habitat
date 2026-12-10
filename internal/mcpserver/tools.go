@@ -344,33 +344,10 @@ func splitNamespacedTool(name string) (serverName, toolName string, ok bool) {
 	return before, after, true
 }
 
-// listConnectedServers lists caller's connected MCP servers in org (see
-// internal/mcpgateway). If they can't be listed, that's logged and none are
-// returned, so pear's own tools keep working.
-//
-// Only org's servers are listed: the endpoint is org's, and a server's name,
-// which namespaces its tools, is only unique within its org.
-func listConnectedServers(
-	ctx context.Context,
-	servers mcpgateway.ConnectedServers,
-	caller syntax.DID,
-	org syntax.DID,
-) []*mcpgateway.Server {
-	if servers == nil {
-		return nil
-	}
-	listed, err := servers.ListConnectedServers(ctx, caller, org)
-	if err != nil {
-		slog.WarnContext(ctx, "mcp: listing connected servers", "err", err)
-		return nil
-	}
-	return listed
-}
-
-// mergeConnectedToolsMiddleware merges every tool from the caller's
-// connected MCP servers in org into this server's own tools/list response,
-// namespaced by server name. A server that can't be reached is skipped
-// rather than failing the whole listing.
+// mergeConnectedToolsMiddleware merges every tool the session's grant allows
+// of its actor's connected MCP servers in org into this server's own
+// tools/list response, namespaced by server name. A server that can't be
+// reached is skipped rather than failing the whole listing.
 func mergeConnectedToolsMiddleware(
 	connectedServers mcpgateway.ConnectedServers,
 	org syntax.DID,
@@ -387,15 +364,15 @@ func mergeConnectedToolsMiddleware(
 			}
 			// The session is read per request: the token, and so the grant,
 			// may change within one MCP session.
-			session, err := sessionOf(req)
+			session, err := sessionAt(req, org)
 			if err != nil {
-				return result, nil
+				return nil, err
 			}
 
-			servers := listConnectedServers(ctx, connectedServers, session.Actor, org)
+			servers := allowedServers(ctx, connectedServers, session, scope.MCPTool)
 			for i, tools := range listToolsForServers(ctx, connectedServers, session.Actor, servers) {
 				for _, tool := range tools {
-					if !session.Grant.AllowsTool(scope.MCPServerName(servers[i].Name), tool.Name) {
+					if !allowTool(session, servers[i].Name, tool.Name) {
 						continue
 					}
 					namespaced := *tool
@@ -499,9 +476,9 @@ func ListToolsForServer(
 }
 
 // proxyConnectedToolCallMiddleware routes a tools/call for a namespaced tool
-// (see namespaceTool) straight through to the caller's connected server
-// that owns it. A call for a non-namespaced tool is left to this server's
-// own dispatch.
+// (see namespaceTool) the session's grant allows straight through to its
+// actor's connected server that owns it. Any other call is left to this
+// server's own dispatch, which reports a namespaced tool as unknown.
 func proxyConnectedToolCallMiddleware(
 	connectedServers mcpgateway.ConnectedServers,
 	org syntax.DID,
@@ -519,22 +496,20 @@ func proxyConnectedToolCallMiddleware(
 			if !ok {
 				return next(ctx, method, req)
 			}
-			extra := req.GetExtra()
-			if extra == nil || extra.TokenInfo == nil || extra.TokenInfo.UserID == "" {
-				return nil, fmt.Errorf("missing authenticated caller")
+			session, err := sessionAt(req, org)
+			if err != nil {
+				return nil, err
 			}
-			caller := syntax.DID(extra.TokenInfo.UserID)
-
-			for _, server := range listConnectedServers(ctx, connectedServers, caller, org) {
-				if string(server.Name) == serverName {
-					return callConnectedTool(
-						ctx, connectedServers, caller, server, toolName, params.Arguments,
-					)
-				}
+			servers := allowedServers(ctx, connectedServers, session, scope.MCPTool)
+			server := serverNamed(servers, serverName)
+			if server == nil || !allowTool(session, server.Name, toolName) {
+				// Not a tool the session may call: fall through to the
+				// normal dispatch, which will report the tool as not found.
+				return next(ctx, method, req)
 			}
-			// Not one of the caller's connected servers: fall through to the
-			// normal dispatch, which will report the tool as not found.
-			return next(ctx, method, req)
+			return callConnectedTool(
+				ctx, connectedServers, session.Actor, server, toolName, params.Arguments,
+			)
 		}
 	}
 }
