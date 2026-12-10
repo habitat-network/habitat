@@ -2,10 +2,12 @@ package oauthserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 
+	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/gorilla/sessions"
 	"github.com/ory/fosite"
@@ -16,17 +18,55 @@ import (
 
 // sessionFor returns the DID of r's user session when it may stand in for a
 // provider login on requester: there is a session, the request does not ask
-// for the account prompt or name another account, and stillSignedIn reports
-// true for the DID. A session whose account is no longer signed in is ended.
-// ok is false in every other case, including when reading the session or
-// checking its account fails: those are logged, the session is kept, and the
-// request takes the provider login as it would without one. A request for
-// another account never checks or ends the session.
+// for the account prompt or name another account, and the session's account
+// is still signed in (see accountSignedIn, with stillSignedIn). A session
+// whose account is no longer signed in is ended. ok is false in every other
+// case, including when reading the session or checking its account fails:
+// those are logged, the session is kept, and the request takes the provider
+// login as it would without one. A request for another account never checks
+// or ends the session.
 func (o *OAuthServer) sessionFor(
 	ctx context.Context, w http.ResponseWriter, r *http.Request,
 	requester fosite.AuthorizeRequester,
 	stillSignedIn func(context.Context, syntax.DID) (bool, error),
 ) (did syntax.DID, ok bool) {
+	subject := syntax.DID(requester.GetSession().GetSubject())
+	return o.usableSession(ctx, w, r, requester, subject, stillSignedIn, true)
+}
+
+// sessionAs reports whether r's user session may stand in for a provider
+// login as account on requester: there is a session for account, the request
+// does not ask for the account prompt, and account is still signed in (see
+// accountSignedIn, with stillSignedIn). It never ends the session:
+// stillSignedIn may ask a provider other than the one the session came from,
+// so false only means the session can't stand in here. Failures reading the
+// session or checking its account are logged, and sessionAs reports false so
+// the request takes the provider login as it would without one.
+func (o *OAuthServer) sessionAs(
+	ctx context.Context, w http.ResponseWriter, r *http.Request,
+	requester fosite.AuthorizeRequester,
+	account syntax.DID,
+	stillSignedIn func(context.Context, syntax.DID) (bool, error),
+) bool {
+	if account == "" {
+		return false
+	}
+	_, ok := o.usableSession(ctx, w, r, requester, account, stillSignedIn, false)
+	return ok
+}
+
+// usableSession is sessionFor and sessionAs: it returns the DID of r's user
+// session when the request does not ask for the account prompt, the session
+// is for account (or account is empty), and the session's account is still
+// signed in. When the account is found signed out, the session is ended if
+// endIfSignedOut is set.
+func (o *OAuthServer) usableSession(
+	ctx context.Context, w http.ResponseWriter, r *http.Request,
+	requester fosite.AuthorizeRequester,
+	account syntax.DID,
+	stillSignedIn func(context.Context, syntax.DID) (bool, error),
+	endIfSignedOut bool,
+) (syntax.DID, bool) {
 	if asksForAccount(requester) {
 		return "", false
 	}
@@ -35,48 +75,24 @@ func (o *OAuthServer) sessionFor(
 		return "", false
 	}
 	// A request for another account leaves the session's account alone.
-	subject := requester.GetSession().GetSubject()
-	if subject != "" && subject != session.DID.String() {
+	if account != "" && account != session.DID {
 		return "", false
 	}
-	signedIn, checked := checkSignedIn(ctx, session.DID, stillSignedIn)
+	signedIn, checked := o.accountSignedIn(ctx, session.DID, stillSignedIn)
 	if !checked {
 		return "", false
 	}
 	if !signedIn {
-		// The provider let go of the account's credentials: the session can't
-		// vouch for it anymore.
-		if err := o.userSessions.End(ctx, w, r); err != nil {
-			slog.WarnContext(ctx, "failed to end user session", "did", session.DID, "err", err)
+		if endIfSignedOut {
+			// The account is gone, or its provider let go of its
+			// credentials: the session can't vouch for it anymore.
+			if err := o.userSessions.End(ctx, w, r); err != nil {
+				slog.WarnContext(ctx, "failed to end user session", "did", session.DID, "err", err)
+			}
 		}
 		return "", false
 	}
 	return session.DID, true
-}
-
-// sessionAs reports whether r's user session may stand in for a provider
-// login as account on requester: there is a session for account, the request
-// does not ask for the account prompt, and stillSignedIn reports true for
-// account. It never ends the session: stillSignedIn may ask a provider other
-// than the one the session came from, so false only means the session can't
-// stand in here. Failures reading the session or checking its account are
-// logged, and sessionAs reports false so the request takes the provider login
-// as it would without one.
-func (o *OAuthServer) sessionAs(
-	ctx context.Context, w http.ResponseWriter, r *http.Request,
-	requester fosite.AuthorizeRequester,
-	account syntax.DID,
-	stillSignedIn func(context.Context, syntax.DID) (bool, error),
-) bool {
-	if asksForAccount(requester) || account == "" {
-		return false
-	}
-	session, ok := o.readUserSession(ctx, w, r)
-	if !ok || session.DID != account {
-		return false
-	}
-	signedIn, checked := checkSignedIn(ctx, account, stillSignedIn)
-	return checked && signedIn
 }
 
 // readUserSession returns r's user session, if it has one. A failure to read
@@ -92,14 +108,24 @@ func (o *OAuthServer) readUserSession(
 	return session, ok
 }
 
-// checkSignedIn reports what stillSignedIn says of did. checked is false
-// when the check failed; the failure is logged.
-func checkSignedIn(
+// accountSignedIn reports whether did still resolves and stillSignedIn says
+// it is signed in. A DID the directory reports as not found is signed out.
+// checked is false when the lookup or the check failed for another reason;
+// the failure is logged.
+func (o *OAuthServer) accountSignedIn(
 	ctx context.Context,
 	did syntax.DID,
 	stillSignedIn func(context.Context, syntax.DID) (bool, error),
 ) (signedIn, checked bool) {
-	signedIn, err := stillSignedIn(ctx, did)
+	_, err := o.directory.LookupDID(ctx, did)
+	switch {
+	case errors.Is(err, identity.ErrDIDNotFound):
+		return false, true
+	case err != nil:
+		slog.WarnContext(ctx, "failed to resolve session account", "did", did, "err", err)
+		return false, false
+	}
+	signedIn, err = stillSignedIn(ctx, did)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to check session sign-in", "did", did, "err", err)
 		return false, false

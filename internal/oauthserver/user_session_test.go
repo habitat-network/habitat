@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/cookiejar"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -808,4 +810,99 @@ func TestCallbackSessionStartErrorStillSignsIn(t *testing.T) {
 		requireConsentReady(t, client, server.URL)
 		require.Nil(t, jarSession(t, client, server.URL))
 	})
+}
+
+// unresolvable is a directory in which gone no longer resolves and, when
+// err is set, every other DID lookup fails with it.
+type unresolvable struct {
+	identity.Directory
+	gone syntax.DID
+	err  error
+}
+
+func (d unresolvable) LookupDID(ctx context.Context, did syntax.DID) (*identity.Identity, error) {
+	if did == d.gone {
+		return nil, fmt.Errorf("%w: PLC directory 404", identity.ErrDIDNotFound)
+	}
+	if d.err != nil {
+		return nil, d.err
+	}
+	return d.Directory.LookupDID(ctx, did)
+}
+
+// TestAuthorizeUnresolvableSessionAccountEndsSession: a session whose
+// account no longer resolves (deleted or tombstoned) can't vouch for it.
+func TestAuthorizeUnresolvableSessionAccountEndsSession(t *testing.T) {
+	oauthServer, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	alice := jarSession(t, client, server.URL)
+	require.NotNil(t, alice)
+	oauthServer.directory = unresolvable{Directory: oauthServer.directory, gone: "did:plc:alice"}
+
+	loc := authorizeHop(
+		t,
+		client,
+		sessionTestAuthorizeURLWith(server.URL, "did:plc:alice", withScopes),
+	)
+
+	require.True(
+		t,
+		strings.HasPrefix(loc, pds.Server.URL),
+		"should go to the provider, got %s",
+		loc,
+	)
+	_, ok := readSession(t, oauthServer, alice.Value)
+	require.False(t, ok, "the session should be ended")
+}
+
+// TestAuthorizeSessionLookupErrorKeepsSession: when the account can't be
+// looked up for another reason, the request takes the provider login and
+// the session is kept.
+func TestAuthorizeSessionLookupErrorKeepsSession(t *testing.T) {
+	oauthServer, server, client, pds := newSessionTestServer(t)
+	signIn(t, client, server.URL, "did:plc:alice")
+	alice := jarSession(t, client, server.URL)
+	require.NotNil(t, alice)
+	oauthServer.directory = unresolvable{
+		Directory: oauthServer.directory,
+		err:       fmt.Errorf("%w: PLC directory status 503", identity.ErrDIDResolutionFailed),
+	}
+
+	loc := authorizeHop(
+		t,
+		client,
+		sessionTestAuthorizeURLWith(server.URL, "did:plc:alice", withScopes),
+	)
+
+	require.True(
+		t,
+		strings.HasPrefix(loc, pds.Server.URL),
+		"should go to the provider, got %s",
+		loc,
+	)
+	_, ok := readSession(t, oauthServer, alice.Value)
+	require.True(t, ok, "the session should be kept")
+}
+
+// TestOrgSignInUnresolvableMemberKeepsSession: an org sign-in never ends the
+// session (see sessionAs), even for an account that no longer resolves, but
+// does not use it either.
+func TestOrgSignInUnresolvableMemberKeepsSession(t *testing.T) {
+	oauthServer, server, client, pds := orgSignInTest(t, "did:plc:alice")
+	alice := jarSession(t, client, server.URL)
+	oauthServer.directory = unresolvable{Directory: oauthServer.directory, gone: "did:plc:alice"}
+	calls := pds.AuthorizeCalls.Load()
+
+	code, loc := postOrgSignIn(t, client, server.URL, "did:plc:alice")
+
+	require.Equal(t, http.StatusSeeOther, code)
+	require.True(
+		t,
+		strings.HasPrefix(loc, pds.Server.URL),
+		"should go to the provider, got %s",
+		loc,
+	)
+	require.Equal(t, calls+1, pds.AuthorizeCalls.Load())
+	_, ok := readSession(t, oauthServer, alice.Value)
+	require.True(t, ok, "the session should be kept")
 }
