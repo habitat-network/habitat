@@ -15,9 +15,13 @@ import (
 type Description struct {
 	Scope string `json:"scope"`
 	// Resource is the scope's kind: "atproto", "transition", "include",
-	// "space", "rpc", "blob", "repo", "account" or "identity". It is empty
-	// for a scope that does not parse.
-	Resource    string            `json:"resource"`
+	// "space", "rpc", "blob", "repo", "account", "identity", "mcp_tool",
+	// "mcp_res" or "mcp_prompt". It is empty for a scope that does not parse.
+	Resource string `json:"resource"`
+	// Server and Tools are those of an mcp_* scope: the server's name or "*",
+	// and the named tools of an mcp_tool scope (empty for every tool).
+	Server      string            `json:"server,omitempty"`
+	Tools       []string          `json:"tools,omitempty"`
 	NSID        string            `json:"nsid,omitempty"`
 	Title       string            `json:"title,omitempty"`
 	Detail      string            `json:"detail,omitempty"`
@@ -67,6 +71,15 @@ func describe(raw string) Description {
 		return d
 	case strings.HasPrefix(raw, "transition:"):
 		d.Resource = "transition"
+		return d
+	}
+	if m, ok, err := ParseMCP(raw); ok {
+		if err != nil {
+			return d
+		}
+		d.Resource = string(m.Kind)
+		d.Server = string(m.Server)
+		d.Tools = m.Tools
 		return d
 	}
 	perm, err := auth.ParsePermissionString(raw)
