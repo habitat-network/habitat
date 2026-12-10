@@ -23,7 +23,7 @@ import {
   type SpaceTypes,
 } from "@/components/scopes";
 import { createFileRoute } from "@tanstack/react-router";
-import { ChevronDown, ShieldAlert, UserRound } from "lucide-react";
+import { Check, ChevronDown, ShieldAlert, UserRound } from "lucide-react";
 import { useMemo, useState } from "react";
 
 type ConsentInfo = {
@@ -126,6 +126,18 @@ function ConsentPage() {
               ? `${displayName} is asking to use ${org?.handle ?? "your organization"}'s Habitat.`
               : `${displayName} is asking for permission to:`}
           </p>
+
+          {servers && (
+            <div className="flex items-center gap-3 px-4 text-sm">
+              <Check
+                className="size-5 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <span>
+                Read {org?.handle ?? "your organization"}'s records and files
+              </span>
+            </div>
+          )}
 
           {signsIn(describedScopes) && (
             <div className="flex items-center gap-3 px-4 text-sm">

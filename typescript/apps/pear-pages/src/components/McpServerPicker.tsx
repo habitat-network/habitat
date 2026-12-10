@@ -81,6 +81,11 @@ export function McpServerPicker({ servers }: { servers: ConsentServer[] }) {
     }));
 
   const loadTools = async (name: string) => {
+    const status = choiceOf(name).toolList.status;
+    if (status === "loading" || status === "loaded") {
+      update(name, { allTools: false });
+      return;
+    }
     update(name, { allTools: false, toolList: { status: "loading" } });
     try {
       const res = await fetch(
@@ -90,7 +95,23 @@ export function McpServerPicker({ servers }: { servers: ConsentServer[] }) {
       const body = (await res.json()) as { tools: ToolInfo[] };
       update(name, { toolList: { status: "loaded", tools: body.tools } });
     } catch {
-      update(name, { allTools: true, toolList: { status: "failed" } });
+      // Only the request the row is still waiting on may force All tools.
+      setChoices((prev) => {
+        const c = prev[name];
+        if (!c || c.allTools || c.toolList.status !== "loading") {
+          return {
+            ...prev,
+            [name]: {
+              ...(c ?? DEFAULT_CHOICE),
+              toolList: { status: "failed" },
+            },
+          };
+        }
+        return {
+          ...prev,
+          [name]: { ...c, allTools: true, toolList: { status: "failed" } },
+        };
+      });
     }
   };
 
@@ -102,13 +123,17 @@ export function McpServerPicker({ servers }: { servers: ConsentServer[] }) {
           type="radio"
           name="mcp-apps"
           checked={allApps}
+          aria-describedby="mcp-all-apps-hint"
           onChange={() => setAllApps(true)}
         />
         All apps
-        <span className="text-xs text-muted-foreground">
-          including ones added later
-        </span>
       </label>
+      <p
+        id="mcp-all-apps-hint"
+        className="-mt-2 pl-6 text-xs text-muted-foreground"
+      >
+        Including ones added later
+      </p>
       <label className="flex items-center gap-2">
         <input
           type="radio"
@@ -167,12 +192,16 @@ function ServerRow({
         <input
           type="checkbox"
           aria-label={`Allow ${name}`}
+          aria-describedby={server.description ? `mcp-desc-${name}` : undefined}
           checked={choice.allowed}
           onChange={(e) => onChange({ allowed: e.target.checked })}
         />
         {name}
         {server.description && (
-          <span className="text-xs font-normal text-muted-foreground">
+          <span
+            id={`mcp-desc-${name}`}
+            className="text-xs font-normal text-muted-foreground"
+          >
             {server.description}
           </span>
         )}
