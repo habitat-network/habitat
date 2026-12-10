@@ -184,6 +184,10 @@ type OAuthServer struct {
 	// access binds the callers VerifyMCPToken returns to this host's access
 	// rules; without it they deny everything (see WithAccess).
 	access *authn.Access
+
+	// crossOrigin refuses state-changing requests other sites' pages send
+	// (see refuseCrossOrigin).
+	crossOrigin *http.CrossOriginProtection
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -274,6 +278,11 @@ func NewOAuthServer(
 		return nil, err
 	}
 
+	crossOrigin := http.NewCrossOriginProtection()
+	if err := crossOrigin.AddTrustedOrigin(issuer); err != nil {
+		return nil, fmt.Errorf("trust issuer origin: %w", err)
+	}
+
 	cookieStore := sessions.NewCookieStore(secret)
 	cookieStore.Options = &sessions.Options{
 		Path:     "/",
@@ -306,7 +315,24 @@ func NewOAuthServer(
 		emailResolver: emailResolver,
 		loginHint:     loginHint,
 		userSessions:  userSessions,
+		crossOrigin:   crossOrigin,
 	}, nil
+}
+
+// refuseCrossOrigin writes 403 and returns true when r is a state-changing
+// request (any method but GET, HEAD and OPTIONS) sent from another origin's
+// page, as the browser's Sec-Fetch-Site header, or failing that its Origin
+// header, says. The flow cookie is SameSite=None, so without this a page on
+// any site could post a form that acts on the browser's sign-in, such as
+// approving a request a pear session just signed in. Requests with neither
+// header, from pear's own pages in older browsers or from non-browser
+// clients, pass.
+func (o *OAuthServer) refuseCrossOrigin(w http.ResponseWriter, r *http.Request) bool {
+	if err := o.crossOrigin.Check(r); err != nil {
+		httpx.WriteError(r.Context(), w, "Forbidden", "cross-origin request", http.StatusForbidden)
+		return true
+	}
+	return false
 }
 
 func fositeErrReason(err error) string {
@@ -978,6 +1004,9 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	if o.refuseCrossOrigin(w, r) {
+		return
+	}
 
 	pending, ok := o.loadPendingConsent(w, r)
 	if !ok {
@@ -1430,6 +1459,9 @@ func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) 
 
 func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if o.refuseCrossOrigin(w, r) {
+		return
+	}
 	session, err := o.sessionStore.Get(r, sessionName)
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, "get_cookie")

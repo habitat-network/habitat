@@ -321,6 +321,9 @@ type mcpAuthorizeSubmitRequest struct {
 // the login completes.
 func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if o.refuseCrossOrigin(w, r) {
+		return
+	}
 	session, err := o.sessionStore.Get(r, sessionName)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get cookie: %w", err))

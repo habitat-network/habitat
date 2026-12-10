@@ -189,6 +189,9 @@ func asksForAccount(requester fosite.AuthorizeRequester) bool {
 // JavaScript, since it isn't HttpOnly, but only this ends the session.
 func (o *OAuthServer) HandleForgetLogin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if o.refuseCrossOrigin(w, r) {
+		return
+	}
 	if err := o.userSessions.End(ctx, w, r); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to end session: %w", err))
 		return
