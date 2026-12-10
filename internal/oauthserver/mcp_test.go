@@ -9,14 +9,16 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/identity"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
-	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
 )
@@ -29,6 +31,10 @@ const (
 	// pdsoauth.DummyOAuthClient.ExchangeCode); the handle prompt is given
 	// this DID directly as the "handle" to sign in with.
 	mcpTestDID = "did:web:example.did.com"
+	// mcpTestOrgHandle and mcpTestOrgDID name the org whose MCP endpoint the
+	// test clients authorize for, through the "resource" parameter.
+	mcpTestOrgHandle = "org.habitat.example"
+	mcpTestOrgDID    = "did:web:org.habitat.example"
 )
 
 // mcpTestServer wires an OAuthServer's MCP-shaped endpoints, plus the shared
@@ -46,12 +52,17 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 	require.NoError(t, err)
 	secret, err := encrypt.ParseKey(key)
 	require.NoError(t, err)
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID: mcpTestDID, Handle: "example.handle.com",
+		Services: map[string]identity.ServiceEndpoint{"atproto_pds": {URL: "http://pds.url"}},
+	})
+	dir.Insert(identity.Identity{DID: mcpTestOrgDID, Handle: mcpTestOrgHandle})
 	pds := login_testutil.NewPassthroughProvider(t)
 	srv, err := NewOAuthServer(
 		secret,
 		&login.Router{Pds: pds},
-		dummyDir,
+		dir,
 		dbtestutil.NewDB(t, Models()),
 		keyval_testutil.New(t),
 		noop.Meter{},
@@ -121,7 +132,7 @@ func mcpAuthorizeQuery(origin, clientID string) url.Values {
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method": {"S256"},
 		"state":                 {"client-state-123"},
-		"resource":              {origin + MCPResourcePath},
+		"resource":              {origin + MCPResourcePath + "/" + mcpTestOrgHandle},
 	}
 }
 
@@ -297,9 +308,21 @@ func TestMCPOAuthAuthorizeValidation(t *testing.T) {
 	require.False(t, toPage, "PKCE is required")
 	require.Equal(t, "invalid_request", errCode)
 
-	toPage, errCode = check(func(q url.Values) { q.Set("resource", "https://other.example/mcp") })
+	toPage, _ = check(func(q url.Values) { q.Set("scope", "mcp") })
+	require.True(t, toPage, "mcp may be requested")
+
+	// Registered only so a narrowed grant refreshes; never requestable.
+	for _, requested := range []string{"mcp_tool:*", "space:*?authority=*&action=read"} {
+		toPage, errCode = check(func(q url.Values) { q.Set("scope", "mcp "+requested) })
+		require.False(t, toPage, requested)
+		require.Equal(t, "invalid_scope", errCode, requested)
+	}
+
+	toPage, errCode = check(func(q url.Values) {
+		q.Set("resource", "https://other.example/mcp/"+mcpTestOrgHandle)
+	})
 	require.False(t, toPage)
-	require.Equal(t, "invalid_request", errCode)
+	require.Equal(t, "invalid_target", errCode)
 
 	// An unregistered redirect_uri or client_id can't be redirected to at all.
 	resp, err := ts.client.Get(ts.http.URL + MCPAuthorizePath + "?" + func() string {
@@ -372,4 +395,141 @@ func TestMCPOAuthMetadata(t *testing.T) {
 	require.Equal(t, mcpTestOrigin+MCPRegisterPath, md["registration_endpoint"])
 	require.Equal(t, mcpTestOrigin+MCPAuthorizePath, md["authorization_endpoint"])
 	require.NotContains(t, md, "scopes_supported", "clients shouldn't be told to request a scope")
+}
+
+// pendingRequest returns the authorization request the client's cookie
+// currently points at, as HandleMCPAuthorize stored it.
+func (ts *mcpTestServer) pendingRequest(t *testing.T) (string, fosite.AuthorizeRequester) {
+	t.Helper()
+	u, err := url.Parse(ts.http.URL)
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodGet, ts.http.URL, nil)
+	for _, c := range ts.client.Jar.Cookies(u) {
+		r.AddCookie(c)
+	}
+	cookie, err := ts.sessionStore.Get(r, sessionName)
+	require.NoError(t, err)
+	key, _ := cookie.Values[requestKeyCookie].(string)
+	require.NotEmpty(t, key)
+	requester, err := ts.storage.GetPARSession(t.Context(), key)
+	require.NoError(t, err)
+	return key, requester
+}
+
+// accessTokenAudience returns the "aud" claim of a signed access token.
+func accessTokenAudience(t *testing.T, token string) []string {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	require.Len(t, parts, 3)
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err)
+	var claims struct {
+		Aud []string `json:"aud"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	return claims.Aud
+}
+
+func (ts *mcpTestServer) exchangeCode(t *testing.T, clientID, code string) map[string]any {
+	t.Helper()
+	status, tok := ts.token(t, url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "client_id": {clientID},
+		"redirect_uri": {mcpTestRedirect}, "code_verifier": {mcpTestVerifier},
+	})
+	require.Equal(t, http.StatusOK, status, tok)
+	return tok
+}
+
+func TestMCPAuthorizeRequiresResource(t *testing.T) {
+	ts := setupMCPTest(t)
+	clientID := ts.register(t)
+
+	for name, mutate := range map[string]func(url.Values){
+		"no resource":          func(q url.Values) { q.Del("resource") },
+		"bare mcp resource":    func(q url.Values) { q.Set("resource", mcpTestOrigin+MCPResourcePath) },
+		"bare with slash":      func(q url.Values) { q.Set("resource", mcpTestOrigin+MCPResourcePath+"/") },
+		"unknown org":          func(q url.Values) { q.Set("resource", mcpTestOrigin+"/mcp/nobody.example") },
+		"not an identifier":    func(q url.Values) { q.Set("resource", mcpTestOrigin+"/mcp/not an id") },
+		"nested path":          func(q url.Values) { q.Set("resource", mcpTestOrigin+"/mcp/"+mcpTestOrgHandle+"/x") },
+		"query on the org url": func(q url.Values) { q.Set("resource", mcpTestOrigin+"/mcp/"+mcpTestOrgHandle+"?a=b") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := mcpAuthorizeQuery(mcpTestOrigin, clientID)
+			mutate(q)
+			toPage, errCode := ts.authorizeOutcome(t, q)
+			require.False(t, toPage)
+			require.Equal(t, "invalid_target", errCode)
+		})
+	}
+
+	for name, org := range map[string]string{"handle": mcpTestOrgHandle, "did": mcpTestOrgDID} {
+		t.Run("org named by "+name, func(t *testing.T) {
+			q := mcpAuthorizeQuery(mcpTestOrigin, clientID)
+			q.Set("resource", mcpTestOrigin+MCPResourcePath+"/"+org)
+			toPage, errCode := ts.authorizeOutcome(t, q)
+			require.True(t, toPage, errCode)
+			_, requester := ts.pendingRequest(t)
+			require.Equal(t,
+				fosite.Arguments{mcpTestOrigin + "/mcp/" + mcpTestOrgDID},
+				requester.GetGrantedAudience())
+		})
+	}
+}
+
+func TestMCPTokenCarriesOrgAudience(t *testing.T) {
+	ts := setupMCPTest(t)
+	clientID := ts.register(t)
+	loc := ts.authorize(t, clientID)
+	tok := ts.exchangeCode(t, clientID, loc.Query().Get("code"))
+	access, _ := tok["access_token"].(string)
+
+	orgAudience := mcpTestOrigin + "/mcp/" + mcpTestOrgDID
+	require.Contains(t, accessTokenAudience(t, access), orgAudience)
+
+	cred, ok, err := ts.ValidateRaw(t.Context(), access)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, []string{orgAudience}, cred.Audience)
+	require.Contains(t, cred.Scopes, "mcp")
+	require.Contains(t, cred.Scopes, "space:*?authority="+mcpTestOrgDID+"&action=read")
+}
+
+func TestMCPRefreshKeepsAudienceAndScopes(t *testing.T) {
+	ts := setupMCPTest(t)
+	clientID := ts.register(t)
+	ts.startAuthorize(t, clientID)
+	key, requester := ts.pendingRequest(t)
+
+	// Grant a narrowed MCP scope directly, as the consent picker will.
+	spaceScope := "space:*?authority=" + mcpTestOrgDID + "&action=read"
+	scopes := []string{"mcp", spaceScope, "mcp_tool:slack?tools=a"}
+	for _, s := range scopes {
+		requester.GrantScope(s)
+	}
+	resp, err := ts.provider.NewAuthorizeResponse(t.Context(), requester, &session{
+		Subject:  mcpTestDID,
+		ClientID: clientID,
+		Scopes:   scopes,
+		Audience: requester.GetGrantedAudience(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, ts.storage.DeletePARSession(t.Context(), key))
+	tok := ts.exchangeCode(t, clientID, resp.GetParameters().Get("code"))
+	access, _ := tok["access_token"].(string)
+	refresh, _ := tok["refresh_token"].(string)
+
+	status, refreshed := ts.token(t, url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID},
+	})
+	require.Equal(t, http.StatusOK, status, refreshed)
+	newAccess, _ := refreshed["access_token"].(string)
+
+	require.Equal(t, accessTokenAudience(t, access), accessTokenAudience(t, newAccess))
+	require.Equal(t,
+		[]string{mcpTestOrigin + "/mcp/" + mcpTestOrgDID}, accessTokenAudience(t, newAccess))
+	cred, ok, err := ts.ValidateRaw(t.Context(), newAccess)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Contains(t, cred.Scopes, "mcp_tool:slack?tools=a")
+	require.Contains(t, cred.Scopes, spaceScope)
 }

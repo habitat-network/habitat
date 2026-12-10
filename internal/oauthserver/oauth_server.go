@@ -227,7 +227,9 @@ func NewOAuthServer(
 	strategy := compose.NewOAuth2JWTStrategy(func(ctx context.Context) (any, error) {
 		return privateKey, nil
 	}, oauth2.NewHMACSHAStrategy(&hmac.HMACStrategy{Config: config}, config), config)
-	storage, err := newStore(db, approvedJwtBearerClients, clientmetadata.NewResolver(), kv)
+	storage, err := newStore(
+		db, approvedJwtBearerClients, clientmetadata.NewResolver(), kv, issuer+MCPResourcePath,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create storage: %w", err)
 	}
@@ -834,9 +836,11 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-// finishAuthorize grants the requester's requested scopes and writes the
-// fosite authorize response, redirecting the user agent back to the client
-// application with an authorization code. It deletes the underlying PAR
+// finishAuthorize grants the requester's requested scopes, or for an MCP
+// client the scopes of its org (see mcpScopes) along with the org endpoint
+// HandleMCPAuthorize granted as the audience, and writes the fosite authorize
+// response, redirecting the user agent back to the client application with
+// an authorization code. It deletes the underlying PAR
 // session, since the authorization request is now complete. issuer is the
 // "iss" parameter added to the response (RFC 9207): the atproto endpoints
 // pass o.issuer, the MCP endpoints o.MCPIssuer().
@@ -854,6 +858,17 @@ func (o *OAuthServer) finishAuthorize(
 	)
 	if !ok {
 		return
+	}
+	audience := []string(requester.GetGrantedAudience())
+	if _, ok := requester.GetClient().(*dynamicClient); ok {
+		// An MCP client's token is bound to the org its request named.
+		org, err := o.mcpOrgOf(audience)
+		if err != nil {
+			o.metrics.callbackErr(ctx, err, "mcp_org")
+			httpx.WriteServerError(ctx, w, fmt.Errorf("MCP request has no org: %w", err))
+			return
+		}
+		scopes = mcpScopes(org)
 	}
 	if err := o.storage.DeletePARSession(ctx, requestKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "delete_request")
@@ -877,6 +892,7 @@ func (o *OAuthServer) finishAuthorize(
 		Authorizer: authorizer.String(),
 		ClientID:   requester.GetClient().GetID(),
 		Scopes:     scopes,
+		Audience:   audience,
 	})
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, fositeErrReason(err))
@@ -1006,15 +1022,35 @@ func (o *OAuthServer) ValidateRaw(
 	}
 
 	authorizer, _ := session.JWTClaims.Extra[authorizerClaim].(string)
+	audience, err := tokenAudience(token)
+	if err != nil {
+		return nil, false, err
+	}
 	credInfo := &authn.CredentialInfo{
 		Subject:    syntax.DID(did),
 		Method:     authn.ValidatorMethodOAuth,
 		ExpiresAt:  session.GetExpiresAt(fosite.AccessToken),
 		Scopes:     []string(ar.GetGrantedScopes()),
+		Audience:   audience,
 		Authorizer: syntax.DID(authorizer),
 	}
 
 	return credInfo, true, nil
+}
+
+// tokenAudience reads the "aud" claim of an access token fosite already
+// verified. fosite's own introspection loses it: JWTClaims.FromMapClaims only
+// reads a string or []string, and a decoded JSON array is neither.
+func tokenAudience(token string) ([]string, error) {
+	parsed, err := jwt.ParseSigned(token)
+	if err != nil {
+		return nil, fmt.Errorf("parse token: %w", err)
+	}
+	var claims jwt.Claims
+	if err := parsed.UnsafeClaimsWithoutVerification(&claims); err != nil {
+		return nil, fmt.Errorf("read token claims: %w", err)
+	}
+	return claims.Audience, nil
 }
 
 // HandleAuthServerMetadata serves the OAuth 2.0 Authorization Server Metadata

@@ -32,6 +32,9 @@ type store struct {
 	// kv holds the short-lived OAuth flow state (pushed authorization requests,
 	// in-flight requests, authorization codes). It must already be namespaced.
 	kv keyval.Store
+	// mcpResource is the base MCP resource the dynamically registered clients
+	// it returns are bound beneath (see dynamicClient.GetAudience).
+	mcpResource string
 }
 
 // requestRecord is the serialized value of one in-flight OAuth flow: pushed
@@ -45,14 +48,17 @@ type requestRecord struct {
 	// hint is resolved (at PAR time) or the handle is resolved (at authorize time).
 	Subject string `json:"subject"`
 	// Authorizer is the personal account that authorized a group session.
-	Authorizer          string `json:"authorizer,omitempty"`
-	Scopes              string `json:"scopes"` // space-separated
-	CodeChallenge       string `json:"code_challenge"`
-	CodeChallengeMethod string `json:"code_challenge_method"`
-	RedirectURI         string `json:"redirect_uri"`
-	State               string `json:"state"` // the client's own OAuth state param
-	ResponseType        string `json:"response_type"`
-	ResponseMode        string `json:"response_mode"`
+	Authorizer string `json:"authorizer,omitempty"`
+	Scopes     string `json:"scopes"` // space-separated
+	// Audience is the granted audience: the org endpoint an MCP client's
+	// request was bound to (see HandleMCPAuthorize); empty otherwise.
+	Audience            []string `json:"audience,omitempty"`
+	CodeChallenge       string   `json:"code_challenge"`
+	CodeChallengeMethod string   `json:"code_challenge_method"`
+	RedirectURI         string   `json:"redirect_uri"`
+	State               string   `json:"state"` // the client's own OAuth state param
+	ResponseType        string   `json:"response_type"`
+	ResponseMode        string   `json:"response_mode"`
 	// Prompt is the client's OIDC prompt param; prompt=login/select_account
 	// stops a remembered login from skipping the account prompt.
 	Prompt string `json:"prompt,omitempty"`
@@ -78,9 +84,12 @@ func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.Authori
 				Authorizer: r.Authorizer,
 				ClientID:   r.ClientID,
 				Scopes:     scopes,
+				Audience:   r.Audience,
 			},
-			RequestedScope: scopes,
-			GrantedScope:   scopes,
+			RequestedScope:    scopes,
+			GrantedScope:      scopes,
+			RequestedAudience: r.Audience,
+			GrantedAudience:   r.Audience,
 			Form: url.Values{
 				"code_challenge":        {r.CodeChallenge},
 				"code_challenge_method": {r.CodeChallengeMethod},
@@ -106,6 +115,7 @@ func requestRecordFrom(requester fosite.Requester) requestRecord {
 		ClientID:            requester.GetClient().GetID(),
 		Authorizer:          authorizerOf(requester.GetSession()),
 		Scopes:              strings.Join(scopes, " "),
+		Audience:            requester.GetGrantedAudience(),
 		CodeChallenge:       form.Get("code_challenge"),
 		CodeChallengeMethod: form.Get("code_challenge_method"),
 		RedirectURI:         form.Get("redirect_uri"),
@@ -150,9 +160,11 @@ type refreshRecord struct {
 	ClientID string `json:"client_id"`
 	Subject  string `json:"subject"`
 	// Authorizer is the personal account that authorized a group session.
-	Authorizer string    `json:"authorizer,omitempty"`
-	Scopes     string    `json:"scopes"` // space-separated
-	ExpiresAt  time.Time `json:"expires_at"`
+	Authorizer string `json:"authorizer,omitempty"`
+	Scopes     string `json:"scopes"` // space-separated
+	// Audience is the granted audience, which a refresh keeps.
+	Audience  []string  `json:"audience,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // refreshKey namespaces refresh token signatures among the other entries in the
@@ -186,12 +198,14 @@ func newStore(
 	approvedJwtBearerClients ApprovedClientStore,
 	clientMeta *clientmetadata.Resolver,
 	kv keyval.Store,
+	mcpResource string,
 ) (*store, error) {
 	return &store{
 		db:                       db,
 		approvedJwtBearerClients: approvedJwtBearerClients,
 		clientMeta:               clientMeta,
 		kv:                       kv,
+		mcpResource:              mcpResource,
 	}, nil
 }
 
@@ -297,7 +311,7 @@ func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 	err := s.db.WithContext(ctx).First(&row, "client_id = ?", id).Error
 	switch {
 	case err == nil:
-		dc := &dynamicClient{RegisteredClient: &row}
+		dc := &dynamicClient{RegisteredClient: &row, mcpResource: s.mcpResource}
 		if err := json.Unmarshal(row.RedirectURIs, &dc.redirectURIs); err != nil {
 			return nil, fmt.Errorf("decode redirect uris: %w", err)
 		}
@@ -550,6 +564,7 @@ func (s *store) CreateRefreshTokenSession(
 		Subject:    sess.Subject,
 		Authorizer: sess.Authorizer,
 		Scopes:     strings.Join(sess.Scopes, " "),
+		Audience:   sess.Audience,
 		ExpiresAt:  sess.GetExpiresAt(fosite.RefreshToken),
 	}
 
@@ -612,10 +627,13 @@ func (s *store) GetRefreshTokenSession(
 			Authorizer:            oauthSession.Authorizer,
 			ClientID:              oauthSession.ClientID,
 			Scopes:                scopes,
+			Audience:              oauthSession.Audience,
 			RefreshTokenExpiresAt: oauthSession.ExpiresAt,
 		},
-		RequestedScope: scopes,
-		GrantedScope:   scopes,
+		RequestedScope:    scopes,
+		GrantedScope:      scopes,
+		RequestedAudience: oauthSession.Audience,
+		GrantedAudience:   oauthSession.Audience,
 	}, nil
 }
 

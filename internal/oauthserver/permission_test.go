@@ -75,3 +75,19 @@ func TestScopeStrategyMemberScopeWithinRegistered(t *testing.T) {
 	require.False(t, scopeStrategy(member,
 		"space:*?action=create&collection=%2A&manage=create&manage=update&manage=delete"))
 }
+
+func TestScopeStrategyMCPScopes(t *testing.T) {
+	client := []string{"mcp", "mcp_tool:*", "mcp_res:*", "mcp_prompt:*"}
+	for _, scope := range []string{
+		"mcp", "mcp_tool:*", "mcp_tool:slack?tools=a", "mcp_tool:slack?tools=*",
+		"mcp_res:slack", "mcp_prompt:slack",
+	} {
+		require.True(t, scopeStrategy(client, scope), scope)
+	}
+	require.True(t, scopeStrategy([]string{"mcp_tool:slack?tools=a"}, "mcp_tool:slack?tools=a"))
+	require.False(t, scopeStrategy([]string{"mcp_tool:*"}, "mcp_res:slack"))
+	require.False(t, scopeStrategy([]string{"mcp_res:*"}, "mcp_tool:slack?tools=a"))
+	require.False(t, scopeStrategy([]string{"mcp_tool:other?tools=*"}, "mcp_tool:slack?tools=a"))
+	require.False(t, scopeStrategy(client, "mcp_tool:bad name"))
+	require.False(t, scopeStrategy([]string{"mcp"}, "mcp_tool:slack?tools=a"))
+}

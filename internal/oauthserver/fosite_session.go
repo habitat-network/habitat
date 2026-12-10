@@ -1,6 +1,7 @@
 package oauthserver
 
 import (
+	"slices"
 	"time"
 
 	"github.com/ory/fosite"
@@ -25,9 +26,12 @@ type session struct {
 	Subject string
 	// Authorizer is the personal account that authorized a group session, whose
 	// roles bound it. Empty for every other session.
-	Authorizer            string
-	ClientID              string
-	Scopes                []string
+	Authorizer string
+	ClientID   string
+	Scopes     []string
+	// Audience is the granted audience: an MCP client's org endpoint (see
+	// OAuthServer.mcpOrgResource), empty for every other session.
+	Audience              []string
 	AuthCodeExpiresAt     time.Time
 	AccessTokenExpiresAt  time.Time
 	RefreshTokenExpiresAt time.Time
@@ -51,13 +55,16 @@ func newSession() *session {
 
 // GetJWTClaims implements oauth2.JWTSessionContainer. DefaultJWTStrategy calls
 // this to seed the access token's claims, then layers on the granted scopes,
-// audience, and expiry. We only need to surface the subject here so that a
-// subject set via SetSubject lands in the token's "sub" claim.
+// audience, and expiry: its JWTClaims.With replaces Audience with the
+// request's granted audience, so "aud" is exactly that (and absent when none
+// was granted). Audience is set here to the same value for consistency. We
+// mainly need to surface the subject here so that a subject set via
+// SetSubject lands in the token's "sub" claim.
 func (s *session) GetJWTClaims() jwt.JWTClaimsContainer {
 	claims := &jwt.JWTClaims{
 		Subject:   s.Subject,
 		ExpiresAt: s.AccessTokenExpiresAt,
-		Audience:  []string{s.ClientID},
+		Audience:  slices.Clone(s.Audience),
 	}
 	if s.Authorizer != "" {
 		claims.Extra = map[string]any{authorizerClaim: s.Authorizer}
@@ -78,6 +85,7 @@ func (s *session) GetJWTHeader() *jwt.Headers {
 func (s *session) Clone() fosite.Session {
 	clone := *s
 	clone.Scopes = append([]string{}, s.Scopes...)
+	clone.Audience = slices.Clone(s.Audience)
 	return &clone
 }
 
