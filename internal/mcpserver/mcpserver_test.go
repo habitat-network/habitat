@@ -26,6 +26,7 @@ import (
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
@@ -123,8 +124,11 @@ type testHost struct {
 	spaces   *spaces.Store
 	enforcer SpaceAuthorizer
 	groups   *atgrp.Store
-	access   *authn.Access
-	dir      *identity.MockDirectory
+	perms    perms.Store
+	// lifecycle creates spaces under any policy, as pear's does.
+	lifecycle *spacepolicy.Lifecycle
+	access    *authn.Access
+	dir       *identity.MockDirectory
 
 	// group is an org.atgrp group that admin created, so admin holds its
 	// admin role.
@@ -144,7 +148,7 @@ func setupHost(t *testing.T) testHost {
 	)
 	groups := atgrp.NewStore(db, store)
 	permStore := perms.NewStore(db, store, fga, groups)
-	_, enforcer, err := policies.NewHosted(
+	registry, enforcer, err := policies.NewHosted(
 		store, memberspace.NewStore(db), permStore, managedspace.Disabled{}, groups,
 		"did:web:pear.example.com",
 	)
@@ -167,10 +171,14 @@ func setupHost(t *testing.T) testHost {
 		spaces:   store,
 		enforcer: enforcer,
 		groups:   groups,
-		access:   authn.NewAccess(enforcer, permStore, groups),
-		dir:      dir,
-		group:    group,
-		admin:    admin,
+		perms:    permStore,
+		lifecycle: spacepolicy.NewLifecycle(
+			db, store, registry, perms.SpaceCleanup(permStore),
+		),
+		access: authn.NewAccess(enforcer, permStore, groups),
+		dir:    dir,
+		group:  group,
+		admin:  admin,
 	}
 }
 
