@@ -9,21 +9,29 @@ import { docsDomain } from "../docs/sink";
 import { FILE_SPACE_TYPE } from "../files/files.server";
 import { filesDomain } from "../files/sink";
 import { ATGRP_MEMBERS_SPACE_TYPE, membersDomain } from "../members/sink";
+import { MEMORY_SPACE_TYPE, memoriesDomain } from "../memories/sink";
 import type { Domain } from "./domain";
 
 // appIndexer is the one indexer the app runs over a group's stream: each
 // domain's handlers, registered for the space types it lives in. Groups'
 // members spaces feed the rosters, file spaces Drop, app spaces the Apps
-// page, and every other space (docs and their comments) the doc mirror.
+// page, memory spaces the Memories page, and every other space (docs and
+// their comments) the doc mirror.
 // The collections the stream is asked for are the ones registered here
 // (indexer.collections()).
 export function appIndexer(env: Env): LexIndexer {
   const db = getDb(env);
   const indexer = new LexIndexer();
-  const dedicated = [FILE_SPACE_TYPE, ATGRP_MEMBERS_SPACE_TYPE, APP_SPACE_TYPE];
+  const dedicated = [
+    FILE_SPACE_TYPE,
+    ATGRP_MEMBERS_SPACE_TYPE,
+    APP_SPACE_TYPE,
+    MEMORY_SPACE_TYPE,
+  ];
   register(indexer, (t) => t === FILE_SPACE_TYPE, filesDomain(db));
   register(indexer, (t) => t === ATGRP_MEMBERS_SPACE_TYPE, membersDomain(db));
   register(indexer, (t) => t === APP_SPACE_TYPE, appsDomain(db));
+  register(indexer, (t) => t === MEMORY_SPACE_TYPE, memoriesDomain(db));
   register(indexer, (t) => !dedicated.includes(t), docsDomain(env));
   return indexer;
 }

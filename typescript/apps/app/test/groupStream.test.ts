@@ -245,6 +245,7 @@ describe("appIndexer", () => {
       "network.habitat.docs.info",
       "network.habitat.docs.markdown",
       "network.habitat.drop.file",
+      "network.habitat.memory.note",
       "network.habitat.relationship.spaceRelation",
       "network.habitat.relationship.userRelation",
       "org.atgrp.membership",

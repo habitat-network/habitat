@@ -501,7 +501,7 @@ async function handleSpaceRelation(
 
 // relationFields reads the two fields chalk uses off a userRelation or
 // spaceRelation record, or undefined if either is missing.
-function relationFields(
+export function relationFields(
   value: LexMap,
 ): { subject: string; relation: string } | undefined {
   const { subject, relation } = value as Record<string, LexValue>;

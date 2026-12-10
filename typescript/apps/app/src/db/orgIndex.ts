@@ -1,6 +1,7 @@
 // The part of D1 that mirrors a group's spaces: its docs and their sharing
-// and comments, its files and its apps. All of it is rebuilt by the group's
-// stream (see src/server/index/), so it can be thrown away and replayed.
+// and comments, its files, its apps and its memories. All of it is rebuilt
+// by the group's stream (see src/server/index/), so it can be thrown away
+// and replayed.
 import { eq, or, sql } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import {
@@ -11,6 +12,8 @@ import {
   docOrgAccess,
   docs,
   files,
+  memories,
+  memoryAccess,
 } from "./schema";
 import type { Db } from ".";
 
@@ -43,5 +46,7 @@ export async function deleteOrgIndex(db: Db, org: string): Promise<void> {
     db.delete(docs).where(inGroupSpace(docs.spaceUri, org)),
     db.delete(files).where(eq(files.orgDid, org)),
     db.delete(apps).where(eq(apps.orgDid, org)),
+    db.delete(memoryAccess).where(inGroupSpace(memoryAccess.spaceUri, org)),
+    db.delete(memories).where(eq(memories.orgDid, org)),
   ]);
 }
