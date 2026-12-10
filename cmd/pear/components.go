@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/mcpserver"
+	"github.com/habitat-network/habitat/internal/memory"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pearapp"
@@ -532,6 +534,13 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		spaceEvents,
 		remoteSync,
 		jobQueue,
+		// Building it here is also the compile-time check that these stores
+		// satisfy the interfaces the memory service takes.
+		memory.New(
+			kv.Namespace("memory_stage"),
+			groups, spaceLifecycle, permStore, spacesStore,
+			time.Now,
+		),
 	)
 	// With private networks allowed, authorizeSpaceSync confirms registrations
 	// with the same client and also accepts http endpoints.
