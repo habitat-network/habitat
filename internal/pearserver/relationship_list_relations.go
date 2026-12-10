@@ -25,14 +25,12 @@ func (p *PearServer) ListRelations(w http.ResponseWriter, r *http.Request) {
 	// A space credential is accepted alongside a user's own auth so a service
 	// syncing the space (e.g. chalk resolving a doc's owner off an outbox
 	// event, with no user session) can read its permission structure.
-	if _, ok = p.validator.Request(
-		authn.WithMethods(
-			authn.ValidatorMethodOAuth,
-			authn.ValidatorMethodServiceAuth,
-			authn.ValidatorMethodSpaceCredential,
-		),
-		authn.WithSpaceRole(space, habitat_syntax.SpaceRoleReader),
-	).Validate(w, r); !ok {
+	if _, ok = p.roleHolder(
+		w, r, space, habitat_syntax.SpaceRoleReader,
+		authn.ValidatorMethodOAuth,
+		authn.ValidatorMethodServiceAuth,
+		authn.ValidatorMethodSpaceCredential,
+	); !ok {
 		return
 	}
 	if params.SubjectType != "" && params.SubjectType != "user" && params.SubjectType != "space" {

@@ -5,15 +5,32 @@ import {
   type BrowserContext,
   type Page,
 } from "@playwright/test";
-import { PearApi, type CreateOrgInput, type Org } from "./api";
+import { PearApi } from "./api";
 import { PEAR_ORIGIN, hostResolverRule } from "./pear";
 import { registerMcpClient, type McpClient } from "./oauth";
-import type { SeedData } from "./seed";
 import type { PdsAccount, PdsAccountName, PdsAccounts } from "./pds";
 import { MemberLoginPage } from "./pages/memberLogin";
 import { ChalkApp } from "./pages/chalkApp";
 
 let orgCounter = 0;
+
+/** An org.atgrp group made with the `createOrg` fixture. */
+export interface Org {
+  /** The org's DID, e.g. did:web:abc123.habitat-e2e.dev */
+  did: string;
+  /** The handle label typed into the create-group form, e.g. "t1a2b3". */
+  handle: string;
+  name: string;
+  /** The account that created it, and so its admin. */
+  creator: PdsAccountName;
+}
+
+export interface CreateOrgOptions {
+  /** Who creates it (signed in to the app as them). Defaults to olive. */
+  as?: PdsAccountName;
+  name?: string;
+  handle?: string;
+}
 
 /** One account's browser, signed in to the Habitat app. */
 export interface Actor {
@@ -91,15 +108,21 @@ async function openAccounts(browser: Browser): Promise<{
 interface Fixtures {
   /** Client for the pear under test. */
   api: PearApi;
-  /** Data created by harness/seed.ts. Treat as read-only. */
-  seed: SeedData;
   /**
    * The alpha PDS's seeded accounts (harness/pds.ts), the identities to sign in
    * with. Compose test bed only: tests check E2E_PDS_ACCOUNTS first.
    */
   pdsAccounts: PdsAccounts;
-  /** Creates an org with a unique subdomain; use for tests that need their own state. */
-  createOrg: (overrides?: Partial<CreateOrgInput>) => Promise<Org>;
+  /**
+   * Creates an org.atgrp group through the Habitat app, the way a member
+   * does: signed in as `as` (olive by default), Create on the Organizations
+   * page, pear's create-group form, then sign-in and consent at the PDS.
+   * Compose test bed only. The creator's browser comes from `accounts`, so
+   * tests that create as the same account must not run in parallel (a second
+   * sign-in as an account ends the first one's session): mark their spec
+   * serial, or create as an account of their own.
+   */
+  createOrg: (options?: CreateOrgOptions) => Promise<Org>;
   /** A freshly registered OAuth client for driving member sign-in. */
   mcpClient: McpClient;
   memberLogin: MemberLoginPage;
@@ -141,23 +164,22 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   api: async ({}, use) => {
     await use(new PearApi(process.env.E2E_PEAR_ADDRESS!));
   },
-  seed: async ({}, use) => {
-    await use(JSON.parse(process.env.E2E_SEED!) as SeedData);
-  },
   pdsAccounts: async ({}, use) => {
     const accounts = process.env.E2E_PDS_ACCOUNTS;
     if (!accounts)
       throw new Error("no PDS in this test bed (E2E_PDS_ACCOUNTS)");
     await use(JSON.parse(accounts) as PdsAccounts);
   },
-  createOrg: async ({ api }, use) => {
-    // Subdomains must be unique across the run; worker index + counter + time keeps parallel tests apart.
-    await use((overrides = {}) =>
-      api.createOrg({
-        handle: `t${Date.now().toString(36)}${test.info().parallelIndex}${orgCounter++}`,
-        ...overrides,
-      }),
-    );
+  createOrg: async ({ accounts }, use) => {
+    await use(async ({ as = "olive", name, handle } = {}) => {
+      // Handles must be unique across the run; worker index + counter + time
+      // keeps parallel tests apart.
+      handle ??= `t${Date.now().toString(36)}${test.info().parallelIndex}${orgCounter++}`;
+      name ??= `E2E Org ${handle}`;
+      const { account, app } = await accounts.as(as);
+      await app.createGroup(name, account, handle);
+      return { did: app.groupDid(), handle, name, creator: as };
+    });
   },
   mcpClient: async ({ api, baseURL }, use) => {
     await use(await registerMcpClient(api, baseURL!));

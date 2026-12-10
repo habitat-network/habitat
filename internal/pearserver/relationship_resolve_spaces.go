@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -22,10 +21,7 @@ func (p *PearServer) ResolveSpaces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpaceRole(space, habitat_syntax.SpaceRoleReader),
-	).Validate(w, r)
+	caller, ok := p.roleHolder(w, r, space, habitat_syntax.SpaceRoleReader, accountMethods...)
 	if !ok {
 		return
 	}
@@ -46,12 +42,7 @@ func (p *PearServer) ResolveSpaces(w http.ResponseWriter, r *http.Request) {
 	// Only return spaces the caller is allowed to read.
 	out := make([]string, 0, len(inheriting))
 	for _, s := range inheriting {
-		readable, err := p.permStore.CheckUserHasSpaceRole(
-			ctx,
-			credInfo.Subject,
-			s,
-			habitat_syntax.SpaceRoleReader,
-		)
+		readable, err := holdsRole(ctx, caller, s, habitat_syntax.SpaceRoleReader)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("check read permission: %w", err))
 			return

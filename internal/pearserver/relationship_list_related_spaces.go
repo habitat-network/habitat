@@ -15,10 +15,13 @@ import (
 // ListRelatedSpaces implements network.habitat.relationship.listRelatedSpaces.
 func (p *PearServer) ListRelatedSpaces(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(r, accountMethods...)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if _, ok := caller.Subject(); !ok {
+		p.fail(w, r, authn.ErrNoCredential)
 		return
 	}
 	var params habitat.NetworkHabitatRelationshipListRelatedSpacesParams
@@ -51,12 +54,7 @@ func (p *PearServer) ListRelatedSpaces(w http.ResponseWriter, r *http.Request) {
 	// Only return spaces the caller is allowed to read.
 	out := make([]string, 0, len(spaceURIs))
 	for _, space := range spaceURIs {
-		readable, err := p.permStore.CheckUserHasSpaceRole(
-			ctx,
-			credInfo.Subject,
-			space,
-			habitat_syntax.SpaceRoleReader,
-		)
+		readable, err := holdsRole(ctx, caller, space, habitat_syntax.SpaceRoleReader)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("check read permission: %w", err))
 			return

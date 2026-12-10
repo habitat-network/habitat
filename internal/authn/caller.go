@@ -55,7 +55,18 @@ type Caller interface {
 	// WriteRepo asks to write records to repo in space. It is the check
 	// before a write: rules that depend on the records themselves belong to
 	// the write path.
+	//
+	// A space with no row here is hosted elsewhere: this host only keeps the
+	// caller's repo in it, and the space's own host, which holds its policy,
+	// decides whether to take that repo. So no policy is asked for such a
+	// space, and the caller is checked alone. A space that exists nowhere
+	// looks the same here, and the write itself answers it.
 	WriteRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error
+	// RemoveFromRepo asks to delete records from repo in space. An account
+	// takes its own records out of a space whether or not the space still
+	// lets it write, so the space's policy is not asked: only whether the
+	// caller may act for the repo's account there.
+	RemoveFromRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error
 	// ManageSpace asks to perform op on space itself.
 	ManageSpace(ctx context.Context, space habitat_syntax.SpaceURI, op ManageOp) error
 	// HoldRole asks whether the caller holds the relationship role on space,
@@ -332,6 +343,21 @@ func (a *Access) policy(
 		return denied("the space's policy does not let %s %s (%s)", did, action, decision.Reason)
 	}
 	return nil
+}
+
+// writePolicy asks space's policy whether the account did may write there,
+// and asks nothing for a space with no row here (see [Caller.WriteRepo]). A
+// deleted space is still [ErrSpaceNotFound].
+func (a *Access) writePolicy(
+	ctx context.Context,
+	did syntax.DID,
+	space habitat_syntax.SpaceURI,
+) error {
+	err := a.policy(ctx, did, space, spacepolicy.ActionWrite)
+	if errors.Is(err, spaces.ErrSpaceNotFound) {
+		return nil
+	}
+	return err
 }
 
 // notGroupAuthority denies did acting as the authority of space when did is

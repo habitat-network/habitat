@@ -112,13 +112,13 @@ export class SpaceClient extends Context.Service<
       SpaceCallError
     >;
     /**
-     * One page of a repo's current records in a collection, from the repo's
-     * own host.
+     * One page of a repo's current records in a collection (or in every
+     * collection, when none is named), from the repo's own host.
      */
     readonly listRecords: (
       space: SpaceRef,
       repo: DidString,
-      collection: string,
+      collection: string | undefined,
       cursor?: string,
     ) => Effect.Effect<
       com.atproto.space.listRecords.$OutputBody,
@@ -440,7 +440,7 @@ export class SpaceClient extends Context.Service<
       const listRecords = Effect.fnUntraced(function* (
         ref: SpaceRef,
         repo: DidString,
-        collection: string,
+        collection: string | undefined,
         cursor?: string,
       ) {
         const method = space.listRecords.main;
@@ -451,7 +451,7 @@ export class SpaceClient extends Context.Service<
               params: {
                 space: ref.toString(),
                 repo,
-                collection: collection as NsidString,
+                collection: collection as NsidString | undefined,
                 limit: 1000,
                 cursor,
               },

@@ -1,10 +1,9 @@
 import { test, expect } from "../harness/fixtures";
-import { PEAR_ORIGIN } from "../harness/pear";
 
-// Member sign-in as far as it can go without a real identity provider: the
-// OAuth authorize request lands on pear's sign-in prompt, a work email is
-// resolved to the org that owns its domain, and the browser is sent to that
-// org's login provider (Google). Google itself is stubbed out.
+// Member sign-in on pear's sign-in prompt, where an OAuth authorize request
+// lands: identifiers that resolve to no org are refused there. (Orgs are made
+// through the app, which makes no email-domain orgs, so sending a work email
+// on to Google is covered by pear's Go tests, not here.)
 test.describe("member login", () => {
   test("sends a member of an email-domain org to Google", async ({
     page,

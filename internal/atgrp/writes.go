@@ -38,7 +38,7 @@ func (s *Store) AuthorizeGroupRecordWrites(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	authorizer syntax.DID,
-	scopes []string,
+	token scope.Set,
 	writes []spaces.Write,
 ) (GroupWritePlan, error) {
 	var plan GroupWritePlan
@@ -60,7 +60,7 @@ func (s *Store) AuthorizeGroupRecordWrites(
 	if !actor.Member {
 		return plan, fmt.Errorf("%w: authorizer is no longer a member", ErrWriteForbidden)
 	}
-	live, token := actor.SpacePermissions(space, policy), groupPermissions(group, scopes)
+	live := actor.SpacePermissions(space, policy)
 	check := recordWriteCheck{
 		store: s, group: group, space: space, policy: policy, actor: actor,
 		createdRoles: make(map[string]bool),
@@ -133,14 +133,49 @@ func (s *Store) AuthorizeGroupRecordWrites(
 	return plan, err
 }
 
-// AuthorizePersonalRecordWrites checks a personal OAuth token against the
-// member's live write access. In the members space, only the member's own
-// confirmation is personal data.
+// AuthorizeSessionWrites checks writes a group session makes to the group's
+// repo in a space of another authority: someone's inbox, where the group
+// writes its invites, or any space on this host or another that lets the
+// group write. Each record must be one that both token and
+// the current roles of authorizer, the member who authorized the session,
+// allow in space; a put, which is not resolved here, must be allowed as a
+// create and as an update. The group's own spaces under a group policy go
+// through [Store.ApplyGroupWrites] instead.
+func (s *Store) AuthorizeSessionWrites(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	group, authorizer syntax.DID,
+	token scope.Set,
+	writes []spaces.Write,
+) error {
+	held, err := s.SessionPermissions(ctx, group, authorizer, token, space)
+	if err != nil {
+		return err
+	}
+	for _, write := range writes {
+		actions := []scope.Action{scope.Action(write.Action)}
+		if write.Action == spaces.WritePut {
+			actions = []scope.Action{scope.ActionCreate, scope.ActionUpdate}
+		}
+		for _, action := range actions {
+			if !held.AllowsRecord(space, write.Collection, action) {
+				return fmt.Errorf(
+					"%w: insufficient scope for %s", ErrWriteForbidden, write.Collection,
+				)
+			}
+		}
+	}
+	return nil
+}
+
+// AuthorizePersonalRecordWrites checks token, a personal OAuth token's
+// scopes, against the member's live write access. In the members space, only
+// the member's own confirmation is personal data.
 func (s *Store) AuthorizePersonalRecordWrites(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	member syntax.DID,
-	scopes []string,
+	token scope.Set,
 	writes []spaces.Write,
 ) error {
 	group := space.SpaceAuthority()
@@ -163,7 +198,6 @@ func (s *Store) AuthorizePersonalRecordWrites(
 	if err != nil {
 		return err
 	}
-	token := groupPermissions(member, scopes)
 	for _, write := range writes {
 		if !token.AllowsRecord(space, write.Collection, scope.Action(write.Action)) {
 			return fmt.Errorf("%w: missing personal write scope", ErrWriteForbidden)

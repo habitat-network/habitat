@@ -111,6 +111,7 @@ services:
           - frank.pds.habitat-e2e.dev
           - ivy.pds.habitat-e2e.dev
           - judy.pds.habitat-e2e.dev
+          - olive.pds.habitat-e2e.dev
       # jetstream-spaces reaches every service through caddy on this network
       # (see `jetstream-spaces`).
       sync:
@@ -209,6 +210,9 @@ services:
   # name under the domain with caddy's address there.
   jetstream-spaces:
     image: ${JETSTREAM_SPACES_IMAGE:-ghcr.io/bluesky-social/jetstream-spaces:7916fc1dad4476a09818550f9e52c7899ec26946}
+    # The image only carries an amd64 manifest. On arm64 hosts Docker must be
+    # told to pull and emulate that variant (on amd64 this is a no-op).
+    platform: linux/amd64
     command:
       - --addr=0.0.0.0:3002
       - --notification-listen=0.0.0.0:3004

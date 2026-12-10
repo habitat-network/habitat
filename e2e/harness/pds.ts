@@ -7,7 +7,8 @@
  * Seeding is idempotent: an account that already exists (a test bed that is
  * kept running, see PDS_ADDRESS in harness/pear.ts) is signed in to instead of
  * created again. Creating one takes well under a second, so a fresh bed simply
- * seeds them on every run; see harness/seed.ts for why there is no data snapshot.
+ * seeds them on every run; see harness/global-setup.ts for why there is no data
+ * snapshot.
  */
 
 export const PDS_HANDLE_DOMAIN = "pds.habitat-e2e.dev";
@@ -56,6 +57,12 @@ export const PDS_ACCOUNTS = {
   // tests/mcp-scopes.spec.ts: creates a group, adds an MCP server to it and
   // authorizes MCP clients with different consents.
   judy: { handle: `judy.${PDS_HANDLE_DOMAIN}`, password: "judy-e2e-password" },
+  // The `createOrg` fixture's default creator (harness/fixtures.ts): creates
+  // orgs through the app for tests that only need one to exist.
+  olive: {
+    handle: `olive.${PDS_HANDLE_DOMAIN}`,
+    password: "olive-e2e-password",
+  },
 } as const;
 
 export type PdsAccountName = keyof typeof PDS_ACCOUNTS;
