@@ -100,21 +100,23 @@ export class ChalkApp {
    */
   async visitEveryPage(org: string) {
     const { page } = this;
-    const pages: [section: string, title: string][] = [
+    // Members, Roles & access and MCP servers were retitled ("Group
+    // settings", "MCP"); either title is accepted.
+    const pages: [section: string, title: string | RegExp][] = [
       ["", "Home"],
       ["files", "Files"],
       ["search", "Search"],
       ["apps", "Apps"],
-      ["members", "Members"],
-      ["roles", "Roles & access"],
-      ["mcp", "MCP servers"],
+      ["members", /^(Members|Group settings)$/],
+      ["roles", /^(Roles & access|Group settings)$/],
+      ["mcp", /^(MCP servers|MCP)$/],
       ["settings", "Group settings"],
     ];
     for (const [section, title] of pages) {
       await this.openGroup(org, section);
       await expect(
         page.getByRole("heading", { level: 1, name: title }),
-        `the ${title} page`,
+        `the ${section || "home"} page`,
       ).toBeVisible({ timeout: 15_000 });
       await expect(page.getByText("Couldn't open this group")).toHaveCount(0);
       await this.expectClean();
