@@ -1,5 +1,5 @@
 // What .github/workflows/terraform-plan.yml and
-// terraform-apply.yml signs in to GCP as: a Workload Identity
+// terraform-apply.yml sign in to GCP as: a Workload Identity
 // Federation pool trusting GitHub Actions' OIDC tokens from habitat-network/habitat,
 // and two service accounts.
 //
