@@ -186,7 +186,10 @@ function seed(now: number): AgentIdentity[] {
       lastUsedAt: now - 5 * MINUTE,
       permissions: {
         mode: "custom",
-        sources: { ...emptySources(), habitat: { kind: "all", access: "read" } },
+        sources: {
+          ...emptySources(),
+          habitat: { kind: "all", access: "read" },
+        },
       },
     },
   ];

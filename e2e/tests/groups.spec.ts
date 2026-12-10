@@ -53,18 +53,6 @@ async function download(page: Page, href: string) {
   }, href);
 }
 
-// expectInvite waits for an invite to group to show on the member's join
-// page. The group's host tells the member's PDS of the invite in the
-// background (pear's repoupdate sender, every 10s), so the page is reloaded
-// until it is there.
-async function expectInvite(page: Page, name: string) {
-  await page.goto(`${CHALK_ORIGIN}/organizations`);
-  await expect(async () => {
-    await page.reload();
-    await expect(page.getByText(name)).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 45_000, intervals: [3_000] });
-}
-
 async function upload(page: Page, f: { name: string; body: string }) {
   const uploaded = page.waitForResponse(
     (res) =>
@@ -110,7 +98,9 @@ test("a taken handle keeps dave on the form", async ({ accounts }) => {
 test("the roster lists dave", async ({ accounts }) => {
   const dave = await accounts.as("dave");
   await dave.app.openGroup(group.did, "members");
-  await expect(dave.page.getByText("1 in")).toBeVisible({ timeout: 10_000 });
+  await expect(dave.page.getByText(/^1 (members? )?in /)).toBeVisible({
+    timeout: 10_000,
+  });
   const row = dave.page.getByRole("row", { name: /dave/i });
   await expect(row).toContainText("(you)");
   await expect(row).toContainText(/admin/i);
@@ -131,7 +121,7 @@ test("erin sees the invite and accepts it", async ({ accounts }) => {
   const dave = await accounts.as("dave");
   // erin has no group yet.
   const erin = await accounts.as("erin");
-  await expectInvite(erin.page, group.name);
+  await erin.app.waitForInvite(group.name);
   await erin.page.getByRole("button", { name: "Accept" }).click();
   await erin.page.waitForURL(/\/g\/[^/]+\/?$/);
   expect(erin.app.groupDid()).toBe(group.did);
@@ -139,7 +129,7 @@ test("erin sees the invite and accepts it", async ({ accounts }) => {
 
   // The invite is no longer pending, and erin is on the roster.
   await dave.app.openGroup(group.did, "members");
-  await expect(dave.page.getByText("2 in")).toBeVisible();
+  await expect(dave.page.getByText(/^2 (members? )?in /)).toBeVisible();
   await dave.page.getByRole("tab", { name: /Invites/ }).click();
   await expect(dave.page.getByText("No pending invites")).toBeVisible();
   await dave.app.expectClean();
@@ -351,7 +341,7 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   await erin.app.openGroup(group.did, "members");
   await erin.app.invite(PDS_ACCOUNTS.frank.handle);
 
-  await expectInvite(frank.page, group.name);
+  await frank.app.waitForInvite(group.name);
   await frank.page.getByRole("button", { name: "Accept" }).click();
   await frank.page.waitForURL(/\/g\/[^/]+\/?$/);
   await frank.app.openGroup(group.did, "files");

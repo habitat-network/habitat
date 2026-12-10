@@ -1,6 +1,7 @@
 package searchconfig_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -56,4 +57,11 @@ func TestStore(t *testing.T) {
 	require.Equal(t, []syntax.NSID{"com.example.note"}, got)
 
 	require.Equal(t, searchconfig.DefaultCollections, s.Defaults())
+}
+
+func TestDefaultCollectionsIncludeMemoryNote(t *testing.T) {
+	require.True(t, slices.Contains(
+		searchconfig.DefaultCollections,
+		syntax.NSID("network.habitat.memory.note"),
+	))
 }

@@ -12,3 +12,4 @@ export * from "./files";
 export * from "./memberships";
 export * from "./apps";
 export * from "./orgIndex";
+export * from "./memories";

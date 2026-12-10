@@ -1,0 +1,15 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.memory.space",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A space of memories an AI assistant saved on a member's behalf. The shared space (key 'self') is readable and writable by every member of the org; a private or specific-people memory is its own space, with access decided by the space's relations (network.habitat.relationspace).",
+      "key": "any",
+      "title": "Memory",
+      "collections": [
+        "network.habitat.memory.note"
+      ]
+    }
+  }
+}

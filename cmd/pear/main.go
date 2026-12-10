@@ -26,6 +26,7 @@ import (
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
 	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/mcpserver"
+	"github.com/habitat-network/habitat/internal/memory/sharehttp"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -161,6 +162,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mcpOpts = append(mcpOpts,
 		mcpserver.WithSearch(app.FedSearch, mcpsearch.DefaultRegistry()),
 		mcpserver.WithAuditLog(app.MCPAudit),
+		mcpserver.WithMemories(app.Memories),
 	)
 	if u := cmd.String(fDecisionsURL); u != "" {
 		mcpOpts = append(mcpOpts, mcpserver.WithToolSelector(mcpserver.DecisionSelector{
@@ -253,6 +255,17 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc(oauthserver.UserSessionSignInPath, app.OAuthServer.HandleUserSessionSignIn).
 		Methods("POST")
 	mux.HandleFunc("/xrpc/network.habitat.listConnectedApps", app.OAuthServer.ListConnectedApps)
+
+	// The memory share page's endpoints, for the creator's pear session.
+	memoryShare, err := sharehttp.New(
+		app.Memories, app.UserSessions, app.Groups, pearApp, app.HiveDir, "https://"+app.Domain,
+	)
+	if err != nil {
+		return fmt.Errorf("setup memory share endpoints: %w", err)
+	}
+	mux.HandleFunc(sharehttp.Path, memoryShare.HandleGet).Methods("GET")
+	mux.HandleFunc(sharehttp.Path, memoryShare.HandleCommit).Methods("POST")
+	mux.HandleFunc(sharehttp.CancelPath, memoryShare.HandleCancel).Methods("POST")
 
 	// MCP (Model Context Protocol) server. Its endpoints match what MCP
 	// clients expect (dynamic client registration, no PAR) but share

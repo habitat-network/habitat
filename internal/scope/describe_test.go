@@ -49,3 +49,13 @@ func TestScopeDescribe(t *testing.T) {
 	require.Contains(t, spaceTypes["network.habitat.docs"].Collections, "network.habitat.docs.crdt")
 	require.Equal(t, "Group info", spaceTypes["org.atgrp.meta"].Title)
 }
+
+func TestDescribeKnowsMemorySpaceType(t *testing.T) {
+	_, spaceTypes := Describe([]string{
+		"space:network.habitat.memory.space?authority=*&action=read",
+	})
+	memory, ok := spaceTypes["network.habitat.memory.space"]
+	require.True(t, ok)
+	require.Equal(t, "Memory", memory.Title)
+	require.Equal(t, []string{"network.habitat.memory.note"}, memory.Collections)
+}

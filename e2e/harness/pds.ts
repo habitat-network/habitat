@@ -56,6 +56,11 @@ export const PDS_ACCOUNTS = {
   // tests/mcp-scopes.spec.ts: creates a group, adds an MCP server to it and
   // authorizes MCP clients with different consents.
   judy: { handle: `judy.${PDS_HANDLE_DOMAIN}`, password: "judy-e2e-password" },
+  // tests/memories.spec.ts: nora creates a group with omar and pia in it,
+  // saves a memory over MCP and shares it with omar only.
+  nora: { handle: `nora.${PDS_HANDLE_DOMAIN}`, password: "nora-e2e-password" },
+  omar: { handle: `omar.${PDS_HANDLE_DOMAIN}`, password: "omar-e2e-password" },
+  pia: { handle: `pia.${PDS_HANDLE_DOMAIN}`, password: "pia-e2e-password" },
 } as const;
 
 export type PdsAccountName = keyof typeof PDS_ACCOUNTS;

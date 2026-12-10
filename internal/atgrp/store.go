@@ -390,6 +390,35 @@ func (s *Store) deleteMembership(ctx context.Context, group, member syntax.DID) 
 	)
 }
 
+// ListMembers returns the DIDs of the group's members, sorted, excluding the
+// group itself. It is [spaces.ErrSpaceNotFound] (wrapped) for a DID that is not
+// an org. The caller decides who may see the roster.
+func (s *Store) ListMembers(ctx context.Context, group syntax.DID) ([]syntax.DID, error) {
+	space := MembersSpace(group)
+	exists, err := s.spaces.CheckSpaceExists(ctx, space)
+	if err != nil {
+		return nil, fmt.Errorf("check members space: %w", err)
+	}
+	if !exists {
+		return nil, fmt.Errorf("members space of %s: %w", group, spaces.ErrSpaceNotFound)
+	}
+	collection := syntax.NSID(MembershipCollection)
+	records, err := s.spaces.ListRecords(ctx, space, group, &collection)
+	if err != nil {
+		return nil, fmt.Errorf("list memberships: %w", err)
+	}
+	members := make([]syntax.DID, 0, len(records))
+	for _, record := range records {
+		member := syntax.DID(record.Rkey)
+		if member == group {
+			continue
+		}
+		members = append(members, member)
+	}
+	slices.Sort(members)
+	return members, nil
+}
+
 // DefaultRoles returns the roles an admitted member gets: those marked default,
 // and always the member role.
 func (s *Store) DefaultRoles(ctx context.Context, group syntax.DID) ([]string, error) {

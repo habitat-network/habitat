@@ -375,3 +375,19 @@ func TestDefaultRolesAlwaysIncludeMember(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"helper", MemberRole}, defaults)
 }
+
+func TestListMembers(t *testing.T) {
+	s, _ := testGroupStore(t)
+	admit(t, s, member, MemberRole)
+
+	members, err := s.ListMembers(t.Context(), testGroup)
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{creator, member}, members)
+}
+
+func TestListMembersNotAGroup(t *testing.T) {
+	s, _ := testGroupStore(t)
+
+	_, err := s.ListMembers(t.Context(), syntax.DID("did:plc:notagroup"))
+	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
+}

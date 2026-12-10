@@ -27,6 +27,7 @@ import { Route as MemberGOrgActivityRouteImport } from './routes/_member/g.$org/
 import { Route as MemberGOrgAppsRouteImport } from './routes/_member/g.$org/apps'
 import { Route as MemberGOrgFilesRouteImport } from './routes/_member/g.$org/files'
 import { Route as MemberGOrgMembersRouteImport } from './routes/_member/g.$org/members'
+import { Route as MemberGOrgMemoriesRouteImport } from './routes/_member/g.$org/memories'
 import { Route as MemberGOrgRolesRouteImport } from './routes/_member/g.$org/roles'
 import { Route as MemberGOrgSearchRouteImport } from './routes/_member/g.$org/search'
 import { Route as MemberGOrgSettingsRouteImport } from './routes/_member/g.$org/settings'
@@ -128,6 +129,11 @@ const MemberGOrgMembersRoute = MemberGOrgMembersRouteImport.update({
   path: '/members',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
+const MemberGOrgMemoriesRoute = MemberGOrgMemoriesRouteImport.update({
+  id: '/memories',
+  path: '/memories',
+  getParentRoute: () => MemberGOrgRoute,
+} as any)
 const MemberGOrgRolesRoute = MemberGOrgRolesRouteImport.update({
   id: '/roles',
   path: '/roles',
@@ -198,6 +204,7 @@ export interface FileRoutesByFullPath {
   '/g/$org/apps': typeof MemberGOrgAppsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
+  '/g/$org/memories': typeof MemberGOrgMemoriesRoute
   '/g/$org/roles': typeof MemberGOrgRolesRoute
   '/g/$org/search': typeof MemberGOrgSearchRoute
   '/g/$org/settings': typeof MemberGOrgSettingsRoute
@@ -226,6 +233,7 @@ export interface FileRoutesByTo {
   '/g/$org/apps': typeof MemberGOrgAppsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
+  '/g/$org/memories': typeof MemberGOrgMemoriesRoute
   '/g/$org/roles': typeof MemberGOrgRolesRoute
   '/g/$org/search': typeof MemberGOrgSearchRoute
   '/g/$org/settings': typeof MemberGOrgSettingsRoute
@@ -257,6 +265,7 @@ export interface FileRoutesById {
   '/_member/g/$org/apps': typeof MemberGOrgAppsRoute
   '/_member/g/$org/files': typeof MemberGOrgFilesRoute
   '/_member/g/$org/members': typeof MemberGOrgMembersRoute
+  '/_member/g/$org/memories': typeof MemberGOrgMemoriesRoute
   '/_member/g/$org/roles': typeof MemberGOrgRolesRoute
   '/_member/g/$org/search': typeof MemberGOrgSearchRoute
   '/_member/g/$org/settings': typeof MemberGOrgSettingsRoute
@@ -288,6 +297,7 @@ export interface FileRouteTypes {
     | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
+    | '/g/$org/memories'
     | '/g/$org/roles'
     | '/g/$org/search'
     | '/g/$org/settings'
@@ -316,6 +326,7 @@ export interface FileRouteTypes {
     | '/g/$org/apps'
     | '/g/$org/files'
     | '/g/$org/members'
+    | '/g/$org/memories'
     | '/g/$org/roles'
     | '/g/$org/search'
     | '/g/$org/settings'
@@ -346,6 +357,7 @@ export interface FileRouteTypes {
     | '/_member/g/$org/apps'
     | '/_member/g/$org/files'
     | '/_member/g/$org/members'
+    | '/_member/g/$org/memories'
     | '/_member/g/$org/roles'
     | '/_member/g/$org/search'
     | '/_member/g/$org/settings'
@@ -500,6 +512,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MemberGOrgMembersRouteImport
       parentRoute: typeof MemberGOrgRoute
     }
+    '/_member/g/$org/memories': {
+      id: '/_member/g/$org/memories'
+      path: '/memories'
+      fullPath: '/g/$org/memories'
+      preLoaderRoute: typeof MemberGOrgMemoriesRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
     '/_member/g/$org/roles': {
       id: '/_member/g/$org/roles'
       path: '/roles'
@@ -578,6 +597,7 @@ interface MemberGOrgRouteChildren {
   MemberGOrgAppsRoute: typeof MemberGOrgAppsRoute
   MemberGOrgFilesRoute: typeof MemberGOrgFilesRoute
   MemberGOrgMembersRoute: typeof MemberGOrgMembersRoute
+  MemberGOrgMemoriesRoute: typeof MemberGOrgMemoriesRoute
   MemberGOrgRolesRoute: typeof MemberGOrgRolesRoute
   MemberGOrgSearchRoute: typeof MemberGOrgSearchRoute
   MemberGOrgSettingsRoute: typeof MemberGOrgSettingsRoute
@@ -596,6 +616,7 @@ const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
   MemberGOrgAppsRoute: MemberGOrgAppsRoute,
   MemberGOrgFilesRoute: MemberGOrgFilesRoute,
   MemberGOrgMembersRoute: MemberGOrgMembersRoute,
+  MemberGOrgMemoriesRoute: MemberGOrgMemoriesRoute,
   MemberGOrgRolesRoute: MemberGOrgRolesRoute,
   MemberGOrgSearchRoute: MemberGOrgSearchRoute,
   MemberGOrgSettingsRoute: MemberGOrgSettingsRoute,

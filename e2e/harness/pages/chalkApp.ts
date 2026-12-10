@@ -100,21 +100,23 @@ export class ChalkApp {
    */
   async visitEveryPage(org: string) {
     const { page } = this;
-    const pages: [section: string, title: string][] = [
+    // Members, Roles & access and MCP servers were retitled ("Group
+    // settings", "MCP"); either title is accepted.
+    const pages: [section: string, title: string | RegExp][] = [
       ["", "Home"],
       ["files", "Files"],
       ["search", "Search"],
       ["apps", "Apps"],
-      ["members", "Members"],
-      ["roles", "Roles & access"],
-      ["mcp", "MCP servers"],
+      ["members", /^(Members|Group settings)$/],
+      ["roles", /^(Roles & access|Group settings)$/],
+      ["mcp", /^(MCP servers|MCP)$/],
       ["settings", "Group settings"],
     ];
     for (const [section, title] of pages) {
       await this.openGroup(org, section);
       await expect(
         page.getByRole("heading", { level: 1, name: title }),
-        `the ${title} page`,
+        `the ${section || "home"} page`,
       ).toBeVisible({ timeout: 15_000 });
       await expect(page.getByText("Couldn't open this group")).toHaveCount(0);
       await this.expectClean();
@@ -139,6 +141,28 @@ export class ChalkApp {
     // dialog's buttons and hide them from the accessibility tree.
     await field.press("Enter");
     await expect(page.getByText(`Invited ${who}`)).toBeVisible();
+    // The dialog stays open after an invite, and its "Send invite" button
+    // would make a second invite's "Invite" ambiguous: close it. The first
+    // Escape may only close the field's suggestions, so repeat until it goes.
+    await expect(async () => {
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toBeHidden({ timeout: 1_000 });
+    }).toPass({ timeout: 10_000 });
+  }
+
+  /**
+   * Waits for an invite to the group named `name` to show on the
+   * Organizations page. The group's host tells the member's PDS of the
+   * invite in the background (pear's repoupdate sender, every 10s), so the
+   * page is reloaded until it is there.
+   */
+  async waitForInvite(name: string) {
+    const { page } = this;
+    await page.goto(`${CHALK_ORIGIN}/organizations`);
+    await expect(async () => {
+      await page.reload();
+      await expect(page.getByText(name)).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 45_000, intervals: [3_000] });
   }
 
   /**

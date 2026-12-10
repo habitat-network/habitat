@@ -25,6 +25,7 @@ import {
 import {
   AppWindow,
   BookOpen,
+  Brain,
   Building2,
   ChevronsUpDown,
   Fingerprint,
@@ -73,6 +74,7 @@ export function AppSidebar({
     ? [
         { to: "/g/$org", label: "Home", icon: Home },
         { to: "/g/$org/files", label: "Files", icon: FolderOpen },
+        { to: "/g/$org/memories", label: "Memories", icon: Brain },
         // Apps is a dev-only section while it's being built.
         ...(import.meta.env.DEV
           ? [{ to: "/g/$org/apps" as const, label: "Apps", icon: AppWindow }]
@@ -142,6 +144,7 @@ export function AppSidebar({
 type GroupPath =
   | "/g/$org"
   | "/g/$org/files"
+  | "/g/$org/memories"
   | "/g/$org/apps"
   | "/g/$org/mcp"
   | "/g/$org/identities"

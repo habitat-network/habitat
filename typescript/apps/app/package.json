@@ -27,6 +27,7 @@
     "@habitat-network/jetstream": "workspace:*",
     "@posthog/react": "^1.7.0",
     "@tailwindcss/vite": "catalog:",
+    "@tanstack/markdown": "^1.2.0",
     "@tanstack/react-devtools": "catalog:",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-query-devtools": "5.108.4",

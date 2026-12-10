@@ -245,3 +245,45 @@ export const memberships = sqliteTable(
     index("memberships_member").on(t.memberDid),
   ],
 );
+
+// --- Memories (src/server/memories/sink.ts) ----------------------------------
+
+// memories mirrors the network.habitat.memory.note records synced from each
+// group's memory spaces: one row per note, keyed by the record's own URI.
+// orgDid is the space authority. authorDid is the repo the record lives in,
+// never the record's createdBy field: members write to the shared space with
+// their own tokens, so createdBy can name anyone, while the repo can't lie.
+export const memories = sqliteTable(
+  "memories",
+  {
+    uri: text("uri").primaryKey(),
+    spaceUri: text("space_uri").notNull(),
+    orgDid: text("org_did").notNull(),
+    authorDid: text("author_did").notNull(),
+    title: text("title"),
+    content: text("content").notNull(),
+    client: text("client"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("memories_org_created").on(t.orgDid, t.createdAt)],
+);
+
+// memoryAccess mirrors the userRelation grants on memory spaces, the way
+// doc_access does for docs: one row per (subjectDid, spaceUri), with the
+// relation record's own URI kept as an indexed column so a delete tombstone,
+// which carries only that URI, can find the row. Only grants in the space
+// authority's repo are mirrored (see the sink).
+export const memoryAccess = sqliteTable(
+  "memory_access",
+  {
+    subjectDid: text("subject_did").notNull(),
+    spaceUri: text("space_uri").notNull(),
+    uri: text("uri").notNull(),
+    relation: text("relation").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.subjectDid, t.spaceUri] }),
+    index("memory_access_uri").on(t.uri),
+  ],
+);

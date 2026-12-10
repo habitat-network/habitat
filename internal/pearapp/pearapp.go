@@ -25,6 +25,7 @@ import (
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/mcpaudit"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/memory"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
@@ -122,6 +123,8 @@ type App struct {
 	RemoteSync *remotesync.Syncer
 	// Jobs holds pear's durable background jobs, in its database.
 	Jobs *jobs.Queue
+	// Memories stages and saves members' org memories.
+	Memories *memory.Service
 }
 
 // New returns an App holding the given stores and services.
@@ -169,6 +172,7 @@ func New(
 	spaceEvents *spacestream.Broadcaster,
 	remoteSync *remotesync.Syncer,
 	jobQueue *jobs.Queue,
+	memories *memory.Service,
 ) *App {
 	return &App{
 		DB:                    database,
@@ -214,6 +218,7 @@ func New(
 		SpaceEvents:           spaceEvents,
 		RemoteSync:            remoteSync,
 		Jobs:                  jobQueue,
+		Memories:              memories,
 	}
 }
 
