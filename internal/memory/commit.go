@@ -22,8 +22,11 @@ const lockTTL = time.Minute
 // Commit saves the stage id for its creator, actor, readable by audience a,
 // and returns the record's URI. Committing a committed stage returns the same
 // URI without writing again. While another commit of id runs it returns
-// [ErrCommitInProgress]; a commit that failed can be retried at once and
-// finishes into the same space and record.
+// [ErrCommitInProgress]; a commit that failed can be retried at once, and
+// with the same audience finishes into the same space and record. A retry
+// with an audience in another space (the org's shared space or the memory's
+// own) first deletes any record the failed commit wrote, so the memory is
+// only ever left readable by the audience it was finally saved with.
 func (s *Service) Commit(
 	ctx context.Context,
 	id StageID,
@@ -61,6 +64,9 @@ func (s *Service) Commit(
 	if err != nil {
 		return "", err
 	}
+	if err := s.retarget(ctx, id, &entry, space); err != nil {
+		return "", err
+	}
 	uri, err := s.putNote(ctx, space, entry)
 	if err != nil {
 		return "", err
@@ -73,6 +79,32 @@ func (s *Service) Commit(
 		return "", fmt.Errorf("mark memory committed: %w", err)
 	}
 	return uri, nil
+}
+
+// retarget saves space as the stage's target before its record is written
+// there. A record an earlier attempt may have written to another space is
+// deleted first; the old target is kept until then, so a failed delete is
+// retried by the next commit.
+func (s *Service) retarget(
+	ctx context.Context,
+	id StageID,
+	entry *stageEntry,
+	space habitat_syntax.SpaceURI,
+) error {
+	if entry.Target == space {
+		return nil
+	}
+	if entry.Target != "" {
+		if err := s.records.DeleteRecord(ctx, entry.Target, entry.Draft.Creator,
+			NoteCollection, entry.Rkey.String()); err != nil {
+			return fmt.Errorf("delete memory from earlier space: %w", err)
+		}
+	}
+	entry.Target = space
+	if err := s.kv.Put(ctx, stageKey(id), *entry, StageTTL); err != nil {
+		return fmt.Errorf("save memory target: %w", err)
+	}
+	return nil
 }
 
 // lock takes the stage's lock, which a commit or discard of id holds while it

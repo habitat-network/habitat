@@ -16,14 +16,18 @@ import (
 )
 
 // stageEntry is a stage as kept in keyval. The space key and rkey are fixed
-// when the draft is staged, so every commit of it, retried or concurrent,
-// writes the same space and record.
+// when the draft is staged, so every commit of it with the same audience,
+// retried or concurrent, writes the same space and record.
 type stageEntry struct {
 	State    State                         `json:"state"`
 	Draft    Draft                         `json:"draft"`
 	SpaceKey habitat_syntax.SpaceKey       `json:"spaceKey"`
 	Rkey     syntax.RecordKey              `json:"rkey"`
 	URI      habitat_syntax.SpaceRecordURI `json:"uri,omitempty"`
+	// Target is the space a commit last tried to write the record into. It
+	// is saved before the write, so a retry with an audience in another
+	// space deletes that record first.
+	Target habitat_syntax.SpaceURI `json:"target,omitempty"`
 }
 
 func (e stageEntry) status() Status {

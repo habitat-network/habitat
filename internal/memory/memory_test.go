@@ -204,11 +204,13 @@ type putCall struct {
 	value      spaces.MarshaledRecord
 }
 
-// fakeRecords records PutRecord calls; failures counts down calls that fail.
-// With gate set, each call first signals entered, then waits for gate.
+// fakeRecords records PutRecord calls and keeps the records written and not
+// since deleted; failures counts down calls that fail. With gate set, each
+// call first signals entered, then waits for gate.
 type fakeRecords struct {
 	mu       sync.Mutex
 	calls    []putCall
+	stored   map[habitat_syntax.SpaceRecordURI]bool
 	failures int
 	gate     chan struct{}
 	entered  chan struct{}
@@ -235,7 +237,39 @@ func (r *fakeRecords) PutRecord(
 		return "", nil, errPutFailed
 	}
 	r.calls = append(r.calls, putCall{space, repo, collection, rkey, value})
-	return habitat_syntax.ConstructSpaceRecordURI(space, repo, collection, rkey), nil, nil
+	uri := habitat_syntax.ConstructSpaceRecordURI(space, repo, collection, rkey)
+	if r.stored == nil {
+		r.stored = map[habitat_syntax.SpaceRecordURI]bool{}
+	}
+	r.stored[uri] = true
+	return uri, nil, nil
+}
+
+// DeleteRecord removes a record, and like the real store treats one that
+// doesn't exist as deleted.
+func (r *fakeRecords) DeleteRecord(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	collection syntax.NSID,
+	rkey string,
+) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.stored, habitat_syntax.ConstructSpaceRecordURI(
+		space, repo, collection, syntax.RecordKey(rkey)))
+	return nil
+}
+
+// records returns the records written and not since deleted.
+func (r *fakeRecords) records() []habitat_syntax.SpaceRecordURI {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	uris := make([]habitat_syntax.SpaceRecordURI, 0, len(r.stored))
+	for uri := range r.stored {
+		uris = append(uris, uri)
+	}
+	return uris
 }
 
 func (r *fakeRecords) puts() []putCall {
@@ -678,6 +712,65 @@ func TestCommitRetryAfterPartialFailure(t *testing.T) {
 	require.Equal(t,
 		habitat_syntax.ConstructSpaceURI(org, SpaceType, stage.SpaceKey), uri.SpaceURI())
 	require.Len(t, f.records.puts(), 1)
+}
+
+// markerFailingKV fails the first stage write made after a memory record has
+// been written: the commit wrote its record but could not mark the stage
+// committed.
+type markerFailingKV struct {
+	keyval.Store
+	records *fakeRecords
+	mu      sync.Mutex
+	failed  bool
+}
+
+var errMarkFailed = errors.New("mark failed")
+
+func (k *markerFailingKV) Put(ctx context.Context, key string, value any, ttl time.Duration) error {
+	k.mu.Lock()
+	fail := !k.failed && len(k.records.puts()) > 0
+	if fail {
+		k.failed = true
+	}
+	k.mu.Unlock()
+	if fail {
+		return errMarkFailed
+	}
+	return k.Store.Put(ctx, key, value, ttl)
+}
+
+func TestCommitRetryAfterMarkFailure(t *testing.T) {
+	tests := []struct {
+		name  string
+		first Audience
+		retry Audience
+	}{
+		{"everyone then private", Everyone{}, Private{}},
+		{"everyone then members", Everyone{}, Members{DIDs: []syntax.DID{memberB}}},
+		{"private then everyone", Private{}, Everyone{}},
+		{"members then private", Members{DIDs: []syntax.DID{memberB}}, Private{}},
+		{"everyone then everyone", Everyone{}, Everyone{}},
+		{"private then private", Private{}, Private{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.svc = New(&markerFailingKV{Store: f.kv, records: f.records},
+				f.groups, f.lifecycle, f.relations, f.records,
+				func() time.Time { return fixedNow })
+			id := f.stage(t)
+
+			_, err := f.svc.Commit(t.Context(), id, creator, tt.first)
+			require.ErrorIs(t, err, errMarkFailed)
+			require.Len(t, f.records.records(), 1)
+
+			uri, err := f.svc.Commit(t.Context(), id, creator, tt.retry)
+			require.NoError(t, err)
+			// Only the retry's record is left: the first attempt's, in what
+			// may be a space more people can read, is gone.
+			require.Equal(t, []habitat_syntax.SpaceRecordURI{uri}, f.records.records())
+		})
+	}
 }
 
 func TestCommitAfterLeavingOrg(t *testing.T) {

@@ -153,7 +153,8 @@ type Relations interface {
 	RevokeUser(ctx context.Context, did syntax.DID, space habitat_syntax.SpaceURI) error
 }
 
-// Records writes the memory record.
+// Records writes the memory record, and deletes one written to a space the
+// final audience does not use.
 type Records interface {
 	PutRecord(
 		ctx context.Context,
@@ -163,6 +164,15 @@ type Records interface {
 		rkey syntax.RecordKey,
 		value spaces.MarshaledRecord,
 	) (habitat_syntax.SpaceRecordURI, *cid.Cid, error)
+	// DeleteRecord deletes a record; one that doesn't exist, or whose space
+	// doesn't, is not an error.
+	DeleteRecord(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
+		collection syntax.NSID,
+		rkey string,
+	) error
 }
 
 // Service stages and commits memories.
