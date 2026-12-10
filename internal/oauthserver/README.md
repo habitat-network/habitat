@@ -64,3 +64,13 @@ It is a hint of who to sign in as, never a credential: it holds no tokens, and e
 - **Signing**: the value is `base64url(JSON).base64url(HMAC-SHA256)`, keyed off the OAuth server secret. JavaScript readers ignore the signature; Habitat only acts on a cookie it signed, so a sibling subdomain can't plant one that steers the next sign-in.
 - **Use in Habitat**: an `/authorize` request with no login hint signs in as the remembered DID instead of redirecting to the handle prompt, unless it carries `prompt=login` or `prompt=select_account`. If that DID can no longer sign in, the cookie is cleared and the prompt is shown. The MCP handle prompt is prefilled with it.
 - **Forgetting**: `POST /oauth/forget-login` clears it, and so can any app on its domain from JavaScript (`forgetRememberedLogin`, which `AuthManager.logout` calls).
+
+## User session (`habitat_session`)
+
+Pear keeps its own revocable browser session, so a person who just signed in is not sent back to their provider every time. Like the login-hint cookie it is never a Habitat Token and mints no codes.
+
+- **Creation**: finishing a provider login starts a session for the person who did it: personal sign-in, the member in org sign-in, the creator in group creation, and the `/ui-api/sign-in` flow. Sessions belong to people, never groups. Starting one ends any the browser already had.
+- **What it skips**: the provider login in `HandleAuthorize`; the handle prompt and the provider login in the MCP authorize flow (consent is still shown); and the member's nested PDS login in org sign-in, after the live membership check. It never skips consent, `prompt=login` and `prompt=select_account` always ignore it, and it is only used for its own account: a request naming another account takes the normal login and leaves the session alone.
+- **Ending**: if the provider no longer holds credentials for the account, the personal and MCP flows end the session and org sign-in just doesn't use it. Any error reading or checking it falls back to the normal login. `POST /oauth/forget-login` ends it, as does the 30-day expiry. App sign-out does not.
+- **Cookie**: `habitat_session` holds an opaque random ID, `HttpOnly`, `Secure`, `SameSite=Lax`, host-only, 30 days. The record (DID and creation time) lives in the keyval namespace `user_session`.
+- **Endpoints** (same-origin only): `GET /ui-api/session` answers `{did, handle}` or 401. `POST /ui-api/sign-in` takes `{handle, return_to}` and answers `{redirect}`: `return_to` itself if the browser already has a session for that account, otherwise the provider login, whose callback starts the session and redirects to `return_to`. `return_to` must be a canonical `/ui/` path.
