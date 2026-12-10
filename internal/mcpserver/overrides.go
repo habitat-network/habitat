@@ -71,6 +71,7 @@ type options struct {
 	searchTools   SearchTools
 	selector      ToolSelector
 	audit         AuditLog
+	memories      Memories
 }
 
 // WithSearch makes get_context search with s, which federates the search
@@ -94,4 +95,10 @@ func WithToolSelector(s ToolSelector) Option {
 // a caller reword what their own agent is told, nothing more.
 func WithTextOverrides() Option {
 	return func(o *options) { o.textOverrides = true }
+}
+
+// WithMemories offers the "create_memory" tool, which saves memories with m,
+// asking the user who can see each one.
+func WithMemories(m Memories) Option {
+	return func(o *options) { o.memories = m }
 }

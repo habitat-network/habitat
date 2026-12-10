@@ -356,6 +356,8 @@ func TestMCPServerInstructions(t *testing.T) {
 		defer func() { _ = session.Close() }()
 
 		require.Equal(t, serverInstructions, session.InitializeResult().Instructions)
+		require.Contains(t, session.InitializeResult().Instructions,
+			"When the user asks you to remember something for their org, call create_memory.")
 		tools, err := session.ListTools(ctx, nil)
 		require.NoError(t, err)
 		idx := slices.IndexFunc(tools.Tools, func(tool *mcp.Tool) bool {

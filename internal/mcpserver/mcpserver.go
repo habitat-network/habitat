@@ -48,7 +48,9 @@ Whenever a question is about the user's company, team, customers, projects or pa
 
 Call get_context with what you're looking for, e.g. {"query": "pricing decision"}, then read relevant Habitat records in full with get_record or get_blob, and run the connected-app tools it suggests with call_tool. If nothing relevant turns up after a few tries, say so instead of guessing.
 
-Tools prefixed with an app's name are the org's connected apps, reached through Habitat. Use them for data that lives in those apps.`
+Tools prefixed with an app's name are the org's connected apps, reached through Habitat. Use them for data that lives in those apps.
+
+When the user asks you to remember something for their org, call create_memory.`
 
 // Server exposes pear's data as an MCP server over streamable HTTP, guarded
 // by bearer tokens issued by internal/oauthserver.
@@ -92,7 +94,9 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //     straight through to that server.
 //   - dir resolves an org handle in the endpoint's path to its DID.
 //   - origin is this server's public origin (an https URL with no path), used
-//     to build the resource identifier in the protected resource metadata.
+//     to build the resource identifier in the protected resource metadata,
+//     and where the share page of the "create_memory" tool (see WithMemories)
+//     is served.
 //   - authServer is the issuer of the authorization server (internal/oauthserver)
 //     that issues tokens for this resource.
 //   - opts are optional settings, e.g. WithTextOverrides.
@@ -153,6 +157,11 @@ func New(
 			Description: "A blob in a Habitat space, addressed by space URI and CID.",
 			URITemplate: blobResourceTemplate,
 		}, blobResourceHandler(blobs, access))
+		if o.memories != nil {
+			addMemoryTool(mcpServer, &memoryTool{
+				memories: o.memories, dir: dir, origin: origin, org: org,
+			})
+		}
 		if connectedServers != nil {
 			agent := &contextAgent{
 				org: org, search: o.search, searchTools: o.searchTools,

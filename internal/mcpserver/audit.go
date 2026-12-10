@@ -62,7 +62,7 @@ func toolCallEntry(org syntax.DID, call *mcp.CallToolRequest, start time.Time) m
 		Org:       org,
 		CalledAt:  start.UTC(),
 		Tool:      call.Params.Name,
-		Arguments: string(call.Params.Arguments),
+		Arguments: auditArguments(call.Params),
 	}
 	if session, err := sessionOf(call); err == nil {
 		entry.Actor = session.Actor
@@ -84,6 +84,15 @@ func toolCallEntry(org syntax.DID, call *mcp.CallToolRequest, start time.Time) m
 	}
 	entry.Server, entry.ServerTool = connectedTarget(call.Params)
 	return entry
+}
+
+// auditArguments is the audit log's copy of the arguments of the call
+// params. A memory's text is left out of it.
+func auditArguments(params *mcp.CallToolParamsRaw) string {
+	if params.Name == "create_memory" {
+		return redactMemoryArguments(params.Arguments)
+	}
+	return string(params.Arguments)
 }
 
 // connectedTarget names the connected server and tool a call runs: the

@@ -161,6 +161,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mcpOpts = append(mcpOpts,
 		mcpserver.WithSearch(app.FedSearch, mcpsearch.DefaultRegistry()),
 		mcpserver.WithAuditLog(app.MCPAudit),
+		mcpserver.WithMemories(app.Memories),
 	)
 	if u := cmd.String(fDecisionsURL); u != "" {
 		mcpOpts = append(mcpOpts, mcpserver.WithToolSelector(mcpserver.DecisionSelector{
