@@ -1,4 +1,15 @@
 import { useState } from "react";
+import {
+  Checkbox,
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  RadioGroup,
+  RadioGroupItem,
+} from "internal/components/ui";
 
 export type ConsentServer = { name: string; description: string };
 
@@ -116,39 +127,32 @@ export function McpServerPicker({ servers }: { servers: ConsentServer[] }) {
   };
 
   return (
-    <div className="flex flex-col gap-3 text-sm">
-      <p className="font-medium">Connected apps</p>
-      <label className="flex items-center gap-2">
-        <input
-          type="radio"
-          name="mcp-apps"
-          checked={allApps}
-          aria-describedby="mcp-all-apps-hint"
-          onChange={() => setAllApps(true)}
-        />
-        All apps
-      </label>
-      <p
-        id="mcp-all-apps-hint"
-        className="-mt-2 pl-6 text-xs text-muted-foreground"
+    <FieldSet className="gap-3">
+      <FieldLegend variant="label" className="mb-2">
+        Connected apps
+      </FieldLegend>
+      <RadioGroup
+        value={allApps ? "all" : "choose"}
+        onValueChange={(v) => setAllApps(v === "all")}
       >
-        Including ones added later
-      </p>
-      <label className="flex items-center gap-2">
-        <input
-          type="radio"
-          name="mcp-apps"
-          checked={!allApps}
-          onChange={() => setAllApps(false)}
-        />
-        Choose apps
-      </label>
+        <Field orientation="horizontal">
+          <RadioGroupItem value="all" />
+          <FieldContent>
+            <FieldLabel>All apps</FieldLabel>
+            <FieldDescription>Including ones added later</FieldDescription>
+          </FieldContent>
+        </Field>
+        <Field orientation="horizontal">
+          <RadioGroupItem value="choose" />
+          <FieldLabel>Choose apps</FieldLabel>
+        </Field>
+      </RadioGroup>
       {!allApps && (
-        <div className="flex flex-col gap-3 pl-6">
+        <div className="flex flex-col gap-4 pl-6">
           {servers.length === 0 && (
-            <p className="text-xs text-muted-foreground">
+            <FieldDescription>
               You have no connected apps in this organization.
-            </p>
+            </FieldDescription>
           )}
           {servers.map((server) => (
             <ServerRow
@@ -164,7 +168,7 @@ export function McpServerPicker({ servers }: { servers: ConsentServer[] }) {
       {mcpScopes(allApps, servers, choices).map((s) => (
         <input key={s} type="hidden" name="scope" value={s} />
       ))}
-    </div>
+    </FieldSet>
   );
 }
 
@@ -187,97 +191,82 @@ function ServerRow({
         : choice.tools.filter((t) => t !== tool),
     });
   return (
-    <fieldset className="flex flex-col gap-2" aria-label={name}>
-      <label className="flex items-center gap-2 font-medium">
-        <input
-          type="checkbox"
+    <FieldSet className="gap-3" aria-label={name}>
+      <Field orientation="horizontal">
+        <Checkbox
           aria-label={`Allow ${name}`}
-          aria-describedby={server.description ? `mcp-desc-${name}` : undefined}
           checked={choice.allowed}
-          onChange={(e) => onChange({ allowed: e.target.checked })}
+          onCheckedChange={(allowed) => onChange({ allowed })}
         />
-        {name}
-        {server.description && (
-          <span
-            id={`mcp-desc-${name}`}
-            className="text-xs font-normal text-muted-foreground"
-          >
-            {server.description}
-          </span>
-        )}
-      </label>
+        <FieldContent>
+          <FieldLabel>{name}</FieldLabel>
+          {server.description && (
+            <FieldDescription>{server.description}</FieldDescription>
+          )}
+        </FieldContent>
+      </Field>
       {choice.allowed && (
-        <div className="flex flex-col gap-2 pl-6">
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-muted-foreground">Tools</span>
-            <label className="flex items-center gap-1">
-              <input
-                type="radio"
-                name={`tools-${name}`}
-                checked={choice.allTools}
-                onChange={() => onChange({ allTools: true })}
-              />
-              All tools
-            </label>
-            <label className="flex items-center gap-1">
-              <input
-                type="radio"
-                name={`tools-${name}`}
-                checked={!choice.allTools}
-                onChange={onChooseTools}
-              />
-              Choose tools
-            </label>
-          </div>
+        <div className="flex flex-col gap-3 pl-6">
+          <RadioGroup
+            className="flex flex-wrap gap-4"
+            value={choice.allTools ? "all" : "choose"}
+            onValueChange={(v) =>
+              v === "all" ? onChange({ allTools: true }) : onChooseTools()
+            }
+          >
+            <Field orientation="horizontal" className="w-auto">
+              <RadioGroupItem value="all" />
+              <FieldLabel className="font-normal">All tools</FieldLabel>
+            </Field>
+            <Field orientation="horizontal" className="w-auto">
+              <RadioGroupItem value="choose" />
+              <FieldLabel className="font-normal">Choose tools</FieldLabel>
+            </Field>
+          </RadioGroup>
           {choice.toolList.status === "failed" && (
-            <p className="text-xs text-destructive">
+            <FieldDescription className="text-destructive">
               Couldn't load this app's tools
-            </p>
+            </FieldDescription>
           )}
           {choice.toolList.status === "loading" && (
-            <p className="text-xs text-muted-foreground">Loading tools…</p>
+            <FieldDescription>Loading tools…</FieldDescription>
           )}
           {!choice.allTools && choice.toolList.status === "loaded" && (
-            <div className="flex flex-col gap-1 pl-4">
+            <div className="flex flex-col gap-2 pl-6">
               {choice.toolList.tools.length === 0 && (
-                <p className="text-xs text-muted-foreground">
-                  This app has no tools.
-                </p>
+                <FieldDescription>This app has no tools.</FieldDescription>
               )}
               {choice.toolList.tools.map((tool) => (
-                <label
+                <Field
                   key={tool.name}
-                  className="flex items-center gap-2"
+                  orientation="horizontal"
                   title={tool.description}
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={choice.tools.includes(tool.name)}
-                    onChange={(e) => toggleTool(tool.name, e.target.checked)}
+                    onCheckedChange={(on) => toggleTool(tool.name, on)}
                   />
-                  {tool.name}
-                </label>
+                  <FieldLabel className="font-normal">{tool.name}</FieldLabel>
+                </Field>
               ))}
             </div>
           )}
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
+          <Field orientation="horizontal">
+            <Checkbox
               checked={choice.resources}
-              onChange={(e) => onChange({ resources: e.target.checked })}
+              onCheckedChange={(resources) => onChange({ resources })}
             />
-            Resources
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
+            <FieldLabel className="font-normal">Resources</FieldLabel>
+          </Field>
+          <Field orientation="horizontal">
+            <Checkbox
               checked={choice.prompts}
-              onChange={(e) => onChange({ prompts: e.target.checked })}
+              onCheckedChange={(prompts) => onChange({ prompts })}
             />
-            Prompts
-          </label>
+            <FieldLabel className="font-normal">Prompts</FieldLabel>
+          </Field>
         </div>
       )}
-    </fieldset>
+    </FieldSet>
   );
 }
