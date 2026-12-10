@@ -14,6 +14,10 @@ import (
 // a group session.
 const authorizerClaim = "authorizer"
 
+// clientIDClaim is the access token claim naming the client the token was
+// issued to (RFC 9068 section 2.2).
+const clientIDClaim = "client_id"
+
 // session is the single fosite.Session implementation used by every grant type
 // Habitat's OAuth server supports: authorization code, refresh token, and
 // RFC 7523 (JWT bearer).
@@ -67,7 +71,12 @@ func (s *session) GetJWTClaims() jwt.JWTClaimsContainer {
 		Audience:  slices.Clone(s.Audience),
 	}
 	if s.Authorizer != "" {
-		claims.Extra = map[string]any{authorizerClaim: s.Authorizer}
+		claims.Add(authorizerClaim, s.Authorizer)
+	}
+	if s.ClientID != "" {
+		// RFC 9068's client_id claim, which fosite's stateless introspection
+		// reads back as the request's client.
+		claims.Add(clientIDClaim, s.ClientID)
 	}
 	return claims
 }

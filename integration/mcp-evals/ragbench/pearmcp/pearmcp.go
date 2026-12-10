@@ -32,6 +32,7 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/mcpsearch"
 	"github.com/habitat-network/habitat/internal/mcpserver"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 const (
@@ -197,16 +198,24 @@ func (c *connectedServers) Downstream(
 	return &mcpgateway.Downstream{URL: url}, nil
 }
 
-// staticToken accepts Token as Caller's.
+// staticToken accepts Token as Caller's, bound to Org and granted every
+// connected server.
 type staticToken struct{}
 
 var _ mcpserver.TokenVerifier = staticToken{}
 
-func (staticToken) VerifyToken(_ context.Context, token string) (authn.Caller, error) {
+func (staticToken) VerifyMCPToken(_ context.Context, token string) (authn.MCPSession, error) {
 	if token != Token {
-		return nil, authn.ErrInvalidToken
+		return authn.MCPSession{}, authn.ErrInvalidToken
 	}
-	return authn.Account{DID: Caller}, nil
+	raws := []string{"mcp_tool:*", "mcp_res:*", "mcp_prompt:*"}
+	return authn.MCPSession{
+		Caller: authn.Account{DID: Caller},
+		Actor:  Caller,
+		Org:    Org,
+		Grant:  scope.GrantedMCP(raws),
+		Scopes: raws,
+	}, nil
 }
 
 // directory resolves Org, the only identity the server looks up.

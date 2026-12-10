@@ -18,6 +18,7 @@ import (
 
 	habitat_err "github.com/habitat-network/habitat/internal/error"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -384,15 +385,19 @@ func mergeConnectedToolsMiddleware(
 			if !ok {
 				return result, nil
 			}
-			extra := req.GetExtra()
-			if extra == nil || extra.TokenInfo == nil || extra.TokenInfo.UserID == "" {
+			// The session is read per request: the token, and so the grant,
+			// may change within one MCP session.
+			session, err := sessionOf(req)
+			if err != nil {
 				return result, nil
 			}
 
-			caller := syntax.DID(extra.TokenInfo.UserID)
-			servers := listConnectedServers(ctx, connectedServers, caller, org)
-			for i, tools := range listToolsForServers(ctx, connectedServers, caller, servers) {
+			servers := listConnectedServers(ctx, connectedServers, session.Actor, org)
+			for i, tools := range listToolsForServers(ctx, connectedServers, session.Actor, servers) {
 				for _, tool := range tools {
+					if !session.Grant.AllowsTool(scope.MCPServerName(servers[i].Name), tool.Name) {
+						continue
+					}
 					namespaced := *tool
 					namespaced.Name = namespaceTool(string(servers[i].Name), tool.Name)
 					namespaced.OutputSchema = validOutputSchema(tool.OutputSchema)

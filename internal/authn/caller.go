@@ -259,6 +259,13 @@ func (a *Access) Account(did syntax.DID, scopes scope.Set) Account {
 	return Account{DID: did, Scopes: scopes, access: a}
 }
 
+// ScopedAccount returns the caller of did's own OAuth session carrying
+// scopes, held to those scopes whether or not [EnforceAccountScopes] is set,
+// as every session on the MCP endpoint is.
+func (a *Access) ScopedAccount(did syntax.DID, scopes scope.Set) Account {
+	return Account{DID: did, Scopes: scopes, access: a, scopesEnforced: true}
+}
+
 // GroupSession returns the caller of group's OAuth session, carrying scopes,
 // that the member authorizer authorized.
 func (a *Access) GroupSession(group, authorizer syntax.DID, scopes scope.Set) GroupSession {

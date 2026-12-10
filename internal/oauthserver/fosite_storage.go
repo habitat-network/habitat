@@ -330,6 +330,24 @@ func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 	return &client{metadata}, nil
 }
 
+// isRegisteredClient reports whether id names a client registered through
+// RFC 7591 dynamic client registration (an MCP client). The empty ID names
+// none.
+func (s *store) isRegisteredClient(ctx context.Context, id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	var n int64
+	err := s.db.WithContext(ctx).
+		Model(&RegisteredClient{}).
+		Where("client_id = ?", id).
+		Count(&n).Error
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // createRegisteredClient persists a client registered through RFC 7591
 // dynamic client registration.
 func (s *store) createRegisteredClient(ctx context.Context, c *RegisteredClient) error {

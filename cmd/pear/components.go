@@ -366,9 +366,13 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		permStore,
 		enforcer,
 	)
+	access := authn.NewAccess(enforcer, permStore, groups)
+	// The MCP endpoint's sessions answer against the same access rules as
+	// XRPC callers.
+	oauthserver.WithAccess(access)(oauthServer)
 	// Handlers move from the validator to the authenticator group by group.
 	authenticator := authn.NewAuthenticator(
-		authn.NewAccess(enforcer, permStore, groups),
+		access,
 		oauthServer,
 		serviceAuth,
 		spaceCredential,

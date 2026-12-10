@@ -25,6 +25,9 @@ type Account struct {
 	Scopes scope.Set
 
 	access *Access
+	// scopesEnforced holds the account to Scopes even when its access does
+	// not enforce account scopes (see [Access.ScopedAccount]).
+	scopesEnforced bool
 }
 
 var _ Caller = Account{}
@@ -46,7 +49,7 @@ func (c Account) spanAttributes() []attribute.KeyValue {
 
 // scoped denies when token scopes are enforced and allowed is false.
 func (c Account) scoped(access *Access, allowed bool, what string) error {
-	if access.accountScopes && !allowed {
+	if (access.accountScopes || c.scopesEnforced) && !allowed {
 		return denied("the token's scopes do not cover %s", what)
 	}
 	return nil

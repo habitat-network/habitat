@@ -27,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -163,6 +164,10 @@ type OAuthServer struct {
 	// connectedServers lists members' connected MCP servers for an MCP
 	// client's consent; nil when there are none (see WithConnectedServers).
 	connectedServers ConnectedServers
+
+	// access binds the callers VerifyMCPToken returns to this host's access
+	// rules; without it they deny everything (see WithAccess).
+	access *authn.Access
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -1025,13 +1030,13 @@ func (o *OAuthServer) Validate(
 // token and names who it identifies, a person's own session or a group's
 // session with the member who authorized it. It writes no response.
 func (o *OAuthServer) Authenticate(r *http.Request) (authn.Caller, error) {
-	return o.VerifyToken(r.Context(), tokenFromRequest(r))
+	return o.verifyToken(r.Context(), tokenFromRequest(r))
 }
 
-// VerifyToken verifies an access token presented outside an XRPC request,
-// as the MCP endpoint's bearer tokens are, and names who it identifies as
-// [OAuthServer.Authenticate] does.
-func (o *OAuthServer) VerifyToken(ctx context.Context, token string) (authn.Caller, error) {
+// verifyToken verifies an access token and names who it identifies, for
+// [OAuthServer.Authenticate]. The MCP endpoint uses
+// [OAuthServer.VerifyMCPToken] instead.
+func (o *OAuthServer) verifyToken(ctx context.Context, token string) (authn.Caller, error) {
 	cred, _, err := o.ValidateRaw(ctx, token)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", authn.ErrInvalidToken, err)
@@ -1047,6 +1052,71 @@ func (o *OAuthServer) VerifyToken(ctx context.Context, token string) (authn.Call
 		DID:    cred.Subject,
 		Scopes: scope.Granted(cred.Scopes, cred.Subject),
 	}, nil
+}
+
+// WithAccess sets the access rules the callers of VerifyMCPToken's sessions
+// are checked against: the same [authn.Access] the XRPC authenticator binds
+// its callers to.
+func WithAccess(access *authn.Access) utils.Opt[OAuthServer] {
+	return func(o *OAuthServer) { o.access = access }
+}
+
+// VerifyMCPToken verifies an access token presented to an org's MCP endpoint
+// and returns its session:
+//
+//   - a token issued to an MCP client is bound to the org of its audience and
+//     acts as its subject;
+//   - a group session is bound to its group and uses the connected servers of
+//     the member who authorized it;
+//   - a person's own session from any other client is bound to no org.
+//
+// Every session's caller is held to the token's scopes. A token that fails
+// verification, and one issued to an MCP client with no org audience (from a
+// grant made before tokens were bound to an org), returns an error wrapping
+// [authn.ErrInvalidToken], so the client authorizes afresh.
+func (o *OAuthServer) VerifyMCPToken(ctx context.Context, token string) (authn.MCPSession, error) {
+	cred, clientID, err := o.introspect(ctx, token)
+	if err != nil {
+		return authn.MCPSession{}, fmt.Errorf("%w: %w", authn.ErrInvalidToken, err)
+	}
+	return o.mcpSession(ctx, cred, clientID)
+}
+
+// mcpSession is the MCP session of cred, a verified access token issued to
+// clientID.
+func (o *OAuthServer) mcpSession(
+	ctx context.Context, cred *authn.CredentialInfo, clientID string,
+) (authn.MCPSession, error) {
+	scopes := scope.Granted(cred.Scopes, cred.Subject)
+	session := authn.MCPSession{
+		Actor:  cred.Subject,
+		Grant:  scope.GrantedMCP(cred.Scopes),
+		Scopes: cred.Scopes,
+	}
+	if org, err := o.mcpOrgOf(cred.Audience); err == nil {
+		session.Org = org
+		session.Caller = o.access.ScopedAccount(cred.Subject, scopes)
+		return session, nil
+	}
+	if cred.Authorizer != "" {
+		session.Actor = cred.Authorizer
+		session.Org = cred.Subject
+		session.Caller = o.access.GroupSession(cred.Subject, cred.Authorizer, scopes)
+		return session, nil
+	}
+	// Only a client registered through MCP dynamic registration is granted an
+	// org audience, so one of its tokens without one predates org binding.
+	registered, err := o.storage.isRegisteredClient(ctx, clientID)
+	if err != nil {
+		return authn.MCPSession{}, fmt.Errorf("look up the token's client: %w", err)
+	}
+	if registered {
+		return authn.MCPSession{}, fmt.Errorf(
+			"%w: the MCP client's token is bound to no org", authn.ErrInvalidToken,
+		)
+	}
+	session.Caller = o.access.ScopedAccount(cred.Subject, scopes)
+	return session, nil
 }
 
 func tokenFromRequest(r *http.Request) string {
@@ -1065,6 +1135,22 @@ func (o *OAuthServer) ValidateRaw(
 	token string,
 	scopes ...string,
 ) (*authn.CredentialInfo, bool, error) {
+	credInfo, _, err := o.introspect(ctx, token, scopes...)
+	if err != nil {
+		return nil, false, err
+	}
+	return credInfo, true, nil
+}
+
+// introspect verifies token, holding scopes, and returns what it grants and
+// the ID of the client it was issued to, empty for a token that names none
+// (one issued through the JWT bearer grant, or before tokens named their
+// client).
+func (o *OAuthServer) introspect(
+	ctx context.Context,
+	token string,
+	scopes ...string,
+) (*authn.CredentialInfo, string, error) {
 	_, ar, err := o.provider.IntrospectToken(
 		ctx,
 		token,
@@ -1073,23 +1159,23 @@ func (o *OAuthServer) ValidateRaw(
 		scopes...,
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("invalid or expired token: %w", err)
+		return nil, "", fmt.Errorf("invalid or expired token: %w", err)
 	}
 	// Get the DID from the session subject (stored in JWT)
 	session := ar.GetSession().(*oauth2.JWTSession)
 	if session.JWTClaims == nil {
-		return nil, false, fmt.Errorf("JWT claims not found")
+		return nil, "", fmt.Errorf("JWT claims not found")
 	}
 
 	did := session.JWTClaims.Subject
 	if did == "" {
-		return nil, false, fmt.Errorf("DID not found in JWT")
+		return nil, "", fmt.Errorf("DID not found in JWT")
 	}
 
 	authorizer, _ := session.JWTClaims.Extra[authorizerClaim].(string)
 	audience, err := tokenAudience(token)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	credInfo := &authn.CredentialInfo{
 		Subject:    syntax.DID(did),
@@ -1099,8 +1185,11 @@ func (o *OAuthServer) ValidateRaw(
 		Audience:   audience,
 		Authorizer: syntax.DID(authorizer),
 	}
-
-	return credInfo, true, nil
+	var clientID string
+	if client := ar.GetClient(); client != nil {
+		clientID = client.GetID()
+	}
+	return credInfo, clientID, nil
 }
 
 // tokenAudience reads the "aud" claim of an access token fosite already

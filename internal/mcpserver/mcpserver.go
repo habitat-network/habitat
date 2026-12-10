@@ -7,6 +7,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -176,8 +177,8 @@ func New(
 		if err != nil {
 			return nil
 		}
-		// Resolved here, after the bearer check, so unauthenticated requests
-		// can't trigger directory lookups.
+		// Resolved after the bearer check (see boundToOrg), so unauthenticated
+		// requests can't trigger directory lookups.
 		ident, err := dir.Lookup(r.Context(), orgID)
 		if err != nil {
 			slog.WarnContext(r.Context(), "mcp: resolving org", "org", orgID.String(), "err", err)
@@ -201,12 +202,14 @@ func New(
 
 	// The resource metadata URL a 401 points clients at is per org, so the
 	// bearer middleware is built per request.
+	verifier := verifyToken(tokens)
 	authed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		org, err := orgFromPath(r.URL.Path, Path)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
+		metadataURL := origin + ProtectedResourceMetadataPath + "/" + org.String()
 		// atproto OAuth clients present their access token under the DPoP
 		// scheme, which the go-sdk's bearer middleware rejects. The token is
 		// validated the same way under either scheme (see verifyToken), so
@@ -216,16 +219,71 @@ func New(
 			r = r.Clone(r.Context())
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
-		auth.RequireBearerToken(verifyToken(tokens), &auth.RequireBearerTokenOptions{
-			ResourceMetadataURL: origin + ProtectedResourceMetadataPath + "/" + org.String(),
-			// VerifyToken already enforces token expiry (via fosite's
+		// The token is verified once, here, so a token that verifies but may
+		// not use the endpoint is answered 403, which the go-sdk's middleware
+		// can't; that middleware then only carries the result into the
+		// request's context, and answers a missing or invalid token with a 401
+		// pointing at the org's metadata.
+		var info *auth.TokenInfo
+		var verifyErr error
+		// Parsed as the go-sdk's middleware parses it, so both see one token.
+		if fields := strings.Fields(r.Header.Get("Authorization")); len(fields) == 2 &&
+			strings.EqualFold(fields[0], "Bearer") {
+			info, verifyErr = verifier(r.Context(), fields[1], r)
+		}
+		if errors.Is(verifyErr, authn.ErrDenied) {
+			slog.WarnContext(r.Context(), "mcp: token denied", "err", verifyErr)
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(
+				"Bearer error=%q, resource_metadata=%q", "insufficient_scope", metadataURL,
+			))
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		verified := func(context.Context, string, *http.Request) (*auth.TokenInfo, error) {
+			return info, verifyErr
+		}
+		auth.RequireBearerToken(verified, &auth.RequireBearerTokenOptions{
+			ResourceMetadataURL: metadataURL,
+			// VerifyMCPToken already enforces token expiry (via fosite's
 			// IntrospectToken) before naming a caller, so there is no separate
 			// expiration for this middleware to re-check.
 			AllowMissingExpiration: true,
-		})(streamable).ServeHTTP(w, r)
+		})(boundToOrg(dir, org, metadataURL, streamable)).ServeHTTP(w, r)
 	})
 
 	return &Server{origin: origin, authServer: authServer, handler: authed}
+}
+
+// boundToOrg serves next only to a session bound to org, the org of the
+// request's path, or bound to none. Any other session is refused with a 401
+// pointing at org's metadata, so its client authorizes afresh for org. It
+// resolves org, so it runs after the bearer check: unauthenticated requests
+// can't trigger directory lookups.
+func boundToOrg(
+	dir identity.Directory, org syntax.AtIdentifier, metadataURL string, next http.Handler,
+) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		session, err := ctxSession(ctx)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		ident, err := dir.Lookup(ctx, org)
+		if err != nil {
+			slog.WarnContext(ctx, "mcp: resolving org", "org", org.String(), "err", err)
+			http.NotFound(w, r)
+			return
+		}
+		if session.Org != "" && session.Org != ident.DID {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(
+				"Bearer error=%q, resource_metadata=%q", "invalid_token", metadataURL,
+			))
+			http.Error(w, "the token is for another org's endpoint", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Handler serves the per-org MCP endpoints. Mount it at the prefix Path.
@@ -251,24 +309,36 @@ func (s *Server) ProtectedResourceMetadataHandler() http.Handler {
 }
 
 // TokenVerifier verifies a bearer token presented to the MCP endpoint and
-// names who it identifies (in production, *oauthserver.OAuthServer).
+// names who it identifies, which org it is bound to and what it grants (in
+// production, *oauthserver.OAuthServer).
+//
+// A token that fails verification returns an error wrapping
+// [authn.ErrInvalidCredential] (HTTP 401); one that verifies but may not use
+// the endpoint at all, an error wrapping [authn.ErrDenied] (HTTP 403).
 type TokenVerifier interface {
-	VerifyToken(ctx context.Context, token string) (authn.Caller, error)
+	VerifyMCPToken(ctx context.Context, token string) (authn.MCPSession, error)
 }
 
 // verifyToken adapts a TokenVerifier to the go-sdk's auth.TokenVerifier
-// shape. The MCP endpoint acts as the account the token identifies.
+// shape. The session rides along in the TokenInfo, where sessionOf and
+// ctxSession read it; UserID is its actor, so go-sdk keeps an MCP session to
+// the account that opened it.
 func verifyToken(tokens TokenVerifier) auth.TokenVerifier {
 	return func(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
-		caller, err := tokens.VerifyToken(ctx, token)
-		if err != nil {
+		session, err := tokens.VerifyMCPToken(ctx, token)
+		switch {
+		case errors.Is(err, authn.ErrInvalidCredential):
 			slog.WarnContext(ctx, "mcp: invalid token", "err", err)
 			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
+		case err != nil:
+			return nil, err
+		case session.Actor == "":
+			return nil, fmt.Errorf("%w: token names no account", auth.ErrInvalidToken)
 		}
-		subject, ok := caller.Subject()
-		if !ok {
-			return nil, auth.ErrInvalidToken
-		}
-		return &auth.TokenInfo{UserID: subject.String()}, nil
+		return &auth.TokenInfo{
+			UserID: session.Actor.String(),
+			Scopes: session.Scopes,
+			Extra:  map[string]any{sessionExtraKey: session},
+		}, nil
 	}
 }

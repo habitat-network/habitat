@@ -32,15 +32,28 @@ import (
 )
 
 // fakeTokens is a TokenVerifier fake standing in for
-// oauthserver.OAuthServer: a token verifies as the account whose DID equals
-// the token string itself, and any other token (including empty) is invalid.
-type fakeTokens struct{}
+// oauthserver.OAuthServer. A token in sessions verifies as its session; one
+// in invalid, "invalid" or the empty token is invalid; one in denied is
+// denied; and any other token verifies as the personal session of the
+// account whose DID is the token string itself, granted every connected
+// server and bound to no org.
+type fakeTokens struct {
+	sessions map[string]authn.MCPSession
+	invalid  []string
+	denied   []string
+}
 
-func (fakeTokens) VerifyToken(_ context.Context, token string) (authn.Caller, error) {
-	if token == "" || token == "invalid" {
-		return nil, authn.ErrInvalidToken
+func (f fakeTokens) VerifyMCPToken(_ context.Context, token string) (authn.MCPSession, error) {
+	if s, ok := f.sessions[token]; ok {
+		return s, nil
 	}
-	return authn.Account{DID: syntax.DID(token)}, nil
+	if token == "" || token == "invalid" || slices.Contains(f.invalid, token) {
+		return authn.MCPSession{}, authn.ErrInvalidToken
+	}
+	if slices.Contains(f.denied, token) {
+		return authn.MCPSession{}, fmt.Errorf("%w: test denial", authn.ErrDenied)
+	}
+	return boundSession(syntax.DID(token), "", "mcp_tool:*", "mcp_res:*", "mcp_prompt:*"), nil
 }
 
 // bearerTransport adds a static bearer token to every outgoing request, so
