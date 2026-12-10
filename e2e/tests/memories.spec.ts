@@ -60,7 +60,9 @@ test("nora creates a group with omar and pia in it", async ({ accounts }) => {
   }
 
   await nora.app.openGroup(group.did, "members");
-  await expect(nora.page.getByText("3 in")).toBeVisible({ timeout: 15_000 });
+  await expect(nora.page.getByText(/^3 (members? )?in /)).toBeVisible({
+    timeout: 15_000,
+  });
   await nora.app.expectClean();
 });
 

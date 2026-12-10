@@ -98,7 +98,9 @@ test("a taken handle keeps dave on the form", async ({ accounts }) => {
 test("the roster lists dave", async ({ accounts }) => {
   const dave = await accounts.as("dave");
   await dave.app.openGroup(group.did, "members");
-  await expect(dave.page.getByText("1 in")).toBeVisible({ timeout: 10_000 });
+  await expect(dave.page.getByText(/^1 (members? )?in /)).toBeVisible({
+    timeout: 10_000,
+  });
   const row = dave.page.getByRole("row", { name: /dave/i });
   await expect(row).toContainText("(you)");
   await expect(row).toContainText(/admin/i);
@@ -127,7 +129,7 @@ test("erin sees the invite and accepts it", async ({ accounts }) => {
 
   // The invite is no longer pending, and erin is on the roster.
   await dave.app.openGroup(group.did, "members");
-  await expect(dave.page.getByText("2 in")).toBeVisible();
+  await expect(dave.page.getByText(/^2 (members? )?in /)).toBeVisible();
   await dave.page.getByRole("tab", { name: /Invites/ }).click();
   await expect(dave.page.getByText("No pending invites")).toBeVisible();
   await dave.app.expectClean();
