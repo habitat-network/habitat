@@ -158,7 +158,12 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// Be careful about where this is passed, because only privileged services that are doing auth
 	// should be able to fallback to the hive directory implementation
 	defaultDir := habitat_identity.NewTestDirectory(
-		habitat_identity.NewDirectory(cmd.String(fPlcURL)), hostKey, domain,
+		habitat_identity.NewDirectory(
+			habitat_identity.WithPLCURL(cmd.String(fPlcURL)),
+			habitat_identity.WithHTTPClient(outboundClient),
+		),
+		hostKey,
+		domain,
 	)
 	// hive is the base directory (tried first) since it resolves DIDs under our
 	// own domain locally; falling back to defaultDir's network resolution first

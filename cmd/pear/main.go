@@ -184,7 +184,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 
 	idServer, err := habitat_identity.NewServer(
 		app.Hive, app.Authenticator, app.PDSForwarding, app.Domain, app.HostKey,
-		habitat_identity.NewDirectory(cmd.String(fPlcURL)),
+		app.DefaultDir,
 		habitat_identity.WithEmailResolver(app.EmailResolver),
 	)
 	if err != nil {
