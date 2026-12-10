@@ -90,3 +90,26 @@ func TestResolverBackendTruncatesLongSnippets(t *testing.T) {
 	require.Equal(t, maxSnippetRunes, len([]rune(results[0].Snippet)))
 	require.True(t, strings.HasSuffix(results[0].Snippet, "…"))
 }
+
+func TestRegistrySearchToolNamesEachBackendsTool(t *testing.T) {
+	ctx := t.Context()
+	servers := newFakeConnectedServers()
+	url := newFakeSearchServer(t, "a", nil)
+	servers.connect("alpha", url)
+	registry := NewRegistry(testProvider("a-search", url, "search"))
+
+	backends, err := NewResolver(servers, registry).Backends(ctx, testCaller, testOrg)
+	require.NoError(t, err)
+	require.Len(t, backends, 1)
+	server, tool, ok := registry.SearchTool(backends[0].ID())
+	require.True(t, ok)
+	require.Equal(t, mcpgateway.ServerName("alpha"), server)
+	require.Equal(t, "search", tool)
+
+	for _, id := range []fedsearch.BackendID{
+		"records", "mcp:alpha/unknown", "mcp:alpha", "mcp:/a-search", "other:alpha/a-search",
+	} {
+		_, _, ok := registry.SearchTool(id)
+		require.False(t, ok, id)
+	}
+}

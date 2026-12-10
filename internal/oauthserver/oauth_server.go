@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -158,6 +160,14 @@ type OAuthServer struct {
 	// loginHint remembers who last signed in, so a later authorize request
 	// without a login hint can skip the handle prompt (see HandleAuthorize).
 	loginHint *loginHintCookie
+
+	// connectedServers lists members' connected MCP servers for an MCP
+	// client's consent; nil when there are none (see WithConnectedServers).
+	connectedServers ConnectedServers
+
+	// access binds the callers VerifyMCPToken returns to this host's access
+	// rules; without it they deny everything (see WithAccess).
+	access *authn.Access
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -227,7 +237,9 @@ func NewOAuthServer(
 	strategy := compose.NewOAuth2JWTStrategy(func(ctx context.Context) (any, error) {
 		return privateKey, nil
 	}, oauth2.NewHMACSHAStrategy(&hmac.HMACStrategy{Config: config}, config), config)
-	storage, err := newStore(db, approvedJwtBearerClients, clientmetadata.NewResolver(), kv)
+	storage, err := newStore(
+		db, approvedJwtBearerClients, clientmetadata.NewResolver(), kv, issuer+MCPResourcePath,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create storage: %w", err)
 	}
@@ -639,15 +651,18 @@ func (o *OAuthServer) continueToConsent(
 	proof loginProof,
 ) {
 	// Nothing for the user to approve: finish the flow immediately instead of
-	// bouncing through the consent page.
-	if len(requester.GetRequestedScopes()) == 0 {
+	// bouncing through the consent page. An MCP client always asks for nothing
+	// but chooses its connected servers there.
+	_, isMCP := requester.GetClient().(*dynamicClient)
+	if len(requester.GetRequestedScopes()) == 0 && !isMCP {
 		if err := cookie.Save(r, w); err != nil {
 			o.metrics.callbackErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
 			return
 		}
 		o.finishAuthorize(
-			ctx, w, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+			ctx, w, requestKey, requester, proof.Authorizer,
+			o.issuerFor(requester.GetClient()), nil,
 		)
 		return
 	}
@@ -767,6 +782,47 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	o.provider.WriteAccessResponse(ctx, w, req, resp)
 }
 
+// pendingConsent is the authorization request a consent call acts on, and
+// the sign-in that proved who may approve it.
+type pendingConsent struct {
+	requestKey string
+	requester  fosite.AuthorizeRequester
+	proof      loginProof
+}
+
+// loadPendingConsent finds the authorization request the request-key and
+// login-proof cookies name, checking the sign-in still matches it. Otherwise
+// it writes the error and returns false.
+func (o *OAuthServer) loadPendingConsent(
+	w http.ResponseWriter, r *http.Request,
+) (pendingConsent, bool) {
+	ctx := r.Context()
+	session, err := o.sessionStore.Get(r, sessionName)
+	if err != nil {
+		o.metrics.callbackErr(ctx, err, "get_cookie")
+		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
+		return pendingConsent{}, false
+	}
+	requestKey, _ := session.Values[requestKeyCookie].(string)
+	raw, _ := session.Values[loginProofCookie].(string)
+	var proof loginProof
+	if json.Unmarshal([]byte(raw), &proof) != nil || proof.RequestKey != requestKey ||
+		proof.Subject == "" {
+		httpx.WriteUnauthorized(ctx, w, "complete sign-in before approving access", nil)
+		return pendingConsent{}, false
+	}
+	requester, err := o.storage.GetPARSession(ctx, requestKey)
+	if err != nil || requester.GetSession().GetSubject() != proof.Subject.String() {
+		httpx.WriteInvalidRequest(ctx, w, "login no longer matches the authorization request", nil)
+		return pendingConsent{}, false
+	}
+	if proof.Authorizer != "" &&
+		!o.requireGroupAuthorizer(ctx, w, proof.Subject, proof.Authorizer) {
+		return pendingConsent{}, false
+	}
+	return pendingConsent{requestKey: requestKey, requester: requester, proof: proof}, true
+}
+
 // HandleConsent serves the pending authorization request's details on GET
 // and processes the user's approval of the requested OAuth scopes on POST.
 // Both retrieve the stored authorization request via the request_key held in
@@ -775,6 +831,11 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 //  1. Grants all requested scopes
 //  2. Creates and writes the OAuth authorization response, redirecting the
 //     user agent back to the client application with an authorization code.
+//
+// For an MCP client, the GET also names the org and lists the user's
+// connected servers there, and the POST carries the mcp_* scopes the user
+// chose as repeated "scope" form fields (see chosenMCPScopes); none chosen
+// grants none.
 func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
@@ -783,39 +844,22 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := o.sessionStore.Get(r, sessionName)
-	if err != nil {
-		o.metrics.callbackErr(ctx, err, "get_cookie")
-		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
+	pending, ok := o.loadPendingConsent(w, r)
+	if !ok {
 		return
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
-	raw, _ := session.Values[loginProofCookie].(string)
-	var proof loginProof
-	if json.Unmarshal([]byte(raw), &proof) != nil || proof.RequestKey != requestKey ||
-		proof.Subject == "" {
-		httpx.WriteUnauthorized(ctx, w, "complete sign-in before approving access", nil)
-		return
-	}
-	requester, err := o.storage.GetPARSession(ctx, requestKey)
-	if err != nil || requester.GetSession().GetSubject() != proof.Subject.String() {
-		httpx.WriteInvalidRequest(ctx, w, "login no longer matches the authorization request", nil)
-		return
-	}
-	if proof.Authorizer != "" &&
-		!o.requireGroupAuthorizer(ctx, w, proof.Subject, proof.Authorizer) {
-		return
-	}
+	requester, proof := pending.requester, pending.proof
 	scopes, ok := o.grantableScopes(
 		ctx, w, proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
 	)
 	if !ok {
 		return
 	}
+	_, isMCP := requester.GetClient().(*dynamicClient)
 	if r.Method == http.MethodGet {
 		c, _ := requester.GetClient().(clientDisplay)
 		described, spaceTypes := scope.Describe(scopes)
-		httpx.WriteJSON(ctx, w, http.StatusOK, map[string]any{
+		body := map[string]any{
 			"scopes":     scopes,
 			"described":  described,
 			"spaceTypes": spaceTypes,
@@ -825,18 +869,47 @@ func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
 			"logoUri":    c.logoURI(),
 			"tosUri":     c.tosURI(),
 			"policyUri":  c.policyURI(),
-		})
-
+		}
+		if isMCP {
+			details, err := o.mcpConsentDetails(ctx, pending)
+			if err != nil {
+				httpx.WriteServerError(ctx, w, err)
+				return
+			}
+			maps.Copy(body, details)
+		}
+		httpx.WriteJSON(ctx, w, http.StatusOK, body)
 		return
 	}
+	var chosen []string
+	if isMCP {
+		if err := r.ParseForm(); err != nil {
+			httpx.WriteInvalidRequest(ctx, w, "invalid consent form", err)
+			return
+		}
+		var err error
+		chosen, err = o.chosenMCPScopes(ctx, pending, r.PostForm["scope"])
+		if errors.Is(err, errInvalidMCPConsent) {
+			httpx.WriteInvalidRequest(ctx, w, err.Error(), err)
+			return
+		}
+		if err != nil {
+			httpx.WriteServerError(ctx, w, err)
+			return
+		}
+	}
 	o.finishAuthorize(
-		ctx, w, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+		ctx, w, pending.requestKey, requester, proof.Authorizer,
+		o.issuerFor(requester.GetClient()), chosen,
 	)
 }
 
-// finishAuthorize grants the requester's requested scopes and writes the
-// fosite authorize response, redirecting the user agent back to the client
-// application with an authorization code. It deletes the underlying PAR
+// finishAuthorize grants the requester's requested scopes, or for an MCP
+// client the scopes of its org and the mcp_* scopes chosen at consent (see
+// mcpScopes) along with the org endpoint
+// HandleMCPAuthorize granted as the audience, and writes the fosite authorize
+// response, redirecting the user agent back to the client application with
+// an authorization code. It deletes the underlying PAR
 // session, since the authorization request is now complete. issuer is the
 // "iss" parameter added to the response (RFC 9207): the atproto endpoints
 // pass o.issuer, the MCP endpoints o.MCPIssuer().
@@ -847,6 +920,7 @@ func (o *OAuthServer) finishAuthorize(
 	requester fosite.AuthorizeRequester,
 	authorizer syntax.DID,
 	issuer string,
+	chosenMCP []string,
 ) {
 	scopes, ok := o.grantableScopes(
 		ctx, w, syntax.DID(requester.GetSession().GetSubject()), authorizer,
@@ -854,6 +928,17 @@ func (o *OAuthServer) finishAuthorize(
 	)
 	if !ok {
 		return
+	}
+	audience := []string(requester.GetGrantedAudience())
+	if _, ok := requester.GetClient().(*dynamicClient); ok {
+		// An MCP client's token is bound to the org its request named.
+		org, err := o.mcpOrgOf(audience)
+		if err != nil {
+			o.metrics.callbackErr(ctx, err, "mcp_org")
+			httpx.WriteServerError(ctx, w, fmt.Errorf("MCP request has no org: %w", err))
+			return
+		}
+		scopes = mcpScopes(org, chosenMCP)
 	}
 	if err := o.storage.DeletePARSession(ctx, requestKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "delete_request")
@@ -877,6 +962,7 @@ func (o *OAuthServer) finishAuthorize(
 		Authorizer: authorizer.String(),
 		ClientID:   requester.GetClient().GetID(),
 		Scopes:     scopes,
+		Audience:   audience,
 	})
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, fositeErrReason(err))
@@ -924,6 +1010,9 @@ func (o *OAuthServer) Validate(
 	ctx := r.Context()
 	token := tokenFromRequest(r)
 	credInfo, ok, err := o.ValidateRaw(ctx, token, scopes...)
+	if err == nil && ok {
+		err = o.refuseMCPAudience(credInfo)
+	}
 	if err != nil || !ok {
 		// TODO: we should delegate the response to o.provider.WriteIntrospectionError(ctx, err)
 		// Unfortunately that was returning a 200 http response, so we write our own error here.
@@ -944,14 +1033,17 @@ func (o *OAuthServer) Validate(
 // token and names who it identifies, a person's own session or a group's
 // session with the member who authorized it. It writes no response.
 func (o *OAuthServer) Authenticate(r *http.Request) (authn.Caller, error) {
-	return o.VerifyToken(r.Context(), tokenFromRequest(r))
+	return o.verifyToken(r.Context(), tokenFromRequest(r))
 }
 
-// VerifyToken verifies an access token presented outside an XRPC request,
-// as the MCP endpoint's bearer tokens are, and names who it identifies as
-// [OAuthServer.Authenticate] does.
-func (o *OAuthServer) VerifyToken(ctx context.Context, token string) (authn.Caller, error) {
+// verifyToken verifies an access token and names who it identifies, for
+// [OAuthServer.Authenticate]. The MCP endpoint uses
+// [OAuthServer.VerifyMCPToken] instead.
+func (o *OAuthServer) verifyToken(ctx context.Context, token string) (authn.Caller, error) {
 	cred, _, err := o.ValidateRaw(ctx, token)
+	if err == nil {
+		err = o.refuseMCPAudience(cred)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", authn.ErrInvalidToken, err)
 	}
@@ -966,6 +1058,95 @@ func (o *OAuthServer) VerifyToken(ctx context.Context, token string) (authn.Call
 		DID:    cred.Subject,
 		Scopes: scope.Granted(cred.Scopes, cred.Subject),
 	}, nil
+}
+
+// refuseMCPAudience returns an error if cred was issued to an MCP client, so
+// its audience is an org's MCP endpoint. Such a token is scoped to what its
+// holder chose at consent for that endpoint, and the XRPC API does not enforce
+// those per-server and per-tool grants (network.habitat.mcp.search, for one,
+// searches every connected server), so it is refused there.
+func (o *OAuthServer) refuseMCPAudience(cred *authn.CredentialInfo) error {
+	prefix := o.mcpResource() + "/"
+	for _, aud := range cred.Audience {
+		if strings.HasPrefix(aud, prefix) {
+			return errors.New("token is for the MCP endpoint, not the API")
+		}
+	}
+	return nil
+}
+
+// WithAccess sets the access rules the callers of VerifyMCPToken's sessions
+// are checked against: the same [authn.Access] the XRPC authenticator binds
+// its callers to.
+func WithAccess(access *authn.Access) utils.Opt[OAuthServer] {
+	return func(o *OAuthServer) { o.access = access }
+}
+
+// VerifyMCPToken verifies an access token presented to an org's MCP endpoint
+// and returns its session:
+//
+//   - a group session, from any client, is bound to its group and uses the
+//     connected servers of the member who authorized it; one issued to an MCP
+//     client must have its group as its audience's org;
+//   - any other token issued to an MCP client is bound to the org of its
+//     audience and acts as its subject;
+//   - a person's own session from any other client is bound to no org.
+//
+// Every session's caller is held to the token's scopes. A token that fails
+// verification, and one issued to an MCP client with no org audience (from a
+// grant made before tokens were bound to an org), returns an error wrapping
+// [authn.ErrInvalidToken], so the client authorizes afresh.
+func (o *OAuthServer) VerifyMCPToken(ctx context.Context, token string) (authn.MCPSession, error) {
+	cred, clientID, err := o.introspect(ctx, token)
+	if err != nil {
+		return authn.MCPSession{}, fmt.Errorf("%w: %w", authn.ErrInvalidToken, err)
+	}
+	return o.mcpSession(ctx, cred, clientID)
+}
+
+// mcpSession is the MCP session of cred, a verified access token issued to
+// clientID.
+func (o *OAuthServer) mcpSession(
+	ctx context.Context, cred *authn.CredentialInfo, clientID string,
+) (authn.MCPSession, error) {
+	scopes := scope.Granted(cred.Scopes, cred.Subject)
+	session := authn.MCPSession{
+		Actor:  cred.Subject,
+		Grant:  scope.GrantedMCP(cred.Scopes),
+		Scopes: cred.Scopes,
+	}
+	org, audienceErr := o.mcpOrgOf(cred.Audience)
+	if cred.Authorizer != "" {
+		// A group session, from any client, is bound to its group. An MCP
+		// client's must also have been granted for that group's endpoint.
+		if audienceErr == nil && org != cred.Subject {
+			return authn.MCPSession{}, fmt.Errorf(
+				"%w: the group session's audience names another org", authn.ErrInvalidToken,
+			)
+		}
+		session.Actor = cred.Authorizer
+		session.Org = cred.Subject
+		session.Caller = o.access.GroupSession(cred.Subject, cred.Authorizer, scopes)
+		return session, nil
+	}
+	if audienceErr == nil {
+		session.Org = org
+		session.Caller = o.access.ScopedAccount(cred.Subject, scopes)
+		return session, nil
+	}
+	// Only a client registered through MCP dynamic registration is granted an
+	// org audience, so one of its tokens without one predates org binding.
+	registered, err := o.storage.isRegisteredClient(ctx, clientID)
+	if err != nil {
+		return authn.MCPSession{}, fmt.Errorf("look up the token's client: %w", err)
+	}
+	if registered {
+		return authn.MCPSession{}, fmt.Errorf(
+			"%w: the MCP client's token is bound to no org", authn.ErrInvalidToken,
+		)
+	}
+	session.Caller = o.access.ScopedAccount(cred.Subject, scopes)
+	return session, nil
 }
 
 func tokenFromRequest(r *http.Request) string {
@@ -984,6 +1165,22 @@ func (o *OAuthServer) ValidateRaw(
 	token string,
 	scopes ...string,
 ) (*authn.CredentialInfo, bool, error) {
+	credInfo, _, err := o.introspect(ctx, token, scopes...)
+	if err != nil {
+		return nil, false, err
+	}
+	return credInfo, true, nil
+}
+
+// introspect verifies token, holding scopes, and returns what it grants and
+// the ID of the client it was issued to, empty for a token that names none
+// (one issued through the JWT bearer grant, or before tokens named their
+// client).
+func (o *OAuthServer) introspect(
+	ctx context.Context,
+	token string,
+	scopes ...string,
+) (*authn.CredentialInfo, string, error) {
 	_, ar, err := o.provider.IntrospectToken(
 		ctx,
 		token,
@@ -992,29 +1189,52 @@ func (o *OAuthServer) ValidateRaw(
 		scopes...,
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("invalid or expired token: %w", err)
+		return nil, "", fmt.Errorf("invalid or expired token: %w", err)
 	}
 	// Get the DID from the session subject (stored in JWT)
 	session := ar.GetSession().(*oauth2.JWTSession)
 	if session.JWTClaims == nil {
-		return nil, false, fmt.Errorf("JWT claims not found")
+		return nil, "", fmt.Errorf("JWT claims not found")
 	}
 
 	did := session.JWTClaims.Subject
 	if did == "" {
-		return nil, false, fmt.Errorf("DID not found in JWT")
+		return nil, "", fmt.Errorf("DID not found in JWT")
 	}
 
 	authorizer, _ := session.JWTClaims.Extra[authorizerClaim].(string)
+	audience, err := tokenAudience(token)
+	if err != nil {
+		return nil, "", err
+	}
 	credInfo := &authn.CredentialInfo{
 		Subject:    syntax.DID(did),
 		Method:     authn.ValidatorMethodOAuth,
 		ExpiresAt:  session.GetExpiresAt(fosite.AccessToken),
 		Scopes:     []string(ar.GetGrantedScopes()),
+		Audience:   audience,
 		Authorizer: syntax.DID(authorizer),
 	}
+	var clientID string
+	if client := ar.GetClient(); client != nil {
+		clientID = client.GetID()
+	}
+	return credInfo, clientID, nil
+}
 
-	return credInfo, true, nil
+// tokenAudience reads the "aud" claim of an access token fosite already
+// verified. fosite's own introspection loses it: JWTClaims.FromMapClaims only
+// reads a string or []string, and a decoded JSON array is neither.
+func tokenAudience(token string) ([]string, error) {
+	parsed, err := jwt.ParseSigned(token)
+	if err != nil {
+		return nil, fmt.Errorf("parse token: %w", err)
+	}
+	var claims jwt.Claims
+	if err := parsed.UnsafeClaimsWithoutVerification(&claims); err != nil {
+		return nil, fmt.Errorf("read token claims: %w", err)
+	}
+	return claims.Audience, nil
 }
 
 // HandleAuthServerMetadata serves the OAuth 2.0 Authorization Server Metadata

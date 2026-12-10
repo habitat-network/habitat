@@ -10,6 +10,7 @@ import {
   BookOpen,
   Boxes,
   CircleHelp,
+  Plug,
   ImageUp,
   Users,
   type LucideIcon,
@@ -31,6 +32,7 @@ const ICONS: Record<ScopeSection["kind"], LucideIcon> = {
   rpc: BadgeCheck,
   blob: ImageUp,
   repo: BookOpen,
+  mcp: Plug,
   other: CircleHelp,
 };
 
@@ -101,6 +103,7 @@ function SectionBody({
     !spaces.length &&
     !blobs.length &&
     !repos.length &&
+    !section.lines.length &&
     !section.raw.length;
 
   return (
@@ -164,6 +167,15 @@ function SectionBody({
                 <Nsid key={c} value={c === "*" ? "Any collection" : c} />
               ))}
               <Actions actions={actionsOf(p).filter((a) => a !== "read")} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {section.lines.length > 0 && (
+        <ul className="flex flex-col gap-0.5">
+          {section.lines.map((line) => (
+            <li key={line} className="text-sm">
+              {line}
             </li>
           ))}
         </ul>

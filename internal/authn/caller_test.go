@@ -613,6 +613,26 @@ func TestAccountScopesAreEnforcedOnlyWhenAsked(t *testing.T) {
 	)
 }
 
+// An MCP session's account is held to its token's scopes whether or not the
+// host enforces account scopes, and scopes still never widen the policy.
+func TestScopedAccountAlwaysEnforcesScopes(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	for _, q := range spaceQuestions(alice) {
+		require.NoError(
+			t, q.ask(ctx, h.access.ScopedAccount(alice, fullScopes(alice)), h.personal), q.name,
+		)
+		require.ErrorIs(
+			t, q.ask(ctx, h.access.ScopedAccount(alice, granted(alice, q.lacking...)), h.personal),
+			authn.ErrDenied, q.name,
+		)
+	}
+	require.ErrorIs(
+		t, h.access.ScopedAccount(outsider, fullScopes(outsider)).ReadSpace(ctx, h.personal),
+		authn.ErrDenied,
+	)
+}
+
 // TestDelegateRead checks who may be signed a delegation token, with which an
 // account asks a space's host for a credential. The host decides whether the
 // account reads the space, so the space need not exist here.

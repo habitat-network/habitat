@@ -116,6 +116,9 @@ type BackendStatus struct {
 // ID is the search's id.
 func (h *Search) ID() string { return h.st.ID }
 
+// Org is the org the search was started for.
+func (h *Search) Org() syntax.DID { return h.st.Org }
+
 // Next serves a page of one of the search's streams.
 //
 // It first waits, up to opts.Timeout: on the mixed stream, until a result is

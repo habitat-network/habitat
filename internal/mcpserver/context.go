@@ -6,16 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/search"
 )
 
@@ -103,7 +105,10 @@ type getContextOutput struct {
 type contextAgent struct {
 	org syntax.DID
 	// search may be nil, when nothing is searched.
-	search           *fedsearch.Service
+	search *fedsearch.Service
+	// searchTools names the tools behind search's connected-server backends.
+	// It is set whenever search is.
+	searchTools      SearchTools
 	connectedServers mcpgateway.ConnectedServers
 	selector         ToolSelector
 }
@@ -111,16 +116,15 @@ type contextAgent struct {
 func (a *contextAgent) handler() mcp.ToolHandlerFor[getContextInput, getContextOutput] {
 	return func(
 		ctx context.Context,
-		_ *mcp.CallToolRequest,
+		req *mcp.CallToolRequest,
 		input getContextInput,
 	) (*mcp.CallToolResult, getContextOutput, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, getContextOutput{}, fmt.Errorf("missing authenticated caller")
+		session, err := sessionAt(req, a.org)
+		if err != nil {
+			return nil, getContextOutput{}, err
 		}
-		caller := syntax.DID(tokenInfo.UserID)
 		if input.Cursor != nil {
-			out, err := a.page(ctx, caller, *input.Cursor)
+			out, err := a.page(ctx, session, *input.Cursor)
 			return nil, out, err
 		}
 		if input.Query == "" {
@@ -135,7 +139,7 @@ func (a *contextAgent) handler() mcp.ToolHandlerFor[getContextInput, getContextO
 				"max_tools must be between 0 and %d", maxSuggestedTools,
 			)
 		}
-		out, err := a.gather(ctx, caller, input.Query, maxTools)
+		out, err := a.gather(ctx, session, input.Query, maxTools)
 		return nil, out, err
 	}
 }
@@ -148,30 +152,93 @@ var errInvalidCursor = &jsonrpc.Error{
 }
 
 // page returns the page of a previous search that cursor points at, waiting
-// for a pending source as long as contextTimeout.
+// for a pending source as long as contextTimeout. The session's grant may
+// have narrowed since the search started, so what it no longer allows is
+// left out.
 func (a *contextAgent) page(
 	ctx context.Context,
-	caller syntax.DID,
+	session authn.MCPSession,
 	cursor string,
 ) (getContextOutput, error) {
 	if a.search == nil {
 		return getContextOutput{}, errInvalidCursor
 	}
-	page, err := a.search.Continue(ctx, caller, cursor, contextPageSize, contextTimeout)
+	c, err := fedsearch.DecodeCursor(cursor)
+	if err != nil {
+		return getContextOutput{}, errInvalidCursor
+	}
+	h, err := a.search.Get(ctx, c.Search, session.Actor)
+	if errors.Is(err, fedsearch.ErrNotFound) {
+		return getContextOutput{}, errInvalidCursor
+	}
+	if err != nil {
+		return getContextOutput{}, err
+	}
+	// A search is of the org it started at; another org's endpoint doesn't
+	// serve its pages, whose records that org's session may not read.
+	if h.Org() != session.Org {
+		return getContextOutput{}, errInvalidCursor
+	}
+	page, err := h.Next(ctx, fedsearch.NextOptions{
+		Backend: c.Backend, Offset: c.Offset, Limit: contextPageSize, Timeout: contextTimeout,
+	})
 	if errors.Is(err, fedsearch.ErrInvalidCursor) || errors.Is(err, fedsearch.ErrNotFound) {
 		return getContextOutput{}, errInvalidCursor
 	}
 	if err != nil {
 		return getContextOutput{}, err
 	}
+	keep, reads, err := contextSearch(ctx, session, a.searchTools)
+	if err != nil {
+		return getContextOutput{}, err
+	}
+	// The search ran under the grant its first request carried. This
+	// request's may read less of a space, so drop records it doesn't cover.
+	page.Results = slices.DeleteFunc(page.Results, func(r fedsearch.Result) bool {
+		return r.Kind == search.ResultKind && !readsRecord(ctx, reads, r)
+	})
 	out := getContextOutput{SuggestedTools: []suggestedTool{}}
-	fillFromPage(ctx, &out, page)
+	fillFromPage(ctx, &out, page, keep)
 	return out, nil
+}
+
+// readsRecord reports whether grant lets the session read the record r, a
+// Habitat record result. A result it can't read the space of is not readable.
+func readsRecord(ctx context.Context, grant *authn.ReadGrant, r fedsearch.Result) bool {
+	if grant == nil || grant.Limit == nil {
+		return false
+	}
+	var record search.RecordData
+	if err := json.Unmarshal(r.Data, &record); err != nil {
+		return false
+	}
+	access, err := grant.Limit.ReadAccess(ctx, record.Space)
+	return err == nil && access != scope.ReadNone
+}
+
+// contextSearch is what get_context searches for session: the backends its
+// grant allows (see searchFilter), and what Habitat's record search runs as,
+// the session's own caller rather than its actor's account. A session that may
+// not read across spaces at all searches no records.
+func contextSearch(
+	ctx context.Context, session authn.MCPSession, tools SearchTools,
+) (fedsearch.Filter, *authn.ReadGrant, error) {
+	keep := searchFilter(session, tools)
+	grant, err := session.Caller.Reads(ctx)
+	if errors.Is(err, authn.ErrDenied) {
+		return func(id fedsearch.BackendID) bool {
+			return id != search.BackendID && keep(id)
+		}, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("check what the session reads: %w", err)
+	}
+	return keep, &grant, nil
 }
 
 func (a *contextAgent) gather(
 	ctx context.Context,
-	caller syntax.DID,
+	session authn.MCPSession,
 	query string,
 	maxTools int,
 ) (getContextOutput, error) {
@@ -181,9 +248,16 @@ func (a *contextAgent) gather(
 		page    fedsearch.Page
 		pageErr error
 	)
+	keep := func(fedsearch.BackendID) bool { return false }
 	if a.search != nil {
+		q := fedsearch.Query{Text: query}
+		var err error
+		keep, q.Reads, err = contextSearch(ctx, session, a.searchTools)
+		if err != nil {
+			return getContextOutput{}, err
+		}
 		wg.Go(func() {
-			s, err := a.search.Start(ctx, caller, a.org, fedsearch.Query{Text: query})
+			s, err := a.search.Start(ctx, session.Actor, session.Org, q, keep)
 			if err != nil {
 				pageErr = err
 				return
@@ -195,7 +269,7 @@ func (a *contextAgent) gather(
 	}
 	if a.connectedServers != nil && maxTools > 0 {
 		wg.Go(func() {
-			tools, err := a.selectTools(ctx, caller, query, maxTools)
+			tools, err := a.selectTools(ctx, session, query, maxTools)
 			if err != nil {
 				slog.WarnContext(ctx, "mcp: get_context tool selection", "err", err)
 				out.Notes = append(out.Notes, "suggesting tools failed")
@@ -208,14 +282,17 @@ func (a *contextAgent) gather(
 	if pageErr != nil {
 		return getContextOutput{}, fmt.Errorf("search: %w", pageErr)
 	}
-	fillFromPage(ctx, &out, page)
+	fillFromPage(ctx, &out, page, keep)
 	return out, nil
 }
 
-// fillFromPage sets out's results, backends and next cursor from page.
-func fillFromPage(ctx context.Context, out *getContextOutput, page fedsearch.Page) {
+// fillFromPage sets out's results, backends and next cursor from page,
+// leaving out the results and backends keep drops.
+func fillFromPage(
+	ctx context.Context, out *getContextOutput, page fedsearch.Page, keep fedsearch.Filter,
+) {
 	for _, b := range page.Backends {
-		if b.Status == fedsearch.StatusOK {
+		if b.Status == fedsearch.StatusOK || !keep(b.ID) {
 			continue
 		}
 		cb := contextBackend{Name: b.Name, Status: string(b.Status)}
@@ -224,40 +301,46 @@ func fillFromPage(ctx context.Context, out *getContextOutput, page fedsearch.Pag
 		}
 		out.Backends = append(out.Backends, cb)
 	}
-	out.Results = make([]contextResult, len(page.Results))
-	for i, r := range page.Results {
-		out.Results[i] = contextResult{
+	out.Results = make([]contextResult, 0, len(page.Results))
+	for _, r := range page.Results {
+		if !keep(r.Backend) {
+			continue
+		}
+		result := contextResult{
 			Source: string(r.Backend), Kind: string(r.Kind),
 			Title: r.Title, URL: r.URL, Snippet: r.Snippet,
 		}
-		if r.Kind != search.ResultKind {
-			continue
+		if r.Kind == search.ResultKind {
+			var record search.RecordData
+			if err := json.Unmarshal(r.Data, &record); err != nil {
+				slog.WarnContext(ctx, "mcp: get_context record result", "id", r.ID, "err", err)
+			} else {
+				result.Space, result.Value = record.Space.String(), record.Value
+			}
 		}
-		var record search.RecordData
-		if err := json.Unmarshal(r.Data, &record); err != nil {
-			slog.WarnContext(ctx, "mcp: get_context record result", "id", r.ID, "err", err)
-			continue
-		}
-		out.Results[i].Space, out.Results[i].Value = record.Space.String(), record.Value
+		out.Results = append(out.Results, result)
 	}
 	if page.Cursor != "" {
 		out.NextCursor = &page.Cursor
 	}
 }
 
-// selectTools lists caller's connected servers' tools and asks the selector
-// for those that fit query.
+// selectTools lists the tools the session's grant allows of its actor's
+// connected servers and asks the selector for those that fit query.
 func (a *contextAgent) selectTools(
 	ctx context.Context,
-	caller syntax.DID,
+	session authn.MCPSession,
 	query string,
 	limit int,
 ) ([]suggestedTool, error) {
-	servers := listConnectedServers(ctx, a.connectedServers, caller, a.org)
+	servers := allowedServers(ctx, a.connectedServers, session, scope.MCPTool)
 	var candidates []ToolCandidate
 	byName := make(map[string]*mcp.Tool)
-	for i, tools := range listToolsForServers(ctx, a.connectedServers, caller, servers) {
+	for i, tools := range listToolsForServers(ctx, a.connectedServers, session.Actor, servers) {
 		for _, tool := range tools {
+			if !allowTool(session, servers[i].Name, tool.Name) {
+				continue
+			}
 			name := namespaceTool(string(servers[i].Name), tool.Name)
 			candidates = append(candidates, ToolCandidate{
 				Name: name, Description: tool.Description,
@@ -285,22 +368,22 @@ type callToolInput struct {
 }
 
 // callToolHandler implements "call_tool": it runs a connected server's tool
-// as the caller and returns that server's result unchanged. The tool must
-// belong to a server the caller is connected to in org.
+// as the session's actor and returns that server's result unchanged. The
+// tool must belong to a server the actor is connected to in org, and the
+// session's grant must allow it; one it doesn't is reported as unknown.
 func callToolHandler(
 	connectedServers mcpgateway.ConnectedServers,
 	org syntax.DID,
 ) mcp.ToolHandlerFor[callToolInput, any] {
 	return func(
 		ctx context.Context,
-		_ *mcp.CallToolRequest,
+		req *mcp.CallToolRequest,
 		input callToolInput,
 	) (*mcp.CallToolResult, any, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, nil, fmt.Errorf("missing authenticated caller")
+		session, err := sessionAt(req, org)
+		if err != nil {
+			return nil, nil, err
 		}
-		caller := syntax.DID(tokenInfo.UserID)
 		serverName, toolName, ok := splitNamespacedTool(input.Name)
 		if !ok {
 			return nil, nil, fmt.Errorf(
@@ -308,19 +391,21 @@ func callToolHandler(
 				input.Name,
 			)
 		}
-		for _, server := range listConnectedServers(ctx, connectedServers, caller, org) {
-			if string(server.Name) != serverName {
-				continue
-			}
-			res, err := callConnectedTool(
-				ctx, connectedServers, caller, server, toolName, input.Arguments,
-			)
-			if err != nil {
-				return nil, nil, err
-			}
-			// Hand back the downstream result as is, including its error flag.
-			return res.(*mcp.CallToolResult), nil, nil
+		servers := allowedServers(ctx, connectedServers, session, scope.MCPTool)
+		server := serverNamed(servers, serverName)
+		if server == nil {
+			return nil, nil, fmt.Errorf("no connected app %q", serverName)
 		}
-		return nil, nil, fmt.Errorf("no connected app %q", serverName)
+		if !allowTool(session, server.Name, toolName) {
+			return nil, nil, fmt.Errorf("unknown tool %q", toolName)
+		}
+		res, err := callConnectedTool(
+			ctx, connectedServers, session.Actor, server, toolName, input.Arguments,
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Hand back the downstream result as is, including its error flag.
+		return res.(*mcp.CallToolResult), nil, nil
 	}
 }

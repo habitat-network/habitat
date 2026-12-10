@@ -28,6 +28,10 @@ export type DescribedScope = {
   detail?: string;
   description?: string;
   permissions?: Permission[];
+  // server and tools are those of an mcp_tool, mcp_res or mcp_prompt scope:
+  // the connected app's name or "*", and the named tools (none for all).
+  server?: string;
+  tools?: string[];
 };
 
 // SpaceTypes are the bundled declarations of the space types the scopes name.
@@ -41,7 +45,7 @@ export type SpaceTypes = Record<
 // way the atproto consent screen gathers them.
 export type ScopeSection = {
   key: string;
-  kind: "set" | "space" | "rpc" | "blob" | "repo" | "other";
+  kind: "set" | "space" | "rpc" | "blob" | "repo" | "mcp" | "other";
   title: string;
   detail?: string;
   description?: string;
@@ -49,6 +53,9 @@ export type ScopeSection = {
   // couldn't be resolved to a title.
   nsid?: string;
   permissions: Permission[];
+  // lines are readable sentences for scopes with no permissions to list, such
+  // as the mcp_* scopes.
+  lines: string[];
   // scopes the section lists only as raw strings (unparsed scopes).
   raw: string[];
 };
@@ -79,6 +86,38 @@ const PLAIN: Record<
   },
 };
 
+const MCP_SECTION = {
+  kind: "mcp" as const,
+  title: "Connected apps",
+  detail: "Use the apps connected to your Habitat.",
+};
+
+function isMcpResource(resource: string): boolean {
+  return (
+    resource === "mcp_tool" ||
+    resource === "mcp_res" ||
+    resource === "mcp_prompt"
+  );
+}
+
+// mcpLine reads an mcp_tool, mcp_res or mcp_prompt scope as a sentence. A
+// server of "*" is every connected app.
+export function mcpLine(s: DescribedScope): string {
+  const any = !s.server || s.server === "*";
+  const server = any ? "all connected apps" : s.server!;
+  const owner = any ? "all connected apps'" : `${s.server}'s`;
+  switch (s.resource) {
+    case "mcp_tool": {
+      const tools = s.tools?.length ? s.tools.join(", ") : "all tools";
+      return any ? `Use all tools of ${server}` : `Use ${tools} of ${server}`;
+    }
+    case "mcp_res":
+      return `Read ${owner} resources`;
+    default:
+      return `Use ${owner} prompts`;
+  }
+}
+
 // sectionsFor groups described scopes into the consent page's sections:
 // one per permission set first, then one per kind of plain scope, then any
 // scopes pear couldn't parse. "atproto" (sign-in itself) and transition:
@@ -100,8 +139,24 @@ export function sectionsFor(scopes: DescribedScope[]): ScopeSection[] {
         description: s.description,
         nsid: s.title ? undefined : nsid,
         permissions: s.permissions ?? [],
+        lines: [],
         raw: [],
       });
+      continue;
+    }
+    if (isMcpResource(s.resource)) {
+      let section = plain.get("mcp");
+      if (!section) {
+        section = {
+          key: "mcp",
+          ...MCP_SECTION,
+          permissions: [],
+          lines: [],
+          raw: [],
+        };
+        plain.set("mcp", section);
+      }
+      section.lines.push(mcpLine(s));
       continue;
     }
     const meta = PLAIN[s.resource];
@@ -111,7 +166,13 @@ export function sectionsFor(scopes: DescribedScope[]): ScopeSection[] {
     }
     let section = plain.get(s.resource);
     if (!section) {
-      section = { key: s.resource, ...meta, permissions: [], raw: [] };
+      section = {
+        key: s.resource,
+        ...meta,
+        permissions: [],
+        lines: [],
+        raw: [],
+      };
       plain.set(s.resource, section);
     }
     section.permissions.push(...(s.permissions ?? []));
@@ -125,6 +186,7 @@ export function sectionsFor(scopes: DescribedScope[]): ScopeSection[] {
       title: "Other access",
       detail: "Scopes Habitat can't describe.",
       permissions: [],
+      lines: [],
       raw: other,
     });
   }

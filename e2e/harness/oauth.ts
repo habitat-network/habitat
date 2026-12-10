@@ -8,8 +8,16 @@ import { createHash, randomBytes } from "node:crypto";
 export interface McpClient {
   clientId: string;
   redirectUri: string;
-  /** Builds the /authorize URL a browser is sent to, with a fresh PKCE challenge. */
-  authorizeUrl(): { url: string; codeVerifier: string; state: string };
+  /**
+   * Builds the /authorize URL a browser is sent to, with a fresh PKCE
+   * challenge, for the MCP endpoint `resource` (RFC 8707), e.g.
+   * `${PEAR_ORIGIN}/mcp/<org did>`.
+   */
+  authorizeUrl(resource: string): {
+    url: string;
+    codeVerifier: string;
+    state: string;
+  };
 }
 
 export async function registerMcpClient(
@@ -35,7 +43,7 @@ export async function registerMcpClient(
   return {
     clientId,
     redirectUri,
-    authorizeUrl() {
+    authorizeUrl(resource) {
       const codeVerifier = randomBytes(32).toString("base64url");
       const state = randomBytes(8).toString("hex");
       const params = new URLSearchParams({
@@ -48,6 +56,7 @@ export async function registerMcpClient(
           .digest("base64url"),
         code_challenge_method: "S256",
         scope: "mcp",
+        resource,
       });
       return {
         url: `${browserOrigin}/mcp/oauth/authorize?${params}`,

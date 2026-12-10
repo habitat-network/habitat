@@ -118,7 +118,7 @@ func (s *SpaceCredentialAuthMethod) Validate(
 	}
 	return &CredentialInfo{
 		Space:     cred.Space,
-		Audience:  cred.Audience,
+		Audience:  audienceOf(cred.Audience),
 		Method:    ValidatorMethodSpaceCredential,
 		ExpiresAt: cred.ExpiresAt,
 	}, true
@@ -237,4 +237,13 @@ func requestAudience(r *http.Request, space habitat_syntax.SpaceURI) string {
 		return repo
 	}
 	return string(space.SpaceAuthority())
+}
+
+// audienceOf is a space credential's audience as [CredentialInfo.Audience]
+// holds it: none for an unbound credential.
+func audienceOf(audience string) []string {
+	if audience == "" {
+		return nil
+	}
+	return []string{audience}
 }

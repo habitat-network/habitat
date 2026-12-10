@@ -13,11 +13,11 @@ import (
 
 	"github.com/ipfs/go-cid"
 
-	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	habitat_err "github.com/habitat-network/habitat/internal/error"
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -56,14 +56,19 @@ func parseRecordResourceURI(raw string) (string, error) {
 	return u.Query().Get("uri"), nil
 }
 
-// readRecord checks the caller holds at least a reader role on the record's
-// space, then reads the record straight from the space store and returns it
-// as application/json resource contents with the given resource uri.
+// errRecordNotFound is what reading a record the caller may not read
+// returns: the same as reading one that does not exist, so a caller can't
+// learn that a record exists in a space it can't read.
+var errRecordNotFound = fmt.Errorf("getting record: %w", spaces.ErrRecordNotFound)
+
+// readRecord checks that caller may read the record (see readAccessOf), then
+// reads it straight from the space store and returns it as application/json
+// resource contents with the given resource uri.
 func readRecord(
 	ctx context.Context,
 	store RecordGetter,
-	access SpaceAuthorizer,
-	caller syntax.DID,
+	policies SpaceAuthorizer,
+	caller authn.Caller,
 	recordURIStr string,
 	resourceURI string,
 ) (*mcp.ResourceContents, error) {
@@ -73,12 +78,12 @@ func readRecord(
 	}
 	spaceURI := recordURI.SpaceURI()
 
-	ok, err := canRead(ctx, access, caller, spaceURI)
+	access, err := readAccessOf(ctx, caller, policies, spaceURI)
 	if err != nil {
 		return nil, fmt.Errorf("checking permission: %w", err)
 	}
-	if !ok {
-		return nil, habitat_err.ErrUnauthorized
+	if !access.coversRepo(recordURI.Repo()) {
+		return nil, errRecordNotFound
 	}
 
 	record, err := store.GetRecord(
@@ -97,21 +102,22 @@ func readRecord(
 }
 
 // recordResourceHandler serves record resources (see recordResourceTemplate)
-// as resources/read results, so MCP clients can read records by URI.
-func recordResourceHandler(store RecordGetter, access SpaceAuthorizer) mcp.ResourceHandler {
+// as resources/read results, so MCP clients can read records by URI, as the
+// request's session.
+func recordResourceHandler(store RecordGetter, policies SpaceAuthorizer) mcp.ResourceHandler {
 	return func(
 		ctx context.Context, req *mcp.ReadResourceRequest,
 	) (*mcp.ReadResourceResult, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, fmt.Errorf("missing authenticated caller")
+		session, err := sessionOf(req)
+		if err != nil {
+			return nil, err
 		}
 		recordURI, err := parseRecordResourceURI(req.Params.URI)
 		if err != nil {
 			return nil, fmt.Errorf("invalid record uri: %w", err)
 		}
 		contents, err := readRecord(
-			ctx, store, access, syntax.DID(tokenInfo.UserID), recordURI, req.Params.URI,
+			ctx, store, policies, session.Caller, recordURI, req.Params.URI,
 		)
 		if err != nil {
 			return nil, err
@@ -125,20 +131,19 @@ func recordResourceHandler(store RecordGetter, access SpaceAuthorizer) mcp.Resou
 // resource matching what reading the record resource returns.
 func getRecordHandler(
 	store RecordGetter,
-	access SpaceAuthorizer,
+	policies SpaceAuthorizer,
 ) mcp.ToolHandlerFor[getRecordInput, getRecordOutput] {
 	return func(
 		ctx context.Context,
-		_ *mcp.CallToolRequest,
+		req *mcp.CallToolRequest,
 		input getRecordInput,
 	) (*mcp.CallToolResult, getRecordOutput, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, getRecordOutput{}, fmt.Errorf("missing authenticated caller")
+		session, err := sessionOf(req)
+		if err != nil {
+			return nil, getRecordOutput{}, err
 		}
 		contents, err := readRecord(
-			ctx, store, access, syntax.DID(tokenInfo.UserID), input.URI,
-			recordResourceURI(input.URI),
+			ctx, store, policies, session.Caller, input.URI, recordResourceURI(input.URI),
 		)
 		if err != nil {
 			return nil, getRecordOutput{}, err
@@ -200,30 +205,38 @@ func isTextMimeType(mimeType string) bool {
 		mt == "application/xml" || strings.HasSuffix(mt, "+xml")
 }
 
-// readBlob checks that caller holds at least a reader role on space, as the
-// getBlob endpoint does, then reads the blob from blobs, which only returns a
-// blob that space references. A blob that is missing or belongs to another
-// space (spaces.ErrBlobNotFound) or is larger than maxBlobContentBytes yields
-// an error, and the returned contents carry the blob as text if it is
-// text-like and valid UTF-8, else as binary.
+// readBlob checks that caller may read space (see readAccessOf), then reads
+// the blob from blobs, which only returns a blob that space references, or
+// for a caller that may read only its own repo, that its own records there
+// reference. A blob that is missing, that caller may not read, or that
+// belongs to another space (spaces.ErrBlobNotFound) or is larger than
+// maxBlobContentBytes yields an error, and the returned contents carry the
+// blob as text if it is text-like and valid UTF-8, else as binary.
 func readBlob(
 	ctx context.Context,
 	blobs BlobGetter,
-	access SpaceAuthorizer,
-	caller syntax.DID,
+	policies SpaceAuthorizer,
+	caller authn.Caller,
 	space habitat_syntax.SpaceURI,
 	c cid.Cid,
 	uri string,
 ) (*mcp.ResourceContents, error) {
-	ok, err := canRead(ctx, access, caller, space)
+	access, err := readAccessOf(ctx, caller, policies, space)
 	if err != nil {
 		return nil, fmt.Errorf("checking permission: %w", err)
 	}
-	if !ok {
-		return nil, habitat_err.ErrUnauthorized
+	var (
+		mimeType string
+		data     []byte
+	)
+	switch access.read {
+	case scope.ReadAll:
+		mimeType, data, err = blobs.GetBlob(ctx, space, c)
+	case scope.ReadSelf:
+		mimeType, data, err = blobs.GetRepoBlob(ctx, space, access.self, c)
+	default:
+		return nil, spaces.ErrBlobNotFound
 	}
-
-	mimeType, data, err := blobs.GetBlob(ctx, space, c)
 	if errors.Is(err, spaces.ErrBlobNotFound) {
 		return nil, err
 	}
@@ -250,20 +263,20 @@ func readBlob(
 // blobResourceHandler serves blob resources (see blobResourceTemplate) as
 // resources/read results, so MCP clients can read blobs by URI. The Blob of a
 // binary blob is base64-encoded on the wire by the SDK.
-func blobResourceHandler(blobs BlobGetter, access SpaceAuthorizer) mcp.ResourceHandler {
+func blobResourceHandler(blobs BlobGetter, policies SpaceAuthorizer) mcp.ResourceHandler {
 	return func(
 		ctx context.Context, req *mcp.ReadResourceRequest,
 	) (*mcp.ReadResourceResult, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, fmt.Errorf("missing authenticated caller")
+		session, err := sessionOf(req)
+		if err != nil {
+			return nil, err
 		}
 		space, c, err := parseBlobResourceURI(req.Params.URI)
 		if err != nil {
 			return nil, fmt.Errorf("invalid blob uri: %w", err)
 		}
 		contents, err := readBlob(
-			ctx, blobs, access, syntax.DID(tokenInfo.UserID), space, c, req.Params.URI,
+			ctx, blobs, policies, session.Caller, space, c, req.Params.URI,
 		)
 		if errors.Is(err, spaces.ErrBlobNotFound) {
 			return nil, mcp.ResourceNotFoundError(req.Params.URI)
@@ -285,16 +298,16 @@ type getBlobInput struct {
 // an embedded resource.
 func getBlobHandler(
 	blobs BlobGetter,
-	access SpaceAuthorizer,
+	policies SpaceAuthorizer,
 ) mcp.ToolHandlerFor[getBlobInput, any] {
 	return func(
 		ctx context.Context,
-		_ *mcp.CallToolRequest,
+		req *mcp.CallToolRequest,
 		input getBlobInput,
 	) (*mcp.CallToolResult, any, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, nil, fmt.Errorf("missing authenticated caller")
+		session, err := sessionOf(req)
+		if err != nil {
+			return nil, nil, err
 		}
 		space, err := habitat_syntax.ParseSpaceURI(input.Space)
 		if err != nil {
@@ -305,8 +318,7 @@ func getBlobHandler(
 			return nil, nil, fmt.Errorf("invalid cid: %w", err)
 		}
 		contents, err := readBlob(
-			ctx, blobs, access, syntax.DID(tokenInfo.UserID), space, c,
-			blobResourceURI(space, c),
+			ctx, blobs, policies, session.Caller, space, c, blobResourceURI(space, c),
 		)
 		if errors.Is(err, spaces.ErrBlobNotFound) {
 			return nil, nil, fmt.Errorf("blob not found")
@@ -343,33 +355,10 @@ func splitNamespacedTool(name string) (serverName, toolName string, ok bool) {
 	return before, after, true
 }
 
-// listConnectedServers lists caller's connected MCP servers in org (see
-// internal/mcpgateway). If they can't be listed, that's logged and none are
-// returned, so pear's own tools keep working.
-//
-// Only org's servers are listed: the endpoint is org's, and a server's name,
-// which namespaces its tools, is only unique within its org.
-func listConnectedServers(
-	ctx context.Context,
-	servers mcpgateway.ConnectedServers,
-	caller syntax.DID,
-	org syntax.DID,
-) []*mcpgateway.Server {
-	if servers == nil {
-		return nil
-	}
-	listed, err := servers.ListConnectedServers(ctx, caller, org)
-	if err != nil {
-		slog.WarnContext(ctx, "mcp: listing connected servers", "err", err)
-		return nil
-	}
-	return listed
-}
-
-// mergeConnectedToolsMiddleware merges every tool from the caller's
-// connected MCP servers in org into this server's own tools/list response,
-// namespaced by server name. A server that can't be reached is skipped
-// rather than failing the whole listing.
+// mergeConnectedToolsMiddleware merges every tool the session's grant allows
+// of its actor's connected MCP servers in org into this server's own
+// tools/list response, namespaced by server name. A server that can't be
+// reached is skipped rather than failing the whole listing.
 func mergeConnectedToolsMiddleware(
 	connectedServers mcpgateway.ConnectedServers,
 	org syntax.DID,
@@ -384,15 +373,19 @@ func mergeConnectedToolsMiddleware(
 			if !ok {
 				return result, nil
 			}
-			extra := req.GetExtra()
-			if extra == nil || extra.TokenInfo == nil || extra.TokenInfo.UserID == "" {
-				return result, nil
+			// The session is read per request: the token, and so the grant,
+			// may change within one MCP session.
+			session, err := sessionAt(req, org)
+			if err != nil {
+				return nil, err
 			}
 
-			caller := syntax.DID(extra.TokenInfo.UserID)
-			servers := listConnectedServers(ctx, connectedServers, caller, org)
-			for i, tools := range listToolsForServers(ctx, connectedServers, caller, servers) {
+			servers := allowedServers(ctx, connectedServers, session, scope.MCPTool)
+			for i, tools := range listToolsForServers(ctx, connectedServers, session.Actor, servers) {
 				for _, tool := range tools {
+					if !allowTool(session, servers[i].Name, tool.Name) {
+						continue
+					}
 					namespaced := *tool
 					namespaced.Name = namespaceTool(string(servers[i].Name), tool.Name)
 					namespaced.OutputSchema = validOutputSchema(tool.OutputSchema)
@@ -456,7 +449,7 @@ func listToolsForServers(
 	out := make([][]*mcp.Tool, len(servers))
 	mcpgateway.ForEach(ctx, servers, mcpgateway.DefaultServerTimeout,
 		func(ctx context.Context, i int, server *mcpgateway.Server) {
-			tools, err := listToolsForServer(ctx, connectedServers, caller, server)
+			tools, err := ListToolsForServer(ctx, connectedServers, caller, server)
 			if err != nil {
 				slog.WarnContext(
 					ctx, "mcp: listing tools for connected server",
@@ -469,8 +462,8 @@ func listToolsForServers(
 	return out
 }
 
-// listToolsForServer lists server's tools, unnamespaced, as caller.
-func listToolsForServer(
+// ListToolsForServer lists server's tools, unnamespaced, as caller.
+func ListToolsForServer(
 	ctx context.Context,
 	connectedServers mcpgateway.ConnectedServers,
 	caller syntax.DID,
@@ -494,9 +487,9 @@ func listToolsForServer(
 }
 
 // proxyConnectedToolCallMiddleware routes a tools/call for a namespaced tool
-// (see namespaceTool) straight through to the caller's connected server
-// that owns it. A call for a non-namespaced tool is left to this server's
-// own dispatch.
+// (see namespaceTool) the session's grant allows straight through to its
+// actor's connected server that owns it. Any other call is left to this
+// server's own dispatch, which reports a namespaced tool as unknown.
 func proxyConnectedToolCallMiddleware(
 	connectedServers mcpgateway.ConnectedServers,
 	org syntax.DID,
@@ -514,22 +507,20 @@ func proxyConnectedToolCallMiddleware(
 			if !ok {
 				return next(ctx, method, req)
 			}
-			extra := req.GetExtra()
-			if extra == nil || extra.TokenInfo == nil || extra.TokenInfo.UserID == "" {
-				return nil, fmt.Errorf("missing authenticated caller")
+			session, err := sessionAt(req, org)
+			if err != nil {
+				return nil, err
 			}
-			caller := syntax.DID(extra.TokenInfo.UserID)
-
-			for _, server := range listConnectedServers(ctx, connectedServers, caller, org) {
-				if string(server.Name) == serverName {
-					return callConnectedTool(
-						ctx, connectedServers, caller, server, toolName, params.Arguments,
-					)
-				}
+			servers := allowedServers(ctx, connectedServers, session, scope.MCPTool)
+			server := serverNamed(servers, serverName)
+			if server == nil || !allowTool(session, server.Name, toolName) {
+				// Not a tool the session may call: fall through to the
+				// normal dispatch, which will report the tool as not found.
+				return next(ctx, method, req)
 			}
-			// Not one of the caller's connected servers: fall through to the
-			// normal dispatch, which will report the tool as not found.
-			return next(ctx, method, req)
+			return callConnectedTool(
+				ctx, connectedServers, session.Actor, server, toolName, params.Arguments,
+			)
 		}
 	}
 }
@@ -575,13 +566,19 @@ func callConnectedTool(
 	return res, nil
 }
 
-// BlobGetter reads a blob that a space references, yielding
-// spaces.ErrBlobNotFound for one it does not. [spaces.SpaceBlobs] implements
-// it.
+// BlobGetter reads a blob that a space, or one repo in it, references,
+// yielding spaces.ErrBlobNotFound for one it does not. [spaces.SpaceBlobs]
+// implements it.
 type BlobGetter interface {
 	GetBlob(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
+		c cid.Cid,
+	) (mimeType string, data []byte, err error)
+	GetRepoBlob(
+		ctx context.Context,
+		space habitat_syntax.SpaceURI,
+		repo syntax.DID,
 		c cid.Cid,
 	) (mimeType string, data []byte, err error)
 }
@@ -603,19 +600,64 @@ type SpaceAuthorizer interface {
 	Authorize(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error)
 }
 
-// canRead reports whether caller may read space. A space that doesn't exist
-// can't be read.
-func canRead(
+// readAccess is how much of one space a caller may read.
+type readAccess struct {
+	read scope.Read
+	// self is the repo a caller limited to scope.ReadSelf reads.
+	self syntax.DID
+}
+
+// coversRepo reports whether a holds repo's records.
+func (a readAccess) coversRepo(repo syntax.DID) bool {
+	return a.read == scope.ReadAll || a.read == scope.ReadSelf && repo == a.self
+}
+
+// readAccessOf answers how much of space caller may read: all of it when
+// caller may read the space, as getRecord's endpoint asks; else only its
+// reader's own repo when its token's scopes grant read_self there and the
+// space's policy lets that reader read; else nothing. A space that doesn't
+// exist can't be read.
+func readAccessOf(
 	ctx context.Context,
-	access SpaceAuthorizer,
-	caller syntax.DID,
+	caller authn.Caller,
+	policies SpaceAuthorizer,
 	space habitat_syntax.SpaceURI,
-) (bool, error) {
-	decision, err := access.Authorize(ctx, spacepolicy.Request{
-		Space: space, Actor: spacepolicy.UserActor{DID: caller}, Action: spacepolicy.ActionRead,
+) (readAccess, error) {
+	err := caller.ReadSpace(ctx, space)
+	switch {
+	case err == nil:
+		return readAccess{read: scope.ReadAll}, nil
+	case errors.Is(err, authn.ErrSpaceNotFound):
+		return readAccess{}, nil
+	case !errors.Is(err, authn.ErrDenied):
+		return readAccess{}, err
+	}
+	// ReadSpace asks for every repo. A read_self scope reads one, as a read
+	// across spaces does (see authn.ReadGrant).
+	grant, err := caller.Reads(ctx)
+	if errors.Is(err, authn.ErrDenied) {
+		return readAccess{}, nil
+	}
+	if err != nil {
+		return readAccess{}, err
+	}
+	if grant.Reader == "" || grant.Limit == nil {
+		return readAccess{}, nil
+	}
+	read, err := grant.Limit.ReadAccess(ctx, space)
+	if err != nil || read != scope.ReadSelf {
+		return readAccess{}, err
+	}
+	decision, err := policies.Authorize(ctx, spacepolicy.Request{
+		Space:  space,
+		Actor:  spacepolicy.UserActor{DID: grant.Reader},
+		Action: spacepolicy.ActionRead,
 	})
 	if errors.Is(err, spaces.ErrSpaceNotFound) || errors.Is(err, spacepolicy.ErrSpaceDeleted) {
-		return false, nil
+		return readAccess{}, nil
 	}
-	return decision.Allowed, err
+	if err != nil || !decision.Allowed {
+		return readAccess{}, err
+	}
+	return readAccess{read: scope.ReadSelf, self: grant.Reader}, nil
 }

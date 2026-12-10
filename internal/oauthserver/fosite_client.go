@@ -191,6 +191,9 @@ type dynamicClient struct {
 	*RegisteredClient
 	redirectURIs []string
 	grantTypes   []string
+	// mcpResource is this server's base MCP resource (OAuthServer.mcpResource),
+	// beneath which every org endpoint a token can be bound to lives.
+	mcpResource string
 }
 
 var (
@@ -214,12 +217,23 @@ func (c *dynamicClient) GetGrantTypes() fosite.Arguments { return c.grantTypes }
 // GetResponseTypes implements fosite.Client.
 func (c *dynamicClient) GetResponseTypes() fosite.Arguments { return fosite.Arguments{"code"} }
 
-// GetScopes implements fosite.Client. Dynamically registered clients may
-// request any scope this server's ScopeStrategy grants.
-func (c *dynamicClient) GetScopes() fosite.Arguments { return fosite.Arguments{scopeMCP} }
+// GetScopes implements fosite.Client: everything an MCP client can be granted
+// (see mcpScopes), so that the shared ScopeStrategy admits a grant again when
+// it is refreshed. mcp_*:* admits every narrower mcp_* scope, and the space:
+// scope any org's.
+func (c *dynamicClient) GetScopes() fosite.Arguments {
+	return append(
+		fosite.Arguments{scopeMCP, "space:*?authority=*&action=read"},
+		anyMCPServerScopes()...,
+	)
+}
 
-// GetAudience implements fosite.Client.
-func (c *dynamicClient) GetAudience() fosite.Arguments { return fosite.Arguments{} }
+// GetAudience implements fosite.Client. fosite's default audience matching
+// treats an entry as a URL prefix, so this admits, when a token is
+// refreshed, the per-org endpoint it was granted.
+func (c *dynamicClient) GetAudience() fosite.Arguments {
+	return fosite.Arguments{c.mcpResource + "/"}
+}
 
 // IsPublic implements fosite.Client.
 func (c *dynamicClient) IsPublic() bool { return true }

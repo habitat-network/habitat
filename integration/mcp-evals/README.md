@@ -30,7 +30,14 @@ Headless runs reuse the OAuth tokens Claude Code has stored for each server
 (keyed by server name and a hash of its config, including `headers`), but can't complete an OAuth flow themselves.
 Before the first run (and again if the URL changes), from this directory run
 `claude --mcp-config configs/habitat-only.json`, open `/mcp`, and authenticate
-`habitat`.
+`habitat`. At the consent screen pick **All apps** (the default): the
+scenarios use every app connected to the org, and a token limited to some apps
+or tools would make them fail. Claude Code sends the RFC 8707 `resource`
+(`.../mcp/<org DID>`, taken from the config's URL) itself, and the token is
+bound to that org.
+
+Tokens issued before MCP scopes existed aren't bound to an org and are refused:
+re-authorize with `/mcp` and choose `habitat` again.
 
 Each setup runs a cheap preflight first and stops if it doesn't offer
 `get_context` (e.g. Habitat needs auth or search isn't configured), or, with
