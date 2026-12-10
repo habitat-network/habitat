@@ -1,17 +1,17 @@
 package spaces
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -37,6 +37,8 @@ type Event interface {
 
 // CommitEvent is a record's latest write. The log is compacted: a record has
 // one event, at the seq of its latest write, so earlier versions drop out.
+// A record written again after being deleted is one event again, its
+// create.
 type CommitEvent struct {
 	Seq        EventSeq
 	Space      habitat_syntax.SpaceURI
@@ -79,6 +81,77 @@ type EventFilter struct {
 	CollectionPrefixes []string
 }
 
+// eventKind says what a [spaceEvent] is about, and for a commit, where the
+// record's value is kept.
+type eventKind string
+
+const (
+	// eventCommit is a write to a record this host holds ([spaceRecord]).
+	eventCommit eventKind = "commit"
+	// eventRemoteCommit is a write to a record an external writer holds on
+	// its own PDS, as fetched from there ([spaceRemoteRecord]).
+	eventRemoteCommit eventKind = "remote_commit"
+	// eventSpaceDeleted is the deletion of a space. Its record key is empty.
+	eventSpaceDeleted eventKind = "space_deleted"
+)
+
+// spaceEvent is one entry of the host's event log. The log is compacted by
+// its key: a record has one row, rewritten by each write to it, and a space
+// has one row for its deletion. A write leaves the row pending (Seq 0) and
+// [Store.SequenceEvents] numbers it once the write has committed.
+//
+// A commit's value is not kept here. It is the record's current value, read
+// from the table Kind names when the event is listed, which is the version
+// the event is about because both are rewritten by the same write.
+type spaceEvent struct {
+	// SpaceRef holds the parts of Space and is part of the key.
+	SpaceRef   habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
+	Kind       eventKind                    `gorm:"primaryKey"`
+	Repo       syntax.DID                   `gorm:"primaryKey"`
+	Collection syntax.NSID                  `gorm:"primaryKey"`
+	Rkey       syntax.RecordKey             `gorm:"primaryKey"`
+	// Seq is the event's position in the log; 0 while it is pending.
+	Seq EventSeq `gorm:"not null;default:0;index"`
+	// Rev and Idx order pending events: the revision of the write, and for a
+	// write through this host its position in its batch. A space deletion
+	// takes a revision from the store's clock.
+	Rev syntax.TID
+	Idx int
+	// Operation is what the write did to the record: create, update or
+	// delete. Empty for a space deletion.
+	Operation WriteAction
+	// Cid is the record's CID after the write, empty for a delete.
+	Cid string
+	// Time is when the write was stored, or the space deleted.
+	Time time.Time
+}
+
+// eventKey scopes a query to one event row.
+func eventKey(e spaceEvent) func(*gorm.DB) *gorm.DB {
+	return func(db *gorm.DB) *gorm.DB {
+		return db.Scopes(habitat_syntax.InSpace(e.SpaceRef.URI())).
+			Where("kind = ? AND repo = ? AND collection = ? AND rkey = ?",
+				e.Kind, e.Repo, e.Collection, e.Rkey)
+	}
+}
+
+// putEvent writes event as its key's entry in the log, pending a seq. It
+// replaces the entry the key had, which drops out of the log.
+func putEvent(tx *gorm.DB, event spaceEvent) error {
+	event.Seq = 0
+	if err := tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "space_owner"}, {Name: "space_type"}, {Name: "space_skey"},
+			{Name: "kind"}, {Name: "repo"}, {Name: "collection"}, {Name: "rkey"},
+		},
+		DoUpdates: clause.AssignmentColumns(
+			[]string{"seq", "rev", "idx", "operation", "cid", "time"}),
+	}).Create(&event).Error; err != nil {
+		return fmt.Errorf("log event: %w", err)
+	}
+	return nil
+}
+
 // spaceEventSeq is the event log's counter: a single row holding the latest
 // seq [Store.SequenceEvents] assigned. Sequencing locks it, so sequencers
 // (from any pear instance) run one at a time and their seqs commit in order.
@@ -91,19 +164,17 @@ const (
 	// eventSeqRow is the ID of spaceEventSeq's only row.
 	eventSeqRow = 1
 	// sequenceBatchSize caps how many rows one sequencing transaction numbers,
-	// so a large backlog (such as every row from before the log existed) is
-	// worked through in bounded transactions.
+	// so a large backlog is worked through in bounded transactions.
 	sequenceBatchSize = 500
 )
 
-// SequenceEvents gives every committed write that has no seq yet the next
+// SequenceEvents gives every committed event that has no seq yet the next
 // seqs of the event log, and returns the log's head: its latest seq, or 0
-// when it is empty. Writes leave their row pending rather than taking a
+// when it is empty. Writes leave their event pending rather than taking a
 // seq themselves, so they never contend on the log; sequencing runs on its
-// own and only ever sees committed rows, which is what keeps seqs
-// becoming visible in order. Records are sequenced in rev order, then
-// records fetched from external writers in rev order, then space
-// deletions.
+// own and only ever sees committed rows, which is what keeps seqs becoming
+// visible in order. Events are sequenced in the order of their revisions,
+// and those of one batch in the order it applied them.
 func (s *Store) SequenceEvents(ctx context.Context) (head EventSeq, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.SequenceEvents")
 	defer func() { telemetry.End(span, err) }()
@@ -129,13 +200,6 @@ func (s *Store) SequenceEvents(ctx context.Context) (head EventSeq, err error) {
 		}
 	}
 	span.SetAttributes(attribute.Int("habitat.events.sequenced", sequenced))
-	return eventLogHead(db)
-}
-
-// eventLogHead reads the log's head: the latest seq assigned, or 0 when the
-// log is empty. Sequencing commits its seqs and the head together, in order,
-// so once a head is read every event at or below it is visible.
-func eventLogHead(db *gorm.DB) (EventSeq, error) {
 	var row spaceEventSeq
 	if err := db.Where("id = ?", eventSeqRow).Limit(1).Find(&row).Error; err != nil {
 		return 0, fmt.Errorf("read event log head: %w", err)
@@ -143,35 +207,19 @@ func eventLogHead(db *gorm.DB) (EventSeq, error) {
 	return row.Seq, nil
 }
 
-// hasPendingEvents reports whether any committed row is waiting for a seq. It
-// takes no locks, so a SequenceEvents with nothing to do never writes.
+// hasPendingEvents reports whether any committed event is waiting for a seq.
+// It takes no locks, so a SequenceEvents with nothing to do never writes.
 func hasPendingEvents(db *gorm.DB) (bool, error) {
-	var revs []string
-	if err := db.Unscoped().Model(&spaceRecord{}).
-		Where("seq = 0").Limit(1).Pluck("rev", &revs).Error; err != nil {
-		return false, fmt.Errorf("check pending records: %w", err)
+	var kinds []string
+	if err := db.Model(&spaceEvent{}).
+		Where("seq = 0").Limit(1).Pluck("kind", &kinds).Error; err != nil {
+		return false, fmt.Errorf("check pending events: %w", err)
 	}
-	if len(revs) > 0 {
-		return true, nil
-	}
-	if err := db.Unscoped().Model(&spaceRemoteRecord{}).
-		Where("seq = 0").Limit(1).Pluck("rev", &revs).Error; err != nil {
-		return false, fmt.Errorf("check pending remote records: %w", err)
-	}
-	if len(revs) > 0 {
-		return true, nil
-	}
-	var owners []string
-	if err := db.Model(&deletedSpace{}).
-		Where("seq = 0").Limit(1).Pluck("owner", &owners).Error; err != nil {
-		return false, fmt.Errorf("check pending space deletions: %w", err)
-	}
-	return len(owners) > 0, nil
+	return len(kinds) > 0, nil
 }
 
-// sequenceBatch numbers up to sequenceBatchSize pending rows in one
-// transaction, records first in rev order, then records fetched from external
-// repos in rev order, then space deletions, and returns how many it numbered.
+// sequenceBatch numbers up to sequenceBatchSize pending events in one
+// transaction and returns how many it numbered.
 //
 // The counter row's lock, held until commit, is what orders seqs: a seq only
 // becomes visible once every lower one has committed. Pending rows are locked
@@ -191,74 +239,25 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 		).Scan(&head).Error; err != nil {
 			return fmt.Errorf("lock event log: %w", err)
 		}
-		skipLocked := clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}
-
-		var records []spaceRecord
-		if err := tx.Unscoped().Clauses(skipLocked).
-			Select("space_owner", "space_type", "space_skey", "repo", "collection", "rkey", "rev").
-			// The records of a batch share its rev; among them the order is
-			// only made stable.
-			Where("seq = 0").Order("rev ASC, collection ASC, rkey ASC").
+		var pending []spaceEvent
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Select("space_owner", "space_type", "space_skey",
+				"kind", "repo", "collection", "rkey", "rev", "idx").
+			Where("seq = 0").
+			// The last three only make the order stable.
+			Order("rev ASC, idx ASC, repo ASC, collection ASC, rkey ASC").
 			Limit(sequenceBatchSize).
-			Find(&records).Error; err != nil {
-			return fmt.Errorf("list pending records: %w", err)
+			Find(&pending).Error; err != nil {
+			return fmt.Errorf("list pending events: %w", err)
 		}
-		for _, r := range records {
+		for _, e := range pending {
 			head++
-			if err := tx.Unscoped().Model(&spaceRecord{}).
-				Scopes(habitat_syntax.InSpace(r.SpaceRef.URI())).
-				Where(
-					"repo = ? AND collection = ? AND rkey = ? AND rev = ?",
-					r.Repo, r.Collection, r.Rkey, r.Rev,
-				).
+			if err := tx.Model(&spaceEvent{}).Scopes(eventKey(e)).
 				Update("seq", head).Error; err != nil {
-				return fmt.Errorf("sequence record: %w", err)
+				return fmt.Errorf("sequence event: %w", err)
 			}
 		}
-
-		// Records fetched from external repos' PDSes, also in rev order.
-		var remotes []spaceRemoteRecord
-		if room := sequenceBatchSize - len(records); room > 0 {
-			if err := tx.Unscoped().Clauses(skipLocked).
-				Select("space_owner", "space_type", "space_skey", "repo", "collection", "rkey", "rev").
-				Where("seq = 0").Order("rev ASC").Limit(room).
-				Find(&remotes).Error; err != nil {
-				return fmt.Errorf("list pending remote records: %w", err)
-			}
-		}
-		for _, r := range remotes {
-			head++
-			// Matching the rev leaves a row a later fetch has rewritten since,
-			// pending again, for the next batch.
-			if err := tx.Unscoped().Model(&spaceRemoteRecord{}).
-				Scopes(habitat_syntax.InSpace(r.SpaceRef.URI())).
-				Where(
-					"repo = ? AND collection = ? AND rkey = ? AND rev = ?",
-					r.Repo, r.Collection, r.Rkey, r.Rev,
-				).
-				Update("seq", head).Error; err != nil {
-				return fmt.Errorf("sequence remote record: %w", err)
-			}
-		}
-
-		var deletions []deletedSpace
-		if room := sequenceBatchSize - len(records) - len(remotes); room > 0 {
-			if err := tx.Clauses(skipLocked).
-				Where("seq = 0").Order("deleted_at ASC").Limit(room).
-				Find(&deletions).Error; err != nil {
-				return fmt.Errorf("list pending space deletions: %w", err)
-			}
-		}
-		for _, d := range deletions {
-			head++
-			if err := tx.Model(&deletedSpace{}).
-				Scopes(spaceWhere(habitat_syntax.ConstructSpaceURI(d.Owner, d.Type, d.Skey))).
-				Update("seq", head).Error; err != nil {
-				return fmt.Errorf("sequence space deletion: %w", err)
-			}
-		}
-
-		n = len(records) + len(remotes) + len(deletions)
+		n = len(pending)
 		if n == 0 {
 			return nil
 		}
@@ -271,15 +270,24 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 	return n, nil
 }
 
+// listedEvent is a log entry with its record's current value, as
+// [Store.ListEvents] reads them together.
+type listedEvent struct {
+	Event spaceEvent `gorm:"embedded"`
+	// ValueJSON is the value of a record this host holds, and RemoteValue
+	// the DAG-CBOR value of one fetched from an external writer. Both are
+	// empty for a delete and a space deletion.
+	ValueJSON   datatypes.JSON
+	RemoteValue []byte
+}
+
 // ListEvents returns the sequenced events at seq >= cursor that match
 // filter, in seq order, at most limit of them. Fewer than limit means the
 // caller has reached the head.
 //
-// Events live in three tables, read one after another, while sequencers keep
-// numbering. The log's head is read first and bounds all three reads, so
-// they see the same log: without it a later read could return an event
-// numbered after an earlier read ran, and the caller's cursor would move
-// past the lower seqs that earlier read had missed, for good.
+// The log is one table and this is one statement over it. Seqs become
+// visible in order, so the statement sees a prefix of the log and a caller
+// that moves its cursor past what it was given skips nothing.
 func (s *Store) ListEvents(
 	ctx context.Context,
 	filter EventFilter,
@@ -296,110 +304,81 @@ func (s *Store) ListEvents(
 	}
 	// 0 marks a pending row, which isn't in the log yet.
 	cursor = max(cursor, 1)
-	db := s.db.WithContext(ctx)
-	head, err := eventLogHead(db)
-	if err != nil {
-		return nil, err
-	}
-	span.SetAttributes(attribute.Int64("habitat.events.head", int64(head)))
-	if head < cursor {
-		return nil, nil
-	}
 
-	recordQuery := db.Unscoped().Model(&spaceRecord{}).
-		Where("seq >= ? AND seq <= ?", cursor, head)
+	query := s.db.WithContext(ctx).Table("space_events AS e").
+		Select("e.*, r.value_json AS value_json, rr.value AS remote_value").
+		Joins("LEFT JOIN space_records AS r ON e.kind = ? AND "+eventRecord("r"), eventCommit).
+		Joins("LEFT JOIN space_remote_records AS rr ON e.kind = ? AND "+eventRecord("rr"),
+			eventRemoteCommit).
+		Where("e.seq >= ?", cursor)
 	if len(filter.Spaces) > 0 {
-		recordQuery = recordQuery.Where(
-			"(space_owner, space_type, space_skey) IN ?",
+		query = query.Where(
+			"(e.space_owner, e.space_type, e.space_skey) IN ?",
 			spaceRefTuples(filter.Spaces),
 		)
 	}
+	// Repos and collections narrow commits only.
+	commits := s.db.Where("1 = 1")
+	narrowed := false
 	if len(filter.Repos) > 0 {
-		recordQuery = recordQuery.Where("repo IN ?", filter.Repos)
+		commits = commits.Where("e.repo IN ?", filter.Repos)
+		narrowed = true
 	}
 	if cond, args := collectionCondition(filter); cond != "" {
-		recordQuery = recordQuery.Where(cond, args...)
+		commits = commits.Where(cond, args...)
+		narrowed = true
 	}
-	var records []spaceRecord
-	if err := recordQuery.Order("seq ASC").Limit(limit).Find(&records).Error; err != nil {
-		return nil, fmt.Errorf("list record events: %w", err)
+	if narrowed {
+		query = query.Where(s.db.Where("e.kind = ?", eventSpaceDeleted).Or(commits))
 	}
-
-	// Records external repos hold on their own PDSes, as fetched from there.
-	remoteQuery := db.Unscoped().Model(&spaceRemoteRecord{}).
-		Where("seq >= ? AND seq <= ?", cursor, head)
-	if len(filter.Spaces) > 0 {
-		remoteQuery = remoteQuery.Where(
-			"(space_owner, space_type, space_skey) IN ?",
-			spaceRefTuples(filter.Spaces),
-		)
-	}
-	if len(filter.Repos) > 0 {
-		remoteQuery = remoteQuery.Where("repo IN ?", filter.Repos)
-	}
-	if cond, args := collectionCondition(filter); cond != "" {
-		remoteQuery = remoteQuery.Where(cond, args...)
-	}
-	var remotes []spaceRemoteRecord
-	if err := remoteQuery.Order("seq ASC").Limit(limit).Find(&remotes).Error; err != nil {
-		return nil, fmt.Errorf("list remote record events: %w", err)
+	var rows []listedEvent
+	if err := query.Order("e.seq ASC").Limit(limit).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list events: %w", err)
 	}
 
-	deletionQuery := db.Model(&deletedSpace{}).
-		Where("seq >= ? AND seq <= ?", cursor, head)
-	if len(filter.Spaces) > 0 {
-		cond, args := spaceKeyCondition(filter.Spaces)
-		deletionQuery = deletionQuery.Where(cond, args...)
-	}
-	var deletions []deletedSpace
-	if err := deletionQuery.Order("seq ASC").Limit(limit).Find(&deletions).Error; err != nil {
-		return nil, fmt.Errorf("list space deletion events: %w", err)
-	}
-
-	// Merge the seq-ordered lists, keeping the first limit events. Each list
-	// was capped at limit, so the first limit of their union are among them,
-	// and fewer than limit merged means every list ran out.
-	events := make([]Event, 0, len(records)+len(remotes)+len(deletions))
-	for _, r := range records {
-		event, err := commitEvent(r)
+	events := make([]Event, len(rows))
+	for i, row := range rows {
+		if row.Event.Kind == eventSpaceDeleted {
+			events[i] = SpaceDeletedEvent{
+				Seq:   row.Event.Seq,
+				Space: row.Event.SpaceRef.URI(),
+				Time:  row.Event.Time,
+			}
+			continue
+		}
+		event, err := commitEvent(row)
 		if err != nil {
 			return nil, err
 		}
-		events = append(events, event)
+		events[i] = event
 	}
-	for _, r := range remotes {
-		event, err := remoteCommitEvent(r)
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, event)
-	}
-	for _, d := range deletions {
-		events = append(events, SpaceDeletedEvent{
-			Seq:   d.Seq,
-			Space: habitat_syntax.ConstructSpaceURI(d.Owner, d.Type, d.Skey),
-			Time:  d.DeletedAt,
-		})
-	}
-	slices.SortFunc(events, func(a, b Event) int {
-		return cmp.Compare(a.EventSeq(), b.EventSeq())
-	})
-	events = events[:min(limit, len(events))]
 	span.SetAttributes(attribute.Int("habitat.events", len(events)))
 	return events, nil
 }
 
-// collectionCondition is filter's collection constraint as one SQL condition,
-// or "" when it has none.
+// eventRecord is the SQL condition joining the log, aliased e, to the row
+// of the record an event is about, in a records table aliased alias.
+func eventRecord(alias string) string {
+	conds := make([]string, 0, 6)
+	for _, column := range []string{
+		"space_owner", "space_type", "space_skey", "repo", "collection", "rkey",
+	} {
+		conds = append(conds, alias+"."+column+" = e."+column)
+	}
+	return strings.Join(conds, " AND ")
+}
+
+// collectionCondition is filter's collection constraint on the log, aliased
+// e, as one SQL condition, or "" when it has none.
 func collectionCondition(filter EventFilter) (string, []any) {
 	var conds []string
 	var args []any
 	if len(filter.Collections) > 0 {
-		conds = append(conds, "collection IN ?")
+		conds = append(conds, "e.collection IN ?")
 		args = append(args, filter.Collections)
 	}
 	for _, prefix := range filter.CollectionPrefixes {
-		conds = append(conds, `collection LIKE ? ESCAPE '\'`)
+		conds = append(conds, `e.collection LIKE ? ESCAPE '\'`)
 		args = append(args, escapeLike(prefix)+"%")
 	}
 	if len(conds) == 0 {
@@ -408,46 +387,40 @@ func collectionCondition(filter EventFilter) (string, []any) {
 	return "(" + strings.Join(conds, " OR ") + ")", args
 }
 
-// spaceKeyCondition matches the deletedSpace rows of spaces, which are keyed
-// by the parts of the space URI rather than the URI itself.
-func spaceKeyCondition(spaces []habitat_syntax.SpaceURI) (string, []any) {
-	conds := make([]string, len(spaces))
-	args := make([]any, 0, 3*len(spaces))
-	for i, space := range spaces {
-		conds[i] = "(owner = ? AND type = ? AND skey = ?)"
-		args = append(args, space.SpaceAuthority(), space.SpaceType(), space.SpaceKey())
-	}
-	return "(" + strings.Join(conds, " OR ") + ")", args
-}
-
-// commitEvent is row's latest write as an event. A row without a prior CID
-// was created by that write; a soft-deleted one was deleted by it.
-func commitEvent(row spaceRecord) (CommitEvent, error) {
+// commitEvent is a commit's log entry, with its record's value, as an event.
+func commitEvent(row listedEvent) (CommitEvent, error) {
+	e := row.Event
 	event := CommitEvent{
-		Seq:        row.Seq,
-		Space:      row.SpaceRef.URI(),
-		Repo:       row.Repo,
-		Collection: row.Collection,
-		Rkey:       row.Rkey,
-		Rev:        row.Rev,
-		Time:       row.UpdatedAt,
+		Seq:        e.Seq,
+		Space:      e.SpaceRef.URI(),
+		Repo:       e.Repo,
+		Collection: e.Collection,
+		Rkey:       e.Rkey,
+		Rev:        e.Rev,
+		Operation:  e.Operation,
+		Time:       e.Time,
 	}
-	if row.DeletedAt.Valid {
+	valueJSON := row.ValueJSON
+	if e.Kind == eventRemoteCommit && len(row.RemoteValue) > 0 {
+		// Remote records keep their CBOR value; events carry JSON.
+		var err error
+		if valueJSON, err = cborToJSON(row.RemoteValue); err != nil {
+			return CommitEvent{}, fmt.Errorf("convert remote record %s: %w", e.Rev, err)
+		}
+	}
+	if e.Operation == WriteDelete || len(valueJSON) == 0 {
+		// A write whose record is gone all the same is its delete: a host
+		// that predates this table deletes records without logging here.
 		event.Operation = WriteDelete
-		event.Time = row.DeletedAt.Time
 		return event, nil
 	}
-	event.Operation = WriteUpdate
-	if row.PrevCid == "" {
-		event.Operation = WriteCreate
-	}
-	value, err := row.decode()
+	value, err := atdata.UnmarshalJSON(valueJSON)
 	if err != nil {
-		return CommitEvent{}, fmt.Errorf("decode record %s: %w", row.Rev, err)
+		return CommitEvent{}, fmt.Errorf("decode record %s: %w", e.Rev, err)
 	}
-	c, err := cid.Parse(row.Cid)
+	c, err := cid.Parse(e.Cid)
 	if err != nil {
-		return CommitEvent{}, fmt.Errorf("parse record cid %s: %w", row.Rev, err)
+		return CommitEvent{}, fmt.Errorf("parse record cid %s: %w", e.Rev, err)
 	}
 	event.Value = value
 	event.Cid = c

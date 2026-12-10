@@ -172,13 +172,17 @@ func TestEventsSpaceDeleted(t *testing.T) {
 	_, err = s.SequenceEvents(ctx)
 	require.NoError(t, err)
 
+	head, err := s.SequenceEvents(ctx)
+	require.NoError(t, err)
+
+	// The deletion supersedes the events of the space's records.
 	require.NoError(t, s.DeleteSpace(ctx, space))
 	events := listAll(t, s, spaces.EventFilter{})
-	require.Len(t, events, 2)
-	deleted, ok := events[1].(spaces.SpaceDeletedEvent)
+	require.Len(t, events, 1)
+	deleted, ok := events[0].(spaces.SpaceDeletedEvent)
 	require.True(t, ok)
 	require.Equal(t, space, deleted.Space)
-	require.Greater(t, deleted.Seq, events[0].EventSeq())
+	require.Greater(t, deleted.Seq, head)
 	require.False(t, deleted.Time.IsZero())
 
 	// Recreating the space retires its deletion: the new space isn't deleted.
@@ -190,7 +194,7 @@ func TestEventsSpaceDeleted(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	require.Len(t, listAll(t, s, spaces.EventFilter{}), 1)
+	require.Empty(t, listAll(t, s, spaces.EventFilter{}))
 }
 
 func TestEventsCursorAndLimit(t *testing.T) {
@@ -253,9 +257,7 @@ func TestEventsFilter(t *testing.T) {
 			want: []string{
 				"did:plc:alice network.habitat.note/1 create",
 				"did:plc:owner network.habitat.feed.like/2 create",
-				// spaceB's record was pending when the space was deleted, so
-				// it is sequenced as deleted.
-				"did:plc:alice network.habitat.feed.like/3 delete",
+				// spaceB's deletion supersedes its record's event.
 				"deleted " + string(spaceB),
 			},
 		},
@@ -291,7 +293,6 @@ func TestEventsFilter(t *testing.T) {
 			},
 			want: []string{
 				"did:plc:owner network.habitat.feed.like/2 create",
-				"did:plc:alice network.habitat.feed.like/3 delete",
 				"deleted " + string(spaceB),
 			},
 		},
@@ -379,10 +380,12 @@ func testExternalWritersRecords(t *testing.T, s *spaces.Store) {
 	remote, err = s.GetRemoteRepo(ctx, space, external)
 	require.NoError(t, err)
 	require.False(t, remote.Behind())
+	// Sequenced together, in the order of their revs: the external writer's
+	// were minted first.
 	require.Equal(t, []string{
-		"did:plc:alice network.habitat.note/a create",
 		"did:plc:external network.habitat.note/x create",
 		"did:plc:external network.habitat.note/y create",
+		"did:plc:alice network.habitat.note/a create",
 	}, commitKeys(t, listAll(t, s, spaces.EventFilter{})))
 	events := listAll(t, s, spaces.EventFilter{Repos: []syntax.DID{external}})
 	first, ok := events[0].(spaces.CommitEvent)
@@ -413,38 +416,52 @@ func testExternalWritersRecords(t *testing.T, s *spaces.Store) {
 	require.Equal(t, rev3, remote.SyncedRev)
 	require.False(t, remote.Behind())
 
-	// Deleting the space drops the fetched records with it.
+	// Deleting the space drops the fetched records, and every record's
+	// event, with it.
 	require.NoError(t, s.DeleteSpace(ctx, space))
 	require.Equal(t, []string{
-		"did:plc:alice network.habitat.note/a delete",
 		"deleted " + string(space),
 	}, commitKeys(t, listAll(t, s, spaces.EventFilter{})))
 }
 
-// TestEventsStopAtTheLogHead covers a reader racing the sequencer: ListEvents
-// reads the log's head and then three tables, and events numbered after it
-// read the head must wait for the next call. Returning the ones a later
-// query happens to see would move the caller's cursor past lower seqs an
-// earlier query missed.
-func TestEventsStopAtTheLogHead(t *testing.T) {
+// TestDeletesLeaveNoRecordRow is S6: a deleted record's row goes, and its
+// delete lives on in the oplog and the event log instead of a soft-deleted
+// row every read has to skip.
+func TestDeletesLeaveNoRecordRow(t *testing.T) {
 	d := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
 	ctx := t.Context()
 	space, err := s.CreateSpace(
-		ctx, orgID, groupType, "head", spaces.Policy{Type: spaces.PolicyMemberSpace})
+		ctx, orgID, groupType, "gone", spaces.Policy{Type: spaces.PolicyMemberSpace})
 	require.NoError(t, err)
 	putNote(t, s, space, alice, noteCollection, "a", "one")
-	head, err := s.SequenceEvents(ctx)
-	require.NoError(t, err)
-	putNote(t, s, space, alice, noteCollection, "b", "two")
-	require.NoError(t, s.DeleteSpace(ctx, space))
-	_, err = s.SequenceEvents(ctx)
-	require.NoError(t, err)
+	require.NoError(t, s.DeleteRecord(ctx, space, alice, noteCollection, "a"))
 
-	// As the reader saw the log before the second sequencing committed.
-	require.NoError(t, d.Exec("UPDATE space_event_seqs SET seq = ?", head).Error)
-	events, err := s.ListEvents(ctx, spaces.EventFilter{}, 0, 100)
+	var rows int64
+	require.NoError(t, d.Raw("SELECT COUNT(*) FROM space_records").Scan(&rows).Error)
+	require.Zero(t, rows)
+	require.Equal(t, []string{alice.String() + " " + noteCollection.String() + "/a delete"},
+		commitKeys(t, listAll(t, s, spaces.EventFilter{})))
+}
+
+// A record written again after its delete is one event, a create at the new
+// write's seq, which names no version before it.
+func TestEventsRecreateAfterDelete(t *testing.T) {
+	s, space := newOplogSpace(t)
+	ctx := t.Context()
+	putNote(t, s, space, alice, noteCollection, "a", "one")
+	require.NoError(t, s.DeleteRecord(ctx, space, alice, noteCollection, "a"))
+	deleted := listAll(t, s, spaces.EventFilter{})
+	require.Len(t, deleted, 1)
+
+	putNote(t, s, space, alice, noteCollection, "a", "two")
+	events := listAll(t, s, spaces.EventFilter{})
+	require.Equal(t, []string{alice.String() + " " + noteCollection.String() + "/a create"},
+		commitKeys(t, events))
+	require.Greater(t, events[0].EventSeq(), deleted[0].EventSeq())
+
+	page, err := s.ListRepoOps(ctx, space, alice, "", 10)
 	require.NoError(t, err)
-	require.Len(t, events, 1)
-	require.Equal(t, head, events[0].EventSeq())
+	require.Len(t, page.Ops, 3)
+	require.False(t, page.Ops[2].Prev.Defined(), "the delete left no version to replace")
 }

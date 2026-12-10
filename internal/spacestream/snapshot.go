@@ -95,7 +95,7 @@ func (s *Server) Snapshot(
 	sub Subscription,
 	query SnapshotQuery,
 ) (SnapshotPage, error) {
-	head, err := s.source.SequenceEvents(ctx)
+	head, err := s.sequencer.sequence(ctx)
 	if err != nil {
 		return SnapshotPage{}, fmt.Errorf("sequence events: %w", err)
 	}

@@ -196,6 +196,7 @@ func Models() []any {
 		&blobRef{},
 		&deletedSpace{},
 		&spaceEventSeq{},
+		&spaceEvent{},
 		&spaceRemoteRecord{},
 		&spaceRemoteSync{},
 	}

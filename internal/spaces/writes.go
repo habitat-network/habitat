@@ -197,6 +197,9 @@ func (s *Store) applyWrites(
 			if err := tx.Create(op).Error; err != nil {
 				return fmt.Errorf("log op: %w", err)
 			}
+			if err := putEvent(tx, commitEventOf(*op)); err != nil {
+				return err
+			}
 		}
 		if ops == 0 {
 			// Nothing changed, so the repo takes no revision.
@@ -245,6 +248,30 @@ func (s *Store) applyWrites(
 		}
 	}
 	return results, nil
+}
+
+// commitEventOf is the event log's entry for an op applied here: the latest
+// write of the op's record.
+func commitEventOf(op spaceOp) spaceEvent {
+	event := spaceEvent{
+		SpaceRef:   op.SpaceRef,
+		Kind:       eventCommit,
+		Repo:       op.Repo,
+		Collection: op.Collection,
+		Rkey:       op.Rkey,
+		Rev:        op.Rev,
+		Idx:        op.Idx,
+		Operation:  WriteUpdate,
+		Cid:        op.Cid,
+		Time:       time.Now(),
+	}
+	switch {
+	case op.Cid == "":
+		event.Operation = WriteDelete
+	case op.Prev == "":
+		event.Operation = WriteCreate
+	}
+	return event
 }
 
 // applyWrite applies one write of a batch at rev and folds it into the repo's
@@ -301,15 +328,12 @@ func (s *Store) applyWrite(
 		if !exists {
 			return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
 		}
-		if err := tx.Model(&spaceRecord{}).
+		// The row goes for good: the log keeps that the record was deleted,
+		// not what it held.
+		if err := tx.
 			Scopes(habitat_syntax.InSpace(space)).
 			Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
-			Updates(map[string]any{
-				"deleted_at": time.Now(),
-				"rev":        rev,
-				"prev_cid":   existing.Cid,
-				"seq":        0,
-			}).Error; err != nil {
+			Delete(&spaceRecord{}).Error; err != nil {
 			return WriteResult{}, nil, fmt.Errorf("delete record: %w", err)
 		}
 		h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
@@ -338,7 +362,6 @@ func (s *Store) applyWrite(
 		Rkey:       rkey,
 		ValueJSON:  w.Value.json,
 		Rev:        rev,
-		PrevCid:    existing.Cid,
 		Cid:        newCid.String(),
 	}).Error; err != nil {
 		return WriteResult{}, nil, fmt.Errorf("failed to save record: %w", err)

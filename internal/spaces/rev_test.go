@@ -58,7 +58,7 @@ func TestRevsMovePastAHeadAheadOfTheClock(t *testing.T) {
 
 // TestRevsMovePastRecordsWithNoHead covers a repo that holds records here but
 // no head (its PDS reported it as a remote writer): the head to pass is then
-// the newest record's rev.
+// the rev of the repo's last op.
 func TestRevsMovePastRecordsWithNoHead(t *testing.T) {
 	d := db_testutil.NewDB(t, spaces.Models())
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
@@ -69,7 +69,7 @@ func TestRevsMovePastRecordsWithNoHead(t *testing.T) {
 	putNote(t, s, space, alice, noteCollection, "a", "one")
 
 	ahead := syntax.NewTIDFromTime(time.Now().Add(time.Hour), 0)
-	require.NoError(t, d.Exec("UPDATE space_records SET rev = ?", ahead).Error)
+	require.NoError(t, d.Exec("UPDATE space_ops SET rev = ?", ahead).Error)
 	require.NoError(t, d.Exec("DELETE FROM space_repo_heads").Error)
 
 	putNote(t, s, space, alice, noteCollection, "b", "two")

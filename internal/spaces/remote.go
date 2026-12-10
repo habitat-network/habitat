@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"gorm.io/datatypes"
-
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -29,8 +27,8 @@ var ErrRepoNotRemote = errors.New("repo is not a remote writer of the space")
 // spaceRecord, which only holds records written through this host, so none of
 // the repo-host reads (getRecord, listRepoOps, the repo's LtHash) serve it.
 //
-// Like spaceRecord, a row holds the record's latest version and is
-// soft-deleted by a delete, so the log keeps the delete.
+// Like spaceRecord, a row holds the record's latest version, which the
+// record's [spaceEvent] reads its value from, and a delete removes it.
 type spaceRemoteRecord struct {
 	// SpaceRef holds the parts of Space and is the key.
 	SpaceRef   habitat_syntax.SpaceRefModel `gorm:"embedded;embeddedPrefix:space_"`
@@ -38,18 +36,11 @@ type spaceRemoteRecord struct {
 	Collection syntax.NSID                  `gorm:"primaryKey"`
 	Rkey       syntax.RecordKey             `gorm:"primaryKey"`
 	// Value is the record's DAG-CBOR encoding.
-	Value []byte
-	Cid   string
-	// PrevCid is the CID of the version this one replaced, empty for a
-	// create.
-	PrevCid string
-	Rev     syntax.TID
-	// Seq is the record's latest write's position in the event log: 0,
-	// pending, until [Store.SequenceEvents] numbers it.
-	Seq       EventSeq `gorm:"not null;default:0;index"`
+	Value     []byte
+	Cid       string
+	Rev       syntax.TID
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	DeletedAt gorm.DeletedAt
 }
 
 // spaceRemoteSync is how far the space host has fetched an external repo:
@@ -204,27 +195,41 @@ func (s *Store) ApplyRemoteSync(
 	return nil
 }
 
-// applyRemoteOp stores one fetched op as its record's latest write, pending a
-// seq.
+// applyRemoteOp stores one fetched op as its record's latest write, with its
+// event pending a seq. A delete of a record that isn't stored is nothing.
 func applyRemoteOp(
 	tx *gorm.DB,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
 	op RemoteOp,
 ) error {
-	key := "repo = ? AND collection = ? AND rkey = ?"
+	event := spaceEvent{
+		SpaceRef:   habitat_syntax.ToModel(space),
+		Kind:       eventRemoteCommit,
+		Repo:       repo,
+		Collection: op.Collection,
+		Rkey:       op.Rkey,
+		Rev:        op.Rev,
+		Operation:  WriteUpdate,
+		Cid:        op.Cid,
+		Time:       time.Now(),
+	}
 	if op.Cid == "" {
-		if err := tx.Unscoped().Model(&spaceRemoteRecord{}).
-			Scopes(habitat_syntax.InSpace(space)).Where(key, repo, op.Collection, op.Rkey).
-			Updates(map[string]any{
-				"deleted_at": time.Now(),
-				"rev":        op.Rev,
-				"prev_cid":   op.Prev,
-				"seq":        0,
-			}).Error; err != nil {
-			return fmt.Errorf("delete remote record: %w", err)
+		deleted := tx.
+			Scopes(habitat_syntax.InSpace(space)).
+			Where("repo = ? AND collection = ? AND rkey = ?", repo, op.Collection, op.Rkey).
+			Delete(&spaceRemoteRecord{})
+		if deleted.Error != nil {
+			return fmt.Errorf("delete remote record: %w", deleted.Error)
 		}
-		return nil
+		if deleted.RowsAffected == 0 {
+			return nil
+		}
+		event.Operation = WriteDelete
+		return putEvent(tx, event)
+	}
+	if op.Prev == "" {
+		event.Operation = WriteCreate
 	}
 	now := time.Now()
 	if err := tx.Clauses(clause.OnConflict{
@@ -237,7 +242,7 @@ func applyRemoteOp(
 			{Name: "rkey"},
 		},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"value", "cid", "prev_cid", "rev", "seq", "updated_at", "deleted_at",
+			"value", "cid", "rev", "updated_at",
 		}),
 	}).Create(&spaceRemoteRecord{
 		SpaceRef:   habitat_syntax.ToModel(space),
@@ -246,14 +251,13 @@ func applyRemoteOp(
 		Rkey:       op.Rkey,
 		Value:      op.Value,
 		Cid:        op.Cid,
-		PrevCid:    op.Prev,
 		Rev:        op.Rev,
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}).Error; err != nil {
 		return fmt.Errorf("put remote record: %w", err)
 	}
-	return nil
+	return putEvent(tx, event)
 }
 
 // heldRemoteCids maps each record repo holds in space, by collection and
@@ -296,39 +300,11 @@ func deleteUntouched(
 		if touched[[2]string{r.Collection.String(), r.Rkey.String()}] {
 			continue
 		}
-		if err := tx.Unscoped().Model(&spaceRemoteRecord{}).
-			Scopes(habitat_syntax.InSpace(space)).
-			Where("repo = ? AND collection = ? AND rkey = ?", repo, r.Collection, r.Rkey).
-			Updates(map[string]any{"deleted_at": time.Now(), "rev": rev, "seq": 0}).
-			Error; err != nil {
-			return fmt.Errorf("delete remote record: %w", err)
+		if err := applyRemoteOp(tx, space, repo, RemoteOp{
+			Rev: rev, Collection: r.Collection, Rkey: r.Rkey,
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
-}
-
-// remoteCommitEvent is a fetched record's latest write as an event.
-func remoteCommitEvent(row spaceRemoteRecord) (CommitEvent, error) {
-	// Remote records keep their CBOR value; the event path reads JSON.
-	var valueJSON datatypes.JSON
-	if !row.DeletedAt.Valid {
-		var err error
-		valueJSON, err = cborToJSON(row.Value)
-		if err != nil {
-			return CommitEvent{}, fmt.Errorf("convert remote record %s: %w", row.Rev, err)
-		}
-	}
-	return commitEvent(spaceRecord{
-		SpaceRef:   row.SpaceRef,
-		Repo:       row.Repo,
-		Collection: row.Collection,
-		Rkey:       row.Rkey,
-		ValueJSON:  valueJSON,
-		Rev:        row.Rev,
-		Cid:        row.Cid,
-		PrevCid:    row.PrevCid,
-		Seq:        row.Seq,
-		UpdatedAt:  row.UpdatedAt,
-		DeletedAt:  row.DeletedAt,
-	})
 }

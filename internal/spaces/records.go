@@ -30,18 +30,10 @@ type spaceRecord struct {
 	ValueJSON datatypes.JSON
 	// Rev is the revision of the batch that last wrote the record, which the
 	// other records of that batch share.
-	Rev syntax.TID
-	Cid string
-	// PrevCid is the cid of the record's prior version, which tells the event
-	// log a create from an update.
-	PrevCid string
-	// Seq is the record's latest write's position in the event log. Every
-	// write resets it to 0, pending, and [Store.SequenceEvents] gives it the
-	// next seq once the write has committed.
-	Seq       EventSeq `gorm:"not null;default:0;index"`
+	Rev       syntax.TID
+	Cid       string
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	DeletedAt gorm.DeletedAt
 }
 
 // Record is a single record within a space
