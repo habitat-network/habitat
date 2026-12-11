@@ -20,7 +20,7 @@ catalogs:
       version: 0.0.0-spaces-alpha-20261029171913
     '@atproto/lex':
       specifier: ^0.8.0
-      version: 0.8.0
+      version: 0.8.2
     '@atproto/lex-server':
       specifier: ^0.3.3
       version: 0.3.3
@@ -242,7 +242,7 @@ importers:
     dependencies:
       '@atproto/lex':
         specifier: 'catalog:'
-        version: 0.8.0
+        version: 0.8.2
 
   typescript/apps/app:
     dependencies:
@@ -254,7 +254,7 @@ importers:
         version: 0.2.5
       '@atproto/lex':
         specifier: 'catalog:'
-        version: 0.8.0
+        version: 0.8.2
       '@atproto/lex-json':
         specifier: ^0.1.6
         version: 0.1.11
@@ -435,7 +435,7 @@ importers:
         version: 0.2.5
       '@atproto/lex':
         specifier: 'catalog:'
-        version: 0.8.0
+        version: 0.8.2
       '@atproto/oauth-client':
         specifier: ^0.10.0
         version: 0.10.0
@@ -665,7 +665,7 @@ importers:
         version: 0.2.5
       '@atproto/lex':
         specifier: 'catalog:'
-        version: 0.8.0
+        version: 0.8.2
       '@atproto/lex-server':
         specifier: 'catalog:'
         version: 0.3.3
@@ -940,16 +940,16 @@ packages:
     resolution: {integrity: sha512-/fOkgshumV95mb41qGpNTnWXJZop9hvSnXIA3PNThYYB2zryvMGgA09ZYVrh2Jl/pTQtZShnwjo02g3EdPOXdA==}
     engines: {node: '>=22'}
 
-  '@atproto-labs/fetch-node@0.5.0':
-    resolution: {integrity: sha512-ONcfpatw21g36tE9xjh7tPlF8sTu7nsevojEPSXGzDlFzM5oRRV12O7pdJDtnLvPaXiO1xxYt8A7h7oWvmtuLQ==}
+  '@atproto-labs/fetch-node@0.6.0':
+    resolution: {integrity: sha512-oG1616t3sidZliEuwkvhQ21GYzYuo6jy+7Ts8WdLcQCbwMk2IG7khrAp0bO5N29IP3mSW7YYAr1T6N5QzgbSSw==}
     engines: {node: '>=22'}
 
   '@atproto-labs/fetch@0.5.0':
     resolution: {integrity: sha512-/Fn+UdZlepm4fFzE0IYznkydxTuOMEJBQZtcHQBRwA3eB6u93RdShIvjC1CpK2UMt1R/H4W2aI9jOlRYmyuSyg==}
     engines: {node: '>=22'}
 
-  '@atproto-labs/handle-resolver-node@0.2.20':
-    resolution: {integrity: sha512-DSuT0ckDIex6Hu4kW9sXIN/6MG77Tivd7VYli0RarjAKk5Nkp4cHle+h9dekRtkGlbYR/7nNLQjSl/nJVpovjQ==}
+  '@atproto-labs/handle-resolver-node@0.2.21':
+    resolution: {integrity: sha512-9RI5ByETTggNKz8M/SPEwtscpKlgqbxHctOTv7l3HiLdyFJpzSyVH420hREkhFVfZjqcGGVFT/wyo5rJOLXOuA==}
     engines: {node: '>=22'}
 
   '@atproto-labs/handle-resolver@0.4.12':
@@ -976,8 +976,8 @@ packages:
     resolution: {integrity: sha512-6WzZiVmq3VwJMWdZ5gcuWAv6JBUXSDezcyIquF0Dlw2C4JKplh8Uf5swjclP0T3ohWkC44uKviSwEv4U7K05nQ==}
     engines: {node: '>=22'}
 
-  '@atproto/car@0.1.0':
-    resolution: {integrity: sha512-1Tawhrhp07+R+m9UTGCnGb1DAJ+pVHubH9BMXjokCzDxffmciaQ7jTne3qSIKc4owBciYFu61xzNG6pUeha9xw==}
+  '@atproto/car@0.1.1':
+    resolution: {integrity: sha512-m/3XML7ARTrqKa3vA5oWJVRPI8rSmw/kCrpG3kYVAz0IGeekmDq8U52DaZHR83ZgaMtaOPPkHEsAmplao6WTdA==}
     engines: {node: '>=22'}
 
   '@atproto/common-web@0.0.0-spaces-alpha-20261124235736':
@@ -1016,8 +1016,8 @@ packages:
     resolution: {integrity: sha512-3K7Aq1V3asM7cWwmAzsP4PjoD+EGkCQcf8bBJnwlYtqDpdisn4GNQc7fHUbnT8zczvGbxCCjcndWRlS4iBdH+A==}
     engines: {node: '>=22'}
 
-  '@atproto/lex-builder@0.1.24':
-    resolution: {integrity: sha512-CozEFviGTLeHMUT2edJ1tvLPbl5Fr8VVuxutYzvqgB9qZTauPOCQAKmj4Cg5K/CyBEv7W55mKpmljAl4g3evsg==}
+  '@atproto/lex-builder@0.1.25':
+    resolution: {integrity: sha512-TPvYKoSoTC7yMiTBfgrgtyWxpVmz2NqIfOKv65eVuFw2uxwd2owL2JGt+MQq7zxgPhuZVNLcfOxMACx4I5sJlw==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -1025,8 +1025,12 @@ packages:
     resolution: {integrity: sha512-gcsGIMLJNh9Wxc3h8NxeBvVsFUWpXiGAmwZ6otOqgakdmH8XyUkpVhvdaFRFFIktOeHn95RTYvK29B4FuFg62g==}
     engines: {node: '>=22'}
 
-  '@atproto/lex-client@0.7.2':
-    resolution: {integrity: sha512-cbbf6hcbB/FTyj0+0Ik6rAjEZNhUAW5FM27wi5cHSRjFqiaa6JFDjJjH1qBo/Fc0NFOYYQABItWatfbqm/fICw==}
+  '@atproto/lex-cbor@0.1.12':
+    resolution: {integrity: sha512-b8k6WEN9XwPU+iJuFUWrpy8wnVeOIQF7rDfNVUwfzoCwatFfTF6LdkaoquPFclIX9qwz6ZY1mNrDu3MlZqZ7Cw==}
+    engines: {node: '>=22'}
+
+  '@atproto/lex-client@0.7.3':
+    resolution: {integrity: sha512-WscnN+RGM1/XpklrEvj5JmhRpcW1Vm7OO6unDS0l4W1Tyo2xJqx0mXa+IDl+IJgoNtjQplmHNn0+E7SZpd62Lg==}
     engines: {node: '>=22'}
 
   '@atproto/lex-data@0.1.11':
@@ -1037,12 +1041,12 @@ packages:
     resolution: {integrity: sha512-6YZEBboH173tn2drWhiTMe1q5bCrkEJXwFOOLWQW0+7RqRn3qdMlo3YzorLE2rBNSkcezXNKGqCaBq+xn5Ylsg==}
     engines: {node: '>=22'}
 
-  '@atproto/lex-document@0.2.0':
-    resolution: {integrity: sha512-6amAXnpxWC7v0PE7rbb8wu1T/6IS0tCjOpfA6BXdbco0+2SQ/kPbOeoG2xhJzSr/vpJUqqmp3zn/gM2y3reZAA==}
+  '@atproto/lex-document@0.2.1':
+    resolution: {integrity: sha512-p8i7AiGN2ub2sKmUiil7rtoXEuyiEriI58rPC0BgzO96AXmmyxDzSmd//lJ+xkhpHD2ZEvuuoSBtCIkr25W2Pg==}
     engines: {node: '>=22'}
 
-  '@atproto/lex-installer@0.2.16':
-    resolution: {integrity: sha512-LVEMzLMEa/kANwB/VBZaNnl2cx+H3ylSg1B1VuqE4upEQ26CI9axxySnfwGPMF9lCZyuoUMJjmacmJE/80fNCQ==}
+  '@atproto/lex-installer@0.2.18':
+    resolution: {integrity: sha512-W4DkowSZDRs7VV1ULARSfBSNjVPdmDTuBbWJ7FTOL+VgIAP+jrnXPGqKmCQFBIuWyVRE98MFnUqaTGOHCBxD6Q==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -1058,24 +1062,32 @@ packages:
     resolution: {integrity: sha512-Qel0Q7/Ujy8FogJz6uKpGGL6tX7X/4rfjdlUTEQEr3t8qrQqi9PhZh3DBkKwltjE6rzXbqBUD0sROjBgc3TqVQ==}
     engines: {node: '>=22'}
 
-  '@atproto/lex-resolver@0.4.13':
-    resolution: {integrity: sha512-Vw879et8D4DxBZP6rgpWIcXSBjukxnjfYyUCvvHNtMrMbCDzwN0DeaIeM/nDWeyXRT/obV4Fa8ffjyzgI6YjNA==}
+  '@atproto/lex-resolver@0.4.14':
+    resolution: {integrity: sha512-IKW8a71tKuiFnLSbTXDe33xQm9ruMh9NVPINrkD4M3tycW0T4AFFj719zHcEHYLb4BZ2mHgHmVTH32PcgeRkrA==}
     engines: {node: '>=22'}
 
   '@atproto/lex-rpc@0.3.2':
     resolution: {integrity: sha512-PxqGvzQ+ZrXgvWTowURBeBe0Cvurch+RTmCCYalmYA5smDeBCApnhwy6YMulgXCzfoRmlb+UR5RBcbU8iyTIZQ==}
     engines: {node: '>=22'}
 
+  '@atproto/lex-rpc@0.3.3':
+    resolution: {integrity: sha512-YccjsNbnhPyz6b0BXr39vezUomjmcMftas1zgqwfPMFjFjtytIgcpKIOsLJY2Z7xlV1r7rLKtnE4XCk0LcCWlw==}
+    engines: {node: '>=22'}
+
   '@atproto/lex-schema@0.4.0':
     resolution: {integrity: sha512-4ZGNUCqrA87zHPtojqdNTA+WjjkVrzUTPD+UXBXPBbl3vjoxGo5OUnEQdEgXviFucwhul6GdPIRFUhMieXdtNw==}
+    engines: {node: '>=22'}
+
+  '@atproto/lex-schema@0.4.1':
+    resolution: {integrity: sha512-f9Nz/63w7lsolMtKTkyiwQ1BXa0tujWx2usUwhiCdOudHEuBwM5dYVzQLzvI7aF6K0XtAXpKS99ryHOB0+maKg==}
     engines: {node: '>=22'}
 
   '@atproto/lex-server@0.3.3':
     resolution: {integrity: sha512-saCSQO4A8dlgHyrL5KesNVoAF8zlvOkI9BLg/oDYpUJk0Z6W4CivLMpYL17dCGN7FbyE8UtVA0EuAldFWj4LYQ==}
     engines: {node: '>=22'}
 
-  '@atproto/lex@0.8.0':
-    resolution: {integrity: sha512-FBKljXV83REaQk/j7HJhPvux3wEk7XAMuzMvdeAF4TS43AL/zWaNyyCYTGa7Su1fytbx3RjH8j2ibLGdPbcDXQ==}
+  '@atproto/lex@0.8.2':
+    resolution: {integrity: sha512-TeWvieHN3FKKQlUxiPMU16w23bTsIFudpD69eQsIx8giycci84OzkCLgsrb/WA1LNvcJyWH9hStTnlR6rta9SA==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -1099,8 +1111,8 @@ packages:
     resolution: {integrity: sha512-Ohj2CA0LI6vhPyeYtL5pelcerQ7+jxL50iHcNYU/Vj3OHrpXSV3N8p4ZBsTH9MQFSpZ2HcCcUW0tERd7sflBHg==}
     engines: {node: '>=22'}
 
-  '@atproto/repo@0.12.0':
-    resolution: {integrity: sha512-0gJL3iIIKlsz4pKUE8B/Y+lYLsGnxpNNYzHaHSnoWkeMr+cwyYH5bh19PvHPFwKJHERQtn4gk3zv+qNkqR35gQ==}
+  '@atproto/repo@0.12.1':
+    resolution: {integrity: sha512-RJAI09179q+36tERuDhbJFvcV6V1aA4hK/YBBHmKjtyykWp3BtxhizH/wvNM+U8J7F8isWqGCFmWHlOAR/dy7A==}
     engines: {node: '>=22'}
 
   '@atproto/space@0.1.0':
@@ -12295,7 +12307,7 @@ snapshots:
       '@atproto/did': 0.5.7
       zod: 3.25.76
 
-  '@atproto-labs/fetch-node@0.5.0':
+  '@atproto-labs/fetch-node@0.6.0':
     dependencies:
       '@atproto-labs/fetch': 0.5.0
       '@atproto-labs/pipe': 0.2.5
@@ -12308,9 +12320,9 @@ snapshots:
     dependencies:
       '@atproto-labs/pipe': 0.2.5
 
-  '@atproto-labs/handle-resolver-node@0.2.20':
+  '@atproto-labs/handle-resolver-node@0.2.21':
     dependencies:
-      '@atproto-labs/fetch-node': 0.5.0
+      '@atproto-labs/fetch-node': 0.6.0
       '@atproto-labs/handle-resolver': 0.4.12
       '@atproto/did': 0.5.7
 
@@ -12346,10 +12358,10 @@ snapshots:
       tlds: 1.261.0
       zod: 3.25.76
 
-  '@atproto/car@0.1.0':
+  '@atproto/car@0.1.1':
     dependencies:
-      '@atproto/lex-cbor': 0.1.11
-      '@atproto/lex-data': 0.1.11
+      '@atproto/lex-cbor': 0.1.12
+      '@atproto/lex-data': 0.1.12
       tslib: 2.8.1
       varint: 6.0.0
 
@@ -12404,10 +12416,10 @@ snapshots:
       multiformats: 13.4.2
       zod: 3.25.76
 
-  '@atproto/lex-builder@0.1.24':
+  '@atproto/lex-builder@0.1.25':
     dependencies:
-      '@atproto/lex-document': 0.2.0
-      '@atproto/lex-schema': 0.4.0
+      '@atproto/lex-document': 0.2.1
+      '@atproto/lex-schema': 0.4.1
       prettier: 3.10.1
       ts-morph: 27.0.2
       tslib: 2.8.1
@@ -12419,11 +12431,17 @@ snapshots:
       cborg: 4.5.8
       tslib: 2.8.1
 
-  '@atproto/lex-client@0.7.2':
+  '@atproto/lex-cbor@0.1.12':
     dependencies:
-      '@atproto/lex-data': 0.1.11
-      '@atproto/lex-rpc': 0.3.2
-      '@atproto/lex-schema': 0.4.0
+      '@atproto/lex-data': 0.1.12
+      cborg: 4.5.8
+      tslib: 2.8.1
+
+  '@atproto/lex-client@0.7.3':
+    dependencies:
+      '@atproto/lex-data': 0.1.12
+      '@atproto/lex-rpc': 0.3.3
+      '@atproto/lex-schema': 0.4.1
       tslib: 2.8.1
     transitivePeerDependencies:
       - bufferutil
@@ -12441,25 +12459,25 @@ snapshots:
       tslib: 2.8.1
       unicode-segmenter: 0.14.5
 
-  '@atproto/lex-document@0.2.0':
+  '@atproto/lex-document@0.2.1':
     dependencies:
-      '@atproto/lex-data': 0.1.11
-      '@atproto/lex-schema': 0.4.0
+      '@atproto/lex-data': 0.1.12
+      '@atproto/lex-schema': 0.4.1
       tslib: 2.8.1
 
-  '@atproto/lex-installer@0.2.16':
+  '@atproto/lex-installer@0.2.18':
     dependencies:
       '@atproto-labs/did-resolver': 0.4.0
-      '@atproto-labs/fetch-node': 0.5.0
+      '@atproto-labs/fetch-node': 0.6.0
       '@atproto-labs/handle-resolver': 0.4.12
-      '@atproto-labs/handle-resolver-node': 0.2.20
-      '@atproto/lex-builder': 0.1.24
-      '@atproto/lex-cbor': 0.1.11
-      '@atproto/lex-data': 0.1.11
-      '@atproto/lex-document': 0.2.0
-      '@atproto/lex-resolver': 0.4.13
-      '@atproto/lex-rpc': 0.3.2
-      '@atproto/lex-schema': 0.4.0
+      '@atproto-labs/handle-resolver-node': 0.2.21
+      '@atproto/lex-builder': 0.1.25
+      '@atproto/lex-cbor': 0.1.12
+      '@atproto/lex-data': 0.1.12
+      '@atproto/lex-document': 0.2.1
+      '@atproto/lex-resolver': 0.4.14
+      '@atproto/lex-rpc': 0.3.3
+      '@atproto/lex-schema': 0.4.1
       '@atproto/syntax': 0.8.0
       prettier: 3.10.1
       tslib: 2.8.1
@@ -12483,15 +12501,15 @@ snapshots:
       '@atproto/lex-data': 0.1.12
       tslib: 2.8.1
 
-  '@atproto/lex-resolver@0.4.13':
+  '@atproto/lex-resolver@0.4.14':
     dependencies:
       '@atproto-labs/did-resolver': 0.4.0
       '@atproto/crypto': 0.5.9
-      '@atproto/lex-data': 0.1.11
-      '@atproto/lex-document': 0.2.0
-      '@atproto/lex-rpc': 0.3.2
-      '@atproto/lex-schema': 0.4.0
-      '@atproto/repo': 0.12.0
+      '@atproto/lex-data': 0.1.12
+      '@atproto/lex-document': 0.2.1
+      '@atproto/lex-rpc': 0.3.3
+      '@atproto/lex-schema': 0.4.1
+      '@atproto/repo': 0.12.1
       '@atproto/syntax': 0.8.0
       tslib: 2.8.1
     transitivePeerDependencies:
@@ -12510,9 +12528,28 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
+  '@atproto/lex-rpc@0.3.3':
+    dependencies:
+      '@atproto/lex-cbor': 0.1.12
+      '@atproto/lex-data': 0.1.12
+      '@atproto/lex-json': 0.2.0
+      '@atproto/lex-schema': 0.4.1
+      '@atproto/ws-client': 0.2.4
+      tslib: 2.8.1
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
+
   '@atproto/lex-schema@0.4.0':
     dependencies:
       '@atproto/lex-data': 0.1.11
+      '@atproto/syntax': 0.8.0
+      '@standard-schema/spec': 1.1.0
+      tslib: 2.8.1
+
+  '@atproto/lex-schema@0.4.1':
+    dependencies:
+      '@atproto/lex-data': 0.1.12
       '@atproto/syntax': 0.8.0
       '@standard-schema/spec': 1.1.0
       tslib: 2.8.1
@@ -12535,16 +12572,16 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@atproto/lex@0.8.0':
+  '@atproto/lex@0.8.2':
     dependencies:
-      '@atproto/lex-builder': 0.1.24
-      '@atproto/lex-cbor': 0.1.11
-      '@atproto/lex-client': 0.7.2
-      '@atproto/lex-data': 0.1.11
-      '@atproto/lex-installer': 0.2.16
-      '@atproto/lex-json': 0.1.11
-      '@atproto/lex-rpc': 0.3.2
-      '@atproto/lex-schema': 0.4.0
+      '@atproto/lex-builder': 0.1.25
+      '@atproto/lex-cbor': 0.1.12
+      '@atproto/lex-client': 0.7.3
+      '@atproto/lex-data': 0.1.12
+      '@atproto/lex-installer': 0.2.18
+      '@atproto/lex-json': 0.2.0
+      '@atproto/lex-rpc': 0.3.3
+      '@atproto/lex-schema': 0.4.1
       tslib: 2.8.1
       yargs: 18.2.0
     transitivePeerDependencies:
@@ -12603,13 +12640,13 @@ snapshots:
       '@atproto/jwk': 0.8.0
       zod: 3.25.76
 
-  '@atproto/repo@0.12.0':
+  '@atproto/repo@0.12.1':
     dependencies:
-      '@atproto/car': 0.1.0
+      '@atproto/car': 0.1.1
       '@atproto/common-web': 0.5.22
       '@atproto/crypto': 0.5.9
-      '@atproto/lex-cbor': 0.1.11
-      '@atproto/lex-data': 0.1.11
+      '@atproto/lex-cbor': 0.1.12
+      '@atproto/lex-data': 0.1.12
       '@atproto/syntax': 0.8.0
       zod: 3.25.76
 
