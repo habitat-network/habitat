@@ -131,7 +131,7 @@ type Connection struct {            // table bridge_connections
     ID ConnectionID; Group syntax.DID; Source string; Name string
     CredentialsEnc []byte; Config datatypes.JSON
     Enabled, Suspended bool; SuspendReason string
-    AccessMode string   // "mirror" | "org" | "admins"; default "mirror"
+    AccessMode string   // "mirror" | "declared" | "org" | "admins"; default "mirror". "declared" is stored but has no behaviour until its phase.
     MirrorPublic bool
     AccessSyncedAt *time.Time; LockedUntil *time.Time
     AccessEvery, CrawlEvery, PruneEvery time.Duration
@@ -607,8 +607,12 @@ Changes:
 
 ## Carried to later phases
 
-- **Phase 2:** identity link records replace `NewEmailDomainResolver`; `Host.IdentityChanged` gets its callers; `bridge.listSpaces`.
-- **Phase 3 needs, before Slack:** changing a space between `org.atgrp.policy` and a non-atgrp kind (a public channel made private). This plan returns `ErrPolicyKindChange`; the spec places the work in phase 4, so pull it forward into the Slack plan.
-- **Phase 4:** `k.Relations`.
-- **Phase 5:** push. Nothing in this plan blocks it: events run as one more job kind under the same lock, fence and kit, and `Crawl` / `SyncAccess` will gain an optional scope argument for targeted runs.
-- Short (10-minute) space credentials for bridge space types (spec "Stated limit") are not in this plan; they belong with `bridge.listSpaces` in phase 2, when apps first read bridged spaces.
+Phases are renumbered in the spec after the connector assessments
+(`docs/superpowers/specs/2026-12-11-bridge-connector-assessments.md`).
+
+- **Phase 2:** identity link records replace `NewEmailDomainResolver`, including `account` links by signing in to a source; `Host.IdentityChanged` gets its callers; `bridge.listSpaces`; 10-minute space credentials for bridge space types.
+- **Phase 3:** push, and changing a space between `org.atgrp.policy` and a non-atgrp kind (this plan returns `ErrPolicyKindChange`). Events run as one more job kind under the same lock, fence and kit; `CrawlChanges` and `SyncAccess` gain an optional scope argument for targeted runs.
+- **Phase 4 (Slack) adds to the kit:** `k.Unreachable(kind, name, reason)` for the coverage report, and connector-declared install steps.
+- **Phase 6:** `k.Relations`.
+- **Phase 7:** behaviour for `AccessMode: "declared"`.
+- The conformance suite gains `UnreadableScopeIsSkipped` with the first real connector; the fake source in this plan has no way to fail a whole scope's listing.

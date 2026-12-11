@@ -288,9 +288,12 @@ These are obligations, checked by the conformance suite, not by the kit.
 7. **Link sharing is not an audience.** "Anyone with the link" does not
    widen access. Internet-public data is mirrored as public only when
    `mirrorPublic` is on.
-8. **Honour `accessMode`.** `mirror` is the connector's own mapping; `org`
-   makes everything readable by the connection's members; `admins` makes
-   everything readable by nobody (a dry run).
+8. **Honour `accessMode`.** `mirror` is the connector's own mapping;
+   `declared` takes each root scope's audience from the admin's settings;
+   `org` makes everything readable by the connection's members; `admins`
+   makes everything readable by nobody (a dry run).
+9. **An unreadable scope is skipped.** If a scope cannot be read during a
+   prune or a full crawl, leave its space and records alone.
 
 **Conformance suite.** `internal/bridge/bridgetest` provides a fake source
 harness and a recording kit. A connector's tests drive scripted source
@@ -484,7 +487,36 @@ where we differ:
 | Sources that cannot list permissions are filtered after the search by asking the source (`CensoringConfig`). | Not recommended, for the same reason as `managedspace`: sync consumers hold the data, so there is no query to filter. Such sources use `accessMode: admins` or are not bridged. |
 | Unknown emails on an ACL get placeholder users, so access is ready when they sign up. | The `domain` link method and `k.Identity.Watch`. |
 
-### Full and incremental
+### Findings from the connector assessments
+
+`2026-12-11-bridge-connector-assessments.md` checks Slack, GitHub, Google
+Drive and Notion against this design. It changed the design in these ways:
+
+- **`declared` access mode.** Some sources cannot report permissions
+  (Notion has no page ACL API). In `declared` mode an admin states the
+  audience of each root scope in the connection's settings: the connection
+  role, an existing group role, a list of members, or nobody. A root with
+  no declared audience is readable by nobody. `accessMode` is now one of
+  `mirror`, `declared`, `org`, `admins`.
+- **Account links come early.** GitHub has no verified email without SAML
+  or a verified domain. The `account` identity kind with the `oauth` method
+  (the member signs in to the source through Habitat) moves from phase 5 to
+  phase 2.
+- **Push comes before Slack.** Slack polling cannot see edits, deletes or
+  late thread replies. Push moves from phase 5 to phase 3, ahead of the
+  Slack connector.
+- **New connector obligation: an unreadable scope is skipped.** A scope
+  that could not be read during a prune or a full crawl is left as it is,
+  never treated as empty.
+- **Coverage is reported.** A connection records what it could not reach
+  (`k.Unreachable(kind, name, reason)`: a private channel the bot is not
+  in, a repository outside the install), and the admin UI lists it.
+- **Install can have manual steps.** A connector declares its install
+  steps; some are a link and a field to paste into (a Slack app manifest,
+  a Google delegation client id, a Notion webhook token).
+- **Prune cadence is per connector.** Sources with no id-only listing
+  (Slack, GitHub) prune weekly, not daily.
+
 
 Four passes exist, and they are different things:
 
@@ -746,14 +778,18 @@ Each phase is its own plan.
    `Roles`, `Records`, `Items`, `State`), host rules 1-7 including the kill
    switch, the conformance suite, and a fake in-memory connector that passes
    it.
-2. Identity link records, the derived index, `k.Identity` with `Watch`, the
-   `oidc` and `domain` methods; `bridge.listSpaces`.
-3. Slack connector, connection record, admin install flow and UI.
-4. `k.Relations`, policy-kind changes in `SetPolicy`, Google Drive
-   connector.
-5. Push: the events endpoint, `bridge_events`, `EventReceiver` and
-   `Subscriber`, the two extra conformance scenarios, and Slack and Drive
-   events. Also the `oauth` and `admin` link methods and member claims.
+2. Identity link records, the derived index, `k.Identity` with `Watch`;
+   the `oidc`, `domain` and `oauth` methods, including `account` links made
+   by signing in to a source; `bridge.listSpaces`; short credentials.
+3. Push: the events endpoint, `bridge_events`, `EventReceiver` and
+   `Subscriber`, and the two extra conformance scenarios. Policy-kind
+   changes across the group policy.
+4. Slack connector, connection record, admin install flow with manual
+   steps, coverage report, admin UI.
+5. GitHub connector.
+6. `k.Relations`, Google Drive connector.
+7. `declared` access mode and its settings UI, Notion connector. The
+   `admin` link method and member claims.
 
 ## Left to the builder
 
