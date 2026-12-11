@@ -18,6 +18,7 @@ import (
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/stretchr/testify/require"
 )
 
@@ -492,8 +493,8 @@ func TestServiceProxyNotHostedCaller_Returns403(t *testing.T) {
 }
 
 // Pear signs as a group only for a session one of its current members
-// authorized: not for the group's own account, and not once the member who
-// authorized the session has left.
+// authorized, and only for a method the session holds: not for the group's
+// own account, and not once the member who authorized the session has left.
 func TestServiceProxyRefusesToSignAsAGroupWithoutAMember(t *testing.T) {
 	h := newTestServiceProxyHive(t)
 	const group, alice, former = syntax.DID("did:web:acme.example.com"),
@@ -509,12 +510,22 @@ func TestServiceProxyRefusesToSignAsAGroupWithoutAMember(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atgrp": {URL: target.URL}},
 	})
 	acme := authntest.Group{DID: group, Members: []syntax.DID{alice}}
+	const method = "network.habitat.relationship.listRelations"
+	holds := scope.Granted([]string{"rpc:" + method + "?aud=*"}, group)
+	other := scope.Granted([]string{"rpc:network.habitat.mcp.listServers?aud=*"}, group)
 
 	for name, caller := range map[string]authn.Caller{
-		"the group's own account":     authn.Account{DID: group},
-		"a former member's session":   authn.GroupSession{Group: group, Authorizer: former},
-		"a session naming no member":  authn.GroupSession{Group: group},
-		"a session the group started": authn.GroupSession{Group: group, Authorizer: group},
+		"the group's own account": authn.Account{DID: group, Scopes: holds},
+		"a former member's session": authn.GroupSession{
+			Group: group, Authorizer: former, Scopes: holds,
+		},
+		"a session naming no member": authn.GroupSession{Group: group, Scopes: holds},
+		"a session the group started": authn.GroupSession{
+			Group: group, Authorizer: group, Scopes: holds,
+		},
+		"a member's session without the method": authn.GroupSession{
+			Group: group, Authorizer: alice, Scopes: other,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sp := NewServiceProxy(
@@ -525,7 +536,7 @@ func TestServiceProxyRefusesToSignAsAGroupWithoutAMember(t *testing.T) {
 			)
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(
-				http.MethodGet, "/xrpc/network.habitat.relationship.listRelations", http.NoBody,
+				http.MethodGet, "/xrpc/"+method, http.NoBody,
 			)
 			r.Header.Set("Atproto-Proxy", targetDID+"#atgrp")
 			sp(neverNext(t)).ServeHTTP(w, r)
@@ -537,15 +548,17 @@ func TestServiceProxyRefusesToSignAsAGroupWithoutAMember(t *testing.T) {
 		})
 	}
 
-	// A current member's session gets as far as the signing key, which this
-	// hive does not hold for the group.
+	// A current member's session holding the method gets as far as the
+	// signing key, which this hive does not hold for the group.
 	sp := NewServiceProxy(
-		authntest.AuthenticatesAs(authn.GroupSession{Group: group, Authorizer: alice}, acme),
+		authntest.AuthenticatesAs(
+			authn.GroupSession{Group: group, Authorizer: alice, Scopes: holds}, acme,
+		),
 		h, dir, httpx.NewClient(),
 	)
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(
-		http.MethodGet, "/xrpc/network.habitat.relationship.listRelations", http.NoBody,
+		http.MethodGet, "/xrpc/"+method, http.NoBody,
 	)
 	r.Header.Set("Atproto-Proxy", targetDID+"#atgrp")
 	sp(neverNext(t)).ServeHTTP(w, r)

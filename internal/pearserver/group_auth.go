@@ -18,8 +18,8 @@ import (
 //
 // What the member's own session may call is decided where the service auth
 // is signed ([authn.Caller.MintServiceAuth]). A group's session is signed
-// for as the group, which is not one of its own members, so it is refused
-// by every question asked of the caller here.
+// for as the group, which is not one of its own members and holds none of
+// its roles, so it is refused by every question asked of the caller here.
 func (p *PearServer) groupHostCaller(
 	w http.ResponseWriter, r *http.Request,
 ) (caller authn.Caller, member syntax.DID, ok bool) {
@@ -45,8 +45,8 @@ func (p *PearServer) requireGroupMember(
 	return p.groupAllows(w, r, org, "member", err, "caller is not a member of this group")
 }
 
-// requireGroupMethod asks whether caller may call method, one of Habitat's
-// group configuration methods, for the group org: their roles must grant
+// requireGroupMethod asks whether caller may call method, one of the methods
+// Habitat serves for a group, for the group org: their roles must grant
 // method's rpc: permission. It answers on w and returns false if not.
 func (p *PearServer) requireGroupMethod(
 	w http.ResponseWriter, r *http.Request, caller authn.Caller, org syntax.DID, method syntax.NSID,

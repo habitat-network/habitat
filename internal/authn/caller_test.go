@@ -1239,24 +1239,56 @@ func TestMintServiceAuth(t *testing.T) {
 	})
 
 	t.Run("a group is signed for only through a current member's session", func(t *testing.T) {
-		full := fullScopes(h.group)
+		holds := granted(h.group, "atproto", "rpc:"+lxm.String()+"?aud=*")
 		require.ErrorIs(
-			t, h.access.Account(h.group, full).MintServiceAuth(ctx, aud, lxm), authn.ErrDenied,
+			t, h.access.Account(h.group, holds).MintServiceAuth(ctx, aud, lxm), authn.ErrDenied,
 			"the group's own account",
 		)
 		for _, authorizer := range []syntax.DID{admin, member} {
 			require.NoError(
-				t, h.access.GroupSession(h.group, authorizer, full).MintServiceAuth(ctx, aud, lxm),
+				t, h.access.GroupSession(h.group, authorizer, holds).MintServiceAuth(ctx, aud, lxm),
 			)
 		}
 		for name, authorizer := range map[string]syntax.DID{
 			"left the group": former, "never joined": outsider, "the group": h.group, "nobody": "",
 		} {
 			require.ErrorIs(
-				t, h.access.GroupSession(h.group, authorizer, full).MintServiceAuth(ctx, aud, lxm),
+				t, h.access.GroupSession(h.group, authorizer, holds).MintServiceAuth(ctx, aud, lxm),
 				authn.ErrDenied, name,
 			)
 		}
+	})
+
+	t.Run("a group session needs the method from its token and its roles", func(t *testing.T) {
+		session := func(authorizer syntax.DID, methods ...string) authn.Caller {
+			scopes := []string{"atproto"}
+			for _, method := range methods {
+				scopes = append(scopes, "rpc:"+method+"?aud=*")
+			}
+			return h.access.GroupSession(h.group, authorizer, granted(h.group, scopes...))
+		}
+		const relation = syntax.NSID("network.habitat.relationship.setUserRelation")
+		require.NoError(t, session(member, relation.String()).MintServiceAuth(ctx, aud, relation))
+		require.ErrorIs(
+			t, session(member, lxm.String()).MintServiceAuth(ctx, aud, relation), authn.ErrDenied,
+			"the token holds another method",
+		)
+		require.ErrorIs(
+			t, session(member).MintServiceAuth(ctx, aud, relation), authn.ErrDenied,
+			"the token holds no method",
+		)
+		require.ErrorIs(
+			t, session(member, relation.String()).MintServiceAuth(ctx, aud, ""), authn.ErrDenied,
+			"a token for any method",
+		)
+		// Only an admin's roles grant configuring the group.
+		require.NoError(
+			t, session(admin, configureMethod.String()).MintServiceAuth(ctx, aud, configureMethod),
+		)
+		require.ErrorIs(
+			t, session(member, configureMethod.String()).MintServiceAuth(ctx, aud, configureMethod),
+			authn.ErrDenied,
+		)
 	})
 
 	t.Run("only an OAuth session is signed for", func(t *testing.T) {

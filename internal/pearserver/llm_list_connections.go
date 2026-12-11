@@ -25,7 +25,7 @@ func (p *PearServer) ListLlmConnections(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if !p.requireGroupMember(w, r, caller, org) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.llm.listConnections") {
 		return
 	}
 

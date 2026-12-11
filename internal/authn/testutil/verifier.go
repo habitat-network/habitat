@@ -63,7 +63,7 @@ func (nothing) CheckUserHasSpaceRole(
 	return false, nil
 }
 
-// hostGroups are a host's groups. Their roles grant nothing.
+// hostGroups are a host's groups.
 type hostGroups []Group
 
 func (g hostGroups) IsGroup(_ context.Context, did syntax.DID) (bool, error) {
@@ -80,10 +80,15 @@ func (hostGroups) AllowsMethod(context.Context, syntax.DID, syntax.DID, syntax.N
 	return false, nil
 }
 
-func (hostGroups) SessionPermissions(
-	context.Context, syntax.DID, syntax.DID, scope.Set, habitat_syntax.SpaceURI,
+// SessionPermissions lets a member's session do whatever its token allows,
+// as if the member's roles granted everything.
+func (g hostGroups) SessionPermissions(
+	ctx context.Context, group, authorizer syntax.DID, token scope.Set, _ habitat_syntax.SpaceURI,
 ) (scope.Set, error) {
-	return scope.Set{}, nil
+	if member, _ := g.IsMember(ctx, group, authorizer); !member {
+		return scope.Set{}, nil
+	}
+	return token, nil
 }
 
 // Refuses returns an [authn.Authenticator] that refuses every OAuth request

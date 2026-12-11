@@ -75,7 +75,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "query is required without a cursor", nil)
 		return
 	}
-	if !p.requireGroupMember(w, r, caller, org) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.mcp.search") {
 		return
 	}
 	if p.fedSearch == nil {

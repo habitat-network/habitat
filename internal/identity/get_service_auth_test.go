@@ -19,6 +19,7 @@ import (
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/hive"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 func newServiceAuthServer(
@@ -88,7 +89,7 @@ func TestGetServiceAuthRefusesInvalidToken(t *testing.T) {
 }
 
 // Pear signs as a group for a session one of its current members authorized,
-// and for no other caller acting as the group.
+// for a method the session holds, and for no other caller acting as the group.
 func TestGetServiceAuthSignsAsAGroupOnlyForAMembersSession(t *testing.T) {
 	h, err := hive.NewHive("example.com", "pear.example.com", pear_testutil.NewPearDB(t))
 	require.NoError(t, err)
@@ -100,12 +101,18 @@ func TestGetServiceAuthSignsAsAGroupOnlyForAMembersSession(t *testing.T) {
 		return getServiceAuth(newServiceAuthServer(t, h, authntest.AuthenticatesAs(caller, acme)))
 	}
 
-	w := as(authn.GroupSession{Group: group.DID, Authorizer: alice})
+	holds := scope.Granted([]string{"rpc:app.bsky.feed.getTimeline?aud=*"}, group.DID)
+	w := as(authn.GroupSession{Group: group.DID, Authorizer: alice, Scopes: holds})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	for name, caller := range map[string]authn.Caller{
-		"the group's own account":   authn.Account{DID: group.DID},
-		"a former member's session": authn.GroupSession{Group: group.DID, Authorizer: former},
+		"the group's own account": authn.Account{DID: group.DID, Scopes: holds},
+		"a former member's session": authn.GroupSession{
+			Group: group.DID, Authorizer: former, Scopes: holds,
+		},
+		"a member's session without the method": authn.GroupSession{
+			Group: group.DID, Authorizer: alice,
+		},
 	} {
 		w := as(caller)
 		require.Equal(t, http.StatusForbidden, w.Code, name)

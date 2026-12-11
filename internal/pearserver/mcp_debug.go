@@ -37,7 +37,7 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "missing required fields", nil)
 		return
 	}
-	if !p.requireGroupMember(w, r, caller, org) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.mcp.debug") {
 		return
 	}
 
