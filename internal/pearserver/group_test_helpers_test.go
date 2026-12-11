@@ -61,11 +61,6 @@ func newTestServerAs(
 ) *pearserver_testutil.TestServer {
 	t.Helper()
 	opts := []utils.Opt[pearserver_testutil.TestServer]{
-		pearserver_testutil.WithValidator(
-			authntest.NewSuccessValidator(
-				&authn.CredentialInfo{Subject: did, Method: method},
-			),
-		),
 		pearserver_testutil.WithVerifier(
 			method,
 			&authntest.Verifier{Caller: callerFor(did, method)},

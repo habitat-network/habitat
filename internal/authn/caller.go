@@ -131,6 +131,23 @@ func (f fixedLimit) ReadAccess(
 	return f.limit.ReadAccess(space), nil
 }
 
+// SpaceRoleValidator checks relationship roles, for relationspace's own
+// methods. [perms.Store] implements it.
+type SpaceRoleValidator interface {
+	CheckUserHasSpaceRole(
+		ctx context.Context,
+		did syntax.DID,
+		space habitat_syntax.SpaceURI,
+		role habitat_syntax.SpaceRole,
+	) (bool, error)
+}
+
+// SpaceAuthorizer decides access to a space under its policy.
+// [spacepolicy.Enforcer] implements it.
+type SpaceAuthorizer interface {
+	Authorize(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error)
+}
+
 // ManageOp is an operation on a space itself.
 type ManageOp int
 

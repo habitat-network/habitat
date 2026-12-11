@@ -12,7 +12,6 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -37,19 +36,23 @@ func (p *PearServer) NotifyWrite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodServiceAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionWrite),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodServiceAuth)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	repo, ok := httpx.ParseDIDInput(ctx, w, input.Repo, "repo")
 	if !ok {
 		return
 	}
-	if credInfo.Subject != repo {
+	// A repo host reports only its own account's repo, and only while the
+	// space lets that account write.
+	if did, _ := caller.Subject(); did != repo {
 		httpx.WriteInvalidRequest(ctx, w, "can't notify for other repo", fmt.Errorf("wrong repo"))
+		return
+	}
+	if err := caller.WriteRepo(ctx, spaceURI, repo); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	rev, err := syntax.ParseTID(input.RepoRev)

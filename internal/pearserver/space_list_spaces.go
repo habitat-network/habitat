@@ -13,9 +13,7 @@ import (
 
 func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	did, ok := p.callerAccount(w, r, authn.ValidatorMethodOAuth)
 	if !ok {
 		return
 	}
@@ -43,7 +41,7 @@ func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 	}
 	spaces, err := p.spacesStore.ListSpaces(
 		ctx,
-		credInfo.Subject,
+		did,
 		filterOwner,
 		filterType,
 	)

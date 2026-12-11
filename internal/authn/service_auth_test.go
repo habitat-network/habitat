@@ -1,7 +1,6 @@
 package authn
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -78,19 +77,15 @@ func (f serviceAuthFixture) token(t *testing.T, aud string, lxm syntax.NSID) str
 	return token
 }
 
-// refusal validates token and returns the response's status, XRPC error
-// name and WWW-Authenticate header.
-func (f serviceAuthFixture) refusal(t *testing.T, token string) (int, string, string) {
+// refusal authenticates token, which must be refused, and returns the XRPC
+// error name it is refused with. authnhttp answers a named refusal 401 with
+// no WWW-Authenticate.
+func (f serviceAuthFixture) refusal(t *testing.T, token string) string {
 	t.Helper()
-	w := httptest.NewRecorder()
-	credInfo, ok := f.method.Validate(w, newTestRequest(t, token))
-	require.False(t, ok)
-	require.Nil(t, credInfo)
-	var body struct {
-		Error string `json:"error"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	return w.Code, body.Error, w.Header().Get("WWW-Authenticate")
+	caller, err := f.method.Authenticate(newTestRequest(t, token))
+	require.ErrorIs(t, err, ErrInvalidCredential)
+	require.Nil(t, caller)
+	return ErrorName(err)
 }
 
 func TestServiceAuth_AcceptsInstanceDID(t *testing.T) {
@@ -100,12 +95,6 @@ func TestServiceAuth_AcceptsInstanceDID(t *testing.T) {
 		testInstanceDID.String() + "#atgrp",
 	} {
 		t.Run(aud, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			credInfo, ok := f.method.Validate(w, newTestRequest(t, f.token(t, aud, testLxm)))
-			require.True(t, ok, w.Body.String())
-			require.Equal(t, testUserDID, credInfo.Subject)
-			require.Equal(t, ValidatorMethodServiceAuth, credInfo.Method)
-
 			caller, err := f.method.Authenticate(newTestRequest(t, f.token(t, aud, testLxm)))
 			require.NoError(t, err)
 			require.Equal(t, Service{DID: testUserDID}, caller)
@@ -120,10 +109,9 @@ func TestServiceAuth_AcceptsInstanceDID(t *testing.T) {
 func TestServiceAuth_AcceptsHostedRepoAsPDS(t *testing.T) {
 	f := newServiceAuthFixture(t)
 	aud := testGroupDID.String() + "#atproto_pds"
-	w := httptest.NewRecorder()
-	credInfo, ok := f.method.Validate(w, newTestRequest(t, f.token(t, aud, testLxm)))
-	require.True(t, ok, w.Body.String())
-	require.Equal(t, testUserDID, credInfo.Subject)
+	caller, err := f.method.Authenticate(newTestRequest(t, f.token(t, aud, testLxm)))
+	require.NoError(t, err)
+	require.Equal(t, Service{DID: testUserDID}, caller)
 }
 
 func TestServiceAuth_RefusesGroupAudience(t *testing.T) {
@@ -135,13 +123,7 @@ func TestServiceAuth_RefusesGroupAudience(t *testing.T) {
 		"did:web:" + testElsewhereHost + "#atproto_pds",
 	} {
 		t.Run(aud, func(t *testing.T) {
-			code, name, _ := f.refusal(t, f.token(t, aud, testLxm))
-			require.Equal(t, http.StatusUnauthorized, code)
-			require.Equal(t, "BadJwtAudience", name)
-
-			_, err := f.method.Authenticate(newTestRequest(t, f.token(t, aud, testLxm)))
-			require.ErrorIs(t, err, ErrInvalidCredential)
-			require.Equal(t, "BadJwtAudience", ErrorName(err))
+			require.Equal(t, "BadJwtAudience", f.refusal(t, f.token(t, aud, testLxm)))
 		})
 	}
 }
@@ -184,23 +166,8 @@ func TestServiceAuth_RefusalNames(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, name, _ := f.refusal(t, tt.token)
-			require.Equal(t, http.StatusUnauthorized, code)
-			require.Equal(t, tt.want, name)
+			require.Equal(t, tt.want, f.refusal(t, tt.token))
 		})
-	}
-}
-
-func TestServiceAuth_RefusalHasNoWWWAuthenticate(t *testing.T) {
-	f := newServiceAuthFixture(t)
-	for _, token := range []string{
-		"",
-		"not-a-jwt",
-		f.token(t, testGroupDID.String(), testLxm),
-		f.token(t, testInstanceDID.String(), syntax.NSID("io.example.other")),
-	} {
-		_, _, header := f.refusal(t, token)
-		require.Empty(t, header)
 	}
 }
 

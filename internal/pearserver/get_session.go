@@ -18,13 +18,11 @@ import (
 // real PDS.
 func (p *PearServer) GetSession(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	did, ok := p.callerAccount(w, r, authn.ValidatorMethodOAuth)
 	if !ok {
 		return
 	}
-	ident, err := p.hive.LookupDID(ctx, credInfo.Subject)
+	ident, err := p.hive.LookupDID(ctx, did)
 	if errors.Is(err, identity.ErrDIDNotFound) {
 		p.pdsForwarding.ServeHTTP(w, r)
 		return

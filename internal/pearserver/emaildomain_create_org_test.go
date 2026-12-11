@@ -10,6 +10,7 @@ import (
 
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
@@ -99,7 +100,10 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 	t.Run("does not require auth", func(t *testing.T) {
 		ts := pearserver_testutil.NewTestServer(
 			t,
-			pearserver_testutil.WithValidator(authntest.NewFailureValidator()),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth,
+				&authntest.Verifier{Err: authn.ErrInvalidToken},
+			),
 		)
 		_, code := create(ts, "acme", "acme.com")
 		require.Equal(t, http.StatusOK, code)

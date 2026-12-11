@@ -74,13 +74,12 @@ type App struct {
 	ServiceAuth   *authn.AtprotoServiceAuthMethod
 	PermStore     perms.Store
 	// Enforcer decides access to every space under the space's policy.
-	Enforcer  *spacepolicy.Enforcer
-	Validator authn.RequestValidator
-	// Authenticator establishes who calls the handlers that ask the caller
-	// what it may do; the rest still go through Validator.
+	Enforcer *spacepolicy.Enforcer
+	// Authenticator establishes who is calling. Handlers ask the caller it
+	// returns what it may do.
 	Authenticator *authn.Authenticator
 	// CredentialRevocations holds the space credentials authorities revoked
-	// through notifyCredentialsRevoked; the validator refuses them.
+	// through notifyCredentialsRevoked; a revoked credential is refused.
 	CredentialRevocations *authn.CredentialRevocations
 	// DelegationTokensSpent records used delegation token jtis, so each is
 	// accepted by authorizeSpaceSync only once.
@@ -140,7 +139,6 @@ func New(
 	serviceAuth *authn.AtprotoServiceAuthMethod,
 	permStore perms.Store,
 	enforcer *spacepolicy.Enforcer,
-	validator authn.RequestValidator,
 	authenticator *authn.Authenticator,
 	credentialRevocations *authn.CredentialRevocations,
 	delegationTokensSpent keyval.Store,
@@ -183,7 +181,6 @@ func New(
 		ServiceAuth:           serviceAuth,
 		PermStore:             permStore,
 		Enforcer:              enforcer,
-		Validator:             validator,
 		Authenticator:         authenticator,
 		CredentialRevocations: credentialRevocations,
 		DelegationTokensSpent: delegationTokensSpent,
