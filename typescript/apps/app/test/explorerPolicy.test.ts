@@ -2,7 +2,7 @@ import type { DidString, SpaceRefString } from "@atproto/syntax";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import { HabitatError } from "@/server/effect/errors";
-import { explorerSpacePolicy } from "@/server/fns/explorer";
+import { explorerSpacePolicy } from "@/server/explorer/policy.server";
 import { Xrpc, type XrpcClient } from "@/server/xrpc/client";
 import {
   type CredentialReads,
