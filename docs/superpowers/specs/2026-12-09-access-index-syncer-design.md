@@ -272,19 +272,78 @@ type Grant struct {
 `Readers` already notes.
 
 The memberspace `publicWrite` exception (a listed member with write false is
-denied) needs an exclusion in the model or is left out of the index. The
-builder picks; if left out, say so in the package doc.
+denied) is an exclusion in the model (section 5).
 
 ### 5. OpenFGA model
 
-Types: `user`, `role`, `space`.
+```
+model
+  schema 1.1
 
-- `role:<groupDID>/<roleID>` has `assignee: [user]`.
-- `space` has `authority: [user]` and one relation per `Access`
-  (`manage:update` is spelled `manage_update` in the model). Each is
-  directly assignable to `user`, `user:*`, `role#assignee` and
-  `space#<any access relation>`, unioned with `authority`.
-- A computed `write` relation is `create or update or delete`.
+type user
+
+type role
+  relations
+    define assignee: [user]
+
+type space
+  relations
+    define authority: [user]
+    define public_write: [user:*]
+    define write_blocked: [user]
+
+    define read: [user, user:*, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority
+    define create: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority or (public_write but not write_blocked)
+    define update: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority or (public_write but not write_blocked)
+    define delete: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority or (public_write but not write_blocked)
+    define manage_update: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority
+    define manage_delete: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority
+
+    define write: create or update or delete
+```
+
+Objects:
+
+- `user:<did>`, `space:<space URI>`, `role:<group DID>/<role ID>`, each
+  URL-encoded as `fgastore/encoding.go` does today.
+- `manage:update` and `manage:delete` are spelled `manage_update` and
+  `manage_delete`, since a relation name cannot hold a colon.
+
+Relations on `space`:
+
+- **The six access relations** are what a `Grant` writes. Each takes a user,
+  the assignees of a role, or the holders of any access relation on another
+  space. None implies another.
+- **`authority`** is the space's authority, written for every space. It is
+  unioned into all six, which replaces the owner contextual tuple and is the
+  whole of personalspace.
+- **`user:*` on `read`** is public read. Only `read` accepts it.
+- **`public_write` and `write_blocked`** carry memberspace's `publicWrite`:
+  anyone may write except a member listed with write false. They are kept
+  apart from the direct grants so the exclusion cannot cancel a grant made
+  another way.
+- **`write`** is computed and never written. It is `ActionWrite`: in the
+  writer set.
+
+What each `Grant` subject becomes, for `access` A on space S:
+
+| Subject                     | Tuple                                             |
+| --------------------------- | ------------------------------------------------- |
+| `UserSubject{did}`          | `space:S#A@user:did`                              |
+| `RoleSubject{group, role}`  | `space:S#A@role:group/role#assignee`              |
+| `SpaceSubject{T, B}`        | `space:S#A@space:T#B`                             |
+| `PublicSubject{}`, A = read | `space:S#read@user:*`                             |
+| `PublicSubject{}`, A writes | `space:S#public_write@user:*`, once               |
+
+memberspace also writes `space:S#write_blocked@user:did` for each member
+listed with write false, when `publicWrite` is set. That settles the
+question section 4 left open: the exclusion is in the model.
+
+Checked against an in-memory OpenFGA 1.23 store: the model is accepted, and
+`Check`, `ListObjects` and `ListUsers` give the expected answers for an
+authority-only space, a role grant, a space relation two levels deep, public
+read, public write with a blocked member, and two spaces that grant to each
+other (a cycle resolves; it does not error).
 
 The model is new and incompatible with the old one. It goes in a new OpenFGA
 store; the old store is deleted **(call)**. No tuples are migrated: the index
