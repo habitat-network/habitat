@@ -237,7 +237,7 @@ Changes:
 
 - [ ] **Step 1: Write failing tests.**
   - `TestListSpacesExcept`: group writes into `network.habitat.docs/a` and `network.habitat.bridge.fake.room/b`; result contains only the first.
-  - `TestAuthorizeGroupScopesSkipsBridgedSpaces`: an admin requesting `space:*` gets scopes that name no bridge space.
+  - `TestAuthorizeGroupScopesSkipsBridgedSpaces`: with a bridged space present, an admin requesting `space:*` still gets the wildcard, and no scope naming the bridged space is added. Skipping is safe because the walk only collects per-space "acting as the group" permissions from `org.atgrp.policy` grants, and the kit never writes those (its grants are `read` only). The wildcard is matched against the space at request time in `SessionPermissions`.
   - `TestGroupSessionOnBridgedSpace`: a group session whose scopes and authorizer's roles allow it reads a bridged space, as it would an ordinary group space; `WriteRepo` and manage are denied.
   - `TestAdminTokenDoesNotReadBridgedSpace`: an admin who is not a reader under the bridged space's policy is denied with their own token (the role record's `space:*` applies only to group sessions).
   - `TestCreateSpaceAsRejectsBridgeType`.
