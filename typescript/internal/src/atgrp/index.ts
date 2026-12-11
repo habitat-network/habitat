@@ -221,6 +221,9 @@ export interface Capabilities {
   editRoles: boolean;
   // Change members' roles.
   assignRoles: boolean;
+  // Remove (eject) members. Each role the member holds must also be one the
+  // remover may assign (Access.canAssign).
+  removeMembers: boolean;
   invite: boolean;
   createSpaces: boolean;
 }
@@ -239,6 +242,7 @@ export function capabilities(group: string, a: Access): Capabilities {
     editConfig: p.allowsRecord(meta, CONFIG_COLLECTION, "update"),
     editRoles: p.allowsRecord(members, ROLE_COLLECTION, "update"),
     assignRoles: p.allowsRecord(members, MEMBERSHIP_COLLECTION, "update"),
+    removeMembers: p.allowsRecord(members, MEMBERSHIP_COLLECTION, "delete"),
     invite: p.allowsRecord(anyInbox, INVITE_COLLECTION, "create"),
     createSpaces: p.allowsManage(
       { type: "*", authority: group, key: "*" },

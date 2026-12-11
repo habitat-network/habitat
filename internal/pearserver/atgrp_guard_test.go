@@ -169,11 +169,11 @@ func TestServerAtgrpGroupSessionDeletesAreChecked(t *testing.T) {
 	g.asGroup(g.plain)
 	require.Equal(t,
 		http.StatusBadRequest, g.delete(members, g.group, atgrp.RoleCollection, atgrp.AdminRole))
-	// Memberships end by leaving or ejection, never by a group delete, so not
-	// even an administrator can remove the last administrator this way.
+	// Deleting a membership ejects its member, but never the last
+	// administrator.
 	g.asGroup(owner)
 	require.Equal(t,
-		http.StatusForbidden,
+		http.StatusBadRequest,
 		g.delete(members, g.group, atgrp.MembershipCollection, owner.String()))
 	// A role still held by a member can't be deleted.
 	require.Equal(t,
@@ -202,6 +202,16 @@ func TestServerAtgrpGroupSessionDeletesAreChecked(t *testing.T) {
 	membership, err := g.groups.GetMembership(t.Context(), g.group, g.plain)
 	require.NoError(t, err)
 	require.Equal(t, []string{atgrp.MemberRole}, membership.Roles)
+
+	// A plain member can't eject anyone; an administrator can eject them.
+	g.asGroup(g.plain)
+	require.NotEqual(t,
+		http.StatusOK, g.delete(members, g.group, atgrp.MembershipCollection, owner.String()))
+	g.asGroup(owner)
+	require.Equal(t,
+		http.StatusOK, g.delete(members, g.group, atgrp.MembershipCollection, g.plain.String()))
+	_, err = g.groups.GetMembership(t.Context(), g.group, g.plain)
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
 }
 
 // Clearing or importing the group's repo was a way around every rule its
