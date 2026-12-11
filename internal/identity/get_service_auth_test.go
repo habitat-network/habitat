@@ -8,6 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
@@ -84,4 +85,49 @@ func TestGetServiceAuthRefusesInvalidToken(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 	require.Equal(t, `Bearer error="invalid_token"`, w.Header().Get("WWW-Authenticate"))
 	require.NotContains(t, w.Body.String(), "token\":")
+}
+
+// Pear signs as a group for a session one of its current members authorized,
+// and for no other caller acting as the group.
+func TestGetServiceAuthSignsAsAGroupOnlyForAMembersSession(t *testing.T) {
+	h, err := hive.NewHive("example.com", "pear.example.com", pear_testutil.NewPearDB(t))
+	require.NoError(t, err)
+	group, err := h.MintIdentity(t.Context(), "acme", "org")
+	require.NoError(t, err)
+	const alice, former = syntax.DID("did:plc:alice"), syntax.DID("did:plc:former")
+	acme := authntest.Group{DID: group.DID, Members: []syntax.DID{alice}}
+	as := func(caller authn.Caller) *httptest.ResponseRecorder {
+		return getServiceAuth(newServiceAuthServer(t, h, authntest.AuthenticatesAs(caller, acme)))
+	}
+
+	w := as(authn.GroupSession{Group: group.DID, Authorizer: alice})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	for name, caller := range map[string]authn.Caller{
+		"the group's own account":   authn.Account{DID: group.DID},
+		"a former member's session": authn.GroupSession{Group: group.DID, Authorizer: former},
+	} {
+		w := as(caller)
+		require.Equal(t, http.StatusForbidden, w.Code, name)
+		require.NotContains(t, w.Body.String(), "token\":", name)
+	}
+}
+
+// A token that would already have expired is not signed.
+func TestGetServiceAuthRefusesAPastExpiration(t *testing.T) {
+	h, err := hive.NewHive("example.com", "pear.example.com", pear_testutil.NewPearDB(t))
+	require.NoError(t, err)
+	caller, err := h.MintIdentity(t.Context(), "alice", "org")
+	require.NoError(t, err)
+	s := newServiceAuthServer(t, h, authntest.AuthenticatesAs(authn.Account{DID: caller.DID}))
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(
+		http.MethodGet,
+		"/xrpc/com.atproto.server.getServiceAuth?aud=did:web:labeler.example.com&exp=1",
+		http.NoBody,
+	)
+	s.GetServiceAuth(w, r)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "BadExpiration")
 }

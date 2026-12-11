@@ -490,3 +490,66 @@ func TestServiceProxyNotHostedCaller_Returns403(t *testing.T) {
 	require.Equal(t, "AccountNotHosted", body.Error)
 	require.Contains(t, body.Message, "did:plc:12345")
 }
+
+// Pear signs as a group only for a session one of its current members
+// authorized: not for the group's own account, and not once the member who
+// authorized the session has left.
+func TestServiceProxyRefusesToSignAsAGroupWithoutAMember(t *testing.T) {
+	h := newTestServiceProxyHive(t)
+	const group, alice, former = syntax.DID("did:web:acme.example.com"),
+		syntax.DID("did:plc:alice"), syntax.DID("did:plc:former")
+	targetDID := "did:web:host.example.com"
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("a refused call must not be forwarded")
+	}))
+	t.Cleanup(target.Close)
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID:      syntax.DID(targetDID),
+		Services: map[string]identity.ServiceEndpoint{"atgrp": {URL: target.URL}},
+	})
+	acme := authntest.Group{DID: group, Members: []syntax.DID{alice}}
+
+	for name, caller := range map[string]authn.Caller{
+		"the group's own account":     authn.Account{DID: group},
+		"a former member's session":   authn.GroupSession{Group: group, Authorizer: former},
+		"a session naming no member":  authn.GroupSession{Group: group},
+		"a session the group started": authn.GroupSession{Group: group, Authorizer: group},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sp := NewServiceProxy(
+				authntest.AuthenticatesAs(caller, acme),
+				h,
+				dir,
+				httpx.NewClient(),
+			)
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(
+				http.MethodGet, "/xrpc/network.habitat.relationship.listRelations", http.NoBody,
+			)
+			r.Header.Set("Atproto-Proxy", targetDID+"#atgrp")
+			sp(neverNext(t)).ServeHTTP(w, r)
+
+			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			var body struct{ Error string }
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+			require.Equal(t, "Forbidden", body.Error)
+		})
+	}
+
+	// A current member's session gets as far as the signing key, which this
+	// hive does not hold for the group.
+	sp := NewServiceProxy(
+		authntest.AuthenticatesAs(authn.GroupSession{Group: group, Authorizer: alice}, acme),
+		h, dir, httpx.NewClient(),
+	)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(
+		http.MethodGet, "/xrpc/network.habitat.relationship.listRelations", http.NoBody,
+	)
+	r.Header.Set("Atproto-Proxy", targetDID+"#atgrp")
+	sp(neverNext(t)).ServeHTTP(w, r)
+	var body struct{ Error string }
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+	require.Equal(t, "AccountNotHosted", body.Error)
+}

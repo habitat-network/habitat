@@ -1,74 +1,78 @@
 package pearserver
 
 import (
-	"context"
-	"fmt"
+	"errors"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 )
 
-// isMember reports whether did is a member of the org.atgrp group org.
-func (p *PearServer) isMember(ctx context.Context, org, did syntax.DID) (bool, error) {
-	if p.groups == nil {
-		return false, nil
-	}
-	member, err := p.groups.IsMember(ctx, org, did)
+// groupHostCaller authenticates a request for one of the methods a group's
+// host serves its members: the group's MCP servers, LLM connections and
+// search. A member reaches them through their own PDS, which signs the call
+// as them and forwards it here, so only service auth is taken, and member is
+// the account it was signed for. It answers failures on w.
+//
+// What the member's own session may call is decided where the service auth
+// is signed ([authn.Caller.MintServiceAuth]). A group's session is signed
+// for as the group, which is not one of its own members, so it is refused
+// by every question asked of the caller here.
+func (p *PearServer) groupHostCaller(
+	w http.ResponseWriter, r *http.Request,
+) (caller authn.Caller, member syntax.DID, ok bool) {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodServiceAuth)
 	if err != nil {
-		return false, fmt.Errorf("check group member: %w", err)
+		p.fail(w, r, err)
+		return nil, "", false
 	}
-	return member, nil
-}
-
-// requireMember validates that caller is a member of the group org, writing
-// an appropriate error response and returning false if not.
-func (p *PearServer) requireMember(
-	ctx context.Context,
-	w http.ResponseWriter,
-	org syntax.DID,
-	caller syntax.DID,
-) bool {
-	member, err := p.isMember(ctx, org, caller)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, err)
-		return false
-	}
-	annotateAuthz(ctx, org, "member", member)
-	if !member {
-		httpx.WriteUnauthorized(ctx, w, "caller is not a member of this group", nil)
-		return false
-	}
-	return true
-}
-
-// requireConfigure validates that caller may call method, one of Habitat's
-// group configuration methods, for the group org: their roles must grant
-// method's rpc: permission. It writes an appropriate error response and
-// returns false if not.
-func (p *PearServer) requireConfigure(
-	ctx context.Context,
-	w http.ResponseWriter,
-	org syntax.DID,
-	caller syntax.DID,
-	method syntax.NSID,
-) bool {
-	ok := false
-	if p.groups != nil {
-		var err error
-		ok, err = p.groups.AllowsMethod(ctx, org, caller, method)
-		if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("check group permission: %w", err))
-			return false
-		}
-	}
-	annotateAuthz(ctx, org, "rpc:"+method.String(), ok)
+	member, ok = caller.Subject()
 	if !ok {
-		httpx.WriteUnauthorized(
-			ctx, w, fmt.Sprintf("caller's roles do not grant %s", method), nil,
-		)
-		return false
+		p.fail(w, r, authn.ErrNoCredential)
+		return nil, "", false
 	}
-	return true
+	return caller, member, true
+}
+
+// requireGroupMember asks whether caller acts for a member of the group org,
+// answering on w and returning false if not.
+func (p *PearServer) requireGroupMember(
+	w http.ResponseWriter, r *http.Request, caller authn.Caller, org syntax.DID,
+) bool {
+	err := caller.GroupMember(r.Context(), org)
+	return p.groupAllows(w, r, org, "member", err, "caller is not a member of this group")
+}
+
+// requireGroupMethod asks whether caller may call method, one of Habitat's
+// group configuration methods, for the group org: their roles must grant
+// method's rpc: permission. It answers on w and returns false if not.
+func (p *PearServer) requireGroupMethod(
+	w http.ResponseWriter, r *http.Request, caller authn.Caller, org syntax.DID, method syntax.NSID,
+) bool {
+	err := caller.GroupMethod(r.Context(), org, method)
+	return p.groupAllows(
+		w, r, org, "rpc:"+method.String(), err, "caller's roles do not grant "+method.String(),
+	)
+}
+
+// groupAllows answers err, from a question asked about the group org, on w.
+// A group's methods answer a denial with 401 and why, where a space's
+// methods say the space is not there.
+func (p *PearServer) groupAllows(
+	w http.ResponseWriter, r *http.Request, org syntax.DID, what string, err error, refusal string,
+) bool {
+	ctx := r.Context()
+	switch {
+	case err == nil:
+		annotateAuthz(ctx, org, what, true)
+		return true
+	case errors.Is(err, authn.ErrDenied):
+		annotateAuthz(ctx, org, what, false)
+		httpx.WriteUnauthorized(ctx, w, refusal, nil)
+	default:
+		p.fail(w, r, err)
+	}
+	return false
 }

@@ -102,15 +102,26 @@ func (s *Server) GetServiceAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ttl = new(time.Until(time.Unix(expUnix, 0)))
+		if *ttl <= 0 {
+			httpx.WriteError(
+				ctx, w, "BadExpiration", "expiration is in the past", http.StatusBadRequest,
+			)
+			return
+		}
 	}
 
 	var lxm *syntax.NSID
+	var method syntax.NSID
 	if lxmStr := r.URL.Query().Get("lxm"); lxmStr != "" {
 		parsed, ok := httpx.ParseNSIDInput(ctx, w, lxmStr, "lxm")
 		if !ok {
 			return
 		}
-		lxm = &parsed
+		lxm, method = &parsed, parsed
+	}
+	if err := caller.MintServiceAuth(ctx, aud, method); err != nil {
+		authnhttp.WriteMintError(w, r, err)
+		return
 	}
 
 	privKey, err := s.hive.PrivateKeyForDID(ctx, subject)

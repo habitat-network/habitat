@@ -292,3 +292,23 @@ func (c GroupSession) GroupMethod(
 	}
 	return nil
 }
+
+// MintServiceAuth implements [Caller]. The session is signed for as its
+// group only while its authorizer is still a member.
+//
+// Its rpc: scopes are not asked. A group token's scopes are cut to its
+// authorizer's roles when it is issued, and roles grant rpc: permissions
+// only for the group's own configuration methods, so no group token holds
+// the scope for a method it calls elsewhere as the group, such as the
+// relationship methods. Until roles can grant those, the receiver decides
+// what the group's account may do.
+func (c GroupSession) MintServiceAuth(ctx context.Context, _ string, _ syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" {
+		return denied("the group session names no group")
+	}
+	return access.member(ctx, c.Group, c.Authorizer)
+}

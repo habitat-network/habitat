@@ -67,9 +67,9 @@ func newProfileServer(
 	t.Helper()
 	appView, dir := profileFixtures(t)
 	opts := []utils.Opt[pearserver_testutil.TestServer]{
-		pearserver_testutil.WithValidator(authntest.NewSuccessValidator(
-			&authn.CredentialInfo{Subject: caller, Method: authn.ValidatorMethodOAuth},
-		)),
+		pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: caller}},
+		),
 		pearserver_testutil.WithDirectory(dir),
 		pearserver_testutil.WithBskyAppView(appView),
 	}

@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 )
@@ -15,9 +14,7 @@ import (
 // DisconnectServer implements network.habitat.mcp.disconnectServer.
 func (p *PearServer) DisconnectServer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, member, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -35,13 +32,13 @@ func (p *PearServer) DisconnectServer(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "missing required fields", nil)
 		return
 	}
-	if !p.requireMember(ctx, w, org, credInfo.Subject) {
+	if !p.requireGroupMember(w, r, caller, org) {
 		return
 	}
 
 	err := p.mcpGatewayStore.DisconnectServer(
 		ctx,
-		credInfo.Subject,
+		member,
 		org,
 		mcpgateway.ServerName(input.Id),
 	)

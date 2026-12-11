@@ -183,7 +183,9 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 		pearserver_testutil.WithDB(ts.DB),
 		pearserver_testutil.WithFGA(ts.FGA),
 		pearserver_testutil.WithSpaceStore(ts.SpaceStore),
-		pearserver_testutil.WithValidator(ts.Validator),
+		pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
+		),
 		pearserver_testutil.WithLLMModelFactory(fakeModels),
 	)
 	_, err := ts.LLMStore.Add(t.Context(), syntax.DID(orgDID), llmgateway.NewConnection{
@@ -260,7 +262,9 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 			pearserver_testutil.WithDB(ts.DB),
 			pearserver_testutil.WithFGA(ts.FGA),
 			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
-			pearserver_testutil.WithValidator(ts.Validator),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
+			),
 			pearserver_testutil.WithLLMModelFactory(
 				func(context.Context, llmgateway.ModelConfig) (llmgateway.Model, error) {
 					return toolCallingLLM{fakeLLM{fake.NewFakeLLM(nil)}, &offered}, nil
@@ -287,7 +291,9 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 			pearserver_testutil.WithDB(ts.DB),
 			pearserver_testutil.WithFGA(ts.FGA),
 			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
-			pearserver_testutil.WithValidator(ts.Validator),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
+			),
 			pearserver_testutil.WithLLMModelFactory(
 				func(context.Context, llmgateway.ModelConfig) (llmgateway.Model, error) {
 					return toolCallingLLM{fakeLLM{fake.NewFakeLLM(nil)}, &offered}, nil
@@ -320,7 +326,9 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 			pearserver_testutil.WithDB(ts.DB),
 			pearserver_testutil.WithFGA(ts.FGA),
 			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
-			pearserver_testutil.WithValidator(ts.Validator),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
+			),
 			pearserver_testutil.WithLLMModelFactory(
 				func(context.Context, llmgateway.ModelConfig) (llmgateway.Model, error) {
 					return nonStreamingLLM{fakeLLM{fake.NewFakeLLM(nil)}}, nil
@@ -346,7 +354,9 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 			pearserver_testutil.WithDB(ts.DB),
 			pearserver_testutil.WithFGA(ts.FGA),
 			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
-			pearserver_testutil.WithValidator(ts.Validator),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
+			),
 			pearserver_testutil.WithLLMModelFactory(
 				func(context.Context, llmgateway.ModelConfig) (llmgateway.Model, error) {
 					return failingLLM{fakeLLM{fake.NewFakeLLM(nil)}}, nil
@@ -409,7 +419,9 @@ func TestServerLlmOpenAICompatibleAPIAuth(t *testing.T) {
 			pearserver_testutil.WithDB(ts.DB),
 			pearserver_testutil.WithFGA(ts.FGA),
 			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
-			pearserver_testutil.WithValidator(authntest.NewFailureValidator()),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth, &authntest.Verifier{Err: authn.ErrInvalidCredential},
+			),
 		)
 		w := get(unauthed, orgDID)
 		require.Equal(t, http.StatusUnauthorized, w.Code)

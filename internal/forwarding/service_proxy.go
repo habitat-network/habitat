@@ -202,6 +202,11 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		return
 	}
 
+	if err := caller.MintServiceAuth(ctx, proxyHeader, nsid); err != nil {
+		authnhttp.WriteMintError(w, r, err)
+		return
+	}
+
 	// Habitat owns hosted users' signing keys, so it signs service auth tokens
 	// on their behalf, the same role a PDS fills when calling
 	// com.atproto.server.getServiceAuth. A user whose account lives on another

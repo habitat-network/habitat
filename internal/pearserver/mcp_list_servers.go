@@ -5,16 +5,13 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 )
 
 // ListServers implements network.habitat.mcp.listServers.
 func (p *PearServer) ListServers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, member, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -28,11 +25,11 @@ func (p *PearServer) ListServers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !p.requireMember(ctx, w, org, credInfo.Subject) {
+	if !p.requireGroupMember(w, r, caller, org) {
 		return
 	}
 
-	servers, err := p.mcpGatewayStore.ListServers(ctx, org, credInfo.Subject)
+	servers, err := p.mcpGatewayStore.ListServers(ctx, org, member)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list mcp servers: %w", err))
 		return
