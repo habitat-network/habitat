@@ -159,45 +159,12 @@ function seed(now: number): AgentIdentity[] {
       lastUsedAt: now - 12 * MINUTE,
       permissions: fullAccess(),
     },
-    {
-      id: "maya",
-      name: "Maya",
-      actingFor: "Maya",
-      signedInFrom: ["ChatGPT"],
-      createdAt: now - 30 * DAY,
-      lastUsedAt: now - 8 * MINUTE,
-      permissions: fullAccess(),
-    },
-    {
-      id: "sam",
-      name: "Sam",
-      actingFor: "Sam",
-      signedInFrom: ["Claude", "ChatGPT"],
-      createdAt: now - 30 * DAY,
-      lastUsedAt: now - 7 * MINUTE,
-      permissions: fullAccess(),
-    },
-    {
-      id: "context-notes-app",
-      name: "Context notes (app)",
-      actingFor: "Arushi",
-      signedInFrom: ["Demo app"],
-      createdAt: now - 2 * DAY,
-      lastUsedAt: now - 5 * MINUTE,
-      permissions: {
-        mode: "custom",
-        sources: {
-          ...emptySources(),
-          habitat: { kind: "all", access: "read" },
-        },
-      },
-    },
   ];
 }
 
 // The store: identities in localStorage, so the demo survives a reload.
 // Bump the key's version when the shape or the seed changes.
-const STORAGE_KEY = "habitat.demo.agentIdentities.v1";
+const STORAGE_KEY = "habitat.demo.agentIdentities.v2";
 const listeners = new Set<() => void>();
 let cache: AgentIdentity[] | null = null;
 
