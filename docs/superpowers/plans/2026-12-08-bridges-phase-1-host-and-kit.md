@@ -22,7 +22,7 @@
 - Role ids created by a connection are `bridge-<connectionID>-<name>`, `<name>` matching `^[a-z-]{1,64}$`.
 - skey for a bridged space is lowercase base32 (no padding) of `sha256(connectionID || 0x00 || key)`.
 - Record value limit 1 MiB; blob limit `spaces.MaxBlobBytes` (5 MiB).
-- Default `maxAccessStaleness` is 24 h. Default cadences: access 10 min, crawl 15 min, prune 24 h, watchdog 5 min, schedule tick 1 min.
+- Default `maxAccessStaleness` is 24 h. Default cadences: access 10 min, crawl 15 min, full crawl 24 h (only for a connector with no incremental pass), prune 24 h, watchdog 5 min, schedule tick 1 min.
 - Queues: `bridge_access` (10 workers), `bridge_content` (10 workers).
 - Out of scope for this phase (do not build): push (`EventReceiver`, `Subscriber`, the events endpoint, `bridge_events`; spec "Push and poll"), `k.Relations`, identity link records, the connection record lexicon, any real connector, admin UI, `bridge.listSpaces`, changing a space between atgrp and a non-atgrp policy kind (return `ErrPolicyKindChange`).
 - Run `moon run :format` and `moon run :lint-check` before each commit. Commit messages follow the repo style (`bridge: ...`, `jobs: ...`).
@@ -135,7 +135,8 @@ type Connection struct {            // table bridge_connections
     MirrorPublic bool
     AccessSyncedAt *time.Time; LockedUntil *time.Time
     AccessEvery, CrawlEvery, PruneEvery time.Duration
-    LastAccessAt, LastCrawlAt, LastPruneAt *time.Time
+    LastAccessAt, LastCrawlAt, LastPruneAt, LastFullAt *time.Time
+    FullEvery time.Duration; FullMappingVersion int
     CreatedAt time.Time
 }
 type Space struct {                 // bridge_spaces; unique (connection, key) and unique (space)
@@ -153,6 +154,9 @@ type Item struct {                  // bridge_items; unique (connection, externa
     Collection syntax.NSID; Rkey syntax.RecordKey; ContentHash string; Generation int64
 }
 type State struct { Connection ConnectionID; Key string; Value []byte } // bridge_state
+type FailureRow struct {            // bridge_failures; unique (connection, external_id)
+    Connection ConnectionID; ExternalID string; Reason string; Attempts int; LastTriedAt time.Time
+}
 
 func Models() []any
 type Store struct{ /* db *gorm.DB */ }
@@ -172,7 +176,7 @@ func (s *Store) Grantees(ctx, group syntax.DID) ([]syntax.DID, error)      // di
   - `TestNewConnectionID`: 100 ids each match `^[a-z]{16}$` and are distinct.
   - `TestStoreConnectionRoundTrip`: create, get, list; get of unknown id returns `ErrConnectionNotFound`.
   - `TestStoreSpaceUniqueness`: second `Space` with the same (connection, key) fails; same key under another connection succeeds.
-  - `TestStoreDeleteConnectionRows`: after it, no row for that connection remains in any of the seven tables, and another connection's rows are untouched.
+  - `TestStoreDeleteConnectionRows`: after it, no row for that connection remains in any of the eight tables, and another connection's rows are untouched.
   - `TestStoreSpaceBySpaceURI`: returns the space and its connection; an unknown URI returns `ErrNotBridged`.
 - [ ] **Step 2:** Run `go test ./internal/bridge/`. Expected: FAIL, package does not exist.
 - [ ] **Step 3:** Implement models and store. Add `bridge.Models()` to `cmd/pear/migrations/models.go`.
@@ -396,7 +400,9 @@ func (k *Kit) State() *KitState
 func (s *KitState) Get(ctx, key string, out any) (bool, error)
 func (s *KitState) Set(ctx, key string, value any) error
 
-func (k *Kit) Fail(f Failure)
+func (k *Kit) Fail(f Failure)             // also upserts bridge_failures, attempts+1
+func (k *Kit) Retries(ctx) ([]Failure, error) // recorded failures due a retry: under 5 attempts, or last tried over 24 h ago
+func (k *Kit) Resolved(ctx, externalID string) error // a Put for a failed item clears its row automatically; this is for items that no longer exist
 func (k *Kit) Failures() []Failure
 func (k *Kit) Partial() bool   // deadline passed, or failures exceed 10% of Touch calls (minimum 20 touches)
 ```
@@ -417,6 +423,7 @@ Behaviour:
   - `TestPutMovesItemDeleteFirst`: put in space A then space B; record absent from A, present in B; a recording `spaces.Notifier` saw the delete before the create.
   - `TestPutIntoForeignSpace` → `ErrNotOwned`.
   - `TestItemsStale`: three items, touch two in a new generation, `Stale` yields the third.
+  - `TestFailureIsRecordedAndRetried`: `Fail` for item x → a later kit's `Retries` returns x; a successful `PutDocument` for x clears it; after 5 `Fail`s it is not returned until 24 h later.
   - `TestPartialOnFailureFraction`: 100 touches and 11 failures → `Partial()` true; 100 and 10 → false.
   - `TestFencedPutChangesNothing`.
 - [ ] **Step 2:** Run. Expected: FAIL.
@@ -433,11 +440,12 @@ Behaviour:
 - Produces:
 
 ```go
-type Window struct{ Since, Until time.Time; Backfill bool }
+var ErrCursorExpired error   // CrawlChanges returns it; the host schedules a full crawl
 type IdentityChange struct { Principal Principal; Tags []string; Member syntax.DID; Resolved bool }
 
-type Connector interface { Source() string; SpaceTypes() []syntax.NSID; Validate(ctx context.Context, k *Kit) error }
-type Crawler interface { Crawl(ctx context.Context, k *Kit, w Window) error }
+type Connector interface { Source() string; SpaceTypes() []syntax.NSID; MappingVersion() int; Validate(ctx context.Context, k *Kit) error }
+type FullCrawler interface { CrawlAll(ctx context.Context, k *Kit) error }
+type IncrementalCrawler interface { CrawlChanges(ctx context.Context, k *Kit) error }
 type AccessSyncer interface { SyncAccess(ctx context.Context, k *Kit) error }
 type Pruner interface { Prune(ctx context.Context, k *Kit) error }
 type IdentityWatcher interface { IdentityChanged(ctx context.Context, k *Kit, c IdentityChange) error }
@@ -468,8 +476,8 @@ Job kinds (River `Kind()` strings) and queues:
 | `bridge_schedule` | `bridge_access` | kind | For each enabled connection, insert whichever of access / crawl / prune is due by its `*Every` and `Last*At`. |
 | `bridge_access` | `bridge_access` | connection | `SyncAccess`; on success set `AccessSyncedAt` and `LastAccessAt`, and `Resume` if the suspend reason was staleness. |
 | `bridge_identity` | `bridge_access` | connection + principal | `IdentityChanged`. |
-| `bridge_crawl` | `bridge_content` | connection | `Crawl` with `Since` = `LastCrawlAt`. |
-| `bridge_backfill` | `bridge_content` | connection | `Crawl` with `Backfill: true`. Priority 4. |
+| `bridge_crawl` | `bridge_content` | connection | `CrawlChanges`. On `ErrCursorExpired`, insert `bridge_full` and complete. Skipped for a connector that is not an `IncrementalCrawler`. |
+| `bridge_full` | `bridge_content` | connection | `CrawlAll` inside `BeginGeneration`. Priority 4. On success with `!k.Partial()`: delete every `Stale` item's record, set `LastFullAt` and `FullMappingVersion`. Inserted by `CreateConnection`, by the schedule when `MappingVersion() > FullMappingVersion`, when the connection was suspended longer than 7 days, and every `FullEvery` (24 h) for a connector that is not an `IncrementalCrawler`. |
 | `bridge_prune` | `bridge_content` | connection | `Prune`. |
 | `bridge_watchdog` | `bridge_access` | kind | Suspend connections with `AccessSyncedAt` older than 24 h (reason `stale`); for each group with connections, call `RevokeMemberGrants` for every grantee who is no longer a member. Inserted by the schedule tick every 5 min. |
 | `bridge_teardown` | `bridge_content` | connection | Delete every space and role in the ledger, then `DeleteConnectionRows`. |
@@ -488,6 +496,10 @@ Worker rules:
   - `TestAccessJobDoesNotResumeCredentialSuspension`.
   - `TestOneJobPerConnection`: a crawl started while an access job holds the lock does not call the connector until the access job returns.
   - `TestCredentialsErrorSuspends`.
+  - `TestCursorExpiredSchedulesFull`: `CrawlChanges` returns `ErrCursorExpired` → a `bridge_full` job exists and the crawl job is completed, not retried.
+  - `TestFullCrawlSweepsOnlyWhenComplete`: three items; a full crawl touching two deletes the third's record; the same crawl with `k.Partial()` true deletes nothing and leaves `LastFullAt` unset.
+  - `TestMappingVersionBumpSchedulesFull`.
+  - `TestFullOnlyConnectorIsCrawledOnFullCadence`: a connector without `CrawlChanges` gets no `bridge_crawl` job and a `bridge_full` job once `LastFullAt` is over 24 h old.
   - `TestSnoozeErrorSnoozes`: the job is rescheduled and its attempt count does not consume a retry.
   - `TestWatchdogSuspendsStale`: `AccessSyncedAt` 25 h ago → suspended, reason `stale`; 23 h ago → untouched.
   - `TestWatchdogRevokesFormerMembers`.
@@ -536,16 +548,18 @@ type Harness interface {
     BreakScopePermissions(id string, broken bool)
     RemoveScope(id string)
     AddItem(scope, id string)
+    BreakItem(id string, broken bool)
     MoveItem(id, toScope string)
     CutRunsShort(bool)
 }
 func RunConformance(t *testing.T, newHarness func(t *testing.T) Harness)
 ```
 
-`RunConformance` runs these subtests, each on a fresh `Env` (members `ana@`, `bo@`, `cy@` in the group; `dee@` has a DID in the mapped domain but is not in the group). "Sync" means run access then crawl through the real job workers.
+`RunConformance` runs these subtests, each on a fresh `Env` (members `ana@`, `bo@`, `cy@` in the group; `dee@` has a DID in the mapped domain but is not in the group). "Sync" means run access, then a full crawl the first time and an incremental crawl after (full again if the connector has no incremental pass), through the real job workers.
 
 | Subtest | Script | Assert |
 | --- | --- | --- |
+| `FailedItemDoesNotBlock` | Two items, one unreadable; sync; make it readable; sync. | First sync writes the good item and completes; second writes the other. |
 | `PolicyBeforeContent` | Add scope with ana and an item; sync. | The recorded kit calls show the space created with a policy before the first record write; ana reads the item. |
 | `OnlyListedMembersRead` | Scope with ana, bo. | ana and bo read; cy does not. |
 | `NonMemberNeverReads` | Scope with ana and dee. | dee cannot read; a watch exists for dee's principal. |
@@ -564,10 +578,10 @@ func RunConformance(t *testing.T, newHarness func(t *testing.T) Harness)
 | `OrgModeEveryAccountReads` | Connection with `AccessMode: "org"`; scope with ana only; bo has a source account. | ana and bo read; cy does not. |
 | `TeardownLeavesNothing` | Sync; `RemoveConnection`; run teardown. | No space, role, grant or row of the connection remains. |
 
-- [ ] **Step 1:** Write `Source`, the `Harness` for it, and `RunConformance` with all seventeen subtests.
+- [ ] **Step 1:** Write `Source`, the `Harness` for it, and `RunConformance` with all eighteen subtests.
 - [ ] **Step 2:** Write `conformance_test.go`: `func TestFakeConnectorConforms(t *testing.T) { RunConformance(t, newFakeHarness) }`. Run. Expected: FAIL (no fake connector).
 - [ ] **Step 3:** Implement `NewFakeConnector` using only the public kit API.
-- [ ] **Step 4:** Run `go test ./internal/bridge/...`. Expected: all seventeen PASS.
+- [ ] **Step 4:** Run `go test ./internal/bridge/...`. Expected: all eighteen PASS.
 - [ ] **Step 5: Prove the suite bites.** Add `TestConformanceCatchesBadConnectors` with three deliberately wrong variants of the fake connector (writes records before creating the policy; applies additions before removals; ignores a permissions failure and keeps the last known members plus the new one) and assert, with a recording `testing.TB`, that `RunConformance` fails `PolicyBeforeContent`, `NarrowFirst` and `BrokenPermissionsDoNotWiden` respectively.
 - [ ] **Step 6:** Commit `bridge: conformance suite and a fake connector that passes it`.
 

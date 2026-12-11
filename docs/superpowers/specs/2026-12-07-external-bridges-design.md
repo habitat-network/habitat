@@ -156,9 +156,16 @@ type Connector interface {
     Validate(ctx context.Context, k *Kit) error
 }
 
-// Content, resumable. Creates spaces as it meets new scopes, writes records.
-type Crawler interface {
-    Crawl(ctx context.Context, k *Kit, w Window) error
+// Content, everything the connection can see. Resumable. Creates spaces as
+// it meets new scopes, writes records. Every content connector has this.
+type FullCrawler interface {
+    CrawlAll(ctx context.Context, k *Kit) error
+}
+
+// Content changed since the connector's own cursor. Optional: only for
+// sources that can answer "what changed since X". See "Full and incremental".
+type IncrementalCrawler interface {
+    CrawlChanges(ctx context.Context, k *Kit) error
 }
 
 // Permissions only, no content. Runs more often than Crawl. Reads source
@@ -425,6 +432,7 @@ the kit.
 | `bridge_watches` | Connection, principal, tag. Indexed by principal. |
 | `bridge_items` | Connection, external id, space, collection, rkey, content hash, generation. Unique on (connection, external id) and on (space, collection, rkey). |
 | `bridge_state` | Connection, key, value: checkpoints and connector key/value. |
+| `bridge_failures` | Connection, external id or scope and time range, reason, attempts, last tried. |
 | `bridge_events` | Connection, dedupe key (unique per connection), received time, payload, handled time. The push inbox. |
 | `identity_links` | Derived index of link records. |
 
@@ -464,7 +472,7 @@ where we differ:
 | Onyx does | Here |
 | --- | --- |
 | Permissions sync on their own schedule through a slim listing, apart from content (`DocSyncConfig.doc_sync_frequency`). | `AccessSyncer`, on its own job and queue. |
-| Some sources also read access on every content run, because new content can change who may read it (`every_index_should_sync`). | Connector obligation 1: `Crawl` creates or updates a space's policy before writing into it. |
+| Some sources also read access on every content run, because new content can change who may read it (`every_index_should_sync`). | Connector obligation 1: a crawl creates or updates a space's policy before writing into it. |
 | A document already stored but missing from the new listing is set to private at once (`generic_doc_sync`); deletion is the pruning job's work. | Connector obligation 5. |
 | External groups are stored as "group id → member emails" and replaced by mark-stale, upsert, delete-stale (`upsert_external_groups`). | Left to each connector, with a generation column in `k.Items` as the model. The sweep runs only after a run that completed. |
 | A group sync has a hard deadline and fails as a whole when more than a set fraction of groups could not be read (`MAX_FAILED_ENTITY_FRACTION`), instead of applying a partial picture. | Connector obligation 6. The kit carries the run's deadline and failure count and exposes `k.Partial()`. |
@@ -476,7 +484,63 @@ where we differ:
 | Sources that cannot list permissions are filtered after the search by asking the source (`CensoringConfig`). | Not recommended, for the same reason as `managedspace`: sync consumers hold the data, so there is no query to filter. Such sources use `accessMode: admins` or are not bridged. |
 | Unknown emails on an ACL get placeholder users, so access is ready when they sign up. | The `domain` link method and `k.Identity.Watch`. |
 
-### Push and poll
+### Full and incremental
+
+Four passes exist, and they are different things:
+
+| Pass | Reads | Catches | Cost |
+| --- | --- | --- | --- |
+| **Full crawl** (`CrawlAll`) | Every item, with content. | Everything, including what earlier runs missed. | High. Hours for a large source. |
+| **Incremental crawl** (`CrawlChanges`) | Items changed since the connector's cursor. | New and edited items. Usually **not** deletions, and not permission changes. | Low. |
+| **Prune** (`Prune`) | Every item id and its scope, no content. | Deletions and moves. | Medium. |
+| **Access sync** (`SyncAccess`) | Every scope's permissions, no content. | Permission changes. Always full, never incremental. | Medium. |
+
+Permissions are never synced incrementally. A missed permission change is a
+leak, so that pass always reads the whole picture, under a deadline.
+
+**Sources that cannot do incremental.** Some have no "modified since" filter
+or change feed. Such a connector implements only `FullCrawler`. The host
+then runs a full crawl at the connection's crawl cadence, with a long
+default (24 h instead of 15 min). This is affordable because `k.Records`
+skips an item whose content hash is unchanged, so a full crawl that finds
+nothing new writes nothing.
+
+**Cursors belong to the connector.** A time window does not fit every
+source: Drive has a change-feed page token, Slack a latest timestamp per
+channel. The connector keeps whatever cursor it needs in `k.State` and
+saves it only after the batch it covers is written. The host tracks only
+when each pass last completed.
+
+**When a full crawl runs:**
+
+1. **Backfill**, once, when a connection is installed. Admin-started,
+   lower priority, reports progress.
+2. **Cursor lost.** `CrawlChanges` returns `ErrCursorExpired` (Drive page
+   tokens and Slack history both age out); the host schedules a full crawl.
+3. **Mapping changed.** A connector reports a `MappingVersion() int`. When
+   it is higher than the version the connection last completed a full crawl
+   with, the host schedules one, so a connector upgrade that changes how
+   records are shaped re-writes them.
+4. **After a long suspension**, longer than the connector's stated cursor
+   lifetime.
+5. **On an admin's request**, as a repair.
+6. **On the crawl cadence**, for a connector with no incremental pass.
+
+A full crawl is resumable: its position is a checkpoint in `k.State`, so a
+restart continues and does not begin again. It also runs in an item
+generation (`k.Items.BeginGeneration`). When a full crawl **completes**,
+every item not touched in its generation is gone from the source, so a
+completed full crawl does the prune's work too. A full crawl that was cut
+short or was partial sweeps nothing.
+
+**Items that failed.** One unreadable file must not stop a run or hold the
+cursor back, or the run would retry the same window for ever. `k.Fail`
+records the item (or the scope and time range) in `bridge_failures`. The
+cursor moves on. The next incremental run first retries what
+`k.Retries()` returns, as Onyx's `ConnectorFailure` and resolver do. An
+item that keeps failing is shown in the admin UI after five attempts and
+retried daily.
+
 
 Sources differ. Some push changes (Slack Events API, Google Drive change
 notifications, Gmail through Pub/Sub, Notion webhooks); some only answer
@@ -489,7 +553,8 @@ correctness rests on. Push is an optional speed-up on top.** Webhooks get
 dropped, arrive out of order, and stop silently when a subscription lapses,
 so nothing may depend on receiving one.
 
-- **Poll-only connector:** implements `Crawler`, `AccessSyncer`, `Pruner`.
+- **Poll-only connector:** implements `FullCrawler`, `AccessSyncer`,
+  `Pruner`, and `IncrementalCrawler` where the source allows.
   Freshness is the job cadence (10 minutes for permissions by default).
 - **Push-capable connector:** also implements `EventReceiver`, and
   `Subscriber` if the source needs it.
@@ -512,7 +577,7 @@ How an event travels:
    another applies the removal first.
 5. `HandleEvent` either applies the change through the kit, or, when the
    event is only a hint, asks for a targeted run with
-   `k.Request(AccessSync | Crawl, scopeKey)`. That enqueues the ordinary
+   `k.Request(AccessSync | CrawlChanges, scopeKey)`. That enqueues the ordinary
    job narrowed to one scope, so the hint path and the poll path share one
    implementation.
 
@@ -604,8 +669,8 @@ similar (a service to operate).
 | --- | --- | --- | --- |
 | `bridge.access` | `AccessSyncer.SyncAccess`. On success the host stamps `access_synced_at`. | `bridge_access` | 10 min |
 | `bridge.identity` | `IdentityWatcher.IdentityChanged` for one principal or member. | `bridge_access` | on event |
-| `bridge.crawl` | `Crawler.Crawl` over the window since the last checkpoint. | `bridge_content` | 15 min |
-| `bridge.backfill` | `Crawler.Crawl` over all history. Admin-started, resumable, lower priority, reports progress. | `bridge_content` | once |
+| `bridge.crawl` | `IncrementalCrawler.CrawlChanges`, after retrying recorded failures. | `bridge_content` | 15 min |
+| `bridge.full` | `FullCrawler.CrawlAll`. Resumable, lower priority, reports progress. Sweeps untouched items when it completes. | `bridge_content` | on install, and on the triggers in "Full and incremental"; every 24 h for a connector with no incremental pass |
 | `bridge.prune` | `Pruner.Prune`. | `bridge_content` | 24 h |
 | `bridge.event` | `EventReceiver.HandleEvent` for each stored event of one connection, in order. | `bridge_access` | on event |
 | `bridge.subscribe` | `Subscriber.Subscribe`, on creation and before expiry. | `bridge_access` | before expiry |
