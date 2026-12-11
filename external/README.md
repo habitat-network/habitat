@@ -9,6 +9,7 @@ Git submodules of external repositories that are relevant to Habitat, kept here 
 | `effect/` | https://github.com/Effect-TS/effect | Effect source code, used as a reference for idiomatic Effect patterns. |
 | `jetstream-spaces/` | https://github.com/bluesky-social/jetstream-spaces | Full-network archive, replay, and streaming service for atproto spaces, relevant to the firehose syncing done by `sap` and the space stream in `internal/spacestream`. |
 | `atproto/` | https://github.com/bluesky-social/atproto (`main` branch) | atproto source, used as a reference for the permissioned-data work. |
+| `laravel-go/` | https://github.com/laravel/go-framework | Laravel for Go (`go.laravel.com`), the framework pear is migrating its routing, ORM, queue, sessions and UI (Inertia) onto. Its `docs/` mirror https://laravel.com/go/docs. |
 | `group-host/` | https://github.com/bluesky-social/group-host | A reference group host (Rust) implementing the Atmosphere Groups spec and atproto spaces; used to cross-reference group, permission, and space behavior implemented in `internal/atgrp` and `internal/spaces`. |
 
 Initialize with `git submodule update --init --recursive`.
