@@ -17,6 +17,7 @@ import {
   ItemTitle,
   toast,
 } from "internal/components/ui";
+import { useMcpConnect } from "internal/mcp";
 import {
   ArrowRight,
   ChevronRight,
@@ -68,23 +69,27 @@ function HomePage() {
   // everything is connected.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? !allConnected;
+  const invalidateMcp = () =>
+    queryClient.invalidateQueries({ queryKey: ["mcp", org] });
+  const connectError = (e: Error) =>
+    toast.add({
+      type: "error",
+      title: "Couldn't connect server",
+      description: e.message,
+    });
+  // An OAuth server hands back the provider's sign-in page, which opens in a
+  // new tab so this page stays put; it refetches once that tab is done.
+  const authorize = useMcpConnect({
+    start: async (id: string) =>
+      (await connectMcpServer({ data: { org, id } })).authorizationUrl,
+    onSettled: () => void invalidateMcp(),
+    onError: connectError,
+  });
   const connect = useMutation({
     mutationFn: (server: McpServerView["server"]) =>
       connectMcpServer({ data: { org, id: server.id } }),
-    onSuccess: async ({ authorizationUrl }) => {
-      // An OAuth server hands back the provider's sign-in page: go there.
-      if (authorizationUrl) {
-        window.location.href = authorizationUrl;
-        return;
-      }
-      await queryClient.invalidateQueries({ queryKey: ["mcp", org] });
-    },
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't connect server",
-        description: e.message,
-      }),
+    onSuccess: invalidateMcp,
+    onError: connectError,
   });
 
   const newDoc = useMutation({
@@ -190,7 +195,7 @@ function HomePage() {
                       key={s.server.id}
                       server={s.server}
                       connected={s.connected}
-                      disabled={connect.isPending}
+                      disabled={connect.isPending || authorize.connecting}
                       onConnect={() =>
                         // A token server needs the member's token, which
                         // its own page asks for.
@@ -199,7 +204,9 @@ function HomePage() {
                               to: "/g/$org/mcp/$serverId",
                               params: { org, serverId: s.server.id },
                             })
-                          : connect.mutate(s.server)
+                          : s.server.authType === "manual"
+                            ? connect.mutate(s.server)
+                            : authorize.connect(s.server.id)
                       }
                     />
                   ))}
@@ -259,7 +266,7 @@ function ServerItem({
       onClick={connected ? undefined : onConnect}
       className={cn(
         "w-auto shrink-0",
-        connected ? "cursor-default" : "cursor-pointer",
+        connected ? "cursor-default" : "cursor-pointer disabled:cursor-default",
       )}
     >
       <ItemMedia>

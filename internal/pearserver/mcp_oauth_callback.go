@@ -69,7 +69,7 @@ var mcpOAuthCallbackPage = template.Must(template.New("callback").Parse(`<!docty
 <main>
   <h1>{{if .OK}}Connected{{else}}Couldn't connect{{end}}</h1>
   <p>{{.Message}}</p>
-  <p>You can close this window.</p>
+  <p>You can close this tab.</p>
 </main>
 <script>
   if (window.opener) {

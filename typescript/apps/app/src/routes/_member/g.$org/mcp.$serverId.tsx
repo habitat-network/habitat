@@ -24,6 +24,7 @@ import {
   TableRow,
   toast,
 } from "internal/components/ui";
+import { useMcpConnect } from "internal/mcp";
 import { ArrowLeft, Trash2 } from "lucide-react";
 import { Suspense } from "react";
 import { useForm } from "react-hook-form";
@@ -66,25 +67,30 @@ function ServerPage() {
     queryClient.invalidateQueries({ queryKey: ["mcp", org] });
   const name = found ? mcpServerDisplay(found.server).name : serverId;
 
+  const connectError = (e: Error) =>
+    toast.add({
+      type: "error",
+      title: `Couldn't connect ${name}`,
+      description: e.message,
+    });
   const connect = useMutation({
     mutationFn: () =>
       connectMcpServer({
         data: { org, id: serverId, token: token || undefined },
       }),
-    onSuccess: async ({ authorizationUrl }) => {
-      if (authorizationUrl) {
-        window.location.href = authorizationUrl;
-        return;
-      }
+    onSuccess: async () => {
       reset();
       await invalidate();
     },
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: `Couldn't connect ${name}`,
-        description: e.message,
-      }),
+    onError: (e) => connectError(e),
+  });
+  // An OAuth server's sign-in page opens in a new tab, so this page stays
+  // put; it refetches once that tab is done.
+  const authorize = useMcpConnect({
+    start: async (id: string) =>
+      (await connectMcpServer({ data: { org, id } })).authorizationUrl,
+    onSettled: () => void invalidate(),
+    onError: (e) => connectError(e),
   });
   const disconnect = useMutation({
     mutationFn: () => disconnectMcpServer({ data: { org, id: serverId } }),
@@ -195,15 +201,22 @@ function ServerPage() {
                     >
                       Disconnect
                     </Button>
-                  ) : (
+                  ) : server.authType === "token" ? (
                     <Button
-                      disabled={
-                        connect.isPending ||
-                        (server.authType === "token" && !token)
-                      }
+                      disabled={connect.isPending || !token}
                       type="submit"
                     >
-                      {server.authType === "token" ? "Save token" : "Connect"}
+                      Save token
+                    </Button>
+                  ) : (
+                    // Not a submit: the sign-in tab has to open in the
+                    // click's own handler, or pop-up blockers stop it.
+                    <Button
+                      disabled={authorize.connecting}
+                      type="button"
+                      onClick={() => authorize.connect(serverId)}
+                    >
+                      Connect
                     </Button>
                   )}
                 </div>
