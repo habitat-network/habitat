@@ -7,6 +7,9 @@ import { PermissionSet, type SpaceSelector } from "./permissions";
 
 export { PermissionSet } from "./permissions";
 export type { RecordAction, SpaceSelector, WriteAction } from "./permissions";
+export { permissionError } from "./permissions";
+export { describePermission, PERMISSION_PRESETS, sameScope } from "./describe";
+export type { PermissionDescription, PermissionPreset } from "./describe";
 
 export const META_SPACE_TYPE = "org.atgrp.meta";
 export const MEMBERS_SPACE_TYPE = "org.atgrp.members";
@@ -246,25 +249,3 @@ export function capabilities(group: string, a: Access): Capabilities {
     ),
   };
 }
-
-// PERMISSION_SET_SCOPES are the standard permission sets a role can carry,
-// for role editors to offer, titled as their lexicons title them. Moderation
-// isn't offered: Habitat doesn't moderate.
-export const PERMISSION_SET_SCOPES = [
-  {
-    scope: "include:org.atgrp.authManageBasic",
-    title: "Group profile",
-    detail: "Edit the group's profile and rules.",
-  },
-  {
-    scope: "include:org.atgrp.authManageMembers",
-    title: "Group members",
-    detail: "Manage the group's members, their roles, and invites.",
-  },
-  {
-    scope: "include:org.atgrp.authManageAdmin",
-    title: "Group administration",
-    detail:
-      "Manage everything in the group's info and member list, including its roles and what each role can do.",
-  },
-] as const;
