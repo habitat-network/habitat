@@ -474,10 +474,14 @@ func (c recordWriteCheck) canDefaultPolicyGrants(ctx context.Context, id string)
 	)
 }
 
+// membership checks a write of did's membership. An update changes their
+// roles; a delete ejects them, and every role they hold must be one the
+// authorizer may assign (atgrp spec, Roles). A membership is only ever
+// created by redeeming an invite.
 func (c recordWriteCheck) membership(ctx context.Context, write spaces.Write) (syntax.DID, error) {
-	if write.Action != spaces.WriteUpdate {
+	if write.Action != spaces.WriteUpdate && write.Action != spaces.WriteDelete {
 		return "", fmt.Errorf(
-			"%w: membership changes require invite redemption or personal leave",
+			"%w: a membership is created only by redeeming an invite",
 			ErrWriteForbidden,
 		)
 	}
@@ -485,6 +489,15 @@ func (c recordWriteCheck) membership(ctx context.Context, write spaces.Write) (s
 	before, err := c.store.GetMembership(ctx, c.group, did)
 	if err != nil {
 		return "", err
+	}
+	if write.Action == spaces.WriteDelete {
+		if !c.actor.CanChangeRoles(before.Roles, nil) {
+			return "", fmt.Errorf(
+				"%w: authorizer cannot remove a member holding one or more of their roles",
+				ErrWriteForbidden,
+			)
+		}
+		return did, nil
 	}
 	var after atgrp_api.OrgAtgrpMembership
 	if err := decodeWrite(write, &after); err != nil {
