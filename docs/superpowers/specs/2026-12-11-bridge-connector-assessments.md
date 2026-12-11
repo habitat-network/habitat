@@ -357,3 +357,95 @@ for a day; dedupe on the event id. No `Subscriber` is possible.
 **Gaps and risks.** This is not permission mirroring and must not be
 presented to admins as such. Whether a connection can be granted a whole
 teamspace in one step is *(unverified)*.
+
+---
+
+## How Diderot does it
+
+`external/diderot` is Bluesky's knowledge server: Go, one Postgres event
+log, sources for Slack, Notion, Linear, Zendesk, Discord and Markdown. It
+solves a nearer problem than Onyx does (same language, same sources) with a
+different permission model. Read: `docs/adding-a-source.md`,
+`docs/design.md`, `internal/source`, `internal/connector/{notion,slack,linear}`,
+`internal/scopesync`, `internal/authorization`, `internal/identity`.
+
+**Its shape.**
+
+- **One small interface.** A source implements `Name`, `Fields`,
+  `Validate`, `Test`, `Info`, `Run` and `Expand` (`internal/source/source.go`).
+  Optional abilities are separate interfaces found by type assertion.
+  Registration is one line, and the registry panics at startup on a
+  duplicate or incomplete entry.
+- **`Run` is long-lived.** The framework starts it on the leader and cancels
+  and restarts it when settings change. The source owns its own loops. There
+  is no job queue; a small supervisor runs intervals with backoff.
+- **Test before enable.** A source cannot be turned on until its read-only
+  `Test` passes. `Test` returns a list of checks, each with detail and a
+  remedy the admin can act on.
+- **An idempotent sink.** Sources write every item on every pass with a
+  stable external id. The sink compares a content hash and returns
+  "no change" at no cost. This is what lets Notion simply re-walk everything
+  daily.
+- **Deletes need a complete read.** Absence counts as deletion only after a
+  pass that fully succeeded, and **an empty listing is treated as an
+  outage**, not as "everything was deleted".
+- **One scope string per item**, for example `slack-channel:C123`,
+  `internal`, `owner:ana@acme.com`, and a deny value `unstamped` that is
+  never granted. A reader's scope set is computed when they ask.
+
+**Its Notion connector confirms our finding.** It reads no permissions.
+An admin lists root pages; everything under them is stamped `internal`,
+visible to everyone. Search fills an audit list only: "Search never
+authorizes ingestion". There is no incremental pass and no webhook: every
+root is re-walked in full every 24 hours. A page is removed only when no
+fully walked root still reaches it; a page that is briefly unreachable
+keeps its last good copy.
+
+**Its Slack connector differs from our sketch in three useful ways.**
+
+- **Socket Mode, not an HTTP endpoint.** The bot holds an outbound
+  websocket. No public callback URL, no signature check, and events are
+  acknowledged only after they are stored, so Slack redelivers anything the
+  process lost.
+- **A continuous sweep behind the live stream.** Each channel is re-read
+  from its last sync minus 30 minutes, and once a day a 7-day deep sweep
+  re-reads old threads. Live events handle edits and deletes; the sweep
+  repairs what was missed. It never deletes a message just because a sweep
+  did not return it.
+- **Membership is the opt-in.** A channel is indexed because the bot is in
+  it. A reconcile every five minutes disables channels the bot has left,
+  and only after a complete listing.
+
+**Where it does not fit us.**
+
+- Access is one string per item, checked when a reader asks. We must
+  materialize each audience as a space with a policy, because third-party
+  apps sync the data and there is no query of ours to filter.
+- It resolves a reader's private Slack channels on demand from Slack, with
+  a five-minute cache. We need the member list stored and changes pushed.
+- It flattens Notion and Linear to "everyone" and drops Linear's private
+  teams instead of mirroring them.
+- Identity is the verified email only, with no account linking.
+- Ingest runs on a single leader with no fencing token. Ours is fenced per
+  write.
+
+**What we take from it** (folded into the design):
+
+1. **A stream as a third way to receive changes**, beside polling and
+   webhooks: a long-lived connection the connector holds (Slack Socket
+   Mode, a Discord gateway). For Slack this replaces the webhook endpoint,
+   which suits the customer-owned internal app we already need.
+2. **`Validate` returns checks with remedies**, and a connection cannot be
+   enabled until it passes.
+3. **An empty listing is an outage.** Added to the "unreadable scope is
+   skipped" obligation.
+4. **Slack's sweep design**: 30-minute overlap on every incremental read,
+   plus a daily 7-day re-read, and no delete on absence outside a complete
+   prune.
+5. **Notion: search never authorizes ingestion**; roots are declared, and a
+   page under nested roots belongs to its nearest root.
+6. **Reset cursors when the credential's identity changes** (a different
+   bot or integration id means the old cursor describes someone else's
+   view).
+7. **A shared rate limiter** in the kit: a token bucket that pauses on
+   `Retry-After`, with per-method tiers for Slack.

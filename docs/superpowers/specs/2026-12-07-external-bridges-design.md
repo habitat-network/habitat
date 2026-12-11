@@ -51,6 +51,7 @@ These make the system a failure even if it otherwise works:
 | `external/atproto-proposals/0016-permissioned-data` | The rules we must live inside. Access is all-or-nothing per space (L721). A write is attributed to the repo's owner (L730), so a bridge can only write into the authority's own repo. The authority is always a reader and writer (L865, L664). The protocol carries no member list (L65). Revocation is by short credential expiry (L344-348); synced copies are purged only on space deletion (L624-628). Space type is the OAuth consent boundary (L105-107). Record value max 1 MiB (L540-546). |
 | `external/onyx/backend/onyx/connectors` (MIT) | The connector contract: `interfaces.py` (load, poll, checkpointed, slim listing), `models.py` (`Document`, `SlimDocument`, `HierarchyNode`, `ConnectorFailure`, checkpoints), `access/models.py` (`ExternalAccess`: emails, group ids, public flag), `credentials_provider.py`, `registry.py`. |
 | `external/onyx/backend/ee/onyx/external_permissions`, `ee/onyx/db/external_perm.py` (**enterprise licence, not MIT**) | Read for ideas only; no code is copied or ported. See "Ideas taken from Onyx's permission sync" below. |
+| `external/diderot` `internal/source`, `internal/connector`, `docs/adding-a-source.md` | A Go system with the same sources. Test-before-enable with remedies, an idempotent sink that makes full re-walks cheap, "an empty listing is an outage", Slack over Socket Mode with a sweep behind it, Notion by declared roots. Its permission model (one scope string per item, resolved when a reader asks) does not fit us; see the assessments doc. |
 | `colibri-social/api` `packages/bridge-core`, `packages/community/src/bridges.ts` | The space owner writes; the remote author is an attribution field, trusted only on records the owner wrote. The bridge's authorization is a record in the owner's config space. Deterministic rkeys plus a durable remote↔record map. Optional capability interfaces. Backfill as a bounded, resumable job. Colibri does not mirror permissions at all, so that part has no precedent there. |
 
 ## Constraints found in Habitat today
@@ -153,7 +154,9 @@ groups as separate passes), with Colibri's optional-capability pattern.
 type Connector interface {
     Source() string                            // "slack"
     SpaceTypes() []syntax.NSID                 // space types it may create
-    Validate(ctx context.Context, k *Kit) error
+    // Read-only checks of credentials, reach and settings, each with a
+    // remedy an admin can act on. A connection is enabled only if all pass.
+    Validate(ctx context.Context, k *Kit) []Check
 }
 
 // Content, everything the connection can see. Resumable. Creates spaces as
@@ -195,6 +198,12 @@ type EventReceiver interface {
     HandleEvent(ctx context.Context, k *Kit, e Event) error
 }
 
+// A long-lived connection the connector holds open (Slack Socket Mode, a
+// Discord gateway). Returns when ctx ends or the connection is lost.
+type Streamer interface {
+    Stream(ctx context.Context, k *Kit, emit func(Event) error) error
+}
+
 // For sources whose push subscription must be created and renewed.
 type Subscriber interface {
     Subscribe(ctx context.Context, k *Kit, callbackURL string) (expires time.Time, err error)
@@ -222,6 +231,7 @@ One `*Kit` per job run, bound to one connection and one group.
 | `k.Items` | Durable map external id ↔ (space, collection, rkey, content hash, generation), for idempotent re-crawls, moves and pruning. |
 | `k.State` | Checkpoints and a small key/value store, per connection. |
 | `k.Credentials` | The connection's credentials, refreshed under a lock and persisted (Onyx's credentials provider). |
+| `k.Limiter` | A token bucket shared by all of the connection's jobs, with per-method tiers, that pauses on `Retry-After`. |
 | `k.Config`, `k.Log`, `k.Metrics`, `k.Fail` | Connection settings, including `accessMode`, `mirrorPublic` and the admin's role map. |
 
 `Lifecycle.SetPolicy` must support moving a group-owned space between policy
@@ -292,8 +302,13 @@ These are obligations, checked by the conformance suite, not by the kit.
    `declared` takes each root scope's audience from the admin's settings;
    `org` makes everything readable by the connection's members; `admins`
    makes everything readable by nobody (a dry run).
-9. **An unreadable scope is skipped.** If a scope cannot be read during a
-   prune or a full crawl, leave its space and records alone.
+9. **An unreadable scope is skipped, and an empty listing is an outage.**
+   If a scope cannot be read during a prune or a full crawl, leave its
+   space and records alone. A listing that returns nothing for a scope
+   that had items is treated as a failed read, not as "all deleted".
+10. **Reset cursors when the credential's identity changes.** A different
+    bot or integration sees a different slice of the source; the next run
+    is a full crawl.
 
 **Conformance suite.** `internal/bridge/bridgetest` provides a fake source
 harness and a recording kit. A connector's tests drive scripted source
@@ -588,8 +603,17 @@ so nothing may depend on receiving one.
 - **Poll-only connector:** implements `FullCrawler`, `AccessSyncer`,
   `Pruner`, and `IncrementalCrawler` where the source allows.
   Freshness is the job cadence (10 minutes for permissions by default).
-- **Push-capable connector:** also implements `EventReceiver`, and
-  `Subscriber` if the source needs it.
+- **Push-capable connector:** also implements `EventReceiver` (the source
+  calls us), with `Subscriber` if the source needs it, or `Streamer` (we
+  hold a connection open to the source).
+
+A stream needs no public endpoint and no signature check. A
+`bridge.stream` job, one per connection, calls `Stream` and restarts it
+with backoff when it drops. `emit` stores each event in the same
+`bridge_events` inbox and returns only once it is stored, so the connector
+acknowledges to the source after the event is durable and the source
+redelivers anything lost. From the inbox on, a streamed event and a
+webhook event are handled identically. Slack uses a stream.
 
 How an event travels:
 
@@ -705,6 +729,7 @@ similar (a service to operate).
 | `bridge.full` | `FullCrawler.CrawlAll`. Resumable, lower priority, reports progress. Sweeps untouched items when it completes. | `bridge_content` | on install, and on the triggers in "Full and incremental"; every 24 h for a connector with no incremental pass |
 | `bridge.prune` | `Pruner.Prune`. | `bridge_content` | 24 h |
 | `bridge.event` | `EventReceiver.HandleEvent` for each stored event of one connection, in order. | `bridge_access` | on event |
+| `bridge.stream` | `Streamer.Stream`, held open; restarted with backoff. | `bridge_access` | always, one per connection |
 | `bridge.subscribe` | `Subscriber.Subscribe`, on creation and before expiry. | `bridge_access` | before expiry |
 | `bridge.watchdog` | Host only: suspend connections whose access sync is stale or whose credentials fail. | `bridge_access` | 5 min |
 | `bridge.teardown` | Host only: delete all spaces, roles and state for a removed connection. | `bridge_content` | on event |
@@ -781,8 +806,8 @@ Each phase is its own plan.
 2. Identity link records, the derived index, `k.Identity` with `Watch`;
    the `oidc`, `domain` and `oauth` methods, including `account` links made
    by signing in to a source; `bridge.listSpaces`; short credentials.
-3. Push: the events endpoint, `bridge_events`, `EventReceiver` and
-   `Subscriber`, and the two extra conformance scenarios. Policy-kind
+3. Push: `bridge_events`, `Streamer` and the stream job, the events
+   endpoint, `EventReceiver` and `Subscriber`, and the two extra conformance scenarios. Policy-kind
    changes across the group policy.
 4. Slack connector, connection record, admin install flow with manual
    steps, coverage report, admin UI.

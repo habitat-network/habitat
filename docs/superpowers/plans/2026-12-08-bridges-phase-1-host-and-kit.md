@@ -443,7 +443,8 @@ Behaviour:
 var ErrCursorExpired error   // CrawlChanges returns it; the host schedules a full crawl
 type IdentityChange struct { Principal Principal; Tags []string; Member syntax.DID; Resolved bool }
 
-type Connector interface { Source() string; SpaceTypes() []syntax.NSID; MappingVersion() int; Validate(ctx context.Context, k *Kit) error }
+type Check struct { Name string; OK bool; Detail, Remedy string }
+type Connector interface { Source() string; SpaceTypes() []syntax.NSID; MappingVersion() int; Validate(ctx context.Context, k *Kit) []Check }
 type FullCrawler interface { CrawlAll(ctx context.Context, k *Kit) error }
 type IncrementalCrawler interface { CrawlChanges(ctx context.Context, k *Kit) error }
 type AccessSyncer interface { SyncAccess(ctx context.Context, k *Kit) error }
@@ -466,6 +467,7 @@ func (h *Host) CreateConnection(ctx, group syntax.DID, source, name string, cred
 func (h *Host) RemoveConnection(ctx, id ConnectionID) error   // disables, enqueues teardown
 func (h *Host) Suspend(ctx, id ConnectionID, reason string) error
 func (h *Host) Resume(ctx, id ConnectionID) error
+func (h *Host) Enable(ctx, id ConnectionID) ([]Check, error)  // runs Validate; sets Enabled only if every check is OK. CreateConnection leaves a connection disabled.
 func (h *Host) IdentityChanged(ctx, tx *gorm.DB, group syntax.DID, p Principal) error // enqueues bridge.identity per watching connection
 ```
 
@@ -477,7 +479,7 @@ Job kinds (River `Kind()` strings) and queues:
 | `bridge_access` | `bridge_access` | connection | `SyncAccess`; on success set `AccessSyncedAt` and `LastAccessAt`, and `Resume` if the suspend reason was staleness. |
 | `bridge_identity` | `bridge_access` | connection + principal | `IdentityChanged`. |
 | `bridge_crawl` | `bridge_content` | connection | `CrawlChanges`. On `ErrCursorExpired`, insert `bridge_full` and complete. Skipped for a connector that is not an `IncrementalCrawler`. |
-| `bridge_full` | `bridge_content` | connection | `CrawlAll` inside `BeginGeneration`. Priority 4. On success with `!k.Partial()`: delete every `Stale` item's record, set `LastFullAt` and `FullMappingVersion`. Inserted by `CreateConnection`, by the schedule when `MappingVersion() > FullMappingVersion`, when the connection was suspended longer than 7 days, and every `FullEvery` (24 h) for a connector that is not an `IncrementalCrawler`. |
+| `bridge_full` | `bridge_content` | connection | `CrawlAll` inside `BeginGeneration`. Priority 4. On success with `!k.Partial()`: delete every `Stale` item's record, set `LastFullAt` and `FullMappingVersion`. Inserted by `Enable`, by the schedule when `MappingVersion() > FullMappingVersion`, when the connection was suspended longer than 7 days, and every `FullEvery` (24 h) for a connector that is not an `IncrementalCrawler`. |
 | `bridge_prune` | `bridge_content` | connection | `Prune`. |
 | `bridge_watchdog` | `bridge_access` | kind | Suspend connections with `AccessSyncedAt` older than 24 h (reason `stale`); for each group with connections, call `RevokeMemberGrants` for every grantee who is no longer a member. Inserted by the schedule tick every 5 min. |
 | `bridge_teardown` | `bridge_content` | connection | Delete every space and role in the ledger, then `DeleteConnectionRows`. |
@@ -496,6 +498,7 @@ Worker rules:
   - `TestAccessJobDoesNotResumeCredentialSuspension`.
   - `TestOneJobPerConnection`: a crawl started while an access job holds the lock does not call the connector until the access job returns.
   - `TestCredentialsErrorSuspends`.
+  - `TestEnableRequiresPassingChecks`: a connector whose `Validate` returns one failing check stays disabled and gets no jobs; the checks are returned. With all checks OK it is enabled and a `bridge_full` job is inserted.
   - `TestCursorExpiredSchedulesFull`: `CrawlChanges` returns `ErrCursorExpired` → a `bridge_full` job exists and the crawl job is completed, not retried.
   - `TestFullCrawlSweepsOnlyWhenComplete`: three items; a full crawl touching two deletes the third's record; the same crawl with `k.Partial()` true deletes nothing and leaves `LastFullAt` unset.
   - `TestMappingVersionBumpSchedulesFull`.
@@ -611,7 +614,7 @@ Phases are renumbered in the spec after the connector assessments
 (`docs/superpowers/specs/2026-12-11-bridge-connector-assessments.md`).
 
 - **Phase 2:** identity link records replace `NewEmailDomainResolver`, including `account` links by signing in to a source; `Host.IdentityChanged` gets its callers; `bridge.listSpaces`; 10-minute space credentials for bridge space types.
-- **Phase 3:** push, and changing a space between `org.atgrp.policy` and a non-atgrp kind (this plan returns `ErrPolicyKindChange`). Events run as one more job kind under the same lock, fence and kit; `CrawlChanges` and `SyncAccess` gain an optional scope argument for targeted runs.
+- **Phase 3:** push (including `Streamer` and `k.Limiter`), and changing a space between `org.atgrp.policy` and a non-atgrp kind (this plan returns `ErrPolicyKindChange`). Events run as one more job kind under the same lock, fence and kit; `CrawlChanges` and `SyncAccess` gain an optional scope argument for targeted runs.
 - **Phase 4 (Slack) adds to the kit:** `k.Unreachable(kind, name, reason)` for the coverage report, and connector-declared install steps.
 - **Phase 6:** `k.Relations`.
 - **Phase 7:** behaviour for `AccessMode: "declared"`.
