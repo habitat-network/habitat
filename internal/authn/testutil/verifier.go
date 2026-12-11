@@ -1,9 +1,17 @@
 package testutil
 
 import (
+	"context"
 	"net/http"
+	"slices"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // Verifier implements [authn.Verifier] for tests: it handles every request
@@ -28,10 +36,59 @@ func (v *Verifier) Authenticate(*http.Request) (authn.Caller, error) {
 }
 
 // AuthenticatesAs returns an [authn.Authenticator] that authenticates every
-// OAuth request as caller, for handlers that only ask who is calling. The
-// caller is checked against no access rules, so it is denied every question.
-func AuthenticatesAs(caller authn.Caller) *authn.Authenticator {
-	return authn.NewAuthenticator(nil, &Verifier{Caller: caller}, nil, nil)
+// OAuth request as caller, for handlers outside pearserver that ask who is
+// calling. The caller answers against a host with no spaces, no relationship
+// roles and only the given groups.
+func AuthenticatesAs(caller authn.Caller, groups ...Group) *authn.Authenticator {
+	access := authn.NewAccess(nothing{}, nothing{}, hostGroups(groups))
+	return authn.NewAuthenticator(access, &Verifier{Caller: caller}, nil, nil)
+}
+
+// Group is a group account and its current members, for [AuthenticatesAs].
+type Group struct {
+	DID     syntax.DID
+	Members []syntax.DID
+}
+
+// nothing is a host with no spaces and no relationship roles.
+type nothing struct{}
+
+func (nothing) Authorize(context.Context, spacepolicy.Request) (spacepolicy.Decision, error) {
+	return spacepolicy.Decision{}, spaces.ErrSpaceNotFound
+}
+
+func (nothing) CheckUserHasSpaceRole(
+	context.Context, syntax.DID, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+) (bool, error) {
+	return false, nil
+}
+
+// hostGroups are a host's groups.
+type hostGroups []Group
+
+func (g hostGroups) IsGroup(_ context.Context, did syntax.DID) (bool, error) {
+	return slices.ContainsFunc(g, func(group Group) bool { return group.DID == did }), nil
+}
+
+func (g hostGroups) IsMember(_ context.Context, group, actor syntax.DID) (bool, error) {
+	return slices.ContainsFunc(g, func(held Group) bool {
+		return held.DID == group && slices.Contains(held.Members, actor)
+	}), nil
+}
+
+func (hostGroups) AllowsMethod(context.Context, syntax.DID, syntax.DID, syntax.NSID) (bool, error) {
+	return false, nil
+}
+
+// SessionPermissions lets a member's session do whatever its token allows,
+// as if the member's roles granted everything.
+func (g hostGroups) SessionPermissions(
+	ctx context.Context, group, authorizer syntax.DID, token scope.Set, _ habitat_syntax.SpaceURI,
+) (scope.Set, error) {
+	if member, _ := g.IsMember(ctx, group, authorizer); !member {
+		return scope.Set{}, nil
+	}
+	return token, nil
 }
 
 // Refuses returns an [authn.Authenticator] that refuses every OAuth request

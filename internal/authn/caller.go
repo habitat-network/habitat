@@ -79,6 +79,11 @@ type Caller interface {
 	// GroupMethod asks to call method, one of the methods a group grants its
 	// roles through rpc: permissions, for group.
 	GroupMethod(ctx context.Context, group syntax.DID, method syntax.NSID) error
+	// MintServiceAuth asks to have this host sign service auth as the
+	// caller's account, addressed to aud for the method lxm, as the service
+	// proxy and getServiceAuth do. An empty lxm asks for a token good for
+	// any method. Only an OAuth session is signed for.
+	MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error
 
 	// Subject is the account the caller acts as, whose repo it writes: the
 	// person, the group of a group session, or the service's DID. A space
@@ -428,4 +433,23 @@ func (a *Access) method(ctx context.Context, group, actor syntax.DID, method syn
 		return denied("the roles %s holds do not grant %s", actor, method)
 	}
 	return nil
+}
+
+// rpcTo is the rpc: operation of calling lxm at aud, the audience of a
+// service auth token: a service's DID, with or without the fragment naming
+// which of its services. An empty lxm is every method.
+func rpcTo(aud string, lxm syntax.NSID) scope.RPC {
+	method := scope.Selector(lxm)
+	if lxm == "" {
+		method = scope.Any
+	}
+	return scope.RPC{Method: method, Aud: scope.Selector(aud)}
+}
+
+// rpcName names the call [rpcTo] describes, for a denial.
+func rpcName(aud string, lxm syntax.NSID) string {
+	if lxm == "" {
+		return "any method at " + aud
+	}
+	return lxm.String() + " at " + aud
 }

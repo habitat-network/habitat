@@ -1204,3 +1204,96 @@ func TestCallerReportsWhatItCouldNotDecide(t *testing.T) {
 	require.ErrorIs(t, err, errRulesDown)
 	require.NotErrorIs(t, err, authn.ErrDenied)
 }
+
+func TestMintServiceAuth(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	const aud = "did:web:host.example#atgrp"
+	const lxm = syntax.NSID("network.habitat.mcp.listServers")
+
+	t.Run("an account is signed for in its own name", func(t *testing.T) {
+		require.NoError(t, h.access.Account(alice, granted(alice, "atproto")).
+			MintServiceAuth(ctx, aud, lxm))
+		require.NoError(t, h.access.Account(outsider, scope.Set{}).MintServiceAuth(ctx, aud, ""))
+		require.ErrorIs(
+			t, h.access.Account("", scope.Set{}).MintServiceAuth(ctx, aud, lxm), authn.ErrDenied,
+		)
+	})
+
+	t.Run("an account's rpc scopes count once they are enforced", func(t *testing.T) {
+		holds := granted(alice, "atproto", "rpc:"+lxm.String()+"?aud=*")
+		require.NoError(t, h.enforced.Account(alice, holds).MintServiceAuth(ctx, aud, lxm))
+		for name, ask := range map[string]syntax.NSID{
+			"another method": "network.habitat.mcp.addServer",
+			"any method":     "",
+		} {
+			require.ErrorIs(
+				t, h.enforced.Account(alice, holds).MintServiceAuth(ctx, aud, ask),
+				authn.ErrDenied, name,
+			)
+		}
+		require.ErrorIs(
+			t, h.enforced.Account(alice, granted(alice, "atproto")).MintServiceAuth(ctx, aud, lxm),
+			authn.ErrDenied,
+		)
+	})
+
+	t.Run("a group is signed for only through a current member's session", func(t *testing.T) {
+		holds := granted(h.group, "atproto", "rpc:"+lxm.String()+"?aud=*")
+		require.ErrorIs(
+			t, h.access.Account(h.group, holds).MintServiceAuth(ctx, aud, lxm), authn.ErrDenied,
+			"the group's own account",
+		)
+		for _, authorizer := range []syntax.DID{admin, member} {
+			require.NoError(
+				t, h.access.GroupSession(h.group, authorizer, holds).MintServiceAuth(ctx, aud, lxm),
+			)
+		}
+		for name, authorizer := range map[string]syntax.DID{
+			"left the group": former, "never joined": outsider, "the group": h.group, "nobody": "",
+		} {
+			require.ErrorIs(
+				t, h.access.GroupSession(h.group, authorizer, holds).MintServiceAuth(ctx, aud, lxm),
+				authn.ErrDenied, name,
+			)
+		}
+	})
+
+	t.Run("a group session needs the method from its token and its roles", func(t *testing.T) {
+		session := func(authorizer syntax.DID, methods ...string) authn.Caller {
+			scopes := []string{"atproto"}
+			for _, method := range methods {
+				scopes = append(scopes, "rpc:"+method+"?aud=*")
+			}
+			return h.access.GroupSession(h.group, authorizer, granted(h.group, scopes...))
+		}
+		const relation = syntax.NSID("network.habitat.relationship.setUserRelation")
+		require.NoError(t, session(member, relation.String()).MintServiceAuth(ctx, aud, relation))
+		require.ErrorIs(
+			t, session(member, lxm.String()).MintServiceAuth(ctx, aud, relation), authn.ErrDenied,
+			"the token holds another method",
+		)
+		require.ErrorIs(
+			t, session(member).MintServiceAuth(ctx, aud, relation), authn.ErrDenied,
+			"the token holds no method",
+		)
+		require.ErrorIs(
+			t, session(member, relation.String()).MintServiceAuth(ctx, aud, ""), authn.ErrDenied,
+			"a token for any method",
+		)
+		// Only an admin's roles grant configuring the group.
+		require.NoError(
+			t, session(admin, configureMethod.String()).MintServiceAuth(ctx, aud, configureMethod),
+		)
+		require.ErrorIs(
+			t, session(member, configureMethod.String()).MintServiceAuth(ctx, aud, configureMethod),
+			authn.ErrDenied,
+		)
+	})
+
+	t.Run("only an OAuth session is signed for", func(t *testing.T) {
+		require.ErrorIs(t, h.access.Service(alice).MintServiceAuth(ctx, aud, lxm), authn.ErrDenied)
+		credential := h.access.SpaceCredential(authn.SpaceCredential{Space: h.personal})
+		require.ErrorIs(t, credential.MintServiceAuth(ctx, aud, lxm), authn.ErrDenied)
+	})
+}

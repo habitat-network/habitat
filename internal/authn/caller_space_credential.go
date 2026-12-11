@@ -116,3 +116,8 @@ func (c SpaceCredential) GroupMember(context.Context, syntax.DID) error {
 func (c SpaceCredential) GroupMethod(context.Context, syntax.DID, syntax.NSID) error {
 	return c.refuse("call group methods")
 }
+
+// MintServiceAuth implements [Caller].
+func (c SpaceCredential) MintServiceAuth(context.Context, string, syntax.NSID) error {
+	return c.refuse("have service auth signed")
+}

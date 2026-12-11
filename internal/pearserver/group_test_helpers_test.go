@@ -66,6 +66,10 @@ func newTestServerAs(
 				&authn.CredentialInfo{Subject: did, Method: method},
 			),
 		),
+		pearserver_testutil.WithVerifier(
+			method,
+			&authntest.Verifier{Caller: callerFor(did, method)},
+		),
 	}
 	if ts != nil {
 		opts = append(
@@ -76,6 +80,15 @@ func newTestServerAs(
 		)
 	}
 	return pearserver_testutil.NewTestServer(t, opts...)
+}
+
+// callerFor is who did is when it authenticates with method: its own OAuth
+// session, or service auth its PDS signed for it.
+func callerFor(did syntax.DID, method authn.ValidatorMethod) authn.Caller {
+	if method == authn.ValidatorMethodServiceAuth {
+		return authn.Service{DID: did}
+	}
+	return authn.Account{DID: did}
 }
 
 // newSharedTestServers returns two TestServers, authenticated as admin and

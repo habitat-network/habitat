@@ -134,8 +134,8 @@ func (c Service) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp)
 // reaches the relationship methods through Atproto-Proxy, as the app's does
 // to share a doc, so it arrives as service auth this host signed for the
 // group, with the authorizer gone. Whether that session may have the token
-// is for the signing to check (the review's A4), not for the receiver, which
-// can no longer tell.
+// was decided when it was signed ([GroupSession.MintServiceAuth]): the
+// receiver can no longer tell.
 func (c Service) HoldRole(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
@@ -164,4 +164,13 @@ func (c Service) GroupMethod(ctx context.Context, group syntax.DID, method synta
 		return err
 	}
 	return access.method(ctx, group, c.DID, method)
+}
+
+// MintServiceAuth implements [Caller]. Service auth is not exchanged for
+// more service auth.
+func (c Service) MintServiceAuth(context.Context, string, syntax.NSID) error {
+	if _, err := c.access.ready(); err != nil {
+		return err
+	}
+	return denied("service auth is signed only for an OAuth session")
 }

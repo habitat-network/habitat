@@ -223,3 +223,20 @@ func (c Account) GroupMethod(ctx context.Context, group syntax.DID, method synta
 		"calling "+method.String(),
 	)
 }
+
+// MintServiceAuth implements [Caller]. An account is signed for in its own
+// name. A group's account is not: service auth as a group is signed only for
+// a session one of its members authorized.
+func (c Account) MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" {
+		return denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.Allows(rpcTo(aud, lxm)), "calling "+rpcName(aud, lxm))
+}

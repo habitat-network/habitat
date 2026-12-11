@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/search"
@@ -30,9 +29,7 @@ const (
 // internal/fedsearch).
 func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, member, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -78,7 +75,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "query is required without a cursor", nil)
 		return
 	}
-	if !p.requireMember(ctx, w, org, credInfo.Subject) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.mcp.search") {
 		return
 	}
 	if p.fedSearch == nil {
@@ -88,7 +85,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 
 	var page fedsearch.Page
 	if input.Cursor != "" {
-		page, err = p.fedSearch.Continue(ctx, credInfo.Subject, input.Cursor, limit, timeout)
+		page, err = p.fedSearch.Continue(ctx, member, input.Cursor, limit, timeout)
 		if errors.Is(err, fedsearch.ErrInvalidCursor) || errors.Is(err, fedsearch.ErrNotFound) {
 			httpx.WriteError(ctx, w, "InvalidCursor",
 				"invalid or expired cursor; search again", http.StatusBadRequest)
@@ -96,7 +93,7 @@ func (p *PearServer) McpSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var s *fedsearch.Search
-		s, err = p.fedSearch.Start(ctx, credInfo.Subject, org, fedsearch.Query{Text: input.Query})
+		s, err = p.fedSearch.Start(ctx, member, org, fedsearch.Query{Text: input.Query})
 		if err == nil {
 			page, err = s.Next(ctx, fedsearch.NextOptions{
 				Limit: limit, Timeout: timeout, WaitAll: true,

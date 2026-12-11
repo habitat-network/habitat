@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 )
@@ -20,9 +19,7 @@ const mcpDebugTimeout = 60 * time.Second
 // McpDebug implements network.habitat.mcp.debug.
 func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, member, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -40,11 +37,11 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "missing required fields", nil)
 		return
 	}
-	if !p.requireMember(ctx, w, org, credInfo.Subject) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.mcp.debug") {
 		return
 	}
 
-	servers, err := p.mcpGatewayStore.ListServers(ctx, org, credInfo.Subject)
+	servers, err := p.mcpGatewayStore.ListServers(ctx, org, member)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list mcp servers: %w", err))
 		return
@@ -70,7 +67,7 @@ func (p *PearServer) McpDebug(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(ctx, mcpDebugTimeout)
 	defer cancel()
-	res, err := mcpgateway.Debug(ctx, p.mcpGatewayStore, credInfo.Subject, server,
+	res, err := mcpgateway.Debug(ctx, p.mcpGatewayStore, member, server,
 		mcpgateway.DebugRequest{
 			Method:    mcpgateway.DebugMethod(input.Method),
 			Name:      input.Name,

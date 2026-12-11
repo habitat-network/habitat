@@ -5,16 +5,13 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 )
 
 // ListLlmConnections implements network.habitat.llm.listConnections.
 func (p *PearServer) ListLlmConnections(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, _, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -28,7 +25,7 @@ func (p *PearServer) ListLlmConnections(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if !p.requireMember(ctx, w, org, credInfo.Subject) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.llm.listConnections") {
 		return
 	}
 
