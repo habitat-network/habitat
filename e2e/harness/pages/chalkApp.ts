@@ -34,6 +34,20 @@ export class ChalkApp {
   }
 
   /**
+   * Opens the Organizations page as the account whose saved session the
+   * browser holds (see harness/state.ts), and expects to be signed in.
+   */
+  async openOrganizations() {
+    const { page } = this;
+    await page.goto(`${CHALK_ORIGIN}/organizations`);
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Organizations" }),
+      "the Organizations page, signed in",
+    ).toBeVisible({ timeout: 15_000 });
+    await this.landed();
+  }
+
+  /**
    * Creates an org.atgrp group with a unique handle (or `handle`), with
    * `creator` as its admin, and lands on its files. Create on the
    * Organizations page asks pear to create it (prompt=create): pear's

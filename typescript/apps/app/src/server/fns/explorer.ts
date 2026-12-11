@@ -15,6 +15,7 @@ import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { catchWhen, errorNamed } from "@/server/xrpc/errors";
+import { explorerSpacePolicy } from "@/server/explorer/policy.server";
 
 // The records explorer (a dev page): a group's spaces, their writers, and
 // the records each writer holds, read straight from com.atproto.space.*
@@ -81,8 +82,7 @@ export const listExplorerSpaces = createServerFn({ method: "GET" })
     }),
   );
 
-// getExplorerSpace lists a space's writers. Its policy isn't shown:
-// getSpace answers only the space's authority.
+// getExplorerSpace lists a space's writers.
 export const getExplorerSpace = createServerFn({ method: "GET" })
   .validator(orgInput(SpaceInput))
   .handler(
@@ -188,5 +188,21 @@ export const getExplorerRecord = createServerFn({ method: "GET" })
         cid: body.cid as string,
         json: toJson(body.value),
       };
+    }),
+  );
+
+export type {
+  ExplorerSpacePolicy,
+  PolicySummary,
+} from "@/server/explorer/policy.server";
+
+// getExplorerSpacePolicy reads a space's policy as the member, with a
+// summary of who it lets in (see server/explorer/policy.server.ts).
+export const getExplorerSpacePolicy = createServerFn({ method: "GET" })
+  .validator(orgInput(SpaceInput))
+  .handler(
+    orgFn("explorer.getSpacePolicy", function* ({ did, org }, input) {
+      const ref = yield* ExplorerFns.ref(org as DidString, input.space);
+      return yield* explorerSpacePolicy(did, ref);
     }),
   );
