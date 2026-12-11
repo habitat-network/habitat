@@ -24,7 +24,7 @@
 - Record value limit 1 MiB; blob limit `spaces.MaxBlobBytes` (5 MiB).
 - Default `maxAccessStaleness` is 24 h. Default cadences: access 10 min, crawl 15 min, prune 24 h, watchdog 5 min, schedule tick 1 min.
 - Queues: `bridge_access` (10 workers), `bridge_content` (10 workers).
-- Out of scope for this phase (do not build): `k.Relations`, identity link records, the connection record lexicon, any real connector, admin UI, `bridge.listSpaces`, changing a space between atgrp and a non-atgrp policy kind (return `ErrPolicyKindChange`).
+- Out of scope for this phase (do not build): push (`EventReceiver`, `Subscriber`, the events endpoint, `bridge_events`; spec "Push and poll"), `k.Relations`, identity link records, the connection record lexicon, any real connector, admin UI, `bridge.listSpaces`, changing a space between atgrp and a non-atgrp policy kind (return `ErrPolicyKindChange`).
 - Run `moon run :format` and `moon run :lint-check` before each commit. Commit messages follow the repo style (`bridge: ...`, `jobs: ...`).
 
 ## Review Focus
@@ -596,4 +596,5 @@ Changes:
 - **Phase 2:** identity link records replace `NewEmailDomainResolver`; `Host.IdentityChanged` gets its callers; `bridge.listSpaces`.
 - **Phase 3 needs, before Slack:** changing a space between `org.atgrp.policy` and a non-atgrp kind (a public channel made private). This plan returns `ErrPolicyKindChange`; the spec places the work in phase 4, so pull it forward into the Slack plan.
 - **Phase 4:** `k.Relations`.
+- **Phase 5:** push. Nothing in this plan blocks it: events run as one more job kind under the same lock, fence and kit, and `Crawl` / `SyncAccess` will gain an optional scope argument for targeted runs.
 - Short (10-minute) space credentials for bridge space types (spec "Stated limit") are not in this plan; they belong with `bridge.listSpaces` in phase 2, when apps first read bridged spaces.

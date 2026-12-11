@@ -179,9 +179,19 @@ type IdentityWatcher interface {
     IdentityChanged(ctx context.Context, k *Kit, c IdentityChange) error
 }
 
-// Push from the source (webhooks, event APIs). Later phase.
+// Push from the source (webhooks, event APIs). See "Push and poll".
 type EventReceiver interface {
-    HandleEvent(ctx context.Context, k *Kit, raw []byte) error
+    // Runs in the HTTP handler, with no kit: check the signature, answer a
+    // handshake, and say which events the body carries.
+    VerifyEvent(r *http.Request, body []byte, secret []byte) (EventReceipt, error)
+    // Runs in a job, with the kit, once per stored event.
+    HandleEvent(ctx context.Context, k *Kit, e Event) error
+}
+
+// For sources whose push subscription must be created and renewed.
+type Subscriber interface {
+    Subscribe(ctx context.Context, k *Kit, callbackURL string) (expires time.Time, err error)
+    Unsubscribe(ctx context.Context, k *Kit) error
 }
 ```
 
@@ -415,6 +425,7 @@ the kit.
 | `bridge_watches` | Connection, principal, tag. Indexed by principal. |
 | `bridge_items` | Connection, external id, space, collection, rkey, content hash, generation. Unique on (connection, external id) and on (space, collection, rkey). |
 | `bridge_state` | Connection, key, value: checkpoints and connector key/value. |
+| `bridge_events` | Connection, dedupe key (unique per connection), received time, payload, handled time. The push inbox. |
 | `identity_links` | Derived index of link records. |
 
 Connectors that need to remember source groups or accounts between runs
@@ -464,6 +475,70 @@ where we differ:
 | An "anyone" share makes a document public, through groups flagged `gives_anyone_access`. | Differs: obligation 7. |
 | Sources that cannot list permissions are filtered after the search by asking the source (`CensoringConfig`). | Not recommended, for the same reason as `managedspace`: sync consumers hold the data, so there is no query to filter. Such sources use `accessMode: admins` or are not bridged. |
 | Unknown emails on an ACL get placeholder users, so access is ready when they sign up. | The `domain` link method and `k.Identity.Watch`. |
+
+### Push and poll
+
+Sources differ. Some push changes (Slack Events API, Google Drive change
+notifications, Gmail through Pub/Sub, Notion webhooks); some only answer
+when asked. Even among those that push, what arrives differs: Slack sends
+the message itself, Drive sends only "something changed, go read the change
+feed", and Drive subscriptions expire within days and must be renewed.
+
+The rule: **polling is the baseline every connector has, and is what
+correctness rests on. Push is an optional speed-up on top.** Webhooks get
+dropped, arrive out of order, and stop silently when a subscription lapses,
+so nothing may depend on receiving one.
+
+- **Poll-only connector:** implements `Crawler`, `AccessSyncer`, `Pruner`.
+  Freshness is the job cadence (10 minutes for permissions by default).
+- **Push-capable connector:** also implements `EventReceiver`, and
+  `Subscriber` if the source needs it.
+
+How an event travels:
+
+1. The source calls `POST /bridge/events/{source}/{connectionID}`.
+2. The handler loads the connection's webhook secret and calls
+   `VerifyEvent`. A bad signature is a 401. A handshake (Slack's
+   `url_verification`) is answered directly. Nothing else happens in the
+   request.
+3. Each event in the receipt is stored in `bridge_events` (connection,
+   dedupe key from the source's event id, received time, payload) and the
+   handler returns 200. A repeated dedupe key is dropped. This is Onyx's
+   event-inbox pattern.
+4. A `bridge.event` job, unique per connection, on the `bridge_access`
+   queue, drains the inbox in order through `HandleEvent`. It runs under the
+   same per-connection lock and fence as every other job, and the connector
+   obligations apply unchanged: an event that adds a reader and removes
+   another applies the removal first.
+5. `HandleEvent` either applies the change through the kit, or, when the
+   event is only a hint, asks for a targeted run with
+   `k.Request(AccessSync | Crawl, scopeKey)`. That enqueues the ordinary
+   job narrowed to one scope, so the hint path and the poll path share one
+   implementation.
+
+What push does not change:
+
+- **Staleness.** Only a completed `SyncAccess` stamps `access_synced_at`.
+  Events never do, so a connection whose webhooks keep flowing but whose
+  full permission sync keeps failing is still suspended after 24 h.
+- **Polling continues**, at a slower cadence while push is healthy. A
+  connector declares two sets of cadences: without push (10 min access,
+  15 min crawl) and with push (60 min access, 60 min crawl). Push counts as
+  healthy while the subscription is live and an event or a source heartbeat
+  arrived within the connector's stated window; otherwise the host falls
+  back to the faster cadence on its own.
+- **Pruning** stays a full listing every 24 h. It is what catches a missed
+  delete event.
+
+Subscriptions: a `bridge.subscribe` job calls `Subscribe` when a connection
+is created and again before `expires`. Teardown calls `Unsubscribe`. The
+callback URL and a per-connection webhook secret are made by the host; the
+secret is stored encrypted beside the credentials.
+
+The conformance suite runs every scenario a second time through events for
+a harness that supports push, and adds two: **dropped events** (the source
+changes, no event is delivered, and the next poll still converges) and
+**replayed and reordered events** (the end state is the same).
 
 ### Jobs
 
@@ -532,6 +607,8 @@ similar (a service to operate).
 | `bridge.crawl` | `Crawler.Crawl` over the window since the last checkpoint. | `bridge_content` | 15 min |
 | `bridge.backfill` | `Crawler.Crawl` over all history. Admin-started, resumable, lower priority, reports progress. | `bridge_content` | once |
 | `bridge.prune` | `Pruner.Prune`. | `bridge_content` | 24 h |
+| `bridge.event` | `EventReceiver.HandleEvent` for each stored event of one connection, in order. | `bridge_access` | on event |
+| `bridge.subscribe` | `Subscriber.Subscribe`, on creation and before expiry. | `bridge_access` | before expiry |
 | `bridge.watchdog` | Host only: suspend connections whose access sync is stale or whose credentials fail. | `bridge_access` | 5 min |
 | `bridge.teardown` | Host only: delete all spaces, roles and state for a removed connection. | `bridge_content` | on event |
 
@@ -609,8 +686,9 @@ Each phase is its own plan.
 3. Slack connector, connection record, admin install flow and UI.
 4. `k.Relations`, policy-kind changes in `SetPolicy`, Google Drive
    connector.
-5. `EventReceiver` (webhooks), `oauth` and `admin` link methods, member
-   claims.
+5. Push: the events endpoint, `bridge_events`, `EventReceiver` and
+   `Subscriber`, the two extra conformance scenarios, and Slack and Drive
+   events. Also the `oauth` and `admin` link methods and member claims.
 
 ## Left to the builder
 
