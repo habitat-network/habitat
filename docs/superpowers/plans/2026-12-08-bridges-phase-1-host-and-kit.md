@@ -223,7 +223,7 @@ Behaviour:
 - [ ] **Step 4:** Run. Expected: PASS.
 - [ ] **Step 5:** Commit `spacepolicy: a gate the bridge uses as its kill switch`.
 
-### Task 6: Keep group sessions and group-wide walks off bridged spaces
+### Task 6: Keep role-wide permissions and group-wide walks off bridged spaces
 
 **Files:** Modify `internal/spaces/store.go` (+ test), `internal/atgrp/access.go`, `guard.go`, `writes.go` (+ tests), `internal/authn/caller_group_session.go` (+ test).
 
@@ -233,17 +233,19 @@ Behaviour:
 Changes:
 - `atgrp/access.go:224`, `atgrp/guard.go:49`, `atgrp/writes.go:526`: call `ListSpacesExcept(ctx, group, &group, habitat_syntax.BridgeSpaceTypePrefix)`.
 - `atgrp.Store.CreateSpaceAs`, `UpdateSpacePolicyAs`, `DeleteSpaceAs`: return `spaces.ErrReservedSpace` for a bridge space type.
-- `authn.GroupSession.ReadSpace`, `WriteRepo` and its manage check: for a bridge space type, return `denied("group sessions cannot access bridged spaces")` before any other check.
+- `atgrp.Store.SessionPermissions` and the member (non-session) permission path beside it: for a bridge space type, ignore the authorizer's role-wide permissions (the admin role's `space:*`). The live set is read-only on that space if `spacepolicy.Enforcer.Authorize(authorizer, space, ActionRead)` allows, and empty otherwise. Group sessions are otherwise unchanged: `GroupSession.ReadSpace` works on a bridged space when the session's scopes allow it and the authorizer is a reader.
+- `authn.GroupSession.WriteRepo` and its manage check: for a bridge space type, return `denied("bridged spaces are written only by their connection")`.
 
 - [ ] **Step 1: Write failing tests.**
   - `TestListSpacesExcept`: group writes into `network.habitat.docs/a` and `network.habitat.bridge.fake.room/b`; result contains only the first.
   - `TestAuthorizeGroupScopesSkipsBridgedSpaces`: an admin requesting `space:*` gets scopes that name no bridge space.
-  - `TestGroupSessionDeniedOnBridgedSpace`: an admin's group session gets a denial from `ReadSpace` and `WriteRepo` on a bridged space, and still reads an ordinary group space.
+  - `TestGroupSessionReadsBridgedSpaceAsAuthorizer`: ana is a reader of a bridged space; a group session she authorized reads it; `WriteRepo` and manage are denied.
+  - `TestAdminRoleDoesNotReadBridgedSpace`: an admin who is not a reader of the bridged space is denied with their own token and through a group session they authorized, and still reads an ordinary group space both ways.
   - `TestCreateSpaceAsRejectsBridgeType`.
 - [ ] **Step 2:** Run `go test ./internal/spaces/ ./internal/atgrp/ ./internal/authn/`. Expected: the new tests FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the three packages in full. Expected: PASS, no regressions.
-- [ ] **Step 5:** Commit `atgrp: keep group sessions and group-wide walks off bridged spaces`.
+- [ ] **Step 5:** Commit `atgrp: keep role-wide permissions and group-wide walks off bridged spaces`.
 
 ### Task 7: Kit core and `k.Spaces`
 

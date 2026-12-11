@@ -269,11 +269,15 @@ connector picks.
 5. **Fenced writes.** Every kit write checks the job's lease in the same
    transaction, so a worker that lost its job cannot write stale
    permissions.
-6. **No admin back door.** Today a group admin's session can read, write and
-   re-policy any space the group owns (`atgrp/store.go:30-41`,
-   `authn/caller_group_session.go:80-93`). For space types under
-   `network.habitat.bridge.*`, group sessions are denied read, write and
-   policy changes; only kit calls touch them.
+6. **No admin back door.** Today the admin role holds `space:*`, so an
+   admin's token or group session can read, write and re-policy any space
+   the group owns (`atgrp/store.go:30-41`, `atgrp/access.go:256-285`). For
+   space types under `network.habitat.bridge.*`, role-wide permissions do
+   not count: a caller reads a bridged space only if the space's own policy
+   makes them a reader. Group sessions work as for any other space, with
+   that one change: the session reads a bridged space when its scopes allow
+   it and the member who authorized it is a reader of that space. Nobody
+   but the kit writes to a bridged space or changes its policy.
 7. **Teardown.** Removing a connection deletes every space, role and state
    row it created, from the host's own records of what the kit did.
 8. **Short credentials.** See "Stated limit".
@@ -825,8 +829,10 @@ parent.
 
 ## Decided in review
 
-1. **Admins and bridged spaces.** Group admins do not need to read bridged
-   spaces. Group sessions are denied on bridge space types (host rule 6).
+1. **Admins and bridged spaces.** Being a group admin does not make a
+   member a reader of bridged spaces. Group sessions read them like any
+   other space, limited to what the authorizing member can read (host
+   rule 6).
 2. **Scale target.** 100,000 bridged spaces per group. The two paths that
    walk every group space are reworked in phase 1 (see Scale).
 
