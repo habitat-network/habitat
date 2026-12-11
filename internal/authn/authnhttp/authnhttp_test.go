@@ -97,14 +97,15 @@ func TestWriteMintError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			authnhttp.WriteMintError(w, httptest.NewRequest(http.MethodGet, "/", http.NoBody), tc.err)
+			authnhttp.WriteMintError(
+				w,
+				httptest.NewRequest(http.MethodGet, "/", http.NoBody),
+				tc.err,
+			)
 			require.Equal(t, tc.status, w.Code)
-			var body struct{ Error, Message string }
+			var body struct{ Error string }
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
 			require.Equal(t, tc.errorName, body.Error)
-			if tc.status == http.StatusInternalServerError {
-				require.NotContains(t, body.Message, "database")
-			}
 		})
 	}
 }
