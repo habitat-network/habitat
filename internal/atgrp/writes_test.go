@@ -184,7 +184,9 @@ func TestGroupRecordGuardPreservesInviteOnlyAndLastAdmin(t *testing.T) {
 	direct.Action = spaces.WriteCreate
 	require.ErrorIs(t, runGroupWrites(t, s, creator, token, direct), ErrWriteForbidden)
 	eject := spaces.Write{
-		Action: spaces.WriteDelete, Collection: MembershipCollection, Rkey: syntax.RecordKey(creator),
+		Action:     spaces.WriteDelete,
+		Collection: MembershipCollection,
+		Rkey:       syntax.RecordKey(creator),
 	}
 	require.ErrorIs(t, runGroupWrites(t, s, creator, token, eject), ErrLastAdmin)
 }
@@ -205,9 +207,13 @@ func TestEjectRequiresAssigningEveryRoleAndRemovesWriters(t *testing.T) {
 	_, _, err = repo.PutRecord(ctx, members, joiner, "com.example.note", "a", value)
 	require.NoError(t, err)
 	eject := func(did syntax.DID) []spaces.Write {
-		return []spaces.Write{{
-			Action: spaces.WriteDelete, Collection: MembershipCollection, Rkey: syntax.RecordKey(did),
-		}}
+		return []spaces.Write{
+			{
+				Action:     spaces.WriteDelete,
+				Collection: MembershipCollection,
+				Rkey:       syntax.RecordKey(did),
+			},
+		}
 	}
 
 	_, err = s.ApplyGroupWrites(ctx, members, member, token, eject(creator))
