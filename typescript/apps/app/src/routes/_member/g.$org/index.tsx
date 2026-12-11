@@ -266,7 +266,10 @@ function ServerItem({
       onClick={connected ? undefined : onConnect}
       className={cn(
         "w-auto shrink-0",
-        connected ? "cursor-default" : "cursor-pointer",
+        // Item only highlights an <a> on hover, so the button gets it here.
+        connected
+          ? "cursor-default"
+          : "cursor-pointer transition-colors hover:bg-muted disabled:cursor-default disabled:hover:bg-transparent",
       )}
     >
       <ItemMedia>
