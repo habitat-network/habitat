@@ -269,15 +269,20 @@ connector picks.
 5. **Fenced writes.** Every kit write checks the job's lease in the same
    transaction, so a worker that lost its job cannot write stale
    permissions.
-6. **No admin back door.** Today the admin role holds `space:*`, so an
-   admin's token or group session can read, write and re-policy any space
-   the group owns (`atgrp/store.go:30-41`, `atgrp/access.go:256-285`). For
-   space types under `network.habitat.bridge.*`, role-wide permissions do
-   not count: a caller reads a bridged space only if the space's own policy
-   makes them a reader. Group sessions work as for any other space, with
-   that one change: the session reads a bridged space when its scopes allow
-   it and the member who authorized it is a reader of that space. Nobody
-   but the kit writes to a bridged space or changes its policy.
+6. **Admin is not a reader.** The atgrp spec separates two kinds of grant
+   (`external/atgrp-spec/spec.md` L60-63, L103-112). A space's policy gives
+   each role `read` and `write` for members acting as themselves. Role
+   records give permissions for acting as the group, such as `space:*`,
+   and those apply only to group sessions. So an admin's own token reads a
+   bridged space only if that space's policy makes them a reader, and the
+   kit never adds the admin role to a policy on its own. Group sessions
+   read bridged spaces as they read any other group space, limited as
+   always to the session's scopes and the authorizing member's roles. An
+   admin can therefore authorize a session that reads every bridged space;
+   that is the spec's shared application session, and the application is
+   responsible for checking each member's access. Writes and policy
+   changes on bridged spaces are refused for group sessions: only the kit
+   makes them.
 7. **Teardown.** Removing a connection deletes every space, role and state
    row it created, from the host's own records of what the kit did.
 8. **Short credentials.** See "Stated limit".
@@ -829,10 +834,9 @@ parent.
 
 ## Decided in review
 
-1. **Admins and bridged spaces.** Being a group admin does not make a
-   member a reader of bridged spaces. Group sessions read them like any
-   other space, limited to what the authorizing member can read (host
-   rule 6).
+1. **Admins and bridged spaces.** An admin's own token does not read
+   bridged spaces unless a space's policy makes them a reader. Group
+   sessions read them like any other space (host rule 6).
 2. **Scale target.** 100,000 bridged spaces per group. The two paths that
    walk every group space are reworked in phase 1 (see Scale).
 
