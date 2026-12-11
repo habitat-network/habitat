@@ -74,3 +74,37 @@ func TestWriteError(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteMintError(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		status    int
+		errorName string
+	}{
+		{
+			name:      "the caller may not have service auth signed",
+			err:       fmt.Errorf("%w: the group account is not one of its members", authn.ErrDenied),
+			status:    http.StatusForbidden,
+			errorName: "Forbidden",
+		},
+		{
+			name:      "it could not be decided",
+			err:       errors.New("database is down"),
+			status:    http.StatusInternalServerError,
+			errorName: "ServerError",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			authnhttp.WriteMintError(w, httptest.NewRequest(http.MethodGet, "/", http.NoBody), tc.err)
+			require.Equal(t, tc.status, w.Code)
+			var body struct{ Error, Message string }
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+			require.Equal(t, tc.errorName, body.Error)
+			if tc.status == http.StatusInternalServerError {
+				require.NotContains(t, body.Message, "database")
+			}
+		})
+	}
+}
