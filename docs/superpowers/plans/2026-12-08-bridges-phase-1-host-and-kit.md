@@ -154,6 +154,7 @@ type Item struct {                  // bridge_items; unique (connection, externa
     Collection syntax.NSID; Rkey syntax.RecordKey; ContentHash string; Generation int64
 }
 type State struct { Connection ConnectionID; Key string; Value []byte } // bridge_state
+// Checkpoints are State rows too: Key is "cp/<pass>/<scope key>", so each scope has its own row.
 type FailureRow struct {            // bridge_failures; unique (connection, external_id)
     Connection ConnectionID; ExternalID string; Reason string; Attempts int; LastTriedAt time.Time
 }
@@ -399,6 +400,9 @@ func (i *KitItems) Stale(ctx, generation int64) iter.Seq2[Item, error] // items 
 func (k *Kit) State() *KitState
 func (s *KitState) Get(ctx, key string, out any) (bool, error)
 func (s *KitState) Set(ctx, key string, value any) error
+func (s *KitState) Checkpoint(ctx, pass, scope string, out any) (bool, error) // Get on "cp/<pass>/<scope>"
+func (s *KitState) SetCheckpoint(ctx, pass, scope string, value any) error
+func (s *KitState) ClearCheckpoints(ctx, pass string) error                  // prefix delete; used when cursors reset
 
 func (k *Kit) Fail(f Failure)             // also upserts bridge_failures, attempts+1
 func (k *Kit) Retries(ctx) ([]Failure, error) // recorded failures due a retry: under 5 attempts, or last tried over 24 h ago
@@ -456,8 +460,9 @@ type Registry struct{ /* source -> Factory */ }
 func NewRegistry() *Registry
 func (r *Registry) Register(source string, f Factory)
 
-type SnoozeError struct{ Until time.Time }   // a connector returns it for a source rate limit
-type CredentialsError struct{ Err error }     // a connector returns it when the source rejects its credentials
+type SnoozeError struct{ Until time.Time }   // a connector returns it for a transient source error: rate limit or outage
+type ConfigError struct{ Reason, Remedy string; Err error } // someone must fix the connection: scope revoked, app uninstalled
+type CredentialsError struct{ Err error }     // a connector returns it when the source rejects its credentials (a ConfigError with reason "credentials")
 
 type Host struct{ /* deps, registry, queue */ }
 func NewHost(deps Deps, registry *Registry, queue *jobs.Queue) *Host
@@ -489,7 +494,7 @@ Worker rules:
 - **Access first.** A content job snoozes 30 s if a `bridge_access` job for its connection is available or running.
 - **Fence.** The job's `Fence.Check` fails with `ErrFenced` unless, in the given transaction, the connection row exists and is enabled, and its `LockedUntil` is still the value this worker set.
 - **Deadline.** The kit's deadline is job start + 30 min for access, + 2 h for content.
-- `SnoozeError` → `river.JobSnooze`. `CredentialsError` → `Host.Suspend(id, "credentials")` and `river.JobCancel`. Any other error → returned (River retries, max 5 attempts).
+- `SnoozeError` → `river.JobSnooze`. `CredentialsError` → `Host.Suspend(id, "credentials")` and `river.JobCancel`. `ConfigError` → `Host.Suspend(id, reason)` with the remedy stored, and `river.JobCancel`. Any other error → returned (River retries, max 5 attempts).
 - A connector lacking the interface a job needs → the job completes as a no-op.
 
 - [ ] **Step 1: Write failing tests** with a stub connector that records calls, run on SQLite and Postgres:
@@ -498,6 +503,7 @@ Worker rules:
   - `TestAccessJobDoesNotResumeCredentialSuspension`.
   - `TestOneJobPerConnection`: a crawl started while an access job holds the lock does not call the connector until the access job returns.
   - `TestCredentialsErrorSuspends`.
+  - `TestConfigErrorSuspendsWithRemedy`.
   - `TestEnableRequiresPassingChecks`: a connector whose `Validate` returns one failing check stays disabled and gets no jobs; the checks are returned. With all checks OK it is enabled and a `bridge_full` job is inserted.
   - `TestCursorExpiredSchedulesFull`: `CrawlChanges` returns `ErrCursorExpired` → a `bridge_full` job exists and the crawl job is completed, not retried.
   - `TestFullCrawlSweepsOnlyWhenComplete`: three items; a full crawl touching two deletes the third's record; the same crawl with `k.Partial()` true deletes nothing and leaves `LastFullAt` unset.
@@ -573,6 +579,7 @@ func RunConformance(t *testing.T, newHarness func(t *testing.T) Harness)
 | `MoveIsDeleteThenCreate` | Item in scope A (ana) moved to B (bo). | Delete from A precedes create in B; ana no longer reads it. |
 | `MissingScopeRevokedThenDeleted` | Remove scope; run access; then prune. | After access nobody reads; after prune the space is deleted. |
 | `PartialRunNeverWidens` | Scope with ana; sync; add bo and cut runs short; sync. | bo cannot read; no space deleted. |
+| `ResumesFromAnyStop` | Three scopes with items; for n = 1…(writes in a clean full crawl), cut the full crawl after n writes, then sync again. | Spaces, policies, readers and records equal those of an uninterrupted run; no record is written twice with a different rkey. |
 | `OrgWideExcludesNonAccounts` | Org-wide scope; ana and bo have source accounts, cy does not. | ana and bo read; cy does not. |
 | `IdempotentResync` | Sync twice with no source change. | Second sync makes no record write and no grant change. |
 | `SuspendedBlocksEveryone` | Scope with ana; sync; `Host.Suspend`. | ana cannot read; the group DID still can; `Resume` restores ana. |
@@ -581,10 +588,10 @@ func RunConformance(t *testing.T, newHarness func(t *testing.T) Harness)
 | `OrgModeEveryAccountReads` | Connection with `AccessMode: "org"`; scope with ana only; bo has a source account. | ana and bo read; cy does not. |
 | `TeardownLeavesNothing` | Sync; `RemoveConnection`; run teardown. | No space, role, grant or row of the connection remains. |
 
-- [ ] **Step 1:** Write `Source`, the `Harness` for it, and `RunConformance` with all eighteen subtests.
+- [ ] **Step 1:** Write `Source`, the `Harness` for it, and `RunConformance` with all nineteen subtests.
 - [ ] **Step 2:** Write `conformance_test.go`: `func TestFakeConnectorConforms(t *testing.T) { RunConformance(t, newFakeHarness) }`. Run. Expected: FAIL (no fake connector).
 - [ ] **Step 3:** Implement `NewFakeConnector` using only the public kit API.
-- [ ] **Step 4:** Run `go test ./internal/bridge/...`. Expected: all eighteen PASS.
+- [ ] **Step 4:** Run `go test ./internal/bridge/...`. Expected: all nineteen PASS.
 - [ ] **Step 5: Prove the suite bites.** Add `TestConformanceCatchesBadConnectors` with three deliberately wrong variants of the fake connector (writes records before creating the policy; applies additions before removals; ignores a permissions failure and keeps the last known members plus the new one) and assert, with a recording `testing.TB`, that `RunConformance` fails `PolicyBeforeContent`, `NarrowFirst` and `BrokenPermissionsDoNotWiden` respectively.
 - [ ] **Step 6:** Commit `bridge: conformance suite and a fake connector that passes it`.
 
@@ -614,7 +621,7 @@ Phases are renumbered in the spec after the connector assessments
 (`docs/superpowers/specs/2026-12-11-bridge-connector-assessments.md`).
 
 - **Phase 2:** identity link records replace `NewEmailDomainResolver`, including `account` links by signing in to a source; `Host.IdentityChanged` gets its callers; `bridge.listSpaces`; 10-minute space credentials for bridge space types.
-- **Phase 3:** push (including `Streamer` and `k.Limiter`), and changing a space between `org.atgrp.policy` and a non-atgrp kind (this plan returns `ErrPolicyKindChange`). Events run as one more job kind under the same lock, fence and kit; `CrawlChanges` and `SyncAccess` gain an optional scope argument for targeted runs.
+- **Phase 3:** push (including `Streamer`, `k.Limiter` and the `internal/bridge/source` helpers: response classifier, backoff chain, paginator, window cursor), and changing a space between `org.atgrp.policy` and a non-atgrp kind (this plan returns `ErrPolicyKindChange`). Events run as one more job kind under the same lock, fence and kit; `CrawlChanges` and `SyncAccess` gain an optional scope argument for targeted runs.
 - **Phase 4 (Slack) adds to the kit:** `k.Unreachable(kind, name, reason)` for the coverage report, and connector-declared install steps.
 - **Phase 6:** `k.Relations`.
 - **Phase 7:** behaviour for `AccessMode: "declared"`.

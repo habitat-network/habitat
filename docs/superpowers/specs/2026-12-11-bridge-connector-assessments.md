@@ -449,3 +449,101 @@ keeps its last good copy.
    view).
 7. **A shared rate limiter** in the kit: a token bucket that pauses on
    `Retry-After`, with per-method tiers for Slack.
+
+## How Airbyte does it
+
+`external/airbyte` is Airbyte's connector monorepo (about 700 connectors).
+We read the protocol and connector-development docs under `docs/platform`,
+the Slack, Notion, GitHub and Google Drive sources under
+`airbyte-integrations/connectors`, and the Kotlin bulk CDK under
+`airbyte-cdk/bulk`. The Python CDK itself lives in another repository. The
+repository is under the Elastic License 2.0 and all four connectors say
+ELv2 in their `metadata.yaml`, so this is a source of patterns and no code
+is copied.
+
+**Its shape.** A source is a program with four commands: `spec` (a JSON
+Schema for its settings), `check`, `discover` (the streams it offers) and
+`read`. `read` prints a flat sequence of messages: records, state
+checkpoints, logs, error traces classed as config, transient or system, and
+a control message that hands rotated credentials back to the platform. The
+platform owns scheduling and storage; a destination dedupes by primary key.
+Most API connectors are not code: a `manifest.yaml` assembles each stream
+from a requester, a paginator, a record selector, a partition router, an
+incremental cursor and an error handler, with Python only where the YAML
+runs out.
+
+**Where it does not fit us.**
+
+- Permissions are close to absent. Only the Drive source has them, as a
+  mode that excludes syncing content: one flat record per file with the
+  emails allowed, and a second stream of users and groups. Roles are
+  dropped, domain shares collapse into "public", nested groups are not
+  expanded, identity ids are random on each run, and nothing is
+  incremental. There is no domain-wide delegation, so it sees only what is
+  shared with the service account. Our Drive sketch already goes further on
+  every point.
+- No API source handles deletes. Slack edits and deletes are missed, and
+  the Drive docs tell the user to run a refresh. Our prune pass and push
+  have no counterpart to borrow.
+- Output is a flat stream for someone else to store. Our connectors decide
+  the audience and write into the space for it, with policy before content.
+- It is pull-only batch. Webhooks and streams are not modelled.
+- Reads have side effects: the Slack source joins channels while listing
+  them. For us joining a channel changes what gets mirrored, so it stays an
+  explicit admin setting.
+- A declarative manifest pays off across 700 connectors. We have four, and
+  the hard part of each is permission logic that does not reduce to YAML.
+  We take the pieces as a Go helper library instead.
+
+**What we take from it** (folded into the design):
+
+1. **Three error classes**, attached to every terminal error: *config*
+   (someone must fix the connection: suspend and show the remedy),
+   *transient* (snooze, no retry consumed), *system* (retry, then record a
+   failure). The plan's `CredentialsError` and `SnoozeError` are the first
+   two; config also covers a revoked scope or a removed install.
+2. **An ordered response classifier** per source: status, body predicate or
+   header maps to success, retry, ignore, fail or rate-limited. Slack needs
+   the body predicate because its errors arrive as HTTP 200 with
+   `ok: false`. "Ignore" must be a named, logged decision per error code:
+   Notion's source silently ignores 400 and 404, which for us would hide an
+   unreadable scope.
+3. **A backoff chain**: `Retry-After`, then a reset-at header with a floor
+   and a ceiling, then exponential, applied only when the response really
+   is a rate limit.
+4. **A request budget with policies keyed by method and path**, corrected
+   from the remaining and reset headers. GitHub needs separate pools for
+   REST and GraphQL. Slack's source starts unlimited, drops to one request
+   a minute on the first 429 and recovers after five clean calls.
+5. **Checkpoints per partition**, not one blob per connection: a cursor for
+   each scope (channel, repository, drive), saved after each slice of work
+   once its writes have landed. With 100,000 scopes these are rows.
+   Airbyte falls back to one global cursor above 10,000 partitions; we keep
+   rows.
+6. **A time-window cursor helper**: start, end, a step that cuts the range
+   into slices read oldest first, a lookback that re-reads before the saved
+   cursor, and a "stop paging once records are older than the cursor" mode
+   for newest-first feeds (GitHub).
+7. **A parent's cursor does not cover its children.** Slack thread replies
+   on an old message do not move the message. Airbyte's Slack source admits
+   it misses them beyond its lookback. This is the same finding as our
+   Slack sketch, and why threads come from push with a deep sweep behind.
+8. **Closed scopes are taken out of incremental partitions.** Archived
+   channels are filtered because they stall the cursor. Ours are skipped by
+   incremental crawls and still visited by full crawls and prune.
+9. **Retry a truncated or unparseable body** instead of reading it as an
+   empty page (GitHub). It is the request-level form of "an empty listing
+   is an outage".
+10. **Paging state lives in the page token**, so concurrent partitions
+    share nothing.
+11. **Settings as a JSON Schema with secrets marked**, which drives the
+    admin form and validation.
+12. **Tests**: replay recorded HTTP against the connector and compare with
+    golden output; run twice and expect no change; stop a run at every
+    checkpoint and expect the resumed result to equal an uninterrupted one.
+    The last becomes a conformance subtest.
+
+Airbyte migrates saved state between connector versions so a sync need not
+start over. We keep `MappingVersion`, which forces a full crawl: the
+content hash makes a re-walk cheap, and a migration is more code to get
+wrong.
