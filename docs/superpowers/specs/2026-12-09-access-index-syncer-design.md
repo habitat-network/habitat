@@ -50,8 +50,8 @@ than a separate owner/manager/writer/reader vocabulary.
 ## Non-goals
 
 - The review's River outbox (4.2) and indexing on River (7.2). The owner chose
-  the event-log tail instead. `spaces.Notifier` stays for webhooks and the
-  stream wake.
+  the event-log tail instead. Only 4.2's single in-process wake is taken.
+  `spaces.Notifier` stays for webhooks.
 - Enforcing memberspace, atgrp, personalspace or managedspace through
   OpenFGA. Their `Config.Check` stays the request-time decision **(call)**.
   Only relationspace is enforced from the index, as it is today.
@@ -136,8 +136,15 @@ type PolicyEvent struct {
   the new space's events. `getSnapshot` leaves it out for a live space. The
   builder confirms the stream's behaviour for a subscriber that is behind is
   still correct (deleted, then the new records).
-- Policy saves and member-list writes wake the syncer after commit, the same
-  way record writes wake the stream. Today neither notifies anything.
+- **One wake (review 4.2, folded in at the owner's request).** The store
+  owns a `spaces.EventLog`: `Wake()`, `Wait()` and `Sequence(ctx)`. Whatever
+  commits a change that adds an event calls `Wake()` after commit: record
+  writes, remote syncs, space deletion, policy saves and member-list writes.
+  Streams and the syncer both wait on it and share its sequencing run. This
+  removes `spaces.Notifiers`, the three `Notifier` methods on
+  `spacestream.Broadcaster` (and the type), the stream's private sequencer,
+  and `remotesync`'s notifier argument. `spaces.Notifier` stays, with one
+  implementation: the webhook `notify.Deliverer`.
 
 ### 2. Syncer (`internal/syncer`)
 
@@ -151,6 +158,10 @@ type Index interface {
 	// Resync rebuilds everything the index holds for space from current
 	// state. The syncer calls it for a space it parked.
 	Resync(ctx context.Context, space habitat_syntax.SpaceURI) error
+	// Park puts space in a safe state when the syncer gives up on one of its
+	// events. The access index removes the space's tuples; search does
+	// nothing.
+	Park(ctx context.Context, space habitat_syntax.SpaceURI) error
 }
 
 // Cursors stores how far each index has read.
@@ -184,8 +195,7 @@ type Cursors interface {
   - Lag (log head minus cursor) and the parked count are metrics per index.
 - More than one pear instance may run the loop. `Apply` is idempotent and
   `SetCursor` only moves forward **(call)**.
-- Wake and sequencing reuse what the stream has (`spacestream.Broadcaster`,
-  the shared sequencer run). Where that code should live is the builder's.
+- Wake and sequencing come from `spaces.EventLog` (section 1).
 - `Syncer.CaughtUp(ctx)` reports whether every index is at the head. Tests
   and e2e helpers wait on it.
 
