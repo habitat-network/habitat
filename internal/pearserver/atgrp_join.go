@@ -18,9 +18,7 @@ import (
 // request without an invite is refused as JoinClosed.
 func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	did, ok := p.callerAccount(w, r, authn.ValidatorMethodServiceAuth)
 	if !ok {
 		return
 	}
@@ -33,7 +31,7 @@ func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ref, err := p.groups.Join(ctx, group, credInfo.Subject, input.Invite)
+	ref, err := p.groups.Join(ctx, group, did, input.Invite)
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):
 		httpx.WriteError(ctx, w, "GroupNotFound", "", http.StatusBadRequest)
@@ -54,9 +52,7 @@ func (p *PearServer) AtgrpRequestJoin(w http.ResponseWriter, r *http.Request) {
 // AtgrpLeaveGroup implements org.atgrp.leaveGroup.
 func (p *PearServer) AtgrpLeaveGroup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	did, ok := p.callerAccount(w, r, authn.ValidatorMethodServiceAuth)
 	if !ok {
 		return
 	}
@@ -69,7 +65,7 @@ func (p *PearServer) AtgrpLeaveGroup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := p.groups.Leave(ctx, group, credInfo.Subject)
+	err := p.groups.Leave(ctx, group, did)
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):
 		httpx.WriteError(ctx, w, "GroupNotFound", "", http.StatusBadRequest)

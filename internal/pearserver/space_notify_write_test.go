@@ -1,17 +1,25 @@
 package pearserver_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/atclient"
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/authn"
+	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -21,7 +29,10 @@ func TestServer_NotifyWrite(t *testing.T) {
 	store := ts.SpaceStore
 	rev := syntax.NewTIDNow(0).String()
 
-	newSpace := func(t *testing.T, name string) habitat_syntax.SpaceURI {
+	// The default test server authenticates service auth as did:plc:owner.
+	// privateSpace is a space of org's that owner is not in; newSpace makes
+	// owner a member, so a writer.
+	privateSpace := func(t *testing.T, name string) habitat_syntax.SpaceURI {
 		t.Helper()
 		uri, err := store.CreateSpace(
 			t.Context(),
@@ -32,6 +43,37 @@ func TestServer_NotifyWrite(t *testing.T) {
 		)
 		require.NoError(t, err)
 		return uri
+	}
+	newSpace := func(t *testing.T, name string) habitat_syntax.SpaceURI {
+		t.Helper()
+		uri := privateSpace(t, name)
+		require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, owner))
+		return uri
+	}
+	// notified are the repos reported for uri. The space's authority has a
+	// repo of its own there, the member list it publishes, which is left out.
+	notified := func(t *testing.T, uri habitat_syntax.SpaceURI) []spaces.RepoInfo {
+		t.Helper()
+		repos, err := store.ListRepos(t.Context(), uri)
+		require.NoError(t, err)
+		return slices.DeleteFunc(repos, func(r spaces.RepoInfo) bool { return r.DID == org })
+	}
+	notify := func(
+		t *testing.T, ts *pearserver_testutil.TestServer, uri habitat_syntax.SpaceURI, repo syntax.DID,
+	) (int, string) {
+		t.Helper()
+		body, err := json.Marshal(comatproto.ComAtprotoSpaceNotifyRepoUpdateInput{
+			Space: uri.String(), Repo: repo.String(),
+			RepoRev: rev, Data: atdata.Bytes("digest"),
+		})
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		ts.Server.NotifyWrite(w, httptest.NewRequest(
+			http.MethodPost, "/xrpc/com.atproto.space.notifyRepoUpdate", bytes.NewReader(body),
+		))
+		var out atclient.ErrorBody
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out.Name
 	}
 
 	t.Run("registers a repo written directly at its own PDS", func(t *testing.T) {
@@ -48,8 +90,7 @@ func TestServer_NotifyWrite(t *testing.T) {
 		)
 		require.Equal(t, http.StatusOK, code)
 
-		repos, err := store.ListRepos(t.Context(), uri)
-		require.NoError(t, err)
+		repos := notified(t, uri)
 		require.Len(t, repos, 1)
 		require.Equal(t, rev, repos[0].Rev)
 		require.Equal(t, []byte("some-digest-bytes-xx"), repos[0].Hash)
@@ -68,6 +109,42 @@ func TestServer_NotifyWrite(t *testing.T) {
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
+
+		code, name := notify(t, ts, uri, alice)
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, "InvalidRequest", name)
+		require.Empty(t, notified(t, uri))
+	})
+
+	t.Run("an account the space does not let write is told there is no space", func(t *testing.T) {
+		uri := privateSpace(t, "not-a-writer")
+		code, name := notify(t, ts, uri, owner)
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, "SpaceNotFound", name)
+
+		// A reader is no better placed.
+		require.NoError(t, ts.MemberManager.PutMember(
+			t.Context(), uri, owner, memberspace.Member{Read: true},
+		))
+		code, name = notify(t, ts, uri, owner)
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, "SpaceNotFound", name)
+
+		require.Empty(t, notified(t, uri))
+	})
+
+	t.Run("only service auth is taken", func(t *testing.T) {
+		uri := newSpace(t, "oauth-only")
+		oauth := pearserver_testutil.NewTestServer(t,
+			pearserver_testutil.WithDB(ts.DB),
+			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: owner}},
+			),
+		)
+		code, name := notify(t, oauth, uri, owner)
+		require.Equal(t, http.StatusUnauthorized, code)
+		require.Equal(t, "Unauthorized", name)
 	})
 
 	t.Run("rejects a rev that isn't a TID or is in the future", func(t *testing.T) {
@@ -86,9 +163,7 @@ func TestServer_NotifyWrite(t *testing.T) {
 			)
 			require.Equal(t, http.StatusBadRequest, code, bad)
 		}
-		repos, err := store.ListRepos(t.Context(), uri)
-		require.NoError(t, err)
-		require.Empty(t, repos)
+		require.Empty(t, notified(t, uri))
 	})
 
 	t.Run("space not found", func(t *testing.T) {

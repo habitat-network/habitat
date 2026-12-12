@@ -41,9 +41,8 @@ type PearServer struct {
 	// db lets a handler run several stores' writes in one transaction.
 	db *gorm.DB
 
-	validator authn.RequestValidator
-	// authn establishes who is calling, for the handlers that ask the caller
-	// what it may do. The rest still use validator.
+	// authn establishes who is calling. Handlers ask the caller it returns
+	// what it may do.
 	authn   *authn.Authenticator
 	decoder *schema.Decoder
 
@@ -114,12 +113,11 @@ type PearServer struct {
 // an internal router for future handler registration.
 func New(app *pearapp.App) *PearServer {
 	ps := &PearServer{
-		router:    mux.NewRouter(),
-		domain:    app.Domain,
-		db:        app.DB,
-		validator: app.Validator,
-		authn:     app.Authenticator,
-		decoder:   schema.NewDecoder(),
+		router:  mux.NewRouter(),
+		domain:  app.Domain,
+		db:      app.DB,
+		authn:   app.Authenticator,
+		decoder: schema.NewDecoder(),
 		delegations: authn.NewDelegationTokenVerifier(
 			app.HiveDir, app.HostKey, app.DelegationTokensSpent,
 		),

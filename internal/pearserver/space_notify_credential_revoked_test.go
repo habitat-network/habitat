@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/authn"
+	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -14,7 +16,7 @@ import (
 
 func TestServer_NotifyCredentialRevoked(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
-	// The default test validator authenticates service auth as did:plc:owner.
+	// The default test server authenticates service auth as did:plc:owner.
 	ownedSpace := habitat_syntax.ConstructSpaceURI("did:plc:owner", groupTp, "s1")
 	foreignSpace := habitat_syntax.ConstructSpaceURI("did:plc:org", groupTp, "s1")
 
@@ -47,6 +49,24 @@ func TestServer_NotifyCredentialRevoked(t *testing.T) {
 	t.Run("only the space authority can revoke", func(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, revoke(foreignSpace, "jti-3"))
 		require.False(t, isRevoked(foreignSpace, "jti-3"))
+	})
+
+	t.Run("only service auth is taken", func(t *testing.T) {
+		oauth := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: owner}},
+		))
+		var out struct{}
+		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
+			oauth.Server.NotifyCredentialRevoked,
+			comatproto.ComAtprotoSpaceNotifyCredentialsRevokedInput{
+				Space: ownedSpace.String(), Credentials: []string{"jti-4"},
+			},
+			&out,
+		)
+		require.Equal(t, http.StatusUnauthorized, code)
+		revoked, err := oauth.CredentialRevocations.IsRevoked(t.Context(), ownedSpace, "jti-4")
+		require.NoError(t, err)
+		require.False(t, revoked)
 	})
 
 	t.Run("requires at least one jti", func(t *testing.T) {

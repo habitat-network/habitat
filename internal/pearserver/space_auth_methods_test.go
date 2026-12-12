@@ -20,17 +20,9 @@ import (
 // notifyRepoUpdate and notifyCredentialsRevoked, so a service-auth caller
 // is turned away from every other method here.
 func TestServer_SpecEndpointsRejectServiceAuth(t *testing.T) {
-	// OAuth never claims the request and service auth always succeeds, so a
-	// handler lets the request through only if it lists service auth.
-	validator := authn.NewValidator(
-		authntest.NewCantHandleMethod(),
-		authntest.NewSuccessMethod(owner),
-		nil,
-		nil,
-		nil,
-	)
+	// OAuth is not offered and service auth always succeeds, so a handler
+	// lets the request through only if it lists service auth.
 	ts := pearserver_testutil.NewTestServer(t,
-		pearserver_testutil.WithValidator(validator),
 		pearserver_testutil.WithVerifier(
 			authn.ValidatorMethodServiceAuth,
 			&authntest.Verifier{Caller: authn.Service{DID: owner}},

@@ -54,9 +54,7 @@ import (
 type TestServer struct {
 	Server *pearserver.PearServer
 
-	Validator authn.RequestValidator
-	// verifiers authenticate requests to the handlers that ask the caller
-	// what it may do, by method. See WithVerifier.
+	// verifiers authenticate requests, by method. See WithVerifier.
 	verifiers map[authn.ValidatorMethod]authn.Verifier
 	PermStore perms.Store
 	// CredentialRevocations is where notifyCredentialRevoked stores jtis.
@@ -97,22 +95,15 @@ type TestServer struct {
 	// SpaceEvents wakes subscribe streams. The default SpaceStore notifies it;
 	// one given with WithSpaceStore doesn't, so its streams only poll.
 	SpaceEvents *spacestream.Broadcaster
-	// Enforcer decides space access under each space's policy. A validator
-	// built before the server can authorize through it once it exists.
+	// Enforcer decides space access under each space's policy.
 	Enforcer *spacepolicy.Enforcer
 }
 
-func WithValidator(validator authn.RequestValidator) utils.Opt[TestServer] {
-	return func(o *TestServer) {
-		o.Validator = validator
-	}
-}
-
 // WithVerifier authenticates requests presenting method's credential with
-// verifier, for the handlers that authenticate the caller and then ask it
-// what it may do. Those checks run against the server's real policies. A
-// method given no verifier is not offered; with no verifier at all, every
-// request is an OAuth session of the default owner account.
+// verifier. What the caller it returns may do is checked against the
+// server's real policies. A method given no verifier is not offered; with no
+// verifier at all, every request is the default owner account's, an OAuth
+// session where the handler takes one and service auth where it does not.
 func WithVerifier(method authn.ValidatorMethod, verifier authn.Verifier) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		if o.verifiers == nil {
@@ -204,12 +195,14 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	t.Helper()
 
 	ts := utils.ResolveOptions(TestServer{}, opts)
-	if ts.Validator == nil {
-		ts.Validator = authntest.NewSuccessValidator(&authn.CredentialInfo{Subject: owner})
-	}
 	if ts.verifiers == nil {
 		ts.verifiers = map[authn.ValidatorMethod]authn.Verifier{
-			authn.ValidatorMethodOAuth: &authntest.Verifier{Caller: authn.Account{DID: owner}},
+			authn.ValidatorMethodOAuth: &authntest.Verifier{
+				Caller: authn.Account{DID: owner},
+			},
+			authn.ValidatorMethodServiceAuth: &authntest.Verifier{
+				Caller: authn.Service{DID: owner},
+			},
 		}
 	}
 	if ts.HostKey == nil {
@@ -356,7 +349,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	ts.Server = pearserver.New(&pearapp.App{
 		Domain:                "pear.example.com",
 		DB:                    ts.DB,
-		Validator:             ts.Validator,
 		Authenticator:         authenticator,
 		CredentialRevocations: ts.CredentialRevocations,
 		DelegationTokensSpent: kv.Namespace("space_delegation_spent"),

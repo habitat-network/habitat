@@ -902,10 +902,7 @@ func logError(ctx context.Context, err error) {
 	}
 }
 
-var (
-	_ authn.Method   = (*OAuthServer)(nil)
-	_ authn.Verifier = (*OAuthServer)(nil)
-)
+var _ authn.Verifier = (*OAuthServer)(nil)
 
 func (o *OAuthServer) CanHandle(r *http.Request) bool {
 	token, err := jwt.ParseSigned(tokenFromRequest(r))
@@ -915,7 +912,9 @@ func (o *OAuthServer) CanHandle(r *http.Request) bool {
 	return r.Header.Get("Habitat-Auth-Method") == "oauth"
 }
 
-// Validate validates the given token and writes an error response to w if validation fails
+// Validate validates the request's access token and writes an error response
+// to w if validation fails. It serves the OAuth server's own endpoints; XRPC
+// handlers authenticate through [OAuthServer.Authenticate].
 func (o *OAuthServer) Validate(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -978,7 +977,7 @@ func tokenFromRequest(r *http.Request) string {
 	return tokenStr
 }
 
-// ValidateRaw validates the given token and writes an error response to w if validation fails
+// ValidateRaw validates the given token and returns what it carries.
 func (o *OAuthServer) ValidateRaw(
 	ctx context.Context,
 	token string,

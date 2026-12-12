@@ -30,9 +30,10 @@ func TestServer_GetSession(t *testing.T) {
 		ts := pearserver_testutil.NewTestServer(t,
 			pearserver_testutil.WithDB(db),
 			pearserver_testutil.WithHive(h),
-			pearserver_testutil.WithValidator(authntest.NewSuccessValidator(
-				&authn.CredentialInfo{Subject: ident.DID},
-			)),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth,
+				&authntest.Verifier{Caller: authn.Account{DID: ident.DID}},
+			),
 		)
 
 		req := httptest.NewRequest(
@@ -52,7 +53,10 @@ func TestServer_GetSession(t *testing.T) {
 
 	t.Run("returns 401 for an unauthenticated request", func(t *testing.T) {
 		ts := pearserver_testutil.NewTestServer(t,
-			pearserver_testutil.WithValidator(authntest.NewFailureValidator()),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth,
+				&authntest.Verifier{Err: authn.ErrInvalidToken},
+			),
 		)
 
 		req := httptest.NewRequest(
@@ -63,6 +67,45 @@ func TestServer_GetSession(t *testing.T) {
 		w := httptest.NewRecorder()
 		ts.Server.GetSession(w, req)
 
+		require.Equal(t, http.StatusUnauthorized, w.Code)
+	})
+
+	t.Run("a group session is the group's", func(t *testing.T) {
+		db := pear_testutil.NewPearDB(t)
+		h, err := hive.NewHive("example.com", "pear.example.com", db)
+		require.NoError(t, err)
+		group, err := h.MintIdentity(t.Context(), "club", "org")
+		require.NoError(t, err)
+
+		ts := pearserver_testutil.NewTestServer(t,
+			pearserver_testutil.WithDB(db),
+			pearserver_testutil.WithHive(h),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth,
+				&authntest.Verifier{
+					Caller: authn.GroupSession{Group: group.DID, Authorizer: "did:plc:alice"},
+				},
+			),
+		)
+		w := httptest.NewRecorder()
+		ts.Server.GetSession(w, httptest.NewRequest(
+			http.MethodGet, "/xrpc/com.atproto.server.getSession", http.NoBody,
+		))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var out atproto.ServerGetSession_Output
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		require.Equal(t, group.DID.String(), out.Did)
+	})
+
+	t.Run("service auth is not taken", func(t *testing.T) {
+		ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithVerifier(
+			authn.ValidatorMethodServiceAuth,
+			&authntest.Verifier{Caller: authn.Service{DID: "did:plc:alice"}},
+		))
+		w := httptest.NewRecorder()
+		ts.Server.GetSession(w, httptest.NewRequest(
+			http.MethodGet, "/xrpc/com.atproto.server.getSession", http.NoBody,
+		))
 		require.Equal(t, http.StatusUnauthorized, w.Code)
 	})
 
@@ -87,9 +130,10 @@ func TestServer_GetSession(t *testing.T) {
 			fakePDS.Client(),
 		)
 		ts := pearserver_testutil.NewTestServer(t,
-			pearserver_testutil.WithValidator(authntest.NewSuccessValidator(
-				&authn.CredentialInfo{Subject: remoteDID},
-			)),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodOAuth,
+				&authntest.Verifier{Caller: authn.Account{DID: remoteDID}},
+			),
 			pearserver_testutil.WithPDSForwarding(fwd),
 		)
 

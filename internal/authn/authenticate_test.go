@@ -274,14 +274,6 @@ func TestAuthenticatorNamesTheCaller(t *testing.T) {
 		require.ErrorIs(t, err, errStoreDown)
 		require.NotErrorIs(t, err, authn.ErrInvalidCredential)
 		require.NotErrorIs(t, err, authn.ErrNoCredential)
-
-		// The response-writing path answers the same failure as a server
-		// error, not as a rejected credential.
-		w := httptest.NewRecorder()
-		_, ok := authn.NewSpaceCredentialAuthMethod(dir, down).
-			Validate(w, credentialRequest(t, alice.String()))
-		require.False(t, ok)
-		require.Equal(t, http.StatusInternalServerError, w.Code)
 	})
 }
 
