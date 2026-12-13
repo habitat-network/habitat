@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect";
 import { upsertConnectedOrg } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { refreshMemberships } from "@/server/group/gate";
-import { orgFn, orgInput } from "@/server/effect/orgFn";
+import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import {
   AppEnv,
@@ -18,7 +18,12 @@ import { confirm, ensureInbox } from "@/server/group/writes";
 import { requireGroupAdmin } from "@/server/group/access";
 import { readGroupProfile } from "@/server/group/profile";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
-import { scopeFor, type OAuthAppState } from "@/server/oauth";
+import {
+  afterMemberSignIn,
+  scopeFor,
+  type OAuthAppState,
+  type OAuthRedirect,
+} from "@/server/oauth";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
@@ -62,12 +67,18 @@ function isDidNotFound(err: unknown): boolean {
   return false;
 }
 
+// startLogin begins signing a member in. joinOrg is the group whose join page
+// they're on, which they come back to.
 export const startLogin = createServerFn({ method: "POST" })
-  .validator(Schema.decodeUnknownSync(Schema.Struct({ handle: Schema.String })))
+  .validator(
+    Schema.decodeUnknownSync(
+      Schema.Struct({ handle: Schema.String, joinOrg: Schema.optional(Did) }),
+    ),
+  )
   .handler(({ data }) =>
     runEffect(
       "auth.startLogin",
-      authorize(data.handle.trim(), { kind: "member" }),
+      authorize(data.handle.trim(), { kind: "member", joinOrg: data.joinOrg }),
     ),
   );
 
@@ -127,17 +138,11 @@ function withLoginHint(redirectUrl: string, did: string): string {
   return url.toString();
 }
 
-// OAuthRedirect is a route completeOAuth sends the browser to, typed so
-// the callback can pass it straight to `redirect`. TanStack's own ToOptions
-// won't do: its fields also take updater functions, which a server
-// function can't return.
-export type OAuthRedirect =
-  { to: "/" | "/login" } | { to: "/g/$org"; params: { org: string } };
-
 // completeOAuth finishes whichever flow just redirected back to
 // /oauth/callback and says where to send the browser next.
 //
-// - A member sign-in sets the session cookie and remembers their groups.
+// - A member sign-in sets the session cookie and remembers their groups,
+//   then returns to the join page it started from, if any.
 // - A group connect checks the session that came back really is the
 //   group's, and that the member who started it is still the one signed in,
 //   then records the group as connected.
@@ -180,7 +185,7 @@ export const completeOAuth = createServerFn({ method: "POST" })
             Effect.catch((e) => Effect.logWarning("creating inbox failed", e)),
           );
           yield* Effect.logInfo("member signed in", { did: oauthSession.did });
-          return { to: "/" };
+          return afterMemberSignIn(appState);
         }
 
         if (session.data.did !== appState.memberDid) return { to: "/login" };
@@ -241,16 +246,26 @@ export interface Member {
   handle: string | null;
 }
 
+const signedInMember = Effect.gen(function* () {
+  const did = yield* currentMember;
+  const handle = yield* resolveHandle(did);
+  return { did, handle } satisfies Member;
+});
+
 // getMember returns the signed-in member, redirecting to /login if none.
 export const getMember = createServerFn({ method: "GET" }).handler(() =>
-  runEffect(
-    "auth.getMember",
-    Effect.gen(function* () {
-      const did = yield* currentMember;
-      const handle = yield* resolveHandle(did);
-      return { did, handle } satisfies Member;
-    }),
-  ),
+  runEffect("auth.getMember", signedInMember),
+);
+
+// getMemberIfSignedIn is getMember for a page signed-out people see too.
+export const getMemberIfSignedIn = createServerFn({ method: "GET" }).handler(
+  () =>
+    runEffect(
+      "auth.getMemberIfSignedIn",
+      signedInMember.pipe(
+        Effect.catchTag("NotSignedIn", () => Effect.succeed(null)),
+      ),
+    ),
 );
 
 export const signOut = createServerFn({ method: "POST" }).handler(() =>

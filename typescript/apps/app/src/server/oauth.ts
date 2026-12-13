@@ -4,7 +4,7 @@ import {
   clientMetadata as buildClientMetadata,
   createOAuthClient as buildOAuthClient,
 } from "internal/oauthClient";
-import type { DidString } from "@atproto/syntax";
+import { isValidDid, type DidString } from "@atproto/syntax";
 import { getDb } from "@/db";
 
 // The app is a plain atproto OAuth client of the Habitat instance. Members
@@ -120,9 +120,31 @@ export const CLIENT_SCOPE = [
 // "create" is a member creating an org.atgrp group (prompt=create), whose
 // session the app keeps as the group's own.
 export type OAuthAppState =
-  | { kind: "member" }
+  // joinOrg is the group whose join page the sign-in started from.
+  | { kind: "member"; joinOrg?: DidString }
   | { kind: "org"; orgDid: string; memberDid: DidString }
   | { kind: "create"; memberDid: DidString };
+
+// OAuthRedirect is a route completeOAuth sends the browser to, typed so
+// the callback can pass it straight to `redirect`. TanStack's own ToOptions
+// won't do: its fields also take updater functions, which a server
+// function can't return.
+export type OAuthRedirect =
+  | { to: "/" | "/login" }
+  | { to: "/g/$org"; params: { org: string } }
+  | { to: "/join/$org"; params: { org: string } };
+
+// afterMemberSignIn is where a member goes once signed in: back to the join
+// page they started from, or home.
+export function afterMemberSignIn({
+  joinOrg,
+}: {
+  joinOrg?: string;
+}): OAuthRedirect {
+  return joinOrg && isValidDid(joinOrg)
+    ? { to: "/join/$org", params: { org: joinOrg } }
+    : { to: "/" };
+}
 
 export function scopeFor(kind: "member" | "org" | "create") {
   return kind === "member" ? MEMBER_SCOPE : GROUP_SCOPE;
