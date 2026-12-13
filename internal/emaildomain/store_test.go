@@ -112,3 +112,26 @@ func TestEmailWithoutOrg(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 }
+
+// Someone invited before their domain was mapped joins its org at their next
+// sign-in, as anyone else at the domain does.
+func TestEmailWhoseDomainIsMappedLater(t *testing.T) {
+	s, err := emaildomain.NewStore(pear_testutil.NewPearDB(t))
+	require.NoError(t, err)
+	bob := syntax.DID("did:web:bob.example.com")
+	sam := syntax.DID("did:web:sam.example.com")
+	acme := syntax.DID("did:web:acme.example.com")
+	require.NoError(t, s.Provision(t.Context(), "bob@acme.com", "", bob))
+	require.NoError(t, s.Provision(t.Context(), "sam@gmail.com", "", sam))
+	require.NoError(t, s.CreateDomainMapping(
+		t.Context(), "acme.com", acme, emaildomain.LoginMethodGoogle,
+	))
+
+	org, ok, err := s.GetOrgDID(t.Context(), bob)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, acme, org)
+	_, ok, err = s.GetOrgDID(t.Context(), sam)
+	require.NoError(t, err)
+	require.False(t, ok)
+}

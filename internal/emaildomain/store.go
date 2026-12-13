@@ -24,8 +24,9 @@ type domainMapping struct {
 }
 
 // memberEmail records which DID a given email was provisioned as. OrgDID is
-// the org its domain is mapped to, which it joins at sign-in, and is empty for
-// an email provisioned on its own (see identity.EmailResolver.Provision).
+// the org its domain was mapped to then, which it joins at sign-in, and is
+// empty for an email provisioned on its own (see
+// identity.EmailResolver.Provision).
 type memberEmail struct {
 	Email  Email      `gorm:"primaryKey"`
 	OrgDID syntax.DID `gorm:"column:org_did;not null"`
@@ -87,7 +88,8 @@ func (s *Store) GetEmail(ctx context.Context, did syntax.DID) (Email, bool, erro
 }
 
 // GetOrgDID returns the org did joins by signing in, the one its email's
-// domain is mapped to; ok is false for any DID without one.
+// domain is mapped to; ok is false for any DID without one. An email
+// provisioned before its domain was mapped joins that org too.
 func (s *Store) GetOrgDID(ctx context.Context, did syntax.DID) (syntax.DID, bool, error) {
 	var row memberEmail
 	err := s.db.WithContext(ctx).Where("did = ?", did).First(&row).Error
@@ -97,7 +99,11 @@ func (s *Store) GetOrgDID(ctx context.Context, did syntax.DID) (syntax.DID, bool
 	if err != nil {
 		return "", false, fmt.Errorf("get provisioned org: %w", err)
 	}
-	return row.OrgDID, row.OrgDID != "", nil
+	if row.OrgDID != "" {
+		return row.OrgDID, true, nil
+	}
+	orgDID, _, ok, err := s.LookupDomain(ctx, row.Email.Domain())
+	return orgDID, ok, err
 }
 
 // GetLoginMethod returns how did, provisioned for an email, signs in; ok is
