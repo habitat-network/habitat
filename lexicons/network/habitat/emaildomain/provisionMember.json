@@ -1,0 +1,41 @@
+{
+    "lexicon": 1,
+    "id": "network.habitat.emaildomain.provisionMember",
+    "defs": {
+        "main": {
+            "type": "procedure",
+            "description": "Get the identity of an email that a group is inviting, creating it and its org.atgrp.inbox if it has none. This does not invite them: the group then writes an org.atgrp.invite to their inbox, as it would for anyone. Requires a group's session that may write that invite.",
+            "input": {
+                "encoding": "application/json",
+                "schema": {
+                    "type": "object",
+                    "required": ["email"],
+                    "properties": {
+                        "email": {
+                            "type": "string",
+                            "description": "The invitee's email. They sign in with Google as it."
+                        }
+                    }
+                }
+            },
+            "output": {
+                "encoding": "application/json",
+                "schema": {
+                    "type": "object",
+                    "required": ["did"],
+                    "properties": {
+                        "did": {
+                            "type": "string",
+                            "format": "did",
+                            "description": "DID of the email's identity."
+                        }
+                    }
+                }
+            },
+            "errors": [
+                { "name": "InvalidEmail", "description": "The email is not a valid address." },
+                { "name": "NotAuthorized", "description": "The caller may not invite people to the group." }
+            ]
+        }
+    }
+}

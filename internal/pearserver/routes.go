@@ -22,6 +22,12 @@ func (p *PearServer) registerRoutes() {
 	p.router.HandleFunc("/xrpc/org.atgrp.requestJoin", p.AtgrpRequestJoin)
 	p.router.HandleFunc("/xrpc/org.atgrp.leaveGroup", p.AtgrpLeaveGroup)
 
+	// Email sign-in. createOrg, which takes no credential, is served by main.
+	p.router.HandleFunc(
+		"/xrpc/network.habitat.emaildomain.provisionMember",
+		p.ProvisionEmailMember,
+	).Methods(http.MethodPost)
+
 	// Search configuration
 	p.router.HandleFunc("/xrpc/network.habitat.search.listCollections", p.ListSearchCollections)
 	p.router.HandleFunc("/xrpc/network.habitat.search.addCollection", p.AddSearchCollection)

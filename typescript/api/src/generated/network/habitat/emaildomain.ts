@@ -3,3 +3,4 @@
  */
 
 export * as createOrg from "./emaildomain/createOrg.js";
+export * as provisionMember from "./emaildomain/provisionMember.js";
