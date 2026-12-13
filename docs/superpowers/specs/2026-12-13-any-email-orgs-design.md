@@ -107,6 +107,22 @@ One PR, in separate commits:
 1. **Pear and the create page:** provisioning, sign-in, group connect, `createOrg`, and `create-group-exp`.
 2. **Invites:** the endpoint, the invite dialog, and the join page.
 
+## Known issues and follow-ups
+
+Found in review and not fixed in this PR, most important first.
+
+1. **A handle reveals its email.** Anyone can start a sign-in for an invitee's handle or DID and read their address: `Router.Authorize` (`internal/login/router.go`) passes it to Google as `login_hint`, which is in the redirect URL. The wrong-account error names it too. This was already true of work emails, but these are personal ones, and the app deliberately shows handles instead. Fix: send the hint, and name the email in the error, only when the person typed that email themselves.
+2. **The wrong Google account ends on a JSON error.** The 401 from `failLogin` (`internal/oauthserver/oauth_server.go`) names the right email but is shown raw, with no way back, so the person has to reopen their link. Fix: an error page with a retry link.
+3. **Gmail spelling variants can lock someone out.** Gmail treats `s.am@gmail.com` and `sam@gmail.com` as one account, but we compare addresses exactly, apart from case. If the invited spelling isn't the one Google reports, sign-in is refused however often they retry. Inviting both spellings creates two identities. Fix: ignore dots, and treat `googlemail.com` as `gmail.com`, when storing and comparing Gmail addresses.
+4. **Misleading error for an uninvited email on the join page.** It says the email's domain isn't set up (`EMAIL_DOMAIN_NOT_FOUND_MESSAGE`, used in `typescript/apps/app/src/server/fns/auth.ts`), and the field is labelled "Work email". Fix: when `joinOrg` is set, say the email hasn't been invited and to use the one that was.
+5. **The public-domain list is incomplete.** `internal/emaildomain/public.go` misses regional providers such as `yahoo.co.uk`, `hotmail.co.uk`, `outlook.fr`, `web.de`, `qq.com` and `mail.ru`. One org could claim such a domain, and anyone with a Google account on an address there would join it by signing in. Fix: add them, or use a maintained list.
+
+Not yet tested:
+
+- Creating, connecting, inviting and accepting with real Google accounts. The steps are in Task 7 of the [plan](../plans/2026-12-13-any-email-orgs.md); local pear needs a Google client configured.
+- The invite dialog in a browser, and the Docker end-to-end suite, whose invite helper changed with the dialog.
+- Two orgs inviting the same new email at once. The existing concurrency test uses one org, on SQLite only.
+
 ## Left to the builder
 
 The new endpoint's name, how a missing org is stored on the email row, the full public-domain list, and exact wording beyond what's quoted here.
