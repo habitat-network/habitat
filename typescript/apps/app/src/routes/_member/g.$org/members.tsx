@@ -30,6 +30,7 @@ import {
   Field,
   FieldError,
   FieldLabel,
+  Input,
   Table,
   TableBody,
   TableCell,
@@ -50,6 +51,7 @@ import {
   PageHeader,
 } from "@/components/shell/PageHeader";
 import { identityResolverUrl } from "@/hooks/useProfiles";
+import { joinLink } from "@/lib/joinLink";
 import { groupLabel, groupQuery } from "@/lib/queries/groups";
 import {
   groupInvitesQuery,
@@ -171,7 +173,7 @@ function MembersPage() {
             {invites.length === 0 ? (
               <EmptyState icon={<MailPlus />} title="No pending invites">
                 {can.invite
-                  ? "Invite someone by their handle; they'll see it under Manage organizations."
+                  ? "Invite someone by their handle or email, then send them the link."
                   : "Members with the invite permission can invite people here."}
               </EmptyState>
             ) : (
@@ -213,6 +215,7 @@ function MembersPage() {
                             </div>
                           </TableCell>
                           <TableCell className="pr-5 text-right">
+                            <CopyLinkButton org={org} variant="ghost" />
                             <RevokeButton org={org} id={i.id} />
                           </TableCell>
                         </TableRow>
@@ -430,6 +433,36 @@ function RemoveMemberDialog({
   );
 }
 
+// CopyLinkButton copies the link where people invited to org accept.
+function CopyLinkButton({
+  org,
+  variant,
+}: {
+  org: string;
+  variant: "ghost" | "default";
+}) {
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        joinLink(window.location.origin, org),
+      );
+      toast.add({ type: "success", title: "Link copied" });
+    } catch {
+      toast.add({ type: "error", title: "Couldn't copy the link" });
+    }
+  };
+  return (
+    <Button
+      type="button"
+      variant={variant}
+      size={variant === "ghost" ? "sm" : "default"}
+      onClick={copy}
+    >
+      Copy link
+    </Button>
+  );
+}
+
 function RevokeButton({ org, id }: { org: string; id: string }) {
   const queryClient = useQueryClient();
   const revoke = useMutation({
@@ -457,14 +490,17 @@ function RevokeButton({ org, id }: { org: string; id: string }) {
 
 type InviteFormValues = { invitee: string };
 
-// inviteeOf is the handle or DID to invite.
+// inviteeOf is the handle, DID or email to invite.
 const inviteeOf = (v: InviteFormValues) => v.invitee.trim();
 
-// InviteDialog invites someone. An invite carries no roles: they join with
+// InviteDialog invites someone, then shows the link to send them, since
+// nothing is sent for the member. An invite carries no roles: they join with
 // the group's default roles.
 function InviteDialog({ org }: { org: string }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  // Who was just invited, as typed, once their link is ready to send.
+  const [invited, setInvited] = useState<string>();
   const {
     control,
     handleSubmit,
@@ -483,8 +519,7 @@ function InviteDialog({ org }: { org: string }) {
       }),
     onSuccess: async (_, v) => {
       await queryClient.invalidateQueries({ queryKey: ["groupInvites", org] });
-      toast.add({ type: "success", title: `Invited ${inviteeOf(v)}` });
-      setOpen(false);
+      setInvited(inviteeOf(v));
     },
     onError: (e) => {
       setError("invitee", { type: "server", message: e.message });
@@ -500,7 +535,9 @@ function InviteDialog({ org }: { org: string }) {
       open={open}
       onOpenChange={(o) => {
         setOpen(o);
-        if (!o) reset();
+        if (o) return;
+        reset();
+        setInvited(undefined);
       }}
     >
       <DialogTrigger render={<Button />}>
@@ -508,57 +545,87 @@ function InviteDialog({ org }: { org: string }) {
         Invite
       </DialogTrigger>
       <DialogContent>
-        <form
-          className="flex flex-col gap-4"
-          onSubmit={handleSubmit((v) => invite.mutateAsync(v).catch(() => {}))}
-        >
-          <DialogHeader>
-            <DialogTitle>Invite someone</DialogTitle>
-            <DialogDescription>
-              They'll join as a member once they accept. You can give them other
-              roles after.
-            </DialogDescription>
-          </DialogHeader>
-          <Field>
-            <FieldLabel htmlFor="invitee">Handle or DID</FieldLabel>
-            <Controller
-              name="invitee"
-              control={control}
-              rules={{ validate: (v) => v.trim().length > 0 }}
-              render={({ field }) => (
-                <HandleCombobox
-                  id="invitee"
-                  autoFocus
-                  placeholder="Search by name or handle"
-                  aria-invalid={!!errors.invitee || undefined}
-                  identityResolverUrl={identityResolverUrl}
-                  name={field.name}
-                  ref={field.ref}
-                  onBlur={field.onBlur}
-                  value={field.value}
-                  onValueChange={(v) => {
-                    if (errors.invitee?.type === "server") {
-                      clearErrors("invitee");
-                    }
-                    field.onChange(v);
-                  }}
-                />
-              )}
-            />
-            {errors.invitee?.message && (
-              <FieldError>{errors.invitee.message}</FieldError>
+        {invited ? (
+          <InvitedStep org={org} who={invited} />
+        ) : (
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={handleSubmit((v) =>
+              invite.mutateAsync(v).catch(() => {}),
             )}
-          </Field>
-          <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" />}>
-              Cancel
-            </DialogClose>
-            <Button type="submit" disabled={!isValid || isSubmitting}>
-              Send invite
-            </Button>
-          </DialogFooter>
-        </form>
+          >
+            <DialogHeader>
+              <DialogTitle>Invite someone</DialogTitle>
+              <DialogDescription>
+                They'll join as a member once they accept. You can give them
+                other roles after.
+              </DialogDescription>
+            </DialogHeader>
+            <Field>
+              <FieldLabel htmlFor="invitee">Handle or email</FieldLabel>
+              <Controller
+                name="invitee"
+                control={control}
+                rules={{ validate: (v) => v.trim().length > 0 }}
+                render={({ field }) => (
+                  <HandleCombobox
+                    id="invitee"
+                    autoFocus
+                    placeholder="Search by name or handle, or enter an email"
+                    aria-invalid={!!errors.invitee || undefined}
+                    identityResolverUrl={identityResolverUrl}
+                    name={field.name}
+                    ref={field.ref}
+                    onBlur={field.onBlur}
+                    value={field.value}
+                    onValueChange={(v) => {
+                      if (errors.invitee?.type === "server") {
+                        clearErrors("invitee");
+                      }
+                      field.onChange(v);
+                    }}
+                  />
+                )}
+              />
+              {errors.invitee?.message && (
+                <FieldError>{errors.invitee.message}</FieldError>
+              )}
+            </Field>
+            <DialogFooter>
+              <DialogClose render={<Button type="button" variant="outline" />}>
+                Cancel
+              </DialogClose>
+              <Button type="submit" disabled={!isValid || isSubmitting}>
+                Send invite
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+// InvitedStep shows the link to send someone who was just invited.
+function InvitedStep({ org, who }: { org: string; who: string }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <DialogHeader>
+        <DialogTitle className="break-words">Invited {who}</DialogTitle>
+        <DialogDescription>Send them this link:</DialogDescription>
+      </DialogHeader>
+      <Input
+        readOnly
+        aria-label="Invite link"
+        value={joinLink(window.location.origin, org)}
+        onFocus={(e) => e.target.select()}
+      />
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="outline" />}>
+          Done
+        </DialogClose>
+        <CopyLinkButton org={org} variant="default" />
+      </DialogFooter>
+    </div>
   );
 }
