@@ -163,6 +163,57 @@ func TestEmailResolverConcurrentSameEmail(t *testing.T) {
 	require.Equal(t, 0, f.memberships(t))
 }
 
+// An invited email, or a new org's creator, gets an identity named under that
+// org without its domain being mapped, and without joining anything.
+func TestProvisionUnmappedEmail(t *testing.T) {
+	f := newEmailFixture(t)
+	sam, err := f.resolver.Provision(t.Context(), "sam@gmail.com", f.org)
+	require.NoError(t, err)
+	require.Equal(t, syntax.Handle("sam.acme.example.com"), sam.Handle)
+	_, ok, err := f.emailStore.GetOrgDID(t.Context(), sam.DID)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, 0, f.memberships(t))
+
+	again, err := f.resolver.Provision(t.Context(), "sam@gmail.com", f.org)
+	require.NoError(t, err)
+	require.Equal(t, sam.DID, again.DID)
+	// Once provisioned, a plain lookup finds it, which is how they sign in.
+	found, err := f.resolver.ResolveEmailIdentity(t.Context(), "sam@gmail.com")
+	require.NoError(t, err)
+	require.Equal(t, sam.DID, found.DID)
+}
+
+func TestProvisionMappedEmailKeepsItsDomainOrg(t *testing.T) {
+	f := newEmailFixture(t)
+	alice, err := f.resolver.Provision(
+		t.Context(), "alice@acme.com", "did:web:other.example.com",
+	)
+	require.NoError(t, err)
+	org, ok, err := f.emailStore.GetOrgDID(t.Context(), alice.DID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, f.org, org)
+}
+
+func TestProvisionConcurrentSameEmail(t *testing.T) {
+	f := newEmailFixture(t)
+	var (
+		wg      sync.WaitGroup
+		results [2]*identity.Identity
+		errs    [2]error
+	)
+	for i := range 2 {
+		wg.Go(func() {
+			results[i], errs[i] = f.resolver.Provision(t.Context(), "sam@gmail.com", f.org)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	require.Equal(t, results[0].DID, results[1].DID)
+}
+
 func emailServer(f emailFixture, opts ...func(*Server)) *Server {
 	s := &Server{
 		hive: f.hive,

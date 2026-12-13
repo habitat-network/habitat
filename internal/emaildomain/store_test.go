@@ -91,3 +91,24 @@ func TestStore(t *testing.T) {
 		require.False(t, ok)
 	})
 }
+
+// An invited email, or one that created an org, has no org of its own: it
+// still signs in with Google, and has nothing to be admitted to.
+func TestEmailWithoutOrg(t *testing.T) {
+	s, err := emaildomain.NewStore(pear_testutil.NewPearDB(t))
+	require.NoError(t, err)
+	sam := syntax.DID("did:web:sam.example.com")
+	require.NoError(t, s.Provision(t.Context(), "sam@gmail.com", "", sam))
+
+	_, ok, err := s.GetOrgDID(t.Context(), sam)
+	require.NoError(t, err)
+	require.False(t, ok)
+	method, ok, err := s.GetLoginMethod(t.Context(), sam)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, emaildomain.LoginMethodGoogle, method)
+
+	_, ok, err = s.GetLoginMethod(t.Context(), "did:web:unknown.example.com")
+	require.NoError(t, err)
+	require.False(t, ok)
+}
