@@ -600,14 +600,10 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isGroupAccount {
-		loginID, _, err := o.loginRouter.Pds.Exchange(ctx, r.URL.Query(), hop.ProviderStateKey)
-		if err != nil {
-			o.metrics.callbackErr(ctx, err, "complete_login")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
-			return
-		}
-		if loginID != hop.GroupAuthorizer.String() {
-			httpx.WriteUnauthorized(ctx, w, "PDS authenticated a different account", nil)
+		if err := o.loginRouter.Exchange(
+			ctx, hop.GroupAuthorizer, r.URL.Query(), hop.ProviderStateKey,
+		); err != nil {
+			o.failLogin(ctx, w, err)
 			return
 		}
 		proof.Authorizer = hop.GroupAuthorizer
@@ -615,8 +611,7 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if err := o.loginRouter.Exchange(ctx, did, r.URL.Query(), hop.ProviderStateKey); err != nil {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
+		o.failLogin(ctx, w, err)
 		return
 	} else {
 		// The user just proved who they are: remember them for the next app.
@@ -625,6 +620,17 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		o.loginHint.set(ctx, w, o.directory, did)
 	}
 	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
+}
+
+// failLogin answers a callback whose sign-in didn't complete. Someone who
+// signed in with another account is told which one to use.
+func (o *OAuthServer) failLogin(ctx context.Context, w http.ResponseWriter, err error) {
+	o.metrics.callbackErr(ctx, err, "complete_login")
+	if errors.Is(err, login.ErrWrongAccount) {
+		httpx.WriteUnauthorized(ctx, w, err.Error(), err)
+		return
+	}
+	httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
 }
 
 // continueToConsent sends the user on to approve the request proof signed in
@@ -1119,7 +1125,7 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 	if !o.requireGroupAuthorizer(ctx, w, orgDID, memberID) {
 		return
 	}
-	redirectURL, state, providerStateKey, err := o.loginRouter.Pds.Authorize(ctx, memberID.String())
+	redirectURL, state, providerStateKey, err := o.loginRouter.Authorize(ctx, memberID)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get authorize url: %w", err))
 		return

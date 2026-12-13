@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/hive"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -1205,16 +1207,66 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 // and the client's app-access grant is recorded once the token is issued.
 func TestHandleOpensocialSignInE2E(t *testing.T) {
 	t.Run("admin consents", func(t *testing.T) {
-		runOpensocialSignIn(t, false)
+		runOpensocialSignIn(t, opensocialSignIn{})
 	})
 	t.Run("admin removed before consent", func(t *testing.T) {
-		runOpensocialSignIn(t, true)
+		runOpensocialSignIn(t, opensocialSignIn{removeAdmin: true})
+	})
+	t.Run("email admin consents", func(t *testing.T) {
+		runOpensocialSignIn(t, opensocialSignIn{emailAdmin: true})
 	})
 }
 
-func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
+// TestSignInRejectsWrongAccount signs in with an account other than the one
+// the request named, which is refused before anything is approved.
+func TestSignInRejectsWrongAccount(t *testing.T) {
+	t.Run("group, admin with a PDS", func(t *testing.T) {
+		runOpensocialSignIn(t, opensocialSignIn{signInAs: "did:plc:mallory"})
+	})
+	t.Run("group, admin with an email", func(t *testing.T) {
+		runOpensocialSignIn(t, opensocialSignIn{emailAdmin: true, signInAs: "mallory@gmail.com"})
+	})
+	t.Run("person with an email", func(t *testing.T) {
+		runOpensocialSignIn(t, opensocialSignIn{
+			emailAdmin: true, signInAs: "mallory@gmail.com", personal: true,
+		})
+	})
+}
+
+// opensocialSignIn varies runOpensocialSignIn.
+type opensocialSignIn struct {
+	// removeAdmin removes the admin from the group before they approve.
+	removeAdmin bool
+	// emailAdmin gives the admin an email identity, admin@gmail.com, which
+	// signs in with Google and has no PDS to sign in at.
+	emailAdmin bool
+	// signInAs is the account the provider reports, when not the one asked
+	// for. The sign-in is then expected to be refused.
+	signInAs string
+	// personal signs in as the admin themselves rather than as the group.
+	personal bool
+}
+
+// unusedProvider fails the test if a sign-in reaches it.
+type unusedProvider struct{ t *testing.T }
+
+func (p unusedProvider) Authorize(
+	context.Context, string,
+) (string, string, string, error) {
+	p.t.Error("sign-in went to the wrong provider")
+	return "", "", "", errors.New("unused provider")
+}
+
+func (p unusedProvider) Exchange(
+	context.Context, url.Values, string,
+) (string, login.Profile, error) {
+	p.t.Error("callback went to the wrong provider")
+	return "", login.Profile{}, errors.New("unused provider")
+}
+
+func runOpensocialSignIn(t *testing.T, opts opensocialSignIn) {
 	t.Helper()
-	db := dbtestutil.NewDB(t, Models())
+	db := dbtestutil.NewDB(t, Models(), emaildomain.Models())
 	secret, err := encrypt.GenerateKey()
 	require.NoError(t, err)
 	bytes, err := encrypt.ParseKey(secret)
@@ -1224,12 +1276,18 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	pds := login_testutil.NewPassthroughProvider(t)
 	adminDID := syntax.DID("did:web:example.did.com") // dummyDir resolves any handle to this DID
 	groups, spaceStore, orgDID := newTestGroup(t, adminDID)
+	pds.LoginID = opts.signInAs
+	router := &login.Router{Pds: pds}
+	if opts.emailAdmin {
+		emailStore, err := emaildomain.NewStore(db)
+		require.NoError(t, err)
+		require.NoError(t, emailStore.Provision(t.Context(), "admin@gmail.com", "", adminDID))
+		router = &login.Router{Pds: unusedProvider{t}, Google: pds, EmailStore: emailStore}
+	}
 
 	oauthServer, err := NewOAuthServer(
 		bytes,
-		&login.Router{
-			Pds: pds,
-		},
+		router,
 		dummyDir,
 		db,
 		keyval_testutil.New(t),
@@ -1278,7 +1336,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 			require.Equal(t, http.StatusOK, getRec.Code)
 			consentVisited = true
 
-			if removeAdmin {
+			if opts.removeAdmin {
 				// Another admin first, since a group keeps at least one.
 				_, err := groups.CreateMembership(
 					r.Context(), orgDID, "did:plc:other-admin",
@@ -1344,10 +1402,14 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	config.RedirectURL = clientApp.URL + "/oauth-callback"
 	config.Scopes = []string{"atproto"}
 
+	subject := orgDID
+	if opts.personal {
+		subject = adminDID
+	}
 	authReq, err := http.NewRequest(
 		http.MethodGet,
 		config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier))+
-			"&handle="+url.QueryEscape(orgDID.String()),
+			"&handle="+url.QueryEscape(subject.String()),
 		http.NoBody,
 	)
 	require.NoError(t, err)
@@ -1357,8 +1419,17 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	respBytes, err := io.ReadAll(result.Body)
 	require.NoError(t, err)
 	require.NoError(t, result.Body.Close())
+	if opts.signInAs != "" {
+		require.Equal(t, http.StatusUnauthorized, result.StatusCode, "%s", respBytes)
+		if opts.emailAdmin {
+			require.Contains(t, string(respBytes), "sign in with admin@gmail.com")
+		}
+		require.False(t, consentVisited)
+		require.Empty(t, capturedToken)
+		return
+	}
 	require.True(t, consentVisited, "legacy group sign-in should reach consent")
-	if removeAdmin {
+	if opts.removeAdmin {
 		require.Equal(t, http.StatusUnauthorized, result.StatusCode, "%s", respBytes)
 		require.Empty(t, capturedToken)
 		return

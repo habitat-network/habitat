@@ -352,8 +352,7 @@ func (o *OAuthServer) completeGroupCreate(
 	creator := hop.GroupAuthorizer
 	err := o.loginRouter.Exchange(ctx, creator, r.URL.Query(), hop.ProviderStateKey)
 	if err != nil {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
+		o.failLogin(ctx, w, err)
 		return nil, false
 	}
 	o.loginHint.set(ctx, w, o.directory, creator)

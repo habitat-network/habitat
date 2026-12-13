@@ -270,3 +270,52 @@ func TestLoginRouterEmailDomainLaterMembers(t *testing.T) {
 	signIn(t, alice, "alice@acme.com")
 	requireAdmitted(t, alice, []string{atgrp.AdminRole, atgrp.MemberRole})
 }
+
+// TestLoginRouterEmailWithoutOrg signs in an email whose domain isn't mapped:
+// it goes to Google like any other, and joins nothing by signing in.
+func TestLoginRouterEmailWithoutOrg(t *testing.T) {
+	emailStore, groups, orgDID := newEmailOrg(t)
+	sam := syntax.DID("did:web:sam.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "sam@gmail.com", "", sam))
+	google := &stubProvider{loginID: "sam@gmail.com"}
+	router := &login.Router{
+		Pds: &stubProvider{}, Google: google, EmailStore: emailStore, Groups: groups,
+	}
+	_, _, _, err := router.Authorize(t.Context(), sam)
+	require.NoError(t, err)
+	require.Equal(t, "sam@gmail.com", google.loginHint)
+	require.NoError(t, router.Exchange(t.Context(), sam, url.Values{}, ""))
+	member, err := groups.IsMember(t.Context(), orgDID, sam)
+	require.NoError(t, err)
+	require.False(t, member)
+
+	google.loginID = "mallory@gmail.com"
+	err = router.Exchange(t.Context(), sam, url.Values{}, "")
+	require.ErrorIs(t, err, login.ErrWrongAccount)
+	require.ErrorContains(t, err, "sign in with sam@gmail.com")
+}
+
+// TestLoginRouterRemovedInviteeStaysRemoved signs in someone who was invited
+// by email and then removed: signing in doesn't bring them back.
+func TestLoginRouterRemovedInviteeStaysRemoved(t *testing.T) {
+	emailStore, groups, orgDID := newEmailOrg(t)
+	owner := syntax.DID("did:web:owner.example.com")
+	sam := syntax.DID("did:web:sam.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "sam@gmail.com", "", sam))
+	require.NoError(t, groups.Admit(t.Context(), orgDID, owner))
+	require.NoError(t, groups.Admit(t.Context(), orgDID, sam))
+	require.NoError(t, groups.DeleteMembership(t.Context(), orgDID, sam))
+	router := &login.Router{
+		Google: &stubProvider{loginID: "sam@gmail.com"}, EmailStore: emailStore, Groups: groups,
+	}
+	require.NoError(t, router.Exchange(t.Context(), sam, url.Values{}, ""))
+	member, err := groups.IsMember(t.Context(), orgDID, sam)
+	require.NoError(t, err)
+	require.False(t, member)
+}
+
+func TestLoginRouterPDSWrongAccount(t *testing.T) {
+	router := &login.Router{Pds: &stubProvider{loginID: "did:plc:mallory"}}
+	err := router.Exchange(t.Context(), "did:plc:alice", url.Values{}, "")
+	require.ErrorIs(t, err, login.ErrWrongAccount)
+}
