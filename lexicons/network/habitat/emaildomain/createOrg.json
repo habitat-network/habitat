@@ -4,7 +4,7 @@
     "defs": {
         "main": {
             "type": "procedure",
-            "description": "Create a new org.atgrp group whose members sign in with Google-verified emails. With creatorEmail, that person is its admin at once and invites the others. With domain, anyone with an email there joins by signing in; without creatorEmail, the first to sign in becomes the admin. At least one of the two is required. Does not require authentication.",
+            "description": "Create a new org.atgrp group whose members sign in with Google-verified emails. With creatorEmail, that person is its admin at once and invites the others. With domain, anyone with an email there joins by signing in; without creatorEmail, the first to sign in becomes the admin. At least one of the two is required, and given both, creatorEmail must be at domain. Does not require authentication.",
             "input": {
                 "encoding": "application/json",
                 "schema": {

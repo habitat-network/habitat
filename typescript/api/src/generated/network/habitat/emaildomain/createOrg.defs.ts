@@ -24,7 +24,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"org":/*#__PURE__*/ l.string
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** Create a new org.atgrp group whose members sign in with Google-verified emails. With creatorEmail, that person is its admin at once and invites the others. With domain, anyone with an email there joins by signing in; without creatorEmail, the first to sign in becomes the admin. At least one of the two is required. Does not require authentication. */
+/** Create a new org.atgrp group whose members sign in with Google-verified emails. With creatorEmail, that person is its admin at once and invites the others. With domain, anyone with an email there joins by signing in; without creatorEmail, the first to sign in becomes the admin. At least one of the two is required, and given both, creatorEmail must be at domain. Does not require authentication. */
 const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["HandleTaken","DomainTaken","PublicDomain","InvalidEmail"]);
 
 export { main };

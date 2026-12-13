@@ -226,6 +226,20 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 		require.Equal(t, "InvalidEmail", out.Error)
 	})
 
+	// Otherwise anyone could be admin of an org that a company's staff join
+	// just by signing in.
+	t.Run("refuses a domain other than the creator's", func(t *testing.T) {
+		ts := newTestServer(t, alice)
+		out, code := post(ts, habitat.NetworkHabitatEmaildomainCreateOrgInput{
+			Handle: "acme", CreatorEmail: "mallory@gmail.com", Domain: "acme.com",
+		})
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, "InvalidRequest", out.Error)
+		_, _, ok, err := ts.EmailDomainStore.LookupDomain(t.Context(), "acme.com")
+		require.NoError(t, err)
+		require.False(t, ok)
+	})
+
 	t.Run("a taken handle leaves nothing behind", func(t *testing.T) {
 		ts := newTestServer(t, alice)
 		_, code := create(ts, "acme", "acme.com")

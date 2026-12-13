@@ -36,7 +36,8 @@ type emailOrg struct {
 // CreateEmailDomainOrg implements network.habitat.emaildomain.createOrg. It is
 // unauthenticated: creating an org grants the caller nothing, since only
 // someone completing Google OAuth for creatorEmail, or for an address at the
-// domain, can ever sign in to it.
+// domain, can ever sign in to it. Given both, the creator must be at the
+// domain, or an outsider could be admin of an org its people join.
 func (p *PearServer) CreateEmailDomainOrg(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var input habitat.NetworkHabitatEmaildomainCreateOrgInput
@@ -65,6 +66,12 @@ func (p *PearServer) CreateEmailDomainOrg(w http.ResponseWriter, r *http.Request
 	if input.Domain != "" {
 		domain, ok := p.parseUnclaimedDomain(ctx, w, input.Domain)
 		if !ok {
+			return
+		}
+		if in.creator != "" && in.creator.Domain() != domain {
+			httpx.WriteInvalidRequest(
+				ctx, w, "creatorEmail must be an address at domain", nil,
+			)
 			return
 		}
 		in.domain = domain
