@@ -373,6 +373,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		LLMStore:         ts.LLMStore,
 		PDSForwarding:    ts.PDSForwarding,
 		EmailDomainStore: emailDomainStore,
+		EmailResolver:    habitat_identity.NewEmailResolver(ts.DB, emailDomainStore, ts.Hive),
 		Searcher:         searcher,
 		SearchConfig:     ts.SearchConfig,
 		FedSearch:        fedSearch,

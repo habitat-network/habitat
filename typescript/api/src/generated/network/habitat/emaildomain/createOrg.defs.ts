@@ -14,7 +14,7 @@ export const $params = /*#__PURE__*/ l.params();
 
 export type $Params = l.InferOutput<typeof $params>;
 
-export const $input = /*#__PURE__*/ l.jsonPayload({"handle":/*#__PURE__*/ l.string(),"domain":/*#__PURE__*/ l.string()});
+export const $input = /*#__PURE__*/ l.jsonPayload({"handle":/*#__PURE__*/ l.string(),"domain":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"creatorEmail":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"displayName":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"description":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())});
 
 export type $Input<B = l.BinaryData> = l.InferPayload<typeof $input, B>;
 export type $InputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $input, B>;
@@ -24,8 +24,8 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"org":/*#__PURE__*/ l.string
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** Create a new opensocial-backed org mapped to an email domain. The org starts with no members: the first user to sign in with a Google-verified email at the domain becomes its admin, and later ones become members. Does not require authentication. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["DomainTaken"]);
+/** Create a new org.atgrp group whose members sign in with Google-verified emails. With creatorEmail, that person is its admin at once and invites the others. With domain, anyone with an email there joins by signing in; without creatorEmail, the first to sign in becomes the admin. At least one of the two is required. Does not require authentication. */
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["HandleTaken","DomainTaken","PublicDomain","InvalidEmail"]);
 
 export { main };
 
