@@ -545,3 +545,72 @@ plan-level issues are below. Items marked **decision** need the user.
     commit trailer** twice despite the written rule. The rule has to be
     in each dispatch, not only in the shared rules file, and the
     controller must check every commit before pushing.
+
+## Phase 1, whole-branch review
+
+The review found nothing that lets someone read bridged records the
+source would not allow. It found six things to fix now (146-151, being
+fixed) and a list to schedule before real connectors or search
+indexing.
+
+146. **Listing spaces handed every bridged space's address to any
+    group session**, whatever its scopes, in one unbounded response.
+    The plan closed the group-wide walks in the groups store but not
+    this handler.
+147. **The longer rescue delay was unnecessary.** River already leaves
+    alone a job that is still inside its own timeout, so finding 62's
+    premise was wrong; the override only delayed recovery of every
+    other job and of a crashed connection (finding 71).
+148. **The watchdog did its expensive work before its urgent work.**
+    Per connection it reconciled tuples before revoking former
+    members, under one five-minute deadline, so with a few hundred
+    connections later ones were never checked for staleness.
+149. **A slice that ends in an error or a rate-limit pause lost its
+    failure count and its "partial" mark**, so a later clean slice
+    could end the crawl as complete and sweep items wrongly.
+150. **Role removal and member revocation took locks in opposite
+    orders**; Postgres would abort one of them. All paths must take
+    grant rows first.
+151. **A job that had already lost its lock could still suspend the
+    connection** on a credentials error from a token the new holder
+    had rotated.
+152. **Search needs a gate check at query time before any bridged
+    collection is indexed.** Reader refreshes sit on an in-memory
+    queue; a restart loses them, and nothing redoes them for a
+    suspended connection. More serious than findings 13 and 109 said.
+    **decision: must precede indexing bridge collections**
+153. **Access sync waits behind content jobs for up to two hours.**
+    One lock per connection, and only full crawls slice. Someone
+    removed at the source can keep reading for the length of a prune
+    or incremental crawl. Prune and incremental passes need the same
+    slicing, or access must be able to preempt. This changes the
+    connector contract, so decide before phase 4. **decision**
+154. **Message record keys can collide** for sources with coarse
+    timestamps (1 in 1024 for two messages in the same microsecond);
+    the second message then fails forever.
+155. **`Roles.Holders` reads the ledger, not the memberships**, so it
+    can report someone who lost the role by leaving and rejoining; it
+    also takes a name where its siblings take an id.
+156. **Setting credentials twice in one job can deadlock against
+    itself**, and the design's "refresh the token under the lock"
+    helper does not exist; `Validate` runs read-only so it cannot save
+    a refreshed token.
+157. **The kit accepts relation-based and managed policies it has no
+    ledger for.** It should refuse them until phase 6.
+158. **A failure-rate "partial" can never trip in an access sync**
+    (it needs 20 touched items; access syncs touch none). Connectors
+    must mark partial themselves, and the suite should check it.
+159. **Staleness is measured from creation**, so a connection enabled
+    a day after it was created can be suspended as stale before its
+    first sync.
+160. **Reserving the `bridge-` role prefix freezes any existing group
+    role with that prefix.** Check production data before deploying.
+161. **Kit promises in the design that do not exist yet:** a generic
+    record put for connector-defined collections, logging and metrics
+    handles, reading existing group roles, recording job-level
+    failures. The design should move them to a named phase or drop
+    them.
+162. **Space credentials stay valid for their ten-minute life after a
+    gate closes**, including for listing relations and subscribing.
+    Stated in the design as a limit; phase 2 task 9 shortens it for
+    bridge types.
