@@ -106,3 +106,65 @@ plans. Each entry: what we found, where, and what the plan should say.
     a connector reuses a key with a different space type. Built: refused.
 25. **`Delete` goes through `Lifecycle` and `atgrp.Store`**, not
     `spaces.Store.DeleteSpace`, so policy state is discarded too.
+26. **`NotifySpaceDeleted` fires before the kit's transaction commits.**
+    A `Delete` that then rolls back, or a retry that finishes a deletion
+    and recreates the same space, tells syncers to purge a space that
+    still exists. Notifications from kit writes need to be deferred to
+    after commit.
+27. **Two jobs of one connection can race on `Spaces.Create`** for the
+    same key (access and content both run); the loser gets a duplicate-key
+    error and recovers on retry. The plan's per-connection lock makes this
+    rare, but `Create` should treat the conflict as "already exists".
+28. **The fence must not take locks that invert the group lock order.**
+    The real fence (Task 10) may only read `bridge_connections`.
+
+## From writing the phase 2-7 plans
+
+Decisions the planners had to make that the design does not settle. They
+are built as written below unless changed.
+
+29. **No phase lets an admin create a connection.** The admin XRPC
+    methods and the `bridge.connection` record were homeless; they are in
+    the Slack plan's first task.
+30. **Space credentials are already 10 minutes** for every space
+    (`utils.DefaultSpaceCredentialTTL`). Phase 2 only has to enforce it
+    for bridge types; the design's "stated limit" overstates the work.
+31. **Membership and link changes are caught by a write observer inside
+    the write's transaction.** It does not see remote sync, repo import or
+    whole-space deletes; the watchdog is the backstop.
+32. **The resolver has no connection argument**, so mapping a source
+    account to an email is the connector's job.
+33. **One link per identity; the newest wins.** A second member who signs
+    in to the same source account takes the link over.
+34. **`listSpaces` refuses group sessions and space credentials.**
+35. **A stream gets a read-only kit** and cannot refresh credentials; it
+    only feeds the event inbox.
+36. **Rate-limit pauses are shared across processes; token budgets are
+    not.**
+37. **Slack: the space type never changes** when a channel goes from
+    public to private; only the policy does. An app that asked for one
+    type will not see the other kind.
+38. **"Nobody" keeps the current policy kind** (no grants, or an empty
+    member list) instead of switching to personalspace as the design says.
+39. **Drive uses relationspace for every scope**, not memberspace as the
+    design's table says, so any scope can be a parent. Finding the spaces
+    a member can read through parents is then a recursive query, which
+    breaks the bounded-query promise of `listSpaces`.
+40. **GitHub trusts SAML name ids as emails by default.** Access cadence
+    is 60 minutes for GitHub and Drive, so a revocation with no event can
+    take about 70 minutes.
+41. **A scope that returns 404 is deleted only after two prunes.**
+42. **Notion: undeclared roots are not ingested at all**; claims are
+    written by the host into the group's identity space; an `admin` link
+    cannot replace a proven one.
+43. **Each customer creates their own Slack and GitHub app**, by manual
+    steps.
+44. **Host additions that surfaced only in connector plans:**
+    `KeepSpace`, `CountInSpace`, `KitItems.Keep`, `k.Tx` with a
+    connector-owned table, a webhook-secret setting, a handshake receiver,
+    and a `bridge_space_parents` table. The kit in the design is too
+    small for real connectors by about this much.
+45. **Not planned anywhere:** the admin UI, GitHub file contents, Drive
+    `mirrorPublic` and text extraction from binaries, and role maps.
+46. **No connector can be tested against its real service here.** Every
+    plan lists the behaviours checked only against hand-written fixtures.
