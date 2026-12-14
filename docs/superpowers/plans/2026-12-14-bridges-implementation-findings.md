@@ -730,11 +730,12 @@ where it assumes something different. The plan-level issues:
 
 ## Phase 2, task 4 (link resolver)
 
-196. **Resolving a principal can write (a `domain` link) outside the
-    job's fence.** A job that has lost its lock can still add a
-    group-level link. Harmless (the link is true whoever writes it)
-    but it breaks "a fenced job writes nothing"; closing it means
-    giving the resolver the fence.
+196. **Resolving a principal now writes: it can mint an identity and
+    add a `domain` link, both outside the job's fence.** In phase 1
+    resolving was read-only. A job whose connection was removed could
+    keep minting identities for every address it meets. Resolve must
+    check the fence first (being fixed); the check and the link write
+    still cannot be one transaction.
 197. **Members with personal email identities no longer resolve by
     email.** Phase 1 matched them by address; now only a link
     resolves them, and nothing in phase 2 writes a link for a personal
@@ -745,3 +746,10 @@ where it assumes something different. The plan-level issues:
 199. **The plan and its notes disagreed on what makes an email
     mintable.** Both checks are applied: the domain is mapped to this
     group, and the identity is provisioned under this group.
+200. **A sign-in's `oidc` link can be overwritten by a `domain` link**
+    if the resolver looks the address up just before the sign-in lands
+    (same member, weaker method). Needs put-if-absent before admin
+    links exist (phase 7), which can name a different member.
+201. **An address under a domain that has since been unmapped from the
+    group no longer resolves** without a link, even for an identity
+    the group provisioned.
