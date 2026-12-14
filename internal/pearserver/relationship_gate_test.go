@@ -39,6 +39,12 @@ func (g *relationGate) Closed(_ context.Context, space habitat_syntax.SpaceURI) 
 	return g.shut[space], nil
 }
 
+func (g *relationGate) PublicReaders(
+	context.Context, habitat_syntax.SpaceURI,
+) ([]string, bool, error) {
+	return nil, false, nil
+}
+
 func (g *relationGate) BlockedAmong(
 	_ context.Context, space habitat_syntax.SpaceURI, users []syntax.DID,
 ) (map[syntax.DID]bool, error) {

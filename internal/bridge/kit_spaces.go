@@ -82,7 +82,7 @@ func (s *KitSpaces) Create(
 		info.Name = key
 	}
 	uri := habitat_syntax.ConstructSpaceURI(k.conn.Group, spaceType, SpaceKey(k.conn.ID, key))
-	err = k.write(ctx, func(tx *gorm.DB) error {
+	err = k.writeReaders(ctx, func(tx *gorm.DB, changed *readerChanges) error {
 		row, found, err := ownedSpace(ctx, tx, "connection = ? AND key = ?", k.conn.ID, key)
 		if err != nil {
 			return err
@@ -117,7 +117,11 @@ func (s *KitSpaces) Create(
 			return err
 		}
 		if exists {
-			err = s.applyPolicy(ctx, tx, uri, policy)
+			var applied bool
+			applied, err = s.applyPolicy(ctx, tx, uri, policy)
+			if applied {
+				changed.space(uri)
+			}
 		} else {
 			err = s.createSpace(ctx, tx, uri, policy)
 		}
@@ -151,12 +155,16 @@ func (s *KitSpaces) SetPolicy(
 		return err
 	}
 	k := s.k
-	err = k.write(ctx, func(tx *gorm.DB) error {
+	err = k.writeReaders(ctx, func(tx *gorm.DB, changed *readerChanges) error {
 		if _, err := s.owned(ctx, tx, space); err != nil {
 			return err
 		}
-		if err := s.applyPolicy(ctx, tx, space, policy); err != nil {
+		applied, err := s.applyPolicy(ctx, tx, space, policy)
+		if err != nil {
 			return err
+		}
+		if applied {
+			changed.space(space)
 		}
 		return tx.Model(&Space{}).
 			Where("connection = ? AND space = ?", k.conn.ID, space).
@@ -278,30 +286,30 @@ func (s *KitSpaces) createSpace(
 }
 
 // applyPolicy replaces the policy of an existing space, unless it is the
-// policy already stored.
+// policy already stored, and reports whether it replaced it.
 func (s *KitSpaces) applyPolicy(
 	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI, policy spaces.Policy,
-) error {
+) (bool, error) {
 	deps := s.k.deps
 	old, err := deps.Spaces.WithTx(tx).GetSpacePolicy(ctx, uri)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if (old.Type == spaces.PolicyAtgrp) != (policy.Type == spaces.PolicyAtgrp) {
-		return fmt.Errorf("%w: %s to %s", ErrPolicyKindChange, old.Type, policy.Type)
+		return false, fmt.Errorf("%w: %s to %s", ErrPolicyKindChange, old.Type, policy.Type)
 	}
 	if samePolicy(old, policy) {
-		return nil
+		return false, nil
 	}
 	if policy.Type == spaces.PolicyAtgrp {
-		return deps.Groups.WithTx(tx).SetSpacePolicy(ctx, uri, policy)
+		return true, deps.Groups.WithTx(tx).SetSpacePolicy(ctx, uri, policy)
 	}
 	if old.Type != policy.Type {
 		if err := s.revokeMemberGrants(ctx, tx, uri); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return deps.Lifecycle.WithTx(tx).SetPolicy(ctx, uri, policy)
+	return true, deps.Lifecycle.WithTx(tx).SetPolicy(ctx, uri, policy)
 }
 
 // samePolicy reports whether a and b encode to the same policy object.

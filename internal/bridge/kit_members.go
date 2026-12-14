@@ -119,7 +119,7 @@ func (m *KitMembers) Remove(ctx context.Context, members []Member) error {
 // ledger saying "granted" for access already gone.
 func (m *KitMembers) RemoveDIDs(ctx context.Context, dids []syntax.DID) error {
 	k := m.k
-	err := k.write(ctx, func(tx *gorm.DB) error {
+	err := k.writeReaders(ctx, func(tx *gorm.DB, changed *readerChanges) error {
 		if err := m.check(ctx, tx); err != nil {
 			return err
 		}
@@ -133,6 +133,7 @@ func (m *KitMembers) RemoveDIDs(ctx context.Context, dids []syntax.DID) error {
 		if err := k.deps.Members(tx).RemoveMembers(ctx, m.space, held); err != nil {
 			return fmt.Errorf("remove from member list: %w", err)
 		}
+		changed.space(m.space)
 		return tx.Where("connection = ? AND target = ? AND kind = ? AND member IN ?",
 			k.conn.ID, string(m.space), GrantKindMember, held).Delete(&Grant{}).Error
 	})

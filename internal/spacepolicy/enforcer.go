@@ -166,7 +166,10 @@ func (e *Enforcer) Ungated(
 
 // Readers returns who may read space: its policy's audience plus the
 // authority, which 0016 always admits. When a [Gate] reports the space closed,
-// only the authority is returned.
+// only the authority is returned. When the gate narrows public read
+// ([Gate.PublicReaders]), a public audience is reported as the roles the gate
+// admits in its place: the readers search indexes must never be wider than
+// those [Enforcer.Authorize] admits.
 func (e *Enforcer) Readers(ctx context.Context, space habitat_syntax.SpaceURI) (Audience, error) {
 	cfg, err := e.Config(ctx, space)
 	if err != nil {
@@ -191,6 +194,20 @@ func (e *Enforcer) Readers(ctx context.Context, space habitat_syntax.SpaceURI) (
 		audience.Users, err = e.Ungated(ctx, space, audience.Users)
 		if err != nil {
 			return Audience{}, err
+		}
+		if audience.Public {
+			roles, narrowed, err := e.gate.PublicReaders(ctx, space)
+			if err != nil {
+				return Audience{}, fmt.Errorf("check gate: %w", err)
+			}
+			if narrowed {
+				audience.Public = false
+				for _, role := range roles {
+					if !slices.Contains(audience.Roles, role) {
+						audience.Roles = append(audience.Roles, role)
+					}
+				}
+			}
 		}
 	}
 	if !slices.Contains(audience.Users, space.SpaceAuthority()) {

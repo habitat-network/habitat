@@ -25,6 +25,16 @@ type Gate interface {
 	BlockedAmong(
 		ctx context.Context, space habitat_syntax.SpaceURI, users []syntax.DID,
 	) (map[syntax.DID]bool, error)
+	// PublicReaders says what a policy letting anyone read space means under
+	// the gate. When the gate admits only some people whatever the policy
+	// says, narrowed is true and roles are roles of the space's authority, an
+	// org.atgrp group, whose holders stand for "anyone": [Enforcer.Readers]
+	// then reports them in place of a public audience. They may name fewer
+	// people than the gate admits, never more. When the gate does not narrow
+	// public read on space, narrowed is false.
+	PublicReaders(
+		ctx context.Context, space habitat_syntax.SpaceURI,
+	) (roles []string, narrowed bool, err error)
 }
 
 // WithGate returns e with g set. A nil g removes the gate.

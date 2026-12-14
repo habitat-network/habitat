@@ -83,10 +83,11 @@ func (r *KitRoles) Assign(ctx context.Context, m Member, roleID string) error {
 // It works for someone who has left the group, and for one who does not hold it.
 func (r *KitRoles) Unassign(ctx context.Context, did syntax.DID, roleID string) error {
 	k := r.k
-	err := k.write(ctx, func(tx *gorm.DB) error {
+	err := k.writeReaders(ctx, func(tx *gorm.DB, changed *readerChanges) error {
 		if err := r.owned(ctx, tx, roleID); err != nil {
 			return err
 		}
+		changed.everySpace()
 		err := k.deps.Groups.WithTx(tx).RemoveMemberRole(ctx, k.conn.Group, did, roleID)
 		if err != nil {
 			return err
@@ -104,10 +105,11 @@ func (r *KitRoles) Unassign(ctx context.Context, did syntax.DID, roleID string) 
 // holds it.
 func (r *KitRoles) Delete(ctx context.Context, roleID string) error {
 	k := r.k
-	err := k.write(ctx, func(tx *gorm.DB) error {
+	err := k.writeReaders(ctx, func(tx *gorm.DB, changed *readerChanges) error {
 		if err := r.owned(ctx, tx, roleID); err != nil {
 			return err
 		}
+		changed.everySpace()
 		err := k.deps.Groups.WithTx(tx).DeleteRole(ctx, k.conn.Group, roleID)
 		if err != nil {
 			return err

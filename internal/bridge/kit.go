@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -70,10 +71,12 @@ type Deps struct {
 	// [encrypt.EncryptCBOR]: 32 bytes, pear's credential key.
 	SecretKey []byte
 	// ReadersChanged, when set, is told of every bridged space whose readers
-	// the host changed with no write to the space: suspending or resuming a
-	// connection, and revoking a former member's grants. pear's search
-	// indexer keeps its own copy of each space's readers and recomputes it
-	// only when told. Nil tells nobody.
+	// the host or a kit call narrowed with no relationship record written:
+	// suspending or resuming a connection, revoking a former member's
+	// grants, and the kit's Members.Remove, Roles.Unassign and Delete, and
+	// a policy change by Spaces.SetPolicy or Create. pear's search indexer
+	// keeps its own copy of each space's readers and recomputes it only when
+	// told. Nil tells nobody.
 	ReadersChanged ReadersNotifier
 	// Relations lists the relationship tuples of a space, so the watchdog can
 	// find tuples no grant in the ledger accounts for. perms.Store
@@ -175,18 +178,62 @@ func (k *Kit) Group() syntax.DID { return k.conn.Group }
 // bound to tx) is announced only once the transaction commits, so a write
 // that is fenced or rolls back announces nothing.
 func (k *Kit) write(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	return k.writeReaders(ctx, func(tx *gorm.DB, _ *readerChanges) error { return fn(tx) })
+}
+
+// writeReaders is [Kit.write] for a call that may narrow who may read: fn
+// notes in changed the spaces whose readers it changed, and once the
+// transaction commits, alongside the space stores' held notifications,
+// deps.ReadersChanged is told of each. Search recomputes a space's readers
+// only when told, so a removed reader would otherwise stay searchable.
+func (k *Kit) writeReaders(
+	ctx context.Context, fn func(tx *gorm.DB, changed *readerChanges) error,
+) error {
 	var end func(context.Context, bool)
+	changed := &readerChanges{}
 	err := k.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		end = k.deps.Spaces.DeferNotifications(tx)
 		if err := k.fence.Check(ctx, tx); err != nil {
 			return err
 		}
-		return fn(tx)
+		return fn(tx, changed)
 	})
 	if end != nil {
 		end(ctx, err == nil)
 	}
+	if err == nil {
+		changed.tell(ctx, k.deps, k.conn.ID)
+	}
 	return err
+}
+
+// readerChanges are the spaces a kit write changed the readers of.
+type readerChanges struct {
+	spaces []habitat_syntax.SpaceURI
+	// all: every space of the connection, as for a role, which any of them
+	// may grant.
+	all bool
+}
+
+func (c *readerChanges) space(uri habitat_syntax.SpaceURI) {
+	if !slices.Contains(c.spaces, uri) {
+		c.spaces = append(c.spaces, uri)
+	}
+}
+
+func (c *readerChanges) everySpace() { c.all = true }
+
+// tell tells deps.ReadersChanged of the changed spaces.
+func (c *readerChanges) tell(ctx context.Context, deps Deps, conn ConnectionID) {
+	switch {
+	case deps.ReadersChanged == nil:
+	case c.all:
+		deps.readersChanged(ctx, conn)
+	default:
+		for _, uri := range c.spaces {
+			deps.ReadersChanged.NotifyReadersChanged(ctx, uri)
+		}
+	}
 }
 
 // Settings are a connection's settings.

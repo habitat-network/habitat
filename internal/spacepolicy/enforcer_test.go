@@ -58,21 +58,25 @@ type allowConfig struct {
 	typ   syntax.NSID
 	allow map[spacepolicy.Action]bool
 	seen  *[]spacepolicy.Request
+	// public: anyone reads.
+	public bool
 }
 
 func (p allowPolicy) Type() syntax.NSID { return p.typ }
 
 func (p allowPolicy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
 	var body struct {
-		Allow []spacepolicy.Action `json:"allow"`
+		Allow  []spacepolicy.Action `json:"allow"`
+		Public bool                 `json:"public"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
 	}
 	cfg := allowConfig{
-		typ:   p.typ,
-		allow: map[spacepolicy.Action]bool{},
-		seen:  &[]spacepolicy.Request{},
+		typ:    p.typ,
+		allow:  map[spacepolicy.Action]bool{},
+		seen:   &[]spacepolicy.Request{},
+		public: body.Public,
 	}
 	for _, a := range body.Allow {
 		cfg.allow[a] = true
@@ -86,7 +90,7 @@ func (c allowConfig) Readers(
 	context.Context,
 	habitat_syntax.SpaceURI,
 ) (spacepolicy.Audience, error) {
-	return spacepolicy.Audience{Users: []syntax.DID{"did:plc:reader"}}, nil
+	return spacepolicy.Audience{Public: c.public, Users: []syntax.DID{"did:plc:reader"}}, nil
 }
 
 func (c allowConfig) MarshalJSON() ([]byte, error) {
@@ -296,6 +300,15 @@ type fakeGate struct {
 	blockedCalls int
 	// amongCalls counts BlockedAmong calls.
 	amongCalls int
+	// publicRoles, when set, are the roles the gate admits in place of the
+	// public.
+	publicRoles []string
+}
+
+func (g *fakeGate) PublicReaders(
+	context.Context, habitat_syntax.SpaceURI,
+) ([]string, bool, error) {
+	return g.publicRoles, g.publicRoles != nil, g.err
 }
 
 func (g *fakeGate) Blocked(
@@ -441,5 +454,25 @@ func TestGated(t *testing.T) {
 	require.Equal(t, []syntax.DID{alice}, kept)
 
 	_, err = gatedEnforcer(t, &fakeGate{err: errors.New("boom")}).Gated(ctx, space, alice)
+	require.Error(t, err, "a gate error fails closed")
+}
+
+func TestReadersNarrowsThePublicToTheRolesTheGateAdmits(t *testing.T) {
+	src := fakeSource{raw: map[habitat_syntax.SpaceURI]json.RawMessage{
+		space: json.RawMessage(`{"$type":"com.example.test.policy","public":true}`),
+	}}
+	a, err := newEnforcer(t, src).WithGate(&fakeGate{}).Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.True(t, a.Public, "a gate that does not narrow leaves the public")
+
+	g := &fakeGate{publicRoles: []string{"member"}}
+	a, err = newEnforcer(t, src).WithGate(g).Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{
+		Users: []syntax.DID{"did:plc:reader", authority}, Roles: []string{"member"},
+	}, a)
+
+	_, err = newEnforcer(t, src).WithGate(&fakeGate{err: errors.New("boom")}).
+		Readers(t.Context(), space)
 	require.Error(t, err, "a gate error fails closed")
 }

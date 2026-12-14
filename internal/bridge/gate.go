@@ -7,6 +7,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -114,6 +115,20 @@ func (g *gate) Closed(ctx context.Context, space habitat_syntax.SpaceURI) (bool,
 		return false, err
 	}
 	return shut(sp, conn), nil
+}
+
+// PublicReaders implements [spacepolicy.Gate]: on a bridged space, "anyone"
+// means every member of the group, which the group's member role stands for,
+// as it does in the group's own spaces. A member who has lost the member role
+// is left out (narrower, never wider), and search follows membership live,
+// since it matches a reader's current roles in their current groups.
+func (g *gate) PublicReaders(
+	_ context.Context, space habitat_syntax.SpaceURI,
+) ([]string, bool, error) {
+	if !habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		return nil, false, nil
+	}
+	return []string{atgrp.MemberRole}, true, nil
 }
 
 // shut reports whether the kill switch is on for sp: the space or its

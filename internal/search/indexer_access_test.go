@@ -27,6 +27,12 @@ func (g *switchGate) Closed(context.Context, habitat_syntax.SpaceURI) (bool, err
 	return g.shut.Load(), nil
 }
 
+func (g *switchGate) PublicReaders(
+	context.Context, habitat_syntax.SpaceURI,
+) ([]string, bool, error) {
+	return nil, false, nil
+}
+
 func (g *switchGate) BlockedAmong(
 	_ context.Context, _ habitat_syntax.SpaceURI, users []syntax.DID,
 ) (map[syntax.DID]bool, error) {
