@@ -15,6 +15,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	habitat_api "github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -326,10 +327,13 @@ func (s *KitSpaces) revokeMemberGrants(
 	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI,
 ) error {
 	k := s.k
-	grants := tx.Where("connection = ? AND target = ? AND kind = ?",
-		k.conn.ID, string(uri), GrantKindMember)
+	// Grant rows first: see the lock order at [Store.RevokeMemberGrants].
 	var dids []syntax.DID
-	if err := grants.Model(&Grant{}).Pluck("member", &dids).Error; err != nil {
+	err := tx.Model(&Grant{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("connection = ? AND target = ? AND kind = ?",
+			k.conn.ID, string(uri), GrantKindMember).
+		Pluck("member", &dids).Error
+	if err != nil {
 		return fmt.Errorf("list grants: %w", err)
 	}
 	if len(dids) == 0 {
@@ -350,6 +354,11 @@ func (s *KitSpaces) removeSpace(
 	uri habitat_syntax.SpaceURI,
 ) error {
 	k := s.k
+	// Grant rows first: see the lock order at [Store.RevokeMemberGrants].
+	if err := tx.Where("connection = ? AND target = ?", k.conn.ID, string(uri)).
+		Delete(&Grant{}).Error; err != nil {
+		return fmt.Errorf("delete grants: %w", err)
+	}
 	store := k.deps.Spaces.WithTx(tx)
 	exists, err := store.CheckSpaceExists(ctx, uri)
 	if err != nil {
@@ -368,10 +377,6 @@ func (s *KitSpaces) removeSpace(
 		if err != nil {
 			return err
 		}
-	}
-	if err := tx.Where("connection = ? AND target = ?", k.conn.ID, string(uri)).
-		Delete(&Grant{}).Error; err != nil {
-		return fmt.Errorf("delete grants: %w", err)
 	}
 	if err := tx.Where("connection = ? AND space = ?", k.conn.ID, uri).
 		Delete(&Item{}).Error; err != nil {

@@ -84,16 +84,17 @@ func (r *KitRoles) Assign(ctx context.Context, m Member, roleID string) error {
 func (r *KitRoles) Unassign(ctx context.Context, did syntax.DID, roleID string) error {
 	k := r.k
 	err := k.writeReaders(ctx, func(tx *gorm.DB, changed *readerChanges) error {
+		// Grant rows first: see the lock order at [Store.RevokeMemberGrants].
+		err := tx.Where("connection = ? AND target = ? AND member = ? AND kind = ?",
+			k.conn.ID, roleID, did, GrantKindRole).Delete(&Grant{}).Error
+		if err != nil {
+			return err
+		}
 		if err := r.owned(ctx, tx, roleID); err != nil {
 			return err
 		}
 		changed.everySpace()
-		err := k.deps.Groups.WithTx(tx).RemoveMemberRole(ctx, k.conn.Group, did, roleID)
-		if err != nil {
-			return err
-		}
-		return tx.Where("connection = ? AND target = ? AND member = ? AND kind = ?",
-			k.conn.ID, roleID, did, GrantKindRole).Delete(&Grant{}).Error
+		return k.deps.Groups.WithTx(tx).RemoveMemberRole(ctx, k.conn.Group, did, roleID)
 	})
 	if err != nil {
 		return fmt.Errorf("unassign role: %w", err)
@@ -106,17 +107,17 @@ func (r *KitRoles) Unassign(ctx context.Context, did syntax.DID, roleID string) 
 func (r *KitRoles) Delete(ctx context.Context, roleID string) error {
 	k := r.k
 	err := k.writeReaders(ctx, func(tx *gorm.DB, changed *readerChanges) error {
+		// Grant rows first: see the lock order at [Store.RevokeMemberGrants].
+		err := tx.Where("connection = ? AND target = ? AND kind = ?",
+			k.conn.ID, roleID, GrantKindRole).Delete(&Grant{}).Error
+		if err != nil {
+			return err
+		}
 		if err := r.owned(ctx, tx, roleID); err != nil {
 			return err
 		}
 		changed.everySpace()
-		err := k.deps.Groups.WithTx(tx).DeleteRole(ctx, k.conn.Group, roleID)
-		if err != nil {
-			return err
-		}
-		err = tx.Where("connection = ? AND target = ? AND kind = ?",
-			k.conn.ID, roleID, GrantKindRole).Delete(&Grant{}).Error
-		if err != nil {
+		if err := k.deps.Groups.WithTx(tx).DeleteRole(ctx, k.conn.Group, roleID); err != nil {
 			return err
 		}
 		return tx.Where("connection = ? AND role_id = ?", k.conn.ID, roleID).

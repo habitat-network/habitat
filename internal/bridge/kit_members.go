@@ -257,6 +257,14 @@ func (k *Kit) currentMembers(
 // someone who is no longer in the group, and is idempotent. It needs no
 // fence: it is the host's. Each grant is revoked in its own transaction, the
 // access first and its row with it, so a failure leaves rows for a retry.
+//
+// Lock order: every path that changes a grant's access takes the
+// bridge_grants rows it changes (locking or deleting them) before the
+// group's membership lock or a space's repo lock. This function locks the
+// grant row, then removes the access; Roles.Unassign and Roles.Delete, and
+// a space's removal or kind change, delete or lock their grant rows first
+// likewise.
+// A path that took the group or repo lock first could deadlock with it.
 func (s *Store) RevokeMemberGrants(ctx context.Context, deps Deps, group, member syntax.DID) error {
 	grants, err := s.GrantsForMember(ctx, group, member)
 	if err != nil {
