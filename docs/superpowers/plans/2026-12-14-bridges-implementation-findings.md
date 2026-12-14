@@ -244,3 +244,27 @@ are built as written below unless changed.
     `removed`.
 66. **Reconciling stale OpenFGA tuples in the watchdog is not built**
     (finding 20 still open).
+67. **"Partial run" must be judged over the whole generation, not one
+    job run.** The kit counts touches and failures in memory per job
+    run, so with ten-minute slices only the last slice counts. A crawl
+    whose first slice failed a third of its items would still sweep
+    them. The plan must keep the counts with the generation (in
+    `bridge_state`, or from `bridge_failures` rows written during it).
+68. **Suspend and resume must not overwrite `removed`.** A job still
+    running when a connection is removed can get a credentials error
+    and re-mark the connection `credentials`; teardown then does
+    nothing and the connection can be resumed. Both writes need the
+    same condition `Enable` already has.
+69. **A cancelled teardown is never retried.** Nothing re-inserts
+    `bridge_teardown` once it is cancelled or runs out of attempts. The
+    schedule should re-insert it for every connection marked removed.
+70. **The heartbeat gives up on the first database error**, after which
+    a healthy crawl is fenced and cancelled. It should stop only when
+    the lock is really lost.
+71. **The longer rescue delay applies to every job in pear**, not just
+    bridge jobs, because River has one setting per client. A crashed
+    notify or repo-update job would wait about three hours instead of
+    one. A separate River client for bridges avoids this.
+72. **Identity changes that arrive while a connection is suspended are
+    dropped** and not replayed on resume. Resume should re-run the
+    access pass (it may already, through the stale path; unchecked).
