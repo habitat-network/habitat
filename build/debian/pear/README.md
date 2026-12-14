@@ -139,6 +139,8 @@ pear.example.com {
 }
 ```
 
+Every organization and member pear hosts also gets an identity on a subdomain of `HABITAT_DOMAIN` (or of `HABITAT_HIVE_DOMAIN`, if you set it): `did:web:<id>.pear.example.com` for the DID document, and `<org>.pear.example.com` or `<member>-<org>.pear.example.com` for the handle. For other AT Protocol services to resolve them, point a wildcard DNS record (`*.pear.example.com`) at the same proxy and have it serve a wildcard certificate for that name. All of these are exactly one label below the domain, so a single wildcard certificate covers them.
+
 ## Building from source
 
 Build from a release tag rather than an arbitrary commit, so the source matches a published image:

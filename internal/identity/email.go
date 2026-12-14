@@ -20,16 +20,19 @@ import (
 )
 
 const (
+	// collisionSuffixLen is the length of the random suffix a derived handle
+	// prefix gets when the plain one is taken.
+	collisionSuffixLen = 8
 	// handlePrefixMaxLen leaves room within hive's 50-char handle prefix
-	// limit for an 8-char collision suffix.
-	handlePrefixMaxLen = 42
+	// limit for the collision suffix.
+	handlePrefixMaxLen = 50 - collisionSuffixLen
 	// mintAttempts bounds retries when a generated handle is already taken.
 	mintAttempts = 5
 )
 
 // personalDomains are the public email providers whose addresses get an
 // identity of their own, belonging to no org, mapped to the label their
-// handles are minted under: alice@gmail.com is "alice.gmail.<memberDomain>".
+// handles are minted under: alice@gmail.com is "alice-gmail.<memberDomain>".
 // Only providers whose addresses sign in with Google belong here (see
 // emaildomain.Store.GetLoginMethod).
 var personalDomains = map[string]string{
@@ -152,7 +155,7 @@ func (r *EmailResolver) namespace(
 		return "", "", fmt.Errorf("lookup org identity: %w", err)
 	}
 	// Org handles are a single label minted as "<label>.<memberDomain>";
-	// members are minted beneath it, e.g. "alice.acme.<memberDomain>".
+	// members are minted beside it, e.g. "alice-acme.<memberDomain>".
 	label, _, _ := strings.Cut(orgIdent.Handle.String(), ".")
 	return orgDID, label, nil
 }
@@ -201,7 +204,16 @@ func mintMemberIdentity(
 	email emaildomain.Email,
 	orgLabel string,
 ) (*identity.Identity, error) {
-	base := handlePrefix(email.LocalPart())
+	// The member's whole label, "<prefix>-<org>", has to fit in a DNS label
+	// even after a collision suffix.
+	room := hive.MaxLabelLen - len(hive.MemberLabel("", orgLabel)) - collisionSuffixLen
+	if room < 1 {
+		return nil, fmt.Errorf(
+			"mint member identity for %s: org handle %q leaves no room for a member's name",
+			email, orgLabel,
+		)
+	}
+	base := handlePrefix(email.LocalPart(), min(room, handlePrefixMaxLen))
 	candidate := base
 	for range mintAttempts {
 		ident, err := h.MintIdentity(ctx, candidate, orgLabel)
@@ -211,7 +223,7 @@ func mintMemberIdentity(
 		if !errors.Is(err, hive.ErrNotCreated) {
 			return nil, fmt.Errorf("mint member identity: %w", err)
 		}
-		suffix := make([]byte, 4)
+		suffix := make([]byte, collisionSuffixLen/2)
 		if _, err := rand.Read(suffix); err != nil {
 			return nil, fmt.Errorf("generate handle suffix: %w", err)
 		}
@@ -226,14 +238,14 @@ func mintMemberIdentity(
 
 // handlePrefix keeps only the characters hive allows in a handle prefix
 // ([a-z0-9], since email is already lowercased), falling back to "member"
-// when none remain.
-func handlePrefix(localPart string) string {
+// when none remain, and at most maxLen of them.
+func handlePrefix(localPart string, maxLen int) string {
 	var b strings.Builder
 	for _, c := range localPart {
 		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
 			b.WriteRune(c)
 		}
-		if b.Len() == handlePrefixMaxLen {
+		if b.Len() == maxLen {
 			break
 		}
 	}

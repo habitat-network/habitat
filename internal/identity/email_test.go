@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -126,7 +127,7 @@ func TestEmailResolverMintsWithoutOrgMembership(t *testing.T) {
 	f := newEmailFixture(t)
 	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("alice.acme.example.com"), ident.Handle)
+	require.Equal(t, syntax.Handle("alice-acme.example.com"), ident.Handle)
 
 	member, err := f.groups.IsMember(t.Context(), f.org, ident.DID)
 	require.NoError(t, err)
@@ -182,7 +183,7 @@ func TestEmailResolverPersonalEmail(t *testing.T) {
 	f := newEmailFixture(t)
 	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@gmail.com")
 	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("alice.gmail.example.com"), ident.Handle)
+	require.Equal(t, syntax.Handle("alice-gmail.example.com"), ident.Handle)
 
 	did, ok, err := f.emailStore.GetDID(t.Context(), "alice@gmail.com")
 	require.NoError(t, err)
@@ -235,7 +236,7 @@ func TestEmailResolverInboxFailureMintsNothing(t *testing.T) {
 	f.inboxes.err = nil
 	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@gmail.com")
 	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("alice.gmail.example.com"), ident.Handle)
+	require.Equal(t, syntax.Handle("alice-gmail.example.com"), ident.Handle)
 }
 
 func TestEmailResolverHandleCollision(t *testing.T) {
@@ -246,7 +247,7 @@ func TestEmailResolverHandleCollision(t *testing.T) {
 	other, err := f.resolver.ResolveEmailIdentity(t.Context(), "a.lice@acme.com")
 	require.NoError(t, err)
 	require.NotEqual(t, alice.DID, other.DID)
-	require.Regexp(t, `^alice[0-9a-f]{8}\.acme\.example\.com$`, other.Handle.String())
+	require.Regexp(t, `^alice[0-9a-f]{8}-acme\.example\.com$`, other.Handle.String())
 }
 
 func TestEmailResolverConcurrentSameEmail(t *testing.T) {
@@ -297,7 +298,7 @@ func TestResolveIdentityEmail(t *testing.T) {
 		&out,
 	)
 	require.Equal(t, http.StatusOK, code)
-	require.Equal(t, "alice.acme.example.com", out.Handle)
+	require.Equal(t, "alice-acme.example.com", out.Handle)
 	// Resolving the identity alone must not enroll it in the org.
 	member, err := f.groups.IsMember(t.Context(), f.org, syntax.DID(out.Did))
 	require.NoError(t, err)
@@ -343,4 +344,26 @@ func TestResolveIdentityEmailDisabled(t *testing.T) {
 	_, ok, err := f.emailStore.GetDID(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+// A member's handle is one DNS label, "<name>-<org>", so the name derived
+// from a long email is cut to what the org's handle leaves, with room for the
+// suffix a second member of the same name gets.
+func TestMintMemberIdentityFitsLabel(t *testing.T) {
+	f := newEmailFixture(t)
+	org := strings.Repeat("o", 32)
+	email, err := emaildomain.ParseEmail(strings.Repeat("a", 60) + "@acme.com")
+	require.NoError(t, err)
+
+	first, err := mintMemberIdentity(t.Context(), f.hive, email, org)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("a", 22)+"-"+org+".example.com", first.Handle.String())
+
+	second, err := mintMemberIdentity(t.Context(), f.hive, email, org)
+	require.NoError(t, err)
+	label, _, _ := strings.Cut(second.Handle.String(), ".")
+	require.Len(t, label, hive.MaxLabelLen)
+
+	_, err = mintMemberIdentity(t.Context(), f.hive, email, strings.Repeat("o", 60))
+	require.Error(t, err)
 }

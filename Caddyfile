@@ -29,7 +29,6 @@ app.local.habitat.network:{$HABITAT_DEV_PORT} {
 	}
 }
 
-*.*.pear.local.habitat.network:{$HABITAT_DEV_PORT},
 *.pear.local.habitat.network:{$HABITAT_DEV_PORT},
 pear.local.habitat.network:{$HABITAT_DEV_PORT} {
 	reverse_proxy pear:8000

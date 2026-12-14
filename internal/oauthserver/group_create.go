@@ -61,7 +61,7 @@ var (
 	}
 	errHandleInvalid = &formError{
 		Field:   "handle",
-		Message: "Use letters, digits and dashes only, starting with a letter or digit.",
+		Message: "Use up to 32 letters and digits only.",
 	}
 )
 
@@ -328,9 +328,10 @@ func (o *OAuthServer) signInHintFor(
 }
 
 // validGroupHandle is the group handle CreateGroup takes: one lowercase
-// label, which hive puts under its domain.
+// label, which hive puts under its domain. It has no hyphen, which is what
+// joins a member's name to its group's in the member's handle.
 func validGroupHandle(handle string) bool {
-	if handle == "" || strings.Contains(handle, ".") {
+	if handle == "" || strings.ContainsAny(handle, ".-") {
 		return false
 	}
 	_, err := syntax.ParseHandle(handle + ".example")
