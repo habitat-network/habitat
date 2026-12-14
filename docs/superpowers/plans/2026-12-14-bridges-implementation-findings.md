@@ -454,3 +454,10 @@ plan-level issues are below. Items marked **decision** need the user.
     (main added its own `Lifecycle.WithTx`), so CI and the integration
     test did not run after the sixth task. Long-running branches need
     main merged at every task boundary.
+126. **A partial full crawl must end its generation.** The plan kept the
+    generation open after a partial crawl so the next one could resume,
+    but the failure count was reset, so the resumed crawl could finish
+    "clean" and sweep items the partial attempt never reached. A
+    partial end now closes the generation without sweeping and clears
+    the crawl's checkpoints; the next crawl starts over. Resuming is
+    only for slices of one attempt.
