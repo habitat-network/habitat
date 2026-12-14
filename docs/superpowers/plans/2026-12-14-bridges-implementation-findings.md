@@ -512,3 +512,19 @@ plan-level issues are below. Items marked **decision** need the user.
     validate both.
 138. **Generated types for nested objects are untyped maps**, so later
     tasks need their own structs for a link's identity and attestation.
+
+## Phase 2, task 2 (identity space)
+
+139. **Importing a space bypasses "the host creates this type".** The
+    space import handler creates whatever type the import names; a
+    user could import an identity space (or a bridge-type space) under
+    their own DID. Every "only the host creates this" rule needs the
+    import path listed next to the create path.
+140. **Role checks must also be closed for the identity space.** The
+    group's own service token holds implicit owner on the group's
+    spaces and could write relations on the identity space. The plan
+    listed record, policy and space writes but not relations.
+141. **The groups store's batch-write entry had no space-type guard at
+    all** before this task; it now refuses the identity type, but a
+    direct call on a bridge type is still accepted there (only the
+    callers refuse it).
