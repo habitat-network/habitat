@@ -34,7 +34,6 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
-	"github.com/habitat-network/habitat/internal/spacestream"
 )
 
 // App holds pear's stores and services.
@@ -105,11 +104,8 @@ type App struct {
 	// FedSearch searches Habitat records and members' connected apps
 	// together.
 	FedSearch *fedsearch.Service
-	// SpaceEvents wakes network.habitat.space.subscribe streams; SpacesStore
-	// notifies it of every write.
-	SpaceEvents *spacestream.Broadcaster
 	// RemoteSync fetches external writers' records from their PDSes, in the
-	// jobs SpacesStore queues when they notifyRepoUpdate, so SpaceEvents'
+	// jobs SpacesStore queues when they notifyRepoUpdate, so subscribe
 	// streams carry them.
 	RemoteSync *remotesync.Syncer
 	// Jobs holds pear's durable background jobs, in its database.
@@ -156,7 +152,6 @@ func New(
 	searcher *search.Searcher,
 	searchConfigStore *searchconfig.Store,
 	fedSearch *fedsearch.Service,
-	spaceEvents *spacestream.Broadcaster,
 	remoteSync *remotesync.Syncer,
 	jobQueue *jobs.Queue,
 ) *App {
@@ -199,7 +194,6 @@ func New(
 		Searcher:              searcher,
 		SearchConfig:          searchConfigStore,
 		FedSearch:             fedSearch,
-		SpaceEvents:           spaceEvents,
 		RemoteSync:            remoteSync,
 		Jobs:                  jobQueue,
 	}

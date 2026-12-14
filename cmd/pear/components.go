@@ -51,7 +51,6 @@ import (
 	"github.com/habitat-network/habitat/internal/repoupdate"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
-	"github.com/habitat-network/habitat/internal/spacestream"
 )
 
 // searchIndexName names the Meilisearch index of space records; their
@@ -252,10 +251,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// With Meilisearch configured, the search indexer follows space writes
 	// like any other syncer, so the spaces store notifies it alongside the
 	// registered ones.
-	// Subscribe streams (network.habitat.space.subscribe) are woken by every
-	// write too.
-	spaceEvents := spacestream.NewBroadcaster()
-	notifiers := spaces.Notifiers{notifier, spaceEvents}
+	// Subscribe streams (network.habitat.space.subscribe) are woken by the
+	// store's own event log, not a notifier.
+	notifiers := spaces.Notifiers{notifier}
 	blobBucket, err := blob.OpenBucket(ctx, cmd.String(fBlobBucket))
 	if err != nil {
 		return nil, fmt.Errorf("open blob bucket: %w", err)
@@ -454,12 +452,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 
 	// External writers (members on their own PDSes) only notifyRepoUpdate;
 	// the remote syncer works the fetch job each one queues, pulling their
-	// records from there so subscribe streams carry them, and wakes the
-	// streams as it stores them. Their PDSes come from DID documents, so
+	// records from there so subscribe streams carry them; the store wakes
+	// the streams as it stores them. Their PDSes come from DID documents, so
 	// they are reached like any other caller-chosen host.
-	remoteSync, err := remotesync.New(
-		spacesStore, defaultDir, hive, hostKey, outboundClient, spaceEvents,
-	)
+	remoteSync, err := remotesync.New(spacesStore, defaultDir, hive, hostKey, outboundClient)
 	if err != nil {
 		return nil, fmt.Errorf("setup remote sync: %w", err)
 	}
@@ -509,7 +505,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		searcher,
 		searchConfigStore,
 		fedSearch,
-		spaceEvents,
 		remoteSync,
 		jobQueue,
 	)

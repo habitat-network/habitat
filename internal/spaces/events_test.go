@@ -465,3 +465,55 @@ func TestEventsRecreateAfterDelete(t *testing.T) {
 	require.Len(t, page.Ops, 3)
 	require.False(t, page.Ops[2].Prev.Defined(), "the delete left no version to replace")
 }
+
+// woken reports whether wait, taken from the store's EventLog before a
+// change, has been closed by it.
+func woken(wait <-chan struct{}) bool {
+	select {
+	case <-wait:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestStoreWakesAfterWrite(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	space := createSpace(t, s, "wake-write")
+	wait := s.Events().Wait()
+	putNote(t, s, space, alice, noteCollection, "a", "one")
+	require.True(t, woken(wait))
+	// A WithTx copy shares the log.
+	require.Same(t, s.Events(), s.WithTx(nil).Events())
+}
+
+func TestStoreWakesAfterDeleteSpace(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	space := createSpace(t, s, "wake-delete")
+	wait := s.Events().Wait()
+	require.NoError(t, s.DeleteSpace(t.Context(), space))
+	require.True(t, woken(wait))
+}
+
+func TestStoreWakesAfterApplyRemoteSync(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	space := createSpace(t, s, "wake-remote")
+	external := syntax.DID("did:plc:external")
+	rev := syntax.NewTIDClock(0).Next()
+	require.NoError(t, s.RegisterRemoteWrite(t.Context(), space, external, rev, []byte("digest")))
+	wait := s.Events().Wait()
+	require.NoError(t, s.ApplyRemoteSync(t.Context(), space, external, spaces.RemoteSync{
+		Ops:     []spaces.RemoteOp{remoteNote(t, rev, "x", "one")},
+		Rev:     rev,
+		Rebuild: true,
+	}))
+	require.True(t, woken(wait))
+}
+
+func createSpace(t *testing.T, s *spaces.Store, skey syntax.RecordKey) habitat_syntax.SpaceURI {
+	t.Helper()
+	space, err := s.CreateSpace(
+		t.Context(), orgID, groupType, skey, spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	return space
+}

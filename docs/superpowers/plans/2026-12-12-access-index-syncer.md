@@ -58,7 +58,7 @@
 
 **Files:**
 - Create: `internal/spaces/eventlog.go`, `internal/spaces/eventlog_test.go`
-- Modify: `internal/spaces/store.go` (`NewStore`, delete `Notifiers`), `internal/spaces/writes.go`, `writers.go`, `spaces.go`, `remote.go` (call `Wake` after commit)
+- Modify: `internal/spaces/store.go` (`NewStore`), `internal/spaces/writes.go`, `writers.go`, `spaces.go`, `remote.go` (call `Wake` after commit)
 - Modify: `internal/spacestream/stream.go`, `snapshot.go` (use `EventLog`); delete `internal/spacestream/broadcaster.go`, `sequencer.go` and their tests
 - Modify: `internal/remotesync/remotesync.go` (`New` loses its `notifier` argument), `cmd/pear/components.go`, `internal/pearapp/pearapp.go`, `internal/spaces/testutil/store.go`
 
@@ -68,6 +68,7 @@
 // EventLog is what readers of the event log share in one process: a wake
 // after each commit, and one sequencing run for everyone who asks at once.
 type EventLog struct{ /* unexported */ }
+func NewEventLog(source EventSequencer) *EventLog              // EventSequencer: SequenceEvents(ctx); the store builds its own
 func (l *EventLog) Wake()
 func (l *EventLog) Wait() <-chan struct{}                       // closed on the next Wake
 func (l *EventLog) Sequence(ctx context.Context) (EventSeq, error)
@@ -88,8 +89,8 @@ func TestStore_WakesAfterApplyRemoteSync(t *testing.T)
 ```
 
 - [ ] **Step 2: Run** `go test ./internal/spaces/ -run 'EventLog|Wakes'`. Expected: FAIL, `EventLog` undefined.
-- [ ] **Step 3: Implement `EventLog`** from the two deleted files (same algorithm; `Sequence` calls the root store's `SequenceEvents`). The store calls `s.events.Wake()` wherever it calls `s.notifier.Notify*` today, and after `ApplyRemoteSync`'s transaction. Rule for callers that own a transaction around store calls (`spacepolicy.Lifecycle`, `memberspace/manager`, `atgrp`): they call `spaces.Events().Wake()` after their commit. Inside someone else's transaction the store's own wake can be early; the poll interval covers it.
-- [ ] **Step 4: Rewire.** `spacestream.Server` holds `*spaces.EventLog` in place of `broadcaster` and `sequencer`. Delete `spaces.Notifiers`; `components.go` passes `notifier` (the `notify.Deliverer`) alone. Remove `spaceEvents` from `pearapp.New`.
+- [ ] **Step 3: Implement `EventLog`** from the two deleted files (same algorithm; `Sequence` calls the root store's `SequenceEvents`). The store calls `s.events.Wake()` wherever it calls `s.notifier.Notify*` today, and after `ApplyRemoteSync`'s transaction. Inside a caller's own transaction the store's wake comes before the commit, as the broadcaster's did; the streams' poll interval covers it. Waking after those commits is not done here.
+- [ ] **Step 4: Rewire.** `spacestream.Server` holds `*spaces.EventLog` in place of `broadcaster` and `sequencer`. `spaces.Notifiers` stays until Task 5: the search indexer is still a `Notifier` beside the webhook deliverer until then. Remove `spaceEvents` from `pearapp.New`.
 - [ ] **Step 5: Run** `go test ./internal/spaces/... ./internal/spacestream/... ./internal/remotesync/... ./internal/pearserver/... ./cmd/pear/...`. Expected: PASS.
 - [ ] **Step 6: Commit** `spaces: one event-log wake shared by streams`.
 
@@ -391,6 +392,7 @@ func TestReindexer_CatchesUpAfterSwap(t *testing.T)       // a write and an acce
 - [ ] **Step 2: Run** `go test ./internal/search/... ./internal/spaces/...`. Expected: FAIL.
 - [ ] **Step 3: Add `IndexQueue`** and its three call sites in the spaces store; update every `NewStore` caller.
 - [ ] **Step 4: Rewrite `Indexer`.** Delete the in-memory queue, sweep, `Notify*`, `Run`, `CaughtUp`, `AccessSource`, `DependentSpaces`, `ReaderSource`, `NewAccessSource`, `accessCollections` and `changesAccess`. Keep `apply`, `document()`, blob text extraction and telemetry spans.
+- [ ] **Step 4b: Delete `spaces.Notifiers`** and its test; `components.go` passes the `notify.Deliverer` alone.
 - [ ] **Step 5: Add `jobs.go`:** args, `Queue`, the three workers, `AddWorkers`. Count discarded jobs in `telemetry.go` (`habitat.search.jobs_discarded`, attribute `kind`).
 - [ ] **Step 6: Reindexer.** After the swap it calls `CatchUp` on an `Indexer` over the new index. `Index.Cursors` is deleted if nothing else uses it.
 - [ ] **Step 7: Wire** `components.go` and `main.go`; delete `Readers`/`Audience` from `spacepolicy`. Existing search tests that write and then search call `WaitForSearch` between.

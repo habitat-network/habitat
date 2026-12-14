@@ -307,40 +307,24 @@ func (k ownerKeys) PrivateKeyForDID(
 	return k.key, nil
 }
 
-// countingNotifier counts the writes it is told of.
-type countingNotifier struct {
-	mu     sync.Mutex
-	writes int
-}
-
-func (n *countingNotifier) NotifyWrite(
-	context.Context,
-	habitat_syntax.SpaceURI,
-	syntax.DID,
-	syntax.TID,
-	[]byte,
-	syntax.TID,
-	syntax.TID,
-) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.writes++
-}
-
-func (n *countingNotifier) NotifySpaceDeleted(context.Context, habitat_syntax.SpaceURI) {}
-
-func (n *countingNotifier) NotifyWriterRemoved(
-	context.Context, habitat_syntax.SpaceURI, syntax.DID, syntax.TID, syntax.TID,
-) {
+// woken reports whether wake, taken from the store's event log before a sync,
+// was closed by it: the store wakes subscribe streams when it stores a
+// remote sync's records.
+func woken(wake <-chan struct{}) bool {
+	select {
+	case <-wake:
+		return true
+	default:
+		return false
+	}
 }
 
 type testEnv struct {
-	queue    *jobs.Queue
-	store    *spaces.Store
-	pds      *fakePDS
-	syncer   *Syncer
-	notifier *countingNotifier
-	space    habitat_syntax.SpaceURI
+	queue  *jobs.Queue
+	store  *spaces.Store
+	pds    *fakePDS
+	syncer *Syncer
+	space  habitat_syntax.SpaceURI
 }
 
 // setupSyncer returns a space owned by org, with member as an external writer
@@ -400,16 +384,13 @@ func setupSyncerWith(
 	})
 	hostKey, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
-	notifier := &countingNotifier{}
-	syncer, err := New(
-		store, dir, ownerKeys{key: orgKey}, hostKey, client(server), notifier,
-	)
+	syncer, err := New(store, dir, ownerKeys{key: orgKey}, hostKey, client(server))
 	require.NoError(t, err)
 	// The store queues jobs from the start; tests that want them worked
 	// run the queue.
 	jobs.AddWorker(queue, syncer)
 	return &testEnv{
-		queue: queue, store: store, pds: pds, syncer: syncer, notifier: notifier, space: space,
+		queue: queue, store: store, pds: pds, syncer: syncer, space: space,
 	}, server.Close
 }
 
@@ -457,16 +438,18 @@ func TestSyncerFetchesExternalWriterRecords(t *testing.T) {
 	require.True(t, remote.Behind())
 
 	// The first fetch reads the whole oplog, across pages.
+	wake := env.store.Events().Wait()
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
 	require.Equal(t, []string{"a create one", "b create two", "c create three"}, env.commits(t))
-	require.Equal(t, 1, env.notifier.writes)
+	require.True(t, woken(wake))
 	remote, err = env.store.GetRemoteRepo(ctx, env.space, member)
 	require.NoError(t, err)
 	require.False(t, remote.Behind())
 
 	// Up to date: nothing is fetched.
+	wake = env.store.Events().Wait()
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
-	require.Equal(t, 1, env.notifier.writes)
+	require.False(t, woken(wake))
 
 	// Later writes are fetched from where the last fetch ended.
 	env.pds.put("a", "one, edited")
@@ -586,8 +569,9 @@ func TestSyncerIgnoresLocalWriters(t *testing.T) {
 	_, _, err := env.store.PutRecord(t.Context(), env.space, member, noteNSID, "a",
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "local"}))
 	require.NoError(t, err)
+	wake := env.store.Events().Wait()
 	require.NoError(t, env.syncer.Sync(t.Context(), env.space, member))
-	require.Zero(t, env.notifier.writes)
+	require.False(t, woken(wake))
 }
 
 func TestSyncerJobsFollowNotifications(t *testing.T) {
@@ -663,9 +647,10 @@ func TestSyncerDoesNotFollowRedirects(t *testing.T) {
 
 	env.pds.put("a", "one")
 	env.notifyWrite(t)
+	wake := env.store.Events().Wait()
 	require.Error(t, env.syncer.Sync(t.Context(), env.space, member))
 	require.Zero(t, redirected.Load())
-	require.Zero(t, env.notifier.writes)
+	require.False(t, woken(wake))
 }
 
 // With the client pear gives it by default, the Syncer does not call a PDS
@@ -685,10 +670,11 @@ func TestSyncerPublicClientRefusesPrivateAddress(t *testing.T) {
 
 	env.pds.put("a", "one")
 	env.notifyWrite(t)
+	wake := env.store.Events().Wait()
 	require.ErrorIs(t,
 		env.syncer.Sync(t.Context(), env.space, member), httpx.ErrNonPublicAddress)
 	require.Zero(t, requests.Load())
-	require.Zero(t, env.notifier.writes)
+	require.False(t, woken(wake))
 }
 
 // A full oplog, as pear serves: every op is listed, the ones whose version
