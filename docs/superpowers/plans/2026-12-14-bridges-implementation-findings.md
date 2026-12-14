@@ -636,3 +636,64 @@ indexing.
     be missing from the index until it is next written.
 168. **Every test environment now runs River's migrations**, which
     adds log noise and time to the whole bridge suite.
+
+## Phase 3 plan, checked against the code as built (before execution)
+
+A scan of the phase 3 plan against phases 1-2 as built found 54 places
+where it assumes something different. The plan-level issues:
+
+169. A running River job cannot re-insert itself under its unique key
+    (finding 60). Tasks 6 and 8 rely on doing that. They must snooze instead.
+170. River refuses unique states without "running" and "pending", so
+    `TargetedArgs` cannot be unique "while available or scheduled" only.
+171. An event stored while the drain job is running does not start
+    another drain, so it can sit unhandled indefinitely. The plan needs a
+    backstop in the schedule tick.
+172. Events of a suspended connection are never handled after it resumes.
+    The job ends early for a non-runnable connection, and `Resume` does not
+    queue the drain.
+173. Poison events recorded as `event:<key>` failures are handed back to
+    connectors by `k.Retries()` as items to retry.
+174. Teardown does not delete `bridge_events` rows, and it has no
+    connector to call `Unsubscribe` with.
+175. Streams on the `bridge_access` queue each hold one of its 10 workers
+    for 30 minutes. A handful of streaming connections starves every
+    permission sync on the host. This flaw comes from the design.
+176. The `bridge_crawl` fallback for a targeted crawl does nothing for a
+    connector without an incremental crawl, which includes the reference
+    fake. The fake's `item` events would never be crawled.
+177. Moving a space from a group policy to personalspace leaves the
+    published group policy record behind, because neither of those policies
+    has hooks.
+178. A kind change cannot be one transaction for memberspace readers,
+    whose tuples are written outside it. Validating after revoking would
+    leave the old readers revoked on a rejected policy, which contradicts the
+    plan's rollback test.
+179. Task 5 depends on phase 2 Task 8's `bridge_space_roles` and
+    `public_read`, which do not exist yet.
+180. Coverage entries recorded in earlier slices of a full crawl would be
+    lost and then cleared, and the "job id" the plan stores does not exist.
+181. The callback URL needs the public domain, which only Task 10
+    provides. Task 6 must add the host option.
+182. **Design deviation:** the design asks for a "dropped events still
+    converge on the next poll" conformance scenario, and for every scenario
+    to run again through events. The plan has neither.
+183. **Decision:** the endpoint answers 404 for a connection that is not
+    yet enabled, but sources send their verification handshake while the
+    admin is still setting the connection up.
+184. Global Constraints again say River tests need Postgres. River runs
+    on SQLite, and bridgetest already switches dialect.
+185. Connector state keys proposed by the plan (`limiter/pause/…`,
+    `stream/failures`) are in the connector's own namespace. Host keys belong
+    under the reserved `kit/` prefix.
+186. Plan Open Q4 (streams cannot refresh tokens) disappears if added
+    task P3-D gives the kit a compare-and-swap refresh. Without P3-D,
+    `KitCredentials.Set` can deadlock against itself (finding 156).
+187. The `source` error mapper loses phase 1's distinction between a
+    rejected credential and other configuration errors.
+188. Phase 2 Task 5 (drain helper, Eve) and Task 10 (wiring) must finish
+    before phase 3 Task 10. Phase 2 Task 7 (pear server bridge field and test
+    server) must finish before the events endpoint.
+189. Finding 153 (access waits up to two hours behind content) applies to
+    event and targeted jobs too, since they take the same lock. Push gives
+    little speed-up until content passes slice or yield (added task P3-A).
