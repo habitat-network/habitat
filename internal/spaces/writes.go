@@ -10,6 +10,7 @@ import (
 	"github.com/ipfs/go-cid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/spacecommit"
@@ -183,14 +184,19 @@ func (s *Store) applyWrites(
 		rev := revAfter(s.clock, head)
 		results = make([]WriteResult, len(writes))
 		ops := 0
+		var observed []ObservedOp
 		for i, w := range writes {
 			var op *spaceOp
-			results[i], op, err = s.applyWrite(tx, spaceURI, repo, rev, w, &h)
+			var prev datatypes.JSON
+			results[i], op, prev, err = s.applyWrite(tx, spaceURI, repo, rev, w, &h)
 			if err != nil {
 				return err
 			}
 			if op == nil {
 				continue
+			}
+			if s.observer != nil {
+				observed = append(observed, observedOpOf(op, w, prev))
 			}
 			op.Idx = ops
 			ops++
@@ -224,7 +230,16 @@ func (s *Store) applyWrites(
 		}
 		// The row is kept when the last record goes: an empty repo stays in
 		// the writer set and answers with the empty digest at its new rev.
-		return saveRepoHash(tx, spaceURI, repo, h, headRev, spaceRev)
+		if err := saveRepoHash(tx, spaceURI, repo, h, headRev, spaceRev); err != nil {
+			return err
+		}
+		if s.observer == nil {
+			return nil
+		}
+		if err := s.observer.ObserveWrites(ctx, tx, spaceURI, repo, observed); err != nil {
+			return fmt.Errorf("observe writes: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("apply writes: %w", err)
@@ -278,7 +293,8 @@ func commitEventOf(op spaceOp) spaceEvent {
 // LtHash h. A put is resolved here, against the record as the batch has left
 // it so far: it creates the record if there is none and updates it otherwise.
 // It returns the op to log, or nil for a write that leaves the record as it
-// was, an update or put of the value it already holds, which is no op.
+// was, an update or put of the value it already holds, which is no op, and the
+// JSON the record held before the write (nil if there was none).
 func (s *Store) applyWrite(
 	tx *gorm.DB,
 	space habitat_syntax.SpaceURI,
@@ -286,7 +302,7 @@ func (s *Store) applyWrite(
 	rev syntax.TID,
 	w Write,
 	h *spacecommit.LtHash,
-) (WriteResult, *spaceOp, error) {
+) (WriteResult, *spaceOp, datatypes.JSON, error) {
 	rkey := w.Rkey
 	if rkey == "" && (w.Action == WriteCreate || w.Action == WritePut) {
 		// Its own TID, not the rev, which the batch's other writes share.
@@ -299,11 +315,11 @@ func (s *Store) applyWrite(
 		Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
 		First(&existing).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return WriteResult{}, nil, fmt.Errorf("failed to get existing record: %w", err)
+		return WriteResult{}, nil, nil, fmt.Errorf("failed to get existing record: %w", err)
 	}
 	exists := err == nil
 	if w.SwapCID != "" && (!exists || existing.Cid != w.SwapCID) {
-		return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordChanged)
+		return WriteResult{}, nil, nil, fmt.Errorf("%s: %w", uri, ErrRecordChanged)
 	}
 	op := &spaceOp{
 		SpaceRef:   habitat_syntax.ToModel(space),
@@ -317,16 +333,16 @@ func (s *Store) applyWrite(
 	switch w.Action {
 	case WriteCreate:
 		if exists {
-			return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordAlreadyExists)
+			return WriteResult{}, nil, nil, fmt.Errorf("%s: %w", uri, ErrRecordAlreadyExists)
 		}
 	case WriteUpdate:
 		if !exists {
-			return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
+			return WriteResult{}, nil, nil, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
 		}
 	case WritePut:
 	case WriteDelete:
 		if !exists {
-			return WriteResult{}, nil, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
+			return WriteResult{}, nil, nil, fmt.Errorf("%s: %w", uri, ErrRecordNotFound)
 		}
 		// The row goes for good: the log keeps that the record was deleted,
 		// not what it held.
@@ -334,23 +350,23 @@ func (s *Store) applyWrite(
 			Scopes(habitat_syntax.InSpace(space)).
 			Where("repo = ? AND collection = ? AND rkey = ?", repo, w.Collection, rkey).
 			Delete(&spaceRecord{}).Error; err != nil {
-			return WriteResult{}, nil, fmt.Errorf("delete record: %w", err)
+			return WriteResult{}, nil, nil, fmt.Errorf("delete record: %w", err)
 		}
 		h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
 		// A deleted record no longer authorizes reads of the blobs it referenced.
 		if err := setBlobRefs(tx, space, repo, w.Collection, rkey, nil); err != nil {
-			return WriteResult{}, nil, err
+			return WriteResult{}, nil, nil, err
 		}
-		return WriteResult{URI: uri}, op, nil
+		return WriteResult{URI: uri}, op, existing.ValueJSON, nil
 	default:
-		return WriteResult{}, nil, fmt.Errorf("unknown write action %q", w.Action)
+		return WriteResult{}, nil, nil, fmt.Errorf("unknown write action %q", w.Action)
 	}
 
 	newCid := w.Value.cid
 	result := WriteResult{URI: uri, Cid: &newCid}
 	if exists {
 		if existing.Cid == newCid.String() {
-			return result, nil, nil
+			return result, nil, nil, nil
 		}
 		h.Remove(spacecommit.RecordElement(w.Collection, rkey, existing.Cid))
 	}
@@ -364,13 +380,13 @@ func (s *Store) applyWrite(
 		Rev:        rev,
 		Cid:        newCid.String(),
 	}).Error; err != nil {
-		return WriteResult{}, nil, fmt.Errorf("failed to save record: %w", err)
+		return WriteResult{}, nil, nil, fmt.Errorf("failed to save record: %w", err)
 	}
 	// Clear this record's prior blob references and set them to exactly what
 	// its new value references.
 	if err := setBlobRefs(tx, space, repo, w.Collection, rkey, w.Value.blobs); err != nil {
-		return WriteResult{}, nil, err
+		return WriteResult{}, nil, nil, err
 	}
 	op.Cid = newCid.String()
-	return result, op, nil
+	return result, op, existing.ValueJSON, nil
 }

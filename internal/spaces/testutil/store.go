@@ -37,6 +37,7 @@ type testOptions struct {
 	local       spaces.LocalIdentities
 	repoUpdates spaces.RepoUpdateQueue
 	remoteSyncs spaces.RemoteSyncQueue
+	observer    spaces.WriteObserver
 }
 
 type Option func(*testOptions)
@@ -79,6 +80,14 @@ func WithRepoUpdates(q spaces.RepoUpdateQueue) Option {
 func WithRemoteSyncs(q spaces.RemoteSyncQueue) Option {
 	return func(o *testOptions) {
 		o.remoteSyncs = q
+	}
+}
+
+// WithWriteObserver has the store call o for every batch it applies, inside
+// the batch's transaction. The default observes nothing.
+func WithWriteObserver(o spaces.WriteObserver) Option {
+	return func(o2 *testOptions) {
+		o2.observer = o
 	}
 }
 
@@ -181,8 +190,12 @@ func NewTestStore(t *testing.T, opts ...Option) *spaces.Store {
 		o(options)
 	}
 
+	var storeOpts []spaces.StoreOption
+	if options.observer != nil {
+		storeOpts = append(storeOpts, spaces.WithWriteObserver(options.observer))
+	}
 	return spaces.NewStore(options.db, options.notifier, options.local, options.repoUpdates,
-		options.remoteSyncs,
+		options.remoteSyncs, storeOpts...,
 	)
 }
 

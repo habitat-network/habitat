@@ -116,6 +116,9 @@ type Store struct {
 	local       LocalIdentities
 	repoUpdates RepoUpdateQueue
 	remoteSyncs RemoteSyncQueue
+	// observer, if set, sees every batch applyWrites applies. See
+	// [WriteObserver].
+	observer WriteObserver
 	// deferred holds the transactions whose notifications are held back.
 	// See [Store.DeferNotifications].
 	deferred *deferredTxs
@@ -126,13 +129,15 @@ type Store struct {
 // this store holds no row for is kept here only when the space's authority is
 // hosted elsewhere, and repoUpdates then announces it to the authority. It may
 // be nil to announce nothing. remoteSyncs fetches the records of external
-// writers whose PDS reports a write; nil fetches nothing.
+// writers whose PDS reports a write; nil fetches nothing. opts add what has no
+// default, such as a [WriteObserver].
 func NewStore(
 	db *gorm.DB,
 	notifier Notifier,
 	local LocalIdentities,
 	repoUpdates RepoUpdateQueue,
 	remoteSyncs RemoteSyncQueue,
+	opts ...StoreOption,
 ) *Store {
 	if notifier == nil {
 		notifier = Notifiers(nil)
@@ -143,7 +148,7 @@ func NewStore(
 	if remoteSyncs == nil {
 		remoteSyncs = noRemoteSyncs{}
 	}
-	return &Store{
+	s := &Store{
 		db:          db,
 		clock:       syntax.NewTIDClock(0),
 		notifier:    notifier,
@@ -152,11 +157,16 @@ func NewStore(
 		remoteSyncs: remoteSyncs,
 		deferred:    &deferredTxs{},
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // WithTx returns a copy of the store scoped to the given transaction, so its
 // DB writes participate in a caller-managed transaction. If tx's
 // notifications are deferred ([Store.DeferNotifications]), so are the copy's.
+// The copy has the store's [WriteObserver].
 func (s *Store) WithTx(tx *gorm.DB) *Store {
 	notifier := s.notifier
 	if held, ok := s.deferred.notifier(tx); ok {
@@ -169,6 +179,7 @@ func (s *Store) WithTx(tx *gorm.DB) *Store {
 		local:       s.local,
 		repoUpdates: s.repoUpdates,
 		remoteSyncs: s.remoteSyncs,
+		observer:    s.observer,
 		deferred:    s.deferred,
 	}
 }
