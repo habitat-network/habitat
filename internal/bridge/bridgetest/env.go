@@ -41,8 +41,8 @@ import (
 const (
 	// Domain is the email domain mapped to the group.
 	Domain = "acme.test"
-	// Source is the source of the environment's connections.
-	Source = "fake"
+	// SourceName is the source of the environment's connections.
+	SourceName = "fake"
 	// ChannelType and FolderType are the space types the environment's
 	// connector declares.
 	ChannelType = syntax.NSID("network.habitat.bridge.fake.channel")
@@ -196,7 +196,7 @@ func (e *Env) NewConnection() bridge.Connection {
 	conn := bridge.Connection{
 		ID:         bridge.NewConnectionID(),
 		Group:      e.Group,
-		Source:     Source,
+		Source:     SourceName,
 		Name:       "Fake",
 		Enabled:    true,
 		AccessMode: bridge.AccessModeMirror,

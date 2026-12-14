@@ -73,7 +73,7 @@ func TestPutDocumentStampsOrigin(t *testing.T) {
 	origin, ok := rec.Value["origin"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, string(env.Conn.ID), origin["connection"])
-	require.Equal(t, bridgetest.Source, origin["source"])
+	require.Equal(t, bridgetest.SourceName, origin["source"])
 	require.Equal(t, "doc-1", origin["externalId"])
 	// No author name: the external id stands in, as the lexicon requires one.
 	require.Equal(t, map[string]any{"externalId": "u1", "name": "u1", "did": "did:plc:ana"},

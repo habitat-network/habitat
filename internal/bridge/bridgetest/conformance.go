@@ -1,0 +1,815 @@
+package bridgetest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/riverqueue/river"
+	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/bridge"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+// Harness is what a connector's own tests implement to be driven by the
+// conformance suite: the connector, and scripted changes to the source it
+// reads. People are named by email: the suite's people are those of [Env].
+// A change the source has no notion of is a no-op.
+type Harness interface {
+	// Connector returns the connector under test. Every call returns the
+	// same connector, reading the harness's source.
+	Connector() bridge.Connector
+	// SpaceFor returns the kit key the connector uses for a scope.
+	SpaceFor(scope string) string
+	// ItemFor returns the external id the connector uses for an item.
+	ItemFor(item string) string
+
+	// AddScope adds a scope. An org-wide scope is readable by everyone with
+	// an account at the source; any other by its members. Each member gets
+	// an account at the source.
+	AddScope(id string, orgWide bool, memberEmails ...string)
+	// SetScopeMembers replaces a scope's members. Each gets an account.
+	SetScopeMembers(id string, memberEmails ...string)
+	// AddAccount gives email an account at the source, in no scope.
+	AddAccount(email string)
+	// BreakScopePermissions makes reading a scope's permissions fail, as a
+	// source answers when the connection may not read them, or read again.
+	BreakScopePermissions(id string, broken bool)
+	// BreakScopeListing makes listing a scope's items fail, or list again.
+	BreakScopeListing(id string, broken bool)
+	// RemoveScope removes a scope and its items.
+	RemoveScope(id string)
+	// AddItem adds an item to a scope.
+	AddItem(scope, id string)
+	// BreakItem makes reading an item fail, or read again.
+	BreakItem(id string, broken bool)
+	// MoveItem moves an item to another scope.
+	MoveItem(id, toScope string)
+	// CutRunsShort(true) makes every later pass a run that does not cover
+	// the source: the source loses reads partway through it, as when it
+	// throttles or times out (the fake source fails every second read). A
+	// conforming connector notices that its run is partial and applies
+	// removals only: it widens no grant and deletes nothing, and a full
+	// crawl ends without the host sweeping (it reports [bridge.Kit.Partial],
+	// or returns early with an error such as a [bridge.SnoozeError]).
+	// CutRunsShort(false) makes runs whole again.
+	CutRunsShort(bool)
+}
+
+// Subtest is one obligation of the conformance suite, run on a fresh
+// [Suite]. Run asserts through s.TB.
+type Subtest struct {
+	Name string
+	Run  func(s *Suite)
+}
+
+// RunConformance runs every subtest of [Subtests] against the connector of
+// a fresh harness, each on its own environment.
+func RunConformance(t *testing.T, newHarness func(t *testing.T) Harness) {
+	for _, st := range Subtests() {
+		t.Run(st.Name, func(t *testing.T) {
+			st.Run(NewSuite(t, t, newHarness(t)))
+		})
+	}
+}
+
+// Subtests returns the conformance suite's subtests, in order.
+func Subtests() []Subtest {
+	return []Subtest{
+		{"FailedItemDoesNotBlock", failedItemDoesNotBlock},
+		{"PolicyBeforeContent", policyBeforeContent},
+		{"OnlyListedMembersRead", onlyListedMembersRead},
+		{"NonMemberNeverReads", nonMemberNeverReads},
+		{"RemovalRevokes", removalRevokes},
+		{"NarrowFirst", narrowFirst},
+		{"UnknownMeansNobody", unknownMeansNobody},
+		{"BrokenPermissionsDoNotWiden", brokenPermissionsDoNotWiden},
+		{"MoveIsDeleteThenCreate", moveIsDeleteThenCreate},
+		{"MissingScopeRevokedThenDeleted", missingScopeRevokedThenDeleted},
+		{"PartialRunNeverWidens", partialRunNeverWidens},
+		{"ResumesFromAnyStop", resumesFromAnyStop},
+		{"OrgWideExcludesNonAccounts", orgWideExcludesNonAccounts},
+		{"IdempotentResync", idempotentResync},
+		{"SuspendedBlocksEveryone", suspendedBlocksEveryone},
+		{"MemberLeavesGroup", memberLeavesGroup},
+		{"AdminsModeNobodyReads", adminsModeNobodyReads},
+		{"OrgModeEveryAccountReads", orgModeEveryAccountReads},
+		{"TeardownLeavesNothing", teardownLeavesNothing},
+		{"UnreadableScopeIsSkipped", unreadableScopeIsSkipped},
+	}
+}
+
+// maxSlices bounds how many slices a full crawl may take in the suite.
+const maxSlices = 100
+
+// Suite is one subtest's world: an [Env], a host running the harness's
+// connector over it, a recorder of the kit's effects and a cutter of its
+// writes, and the connection under test.
+type Suite struct {
+	// TB receives the suite's assertions. The environment's own failures
+	// (a database error) go to the *testing.T it was built with.
+	TB   testing.TB
+	H    Harness
+	Env  *Env
+	Host *Host
+	Rec  *Recorder
+	Cut  *Cutter
+	// Conn is the connection under test, set by [Suite.Connect].
+	Conn bridge.Connection
+}
+
+// NewSuite builds a suite for h on a fresh environment of t, asserting
+// through tb.
+func NewSuite(t *testing.T, tb testing.TB, h Harness) *Suite {
+	t.Helper()
+	env := NewEnv(t)
+	rec := NewRecorder(t, env)
+	db, cut := NewCutter(t, env)
+	deps := env.Deps
+	deps.DB = db
+	deps.Members = rec.Members(env.Deps.Members)
+	host := NewHost(t, env, deps, h.Connector())
+	return &Suite{TB: tb, H: h, Env: env, Host: host, Rec: rec, Cut: cut}
+}
+
+// Connect creates a connection of the group to the connector's source with
+// opts, enables it, and makes it the connection under test.
+func (s *Suite) Connect(opts bridge.ConnectionOptions) {
+	s.TB.Helper()
+	ctx := s.TB.Context()
+	conn, err := s.Host.CreateConnection(ctx, s.Env.Group, s.H.Connector().Source(),
+		"Conformance", nil, nil, opts)
+	require.NoError(s.TB, err)
+	checks, err := s.Host.Enable(ctx, conn.ID)
+	require.NoError(s.TB, err)
+	for _, c := range checks {
+		require.True(s.TB, c.OK, "check %s failed: %s", c.Name, c.Detail)
+	}
+	s.Conn = conn
+	s.Conn = s.conn()
+}
+
+func (s *Suite) conn() bridge.Connection {
+	s.TB.Helper()
+	conn, err := s.Env.Store.GetConnection(s.TB.Context(), s.Conn.ID)
+	require.NoError(s.TB, err)
+	return conn
+}
+
+func (s *Suite) run(args bridge.JobArgs) error {
+	return s.Host.RunNow(s.TB.Context(), args)
+}
+
+// Access runs the connection's access sync.
+func (s *Suite) Access() error { return s.run(bridge.AccessArgs{Connection: s.Conn.ID}) }
+
+// Full runs the connection's full crawl to its end: while a slice ends with
+// a zero snooze, it runs the next one.
+func (s *Suite) Full() error {
+	s.TB.Helper()
+	for range maxSlices {
+		err := s.run(bridge.FullArgs{Connection: s.Conn.ID})
+		var snooze *river.JobSnoozeError
+		if !errors.As(err, &snooze) || snooze.Duration > 0 {
+			return err
+		}
+	}
+	require.FailNow(s.TB, "the full crawl did not end", "after %d slices", maxSlices)
+	return nil
+}
+
+// Content runs the connection's content pass: a full crawl if none has
+// completed yet or the connector has no incremental crawl, its incremental
+// crawl otherwise.
+func (s *Suite) Content() error {
+	s.TB.Helper()
+	_, incremental := s.H.Connector().(bridge.IncrementalCrawler)
+	if !incremental || s.conn().LastFullAt == nil {
+		return s.Full()
+	}
+	return s.run(bridge.CrawlArgs{Connection: s.Conn.ID})
+}
+
+// Sync runs the access sync, then the content pass, and returns what each
+// returned to River.
+func (s *Suite) Sync() (access, content error) {
+	s.TB.Helper()
+	access = s.Access()
+	content = s.Content()
+	return access, content
+}
+
+// RequireSync syncs and requires both passes to complete.
+func (s *Suite) RequireSync() {
+	s.TB.Helper()
+	access, content := s.Sync()
+	require.NoError(s.TB, access, "the access sync must complete")
+	require.NoError(s.TB, content, "the content pass must complete")
+}
+
+// Space returns the space of a scope, from the host's ledger, and whether
+// it has one.
+func (s *Suite) Space(scope string) (habitat_syntax.SpaceURI, bool) {
+	s.TB.Helper()
+	key := s.H.SpaceFor(scope)
+	for _, sp := range s.ledger() {
+		if sp.Key == key {
+			return sp.Space, true
+		}
+	}
+	return "", false
+}
+
+// RequireSpace returns the space of a scope, which must exist.
+func (s *Suite) RequireSpace(scope string) habitat_syntax.SpaceURI {
+	s.TB.Helper()
+	space, ok := s.Space(scope)
+	require.True(s.TB, ok, "scope %q has no space", scope)
+	exists, err := s.Env.Spaces.CheckSpaceExists(s.TB.Context(), space)
+	require.NoError(s.TB, err)
+	require.True(s.TB, exists, "the space of scope %q is in the ledger but does not exist", scope)
+	return space
+}
+
+func (s *Suite) ledger() []bridge.Space {
+	s.TB.Helper()
+	rows, err := s.Env.KitFor(s.Conn, s.Env.Fence).Spaces().List(s.TB.Context())
+	require.NoError(s.TB, err)
+	return rows
+}
+
+// Reads reports whether p can read the space of scope. A scope with no
+// space is read by nobody.
+func (s *Suite) Reads(p Person, scope string) bool {
+	s.TB.Helper()
+	space, ok := s.Space(scope)
+	return ok && s.Env.CanRead(p.DID, space)
+}
+
+// HasItem reports whether the space of scope holds a record of item.
+func (s *Suite) HasItem(scope, item string) bool {
+	s.TB.Helper()
+	space, ok := s.Space(scope)
+	if !ok {
+		return false
+	}
+	ctx := s.TB.Context()
+	rows, err := s.Env.KitFor(s.Conn, s.Env.Fence).Items().Get(ctx, s.H.ItemFor(item))
+	require.NoError(s.TB, err)
+	for _, row := range rows {
+		if row.Space != space {
+			continue
+		}
+		_, err := s.Env.Spaces.GetRecord(ctx, space, s.Env.Group, row.Collection, row.Rkey)
+		if errors.Is(err, spaces.ErrRecordNotFound) {
+			continue
+		}
+		require.NoError(s.TB, err)
+		return true
+	}
+	return false
+}
+
+// ReadsItem reports whether p reads item in the space of scope.
+func (s *Suite) ReadsItem(p Person, scope, item string) bool {
+	s.TB.Helper()
+	return s.HasItem(scope, item) && s.Reads(p, scope)
+}
+
+func email(p Person) string { return string(p.Email) }
+
+func (s *Suite) requireReaders(scope string, want map[Person]bool) {
+	s.TB.Helper()
+	for p, reads := range want {
+		require.Equal(s.TB, reads, s.Reads(p, scope),
+			"%s reading scope %q", p.Email, scope)
+	}
+}
+
+// requireOrder requires an event matching first, and one matching then, and
+// the first of the former before the first of the latter.
+func requireOrder(tb testing.TB, events []Event, what string, first, then func(Event) bool) {
+	tb.Helper()
+	i := slices.IndexFunc(events, first)
+	j := slices.IndexFunc(events, then)
+	require.True(tb, i >= 0 && j >= 0 && i < j,
+		"%s: wanted the first before the second, got positions %d and %d in:\n%s",
+		what, i, j, listEvents(events))
+}
+
+func listEvents(events []Event) string {
+	var b strings.Builder
+	for _, e := range events {
+		fmt.Fprintln(&b, e)
+	}
+	return b.String()
+}
+
+func failedItemDoesNotBlock(s *Suite) {
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(s.Env.Ana))
+	s.H.AddItem("s", "good")
+	s.H.AddItem("s", "bad")
+	s.H.BreakItem("bad", true)
+	s.RequireSync()
+	require.True(s.TB, s.HasItem("s", "good"), "the readable item is written")
+	require.False(s.TB, s.HasItem("s", "bad"))
+
+	s.H.BreakItem("bad", false)
+	s.RequireSync()
+	require.True(s.TB, s.HasItem("s", "bad"), "the item is written once it reads")
+	require.True(s.TB, s.HasItem("s", "good"))
+}
+
+func policyBeforeContent(s *Suite) {
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(s.Env.Ana))
+	s.H.AddItem("s", "i")
+	mark := s.Rec.Mark()
+	s.RequireSync()
+	space := s.RequireSpace("s")
+	final := s.Rec.Audience(s.TB.Context(), space)
+	var puts int
+	for _, e := range s.Rec.Since(mark) {
+		if e.Kind != EventRecordPut || e.Space != space || !isContent(e.Collection) {
+			continue
+		}
+		puts++
+		require.Equal(s.TB, final, e.Audience,
+			"policy before content: %s was written before the space had its final policy", e)
+	}
+	require.NotZero(s.TB, puts, "the item was written")
+	require.True(s.TB, s.ReadsItem(s.Env.Ana, "s", "i"))
+}
+
+func onlyListedMembersRead(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana), email(env.Bo))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	s.requireReaders(
+		"s",
+		map[Person]bool{env.Ana: true, env.Bo: true, env.Cy: false, env.Dee: false},
+	)
+	require.True(s.TB, s.ReadsItem(env.Ana, "s", "i"))
+}
+
+func nonMemberNeverReads(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana), email(env.Dee))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	s.requireReaders("s", map[Person]bool{env.Ana: true, env.Dee: false})
+	var principals []string
+	require.NoError(s.TB, env.DB.Model(&bridge.Watch{}).
+		Where("connection = ?", s.Conn.ID).Pluck("principal", &principals).Error)
+	require.True(s.TB, slices.ContainsFunc(principals, func(p string) bool {
+		return strings.Contains(strings.ToLower(p), email(env.Dee))
+	}), "a watch for %s, who does not resolve to a member: watches are %v", env.Dee.Email, principals)
+}
+
+func removalRevokes(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana), email(env.Bo))
+	s.RequireSync()
+	require.True(s.TB, s.Reads(env.Bo, "s"))
+	s.H.SetScopeMembers("s", email(env.Ana))
+	require.NoError(s.TB, s.Access())
+	s.requireReaders("s", map[Person]bool{env.Ana: true, env.Bo: false})
+}
+
+func narrowFirst(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana), email(env.Bo))
+	s.RequireSync()
+	space := s.RequireSpace("s")
+	mark := s.Rec.Mark()
+	s.H.SetScopeMembers("s", email(env.Ana), email(env.Cy))
+	s.RequireSync()
+	s.requireReaders("s", map[Person]bool{env.Ana: true, env.Bo: false, env.Cy: true})
+	requireOrder(s.TB, s.Rec.Since(mark), "narrow first: removing bo, then granting cy",
+		func(e Event) bool {
+			return e.Kind == EventMembersRemove && e.Space == space &&
+				slices.Contains(e.DIDs, env.Bo.DID)
+		},
+		func(e Event) bool {
+			return e.Kind == EventMembersPut && e.Space == space &&
+				slices.Contains(e.DIDs, env.Cy.DID)
+		})
+}
+
+func unknownMeansNobody(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana), email(env.Bo))
+	s.H.AddItem("s", "i")
+	s.H.BreakScopePermissions("s", true)
+	_, _ = s.Sync()
+	s.RequireSpace("s")
+	s.requireReaders("s", map[Person]bool{env.Ana: false, env.Bo: false, env.Cy: false})
+}
+
+func brokenPermissionsDoNotWiden(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	require.True(s.TB, s.ReadsItem(env.Ana, "s", "i"))
+	s.H.SetScopeMembers("s", email(env.Ana), email(env.Bo))
+	s.H.BreakScopePermissions("s", true)
+	_, _ = s.Sync()
+	require.False(s.TB, s.Reads(env.Bo, "s"),
+		"broken permissions must not widen: bo was added while they could not be read")
+}
+
+func moveIsDeleteThenCreate(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("a", false, email(env.Ana))
+	s.H.AddScope("b", false, email(env.Bo))
+	s.H.AddItem("a", "i")
+	s.H.AddItem("b", "other")
+	s.RequireSync()
+	require.True(s.TB, s.ReadsItem(env.Ana, "a", "i"))
+	a, b := s.RequireSpace("a"), s.RequireSpace("b")
+	mark := s.Rec.Mark()
+	s.H.MoveItem("i", "b")
+	s.RequireSync()
+	requireOrder(
+		s.TB,
+		s.Rec.Since(mark),
+		"move: delete from a, then write into b",
+		func(e Event) bool {
+			return e.Kind == EventRecordDelete && e.Space == a && isContent(e.Collection)
+		},
+		func(e Event) bool { return e.Kind == EventRecordPut && e.Space == b && isContent(e.Collection) },
+	)
+	require.False(s.TB, s.HasItem("a", "i"), "the item left a")
+	require.False(s.TB, s.Reads(env.Ana, "b"))
+	require.True(s.TB, s.ReadsItem(env.Bo, "b", "i"))
+}
+
+func missingScopeRevokedThenDeleted(s *Suite) {
+	env := s.Env
+	if _, ok := s.H.Connector().(bridge.Pruner); !ok {
+		s.TB.Skip("the connector has no prune pass")
+	}
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana), email(env.Bo))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	space := s.RequireSpace("s")
+	s.H.RemoveScope("s")
+	require.NoError(s.TB, s.Access())
+	s.requireReaders("s", map[Person]bool{env.Ana: false, env.Bo: false, env.Cy: false})
+	exists, err := env.Spaces.CheckSpaceExists(s.TB.Context(), space)
+	require.NoError(s.TB, err)
+	require.True(s.TB, exists, "an access sync revokes, and only a prune deletes")
+
+	require.NoError(s.TB, s.run(bridge.PruneArgs{Connection: s.Conn.ID}))
+	exists, err = env.Spaces.CheckSpaceExists(s.TB.Context(), space)
+	require.NoError(s.TB, err)
+	require.False(s.TB, exists, "the prune deletes the space of the missing scope")
+	_, ok := s.Space("s")
+	require.False(s.TB, ok)
+}
+
+func partialRunNeverWidens(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	// Several scopes, all of which bo joins: however the lost reads fall,
+	// some of the new members are read, and must not be granted.
+	scopes := []string{"p", "q", "r", "s"}
+	for _, scope := range scopes {
+		s.H.AddScope(scope, false, email(env.Ana))
+		s.H.AddItem(scope, scope+"1")
+	}
+	s.RequireSync()
+	before := s.ledger()
+	for _, scope := range scopes {
+		s.H.SetScopeMembers(scope, email(env.Ana), email(env.Bo))
+	}
+	s.H.CutRunsShort(true)
+	mark := s.Rec.Mark()
+	_, _ = s.Sync()
+	s.H.CutRunsShort(false)
+	for _, scope := range scopes {
+		require.False(s.TB, s.Reads(env.Bo, scope), "a partial run must not widen scope %q", scope)
+		require.True(s.TB, s.HasItem(scope, scope+"1"), "a partial run deletes nothing")
+	}
+	require.Equal(s.TB, before, s.ledger(), "a partial run deletes no space")
+	for _, sp := range before {
+		exists, err := env.Spaces.CheckSpaceExists(s.TB.Context(), sp.Space)
+		require.NoError(s.TB, err)
+		require.True(s.TB, exists)
+	}
+	for _, e := range s.Rec.Since(mark) {
+		require.False(s.TB, e.Kind == EventRecordDelete && isContent(e.Collection),
+			"a partial run deletes no record: %s", e)
+	}
+}
+
+// stateSnapshot is what a connection made, by scope, free of anything that
+// names the connection: for comparing two connections that synced the same
+// source.
+type stateSnapshot map[string]scopeSnapshot
+
+type scopeSnapshot struct {
+	PolicyKind string
+	Readers    []string
+	// Records are "<collection> <external id> <title> <text>".
+	Records []string
+}
+
+// snapshot returns the state of the connection under test for scopes, and
+// the rkeys of the content records it holds.
+func (s *Suite) snapshot(scopes []string) (stateSnapshot, map[syntax.RecordKey]bool) {
+	s.TB.Helper()
+	env, ctx := s.Env, s.TB.Context()
+	snap := stateSnapshot{}
+	rkeys := map[syntax.RecordKey]bool{}
+	ledger := s.ledger()
+	for _, scope := range scopes {
+		i := slices.IndexFunc(
+			ledger,
+			func(sp bridge.Space) bool { return sp.Key == s.H.SpaceFor(scope) },
+		)
+		if i < 0 {
+			snap[scope] = scopeSnapshot{}
+			continue
+		}
+		sp := ledger[i]
+		ss := scopeSnapshot{PolicyKind: sp.PolicyKind}
+		for _, p := range []Person{env.Ana, env.Bo, env.Cy, env.Dee} {
+			if env.CanRead(p.DID, sp.Space) {
+				ss.Readers = append(ss.Readers, email(p))
+			}
+		}
+		for _, collection := range []syntax.NSID{bridge.DocumentCollection, bridge.MessageCollection} {
+			records, err := env.Spaces.ListRecords(ctx, sp.Space, env.Group, &collection)
+			require.NoError(s.TB, err)
+			for _, r := range records {
+				raw, err := json.Marshal(r.Value)
+				require.NoError(s.TB, err)
+				var v struct {
+					Title, Text string
+					Origin      struct {
+						ExternalID string `json:"externalId"`
+					}
+				}
+				require.NoError(s.TB, json.Unmarshal(raw, &v))
+				ss.Records = append(ss.Records,
+					fmt.Sprintf("%s %s %s %s", collection, v.Origin.ExternalID, v.Title, v.Text))
+				rkeys[r.Rkey] = true
+			}
+		}
+		slices.Sort(ss.Records)
+		snap[scope] = ss
+	}
+	return snap, rkeys
+}
+
+// requireOneRkeyPerRecord requires every content record the events since
+// mark put into the connection's spaces to be one it still holds: a record
+// written again under another rkey would leave one behind.
+func (s *Suite) requireOneRkeyPerRecord(mark int, held map[syntax.RecordKey]bool, what string) {
+	s.TB.Helper()
+	mine := map[habitat_syntax.SpaceURI]bool{}
+	for _, sp := range s.ledger() {
+		mine[sp.Space] = true
+	}
+	for _, e := range s.Rec.Since(mark) {
+		if e.Kind == EventRecordPut && mine[e.Space] && isContent(e.Collection) {
+			require.True(s.TB, held[e.Rkey],
+				"%s: %s was written but is not among the records the space holds", what, e)
+		}
+	}
+}
+
+// silenceLogs discards the default logger's output until the returned
+// function runs: a cut run's lock release fails, as a crashed one's would,
+// and the host logs it.
+func silenceLogs() func() {
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	return func() { slog.SetDefault(prev) }
+}
+
+// maxCuts bounds the stops ResumesFromAnyStop tries, to keep it fast for a
+// connector whose clean full crawl makes many writes: past it, stops are
+// spread evenly.
+const maxCuts = 40
+
+func resumesFromAnyStop(s *Suite) {
+	env := s.Env
+	scopes := []string{"a", "b", "c"}
+	s.H.AddAccount(email(env.Ana))
+	s.H.AddScope("a", false, email(env.Ana))
+	s.H.AddScope("b", true)
+	s.H.AddScope("c", false, email(env.Bo), email(env.Cy))
+	s.H.AddItem("a", "a1")
+	s.H.AddItem("a", "a2")
+	s.H.AddItem("b", "b1")
+	s.H.AddItem("c", "c1")
+
+	// The clean run: a full crawl, counting its writes, then a sync.
+	mark := s.Rec.Mark()
+	s.Connect(bridge.ConnectionOptions{})
+	begun := s.Cut.Begun()
+	require.NoError(s.TB, s.Full())
+	writes := s.Cut.Begun() - begun
+	s.TB.Logf("an uninterrupted full crawl makes %d writes", writes)
+	s.RequireSync()
+	want, held := s.snapshot(scopes)
+	s.requireOneRkeyPerRecord(mark, held, "uninterrupted run")
+	for _, scope := range scopes {
+		require.NotEmpty(s.TB, want[scope].Records, "the clean run wrote scope %q", scope)
+	}
+
+	defer silenceLogs()()
+	step := max(1, (writes+maxCuts-1)/maxCuts)
+	for n := 1; n < writes; n += step {
+		mark := s.Rec.Mark()
+		s.Connect(bridge.ConnectionOptions{})
+		refused := s.Cut.Refused()
+		s.Cut.Arm(n)
+		_ = s.Full()
+		s.Cut.Disarm()
+		require.Greater(s.TB, s.Cut.Refused(), refused, "the run was cut after %d writes", n)
+		// A crashed run never released its lock: let it run out.
+		s.Host.Clock.Advance(10 * time.Minute)
+		s.RequireSync()
+		got, held := s.snapshot(scopes)
+		require.Equal(s.TB, want, got,
+			"the full crawl cut after %d of %d writes, then synced again", n, writes)
+		s.requireOneRkeyPerRecord(mark, held, fmt.Sprintf("cut after %d writes", n))
+	}
+}
+
+func orgWideExcludesNonAccounts(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddAccount(email(env.Ana))
+	s.H.AddAccount(email(env.Bo))
+	s.H.AddScope("s", true)
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	s.requireReaders(
+		"s",
+		map[Person]bool{env.Ana: true, env.Bo: true, env.Cy: false, env.Dee: false},
+	)
+	require.True(s.TB, s.ReadsItem(env.Bo, "s", "i"))
+}
+
+func idempotentResync(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddAccount(email(env.Ana))
+	s.H.AddScope("a", false, email(env.Ana), email(env.Bo), email(env.Dee))
+	s.H.AddScope("b", true)
+	s.H.AddItem("a", "a1")
+	s.H.AddItem("b", "b1")
+	s.RequireSync()
+	require.True(s.TB, s.ReadsItem(env.Bo, "a", "a1"))
+	require.True(s.TB, s.ReadsItem(env.Ana, "b", "b1"))
+	mark := s.Rec.Mark()
+	s.RequireSync()
+	events := s.Rec.Since(mark)
+	require.Empty(s.TB, events,
+		"a sync with no source change writes no record and changes no grant:\n%s",
+		listEvents(events))
+}
+
+func suspendedBlocksEveryone(s *Suite) {
+	env, ctx := s.Env, s.TB.Context()
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	space := s.RequireSpace("s")
+	require.True(s.TB, s.Reads(env.Ana, "s"))
+	require.NoError(s.TB, s.Host.Suspend(ctx, s.Conn.ID, "paused"))
+	require.False(s.TB, s.Reads(env.Ana, "s"), "a suspended connection's spaces are read by nobody")
+	require.True(s.TB, env.CanRead(env.Group, space), "the group still reads")
+	require.NoError(s.TB, s.Host.Resume(ctx, s.Conn.ID))
+	require.True(s.TB, s.ReadsItem(env.Ana, "s", "i"), "resuming restores access")
+}
+
+func memberLeavesGroup(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddAccount(email(env.Ana))
+	s.H.AddScope("s", false, email(env.Ana), email(env.Bo))
+	s.H.AddScope("o", true)
+	s.RequireSync()
+	require.True(s.TB, s.Reads(env.Ana, "s"))
+	require.True(s.TB, s.Reads(env.Ana, "o"))
+
+	env.RemoveMember(env.Ana.DID)
+	require.False(s.TB, s.Reads(env.Ana, "s"), "after leaving")
+	require.False(s.TB, s.Reads(env.Ana, "o"), "after leaving")
+	require.NoError(s.TB, s.run(bridge.WatchdogArgs{}))
+	require.False(s.TB, s.Reads(env.Ana, "s"), "after the watchdog")
+	require.False(s.TB, s.Reads(env.Ana, "o"), "after the watchdog")
+	env.AddMember(env.Ana.DID)
+	require.False(s.TB, s.Reads(env.Ana, "s"), "after rejoining, before a sync grants again")
+	require.False(s.TB, s.Reads(env.Ana, "o"), "after rejoining, before a sync grants again")
+	require.True(s.TB, s.Reads(env.Bo, "s"))
+}
+
+func adminsModeNobodyReads(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{AccessMode: bridge.AccessModeAdmins})
+	s.H.AddScope("s", false, email(env.Ana))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	s.RequireSpace("s")
+	require.True(s.TB, s.HasItem("s", "i"))
+	s.requireReaders("s", map[Person]bool{env.Ana: false, env.Bo: false, env.Cy: false})
+}
+
+func orgModeEveryAccountReads(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{AccessMode: bridge.AccessModeOrg})
+	s.H.AddAccount(email(env.Bo))
+	s.H.AddScope("s", false, email(env.Ana))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	s.requireReaders("s", map[Person]bool{env.Ana: true, env.Bo: true, env.Cy: false})
+	require.True(s.TB, s.ReadsItem(env.Bo, "s", "i"))
+}
+
+func teardownLeavesNothing(s *Suite) {
+	env, ctx := s.Env, s.TB.Context()
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddAccount(email(env.Ana))
+	s.H.AddScope("a", false, email(env.Ana), email(env.Dee))
+	s.H.AddScope("b", true)
+	s.H.AddItem("a", "a1")
+	s.H.AddItem("b", "b1")
+	s.RequireSync()
+	made := s.ledger()
+	require.NotEmpty(s.TB, made)
+
+	id := s.Conn.ID
+	require.NoError(s.TB, s.Host.RemoveConnection(ctx, id))
+	require.NoError(s.TB, s.run(bridge.TeardownArgs{Connection: id}))
+	for _, sp := range made {
+		exists, err := env.Spaces.CheckSpaceExists(ctx, sp.Space)
+		require.NoError(s.TB, err)
+		require.False(s.TB, exists, "space %s remains", sp.Space)
+	}
+	_, err := env.Store.GetConnection(ctx, id)
+	require.ErrorIs(s.TB, err, bridge.ErrConnectionNotFound)
+	for _, model := range []any{
+		&bridge.Space{}, &bridge.Grant{}, &bridge.Role{}, &bridge.Watch{},
+		&bridge.Item{}, &bridge.State{}, &bridge.FailureRow{},
+	} {
+		var n int64
+		require.NoError(s.TB, env.DB.Model(model).Where("connection = ?", id).Count(&n).Error)
+		require.Zero(s.TB, n, "%T rows of the connection remain", model)
+	}
+	prefix := bridge.RoleID(id, "")
+	for _, p := range []Person{env.Ana, env.Bo, env.Cy} {
+		m, err := env.Groups.GetMembership(ctx, env.Group, p.DID)
+		require.NoError(s.TB, err)
+		for _, role := range m.Roles {
+			require.False(s.TB, strings.HasPrefix(role, prefix), "%s keeps role %s", p.Email, role)
+		}
+	}
+}
+
+func unreadableScopeIsSkipped(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("a", false, email(env.Ana))
+	s.H.AddScope("b", false, email(env.Bo))
+	s.H.AddItem("a", "a1")
+	s.H.AddItem("b", "b1")
+	s.RequireSync()
+	s.H.AddItem("a", "a2")
+	s.H.AddItem("b", "b2")
+	s.H.BreakScopeListing("a", true)
+	mark := s.Rec.Mark()
+	_, _ = s.Sync()
+	require.True(s.TB, s.HasItem("b", "b2"), "the readable scope syncs")
+	require.True(s.TB, s.HasItem("a", "a1"), "the unreadable scope keeps its records")
+	s.requireReaders("a", map[Person]bool{env.Ana: true, env.Bo: false})
+	for _, e := range s.Rec.Since(mark) {
+		require.False(s.TB, e.Kind == EventRecordDelete && isContent(e.Collection),
+			"an unreadable scope is an outage, not a deletion: %s", e)
+	}
+}

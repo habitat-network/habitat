@@ -84,7 +84,7 @@ func TestCreateSpaceUnderGroup(t *testing.T) {
 		t.Context(), uri, env.Group, "network.habitat.bridge.scope", "self")
 	require.NoError(t, err)
 	require.Equal(t, "general", record.Value["name"])
-	require.Equal(t, bridgetest.Source, record.Value["source"])
+	require.Equal(t, bridgetest.SourceName, record.Value["source"])
 	require.Equal(t, "https://fake.test/general", record.Value["url"])
 
 	rows := ledger(t, env, env.Conn.ID)

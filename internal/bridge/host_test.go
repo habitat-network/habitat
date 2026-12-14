@@ -69,7 +69,7 @@ func (s *stub) pass(
 
 type baseStub struct{ s *stub }
 
-func (b baseStub) Source() string { return bridgetest.Source }
+func (b baseStub) Source() string { return bridgetest.SourceName }
 func (b baseStub) SpaceTypes() []syntax.NSID {
 	return []syntax.NSID{bridgetest.ChannelType, bridgetest.FolderType}
 }
@@ -171,31 +171,13 @@ func newBackfillStub(s *stub) bridge.Connector { return backfillStub{baseStub{s}
 
 func newCrawlStub(s *stub) bridge.Connector { return crawlStub{baseStub{s}, crawlPart{s}} }
 
-// testClock is the host's clock, moved by hand.
-type testClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *testClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *testClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
 // harness is a bridgetest.Env with a host running a stub connector, on a
 // River queue that only runs if the test calls runQueue.
 type harness struct {
 	t     *testing.T
 	env   *bridgetest.Env
 	stub  *stub
-	clock *testClock
+	clock *bridgetest.Clock
 	queue *jobs.Queue
 	host  *bridge.Host
 }
@@ -205,21 +187,9 @@ func newHarness(
 ) *harness {
 	t.Helper()
 	env := bridgetest.NewEnv(t)
-	require.NoError(t, jobs.Migrate(t.Context(), env.DB))
-	queue, err := jobs.New(env.DB,
-		append(bridge.QueueOptions(), jobs.WithPollInterval(100*time.Millisecond))...)
-	require.NoError(t, err)
 	s := &stub{}
-	c := connector(s)
-	registry := bridge.NewRegistry()
-	registry.Register(bridgetest.Source, func(bridge.Connection) (bridge.Connector, error) {
-		return c, nil
-	})
-	clock := &testClock{now: time.Now()}
-	host := bridge.NewHost(env.Deps, registry, queue,
-		append([]bridge.HostOption{bridge.WithClock(clock.Now)}, opts...)...)
-	host.RegisterWorkers()
-	return &harness{t: t, env: env, stub: s, clock: clock, queue: queue, host: host}
+	h := bridgetest.NewHost(t, env, env.Deps, connector(s), opts...)
+	return &harness{t: t, env: env, stub: s, clock: h.Clock, queue: h.Queue, host: h.Host}
 }
 
 // runQueue works the queue until the test ends.
@@ -576,7 +546,7 @@ func TestOtherErrorsAreRetried(t *testing.T) {
 func TestEnableRequiresPassingChecks(t *testing.T) {
 	h := newHarness(t, newAllStub)
 	ctx := t.Context()
-	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.Source, "Fake",
+	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.SourceName, "Fake",
 		map[string]string{"token": "secret"}, map[string]string{"team": "t1"},
 		bridge.ConnectionOptions{AccessMode: bridge.AccessModeAdmins})
 	require.NoError(t, err)
@@ -616,7 +586,7 @@ func TestCreateConnectionRefusesUnknownSourceAndMode(t *testing.T) {
 	_, err := h.host.CreateConnection(t.Context(), h.env.Group, "nope", "", nil, nil,
 		bridge.ConnectionOptions{})
 	require.ErrorIs(t, err, bridge.ErrUnknownSource)
-	_, err = h.host.CreateConnection(t.Context(), h.env.Group, bridgetest.Source, "", nil, nil,
+	_, err = h.host.CreateConnection(t.Context(), h.env.Group, bridgetest.SourceName, "", nil, nil,
 		bridge.ConnectionOptions{AccessMode: "everyone"})
 	require.ErrorIs(t, err, bridge.ErrInvalidAccessMode)
 }
@@ -624,7 +594,7 @@ func TestCreateConnectionRefusesUnknownSourceAndMode(t *testing.T) {
 func TestValidateCannotWrite(t *testing.T) {
 	h := newHarness(t, func(s *stub) bridge.Connector { return writingValidator{newAllStub(s)} })
 	ctx := t.Context()
-	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.Source, "", nil, nil,
+	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.SourceName, "", nil, nil,
 		bridge.ConnectionOptions{})
 	require.NoError(t, err)
 	checks, err := h.host.Enable(ctx, conn.ID)
@@ -746,7 +716,7 @@ func TestRiverRunsEnabledConnection(t *testing.T) {
 	h := newHarness(t, newBackfillStub)
 	ctx := t.Context()
 	h.set(h.env.Conn.ID, map[string]any{"enabled": false})
-	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.Source, "", nil, nil,
+	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.SourceName, "", nil, nil,
 		bridge.ConnectionOptions{})
 	require.NoError(t, err)
 
