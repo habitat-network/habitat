@@ -425,6 +425,12 @@ func (a *Access) holdsRole(
 		habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
 		return denied(bridgedSpaceWrite)
 	}
+	// The identity space is likewise written only by the host: the group's
+	// implicit ownership must not let a caller write its relationships.
+	if role != habitat_syntax.SpaceRoleReader &&
+		habitat_syntax.IsHostReservedSpaceType(space.SpaceType()) {
+		return denied(hostWrittenSpaceWrite)
+	}
 	ok, err := a.roles.CheckUserHasSpaceRole(ctx, did, space, role)
 	if err != nil {
 		return notFound(fmt.Errorf("check space role: %w", err))

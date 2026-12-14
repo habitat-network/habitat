@@ -302,6 +302,11 @@ func (p *PearServer) ImportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("read space meta: %w", err))
 		return
 	}
+	if habitat_syntax.IsHostReservedSpaceType(meta.Space.SpaceType()) ||
+		habitat_syntax.IsBridgeSpaceType(meta.Space.SpaceType()) {
+		httpx.WriteInvalidRequest(ctx, w, spaces.ErrReservedSpace.Error(), nil)
+		return
+	}
 	if meta.Policy.Type == spaces.PolicyAtgrp ||
 		habitat_syntax.IsAtgrpConfigurationSpaceType(meta.Space.SpaceType()) {
 		writePolicyError(ctx, w, spaces.ErrUnsupportedPolicy)

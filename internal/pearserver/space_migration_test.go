@@ -146,6 +146,24 @@ func TestServer_ImportRepo(t *testing.T) {
 		require.Contains(t, w.Body.String(), "RepoMismatch")
 	})
 
+	t.Run("refuses host-reserved and bridge space types", func(t *testing.T) {
+		for _, tp := range []syntax.NSID{
+			"network.habitat.identity", "network.habitat.bridge.fake.room",
+		} {
+			reserved := habitat_syntax.ConstructSpaceURI(alice, tp, "self")
+			archive, err := spaces.WriteSpaceMetaStar(spaces.SpaceMeta{
+				Space: reserved, Policy: spaces.Policy{Type: spaces.PolicyMemberSpace},
+			})
+			require.NoError(t, err)
+			w := postStar(ts.Server.ImportSpaceMeta, archive)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), spaces.ErrReservedSpace.Error())
+			ok, err := ts.SpaceStore.CheckSpaceExists(t.Context(), reserved)
+			require.NoError(t, err)
+			require.False(t, ok, tp)
+		}
+	})
+
 	t.Run("refuses an archive that fails verification", func(t *testing.T) {
 		w := postStar(ts.Server.ImportRepo, []byte("not a star archive"))
 		require.Equal(t, http.StatusBadRequest, w.Code)

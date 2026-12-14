@@ -403,6 +403,16 @@ func TestServer_SpacePolicy(t *testing.T) {
 		require.Contains(t, string(body), spaces.ErrReservedSpace.Error())
 	})
 
+	t.Run("bridge space types are reserved to the bridge kit", func(t *testing.T) {
+		member := map[string]any{"$type": "com.atproto.memberspace.policy"}
+		code, body := call(t, ts.Server.CreateSpace, "com.atproto.space.createSpace",
+			map[string]any{
+				"spaceType": "network.habitat.bridge.fake.room", "skey": "x", "policy": member,
+			})
+		require.Equal(t, http.StatusBadRequest, code, string(body))
+		require.Contains(t, string(body), spaces.ErrReservedSpace.Error())
+	})
+
 	t.Run("update replaces the policy and getSpace returns it", func(t *testing.T) {
 		code, uri := create(t, map[string]any{"$type": "com.atproto.memberspace.policy"})
 		require.Equal(t, http.StatusOK, code)

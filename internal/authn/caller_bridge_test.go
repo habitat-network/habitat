@@ -172,3 +172,22 @@ func TestGroupSessionCannotWriteIdentitySpace(t *testing.T) {
 		t, session.ManageSpace(ctx, identity, authn.ManageGetSpace), "reading the policy",
 	)
 }
+
+func TestIdentitySpaceRelationRolesAreHostOnly(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	identity, err := h.groups.EnsureIdentitySpace(ctx, h.group)
+	require.NoError(t, err)
+	for _, role := range []habitat_syntax.SpaceRole{
+		habitat_syntax.SpaceRoleOwner, habitat_syntax.SpaceRoleManager,
+		habitat_syntax.SpaceRoleWriter,
+	} {
+		h.roles[fakeRole{h.group, identity, role}] = true
+		require.ErrorIs(t, h.access.Service(h.group).HoldRole(ctx, identity, role),
+			authn.ErrDenied, string(role))
+	}
+	h.roles[fakeRole{h.group, identity, habitat_syntax.SpaceRoleReader}] = true
+	require.NoError(
+		t, h.access.Service(h.group).HoldRole(ctx, identity, habitat_syntax.SpaceRoleReader),
+	)
+}
