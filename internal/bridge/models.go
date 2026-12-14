@@ -1,0 +1,191 @@
+// Package bridge is the host side of external bridges: the state pear keeps
+// about each connection to an outside source, and the safety rules it enforces
+// around the spaces a connector creates.
+package bridge
+
+import (
+	"crypto/rand"
+	"math/big"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/datatypes"
+
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+// ConnectionID identifies a connection: 16 random characters from a-z. It is
+// embedded in role ids, which must match ^[a-z-]{3,512}$.
+type ConnectionID string
+
+const connectionIDLen = 16
+
+// NewConnectionID returns a fresh random connection id.
+func NewConnectionID() ConnectionID {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz"
+	b := make([]byte, connectionIDLen)
+	for i := range b {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			panic("bridge: reading random bytes: " + err.Error())
+		}
+		b[i] = alphabet[n.Int64()]
+	}
+	return ConnectionID(b)
+}
+
+// Access modes of a connection.
+const (
+	AccessModeMirror = "mirror"
+	// AccessModeDeclared is stored but has no behaviour until its phase.
+	AccessModeDeclared = "declared"
+	AccessModeOrg      = "org"
+	AccessModeAdmins   = "admins"
+)
+
+// Space states.
+const (
+	SpaceStateCreating = "creating"
+	SpaceStateActive   = "active"
+	SpaceStateDeleting = "deleting"
+)
+
+// Grant kinds.
+const (
+	GrantKindMember = "member"
+	GrantKindRole   = "role"
+)
+
+// Connection is one group's link to one external source.
+type Connection struct {
+	ID     ConnectionID `gorm:"primaryKey"`
+	Group  syntax.DID   `gorm:"not null;index"`
+	Source string       `gorm:"not null"`
+	Name   string       `gorm:"not null;default:''"`
+	// CredentialsEnc is the encrypted credential blob; the host never logs it.
+	CredentialsEnc []byte
+	Config         datatypes.JSON
+	Enabled        bool `gorm:"not null;default:false"`
+	Suspended      bool `gorm:"not null;default:false"`
+	SuspendReason  string
+	// SuspendRemedy tells an admin how to lift the suspension.
+	SuspendRemedy string
+	// AccessMode is one of the AccessMode* constants.
+	AccessMode     string `gorm:"not null;default:mirror"`
+	MirrorPublic   bool   `gorm:"not null;default:false"`
+	AccessSyncedAt *time.Time
+	LockedUntil    *time.Time
+
+	AccessEvery time.Duration
+	CrawlEvery  time.Duration
+	PruneEvery  time.Duration
+	LastAccessAt, LastCrawlAt,
+	LastPruneAt, LastFullAt *time.Time
+	FullEvery          time.Duration
+	FullMappingVersion int `gorm:"not null;default:0"`
+
+	CreatedAt time.Time
+}
+
+// TableName implements gorm's Tabler.
+func (Connection) TableName() string { return "bridge_connections" }
+
+// Space is a space a connection created.
+type Space struct {
+	Connection ConnectionID            `gorm:"primaryKey"`
+	Key        string                  `gorm:"primaryKey"`
+	Space      habitat_syntax.SpaceURI `gorm:"not null;uniqueIndex"`
+	PolicyKind string                  `gorm:"not null"`
+	Name       string                  `gorm:"not null;default:''"`
+	Suspended  bool                    `gorm:"not null;default:false"`
+	// State is one of the SpaceState* constants.
+	State string `gorm:"not null"`
+}
+
+// TableName implements gorm's Tabler.
+func (Space) TableName() string { return "bridge_spaces" }
+
+// Grant is a read grant a connection made to a member, on a space or a role.
+type Grant struct {
+	Connection ConnectionID `gorm:"primaryKey"`
+	// Target is a space URI or a role id.
+	Target string     `gorm:"primaryKey"`
+	Member syntax.DID `gorm:"primaryKey;index"`
+	// Kind is GrantKindMember or GrantKindRole.
+	Kind string `gorm:"not null"`
+}
+
+// TableName implements gorm's Tabler.
+func (Grant) TableName() string { return "bridge_grants" }
+
+// Role is a role a connection created.
+type Role struct {
+	Connection ConnectionID `gorm:"primaryKey"`
+	RoleID     string       `gorm:"primaryKey"`
+}
+
+// TableName implements gorm's Tabler.
+func (Role) TableName() string { return "bridge_roles" }
+
+// Watch records that a connection watches a principal's changes.
+type Watch struct {
+	Connection ConnectionID `gorm:"primaryKey"`
+	Principal  string       `gorm:"primaryKey;index"`
+	Tag        string       `gorm:"primaryKey"`
+}
+
+// TableName implements gorm's Tabler.
+func (Watch) TableName() string { return "bridge_watches" }
+
+// Item maps an external object to the record written for it.
+type Item struct {
+	Connection ConnectionID `gorm:"primaryKey"`
+	ExternalID string       `gorm:"primaryKey"`
+	Collection syntax.NSID  `gorm:"primaryKey;uniqueIndex:bridge_items_record,priority:2"`
+
+	Space       habitat_syntax.SpaceURI `gorm:"not null;uniqueIndex:bridge_items_record,priority:1"`
+	Rkey        syntax.RecordKey        `gorm:"not null;uniqueIndex:bridge_items_record,priority:3"`
+	ContentHash string                  `gorm:"not null;default:''"`
+	Generation  int64                   `gorm:"not null;default:0"`
+}
+
+// TableName implements gorm's Tabler.
+func (Item) TableName() string { return "bridge_items" }
+
+// State is a connector's opaque key/value state. Checkpoints are State rows
+// too: Key is "cp/<pass>/<scope key>", so each scope has its own row.
+type State struct {
+	Connection ConnectionID `gorm:"primaryKey"`
+	Key        string       `gorm:"primaryKey"`
+	Value      []byte
+}
+
+// TableName implements gorm's Tabler.
+func (State) TableName() string { return "bridge_state" }
+
+// FailureRow records an external object that could not be synced.
+type FailureRow struct {
+	Connection  ConnectionID `gorm:"primaryKey"`
+	ExternalID  string       `gorm:"primaryKey"`
+	Reason      string       `gorm:"not null;default:''"`
+	Attempts    int          `gorm:"not null;default:0"`
+	LastTriedAt time.Time
+}
+
+// TableName implements gorm's Tabler.
+func (FailureRow) TableName() string { return "bridge_failures" }
+
+// Models returns the GORM models this package persists. Their tables are
+// created by db.Migrate.
+func Models() []any {
+	return []any{
+		&Connection{},
+		&Space{},
+		&Grant{},
+		&Role{},
+		&Watch{},
+		&Item{},
+		&State{},
+		&FailureRow{},
+	}
+}

@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/keyval"
@@ -22,6 +23,7 @@ import (
 func Models() []any {
 	models := make([]any, 0)
 	for _, set := range [][]any{
+		bridge.Models(),
 		emaildomain.Models(),
 		hive.Models(),
 		keyval.Models(),
