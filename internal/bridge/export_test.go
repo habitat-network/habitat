@@ -19,3 +19,9 @@ func WithReconcileBatch(spaces, removals int) HostOption {
 		h.reconcileRemovals = removals
 	}
 }
+
+// WithReconcileBudget sets how long one watchdog tick spends reconciling
+// tuples, across all connections.
+func WithReconcileBudget(d time.Duration) HostOption {
+	return func(h *Host) { h.reconcileBudget = d }
+}

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -815,12 +817,11 @@ func cmpOr(d, def time.Duration) time.Duration {
 }
 
 // work suspends connections whose access sync is stale, and revokes every
-// grant connections of a group made to someone no longer in it.
-//
-// TODO(bridges): reconcile memberspace FGA tuples of the spaces visited
-// against bridge_grants, to clean a tuple a crash left between Members.Put's
-// two transactions. Not done here: it needs memberspace's tuple listing per
-// space, which is not cheap for every bridged space every five minutes.
+// grant connections of a group made to someone no longer in it, for every
+// connection; then, for as many connections as reconcileBudget allows,
+// starting after the one the last tick started with, removes relationship
+// tuples no grant accounts for. The cheap checks come first so a slow
+// reconciliation never leaves a connection unchecked.
 func (WatchdogArgs) work(ctx context.Context, h *Host) error {
 	conns, err := h.deps.Store.ListConnections(ctx)
 	if err != nil {
@@ -838,12 +839,57 @@ func (WatchdogArgs) work(ctx context.Context, h *Host) error {
 		if err := h.suspendIfStale(ctx, conn, now); err != nil {
 			errs = append(errs, err)
 		}
-		if err := h.reconcileTuples(ctx, conn); err != nil {
-			errs = append(errs, err)
-		}
 	}
 	for _, group := range groups {
 		if err := h.revokeFormerMembers(ctx, group); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := h.reconcileAll(ctx, conns); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// reconcileAll runs [Host.reconcileTuples] for conns, in id order starting
+// after the connection the last call started with, until reconcileBudget
+// runs out. The connection running when it does is cut short; its cursor
+// keeps what it finished.
+func (h *Host) reconcileAll(ctx context.Context, conns []Connection) error {
+	if len(conns) == 0 {
+		return nil
+	}
+	conns = slices.Clone(conns)
+	slices.SortFunc(
+		conns,
+		func(a, b Connection) int { return strings.Compare(string(a.ID), string(b.ID)) },
+	)
+	h.reconcileMu.Lock()
+	start, _ := slices.BinarySearchFunc(
+		conns,
+		h.reconcileFrom,
+		func(c Connection, id ConnectionID) int { return strings.Compare(string(c.ID), string(id)) },
+	)
+	if start < len(conns) && conns[start].ID == h.reconcileFrom {
+		start++
+	}
+	start %= len(conns)
+	h.reconcileFrom = conns[start].ID
+	h.reconcileMu.Unlock()
+
+	budgetCtx, cancel := context.WithTimeout(ctx, h.reconcileBudget)
+	defer cancel()
+	var errs []error
+	for i := range conns {
+		if budgetCtx.Err() != nil {
+			break
+		}
+		conn := conns[(start+i)%len(conns)]
+		err := h.reconcileTuples(budgetCtx, conn)
+		if err != nil && ctx.Err() == nil && budgetCtx.Err() != nil {
+			break // out of budget, not failed: a later tick carries on
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -888,20 +934,19 @@ func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Tim
 }
 
 // revokeFormerMembers revokes every grant connections of group made to
-// someone who is no longer a member of it.
+// someone who is no longer a member of it. Membership is read in batches.
 func (h *Host) revokeFormerMembers(ctx context.Context, group syntax.DID) error {
 	grantees, err := h.deps.Store.Grantees(ctx, group)
 	if err != nil {
 		return err
 	}
+	members, err := h.deps.Groups.MembershipsAmong(ctx, group, grantees)
+	if err != nil {
+		return fmt.Errorf("read memberships of %s: %w", group, err)
+	}
 	var errs []error
 	for _, did := range grantees {
-		member, err := h.deps.Groups.IsMember(ctx, group, did)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if member {
+		if _, member := members[did]; member {
 			continue
 		}
 		if err := h.deps.Store.RevokeMemberGrants(ctx, h.deps, group, did); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
@@ -20,6 +21,10 @@ const (
 	// at most. Later ticks carry on from where one stopped.
 	reconcileSpaces   = 50
 	reconcileRemovals = 100
+	// reconcileBudget is how long one watchdog tick reconciles, across all
+	// connections, of its hostDeadline: the stale checks and revocations
+	// run before it.
+	reconcileBudget = 3 * time.Minute
 	// reconcileCursorKey is the bridge_state key of the last space a tick
 	// finished reconciling.
 	reconcileCursorKey = kitStatePrefix + "reconcile-after"

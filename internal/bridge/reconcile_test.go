@@ -1,12 +1,15 @@
 package bridge_test
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/bridge"
+	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -103,4 +106,81 @@ func TestWatchdogReconcilesInBoundedBatches(t *testing.T) {
 		require.NoError(t, h.run(bridge.WatchdogArgs{}))
 	}
 	require.Equal(t, 0, orphans())
+}
+
+// blockingRelations is a [bridge.Relations] that hangs on one space until its
+// caller gives up, as a slow OpenFGA listing does.
+type blockingRelations struct {
+	bridge.Relations
+	blocked habitat_syntax.SpaceURI
+}
+
+func (r blockingRelations) ListUserSubjects(
+	ctx context.Context, space habitat_syntax.SpaceURI, role habitat_syntax.SpaceRole,
+) ([]syntax.DID, error) {
+	if space == r.blocked {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return r.Relations.ListUserSubjects(ctx, space, role)
+}
+
+// A reconciliation that hangs on one connection neither stops the stale
+// check and former-member revocation of another, which run first, nor keeps
+// the other's reconciliation from its turn on a later tick.
+func TestWatchdogSlowReconcileDoesNotStarveOthers(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	ctx := t.Context()
+	// Ids fixed so the first tick starts with the slow connection: the
+	// watchdog reconciles in id order.
+	withID := func(id bridge.ConnectionID) bridge.Connection {
+		conn := env.Conn
+		conn.ID, conn.CreatedAt = id, time.Now()
+		require.NoError(t, env.Store.CreateConnection(ctx, conn))
+		return conn
+	}
+	slow, other := withID("aaaaaaaaaaaaaaaa"), withID("zzzzzzzzzzzzzzzz")
+	slowSpace := createSpace(t, env.KitFor(slow, env.Fence), "slow", memberPolicy())
+	k := env.KitFor(other, env.Fence)
+	otherSpace := createSpace(t, k, "other", memberPolicy())
+	require.NoError(t, k.Members(otherSpace).Put(ctx,
+		[]bridge.Member{resolve(t, k, env.Ana), resolve(t, k, env.Bo)}))
+	require.NoError(t, env.MemberManager.AddMember(ctx, otherSpace, env.Cy.DID))
+
+	deps := env.Deps
+	deps.Relations = blockingRelations{Relations: env.Perms, blocked: slowSpace}
+	host := bridgetest.NewHost(t, env, deps, newAllStub(&stub{}),
+		bridge.WithReconcileBudget(200*time.Millisecond))
+	now := host.Clock.Now()
+	setSynced := func(id bridge.ConnectionID, at time.Time) {
+		require.NoError(t, env.DB.Model(&bridge.Connection{}).Where("id = ?", id).
+			Update("access_synced_at", at).Error)
+	}
+	setSynced(slow.ID, now)
+	setSynced(env.Conn.ID, now)
+	setSynced(other.ID, now.Add(-25*time.Hour))
+	env.RemoveMember(env.Ana.DID)
+
+	tick := func() {
+		t.Helper()
+		runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		require.NoError(t, host.RunNow(runCtx, bridge.WatchdogArgs{}))
+	}
+	tick()
+	require.ElementsMatch(t, []syntax.DID{env.Bo.DID, env.Cy.DID},
+		tupleReaders(t, &harness{env: env}, otherSpace),
+		"the first tick's budget ran out on the slow connection")
+	conn, err := env.Store.GetConnection(ctx, other.ID)
+	require.NoError(t, err)
+	require.True(t, conn.Suspended, "the later connection is stale-checked")
+	require.Equal(t, bridge.SuspendReasonStale, conn.SuspendReason)
+	grants, err := env.Store.GrantsForMember(ctx, env.Group, env.Ana.DID)
+	require.NoError(t, err)
+	require.Empty(t, grants, "the former member is revoked")
+
+	// The next tick starts after the slow connection, so the hanging one
+	// never keeps the other's orphan in place.
+	tick()
+	require.Equal(t, []syntax.DID{env.Bo.DID}, tupleReaders(t, &harness{env: env}, otherSpace))
 }

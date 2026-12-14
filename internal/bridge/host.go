@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -67,6 +68,13 @@ type Host struct {
 	// reconcileSpaces and reconcileRemovals bound one watchdog tick's tuple
 	// reconciliation per connection: see [Host.reconcileTuples].
 	reconcileSpaces, reconcileRemovals int
+	// reconcileBudget bounds one watchdog tick's reconciliation across all
+	// connections. reconcileFrom is the connection the last tick started
+	// with; the next starts with the one after it, so a connection whose
+	// reconciliation hangs never keeps the others from their turn.
+	reconcileBudget time.Duration
+	reconcileMu     sync.Mutex
+	reconcileFrom   ConnectionID
 }
 
 // HostOption configures a [Host].
@@ -99,6 +107,7 @@ func NewHost(deps Deps, registry *Registry, queue *jobs.Queue, opts ...HostOptio
 
 		reconcileSpaces:   reconcileSpaces,
 		reconcileRemovals: reconcileRemovals,
+		reconcileBudget:   reconcileBudget,
 	}
 	for _, opt := range opts {
 		opt(h)
