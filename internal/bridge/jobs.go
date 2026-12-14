@@ -544,8 +544,9 @@ func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 // connector called [Kit.MarkPartial] in any slice, or when failures make it
 // so counted over every slice: each slice that stops, by ending, by an
 // error, a snooze or a panic, adds its failures and mark to a tally kept in
-// bridge_state, since a kit counts only its own run; only a slice that ends
-// adds its touches, since one that stops is retried and touches them again.
+// bridge_state, since a kit counts only its own run. A slice that ends adds
+// all its touches; one that stops adds only those up to its last saved
+// checkpoint, since its retry resumes there and touches the rest again.
 // The tally is read before the connector runs, so [Kit.Partial] answers for
 // the whole attempt.
 func (a FullArgs) work(ctx context.Context, h *Host) error {
@@ -569,10 +570,11 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			// every way out of it saves the tally: an error, a snooze or a
 			// panic would otherwise lose a MarkPartial, and a later clean
 			// slice would sweep what this one skipped. A slice that stops
-			// short keeps its mark and failures but not its touches: its
-			// retry starts again from the last checkpoint and touches the
-			// same items, which counted once per try would dilute the
-			// attempt's failures until a partial attempt passed as whole.
+			// short keeps its mark and failures, and its touches up to its
+			// last checkpoint ([Kit.stoppedTally]): its retry resumes there
+			// and touches the later items again, which counted once per try
+			// would dilute the attempt's failures until a partial attempt
+			// passed as whole.
 			tallied := false
 			defer func() {
 				if tallied {

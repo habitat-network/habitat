@@ -51,6 +51,9 @@ type runState struct {
 	mu       sync.Mutex
 	touches  int
 	failures []Failure
+	// checkpointTouches is touches when the run last saved a
+	// [FullCrawlPass] checkpoint: a retry resumes past them.
+	checkpointTouches int
 	// sliceEnded is set once SliceDone has reported true: the connector was
 	// told its slice is over, so a nil return means "stopped", not "done".
 	sliceEnded bool
@@ -107,7 +110,16 @@ func (s *KitState) SetCheckpoint(ctx context.Context, pass, scope string, value 
 	if err != nil {
 		return err
 	}
-	return s.set(ctx, key, value)
+	if err := s.set(ctx, key, value); err != nil {
+		return err
+	}
+	if pass == FullCrawlPass {
+		k := s.k
+		k.run.mu.Lock()
+		k.run.checkpointTouches = k.run.touches
+		k.run.mu.Unlock()
+	}
+	return nil
 }
 
 // ClearCheckpoints deletes every checkpoint of pass, in one statement however
@@ -292,15 +304,17 @@ func (k *Kit) tally() fullTally {
 }
 
 // stoppedTally returns what a full crawl's slice that stopped short keeps:
-// its tally without its own touches. The slice is retried from its last
-// checkpoint and touches those items again, so counting them on every try
-// would dilute the failures; its failures and mark only ever make the
-// attempt more partial.
+// its touches up to the last [FullCrawlPass] checkpoint it saved, which no
+// retry touches again, and not those after it, which the retry, resuming
+// from that checkpoint, touches again: counted on every try they would
+// dilute the failures. It keeps every failure and its mark. A failure after
+// the checkpoint is met again by the retry and counted twice, which only
+// makes the attempt more partial, never less.
 func (k *Kit) stoppedTally() fullTally {
 	t := k.tally()
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()
-	t.Touches = k.run.carried.Touches
+	t.Touches = k.run.carried.Touches + k.run.checkpointTouches
 	return t
 }
 

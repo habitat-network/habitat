@@ -1382,3 +1382,52 @@ func TestFullSliceCredentialsErrorSurvivesFailedTallySave(t *testing.T) {
 	require.True(t, conn.Suspended)
 	require.Equal(t, bridge.SuspendReasonCredentials, conn.SuspendReason)
 }
+
+// A slice that checkpoints and then stops is resumed past its checkpoint:
+// the items it touched before it are never touched again, so their touches
+// count, and the failures it met cannot be outweighed by a short last slice.
+func TestStoppedSliceKeepsTouchesUpToItsCheckpoint(t *testing.T) {
+	h := newHarness(t, newAllStub, bridge.WithSliceLength(time.Hour))
+	ctx, id := t.Context(), h.env.Conn.ID
+	require.NoError(t, writeItem(ctx, h.env.Kit(), "s", "keep"))
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		gen, _, err := k.Items().BeginGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		var after string
+		if _, err := k.State().Checkpoint(ctx, bridge.FullCrawlPass, "", &after); err != nil {
+			return err
+		}
+		if after == "" {
+			// The first room: 15 items, checkpointed; then the second room's
+			// 15 items fail ("keep" among them) and the source rate-limits.
+			for i := range 15 {
+				if err := k.Items().Touch(ctx, fmt.Sprintf("a%02d", i), gen); err != nil {
+					return err
+				}
+			}
+			if err := k.State().SetCheckpoint(ctx, bridge.FullCrawlPass, "", "a"); err != nil {
+				return err
+			}
+			k.Fail(bridge.Failure{ExternalID: "keep", Reason: "unreadable"})
+			for i := range 14 {
+				k.Fail(bridge.Failure{ExternalID: fmt.Sprintf("b%02d", i), Reason: "unreadable"})
+			}
+			return &bridge.SnoozeError{Until: time.Now()}
+		}
+		// Resumed past the first room: 5 more items, clean.
+		for i := range 5 {
+			if err := k.Items().Touch(ctx, fmt.Sprintf("c%02d", i), gen); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	err := h.run(bridge.FullArgs{Connection: id})
+	var snooze *river.JobSnoozeError
+	require.ErrorAs(t, err, &snooze)
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.True(t, hasItem(t, h.env, "keep"), "20 touches and 15 failures is partial")
+	require.Nil(t, h.conn(id).LastFullAt)
+}
