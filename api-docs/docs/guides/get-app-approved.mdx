@@ -36,14 +36,15 @@ const url = await oauthClient.authorize(orgDid, {
     "atproto",
     "transition:generic",
     "space:*?authority=*&action=read",
-    "space:com.example.myapp?authority=*&action=create&action=read&action=update&action=delete",
+    "space:com.example.myapp?authority=*&collection=com.example.myapp.item&action=create&action=read&action=update&action=delete&manage=create",
   ].join(" "),
 });
 
 // Redirect the admin's browser to `url`.
 ```
 
-Request only the scopes you need. The admin approves exactly this list for
+Name every collection your app writes with `collection`, and include
+`manage=create` if it creates spaces. Request only the scopes you need. The admin approves exactly this list for
 the whole org.
 
 ## 2. The admin approves your app
@@ -92,4 +93,5 @@ newly approved scopes.
 | --- | --- |
 | `not an admin of this org` | The account that signed in doesn't hold the org's `admin` role. |
 | `sign in with an admin account` | No admin account was provided on the approval screen. |
+| `403 NotAuthorized`: `insufficient scope for <collection>` | The approved scope doesn't name that collection. Add `collection=<nsid>` and have an admin approve again. |
 | `PDS authenticated a different account` | The admin signed in to their PDS as a different account than the handle they entered. |
