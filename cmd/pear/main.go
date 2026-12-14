@@ -51,7 +51,6 @@ func main() {
 
 func serve(ctx context.Context, cmd *cli.Command) error {
 	port := cmd.String(fPort)
-	httpsCerts := cmd.String(fHttpsCerts)
 
 	notifyCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -311,13 +310,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	}
 	eg.Go(func() error {
 		slog.InfoContext(egCtx, "starting server", "port", port)
-		if httpsCerts == "" {
-			return s.ListenAndServe()
-		}
-		return s.ListenAndServeTLS(
-			filepath.Join(httpsCerts, "fullchain.pem"),
-			filepath.Join(httpsCerts, "privkey.pem"),
-		)
+		return s.ListenAndServe()
 	})
 
 	eg.Go(func() error {
