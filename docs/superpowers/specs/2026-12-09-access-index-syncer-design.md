@@ -192,6 +192,10 @@ type Cursors interface {
     parked space (`Index.Resync(ctx, space)`) and clears the row on success.
   - A space parked for the access index fails closed: its tuples are removed
     until it resyncs. A space parked for search keeps its last indexed state.
+  - When a parked space resyncs in one index, the syncer also calls `Resync`
+    for that space on every index after it. Search stored an empty audience
+    while the access index had the space parked, and nothing else would tell
+    it the tuples are back.
   - Lag (log head minus cursor) and the parked count are metrics per index.
 - More than one pear instance may run the loop. `Apply` is idempotent and
   `SetCursor` only moves forward **(call)**.

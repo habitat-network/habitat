@@ -215,13 +215,16 @@ func TestSyncer_ParksAfterMaxAttempts(t *testing.T)
 // page [e1(A), e2(B), e3(A)], Apply fails whenever the page holds e2. After MaxAttempts:
 // Apply called with [e1], [e2] (fails), [e3]; Park(B) called once; store.Parked == [B]; cursor past e3.
 func TestSyncer_ResyncsParkedSpaces(t *testing.T)                       // Resync(B) succeeds → Parked empty
+func TestSyncer_ResyncCascadesToLaterIndexes(t *testing.T)
+// indexes [first, second]; B parked for first. When first.Resync(B) succeeds, second.Resync(B) is called once.
+// A space parked for second alone never calls first.Resync.
 func TestSyncer_CaughtUp(t *testing.T)                                  // false while behind, true at head, false again after a new event
 func TestSyncer_RunUntilCaughtUpReturns(t *testing.T)
 func TestSyncer_WakeAppliesWithoutWaitingForPoll(t *testing.T)          // PollInterval 1h, Wake → applied within 1s
 ```
 
 - [ ] **Step 2: Run** `go test ./internal/syncer/`. Expected: FAIL.
-- [ ] **Step 3: Implement `Syncer`.** Loop per index: take `tail.Wait()`, `Sequence`, page until empty, then wait for wake, poll or ctx. On an `Apply` error: log once per attempt (`slog.WarnContext`, key `"err"`), back off, retry the same page. At `MaxAttempts`, apply the page's events one at a time; for each that fails call `Index.Park` (its error is logged, not retried) and `Store.Park`, then save the cursor past the page. A ticker at `ResyncInterval` calls `Resync` for each parked space and `Unpark` on success.
+- [ ] **Step 3: Implement `Syncer`.** Loop per index: take `tail.Wait()`, `Sequence`, page until empty, then wait for wake, poll or ctx. On an `Apply` error: log once per attempt (`slog.WarnContext`, key `"err"`), back off, retry the same page. At `MaxAttempts`, apply the page's events one at a time; for each that fails call `Index.Park` (its error is logged, not retried) and `Store.Park`, then save the cursor past the page. A ticker at `ResyncInterval` calls `Resync` for each parked space and `Unpark` on success. After a successful resync it calls `Resync` for the same space on every later index; a failure there parks the space for that index.
 - [ ] **Step 4: Metrics** in `telemetry.go`, following `internal/search/telemetry.go`: gauges `habitat.syncer.lag` and `habitat.syncer.parked`, attribute `index`.
 - [ ] **Step 5: Run** `go test ./internal/syncer/ -race`. Expected: PASS.
 - [ ] **Step 6: Commit** `syncer: tail the event log into indexes`.
