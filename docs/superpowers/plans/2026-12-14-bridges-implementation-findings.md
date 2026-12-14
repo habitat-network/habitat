@@ -268,3 +268,23 @@ are built as written below unless changed.
 72. **Identity changes that arrive while a connection is suspended are
     dropped** and not replayed on resume. Resume should re-run the
     access pass (it may already, through the stale path; unchecked).
+
+## Phase 1, task 11 (conformance suite)
+
+73. **A connector cannot mark its own run partial.** The kit only
+    derives it from failures and the deadline. The fake returns a
+    snooze error instead. The kit needs `k.MarkPartial()` or similar.
+74. **A connector learns the open generation only by calling
+    `BeginGeneration`**, which writes. A read-only accessor is missing.
+75. **Keeping an unreadable scope's items alive through a sweep has no
+    kit support.** The connector must remember their ids in its own
+    state and touch them. The kit should offer "touch everything in
+    this scope".
+76. **The kit cannot list who holds a connection role**, so a connector
+    cannot diff role holders without its own copy.
+77. **"Narrow first" is only observable for member lists.** A policy
+    change is not a separate event the suite can order against content
+    writes, so that half of the rule is untested.
+78. **The crash test cuts between transactions only.** Writes that
+    memberspace makes outside the transaction (finding 20) are never
+    cut half-way, so that failure is not exercised.
