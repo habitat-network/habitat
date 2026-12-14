@@ -9,14 +9,26 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	did, ok := p.callerAccount(w, r, authn.ValidatorMethodOAuth)
-	if !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
+	did, ok := caller.Subject()
+	if !ok {
+		p.fail(w, r, authn.ErrNoCredential)
+		return
+	}
+	// A group session is the group, which writes every bridged space and
+	// its identity space. Listing those would tell any app holding the
+	// session which sources the group connected and how many rooms each
+	// has, so a session sees only the group's ordinary spaces.
+	_, hideHostSpaces := caller.AsGroupSession()
 	var params comatproto.ComAtprotoSpaceListSpacesParams
 	if err := p.decoder.Decode(&params, r.URL.Query()); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode query params", err)
@@ -39,12 +51,21 @@ func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 		}
 		filterType = &t
 	}
-	spaces, err := p.spacesStore.ListSpaces(
-		ctx,
-		did,
-		filterOwner,
-		filterType,
-	)
+	var spaces []habitat_syntax.SpaceURI
+	switch {
+	case hideHostSpaces && filterType != nil && isHostSpaceType(*filterType):
+		// Nothing a session may list has this type.
+	case hideHostSpaces && filterType == nil:
+		spaces, err = p.spacesStore.ListSpacesExcept(
+			ctx,
+			did,
+			filterOwner,
+			habitat_syntax.BridgeSpaceTypePrefix,
+			habitat_syntax.IdentitySpaceType,
+		)
+	default:
+		spaces, err = p.spacesStore.ListSpaces(ctx, did, filterOwner, filterType)
+	}
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list spaces: %w", err))
 		return
@@ -59,4 +80,11 @@ func (p *PearServer) ListSpaces(w http.ResponseWriter, r *http.Request) {
 		http.StatusOK,
 		comatproto.ComAtprotoSpaceListSpacesOutput{Spaces: views},
 	)
+}
+
+// isHostSpaceType reports whether spaces of spaceType are written by the
+// host alone and hidden from a group session's listing.
+func isHostSpaceType(spaceType syntax.NSID) bool {
+	return habitat_syntax.IsBridgeSpaceType(spaceType) ||
+		spaceType == habitat_syntax.IdentitySpaceType
 }

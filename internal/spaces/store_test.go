@@ -2567,6 +2567,12 @@ func TestListSpacesExcept(t *testing.T) {
 		require.ElementsMatch(t, []habitat_syntax.SpaceURI{docs, lookalike, other}, got)
 		require.NotContains(t, got, bridged)
 	})
+	t.Run("excludes exact types too", func(t *testing.T) {
+		got, err := s.ListSpacesExcept(ctx, orgID, &orgID, habitat_syntax.BridgeSpaceTypePrefix,
+			"network.habitat.docs")
+		require.NoError(t, err)
+		require.Equal(t, []habitat_syntax.SpaceURI{lookalike}, got)
+	})
 	t.Run("wildcards in the prefix are literal", func(t *testing.T) {
 		got, err := s.ListSpacesExcept(ctx, orgID, &orgID, "network.habitat_bridge%")
 		require.NoError(t, err)
