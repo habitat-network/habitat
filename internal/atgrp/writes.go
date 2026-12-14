@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -19,6 +20,10 @@ import (
 var (
 	ErrWriteForbidden = errors.New("group record write is not authorized")
 	ErrRoleInUse      = errors.New("role is still used by a membership or space policy")
+	// ErrReservedRole is returned when a group session changes a bridge role,
+	// who holds it, who may assign it, or a space grant for it. The bridge
+	// host manages those through its trusted store paths.
+	ErrReservedRole = errors.New("bridge roles are managed only by the bridge host")
 )
 
 // GroupWritePlan describes the checks the caller must make after applying
@@ -343,6 +348,9 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 	if !ValidRoleID(id) {
 		return fmt.Errorf("%w: invalid role ID %q", ErrInvalidRecord, id)
 	}
+	if habitat_syntax.IsBridgeRoleID(id) {
+		return fmt.Errorf("%w: role %q", ErrReservedRole, id)
+	}
 	if !c.actor.CanAssignRole(id) {
 		return fmt.Errorf("%w: authorizer cannot change role %q", ErrWriteForbidden, id)
 	}
@@ -401,6 +409,9 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 	for _, role := range after.CanAssign {
 		if role != wildcard && !ValidRoleID(role) {
 			return fmt.Errorf("%w: invalid canAssign role %q", ErrInvalidRecord, role)
+		}
+		if habitat_syntax.IsBridgeRoleID(role) && !slices.Contains(before.CanAssign, role) {
+			return fmt.Errorf("%w: canAssign role %q", ErrReservedRole, role)
 		}
 		heldBefore := slices.Contains(before.CanAssign, wildcard) ||
 			slices.Contains(before.CanAssign, role)
@@ -491,7 +502,9 @@ func (c recordWriteCheck) membership(ctx context.Context, write spaces.Write) (s
 		return "", err
 	}
 	if write.Action == spaces.WriteDelete {
-		if !c.actor.CanChangeRoles(before.Roles, nil) {
+		// Ejecting a member is always allowed for the roles the authorizer
+		// may assign; bridge roles are the host's and go with the member.
+		if !c.actor.CanChangeRoles(withoutBridgeRoles(before.Roles), nil) {
 			return "", fmt.Errorf(
 				"%w: authorizer cannot remove a member holding one or more of their roles",
 				ErrWriteForbidden,
@@ -509,7 +522,12 @@ func (c recordWriteCheck) membership(ctx context.Context, write spaces.Write) (s
 	if after.CreatedAt != before.CreatedAt {
 		return "", fmt.Errorf("%w: membership createdAt cannot change", ErrInvalidRecord)
 	}
-	if !c.actor.CanChangeRoles(before.Roles, after.Roles) {
+	if !sameBridgeRoles(before.Roles, after.Roles) {
+		return "", fmt.Errorf("%w: membership of %s", ErrReservedRole, did)
+	}
+	if !c.actor.CanChangeRoles(
+		withoutBridgeRoles(before.Roles), withoutBridgeRoles(after.Roles),
+	) {
 		return "", fmt.Errorf(
 			"%w: authorizer cannot grant or revoke one or more roles",
 			ErrWriteForbidden,
@@ -523,6 +541,42 @@ func (c recordWriteCheck) membership(ctx context.Context, write spaces.Write) (s
 		}
 	}
 	return did, nil
+}
+
+// withoutBridgeRoles returns roles without the bridge roles.
+func withoutBridgeRoles(roles []string) []string {
+	return slices.DeleteFunc(slices.Clone(roles), habitat_syntax.IsBridgeRoleID)
+}
+
+// sameBridgeRoles reports whether before and after hold the same bridge roles.
+func sameBridgeRoles(before, after []string) bool {
+	a, b := onlyBridgeRoles(before), onlyBridgeRoles(after)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
+// onlyBridgeRoles returns only the bridge roles.
+func onlyBridgeRoles(roles []string) []string {
+	return slices.DeleteFunc(slices.Clone(roles), func(r string) bool {
+		return !habitat_syntax.IsBridgeRoleID(r)
+	})
+}
+
+// checkNoNewBridgeGrants refuses an after policy with a grant for a bridge
+// role that before does not already carry unchanged.
+func checkNoNewBridgeGrants(before, after spaces.Policy) error {
+	for _, grant := range after.Grants {
+		if !habitat_syntax.IsBridgeRoleID(grant.Role) {
+			continue
+		}
+		if !slices.ContainsFunc(before.Grants, func(b spaces.AtgrpGrant) bool {
+			return reflect.DeepEqual(b, grant)
+		}) {
+			return fmt.Errorf("%w: space grant for role %q", ErrReservedRole, grant.Role)
+		}
+	}
+	return nil
 }
 
 func decodeWrite(write spaces.Write, out any) error {

@@ -34,6 +34,16 @@ func IsBridgeSpaceType(spaceType syntax.NSID) bool {
 	return strings.HasPrefix(string(spaceType), BridgeSpaceTypePrefix)
 }
 
+// BridgeRolePrefix is the prefix of every role id the bridge host manages
+// in a group. Only the host changes those roles, who holds them and the
+// space grants that name them; group sessions may not.
+const BridgeRolePrefix = "bridge-"
+
+// IsBridgeRoleID reports whether id is a bridge role id.
+func IsBridgeRoleID(id string) bool {
+	return strings.HasPrefix(id, BridgeRolePrefix)
+}
+
 var (
 	ReservedCollections = xmaps.Set[syntax.NSID]{
 		UserRelationCollection:      struct{}{},

@@ -111,6 +111,9 @@ func (s *Store) UpdateSpacePolicyAs(
 			!token.AllowsManage(uri, scope.ActionUpdate) {
 			return fmt.Errorf("%w: insufficient scope to update the space", ErrWriteForbidden)
 		}
+		if err := checkNoNewBridgeGrants(before, policy); err != nil {
+			return err
+		}
 		if err := tx2.ValidatePolicyChange(ctx, uri, actor, before, policy); err != nil {
 			return err
 		}
@@ -163,6 +166,9 @@ func (s *Store) CreateSpaceAs(
 		}
 		if !token.AllowsManage(asked, scope.ActionCreate) {
 			return fmt.Errorf("%w: insufficient scope to create the space", ErrWriteForbidden)
+		}
+		if err := checkNoNewBridgeGrants(spaces.Policy{}, policy); err != nil {
+			return err
 		}
 		tx2 := s.WithTx(tx)
 		actor, err := tx2.LoadAccess(ctx, group, authorizer)

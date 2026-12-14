@@ -1,6 +1,8 @@
 package atgrp
 
 import (
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -97,4 +99,132 @@ func TestGroupSpaceWritesRejectBridgeType(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, exists)
 	})
+}
+
+const bridgeRole = "bridge-abcdefghijklmnop-staff"
+
+func TestGroupSessionCannotWriteBridgeRoleRecords(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	token := []string{memberAdminScope}
+	role := atgrp_api.OrgAtgrpRole{DisplayName: "Staff"}
+
+	t.Run("create", func(t *testing.T) {
+		write := roleWrite(t, bridgeRole, role)
+		write.Action = spaces.WriteCreate
+		require.ErrorIs(t, runGroupWrites(t, s, creator, token, write), ErrReservedRole)
+	})
+
+	// The host's trusted path creates it.
+	putTestRole(t, repo, bridgeRole, role)
+	t.Run("update", func(t *testing.T) {
+		require.ErrorIs(
+			t, runGroupWrites(t, s, creator, token, roleWrite(t, bridgeRole, role)),
+			ErrReservedRole,
+		)
+	})
+	t.Run("delete", func(t *testing.T) {
+		require.ErrorIs(t, runGroupWrites(t, s, creator, token, spaces.Write{
+			Action: spaces.WriteDelete, Collection: RoleCollection, Rkey: bridgeRole,
+		}), ErrReservedRole)
+	})
+	t.Run("an ordinary role is unaffected", func(t *testing.T) {
+		write := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{DisplayName: "Helper"})
+		write.Action = spaces.WriteCreate
+		require.NoError(t, runGroupWrites(t, s, creator, token, write))
+		require.NoError(t, runGroupWrites(
+			t, s, creator, token,
+			roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{DisplayName: "Helper 2"}),
+		))
+	})
+}
+
+func TestGroupSessionCannotChangeBridgeRoleHolders(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	ctx := t.Context()
+	token := []string{memberAdminScope}
+	putTestRole(t, repo, bridgeRole, atgrp_api.OrgAtgrpRole{DisplayName: "Staff"})
+	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{DisplayName: "Helper"})
+	admit(t, s, member, MemberRole)
+
+	t.Run("cannot add", func(t *testing.T) {
+		require.ErrorIs(t, runGroupWrites(
+			t, s, creator, token, membershipWrite(t, s, member, MemberRole, bridgeRole),
+		), ErrReservedRole)
+	})
+
+	admit(t, s, "did:plc:holder", MemberRole, bridgeRole)
+	holder := syntax.DID("did:plc:holder")
+	t.Run("cannot remove", func(t *testing.T) {
+		require.ErrorIs(t, runGroupWrites(
+			t, s, creator, token, membershipWrite(t, s, holder, MemberRole),
+		), ErrReservedRole)
+	})
+	t.Run("editing other roles keeps the bridge role", func(t *testing.T) {
+		require.NoError(t, runGroupWrites(
+			t, s, creator, token, membershipWrite(t, s, holder, MemberRole, "helper", bridgeRole),
+		))
+		got, err := s.GetMembership(ctx, testGroup, holder)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{MemberRole, "helper", bridgeRole}, got.Roles)
+	})
+	t.Run("ejecting a holder is allowed", func(t *testing.T) {
+		require.NoError(t, runGroupWrites(t, s, creator, token, spaces.Write{
+			Action:     spaces.WriteDelete,
+			Collection: MembershipCollection,
+			Rkey:       syntax.RecordKey(holder),
+		}))
+	})
+}
+
+func TestGroupSessionCannotDelegateBridgeRole(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	write := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{
+		DisplayName: "Helper", CanAssign: []string{bridgeRole},
+	})
+	write.Action = spaces.WriteCreate
+	require.ErrorIs(
+		t, runGroupWrites(t, s, creator, []string{memberAdminScope}, write), ErrReservedRole,
+	)
+}
+
+func TestGroupSessionCannotGrantBridgeRoleInSpacePolicy(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	token := held([]string{"space:*?collection=*&manage=create&manage=update&manage=delete"})
+	grants := func(extra ...spaces.AtgrpGrant) spaces.Policy {
+		return spaces.Policy{
+			Type: spaces.PolicyAtgrp,
+			Grants: append(
+				[]spaces.AtgrpGrant{{Role: AdminRole, Read: true, Write: true}}, extra...,
+			),
+		}
+	}
+	staffRead := spaces.AtgrpGrant{Role: bridgeRole, Read: true}
+
+	_, err := s.CreateSpaceAs(
+		ctx,
+		testGroup,
+		creator,
+		token,
+		docsType,
+		"withbridge",
+		grants(staffRead),
+	)
+	require.ErrorIs(t, err, ErrReservedRole)
+
+	uri, err := s.CreateSpaceAs(ctx, testGroup, creator, token, docsType, "plain", grants())
+	require.NoError(t, err)
+	require.ErrorIs(
+		t, s.UpdateSpacePolicyAs(ctx, uri, creator, token, grants(staffRead)), ErrReservedRole,
+	)
+
+	// The trusted path may, and an unchanged grant then survives other edits.
+	require.NoError(t, s.SetSpacePolicy(ctx, uri, grants(staffRead)))
+	edited := grants(staffRead)
+	edited.PublicRead = true
+	require.NoError(t, s.UpdateSpacePolicyAs(ctx, uri, creator, token, edited))
+	changed := grants(spaces.AtgrpGrant{Role: bridgeRole, Read: true, Write: true})
+	require.ErrorIs(
+		t, s.UpdateSpacePolicyAs(ctx, uri, creator, token, changed), ErrReservedRole,
+	)
 }
