@@ -56,7 +56,8 @@ func (p *PearServer) CreateSpace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if habitat_syntax.IsAtgrpConfigurationSpaceType(spaceType) {
+	if habitat_syntax.IsAtgrpConfigurationSpaceType(spaceType) ||
+		habitat_syntax.IsHostReservedSpaceType(spaceType) {
 		httpx.WriteInvalidRequest(ctx, w, spaces.ErrReservedSpace.Error(), nil)
 		return
 	}

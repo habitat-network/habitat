@@ -149,3 +149,26 @@ func TestNoCallerManagesABridgedSpace(t *testing.T) {
 	require.NoError(t, callers["admin's group session"].HoldRole(
 		ctx, plain, habitat_syntax.SpaceRoleManager))
 }
+
+func TestGroupSessionCannotWriteIdentitySpace(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	identity, err := h.groups.EnsureIdentitySpace(ctx, h.group)
+	require.NoError(t, err)
+	session := h.access.GroupSession(h.group, admin, fullScopes(h.group))
+
+	require.ErrorIs(t, session.WriteRepo(ctx, identity, h.group), authn.ErrDenied)
+	require.ErrorContains(
+		t, session.WriteRepo(ctx, identity, h.group), "identity links are written only by the host",
+	)
+	require.ErrorIs(t, session.RemoveFromRepo(ctx, identity, h.group), authn.ErrDenied)
+	for _, op := range []authn.ManageOp{
+		authn.ManageCreate, authn.ManageUpdate, authn.ManageDelete, authn.ManageRemoveWriter,
+		authn.ManageMembers, authn.ManageExport, authn.ManageImport,
+	} {
+		require.ErrorIs(t, session.ManageSpace(ctx, identity, op), authn.ErrDenied, op.String())
+	}
+	require.NoError(
+		t, session.ManageSpace(ctx, identity, authn.ManageGetSpace), "reading the policy",
+	)
+}

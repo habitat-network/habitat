@@ -24,6 +24,9 @@ func (s *Store) ApplyGroupWrites(
 	token scope.Set,
 	writes []spaces.Write,
 ) (results []spaces.WriteResult, err error) {
+	if habitat_syntax.IsHostReservedSpaceType(space.SpaceType()) {
+		return nil, spaces.ErrReservedSpace
+	}
 	group := space.SpaceAuthority()
 	err = s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
 		tx2 := s.WithTx(tx)
@@ -87,7 +90,8 @@ func (s *Store) UpdateSpacePolicyAs(
 	token scope.Set,
 	policy spaces.Policy,
 ) error {
-	if habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) {
+	if habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) ||
+		habitat_syntax.IsHostReservedSpaceType(uri.SpaceType()) {
 		return spaces.ErrReservedSpace
 	}
 	group := uri.SpaceAuthority()
@@ -151,7 +155,8 @@ func (s *Store) CreateSpaceAs(
 	policy spaces.Policy,
 ) (uri habitat_syntax.SpaceURI, err error) {
 	if habitat_syntax.IsAtgrpConfigurationSpaceType(spaceType) ||
-		habitat_syntax.IsBridgeSpaceType(spaceType) {
+		habitat_syntax.IsBridgeSpaceType(spaceType) ||
+		habitat_syntax.IsHostReservedSpaceType(spaceType) {
 		return "", spaces.ErrReservedSpace
 	}
 	if policy.Type != spaces.PolicyAtgrp {
@@ -198,7 +203,8 @@ func (s *Store) DeleteSpaceAs(
 	token scope.Set,
 ) error {
 	if habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) ||
-		habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) {
+		habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) ||
+		habitat_syntax.IsHostReservedSpaceType(uri.SpaceType()) {
 		return spaces.ErrReservedSpace
 	}
 	group := uri.SpaceAuthority()
