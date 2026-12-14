@@ -528,3 +528,20 @@ plan-level issues are below. Items marked **decision** need the user.
     all** before this task; it now refuses the identity type, but a
     direct call on a bridge type is still accepted there (only the
     callers refuse it).
+
+## Phase 2, task 3a (write observer)
+
+142. **Records that arrive by remote sync are not seen by the write
+    observer** (a separate write path). Fine while memberships and
+    links are only written locally; a group hosted elsewhere would
+    need its own hook.
+143. **The observer also fires for batches written to spaces hosted
+    elsewhere**, so every consumer must check the space's authority
+    itself.
+144. **One batch can touch the same record twice**; the observer sees
+    both steps, and consumers that enqueue one job per record must
+    expect that.
+145. **Subagents on a different model put their own model name in the
+    commit trailer** twice despite the written rule. The rule has to be
+    in each dispatch, not only in the shared rules file, and the
+    controller must check every commit before pushing.
