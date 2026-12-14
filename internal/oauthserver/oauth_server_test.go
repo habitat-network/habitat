@@ -29,6 +29,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/hive"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -1205,14 +1206,19 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 // and the client's app-access grant is recorded once the token is issued.
 func TestHandleOpensocialSignInE2E(t *testing.T) {
 	t.Run("admin consents", func(t *testing.T) {
-		runOpensocialSignIn(t, false)
+		runOpensocialSignIn(t, false, false)
 	})
 	t.Run("admin removed before consent", func(t *testing.T) {
-		runOpensocialSignIn(t, true)
+		runOpensocialSignIn(t, true, false)
+	})
+	// An admin whose identity was minted for their email has no PDS to sign
+	// in through: they sign in the way they do for themselves.
+	t.Run("admin signs in with their email", func(t *testing.T) {
+		runOpensocialSignIn(t, false, true)
 	})
 }
 
-func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
+func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	t.Helper()
 	db := dbtestutil.NewDB(t, Models())
 	secret, err := encrypt.GenerateKey()
@@ -1225,11 +1231,18 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	adminDID := syntax.DID("did:web:example.did.com") // dummyDir resolves any handle to this DID
 	groups, spaceStore, orgDID := newTestGroup(t, adminDID)
 
+	router := &login.Router{Pds: pds}
+	google := login_testutil.NewPassthroughProvider(t)
+	if emailAdmin {
+		emailStore, err := emaildomain.NewStore(dbtestutil.NewDB(t, emaildomain.Models()))
+		require.NoError(t, err)
+		require.NoError(t, emailStore.Provision(t.Context(), "admin@gmail.com", "", adminDID))
+		router.Google = google
+		router.EmailStore = emailStore
+	}
 	oauthServer, err := NewOAuthServer(
 		bytes,
-		&login.Router{
-			Pds: pds,
-		},
+		router,
 		dummyDir,
 		db,
 		keyval_testutil.New(t),
@@ -1300,6 +1313,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	require.NoError(t, err)
 	server.Client().Jar = jar
 	pds.RedirectURI = server.URL + "/oauth-callback"
+	google.RedirectURI = server.URL + "/oauth-callback"
 
 	verifier := oauth2.GenerateVerifier()
 	config := &oauth2.Config{
@@ -1371,6 +1385,10 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 		"opensocial login page should have fetched the org profile",
 	)
 	require.NotEmpty(t, capturedToken, "OAuth flow should complete after opensocial admin sign-in")
+	if emailAdmin {
+		require.Equal(t, "admin@gmail.com", google.LoginID, "signs in with Google as their email")
+		require.Empty(t, pds.LoginID, "no PDS sign-in for an email identity")
+	}
 	credential, ok, err := oauthServer.ValidateRaw(t.Context(), capturedToken, "atproto")
 	require.NoError(t, err)
 	require.True(t, ok)

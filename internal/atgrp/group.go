@@ -55,7 +55,8 @@ func (p *Provisioner) WithTx(tx *gorm.DB) *Provisioner {
 // CreateGroupInput describes a new group. The caller has already
 // authenticated Creator and decided that they may create a group.
 type CreateGroupInput struct {
-	// Handle is the group's subdomain handle: lowercase, with no dots.
+	// Handle is the group's subdomain handle: lowercase, with no dots or
+	// hyphens.
 	Handle string
 	// Creator becomes the group's admin. It is empty for a group whose first
 	// admitted member becomes its admin instead (see Store.Admit), as with an
@@ -80,10 +81,19 @@ func (p *Provisioner) GroupHandleAvailable(ctx context.Context, handle string) (
 	return available, nil
 }
 
+// maxGroupHandleLen keeps a group's handle short enough that its members'
+// handles, "<member>-<group>" in one DNS label (see hive.MemberLabel), have
+// room for the member's name.
+const maxGroupHandleLen = 32
+
 // validateGroupHandle checks handle is one lowercase label, which hive puts
-// under its domain.
+// under its domain. It has no hyphen: that is what joins a member's name to
+// its group's, so "my-group" would read as member "my" of "group".
 func validateGroupHandle(handle string) error {
 	if strings.Contains(handle, ".") || handle != strings.ToLower(handle) {
+		return identity.ErrInvalidHandle
+	}
+	if strings.Contains(handle, hive.MemberLabelSeparator) || len(handle) > maxGroupHandleLen {
 		return identity.ErrInvalidHandle
 	}
 	if _, err := syntax.ParseHandle(handle + ".example"); err != nil {

@@ -77,6 +77,26 @@ func TestStore(t *testing.T) {
 		require.ErrorIs(t, err, emaildomain.ErrEmailProvisioned)
 	})
 
+	t.Run("email without an org", func(t *testing.T) {
+		carol := syntax.DID("did:web:carol.example.com")
+		require.NoError(t, s.Provision(t.Context(), "carol@gmail.com", "", carol))
+
+		// It signs in with Google, and joins no org by doing so.
+		method, ok, err := s.GetLoginMethod(t.Context(), carol)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, emaildomain.LoginMethodGoogle, method)
+
+		_, ok, err = s.GetOrgDID(t.Context(), carol)
+		require.NoError(t, err)
+		require.False(t, ok)
+
+		gotOrg, ok, err := s.GetOrgDID(t.Context(), alice)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, org, gotOrg)
+	})
+
 	t.Run("transaction rolls back", func(t *testing.T) {
 		bobEmail := emaildomain.Email("bob@acme.com")
 		err := db.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {

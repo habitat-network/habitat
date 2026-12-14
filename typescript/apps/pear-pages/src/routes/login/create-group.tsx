@@ -108,7 +108,8 @@ function CreateGroupPage() {
               id="handle"
               name="handle"
               required
-              pattern="[a-zA-Z0-9][a-zA-Z0-9\-]*"
+              pattern="[a-zA-Z0-9]+"
+              maxLength={32}
               autoFocus={error?.field === "handle"}
               defaultValue={form?.handle ?? ""}
               aria-invalid={!!errorFor("handle")}
@@ -117,9 +118,9 @@ function CreateGroupPage() {
               <FieldError errors={errorFor("handle")} />
             ) : (
               <FieldDescription>
-                Letters, digits and dashes. This shows up as{" "}
+                Letters and digits. This shows up as{" "}
                 <span className="whitespace-nowrap">
-                  {handle.trim() || "my-group"}.id.habitat.network
+                  {handle.trim() || "mygroup"}.id.habitat.network
                 </span>
               </FieldDescription>
             )}

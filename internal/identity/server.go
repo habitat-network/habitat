@@ -225,7 +225,7 @@ func (s *Server) ResolveHandle(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, err := s.directory.LookupIdentifier(ctx, handleStr)
 	if errors.Is(err, identity.ErrDIDNotFound) {
-		// an email whose domain isn't mapped reads as an unknown handle
+		// an email that gets no identity reads as an unknown handle
 		err = identity.ErrHandleNotFound
 	}
 	if errors.Is(err, identity.ErrHandleNotFound) {

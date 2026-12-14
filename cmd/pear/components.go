@@ -376,6 +376,11 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	spaceLifecycle := spacepolicy.NewLifecycle(
 		database, spacesStore, policyRegistry, perms.SpaceCleanup(permStore),
 	)
+	// An identity minted for an email gets its inbox with it, so groups can
+	// invite its owner before they first sign in.
+	emailResolver.Spaces = func(tx *gorm.DB) habitat_identity.SpaceCreator {
+		return spaceLifecycle.WithTx(tx)
+	}
 
 	// The search index keeps its own copy of each space's readers: the host
 	// tells it when a suspension or a revocation changes them with no write.

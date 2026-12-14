@@ -8,7 +8,7 @@ import (
 // Database models for hive / identities
 
 // hive is served by an org backend, for example at habitat.collectiveaction.school or my-community.habitat.network.
-// Each org has a namespace for member IDs, like arushi.my-community.habitat.network
+// Each org has a namespace for member IDs, like arushi-mycommunity.habitat.network
 // Member identities for orgs are minted and served by hive. These are the backing data models.
 
 // An example DID doc looks like this for an org that is self-hosting habitat
@@ -59,7 +59,7 @@ import (
 
 // In a table view it looks like this:
 // DID:              did:web:a3f9k2.myorg.habitat.network   |   did:web:a3f9k2.sf.club
-// Handle:           alice.myorg.habitat.network             |   alice.sf.club
+// Handle:           alice-myorg.habitat.network             |   alice-sf.club
 // Service endpoint: https://myorg.habitat.network           |   https://habitat.sf.club
 
 // We have opaque DIDs so handle / DID are not confused in usage and it's clear that handles are for 'what people identify me as'
