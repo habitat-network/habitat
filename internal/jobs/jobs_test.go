@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -193,10 +195,56 @@ func runQueue(t *testing.T, q *Queue) {
 	})
 }
 
-func TestWithRescueStuckJobsAfter(t *testing.T) {
-	// River refuses a rescue delay shorter than its job timeout; a longer one
-	// is accepted, and the largest of several wins.
-	_, err := New(testutil.NewDB(t),
+func TestWithRescueStuckJobsAfterSQLite(t *testing.T) {
+	testRescueStuckJobsAfter(t, testutil.NewDB(t))
+}
+
+func TestWithRescueStuckJobsAfterPostgres(t *testing.T) {
+	testRescueStuckJobsAfter(t, keyvaltest.NewDB(t))
+}
+
+// testRescueStuckJobsAfter checks that River's rescuer uses the delay
+// WithRescueStuckJobsAfter sets, the largest of several: of two jobs left
+// running by a worker that died, it rescues the one stuck past three hours
+// and leaves the one stuck for two, which River's default of an hour would
+// rescue too.
+func testRescueStuckJobsAfter(t *testing.T, gdb *gorm.DB) {
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+	worker := &pingWorker{worked: make(chan string, 10)}
+	q, err := New(gdb, WithPollInterval(100*time.Millisecond),
 		WithRescueStuckJobsAfter(3*time.Hour), WithRescueStuckJobsAfter(time.Hour))
 	require.NoError(t, err)
+	AddWorker(q, worker)
+
+	stuck := func(name string, since time.Duration) int64 {
+		res, err := q.Insert(ctx, pingArgs{Name: name}, nil)
+		require.NoError(t, err)
+		at := time.Now().Add(-since)
+		_, err = q.Client().Driver().GetExecutor().JobUpdateFull(ctx,
+			&riverdriver.JobUpdateFullParams{
+				ID:              res.Job.ID,
+				StateDoUpdate:   true,
+				State:           rivertype.JobStateRunning,
+				AttemptDoUpdate: true, Attempt: 1,
+				AttemptedAtDoUpdate: true, AttemptedAt: &at,
+			})
+		require.NoError(t, err)
+		return res.Job.ID
+	}
+	long := stuck("stuck four hours", 4*time.Hour)
+	short := stuck("stuck two hours", 2*time.Hour)
+	runQueue(t, q)
+
+	// The rescuer runs once its client leads, then every 30 seconds: one run
+	// looks at both jobs.
+	require.Eventually(t, func() bool {
+		job, err := q.Client().JobGet(ctx, long)
+		require.NoError(t, err)
+		return job.State != rivertype.JobStateRunning
+	}, 20*time.Second, 50*time.Millisecond, "the job stuck past the delay is rescued")
+	job, err := q.Client().JobGet(ctx, short)
+	require.NoError(t, err)
+	require.Equal(t, rivertype.JobStateRunning, job.State,
+		"a job running for less than the delay is left to its worker")
 }
