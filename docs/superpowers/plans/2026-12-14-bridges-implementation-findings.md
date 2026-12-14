@@ -774,3 +774,11 @@ where it assumes something different. The plan-level issues:
     the spaces store had to export its repo lock.
 206. **"Local group" for a membership write only means "this members
     space exists on this host"**; there is no stronger check to make.
+207. **Counting a full crawl's "partial" ratio across slices, retries
+    and pauses has now been wrong three ways** (reset each slice;
+    touches counted once per retry; touches dropped that were never
+    redone). The count is only right if touches are recorded at each
+    saved checkpoint. A ratio with a minimum-sample threshold is a
+    fragile rule for something that gates deletion; the design should
+    consider a simpler one (any recorded failure in the attempt keeps
+    that item's scope from being swept). **decision**
