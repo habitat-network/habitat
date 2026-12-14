@@ -11,6 +11,7 @@ import (
 	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
+	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -164,7 +165,7 @@ func TestCreateRejectsKeyOfAnotherType(t *testing.T) {
 	createSpace(t, k, "general", memberPolicy())
 	_, err := k.Spaces().Create(
 		t.Context(), bridgetest.FolderType, "general", memberPolicy(), info("g"))
-	require.Error(t, err)
+	require.ErrorIs(t, err, bridge.ErrSpaceKeyTypeMismatch)
 	require.Len(t, ledger(t, env, env.Conn.ID), 1)
 }
 
@@ -394,4 +395,124 @@ func TestFencedWriteChangesNothing(t *testing.T) {
 	require.ErrorIs(t, k.Credentials().Set(ctx, "token"), bridge.ErrFenced)
 
 	require.Equal(t, before, env.Snapshot())
+}
+
+// setState sets the ledger state of the connection's row for key, as a crash
+// partway through a kit call would leave it.
+func setState(t *testing.T, env *bridgetest.Env, key, state string) {
+	t.Helper()
+	require.NoError(t, env.DB.Model(&bridge.Space{}).
+		Where("connection = ? AND key = ?", env.Conn.ID, key).Update("state", state).Error)
+}
+
+func TestCreateFinishesDeletion(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	ctx := t.Context()
+	uri := createSpace(t, k, "general", memberPolicy())
+	old := spaces_testutil.MustMarshalRecord(t, map[string]any{
+		"$type": "network.habitat.bridge.message", "text": "old",
+	})
+	_, _, err := env.Spaces.PutRecord(
+		ctx,
+		uri,
+		env.Group,
+		"network.habitat.bridge.message",
+		"m1",
+		old,
+	)
+	require.NoError(t, err)
+	require.NoError(t, env.DB.Create(&bridge.Grant{
+		Connection: env.Conn.ID, Target: string(uri), Member: env.Ana.DID,
+		Kind: bridge.GrantKindMember,
+	}).Error)
+	require.NoError(t, env.DB.Create(&bridge.Item{
+		Connection: env.Conn.ID, ExternalID: "m1", Collection: "network.habitat.bridge.message",
+		Space: uri, Rkey: "m1",
+	}).Error)
+	setState(t, env, "general", bridge.SpaceStateDeleting)
+
+	got := createSpace(t, k, "general", memberPolicy())
+	require.Equal(t, uri, got)
+	require.True(t, spaceExists(t, env, uri))
+	require.True(t, env.CanRead(env.Group, uri))
+	rows := ledger(t, env, env.Conn.ID)
+	require.Len(t, rows, 1)
+	require.Equal(t, bridge.SpaceStateActive, rows[0].State)
+	for _, model := range []any{&bridge.Grant{}, &bridge.Item{}} {
+		var n int64
+		require.NoError(t, env.DB.Model(model).Count(&n).Error)
+		require.Zero(t, n, "%T rows", model)
+	}
+	_, err = env.Spaces.GetRecord(ctx, uri, env.Group, "network.habitat.bridge.message", "m1")
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "the old records are gone")
+	_, err = env.Spaces.GetRecord(ctx, uri, env.Group, bridge.ScopeCollection, "self")
+	require.NoError(t, err, "the new space is described")
+}
+
+func TestCreateFinishesCreatingRowWhoseSpaceExists(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	uri := createSpace(t, k, "general", atgrpPolicy())
+	setState(t, env, "general", bridge.SpaceStateCreating)
+	require.False(t, env.CanRead(env.Ana.DID, uri), "gated while creating")
+
+	got := createSpace(t, k, "general", atgrpPolicy())
+	require.Equal(t, uri, got)
+	rows := ledger(t, env, env.Conn.ID)
+	require.Len(t, rows, 1)
+	require.Equal(t, bridge.SpaceStateActive, rows[0].State)
+	require.True(t, env.CanRead(env.Ana.DID, uri))
+}
+
+func TestCreateRecreatesMissingSpaceOfActiveRow(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	uri := createSpace(t, k, "general", memberPolicy())
+	// The space goes, but its row stays active.
+	require.NoError(t, env.Deps.Lifecycle.Delete(t.Context(), uri))
+	require.False(t, spaceExists(t, env, uri))
+
+	got := createSpace(t, k, "general", memberPolicy())
+	require.Equal(t, uri, got)
+	require.True(t, spaceExists(t, env, uri))
+	require.True(t, env.CanRead(env.Group, uri))
+	rows := ledger(t, env, env.Conn.ID)
+	require.Len(t, rows, 1)
+	require.Equal(t, bridge.SpaceStateActive, rows[0].State)
+}
+
+func TestCreateAgainWritesNothing(t *testing.T) {
+	for name, policy := range map[string]spaces.Policy{
+		"memberspace": memberPolicy(),
+		"atgrp":       atgrpPolicy(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := bridgetest.NewEnv(t)
+			k := env.Kit()
+			ctx := t.Context()
+			uri := createSpace(t, k, "general", policy)
+			// The group's repo heads in the space and in the members space,
+			// which holds the group's space index.
+			revs := func() []string {
+				var out []string
+				for _, space := range []habitat_syntax.SpaceURI{uri, atgrp.MembersSpace(env.Group)} {
+					rev, _, found, err := env.Spaces.RepoHead(ctx, space, env.Group)
+					require.NoError(t, err)
+					require.True(t, found)
+					out = append(out, rev)
+				}
+				return out
+			}
+			before := revs()
+			createSpace(t, k, "general", policy)
+			require.Equal(t, before, revs())
+
+			// The probe sees a real change: a rename rewrites the description.
+			_, err := k.Spaces().
+				Create(ctx, bridgetest.ChannelType, "general", policy, info("renamed"))
+			require.NoError(t, err)
+			require.NotEqual(t, before, revs())
+		})
+	}
 }

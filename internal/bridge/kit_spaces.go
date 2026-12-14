@@ -21,6 +21,10 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
+// ErrSpaceKeyTypeMismatch is returned by [KitSpaces.Create] for a key the
+// connection already uses for a space of another type.
+var ErrSpaceKeyTypeMismatch = errors.New("space key already used with another space type")
+
 // ScopeCollection is the collection of the record describing a bridged space,
 // kept under the rkey "self" in the space.
 const ScopeCollection = syntax.NSID("network.habitat.bridge.scope")
@@ -93,13 +97,21 @@ func (s *KitSpaces) Create(
 				return fmt.Errorf("record space: %w", err)
 			}
 		case row.Space != uri:
-			return fmt.Errorf("key %q is already the key of space %s", key, row.Space)
+			return fmt.Errorf(
+				"%w: key %q is the key of %s",
+				ErrSpaceKeyTypeMismatch,
+				key,
+				row.Space,
+			)
 		case row.State == SpaceStateDeleting:
 			// A deletion that never finished: finish it, then start afresh.
 			if err := s.removeSpace(ctx, tx, uri); err != nil {
 				return err
 			}
 		}
+		// Whatever the row's state, a missing space is created: an active row
+		// whose space is gone is recreated on purpose, so a retried job
+		// repairs the space rather than failing on it.
 		exists, err := k.deps.Spaces.WithTx(tx).CheckSpaceExists(ctx, uri)
 		if err != nil {
 			return err
