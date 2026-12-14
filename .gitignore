@@ -67,7 +67,10 @@ cmd/pear/repo.db
 # Terraform
 **/.terraform/
 *.tfstate*
+*.auto.tfvars
 
 # Playwright e2e output
 e2e/test-results/
 e2e/playwright-report/
+# Signed-in browser state and the shared org, from the e2e setup projects
+e2e/.auth/

@@ -658,3 +658,32 @@ func TestTextFromPDF(t *testing.T) {
 	require.Empty(t, textFromPDF(t.Context(), []byte("%PDF-1.4 garbage")))
 	require.Empty(t, textFromPDF(t.Context(), nil))
 }
+
+// The oplog holds every op, so one page can write a record several times.
+// Only its last state is indexed: an earlier version must not be put, and
+// must not delete the document either.
+func TestIndexerAppliesARecordsLastOpInAPage(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	space, err := it.store.CreateSpace(
+		ctx, testOrg, testType, "a", spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+
+	put(t, it.store, space, "k1", "first draft")
+	put(t, it.store, space, "k1", "final draft")
+	put(t, it.store, space, "k2", "written")
+	require.NoError(t, it.store.DeleteRecord(ctx, space, testRepo, testColl, "k2"))
+	put(t, it.store, space, "k2", "written again")
+	put(t, it.store, space, "k3", "short lived")
+	require.NoError(t, it.store.DeleteRecord(ctx, space, testRepo, testColl, "k3"))
+	it.drain(ctx)
+	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
+		recordURI(space, "k1"): "final draft",
+		recordURI(space, "k2"): "written again",
+	}, it.idx.texts())
+
+	// The cursor covers the head, so the sweep finds nothing to do.
+	stale, _, err := it.x.staleWork(ctx, it.store)
+	require.NoError(t, err)
+	require.Empty(t, stale)
+}

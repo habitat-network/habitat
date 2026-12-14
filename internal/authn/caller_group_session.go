@@ -91,6 +91,58 @@ func (c GroupSession) ReadSpace(ctx context.Context, space habitat_syntax.SpaceU
 	return access.policy(ctx, c.Group, space, spacepolicy.ActionRead)
 }
 
+// DelegateRead implements [Caller]. The session asks as its group only for
+// a space its token and its authorizer's current roles both let it read.
+func (c GroupSession) DelegateRead(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if held.ReadAccess(space) != scope.ReadAll {
+		return c.insufficient("reading the space")
+	}
+	return nil
+}
+
+// Reads implements [Caller]. The session reads the spaces its group may
+// read, each only as far as its token and its authorizer's current roles
+// both allow, asked again as the read goes. It is refused outright once the
+// authorizer is no longer a member.
+func (c GroupSession) Reads(ctx context.Context) (ReadGrant, error) {
+	access, err := c.access.ready()
+	if err != nil {
+		return ReadGrant{}, err
+	}
+	if c.Group == "" {
+		return ReadGrant{}, denied("the group session names no group")
+	}
+	if err := access.member(ctx, c.Group, c.Authorizer); err != nil {
+		return ReadGrant{}, err
+	}
+	return ReadGrant{Reader: c.Group, Limit: groupSessionLimit{session: c, access: access}}, nil
+}
+
+// groupSessionLimit is the [ReadLimit] of a group session: what its token
+// and its authorizer's roles allow in each space at the time it is asked.
+type groupSessionLimit struct {
+	session GroupSession
+	access  *Access
+}
+
+func (l groupSessionLimit) ReadAccess(
+	ctx context.Context, space habitat_syntax.SpaceURI,
+) (scope.Read, error) {
+	held, err := l.session.permissions(ctx, l.access, space)
+	if err != nil {
+		return scope.ReadNone, err
+	}
+	return held.ReadAccess(space), nil
+}
+
 // WriteRepo implements [Caller]. A group session writes only the group's
 // repo. Which records it may write there is checked with the write.
 func (c GroupSession) WriteRepo(
@@ -112,7 +164,32 @@ func (c GroupSession) WriteRepo(
 	if !held.WritesIn(space) {
 		return c.insufficient("writing in the space")
 	}
-	return access.policy(ctx, c.Group, space, spacepolicy.ActionWrite)
+	return access.writePolicy(ctx, c.Group, space)
+}
+
+// RemoveFromRepo implements [Caller]. A group session deletes only from the
+// group's repo, and only where its token and its authorizer's roles both
+// allow writing. Which records it may delete is checked with the write.
+func (c GroupSession) RemoveFromRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" || repo != c.Group {
+		return denied("a group session deletes only from the group's repo")
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if !held.WritesIn(space) {
+		return c.insufficient("deleting from the space")
+	}
+	return nil
 }
 
 // ManageSpace implements [Caller]. A group session creates spaces only under
@@ -212,6 +289,29 @@ func (c GroupSession) GroupMethod(
 	}
 	if !held.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}) {
 		return c.insufficient("calling " + method.String())
+	}
+	return nil
+}
+
+// MintServiceAuth implements [Caller]. The session is signed for as its
+// group only for a call both its token and its authorizer's current roles
+// allow, as an rpc: permission for lxm at aud. A group grants its roles the
+// methods its sessions call as the group, such as the relationship methods,
+// the same way it grants its own.
+func (c GroupSession) MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" {
+		return denied("the group session names no group")
+	}
+	held, err := c.permissions(ctx, access, "")
+	if err != nil {
+		return err
+	}
+	if !held.Allows(rpcTo(aud, lxm)) {
+		return c.insufficient("calling " + rpcName(aud, lxm))
 	}
 	return nil
 }

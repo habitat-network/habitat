@@ -21,7 +21,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
 	"github.com/habitat-network/habitat/internal/authn"
-	"github.com/habitat-network/habitat/internal/spaces"
 )
 
 // ProtectedResourceMetadataPath is the well-known path prefix (RFC 9728) under
@@ -70,7 +69,7 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 // New constructs the MCP server and its authenticated streamable-HTTP
 // handler.
 //
-//   - tokens validates bearer tokens presented to the MCP endpoint (in
+//   - tokens verifies bearer tokens presented to the MCP endpoint (in
 //     production, *oauthserver.OAuthServer).
 //   - spacesStore and access back record reads, offered both as a resource
 //     template (resources/read) and the "get_record" tool: access checks
@@ -78,7 +77,8 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //     spacesStore returns the record.
 //   - blobs and access back blob reads, offered both as a resource template
 //     (resources/read) and the "get_blob" tool: access checks the caller
-//     holds at least a reader role on the blob's space before blobs returns it.
+//     holds at least a reader role on the space the request names, and blobs
+//     returns the blob only if that space references it.
 //   - connectedServers lists the MCP servers of the org named in the
 //     endpoint's path that the caller can reach (see internal/mcpgateway):
 //     every one's tools are merged into
@@ -92,11 +92,11 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //     that issues tokens for this resource.
 //   - opts are optional settings, e.g. WithTextOverrides.
 func New(
-	tokens authn.RawMethod,
+	tokens TokenVerifier,
 	spacesStore RecordGetter,
 	access SpaceAuthorizer,
 	connectedServers mcpgateway.ConnectedServers,
-	blobs spaces.BlobStore,
+	blobs BlobGetter,
 	dir identity.Directory,
 	origin string,
 	authServer string,
@@ -218,8 +218,8 @@ func New(
 		}
 		auth.RequireBearerToken(verifyToken(tokens), &auth.RequireBearerTokenOptions{
 			ResourceMetadataURL: origin + ProtectedResourceMetadataPath + "/" + org.String(),
-			// ValidateRaw already enforces token expiry (via fosite's
-			// IntrospectToken) before returning ok=true, so there is no separate
+			// VerifyToken already enforces token expiry (via fosite's
+			// IntrospectToken) before naming a caller, so there is no separate
 			// expiration for this middleware to re-check.
 			AllowMissingExpiration: true,
 		})(streamable).ServeHTTP(w, r)
@@ -250,18 +250,25 @@ func (s *Server) ProtectedResourceMetadataHandler() http.Handler {
 	})
 }
 
-// verifyToken adapts an authn.RawMethod (internal/oauthserver's bearer-token
-// validation) to the go-sdk's auth.TokenVerifier shape.
-func verifyToken(tokens authn.RawMethod) auth.TokenVerifier {
+// TokenVerifier verifies a bearer token presented to the MCP endpoint and
+// names who it identifies (in production, *oauthserver.OAuthServer).
+type TokenVerifier interface {
+	VerifyToken(ctx context.Context, token string) (authn.Caller, error)
+}
+
+// verifyToken adapts a TokenVerifier to the go-sdk's auth.TokenVerifier
+// shape. The MCP endpoint acts as the account the token identifies.
+func verifyToken(tokens TokenVerifier) auth.TokenVerifier {
 	return func(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
-		credInfo, ok, err := tokens.ValidateRaw(ctx, token)
+		caller, err := tokens.VerifyToken(ctx, token)
 		if err != nil {
 			slog.WarnContext(ctx, "mcp: invalid token", "err", err)
 			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
 		}
+		subject, ok := caller.Subject()
 		if !ok {
 			return nil, auth.ErrInvalidToken
 		}
-		return &auth.TokenInfo{UserID: credInfo.Subject.String()}, nil
+		return &auth.TokenInfo{UserID: subject.String()}, nil
 	}
 }

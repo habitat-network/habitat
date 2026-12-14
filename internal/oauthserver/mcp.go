@@ -60,7 +60,7 @@ func (o *OAuthServer) isMCPResource(resource string) bool {
 // HandleMCPMetadata serves RFC 8414 authorization server metadata for the MCP
 // endpoints.
 func (o *OAuthServer) HandleMCPMetadata(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(r.Context(), w, buildMCPAuthServerMetadata(o.issuer))
+	httpx.WriteJSON(r.Context(), w, http.StatusOK, buildMCPAuthServerMetadata(o.issuer))
 }
 
 // mcpRegisterRequest is the RFC 7591 registration request. Fields this server
@@ -115,11 +115,7 @@ func (o *OAuthServer) HandleMCPRegister(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("register client: %w", err))
 		return
 	}
-	// Headers are frozen at WriteHeader, so the content type WriteJSON sets
-	// would be dropped; set it first.
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	httpx.WriteJSON(ctx, w, map[string]any{
+	httpx.WriteJSON(ctx, w, http.StatusCreated, map[string]any{
 		"client_id":                  clientID,
 		"client_id_issued_at":        time.Now().Unix(),
 		"client_name":                req.ClientName,
@@ -298,13 +294,17 @@ func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Re
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, map[string]string{"redirect": redirect})
+	httpx.WriteJSON(ctx, w, http.StatusOK, map[string]string{"redirect": redirect})
 }
 
 func writeMCPOAuthError(ctx context.Context, w http.ResponseWriter, code, description string) {
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusBadRequest)
-	httpx.WriteJSON(ctx, w, map[string]string{"error": code, "error_description": description})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		http.StatusBadRequest,
+		map[string]string{"error": code, "error_description": description},
+	)
 }
 
 func randomToken(n int) (string, error) {

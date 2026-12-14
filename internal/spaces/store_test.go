@@ -1191,10 +1191,10 @@ func TestDeleteRecord(t *testing.T) {
 	_, err = s.GetRecord(t.Context(), uri, owner, coll, "rkey")
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
 
-	ops, _, err := s.ListRepoOps(t.Context(), uri, owner, "", 100)
+	ops, _, err := listRepoOps(t.Context(), s, uri, owner, "", 100)
 	require.NoError(t, err)
-	require.Len(t, ops, 1)
-	require.Empty(t, ops[0].Cid)
+	require.Len(t, ops, 2, "the create and the delete")
+	require.True(t, ops[1].Deletes())
 }
 
 // TestRepoHash_IncrementalOnUpdateAndDelete verifies the cached LtHash is
@@ -1280,7 +1280,7 @@ func requireEmptyRepo(
 	require.Equal(t, rev, commit.Rev)
 	require.Empty(t, blocks)
 
-	_, head, err := s.ListRepoOps(t.Context(), uri, repo, prevRev, 100)
+	_, head, err := listRepoOps(t.Context(), s, uri, repo, spaces.OpCursor(prevRev), 100)
 	require.NoError(t, err)
 	require.NotNil(t, head, "the ops reaching the head carry the empty commit")
 	require.Equal(t, rev, head.Rev)
@@ -1487,7 +1487,7 @@ func TestListRepoOps(t *testing.T) {
 	coll := syntax.NSID("network.habitat.note")
 
 	t.Run("empty", func(t *testing.T) {
-		records, _, err := s.ListRepoOps(ctx, uri, "did:web:unknown", "", 100)
+		records, _, err := listRepoOps(ctx, s, uri, "did:web:unknown", "", 100)
 		require.NoError(t, err)
 		require.Len(t, records, 0)
 	})
@@ -1520,7 +1520,7 @@ func TestListRepoOps(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		records, commit, err := s.ListRepoOps(ctx, uri, owner, "", 1)
+		records, commit, err := listRepoOps(ctx, s, uri, owner, "", 1)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, syntax.RecordKey("k1"), records[0].Rkey)
@@ -1530,14 +1530,14 @@ func TestListRepoOps(t *testing.T) {
 		require.NotNil(t, commit)
 		require.Equal(t, head, commit.Rev)
 
-		records, _, err = s.ListRepoOps(ctx, uri, owner, records[0].Rev, 100)
+		records, _, err = listRepoOps(ctx, s, uri, owner, spaces.OpsAfter(records[0].Rev), 100)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, syntax.RecordKey("k3"), records[0].Rkey)
 
 		ownerLastRev := records[0].Rev
 
-		records, _, err = s.ListRepoOps(ctx, uri, alice, "", 100)
+		records, _, err = listRepoOps(ctx, s, uri, alice, "", 100)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, syntax.RecordKey("k2"), records[0].Rkey)
@@ -1547,13 +1547,13 @@ func TestListRepoOps(t *testing.T) {
 		require.NoError(t, s.DeleteRecord(ctx, uri, owner, coll, "k1"))
 		require.NoError(t, s.DeleteRecord(ctx, uri, alice, coll, "k2"))
 
-		records, _, err = s.ListRepoOps(ctx, uri, owner, ownerLastRev, 100)
+		records, _, err = listRepoOps(ctx, s, uri, owner, spaces.OpsAfter(ownerLastRev), 100)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, syntax.RecordKey("k1"), records[0].Rkey)
 		require.Empty(t, records[0].Cid)
 
-		records, _, err = s.ListRepoOps(ctx, uri, alice, aliceLastRev, 100)
+		records, _, err = listRepoOps(ctx, s, uri, alice, spaces.OpsAfter(aliceLastRev), 100)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, syntax.RecordKey("k2"), records[0].Rkey)
@@ -1572,7 +1572,7 @@ func TestListRepoOps(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		records, _, err := s.ListRepoOps(t.Context(), uri, owner, "", 100)
+		records, _, err := listRepoOps(t.Context(), s, uri, owner, "", 100)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, "hello", records[0].Value["text"])
@@ -1823,23 +1823,23 @@ func TestListRepoOpsPrev(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	// An update overwrites in place: one op whose prev is the old cid.
-	ops, _, err := s.ListRepoOps(t.Context(), uri, owner, "", 100)
+	// An update is a second op, whose prev is the old cid.
+	ops, _, err := listRepoOps(t.Context(), s, uri, owner, "", 100)
 	require.NoError(t, err)
-	require.Len(t, ops, 1)
-	require.Equal(t, cid1.String(), ops[0].Prev)
-	require.Equal(t, cid2.String(), ops[0].Cid.String())
-	require.NotNil(t, ops[0].Value)
+	require.Len(t, ops, 2)
+	require.Equal(t, *cid1, ops[1].Prev)
+	require.Equal(t, *cid2, ops[1].Cid)
+	require.NotNil(t, ops[1].Value)
 
-	// A delete soft-removes the row: one op whose prev is the last cid, with no
-	// cid and no value.
+	// A delete is a third, whose prev is the last cid, with no cid and no
+	// value.
 	require.NoError(t, s.DeleteRecord(t.Context(), uri, owner, coll, "k1"))
-	ops, _, err = s.ListRepoOps(t.Context(), uri, owner, "", 100)
+	ops, _, err = listRepoOps(t.Context(), s, uri, owner, "", 100)
 	require.NoError(t, err)
-	require.Len(t, ops, 1)
-	require.Equal(t, cid2.String(), ops[0].Prev)
-	require.Empty(t, ops[0].Cid)
-	require.Nil(t, ops[0].Value)
+	require.Len(t, ops, 3)
+	require.Equal(t, *cid2, ops[2].Prev)
+	require.True(t, ops[2].Deletes())
+	require.Nil(t, ops[2].Value)
 }
 
 // TestListRepoOpsPrevCreateIsEmpty pins that a create op has no prev.
@@ -1866,7 +1866,7 @@ func TestListRepoOpsPrevCreateIsEmpty(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	ops, _, err := s.ListRepoOps(t.Context(), uri, owner, "", 100)
+	ops, _, err := listRepoOps(t.Context(), s, uri, owner, "", 100)
 	require.NoError(t, err)
 	require.Len(t, ops, 1)
 	require.Empty(t, ops[0].Prev)
@@ -1945,7 +1945,7 @@ func TestListRepoOps_RevTooFar(t *testing.T) {
 
 	// A TID-like string that sorts after any real TID (base32 is a-z + 2-7).
 	ahead := strings.Repeat("z", 13)
-	_, _, err = s.ListRepoOps(t.Context(), uri, owner, ahead, 100)
+	_, _, err = listRepoOps(t.Context(), s, uri, owner, spaces.OpCursor(ahead), 100)
 	require.ErrorIs(t, err, spaces.ErrRevTooFar)
 }
 
@@ -2024,12 +2024,12 @@ func TestApplyWrites(t *testing.T) {
 		require.NotEmpty(t, results[2].URI, "a put without rkey gets one")
 		require.NotNil(t, results[2].Cid)
 
-		ops, _, err := s.ListRepoOps(t.Context(), uri, alice, "", 100)
+		ops, _, err := listRepoOps(t.Context(), s, uri, alice, "", 100)
 		require.NoError(t, err)
-		require.Len(t, ops, 3)
+		require.Len(t, ops, 4, "the first put, then the batch")
 		prevs := map[syntax.RecordKey]string{}
-		for _, op := range ops {
-			prevs[op.Rkey] = op.Prev
+		for _, op := range ops[1:] {
+			prevs[op.Rkey] = cidString(op.Prev)
 		}
 		require.Equal(t, oldCid.String(), prevs["upd"], "an existing record is updated")
 		require.Empty(t, prevs["fresh"], "a missing record is created")

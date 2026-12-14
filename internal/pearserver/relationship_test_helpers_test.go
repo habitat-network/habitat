@@ -21,12 +21,9 @@ func newRelationshipServer(
 	caller syntax.DID,
 ) *pearserver_testutil.TestServer {
 	t.Helper()
-	ts := pearserver_testutil.NewTestServer(t,
-		pearserver_testutil.WithValidator(
-			authntest.NewSuccessValidator(&authn.CredentialInfo{Subject: caller}),
-		),
-	)
-	return ts
+	return pearserver_testutil.NewTestServer(t, pearserver_testutil.WithVerifier(
+		authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: caller}},
+	))
 }
 
 // newSpace creates a space owned by org in sp and returns its URI.

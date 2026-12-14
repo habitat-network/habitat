@@ -8,14 +8,18 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/search/searchtest"
 	"github.com/habitat-network/habitat/internal/searchconfig"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -87,6 +91,10 @@ func TestServer_SearchRecords(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
+	// The caller reads the first space, so may name it in the space filter.
+	require.NoError(t, ts.MemberManager.PutMember(
+		ctx, readable, owner, memberspace.Member{Read: true},
+	))
 	readableURI := putIndexed(readable, "k1", "apple pie", owner)
 	readableNote := putIndexed(readable, "k2", "apple crumble", owner)
 	otherURI := putIndexed(other, "k1", "apple tart", "did:plc:someone")
@@ -212,15 +220,77 @@ func TestServer_SearchRecords(t *testing.T) {
 			pearserver_testutil.WithFGA(ts.FGA),
 			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
 			pearserver_testutil.WithSearchIndex(ts.SearchIndex),
-			pearserver_testutil.WithValidator(authntest.NewSuccessValidator(&authn.CredentialInfo{
-				Space:  other,
-				Method: authn.ValidatorMethodSpaceCredential,
-			})),
+			pearserver_testutil.WithVerifier(
+				authn.ValidatorMethodSpaceCredential,
+				&authntest.Verifier{Caller: authn.SpaceCredential{Space: other}},
+			),
 		)
 		var out habitat.NetworkHabitatSpaceSearchRecordsOutput
 		code := client.Query(credTS.Server.SearchRecords, url.Values{"q": {"apple"}}, &out)
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, []string{otherURI}, uris(out))
+	})
+
+	t.Run("refuses a space the caller cannot read", func(t *testing.T) {
+		code, _ := search(url.Values{"q": {"apple"}, "space": {other.String()}})
+		require.Equal(t, http.StatusBadRequest, code)
+	})
+
+	t.Run("a group session searches one space it reads", func(t *testing.T) {
+		groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
+		group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
+			ctx,
+			atgrp.CreateGroupInput{
+				Handle:  "searchers",
+				Creator: owner,
+				About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Searchers"},
+			},
+		)
+		require.NoError(t, err)
+		docs, err := groups.CreateSpace(ctx, group, groupTp, "docs", spaces.Policy{
+			Type:   spaces.PolicyAtgrp,
+			Grants: []spaces.AtgrpGrant{{Role: atgrp.AdminRole, Read: true}},
+		})
+		require.NoError(t, err)
+		session := &authntest.Verifier{Caller: authn.GroupSession{
+			Group:      group,
+			Authorizer: owner,
+			Scopes:     scope.Granted([]string{"space:*?authority=*&action=read"}, group),
+		}}
+		// Shares the first server's storage and index.
+		groupTS := pearserver_testutil.NewTestServer(t,
+			pearserver_testutil.WithDB(ts.DB),
+			pearserver_testutil.WithFGA(ts.FGA),
+			pearserver_testutil.WithHive(ts.Hive),
+			pearserver_testutil.WithSpaceStore(ts.SpaceStore),
+			pearserver_testutil.WithSearchIndex(ts.SearchIndex),
+			pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
+		)
+		var out habitat.NetworkHabitatSpaceSearchRecordsOutput
+		code := client.Query(
+			groupTS.Server.SearchRecords,
+			url.Values{"q": {"apple"}, "org": {group.String()}},
+			&out,
+		)
+		require.Equal(t, http.StatusBadRequest, code, "the whole group, unbounded by the member")
+
+		code = client.Query(
+			groupTS.Server.SearchRecords,
+			url.Values{"q": {"apple"}, "space": {docs.String()}},
+			&out,
+		)
+		require.Equal(t, http.StatusOK, code)
+
+		// Once the member who authorized the session leaves, it reads nothing.
+		_, err = groups.CreateMembership(ctx, group, alice, []string{atgrp.AdminRole})
+		require.NoError(t, err)
+		require.NoError(t, groups.Leave(ctx, group, owner))
+		code = client.Query(
+			groupTS.Server.SearchRecords,
+			url.Values{"q": {"apple"}, "space": {docs.String()}},
+			&out,
+		)
+		require.Equal(t, http.StatusBadRequest, code)
 	})
 
 	t.Run("rejects bad params", func(t *testing.T) {

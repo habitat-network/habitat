@@ -11,7 +11,6 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -105,10 +104,13 @@ func (p *PearServer) authorizeMemberChange(
 	if !ok {
 		return "", false
 	}
-	if _, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
-	).Validate(w, r); !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return "", false
+	}
+	if err := caller.ManageSpace(ctx, spaceURI, authn.ManageMembers); err != nil {
+		p.fail(w, r, err)
 		return "", false
 	}
 	policy, err := p.spacesStore.GetSpacePolicy(ctx, spaceURI)

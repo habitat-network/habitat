@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
@@ -42,10 +43,30 @@ var (
 type Caller interface {
 	// ReadSpace asks to read every repo in space.
 	ReadSpace(ctx context.Context, space habitat_syntax.SpaceURI) error
+	// DelegateRead asks for a delegation token, with which the caller's
+	// account asks space's host for a credential to read space. The host
+	// decides whether the account may read: this decides whether the caller
+	// may ask as the account. The space need not be hosted here, so no
+	// space's policy is consulted.
+	DelegateRead(ctx context.Context, space habitat_syntax.SpaceURI) error
+	// Reads asks to read across spaces, as subscribe, getSnapshot and
+	// searchRecords do, and answers what such a read runs as.
+	Reads(ctx context.Context) (ReadGrant, error)
 	// WriteRepo asks to write records to repo in space. It is the check
 	// before a write: rules that depend on the records themselves belong to
 	// the write path.
+	//
+	// A space with no row here is hosted elsewhere: this host only keeps the
+	// caller's repo in it, and the space's own host, which holds its policy,
+	// decides whether to take that repo. So no policy is asked for such a
+	// space, and the caller is checked alone. A space that exists nowhere
+	// looks the same here, and the write itself answers it.
 	WriteRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error
+	// RemoveFromRepo asks to delete records from repo in space. An account
+	// takes its own records out of a space whether or not the space still
+	// lets it write, so the space's policy is not asked: only whether the
+	// caller may act for the repo's account there.
+	RemoveFromRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error
 	// ManageSpace asks to perform op on space itself.
 	ManageSpace(ctx context.Context, space habitat_syntax.SpaceURI, op ManageOp) error
 	// HoldRole asks whether the caller holds the relationship role on space,
@@ -58,6 +79,11 @@ type Caller interface {
 	// GroupMethod asks to call method, one of the methods a group grants its
 	// roles through rpc: permissions, for group.
 	GroupMethod(ctx context.Context, group syntax.DID, method syntax.NSID) error
+	// MintServiceAuth asks to have this host sign service auth as the
+	// caller's account, addressed to aud for the method lxm, as the service
+	// proxy and getServiceAuth do. An empty lxm asks for a token good for
+	// any method. Only an OAuth session is signed for.
+	MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error
 
 	// Subject is the account the caller acts as, whose repo it writes: the
 	// person, the group of a group session, or the service's DID. A space
@@ -72,6 +98,54 @@ type Caller interface {
 	// spanAttributes name the caller on its request's span, so a trace can
 	// be found by the calling account or space.
 	spanAttributes() []attribute.KeyValue
+}
+
+// ReadGrant is what a read across spaces runs as. It is either one Space,
+// all of it, or a Reader's spaces narrowed by Limit.
+type ReadGrant struct {
+	// Space is the one space a space credential reads. When set, the read
+	// carries that space alone and Reader is empty.
+	Space habitat_syntax.SpaceURI
+	// Reader is the account the read runs as. The read carries a space only
+	// when the space's policy lets Reader read it.
+	Reader syntax.DID
+	// Limit is how much of each such space the credential covers.
+	Limit ReadLimit
+	// ExpiresAt is when the credential expires, which ends a stream opened
+	// with it. It is zero for a credential that is checked another way.
+	ExpiresAt time.Time
+}
+
+// ReadLimit is how much of each space a credential lets its account read. It
+// may change while a read is running, so a long read asks again as it goes.
+type ReadLimit interface {
+	ReadAccess(ctx context.Context, space habitat_syntax.SpaceURI) (scope.Read, error)
+}
+
+// fixedLimit is the [ReadLimit] of a credential whose reach does not change.
+type fixedLimit struct{ limit scope.Limit }
+
+func (f fixedLimit) ReadAccess(
+	_ context.Context, space habitat_syntax.SpaceURI,
+) (scope.Read, error) {
+	return f.limit.ReadAccess(space), nil
+}
+
+// SpaceRoleValidator checks relationship roles, for relationspace's own
+// methods. [perms.Store] implements it.
+type SpaceRoleValidator interface {
+	CheckUserHasSpaceRole(
+		ctx context.Context,
+		did syntax.DID,
+		space habitat_syntax.SpaceURI,
+		role habitat_syntax.SpaceRole,
+	) (bool, error)
+}
+
+// SpaceAuthorizer decides access to a space under its policy.
+// [spacepolicy.Enforcer] implements it.
+type SpaceAuthorizer interface {
+	Authorize(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error)
 }
 
 // ManageOp is an operation on a space itself.
@@ -90,6 +164,12 @@ const (
 	ManageMembers
 	// ManageGetSpace is reading the space's policy (getSpace).
 	ManageGetSpace
+	// ManageExport is exporting the space's policy, members and writers
+	// (exportSpaceMeta).
+	ManageExport
+	// ManageImport is replacing an existing space's policy, members and
+	// writers from an archive (importSpaceMeta).
+	ManageImport
 )
 
 func (op ManageOp) String() string {
@@ -106,6 +186,10 @@ func (op ManageOp) String() string {
 		return "members"
 	case ManageGetSpace:
 		return "getSpace"
+	case ManageExport:
+		return "export"
+	case ManageImport:
+		return "import"
 	}
 	return "unknown"
 }
@@ -124,7 +208,7 @@ type manageRule struct {
 // decides, and for an unknown op.
 func (op ManageOp) rule() (manageRule, bool) {
 	switch op {
-	case ManageUpdate, ManageRemoveWriter, ManageMembers:
+	case ManageUpdate, ManageRemoveWriter, ManageMembers, ManageExport, ManageImport:
 		return manageRule{action: spacepolicy.ActionManage, manage: scope.ActionUpdate}, true
 	case ManageDelete:
 		return manageRule{action: spacepolicy.ActionManage, manage: scope.ActionDelete}, true
@@ -276,6 +360,21 @@ func (a *Access) policy(
 	return nil
 }
 
+// writePolicy asks space's policy whether the account did may write there,
+// and asks nothing for a space with no row here (see [Caller.WriteRepo]). A
+// deleted space is still [ErrSpaceNotFound].
+func (a *Access) writePolicy(
+	ctx context.Context,
+	did syntax.DID,
+	space habitat_syntax.SpaceURI,
+) error {
+	err := a.policy(ctx, did, space, spacepolicy.ActionWrite)
+	if errors.Is(err, spaces.ErrSpaceNotFound) {
+		return nil
+	}
+	return err
+}
+
 // notGroupAuthority denies did acting as the authority of space when did is
 // a group: a group acts only through a session one of its members
 // authorized, never as its bare account.
@@ -351,4 +450,23 @@ func (a *Access) method(ctx context.Context, group, actor syntax.DID, method syn
 		return denied("the roles %s holds do not grant %s", actor, method)
 	}
 	return nil
+}
+
+// rpcTo is the rpc: operation of calling lxm at aud, the audience of a
+// service auth token: a service's DID, with or without the fragment naming
+// which of its services. An empty lxm is every method.
+func rpcTo(aud string, lxm syntax.NSID) scope.RPC {
+	method := scope.Selector(lxm)
+	if lxm == "" {
+		method = scope.Any
+	}
+	return scope.RPC{Method: method, Aud: scope.Selector(aud)}
+}
+
+// rpcName names the call [rpcTo] describes, for a denial.
+func rpcName(aud string, lxm syntax.NSID) string {
+	if lxm == "" {
+		return "any method at " + aud
+	}
+	return lxm.String() + " at " + aud
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/authn/authnhttp"
 	"github.com/habitat-network/habitat/internal/did"
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
@@ -35,18 +36,18 @@ func effectiveHost(r *http.Request) string {
 type Server struct {
 	hive          hive.Hive
 	directory     *EmailDirectory
-	validator     authn.RequestValidator
+	authn         *authn.Authenticator
 	pdsForwarding *forwarding.PDSForwarding
 }
 
-// NewServer constructs the hive HTTP server. The validator is required to
+// NewServer constructs the hive HTTP server. The authenticator is required to
 // authenticate the caller for endpoints that mint things using the identity's
 // signing key (e.g. com.atproto.server.getServiceAuth). Options configure the
 // identity resolution directory, which resolves through base and, with
 // WithEmailResolver, also resolves work emails.
 func NewServer(
 	hive hive.Hive,
-	validator authn.RequestValidator,
+	authenticator *authn.Authenticator,
 	pdsForwarding *forwarding.PDSForwarding,
 	domain string,
 	hostKey atcrypto.PrivateKeyExportable,
@@ -64,7 +65,7 @@ func NewServer(
 	return &Server{
 		hive:          hive,
 		directory:     directory,
-		validator:     validator,
+		authn:         authenticator,
 		pdsForwarding: pdsForwarding,
 	}, nil
 }
@@ -76,10 +77,14 @@ func NewServer(
 // fetching the same signing key, with no changes needed on their end.
 func (s *Server) GetServiceAuth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := s.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	caller, err := s.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		authnhttp.WriteError(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
 	if !ok {
+		authnhttp.WriteError(w, r, authn.ErrNoCredential)
 		return
 	}
 
@@ -97,18 +102,29 @@ func (s *Server) GetServiceAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ttl = new(time.Until(time.Unix(expUnix, 0)))
+		if *ttl <= 0 {
+			httpx.WriteError(
+				ctx, w, "BadExpiration", "expiration is in the past", http.StatusBadRequest,
+			)
+			return
+		}
 	}
 
 	var lxm *syntax.NSID
+	var method syntax.NSID
 	if lxmStr := r.URL.Query().Get("lxm"); lxmStr != "" {
 		parsed, ok := httpx.ParseNSIDInput(ctx, w, lxmStr, "lxm")
 		if !ok {
 			return
 		}
-		lxm = &parsed
+		lxm, method = &parsed, parsed
+	}
+	if err := caller.MintServiceAuth(ctx, aud, method); err != nil {
+		authnhttp.WriteMintError(w, r, err)
+		return
 	}
 
-	privKey, err := s.hive.PrivateKeyForDID(ctx, credInfo.Subject)
+	privKey, err := s.hive.PrivateKeyForDID(ctx, subject)
 	if errors.Is(err, identity.ErrDIDNotFound) {
 		s.pdsForwarding.ServeHTTP(w, r)
 		return
@@ -116,15 +132,16 @@ func (s *Server) GetServiceAuth(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("fetching signing key: %w", err))
 		return
 	}
-	token, err := utils.ServiceAuthToken(privKey, credInfo.Subject, aud, lxm, ttl)
+	token, err := utils.ServiceAuthToken(privKey, subject, aud, lxm, ttl)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("signing service auth: %w", err))
 		return
 	}
 
-	httpx.WriteJSON(ctx, w, struct {
+	httpx.WriteJSON(ctx, w, http.StatusOK, struct {
 		Token string `json:"token"`
 	}{Token: token})
+
 }
 
 // For now, DIDs and handles are public. Eventually, we can make them private behind an
@@ -187,9 +204,10 @@ func (s *Server) ResolveDID(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("resolving DID: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, atproto.IdentityResolveDid_Output{
+	httpx.WriteJSON(ctx, w, http.StatusOK, atproto.IdentityResolveDid_Output{
 		DidDoc: ident.DIDDocument(),
 	})
+
 }
 
 // ResolveHandle implements com.atproto.identity.resolveHandle.
@@ -222,9 +240,10 @@ func (s *Server) ResolveHandle(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("resolving handle: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, atproto.IdentityResolveHandle_Output{
+	httpx.WriteJSON(ctx, w, http.StatusOK, atproto.IdentityResolveHandle_Output{
 		Did: ident.DID.String(),
 	})
+
 }
 
 // ResolveIdentity implements com.atproto.identity.resolveIdentity.
@@ -252,9 +271,10 @@ func (s *Server) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("resolving identity: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, atproto.IdentityDefs_IdentityInfo{
+	httpx.WriteJSON(ctx, w, http.StatusOK, atproto.IdentityDefs_IdentityInfo{
 		Did:    ident.DID.String(),
 		Handle: ident.Handle.String(),
 		DidDoc: ident.DIDDocument(),
 	})
+
 }

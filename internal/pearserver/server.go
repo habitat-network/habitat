@@ -22,7 +22,6 @@ import (
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/pearapp"
 	"github.com/habitat-network/habitat/internal/perms"
-	"github.com/habitat-network/habitat/internal/remotesync"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/spacecommit"
@@ -42,9 +41,8 @@ type PearServer struct {
 	// db lets a handler run several stores' writes in one transaction.
 	db *gorm.DB
 
-	validator authn.RequestValidator
-	// authn establishes who is calling, for the handlers that ask the caller
-	// what it may do. The rest still use validator.
+	// authn establishes who is calling. Handlers ask the caller it returns
+	// what it may do.
 	authn   *authn.Authenticator
 	decoder *schema.Decoder
 
@@ -64,6 +62,8 @@ type PearServer struct {
 	// MACs are keyed by.
 	kemKeys   *spacecommit.KEMKeys
 	blobStore spaces.BlobStore
+	// spaceBlobs reads blobs from blobStore that a space references.
+	spaceBlobs *spaces.SpaceBlobs
 
 	spacesStore   *spaces.Store
 	permStore     perms.Store
@@ -107,20 +107,17 @@ type PearServer struct {
 
 	// spaceStream serves network.habitat.space.subscribe.
 	spaceStream *spacestream.Server
-	// remoteSync fetches external writers' records; nil leaves them unfetched.
-	remoteSync *remotesync.Syncer
 }
 
 // New creates a PearServer with the given dependencies and prepares
 // an internal router for future handler registration.
 func New(app *pearapp.App) *PearServer {
 	ps := &PearServer{
-		router:    mux.NewRouter(),
-		domain:    app.Domain,
-		db:        app.DB,
-		validator: app.Validator,
-		authn:     app.Authenticator,
-		decoder:   schema.NewDecoder(),
+		router:  mux.NewRouter(),
+		domain:  app.Domain,
+		db:      app.DB,
+		authn:   app.Authenticator,
+		decoder: schema.NewDecoder(),
 		delegations: authn.NewDelegationTokenVerifier(
 			app.HiveDir, app.HostKey, app.DelegationTokensSpent,
 		),
@@ -131,6 +128,7 @@ func New(app *pearapp.App) *PearServer {
 		hostKey:               app.HostKey,
 		kemKeys:               spacecommit.NewKEMKeys(app.HostKEMKey, app.Hive),
 		blobStore:             app.BlobStore,
+		spaceBlobs:            spaces.NewSpaceBlobs(app.SpacesStore, app.BlobStore),
 		spacesStore:           app.SpacesStore,
 		permStore:             app.PermStore,
 		memberManager:         app.MemberManager,
@@ -146,7 +144,6 @@ func New(app *pearapp.App) *PearServer {
 		emailDomainStore:      app.EmailDomainStore,
 		searcher:              app.Searcher,
 		searchConfig:          app.SearchConfig,
-		remoteSync:            app.RemoteSync,
 		bskyAppView:           app.BskyAppView,
 	}
 	spaceEvents := app.SpaceEvents

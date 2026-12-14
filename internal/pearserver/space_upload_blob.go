@@ -18,10 +18,17 @@ func (p *PearServer) UploadBlob(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	// Service auth too: a member whose account is on another PDS uploads
 	// through it (Atproto-Proxy), as they do their record writes.
-	_, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(
+		r, authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth,
+	)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	// A blob belongs to no space until a record references it, so any
+	// caller that acts as an account may upload one.
+	if _, ok := caller.Subject(); !ok {
+		p.fail(w, r, authn.ErrNoCredential)
 		return
 	}
 	mimeType := r.Header.Get("Content-Type")
@@ -42,7 +49,7 @@ func (p *PearServer) UploadBlob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("store blob: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRepoUploadBlobOutput{
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatRepoUploadBlobOutput{
 		Cid: c.String(),
 		Blob: atdata.Blob{
 			Ref:      atdata.CIDLink(c),
@@ -50,4 +57,5 @@ func (p *PearServer) UploadBlob(w http.ResponseWriter, r *http.Request) {
 			Size:     size,
 		},
 	})
+
 }

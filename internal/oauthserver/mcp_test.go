@@ -352,6 +352,7 @@ func TestMCPOAuthRegisterValidation(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			require.Equal(t, "application/json", resp.Header.Get("Content-Type"))
 		})
 	}
 	// Native app custom schemes and https are fine.

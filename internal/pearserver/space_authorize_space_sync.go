@@ -87,7 +87,7 @@ func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	out.SpaceRev = rev.String()
-	httpx.WriteJSON(ctx, w, out)
+	httpx.WriteJSON(ctx, w, http.StatusOK, out)
 }
 
 // validateNotify checks the webhook a caller asked to register.

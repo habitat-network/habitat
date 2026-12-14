@@ -7,7 +7,6 @@ import (
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacestream"
 )
 
@@ -21,25 +20,25 @@ func (p *PearServer) Subscribe(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "invalid query params", err)
 		return
 	}
-	cred, ok := p.validator.Request(
-		authn.WithMethods(
-			authn.ValidatorMethodOAuth,
-			authn.ValidatorMethodServiceAuth,
-			authn.ValidatorMethodSpaceCredential,
-		),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(
+		r,
+		authn.ValidatorMethodOAuth,
+		authn.ValidatorMethodServiceAuth,
+		authn.ValidatorMethodSpaceCredential,
+	)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
-	reader, ok := streamReader(cred)
-	if !ok {
-		httpx.WriteUnauthorized(ctx, w, "credential names no user or space", nil)
+	grant, err := caller.Reads(ctx)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	sub, err := spacestream.Prepare(spacestream.Subscription{
 		Query:     query,
-		Reader:    reader,
-		ExpiresAt: cred.ExpiresAt,
+		Reader:    streamReader(grant),
+		ExpiresAt: grant.ExpiresAt,
 	})
 	if errors.Is(err, spacestream.ErrCredentialMismatch) {
 		httpx.WriteInvalidRequest(ctx, w, "invalid spaces filter", err)
@@ -55,21 +54,10 @@ func (p *PearServer) Subscribe(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// streamReader is who a validated credential reads event streams as.
-func streamReader(cred *authn.CredentialInfo) (spacestream.Reader, bool) {
-	switch {
-	case cred.Space != "":
-		return spacestream.SpaceCredentialReader{Space: cred.Space}, true
-	case cred.Subject != "" && cred.Method == authn.ValidatorMethodOAuth:
-		// An OAuth client sees only the spaces its space: scopes cover,
-		// however many the user can read.
-		return spacestream.UserReader{
-			DID:   cred.Subject,
-			Scope: scope.Granted(cred.Scopes, cred.Subject),
-		}, true
-	case cred.Subject != "":
-		return spacestream.UserReader{DID: cred.Subject, Scope: scope.Unrestricted{}}, true
-	default:
-		return nil, false
+// streamReader is who a stream granted to a caller is for.
+func streamReader(grant authn.ReadGrant) spacestream.Reader {
+	if grant.Space != "" {
+		return spacestream.SpaceCredentialReader{Space: grant.Space}
 	}
+	return spacestream.UserReader{DID: grant.Reader, Scope: grant.Limit}
 }

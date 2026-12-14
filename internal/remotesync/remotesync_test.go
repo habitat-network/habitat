@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +26,10 @@ import (
 	_ "github.com/bluesky-social/indigo/atproto/auth" // registers the ES256K signing method
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/httpsig"
+	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -66,9 +71,13 @@ type fakePDS struct {
 	current map[syntax.RecordKey]string
 	// badMAC serves a commit MAC under the wrong secret.
 	badMAC bool
-	// compact serves only each record's latest op, as pear's oplog keeps
-	// it: an op's prev may name a version that was never served.
+	// compact serves only each record's latest op, as a truncated oplog
+	// does: an op's prev may name a version that was never served.
 	compact bool
+	// full serves every op, as pear's oplog does: one that wrote a version
+	// since replaced comes without its value, and a page's cursor is a
+	// position that since can't express.
+	full bool
 }
 
 func newFakePDS(t *testing.T, space habitat_syntax.SpaceURI, orgKey atcrypto.PublicKey) *fakePDS {
@@ -181,14 +190,26 @@ func (p *fakePDS) listRepoOps(
 ) {
 	t := p.t
 	since := syntax.TID(r.URL.Query().Get("since"))
+	// The full oplog's cursor is how many ops the caller has read.
+	skip := 0
+	if cursor := r.URL.Query().Get("cursor"); p.full && cursor != "" {
+		var err error
+		skip, err = strconv.Atoi(strings.TrimPrefix(cursor, "read:"))
+		require.NoError(t, err, "cursor %q", cursor)
+		since = ""
+	} else if cursor != "" {
+		// Otherwise the cursor is the last rev read. It wins over since.
+		since = syntax.TID(cursor)
+	}
 	latest := map[syntax.RecordKey]syntax.TID{}
 	for _, op := range p.ops {
 		latest[op.rkey] = op.rev
 	}
 	var page []comatproto.ComAtprotoSpaceListRepoOpsOpEntry
 	rest := 0
-	for _, op := range p.ops {
-		if op.rev <= since || (p.compact && latest[op.rkey] != op.rev) {
+	read := 0
+	for i, op := range p.ops {
+		if i < skip || op.rev <= since || (p.compact && latest[op.rkey] != op.rev) {
 			continue
 		}
 		if len(page) == p.pageSize {
@@ -206,17 +227,21 @@ func (p *fakePDS) listRepoOps(
 		if op.prev != "" {
 			entry.Prev = new(op.prev)
 		}
-		if op.value != nil {
+		if op.value != nil && (!p.full || latest[op.rkey] == op.rev) {
 			entry.Value = op.value
 			if op.badValue {
 				entry.Value = map[string]any{"$type": noteNSID.String(), "text": "forged"}
 			}
 		}
 		page = append(page, entry)
+		read = i + 1
 	}
 	out := comatproto.ComAtprotoSpaceListRepoOpsOutput{Ops: page}
 	if len(page) > 0 {
 		out.Cursor = page[len(page)-1].Rev
+		if p.full {
+			out.Cursor = "read:" + strconv.Itoa(read)
+		}
 	}
 	if len(p.ops) > 0 {
 		rev, data := p.head()
@@ -310,6 +335,7 @@ func (n *countingNotifier) NotifyWriterRemoved(
 }
 
 type testEnv struct {
+	queue    *jobs.Queue
 	store    *spaces.Store
 	pds      *fakePDS
 	syncer   *Syncer
@@ -321,7 +347,29 @@ type testEnv struct {
 // whose PDS is a fakePDS, and a Syncer for it.
 func setupSyncer(t *testing.T) (*testEnv, func()) {
 	t.Helper()
-	store := spaces_testutil.NewTestStore(t)
+	return setupSyncerWith(
+		t,
+		func(pds *fakePDS) http.Handler { return pds },
+		func(server *httptest.Server) *http.Client { return server.Client() },
+	)
+}
+
+// setupSyncerWith is setupSyncer with the member's PDS endpoint answered by
+// serve's handler, and the Syncer calling it with client's client.
+func setupSyncerWith(
+	t *testing.T,
+	serve func(*fakePDS) http.Handler,
+	client func(*httptest.Server) *http.Client,
+) (*testEnv, func()) {
+	t.Helper()
+	db := db_testutil.NewDB(t, spaces.Models())
+	require.NoError(t, jobs.Migrate(t.Context(), db))
+	queue, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
+	require.NoError(t, err)
+	store := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithDB(db),
+		spaces_testutil.WithRemoteSyncs(NewQueue(queue)),
+	)
 	space, err := store.CreateSpace(
 		t.Context(),
 		org,
@@ -336,7 +384,7 @@ func setupSyncer(t *testing.T) (*testEnv, func()) {
 	orgPub, err := orgKey.PublicKey()
 	require.NoError(t, err)
 	pds := newFakePDS(t, space, orgPub)
-	server := httptest.NewServer(pds)
+	server := httptest.NewServer(serve(pds))
 
 	kemPub, err := pds.kem.PublicKey()
 	require.NoError(t, err)
@@ -353,10 +401,15 @@ func setupSyncer(t *testing.T) (*testEnv, func()) {
 	hostKey, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
 	notifier := &countingNotifier{}
-	syncer, err := New(store, dir, ownerKeys{key: orgKey}, hostKey, server.Client(), notifier)
+	syncer, err := New(
+		store, dir, ownerKeys{key: orgKey}, hostKey, client(server), notifier,
+	)
 	require.NoError(t, err)
+	// The store queues jobs from the start; tests that want them worked
+	// run the queue.
+	jobs.AddWorker(queue, syncer)
 	return &testEnv{
-		store: store, pds: pds, syncer: syncer, notifier: notifier, space: space,
+		queue: queue, store: store, pds: pds, syncer: syncer, notifier: notifier, space: space,
 	}, server.Close
 }
 
@@ -410,9 +463,6 @@ func TestSyncerFetchesExternalWriterRecords(t *testing.T) {
 	remote, err = env.store.GetRemoteRepo(ctx, env.space, member)
 	require.NoError(t, err)
 	require.False(t, remote.Behind())
-	behind, err := env.store.ListRemoteReposBehind(ctx)
-	require.NoError(t, err)
-	require.Empty(t, behind)
 
 	// Up to date: nothing is fetched.
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
@@ -525,7 +575,7 @@ func TestSyncerRejectsUnverifiedOps(t *testing.T) {
 			require.Empty(t, env.commits(t), "nothing unverified is stored")
 			remote, err := env.store.GetRemoteRepo(t.Context(), env.space, member)
 			require.NoError(t, err)
-			require.True(t, remote.Behind(), "the repo is left for the next sweep")
+			require.True(t, remote.Behind(), "the repo is left for a retry")
 		})
 	}
 }
@@ -540,26 +590,48 @@ func TestSyncerIgnoresLocalWriters(t *testing.T) {
 	require.Zero(t, env.notifier.writes)
 }
 
-func TestSyncerRunSweepsAndFollowsQueue(t *testing.T) {
+func TestSyncerJobsFollowNotifications(t *testing.T) {
 	env, teardown := setupSyncer(t)
 	defer teardown()
-	env.pds.put("a", "one")
-	env.notifyWrite(t)
-
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- env.syncer.Run(ctx) }()
-	// The sweep at start finds the repo behind.
+	go func() { done <- env.queue.Run(ctx) }()
+
+	// Each notification queues a fetch in its own transaction.
+	env.pds.put("a", "one")
+	env.notifyWrite(t)
 	require.Eventually(t, func() bool { return len(env.commits(t)) == 1 },
 		waitFor, tick)
-
 	env.pds.put("b", "two")
 	env.notifyWrite(t)
-	env.syncer.Queue(env.space, member)
 	require.Eventually(t, func() bool { return len(env.commits(t)) == 2 },
 		waitFor, tick)
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
+}
+
+func TestKeyedMutexSerializesAWriter(t *testing.T) {
+	k := &keyedMutex{locks: map[writerKey]*keyedLock{}}
+	a := writerKey{space: "at:space/did:plc:org/t/a", repo: member}
+	b := writerKey{space: "at:space/did:plc:org/t/b", repo: member}
+
+	unlockA := k.lock(a)
+	// Another writer isn't held up.
+	k.lock(b)()
+
+	acquired := make(chan struct{})
+	go func() {
+		k.lock(a)()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("a second fetch of the same writer didn't wait its turn")
+	default:
+	}
+	unlockA()
+	<-acquired
+	require.Empty(t, k.locks, "released locks are dropped")
 }
 
 // Run's goroutine talks to a real HTTP server, so it can't run in a synctest
@@ -568,3 +640,86 @@ const (
 	waitFor = 5 * time.Second
 	tick    = 10 * time.Millisecond
 )
+
+// A writer's PDS endpoint comes from its DID document, and each request
+// carries a space credential: the PDS must answer itself, not send the
+// request on to another host.
+func TestSyncerDoesNotFollowRedirects(t *testing.T) {
+	var redirected atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		redirected.Add(1)
+	}))
+	defer target.Close()
+	env, teardown := setupSyncerWith(
+		t,
+		func(*fakePDS) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			})
+		},
+		func(server *httptest.Server) *http.Client { return server.Client() },
+	)
+	defer teardown()
+
+	env.pds.put("a", "one")
+	env.notifyWrite(t)
+	require.Error(t, env.syncer.Sync(t.Context(), env.space, member))
+	require.Zero(t, redirected.Load())
+	require.Zero(t, env.notifier.writes)
+}
+
+// With the client pear gives it by default, the Syncer does not call a PDS
+// endpoint at a non-public address.
+func TestSyncerPublicClientRefusesPrivateAddress(t *testing.T) {
+	var requests atomic.Int64
+	env, teardown := setupSyncerWith(
+		t,
+		func(*fakePDS) http.Handler {
+			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				requests.Add(1)
+			})
+		},
+		func(*httptest.Server) *http.Client { return httpx.NewPublicClient() },
+	)
+	defer teardown()
+
+	env.pds.put("a", "one")
+	env.notifyWrite(t)
+	require.ErrorIs(t,
+		env.syncer.Sync(t.Context(), env.space, member), httpx.ErrNonPublicAddress)
+	require.Zero(t, requests.Load())
+	require.Zero(t, env.notifier.writes)
+}
+
+// A full oplog, as pear serves: every op is listed, the ones whose version
+// was since replaced without a value, and pages are followed by cursor.
+func TestSyncerFollowsAFullOplog(t *testing.T) {
+	env, teardown := setupSyncer(t)
+	defer teardown()
+	ctx := t.Context()
+	env.pds.full = true
+
+	env.pds.put("a", "one")
+	env.notifyWrite(t)
+	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
+	require.Equal(t, []string{"a create one"}, env.commits(t))
+
+	// Between two fetches: a is edited twice, b comes and goes, c is written
+	// twice from nothing.
+	env.pds.put("a", "one, edited")
+	env.pds.put("b", "two")
+	env.pds.put("a", "one, edited again")
+	env.pds.put("b", "")
+	env.pds.put("c", "three")
+	env.pds.put("c", "three, edited")
+	env.notifyWrite(t)
+	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
+	// a's update replaces the version stored here, and c is new here.
+	require.Equal(t, []string{"a update one, edited again", "c create three, edited"},
+		env.commits(t))
+	remote, err := env.store.GetRemoteRepo(ctx, env.space, member)
+	require.NoError(t, err)
+	require.False(t, remote.Behind())
+	_, head := env.pds.head()
+	require.Equal(t, head, remote.State.Sum())
+}

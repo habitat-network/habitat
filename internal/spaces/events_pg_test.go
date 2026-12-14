@@ -139,7 +139,6 @@ func TestEventsPostgresSpaceDeleted(t *testing.T) {
 	putNote(t, s, space, alice, noteCollection, "a", "one")
 	require.NoError(t, s.DeleteSpace(ctx, space))
 	require.Equal(t, []string{
-		"did:plc:alice network.habitat.note/a delete",
 		"deleted " + string(space),
 	}, commitKeys(t, listAll(t, s, spaces.EventFilter{
 		Spaces: []habitat_syntax.SpaceURI{space},

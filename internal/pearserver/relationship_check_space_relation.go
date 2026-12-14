@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -26,10 +25,8 @@ func (p *PearServer) CheckSpaceRelation(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if _, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpaceRole(space, habitat_syntax.SpaceRoleReader),
-	).Validate(w, r); !ok {
+	_, ok = p.roleHolder(w, r, space, habitat_syntax.SpaceRoleReader, accountMethods...)
+	if !ok {
 		return
 	}
 	subjectRole, err := parseSpaceRole(params.SubjectRole)
@@ -53,6 +50,7 @@ func (p *PearServer) CheckSpaceRelation(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check space relation: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w,
+	httpx.WriteJSON(ctx, w, http.StatusOK,
 		habitat.NetworkHabitatRelationshipCheckSpaceRelationOutput{Allowed: allowed})
+
 }

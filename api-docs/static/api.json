@@ -4286,245 +4286,6 @@
         }
       }
     },
-    "/network.habitat.emaildomain.createOrg": {
-      "post": {
-        "tags": [
-          "network.habitat.emaildomain"
-        ],
-        "summary": "network.habitat.emaildomain.createOrg",
-        "description": "Create a new opensocial-backed org mapped to an email domain. The org starts with no members: the first user to sign in with a Google-verified email at the domain becomes its admin, and later ones become members. Does not require authentication.",
-        "operationId": "network.habitat.emaildomain.createOrg",
-        "security": [
-          {
-            "Bearer": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "handle",
-                  "domain"
-                ],
-                "properties": {
-                  "handle": {
-                    "type": "string",
-                    "description": "Subdomain handle for the org (alphanumeric, 1-50 chars)."
-                  },
-                  "domain": {
-                    "type": "string",
-                    "description": "Email domain whose users sign in to this org, e.g. \"acme.com\"."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "org"
-                  ],
-                  "properties": {
-                    "org": {
-                      "type": "string",
-                      "description": "DID of the created org.",
-                      "format": "did"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "error",
-                    "message"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "string",
-                      "oneOf": [
-                        {
-                          "const": "InvalidRequest"
-                        },
-                        {
-                          "const": "ExpiredToken"
-                        },
-                        {
-                          "const": "InvalidToken"
-                        },
-                        {
-                          "const": "DomainTaken"
-                        }
-                      ]
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "error",
-                    "message"
-                  ],
-                  "properties": {
-                    "error": {
-                      "const": "AuthMissing"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/network.habitat.group.createGroup": {
-      "post": {
-        "tags": [
-          "network.habitat.group"
-        ],
-        "summary": "network.habitat.group.createGroup",
-        "description": "Create an Atmosphere Groups (org.atgrp) group: mints the group's DID and handle, creates its meta and members spaces with their policies, its about and config records, admin and member roles, and a membership giving the caller the admin and member roles. The caller then writes their own org.atgrp.confirmation.",
-        "operationId": "network.habitat.group.createGroup",
-        "security": [
-          {
-            "Bearer": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "handle",
-                  "displayName"
-                ],
-                "properties": {
-                  "handle": {
-                    "type": "string",
-                    "description": "Subdomain handle for the group (alphanumeric, 1-50 chars)."
-                  },
-                  "displayName": {
-                    "type": "string",
-                    "maxLength": 640
-                  },
-                  "description": {
-                    "type": "string",
-                    "maxLength": 20000
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "group"
-                  ],
-                  "properties": {
-                    "group": {
-                      "type": "string",
-                      "description": "DID of the created group.",
-                      "format": "did"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "error",
-                    "message"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "string",
-                      "oneOf": [
-                        {
-                          "const": "InvalidRequest"
-                        },
-                        {
-                          "const": "ExpiredToken"
-                        },
-                        {
-                          "const": "InvalidToken"
-                        }
-                      ]
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "error",
-                    "message"
-                  ],
-                  "properties": {
-                    "error": {
-                      "const": "AuthMissing"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/network.habitat.internal.notifyOfUpdate": {
       "post": {
         "tags": [
@@ -8932,6 +8693,24 @@
           }
         }
       },
+      "network.habitat.docs.info": {
+        "type": "object",
+        "required": [
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "createdBy": {
+            "type": "string",
+            "description": "The member who created the doc.",
+            "format": "did"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "network.habitat.docs.listDocs.docView": {
         "type": "object",
         "required": [
@@ -9730,12 +9509,6 @@
     },
     {
       "name": "network.habitat.drop"
-    },
-    {
-      "name": "network.habitat.emaildomain"
-    },
-    {
-      "name": "network.habitat.group"
     },
     {
       "name": "network.habitat.internal"

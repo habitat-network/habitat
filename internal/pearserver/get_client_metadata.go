@@ -29,5 +29,5 @@ func (p *PearServer) GetClientMetadata(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	httpx.WriteJSON(ctx, w, metadata)
+	httpx.WriteJSON(ctx, w, http.StatusOK, metadata)
 }

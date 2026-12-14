@@ -19,10 +19,8 @@ import (
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/did"
 	"github.com/habitat-network/habitat/internal/httpsig"
-	"github.com/habitat-network/habitat/internal/httpx"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/utils"
@@ -32,24 +30,13 @@ import (
 // to refresh its token and retry.
 const invalidTokenChallenge = `Bearer error="invalid_token"`
 
-// oauthStub stands for the OAuth server on both auth paths. Like it, it takes
+// oauthStub stands for the OAuth server. Like it, it takes
 // requests marked Habitat-Auth-Method: oauth, knows one token, the owner's,
 // and answers any other the way the OAuth server does.
 type oauthStub struct{}
 
 func (oauthStub) CanHandle(r *http.Request) bool {
 	return r.Header.Get("Habitat-Auth-Method") == "oauth"
-}
-
-func (oauthStub) Validate(
-	w http.ResponseWriter, r *http.Request, _ ...string,
-) (*authn.CredentialInfo, bool) {
-	if r.Header.Get("Authorization") != "DPoP owner" {
-		w.Header().Set("WWW-Authenticate", invalidTokenChallenge)
-		httpx.WriteError(r.Context(), w, "Unauthorized", "", http.StatusUnauthorized)
-		return nil, false
-	}
-	return &authn.CredentialInfo{Subject: owner, Method: authn.ValidatorMethodOAuth}, true
 }
 
 func (oauthStub) Authenticate(r *http.Request) (authn.Caller, error) {
@@ -59,11 +46,9 @@ func (oauthStub) Authenticate(r *http.Request) (authn.Caller, error) {
 	return authn.Account{DID: owner}, nil
 }
 
-// TestServer_FailAnswersAsTheValidatorDid pins the response for every way a
-// space read is refused. Each request is answered twice, by the validator
-// that read handlers used to call and by a read handler, and the two must
-// agree on the status, the body and the WWW-Authenticate header.
-func TestServer_FailAnswersAsTheValidatorDid(t *testing.T) {
+// TestServer_FailAnswers pins the response for every way a space read is
+// refused: the status, the body and the WWW-Authenticate header.
+func TestServer_FailAnswers(t *testing.T) {
 	ctx := t.Context()
 	// org signs credentials for its spaces, and service auth tokens.
 	dir := identity.NewMockDirectory()
@@ -80,9 +65,6 @@ func TestServer_FailAnswersAsTheValidatorDid(t *testing.T) {
 		pearserver_testutil.WithVerifier(authn.ValidatorMethodOAuth, oauthStub{}),
 		pearserver_testutil.WithVerifier(authn.ValidatorMethodServiceAuth, serviceAuth),
 		pearserver_testutil.WithVerifier(authn.ValidatorMethodSpaceCredential, spaceCredential),
-	)
-	validator := authn.NewValidator(
-		oauthStub{}, serviceAuth, spaceCredential, ts.PermStore, ts.Enforcer,
 	)
 
 	newSpace := func(skey habitat_syntax.SpaceKey) habitat_syntax.SpaceURI {
@@ -138,20 +120,11 @@ func TestServer_FailAnswersAsTheValidatorDid(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, revocations.Revoke(ctx, joined, []string{"revoked-jti"}))
 
-	// answers runs r through the validator and through listRecords.
-	answers := func(t *testing.T, r *http.Request) (old, migrated *httptest.ResponseRecorder) {
-		t.Helper()
-		space, err := habitat_syntax.ParseSpaceURI(r.URL.Query().Get("space"))
-		require.NoError(t, err)
-		old = httptest.NewRecorder()
-		_, ok := validator.Request(
-			authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodSpaceCredential),
-			authn.WithSpace(space, spacepolicy.ActionRead),
-		).Validate(old, r.Clone(ctx))
-		migrated = httptest.NewRecorder()
-		ts.Server.ListRecords(migrated, r)
-		require.Equal(t, ok, migrated.Code == http.StatusOK)
-		return old, migrated
+	// answer runs r through listRecords.
+	answer := func(r *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		ts.Server.ListRecords(w, r)
+		return w
 	}
 
 	t.Run("an admitted caller reads", func(t *testing.T) {
@@ -159,8 +132,7 @@ func TestServer_FailAnswersAsTheValidatorDid(t *testing.T) {
 			"account":          oauth("owner", joined),
 			"space credential": credential(t, orgKey, joined, joined, owner),
 		} {
-			_, migrated := answers(t, r)
-			require.Equal(t, http.StatusOK, migrated.Code, name)
+			require.Equal(t, http.StatusOK, answer(r).Code, name)
 		}
 	})
 
@@ -228,17 +200,12 @@ func TestServer_FailAnswersAsTheValidatorDid(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			old, migrated := answers(t, tc.request)
-			require.Equal(t, tc.status, migrated.Code, migrated.Body.String())
+			w := answer(tc.request)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
 			var body atclient.ErrorBody
-			require.NoError(t, json.Unmarshal(migrated.Body.Bytes(), &body))
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 			require.Equal(t, atclient.ErrorBody{Name: tc.name, Message: tc.message}, body)
-			require.Equal(t, tc.challenge, migrated.Header().Get("WWW-Authenticate"))
-
-			require.Equal(t, old.Code, migrated.Code)
-			require.JSONEq(t, old.Body.String(), migrated.Body.String())
-			require.Equal(t,
-				old.Header().Get("WWW-Authenticate"), migrated.Header().Get("WWW-Authenticate"))
+			require.Equal(t, tc.challenge, w.Header().Get("WWW-Authenticate"))
 		})
 	}
 }

@@ -151,7 +151,7 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 				out["error"] = form.Error
 			}
 		}
-		httpx.WriteJSON(ctx, w, out)
+		httpx.WriteJSON(ctx, w, http.StatusOK, out)
 		return
 	}
 	if r.Method != http.MethodPost {

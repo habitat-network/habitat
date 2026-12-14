@@ -23,9 +23,9 @@ import (
 // TestServer_GroupMembership has a user join a group on an invite and leave it,
 // over service auth.
 func TestServer_GroupMembership(t *testing.T) {
-	cred := &authn.CredentialInfo{Subject: alice, Method: authn.ValidatorMethodServiceAuth}
+	caller := &authntest.Verifier{Caller: authn.Service{DID: alice}}
 	ts := pearserver_testutil.NewTestServer(
-		t, pearserver_testutil.WithValidator(authntest.NewSuccessValidator(cred)),
+		t, pearserver_testutil.WithVerifier(authn.ValidatorMethodServiceAuth, caller),
 	)
 	provisioner := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive)
 	create := func(handle string, policy atgrp.JoinPolicy) syntax.DID {
@@ -103,9 +103,28 @@ func TestServer_GroupMembership(t *testing.T) {
 	_, err = groups.GetMembership(t.Context(), club, alice)
 	require.Error(t, err)
 
-	cred.Subject = owner
+	caller.Caller = authn.Service{DID: owner}
 	code, body = leave(club)
 	require.Equal(t, http.StatusBadRequest, code, body)
 	code, body = leave("did:plc:nobody")
 	require.Equal(t, http.StatusBadRequest, code, body)
+}
+
+// TestServer_GroupMembershipTakesOnlyServiceAuth: joining and leaving are
+// called through the member's PDS, so an OAuth session presented here
+// directly is not taken.
+func TestServer_GroupMembershipTakesOnlyServiceAuth(t *testing.T) {
+	ts := pearserver_testutil.NewTestServer(t, pearserver_testutil.WithVerifier(
+		authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: alice}},
+	))
+	for nsid, handler := range map[string]http.HandlerFunc{
+		"org.atgrp.requestJoin": ts.Server.AtgrpRequestJoin,
+		"org.atgrp.leaveGroup":  ts.Server.AtgrpLeaveGroup,
+	} {
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(
+			http.MethodPost, "/xrpc/"+nsid, bytes.NewReader([]byte(`{"group":"did:plc:club"}`)),
+		))
+		require.Equal(t, http.StatusUnauthorized, w.Code, nsid)
+	}
 }

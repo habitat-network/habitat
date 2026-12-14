@@ -17,14 +17,14 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/stretchr/testify/require"
 )
 
-// successValidator authenticates the given DID as a user.
-func successValidator(did syntax.DID) authn.RequestValidator {
-	return authntest.NewSuccessValidator(&authn.CredentialInfo{
-		Subject: did,
-	})
+// authenticatesAs authenticates every request as the account did.
+func authenticatesAs(did syntax.DID) *authn.Authenticator {
+	return authntest.AuthenticatesAs(authn.Account{DID: did})
 }
 
 func newTestServiceProxyHive(t *testing.T) hive.Hive {
@@ -43,7 +43,12 @@ func neverNext(t *testing.T) http.Handler {
 }
 
 func TestServiceProxyNoHeader_CallsNext(t *testing.T) {
-	sp := NewServiceProxy(authntest.NewFailureValidator(), nil, identity.NewMockDirectory())
+	sp := NewServiceProxy(
+		authntest.Refuses(),
+		nil,
+		identity.NewMockDirectory(),
+		httpx.NewClient(),
+	)
 
 	nextCalled := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,9 +66,10 @@ func TestServiceProxyNoHeader_CallsNext(t *testing.T) {
 
 func TestServiceProxyMalformedHeader_Returns400(t *testing.T) {
 	sp := NewServiceProxy(
-		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		authenticatesAs(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
+		httpx.NewClient(),
 	)
 
 	w := httptest.NewRecorder()
@@ -93,9 +99,10 @@ func TestServiceProxyMalformedHeader_Returns400(t *testing.T) {
 
 func TestServiceProxy_ProtectedMethod_Returns400(t *testing.T) {
 	sp := NewServiceProxy(
-		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		authenticatesAs(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
+		httpx.NewClient(),
 	)
 
 	for _, method := range []string{
@@ -140,7 +147,7 @@ func proxyTo(
 		DID:      syntax.DID(targetDID),
 		Services: map[string]identity.ServiceEndpoint{"svc": {URL: target.URL}},
 	})
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir)
+	sp := NewServiceProxy(authenticatesAs(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, "/xrpc/"+nsid, strings.NewReader(`{}`))
@@ -206,6 +213,8 @@ func TestServiceProxy_PassesBackOnlyAllowedHeaders(t *testing.T) {
 	require.Equal(t, "application/json", w.Header().Get("Content-Type"))
 	require.Equal(t, "5", w.Header().Get("Retry-After"))
 	require.Equal(t, "rev1", w.Header().Get("Atproto-Repo-Rev"))
+	require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+	require.Equal(t, "default-src 'none'; sandbox", w.Header().Get("Content-Security-Policy"))
 	require.Empty(t, w.Header().Get("Set-Cookie"))
 	require.Empty(t, w.Header().Get("X-Custom"))
 	require.JSONEq(t, `{"ok":true}`, w.Body.String())
@@ -259,7 +268,12 @@ func TestServiceProxy_UpstreamFailureIsRebuilt(t *testing.T) {
 }
 
 func TestServiceProxyAuthFails_Returns401(t *testing.T) {
-	sp := NewServiceProxy(authntest.NewFailureValidator(), nil, identity.NewMockDirectory())
+	sp := NewServiceProxy(
+		authntest.Refuses(),
+		nil,
+		identity.NewMockDirectory(),
+		httpx.NewClient(),
+	)
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
@@ -267,14 +281,36 @@ func TestServiceProxyAuthFails_Returns401(t *testing.T) {
 	sp(neverNext(t)).ServeHTTP(w, r)
 
 	require.Equal(t, http.StatusUnauthorized, w.Code)
+	// The challenge is what makes an OAuth client refresh its token.
+	require.Equal(t, `Bearer error="invalid_token"`, w.Header().Get("WWW-Authenticate"))
+}
+
+// Only an OAuth session may have pear sign service auth for it: a request
+// with no credential the OAuth server takes is unauthenticated.
+func TestServiceProxyNoCredential_Returns401(t *testing.T) {
+	sp := NewServiceProxy(
+		authn.NewAuthenticator(nil, nil, nil, nil),
+		nil,
+		identity.NewMockDirectory(),
+		httpx.NewClient(),
+	)
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
+	r.Header.Set("Atproto-Proxy", "did:web:labeler.example.com#atproto_labeler")
+	sp(neverNext(t)).ServeHTTP(w, r)
+
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	require.Empty(t, w.Header().Get("WWW-Authenticate"))
 }
 
 func TestServiceProxyDIDResolutionFails_Returns502(t *testing.T) {
 	// Empty directory — LookupDID will not find the target DID.
 	sp := NewServiceProxy(
-		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		authenticatesAs(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		identity.NewMockDirectory(),
+		httpx.NewClient(),
 	)
 
 	w := httptest.NewRecorder()
@@ -296,9 +332,10 @@ func TestServiceProxyServiceNotFound_Returns400(t *testing.T) {
 		},
 	})
 	sp := NewServiceProxy(
-		successValidator(syntax.DID("did:web:alice.org.example.com")),
+		authenticatesAs(syntax.DID("did:web:alice.org.example.com")),
 		nil,
 		dir,
+		httpx.NewClient(),
 	)
 
 	w := httptest.NewRecorder()
@@ -332,7 +369,7 @@ func TestServiceProxyIntegration_ForwardsWithServiceAuth(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atproto_labeler": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir)
+	sp := NewServiceProxy(authenticatesAs(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
@@ -407,7 +444,7 @@ func TestServiceProxyIntegration_DoesNotDuplicateCORSHeaders(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atgrp": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator(callerID.DID), h, dir)
+	sp := NewServiceProxy(authenticatesAs(callerID.DID), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(
@@ -441,7 +478,7 @@ func TestServiceProxyNotHostedCaller_Returns403(t *testing.T) {
 		Services: map[string]identity.ServiceEndpoint{"atproto_labeler": {URL: target.URL}},
 	})
 
-	sp := NewServiceProxy(successValidator("did:plc:12345"), h, dir)
+	sp := NewServiceProxy(authenticatesAs("did:plc:12345"), h, dir, httpx.NewClient())
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/xrpc/app.bsky.feed.getTimeline", http.NoBody)
@@ -453,4 +490,79 @@ func TestServiceProxyNotHostedCaller_Returns403(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
 	require.Equal(t, "AccountNotHosted", body.Error)
 	require.Contains(t, body.Message, "did:plc:12345")
+}
+
+// Pear signs as a group only for a session one of its current members
+// authorized, and only for a method the session holds: not for the group's
+// own account, and not once the member who authorized the session has left.
+func TestServiceProxyRefusesToSignAsAGroupWithoutAMember(t *testing.T) {
+	h := newTestServiceProxyHive(t)
+	const group, alice, former = syntax.DID("did:web:acme.example.com"),
+		syntax.DID("did:plc:alice"), syntax.DID("did:plc:former")
+	targetDID := "did:web:host.example.com"
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("a refused call must not be forwarded")
+	}))
+	t.Cleanup(target.Close)
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID:      syntax.DID(targetDID),
+		Services: map[string]identity.ServiceEndpoint{"atgrp": {URL: target.URL}},
+	})
+	acme := authntest.Group{DID: group, Members: []syntax.DID{alice}}
+	const method = "network.habitat.relationship.listRelations"
+	holds := scope.Granted([]string{"rpc:" + method + "?aud=*"}, group)
+	other := scope.Granted([]string{"rpc:network.habitat.mcp.listServers?aud=*"}, group)
+
+	for name, caller := range map[string]authn.Caller{
+		"the group's own account": authn.Account{DID: group, Scopes: holds},
+		"a former member's session": authn.GroupSession{
+			Group: group, Authorizer: former, Scopes: holds,
+		},
+		"a session naming no member": authn.GroupSession{Group: group, Scopes: holds},
+		"a session the group started": authn.GroupSession{
+			Group: group, Authorizer: group, Scopes: holds,
+		},
+		"a member's session without the method": authn.GroupSession{
+			Group: group, Authorizer: alice, Scopes: other,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sp := NewServiceProxy(
+				authntest.AuthenticatesAs(caller, acme),
+				h,
+				dir,
+				httpx.NewClient(),
+			)
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(
+				http.MethodGet, "/xrpc/"+method, http.NoBody,
+			)
+			r.Header.Set("Atproto-Proxy", targetDID+"#atgrp")
+			sp(neverNext(t)).ServeHTTP(w, r)
+
+			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			var body struct{ Error string }
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+			require.Equal(t, "Forbidden", body.Error)
+		})
+	}
+
+	// A current member's session holding the method gets as far as the
+	// signing key, which this hive does not hold for the group.
+	sp := NewServiceProxy(
+		authntest.AuthenticatesAs(
+			authn.GroupSession{Group: group, Authorizer: alice, Scopes: holds}, acme,
+		),
+		h, dir, httpx.NewClient(),
+	)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(
+		http.MethodGet, "/xrpc/"+method, http.NoBody,
+	)
+	r.Header.Set("Atproto-Proxy", targetDID+"#atgrp")
+	sp(neverNext(t)).ServeHTTP(w, r)
+	var body struct{ Error string }
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+	require.Equal(t, "AccountNotHosted", body.Error)
 }

@@ -77,7 +77,8 @@ func (p *PearServer) ListRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(
 		ctx,
-		w,
-		comatproto.ComAtprotoSpaceListRecordsOutput{Records: views, Cursor: next},
-	)
+		w, http.StatusOK,
+
+		comatproto.ComAtprotoSpaceListRecordsOutput{Records: views, Cursor: next})
+
 }

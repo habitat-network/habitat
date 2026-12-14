@@ -12,6 +12,7 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -116,6 +117,15 @@ func TestServer_ImportRepo(t *testing.T) {
 	archive := repoArchive(t, ts, uri, owner)
 	putNote(t, ts, uri, alice, "x")
 	aliceArchive := repoArchive(t, ts, uri, alice)
+
+	t.Run("needs the space to let the caller write", func(t *testing.T) {
+		w := postStar(ts.Server.ImportRepo, archive)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Contains(t, w.Body.String(), "SpaceNotFound")
+	})
+	require.NoError(t, ts.MemberManager.PutMember(
+		t.Context(), uri, owner, memberspace.Member{Read: true, Write: true},
+	))
 
 	t.Run("restores the caller's repo from the archive", func(t *testing.T) {
 		putNote(t, ts, uri, owner, "extra")
@@ -251,13 +261,17 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 			spaces.Policy{Type: spaces.PolicyMemberSpace},
 		)
 		require.NoError(t, err)
-		foreignArchive := func() []byte {
-			req := httptest.NewRequest(http.MethodGet, "/?space="+foreign.String(), http.NoBody)
-			w := httptest.NewRecorder()
-			ts.Server.ExportSpaceMeta(w, req)
-			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-			return w.Body.Bytes()
-		}()
+		// The caller may not export it either.
+		req := httptest.NewRequest(http.MethodGet, "/?space="+foreign.String(), http.NoBody)
+		refused := httptest.NewRecorder()
+		ts.Server.ExportSpaceMeta(refused, req)
+		require.Equal(t, http.StatusBadRequest, refused.Code, refused.Body.String())
+		require.Contains(t, refused.Body.String(), "SpaceNotFound")
+
+		foreignArchive, err := spaces.WriteSpaceMetaStar(spaces.SpaceMeta{
+			Space: foreign, Policy: spaces.Policy{Type: spaces.PolicyMemberSpace},
+		})
+		require.NoError(t, err)
 		require.NoError(t, ts.SpaceLifecycle.Delete(t.Context(), foreign))
 
 		w := postStar(ts.Server.ImportSpaceMeta, foreignArchive)

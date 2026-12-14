@@ -36,6 +36,7 @@ type testOptions struct {
 	notifier    spaces.Notifier
 	local       spaces.LocalIdentities
 	repoUpdates spaces.RepoUpdateQueue
+	remoteSyncs spaces.RemoteSyncQueue
 }
 
 type Option func(*testOptions)
@@ -70,6 +71,14 @@ func WithLocalIdentities(local spaces.LocalIdentities) Option {
 func WithRepoUpdates(q spaces.RepoUpdateQueue) Option {
 	return func(o *testOptions) {
 		o.repoUpdates = q
+	}
+}
+
+// WithRemoteSyncs sets where the store queues fetches of external writers'
+// records. The default fetches nothing.
+func WithRemoteSyncs(q spaces.RemoteSyncQueue) Option {
+	return func(o *testOptions) {
+		o.remoteSyncs = q
 	}
 }
 
@@ -108,6 +117,39 @@ func (l *RepoUpdateLog) Updates() []RepoUpdate {
 	return slices.Clone(l.updates)
 }
 
+// RemoteSync is a fetch a [RemoteSyncLog] was asked to queue.
+type RemoteSync struct {
+	Space habitat_syntax.SpaceURI
+	Repo  syntax.DID
+}
+
+// RemoteSyncLog is a [spaces.RemoteSyncQueue] that records what it is asked
+// to queue, whether or not the transaction commits.
+type RemoteSyncLog struct {
+	mu    sync.Mutex
+	syncs []RemoteSync
+}
+
+// QueueRemoteSync implements [spaces.RemoteSyncQueue].
+func (l *RemoteSyncLog) QueueRemoteSync(
+	_ context.Context,
+	_ *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.syncs = append(l.syncs, RemoteSync{Space: space, Repo: repo})
+	return nil
+}
+
+// Syncs returns the fetches queued so far, oldest first.
+func (l *RemoteSyncLog) Syncs() []RemoteSync {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.syncs)
+}
+
 // LocalDIDs is a [spaces.LocalIdentities] that hosts exactly the given
 // accounts.
 type LocalDIDs []syntax.DID
@@ -139,7 +181,9 @@ func NewTestStore(t *testing.T, opts ...Option) *spaces.Store {
 		o(options)
 	}
 
-	return spaces.NewStore(options.db, options.notifier, options.local, options.repoUpdates)
+	return spaces.NewStore(options.db, options.notifier, options.local, options.repoUpdates,
+		options.remoteSyncs,
+	)
 }
 
 // MustMarshalRecord validates and encodes value the way a real PutRecord

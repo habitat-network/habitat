@@ -11,6 +11,7 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -23,6 +24,9 @@ func TestServerCreateRecordConcurrentCreatesOneWins(t *testing.T) {
 	uri, err := ts.SpaceStore.CreateSpace(t.Context(), org, groupTp, "create-race",
 		spaces.Policy{Type: spaces.PolicyMemberSpace})
 	require.NoError(t, err)
+	require.NoError(t, ts.MemberManager.PutMember(
+		t.Context(), uri, owner, memberspace.Member{Read: true, Write: true},
+	))
 
 	texts := []string{"first", "second"}
 	codes := make([]int, len(texts))

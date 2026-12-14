@@ -24,8 +24,10 @@ import {
 } from "internal/components/ui";
 import {
   AppWindow,
+  BookOpen,
   Building2,
   ChevronsUpDown,
+  Database,
   FolderOpen,
   Home,
   LogOut,
@@ -36,6 +38,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { Member } from "@/server/fns/auth";
+import posthog from "posthog-js";
 import { signOut } from "@/server/fns/auth";
 import type { GroupSummary } from "@/server/fns/groups";
 import {
@@ -93,6 +96,16 @@ export function AppSidebar({
         { to: "/g/$org/roles", label: "Roles & access", icon: Shield },
         { to: "/g/$org/mcp", label: "MCP servers", icon: Plug },
         { to: "/g/$org/settings", label: "Group settings", icon: Settings },
+        // The records explorer is a dev-only tool.
+        ...(import.meta.env.DEV
+          ? [
+              {
+                to: "/g/$org/explorer" as const,
+                label: "Records explorer",
+                icon: Database,
+              },
+            ]
+          : []),
       ]
     : [];
 
@@ -139,7 +152,8 @@ type GroupPath =
   | "/g/$org/members"
   | "/g/$org/roles"
   | "/g/$org/mcp"
-  | "/g/$org/settings";
+  | "/g/$org/settings"
+  | "/g/$org/explorer";
 
 interface NavItem {
   to: GroupPath;
@@ -315,8 +329,34 @@ function MemberCard({
           />
           <DropdownMenuContent side="top" align="start" className="min-w-56">
             <DropdownMenuItem
+              render={
+                <a
+                  href="https://api.habitat.network"
+                  target="_blank"
+                  rel="noreferrer"
+                />
+              }
+            >
+              <BookOpen />
+              Documentation
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              render={
+                <a
+                  href="https://discord.gg/6QKKf3EEpz"
+                  target="_blank"
+                  rel="noreferrer"
+                />
+              }
+            >
+              <img src="/connectors/discord.svg" alt="" className="size-4" />
+              Discord
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
               onClick={async () => {
                 await signOut();
+                posthog.reset();
                 queryClient.clear();
                 await navigate({ to: "/login" });
               }}

@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -22,10 +21,8 @@ func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok = p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpaceRole(space, habitat_syntax.SpaceRoleReader),
-	).Validate(w, r); !ok {
+	_, ok = p.roleHolder(w, r, space, habitat_syntax.SpaceRoleReader, accountMethods...)
+	if !ok {
 		return
 	}
 	role, err := parseSpaceRole(params.Relation)
@@ -42,5 +39,10 @@ func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 	for i, did := range dids {
 		out[i] = did.String()
 	}
-	httpx.WriteJSON(ctx, w, habitat.NetworkHabitatRelationshipResolveRelationsOutput{Dids: out})
+	httpx.WriteJSON(
+		ctx,
+		w,
+		http.StatusOK,
+		habitat.NetworkHabitatRelationshipResolveRelationsOutput{Dids: out},
+	)
 }

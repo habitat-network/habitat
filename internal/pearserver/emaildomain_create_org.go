@@ -60,8 +60,9 @@ func (p *PearServer) CreateEmailDomainOrg(w http.ResponseWriter, r *http.Request
 		httpx.WriteServerError(ctx, w, err)
 	default:
 		httpx.WriteJSON(
-			ctx, w, habitat.NetworkHabitatEmaildomainCreateOrgOutput{Org: org.String()},
-		)
+			ctx, w, http.StatusOK,
+			habitat.NetworkHabitatEmaildomainCreateOrgOutput{Org: org.String()})
+
 	}
 }
 

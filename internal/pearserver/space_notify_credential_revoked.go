@@ -16,7 +16,7 @@ import (
 // authority, so only the space's owner can revoke its credentials.
 //
 // Each jti is remembered for an hour, the longest a credential can live, and
-// the validator refuses credentials presenting one. Revoking is idempotent, so
+// a credential presenting one is refused. Revoking is idempotent, so
 // an authority may safely retry.
 func (p *PearServer) NotifyCredentialRevoked(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -29,13 +29,11 @@ func (p *PearServer) NotifyCredentialRevoked(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	did, ok := p.callerAccount(w, r, authn.ValidatorMethodServiceAuth)
 	if !ok {
 		return
 	}
-	if credInfo.Subject != spaceURI.SpaceAuthority() {
+	if did != spaceURI.SpaceAuthority() {
 		httpx.WriteUnauthorized(ctx, w, "only the space authority can revoke credentials", nil)
 		return
 	}

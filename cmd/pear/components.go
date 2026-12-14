@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -55,10 +54,6 @@ import (
 	"github.com/habitat-network/habitat/internal/spacestream"
 )
 
-// searchIndexName names the Meilisearch index of space records; their
-// cursors are in <name>_cursors.
-const searchIndexName = "space_records"
-
 // searchIndexOptions returns the settings of the search index the flags
 // describe.
 func searchIndexOptions(cmd *cli.Command) []search.MeilisearchOption {
@@ -82,6 +77,15 @@ func searchIndexOptions(cmd *cli.Command) []search.MeilisearchOption {
 // doesn't start anything: the server, migrations and tasks decide what to run.
 func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error) {
 	meter := otel.Meter("habitat-meter")
+
+	// One client for outbound calls to hosts that callers and org admins
+	// choose. It only reaches public addresses, unless a test bed or local
+	// development allows its private network.
+	allowPrivate := cmd.Bool(fAllowPrivateNets)
+	outboundClient := httpx.NewPublicClient()
+	if allowPrivate {
+		outboundClient = httpx.NewClient()
+	}
 
 	// The gorm handle is named database so that db keeps referring to
 	// internal/db.
@@ -236,13 +240,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// as queued jobs. Their endpoints are reached like any other public host
 	// unless a test bed's syncers are on its private network.
 	notifier := notify.NewNotifier(notifyStore, jobQueue)
-	var webhookClient *http.Client
-	senderOpts := []notify.SenderOption{}
-	if cmd.Bool(fInsecureWebhooks) {
-		webhookClient = httpx.NewClient()
-		senderOpts = append(senderOpts, notify.WithWebhookClient(webhookClient))
-	}
-	jobs.AddWorker(jobQueue, notify.NewSender(notifyStore, senderOpts...))
+	jobs.AddWorker(
+		jobQueue,
+		notify.NewSender(notifyStore, notify.WithWebhookClient(outboundClient)),
+	)
 
 	// With Meilisearch configured, the search indexer follows space writes
 	// like any other syncer, so the spaces store notifies it alongside the
@@ -266,7 +267,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 			ctx,
 			meilisearchURL,
 			cmd.String(fMeilisearchAPIKey),
-			searchIndexName,
+			cmd.String(fSearchIndex),
 			searchIndexOptions(cmd)...,
 		)
 		if err != nil {
@@ -277,9 +278,11 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 
 	// A write to a space hosted elsewhere queues a notifyRepoUpdate job for
-	// the space's authority in the write's transaction.
+	// the space's authority in the write's transaction, and a notifyRepoUpdate
+	// from an external writer queues a fetch of its records in its own.
 	spacesStore := spaces.NewStore(
-		database.WithContext(ctx), notifiers, hive, repoupdate.NewQueue(jobQueue),
+		database.WithContext(ctx), notifiers, hive,
+		repoupdate.NewQueue(jobQueue), remotesync.NewQueue(jobQueue),
 	)
 
 	emailResolver := habitat_identity.NewEmailResolver(
@@ -350,14 +353,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, err
 	}
-	validator := authn.NewValidator(
-		oauthServer,
-		serviceAuth,
-		spaceCredential,
-		permStore,
-		enforcer,
-	)
-	// Handlers move from the validator to the authenticator group by group.
 	authenticator := authn.NewAuthenticator(
 		authn.NewAccess(enforcer, permStore, groups),
 		oauthServer,
@@ -376,16 +371,12 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token
 	// requests only reach public addresses unless allowed for development.
-	mcpClient := httpx.NewPublicClient()
-	if cmd.Bool(fMCPAllowPrivateNets) {
-		mcpClient = httpx.NewClient()
-	}
 	mcpGatewayStore, err := mcpgateway.NewStore(
 		database,
 		encryptedKV,
 		credKey,
 		groups,
-		mcpClient,
+		outboundClient,
 		"https://"+domain+pearserver.MCPOAuthCallbackPath,
 		mcpgateway.WithPresetClients(map[mcpgateway.Preset]mcpgateway.PresetClient{
 			mcpgateway.PresetGoogleDrive: {
@@ -414,19 +405,25 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		return nil, fmt.Errorf("setup mcp gateway store: %w", err)
 	}
 
+	// Org admins choose their connections' base URLs, so pear only calls
+	// public addresses, unless private networks are allowed for a local model
+	// server.
 	llmStore, err := llmgateway.NewStore(
 		database,
 		credKey,
-		llmgateway.NewModelFactory(httpx.NewClient()),
+		llmgateway.NewModelFactory(outboundClient),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup llm gateway store: %w", err)
 	}
 
+	// XRPC calls pear forwards go to a host named by a DID the caller chose
+	// (a repo's PDS, an Atproto-Proxy service).
 	pdsForwarding := forwarding.NewPDSForwarding(
-		validator,
+		authenticator,
 		pdsClientFactory,
 		defaultDir,
+		outboundClient,
 	)
 
 	searchConfigStore := searchconfig.NewStore(spacesStore)
@@ -443,24 +440,23 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		return nil, err
 	}
 
-	// External writers (members on their own PDSes) only notifyWrite; the
-	// remote syncer fetches their records from there so subscribe streams
-	// carry them, and wakes the streams as it stores them.
+	// External writers (members on their own PDSes) only notifyRepoUpdate;
+	// the remote syncer works the fetch job each one queues, pulling their
+	// records from there so subscribe streams carry them, and wakes the
+	// streams as it stores them. Their PDSes come from DID documents, so
+	// they are reached like any other caller-chosen host.
 	remoteSync, err := remotesync.New(
-		spacesStore, defaultDir, hive, hostKey, httpx.NewClient(), spaceEvents,
+		spacesStore, defaultDir, hive, hostKey, outboundClient, spaceEvents,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup remote sync: %w", err)
 	}
+	jobs.AddWorker(jobQueue, remoteSync)
 
 	// A repo kept here in a space hosted elsewhere tells that space's authority
 	// when it changes; the authority is reached like any other public host
 	// unless a test bed's hosts are on a private network.
-	repoUpdateClient := httpx.NewPublicClient()
-	if cmd.Bool(fInsecureWebhooks) {
-		repoUpdateClient = httpx.NewClient()
-	}
-	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, repoUpdateClient))
+	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, outboundClient))
 
 	app := pearapp.New(
 		database,
@@ -485,7 +481,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		serviceAuth,
 		permStore,
 		enforcer,
-		validator,
 		authenticator,
 		credentialRevocations,
 		kv.Namespace("space_delegation_spent"),
@@ -505,9 +500,12 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		remoteSync,
 		jobQueue,
 	)
-	// With insecure webhooks, registrations are confirmed with the same
-	// client deliveries use.
-	app.WebhookClient = webhookClient
+	// With private networks allowed, authorizeSpaceSync confirms registrations
+	// with the same client and also accepts http endpoints.
+	if allowPrivate {
+		app.WebhookClient = outboundClient
+	}
+	app.ForwardClient = outboundClient
 	return app, nil
 }
 

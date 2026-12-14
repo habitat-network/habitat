@@ -78,13 +78,20 @@ type Reader interface {
 	isReader()
 }
 
-// UserReader is a stream authenticated as a user, with OAuth or service auth.
-// It carries events from every space the user holds the reader role on that
-// its credential's scope also covers: an OAuth token's space: grants, where
-// read_self narrows a space to the user's own records.
+// UserReader is a stream authenticated as an account, with OAuth or service
+// auth. It carries events from every space the account may read that Scope
+// also covers, where read_self narrows a space to the account's own records.
 type UserReader struct {
-	DID   syntax.DID
-	Scope scope.Limit
+	DID syntax.DID
+	// Scope is what the credential lets the account read. It is asked once
+	// per space for each page of events, so a limit that changes, such as a
+	// group session's, takes effect within a page.
+	Scope Limit
+}
+
+// Limit is how much of each space a credential lets its account read.
+type Limit interface {
+	ReadAccess(ctx context.Context, space habitat_syntax.SpaceURI) (scope.Read, error)
 }
 
 // SpaceCredentialReader is a stream authenticated with a space credential. It
@@ -124,6 +131,7 @@ const (
 // Server runs subscribe streams over the event log.
 type Server struct {
 	source       Source
+	sequencer    *sequencer
 	roles        Authorizer
 	broadcaster  *Broadcaster
 	pageSize     int
@@ -154,6 +162,7 @@ func NewServer(
 ) *Server {
 	s := &Server{
 		source:       source,
+		sequencer:    &sequencer{source: source},
 		roles:        roles,
 		broadcaster:  broadcaster,
 		pageSize:     DefaultPageSize,
@@ -204,7 +213,7 @@ func (s *Server) Run(ctx context.Context, conn Conn, sub Subscription) error {
 }
 
 func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
-	head, err := s.source.SequenceEvents(ctx)
+	head, err := s.sequencer.sequence(ctx)
 	if err != nil {
 		return fmt.Errorf("sequence events: %w", err)
 	}
@@ -235,9 +244,10 @@ func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
 	for {
 		// Taken before reading, so a write during the read still wakes us.
 		wake := s.broadcaster.Wait()
-		// Called for its side effect: it numbers rows written since the last
-		// call, which ListEvents only returns once numbered.
-		if _, err := s.source.SequenceEvents(ctx); err != nil {
+		// Called for its side effect: it numbers events written since the
+		// last run, which ListEvents only returns once numbered. Streams
+		// woken by the same write share one run.
+		if _, err := s.sequencer.sequence(ctx); err != nil {
 			return fmt.Errorf("sequence events: %w", err)
 		}
 		// Scan to the end of the log as it is now, then wait for more.
@@ -333,13 +343,41 @@ func (s *Server) scan(
 // once. A fresh one per page means a revoked reader stops receiving events
 // within a page.
 type accessCache struct {
-	roles  Authorizer
-	sub    Subscription
+	roles Authorizer
+	sub   Subscription
+	// limits are what the reader's credential covers of each space.
+	limits map[habitat_syntax.SpaceURI]scope.Read
+	// spaces are whether each space's policy admits the reader.
 	spaces map[habitat_syntax.SpaceURI]bool
 }
 
 func newAccessCache(roles Authorizer, sub Subscription) *accessCache {
-	return &accessCache{roles: roles, sub: sub, spaces: map[habitat_syntax.SpaceURI]bool{}}
+	return &accessCache{
+		roles:  roles,
+		sub:    sub,
+		limits: map[habitat_syntax.SpaceURI]scope.Read{},
+		spaces: map[habitat_syntax.SpaceURI]bool{},
+	}
+}
+
+// limit returns what reader's credential covers of space.
+func (a *accessCache) limit(
+	ctx context.Context,
+	reader UserReader,
+	space habitat_syntax.SpaceURI,
+) (scope.Read, error) {
+	if access, cached := a.limits[space]; cached {
+		return access, nil
+	}
+	if reader.Scope == nil {
+		return scope.ReadNone, nil
+	}
+	access, err := reader.Scope.ReadAccess(ctx, space)
+	if err != nil {
+		return scope.ReadNone, err
+	}
+	a.limits[space] = access
+	return access, nil
 }
 
 // allows reports whether the subscription may receive event.
@@ -349,7 +387,10 @@ func (a *accessCache) allows(ctx context.Context, event spaces.Event) (bool, err
 	case SpaceCredentialReader:
 		return space == reader.Space, nil
 	case UserReader:
-		access := reader.Scope.ReadAccess(space)
+		access, err := a.limit(ctx, reader, space)
+		if err != nil {
+			return false, err
+		}
 		if access == scope.ReadNone {
 			return false, nil
 		}

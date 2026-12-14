@@ -4,18 +4,19 @@
 // old URLs don't map onto app's /g/<org>/... routes.
 //
 // This is a zone-level Single Redirect (the http_request_dynamic_redirect
-// ruleset). Redirect Rules run before Workers, so once this is applied the
-// chalk and drop Workers no longer receive traffic and can be deleted.
+// ruleset). Redirect Rules run before Workers and need no origin behind them,
+// so the chalk and drop Workers and their D1 databases are gone and these
+// rules are all that remains for those hostnames.
+//
+// A rule only fires if the hostname resolves. The Workers custom domains used
+// to own the proxied `AAAA 100::` placeholder records for chalk and drop, and
+// deleting those custom domains deleted the records too, so the aaaa_chalk and
+// aaaa_drop resources below recreate them: proxied, with no origin, so traffic
+// reaches the edge and these rules answer it.
 //
 // The chalk rule was created in the dashboard before this resource existed, so
 // the entrypoint ruleset is imported by id; keep both rules in this list or an
 // apply will remove the ones that are missing.
-//
-// Note for when the Workers are cleaned up: their custom domains own the
-// proxied `AAAA 100::` DNS records for these hostnames, and deleting the
-// custom domains deletes those records. Add explicit proxied DNS records for
-// these hostnames at the same time, or they stop resolving and these rules
-// never fire.
 
 import {
   to = cloudflare_ruleset.redirects
@@ -75,4 +76,27 @@ resource "cloudflare_ruleset" "redirects" {
       }
     },
   ]
+}
+
+// Placeholder records for the retired hostnames: proxied so the edge answers,
+// with 100:: (the Workers custom domain convention) as a discard origin. The
+// redirect rules above match before any origin is contacted.
+resource "cloudflare_dns_record" "aaaa_chalk" {
+  zone_id = local.zone_id
+  name    = "chalk.habitat.network"
+  type    = "AAAA"
+  content = "100::"
+  ttl     = 1
+  proxied = true
+  comment = "Placeholder for the chalk redirect; no origin"
+}
+
+resource "cloudflare_dns_record" "aaaa_drop" {
+  zone_id = local.zone_id
+  name    = "drop.habitat.network"
+  type    = "AAAA"
+  content = "100::"
+  ttl     = 1
+  proxied = true
+  comment = "Placeholder for the drop redirect; no origin"
 }

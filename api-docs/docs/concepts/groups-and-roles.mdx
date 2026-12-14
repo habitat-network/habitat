@@ -22,11 +22,14 @@ Organization accounts are seeded with 2 spaces and some records that encode deta
   - `org.atgrp.about/self` - record with display name, description, and avatar.
 - `org.atgrp.members/self` - space only visible to members
   - `org.atgrp.role/<role>` - a role and what it may do, such as the built-in `admin` and `member` roles
-  - `org.atgrp.membership/<did>` - record that indicates that a user is part of the organization, with their roles
+  - `org.atgrp.membership/<did>` - the organization's half of a membership, with the member's roles. Written by the organization, in its own repo
+  - `org.atgrp.confirmation/self` - the member's half. Written by the member, in their own repo
+
+Someone is a confirmed member only when both records exist. Joining normally writes both. A membership without a confirmation is incomplete, so don't treat `org.atgrp.membership` alone as proof that someone has joined. An invite that hasn't been accepted has neither record.
 
 ## Creating spaces
 
-An admin-approved app creates spaces on the org's behalf by invoking `com.atproto.space.createSpace` with an OAuth credential for the organization's own DID, as a member whose roles allow it. The new space's `org.atgrp.policy` names which roles may read and write it, which lets the space host know which members can be granted a space credential for fetching contents of the space.
+An admin-approved app creates spaces on the org's behalf by invoking `com.atproto.space.createSpace` with an OAuth credential for the organization's own DID. The admin who approved the app must still hold a role that allows creating spaces. The new space's `org.atgrp.policy` names which roles may read and write it, which lets the space host know which members can be granted a space credential for fetching contents of the space.
 
 Unless its policy marks it unlisted, the space is also listed in the organization's space index, which helps with discovery of the space.
 

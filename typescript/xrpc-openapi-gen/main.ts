@@ -31,6 +31,9 @@ const lexiconPaths = (
       "!../../lexicons/com/atproto/space/notifySpaceUpdate.json",
       // In the proposal but not implemented by pear yet.
       "!../../lexicons/com/atproto/space/listBlobs.json",
+      // Org provisioning for email-domain sign-in is internal and not part of
+      // the public API reference.
+      "!../../lexicons/network/habitat/emaildomain/**/*.json",
       "!../../lexicons/network/habitat/collections/**/*.json",
       "!../../lexicons/network/habitat/clique.json",
       "!../../lexicons/network/habitat/clique/**/*.json",
@@ -67,6 +70,13 @@ for (const lexiconPath of lexiconPaths) {
 
   const id = doc.id;
   const defs = doc.defs;
+
+  // Permission-set lexicons describe OAuth scopes, not API surface: they
+  // contribute no endpoints or schemas, so skip them entirely rather than
+  // leaving an empty tag behind.
+  if (Object.values(defs).every((def) => def.type === "permission-set")) {
+    continue;
+  }
 
   console.info(id);
   tagNames.add(calculateTag(id));
@@ -107,6 +117,9 @@ for (const lexiconPath of lexiconPaths) {
         break;
       case "subscription":
         // No way to represent this in OpenAPI
+        break;
+      case "permission-set":
+        // Permission sets describe OAuth scopes, not endpoints or schemas
         break;
       case "space":
         // Space-type declarations aren't endpoints or schemas

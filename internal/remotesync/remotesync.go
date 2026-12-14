@@ -14,10 +14,11 @@
 // MAC-authenticated commit at the head of the oplog before any of them is
 // stored.
 //
-// The oplog may be compacted (pear's keeps only each record's latest op), so
-// it can't be replayed from its start. A writer fetched for the first time,
-// or whose ops don't add up, is instead read whole with
-// com.atproto.space.getRepo, and followed through its oplog from there.
+// A host may truncate its oplog (pear's starts at each record's latest op as
+// of when it began keeping one), so it can't be replayed from its start. A
+// writer fetched for the first time, or whose ops don't add up, is instead
+// read whole with com.atproto.space.getRepo, and followed through its oplog
+// from there.
 package remotesync
 
 import (
@@ -25,12 +26,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/atdata"
@@ -38,12 +37,15 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
+	"github.com/riverqueue/river"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpsig"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -61,7 +63,6 @@ type Store interface {
 		space habitat_syntax.SpaceURI,
 		repo syntax.DID,
 	) (spaces.RemoteRepo, error)
-	ListRemoteReposBehind(ctx context.Context) ([]spaces.RemoteRepo, error)
 	ApplyRemoteSync(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
@@ -81,10 +82,6 @@ type OwnerKeys interface {
 var ErrInvalidOps = errors.New("remote ops do not match the repo's commit")
 
 const (
-	// DefaultSweepInterval is how often [Syncer.Run] looks for writers that
-	// are behind, such as those whose fetch failed or whose notifyWrite came
-	// in while pear was down.
-	DefaultSweepInterval = 5 * time.Minute
 	// pageSize is how many ops one listRepoOps page asks for.
 	pageSize = 500
 	// maxOps bounds how many ops one sync fetches before it stores any, since
@@ -94,15 +91,55 @@ const (
 	getRepo     = "com.atproto.space.getRepo"
 )
 
-// repoKey names one external writer of one space.
-type repoKey struct {
-	space habitat_syntax.SpaceURI
-	repo  syntax.DID
+// SyncArgs is the job that fetches one external writer's records into one
+// space. The spaces store queues one, through [Queue], in the transaction of
+// every notifyRepoUpdate it registers (a stale one included) and of every
+// writer a space migration imports, so the job sees the rev it was queued
+// for. If it can't be queued, the notification fails and the writer's PDS
+// retries it, as the spaces proposal requires. Jobs for the same writer take
+// turns (see [Syncer.Work]), and one that finds the writer caught up does
+// nothing.
+//
+// A failed fetch is retried with River's default attempts and backoff
+// (about three weeks). There is no periodic sweep: a writer whose fetch gives
+// up is fetched again on its next notification.
+//
+// They aren't River unique jobs: River's uniqueness also covers a running
+// job, so a notification arriving as a fetch finishes would be dropped.
+type SyncArgs struct {
+	Space habitat_syntax.SpaceURI `json:"space"`
+	Repo  syntax.DID              `json:"repo"`
 }
 
-// Syncer fetches external writers' records, one writer at a time, when
-// [Syncer.Queue]d and in a periodic sweep.
+// Kind implements [river.JobArgs].
+func (SyncArgs) Kind() string { return "remote_sync" }
+
+// Queue queues fetches as [SyncArgs] jobs on a [jobs.Queue]. It implements
+// spaces.RemoteSyncQueue.
+type Queue struct {
+	jobs *jobs.Queue
+}
+
+// NewQueue returns a Queue inserting into q, which must have a [Syncer]
+// registered with jobs.AddWorker before anything is queued.
+func NewQueue(q *jobs.Queue) *Queue { return &Queue{jobs: q} }
+
+// QueueRemoteSync inserts the fetch's job in tx.
+func (q *Queue) QueueRemoteSync(
+	ctx context.Context,
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	_, err := q.jobs.InsertTx(ctx, tx, SyncArgs{Space: space, Repo: repo}, nil)
+	return err
+}
+
+// Syncer fetches external writers' records. It is the River worker for
+// [SyncArgs].
 type Syncer struct {
+	river.WorkerDefaults[SyncArgs]
+
 	store    Store
 	dir      identity.Directory
 	keys     OwnerKeys
@@ -111,22 +148,49 @@ type Syncer struct {
 	notifier spaces.Notifier
 	// bindKey is the P-256 key the syncer's space credentials are bound to
 	// (cnf.kid): every request presenting one is signed with it.
-	bindKey       *atcrypto.PrivateKeyP256
-	sweepInterval time.Duration
-
-	mu      sync.Mutex
-	order   []repoKey
-	pending map[repoKey]bool
-	wake    chan struct{}
+	bindKey *atcrypto.PrivateKeyP256
+	// fetching holds a lock per writer, so its jobs take turns: two fetches
+	// from the same position would store its ops twice. pear runs as a
+	// single process, so an in-process lock is enough.
+	fetching *keyedMutex
 }
 
-// Option configures a [Syncer].
-type Option func(*Syncer)
+// writerKey names one external writer of one space.
+type writerKey struct {
+	space habitat_syntax.SpaceURI
+	repo  syntax.DID
+}
 
-// WithSweepInterval sets how often [Syncer.Run] sweeps for writers that are
-// behind.
-func WithSweepInterval(d time.Duration) Option {
-	return func(s *Syncer) { s.sweepInterval = d }
+// keyedMutex is a mutex per writer, dropped once nobody holds or waits on it.
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[writerKey]*keyedLock
+}
+
+type keyedLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (k *keyedMutex) lock(key writerKey) func() {
+	k.mu.Lock()
+	l, ok := k.locks[key]
+	if !ok {
+		l = &keyedLock{}
+		k.locks[key] = l
+	}
+	l.refs++
+	k.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		k.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(k.locks, key)
+		}
+		k.mu.Unlock()
+	}
 }
 
 // New returns a Syncer storing into store. It resolves writers' PDSes and
@@ -140,100 +204,35 @@ func New(
 	hostKey atcrypto.PrivateKey,
 	httpc *http.Client,
 	notifier spaces.Notifier,
-	opts ...Option,
 ) (*Syncer, error) {
 	bindKey, err := atcrypto.GeneratePrivateKeyP256()
 	if err != nil {
 		return nil, fmt.Errorf("generate credential key: %w", err)
 	}
-	s := &Syncer{
-		store:         store,
-		dir:           dir,
-		keys:          keys,
-		hostKey:       hostKey,
-		httpc:         httpc,
-		notifier:      notifier,
-		bindKey:       bindKey,
-		sweepInterval: DefaultSweepInterval,
-		pending:       map[repoKey]bool{},
-		wake:          make(chan struct{}, 1),
+	// A writer's PDS must answer the call itself: the request carries a space
+	// credential, which is not for any host it redirects to.
+	client := *httpc
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
-	for _, opt := range opts {
-		opt(s)
-	}
-	return s, nil
+	return &Syncer{
+		store:    store,
+		dir:      dir,
+		keys:     keys,
+		hostKey:  hostKey,
+		httpc:    &client,
+		notifier: notifier,
+		bindKey:  bindKey,
+		fetching: &keyedMutex{locks: map[writerKey]*keyedLock{}},
+	}, nil
 }
 
-// Queue asks for repo's records in space to be fetched. It never blocks: a
-// writer already queued is queued once.
-func (s *Syncer) Queue(space habitat_syntax.SpaceURI, repo syntax.DID) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := repoKey{space: space, repo: repo}
-	if !s.pending[key] {
-		s.pending[key] = true
-		s.order = append(s.order, key)
-	}
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
-}
-
-// next pops the oldest queued writer.
-func (s *Syncer) next() (repoKey, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.order) == 0 {
-		return repoKey{}, false
-	}
-	key := s.order[0]
-	s.order = s.order[1:]
-	delete(s.pending, key)
-	return key, true
-}
-
-// Run fetches queued writers until ctx ends, sweeping for writers that are
-// behind at start and every sweep interval. A failed fetch is logged and left
-// for the next sweep.
-func (s *Syncer) Run(ctx context.Context) error {
-	sweep := time.NewTicker(s.sweepInterval)
-	defer sweep.Stop()
-	s.sweep(ctx)
-	for {
-		for {
-			key, ok := s.next()
-			if !ok {
-				break
-			}
-			if err := s.Sync(ctx, key.space, key.repo); err != nil {
-				if ctx.Err() != nil {
-					return context.Cause(ctx)
-				}
-				slog.WarnContext(ctx, "remotesync: fetch external writer",
-					"err", err, "space", key.space, "repo", key.repo)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		case <-s.wake:
-		case <-sweep.C:
-			s.sweep(ctx)
-		}
-	}
-}
-
-// sweep queues every writer that is behind.
-func (s *Syncer) sweep(ctx context.Context) {
-	repos, err := s.store.ListRemoteReposBehind(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx, "remotesync: list writers behind", "err", err)
-		return
-	}
-	for _, r := range repos {
-		s.Queue(r.Space, r.Repo)
-	}
+// Work implements [river.Worker]: it fetches the writer, after any other
+// job fetching it. A failed fetch is retried with backoff.
+func (s *Syncer) Work(ctx context.Context, job *river.Job[SyncArgs]) error {
+	unlock := s.fetching.lock(writerKey{space: job.Args.Space, repo: job.Args.Repo})
+	defer unlock()
+	return s.Sync(ctx, job.Args.Space, job.Args.Repo)
 }
 
 // Sync fetches the ops repo has written to space since it was last fetched,
@@ -364,6 +363,12 @@ type repoReader struct {
 // op's prev is the version it replaced, which state holds only if it is the
 // repo's state at since: a compacted oplog read from further back doesn't
 // add up.
+//
+// Pages after the first are asked for by the cursor the page before gave,
+// which may point inside a revision, where since could only skip the rest of
+// it. An op that wrote a version since replaced comes without its value: it
+// is folded into the state but not returned, and the op that replaced it is
+// returned as replacing what the skipped op did.
 func (r *repoReader) fetch(
 	ctx context.Context,
 	since syntax.TID,
@@ -371,8 +376,17 @@ func (r *repoReader) fetch(
 ) (spaces.RemoteSync, error) {
 	result := spaces.RemoteSync{Rev: since, State: state}
 	var head *spacecommit.Commit
+	// skipped maps a record whose last op read had no value to the version
+	// before the first such op: what the next op with a value replaces, as
+	// far as what is stored here goes.
+	type recordKey struct {
+		collection syntax.NSID
+		rkey       syntax.RecordKey
+	}
+	skipped := map[recordKey]string{}
+	cursor, fetched := "", 0
 	for {
-		page, commit, err := r.listRepoOps(ctx, result.Rev)
+		page, commit, err := r.listRepoOps(ctx, since, cursor)
 		if err != nil {
 			return spaces.RemoteSync{}, err
 		}
@@ -387,10 +401,23 @@ func (r *repoReader) fetch(
 			if op.Cid != "" {
 				result.State.Add(spacecommit.RecordElement(op.Collection, op.Rkey, op.Cid))
 			}
-			result.Ops = append(result.Ops, op)
 			result.Rev = op.Rev
+			key := recordKey{op.Collection, op.Rkey}
+			before, replaced := skipped[key]
+			if op.Cid != "" && op.Value == nil {
+				if !replaced {
+					skipped[key] = op.Prev
+				}
+				continue
+			}
+			if replaced {
+				op.Prev = before
+				delete(skipped, key)
+			}
+			result.Ops = append(result.Ops, op)
 		}
-		if len(result.Ops) > maxOps {
+		fetched += len(page.Ops)
+		if fetched > maxOps {
 			return spaces.RemoteSync{}, fmt.Errorf("more than %d ops to fetch", maxOps)
 		}
 		if commit != nil {
@@ -399,6 +426,12 @@ func (r *repoReader) fetch(
 		if page.Cursor == "" || len(page.Ops) == 0 {
 			break
 		}
+		cursor = page.Cursor
+	}
+	if len(skipped) > 0 {
+		// A version said to be replaced, with no op that replaces it.
+		return spaces.RemoteSync{}, fmt.Errorf(
+			"%w: %d records have no current value", ErrInvalidOps, len(skipped))
 	}
 	if head == nil {
 		// The oplog's head was never reached: the repo has no commit yet.
@@ -413,16 +446,21 @@ func (r *repoReader) fetch(
 	return result, nil
 }
 
-// listRepoOps reads one page of ops after since, returning the commit when
-// the page reaches the oplog's head, authenticated by the page's MAC.
+// listRepoOps reads one page of ops after since, or after cursor when a
+// page before gave one, returning the commit when the page reaches the
+// oplog's head, authenticated by the page's MAC.
 func (r *repoReader) listRepoOps(
 	ctx context.Context,
 	since syntax.TID,
+	cursor string,
 ) (comatproto.ComAtprotoSpaceListRepoOpsOutput, *spacecommit.Commit, error) {
 	var out comatproto.ComAtprotoSpaceListRepoOpsOutput
 	q := url.Values{"limit": {strconv.Itoa(pageSize)}}
 	if since != "" {
 		q.Set("since", since.String())
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
 	}
 	resp, keyShare, secret, err := r.do(ctx, listRepoOps, q, "application/json")
 	if err != nil {
@@ -554,7 +592,10 @@ func remoteOp(entry comatproto.ComAtprotoSpaceListRepoOpsOpEntry) (spaces.Remote
 		return op, nil
 	}
 	if entry.Value == nil {
-		return spaces.RemoteOp{}, fmt.Errorf("op %s/%s has no value", collection, rkey)
+		// The record has changed since: the op names the version it wrote,
+		// which the commit covers, but that version is no longer served.
+		op.Cid = *entry.Cid
+		return op, nil
 	}
 	raw, err := json.Marshal(entry.Value)
 	if err != nil {

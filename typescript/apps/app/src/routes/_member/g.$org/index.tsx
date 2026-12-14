@@ -17,6 +17,7 @@ import {
   ItemTitle,
   toast,
 } from "internal/components/ui";
+import { useMcpConnect } from "internal/mcp";
 import {
   ArrowRight,
   ChevronRight,
@@ -68,16 +69,27 @@ function HomePage() {
   // everything is connected.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? !allConnected;
+  const invalidateMcp = () =>
+    queryClient.invalidateQueries({ queryKey: ["mcp", org] });
+  const connectError = (e: Error) =>
+    toast.add({
+      type: "error",
+      title: "Couldn't connect server",
+      description: e.message,
+    });
+  // An OAuth server hands back the provider's sign-in page, which opens in a
+  // new tab so this page stays put; it refetches once that tab is done.
+  const authorize = useMcpConnect({
+    start: async (id: string) =>
+      (await connectMcpServer({ data: { org, id } })).authorizationUrl,
+    onSettled: () => void invalidateMcp(),
+    onError: connectError,
+  });
   const connect = useMutation({
     mutationFn: (server: McpServerView["server"]) =>
       connectMcpServer({ data: { org, id: server.id } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["mcp", org] }),
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't connect server",
-        description: e.message,
-      }),
+    onSuccess: invalidateMcp,
+    onError: connectError,
   });
 
   const newDoc = useMutation({
@@ -159,8 +171,11 @@ function HomePage() {
                 <Button variant="ghost" className="justify-between w-full">
                   Connections
                   <span className="flex items-center gap-2">
-                    {allConnected && servers.length > 1 && (
-                      <CircleCheck className="size-4 text-emerald-600" />
+                    {allConnected && (
+                      <span className="flex items-center gap-1 text-sm text-emerald-600">
+                        All connected
+                        <CircleCheck className="size-4" />
+                      </span>
                     )}
                     <ChevronRight
                       className={cn(
@@ -173,18 +188,30 @@ function HomePage() {
               }
             ></CollapsibleTrigger>
             <CollapsibleContent className="py-1">
-              {unconnected.length > 0 ? (
+              {servers.length > 0 ? (
                 <div className="flex gap-3 overflow-x-auto">
                   {servers.map((s) => (
                     <ServerItem
                       key={s.server.id}
                       server={s.server}
                       connected={s.connected}
-                      onConnect={() => connect.mutate(s.server)}
+                      disabled={connect.isPending || authorize.connecting}
+                      onConnect={() =>
+                        // A token server needs the member's token, which
+                        // its own page asks for.
+                        s.server.authType === "token"
+                          ? void navigate({
+                              to: "/g/$org/mcp/$serverId",
+                              params: { org, serverId: s.server.id },
+                            })
+                          : s.server.authType === "manual"
+                            ? connect.mutate(s.server)
+                            : authorize.connect(s.server.id)
+                      }
                     />
                   ))}
                 </div>
-              ) : servers.length === 0 ? (
+              ) : (
                 <div className="flex p-2 items-center flex-col gap-2">
                   <span className="text-muted-foreground">
                     No connections for this organization
@@ -193,7 +220,7 @@ function HomePage() {
                     Add MCP servers
                   </Button>
                 </div>
-              ) : null}
+              )}
               {servers.length > 0 && (
                 <Button
                   variant="link"
@@ -220,10 +247,12 @@ function HomePage() {
 function ServerItem({
   server,
   connected,
+  disabled,
   onConnect,
 }: {
   server: McpServerView["server"];
   connected: boolean;
+  disabled?: boolean;
   onConnect: () => void;
 }) {
   const display = mcpServerDisplay(server);
@@ -231,11 +260,13 @@ function ServerItem({
     <Item
       variant="outline"
       size="xs"
-      render={connected ? undefined : <button type="button" />}
+      render={
+        connected ? undefined : <button type="button" disabled={disabled} />
+      }
       onClick={connected ? undefined : onConnect}
       className={cn(
         "w-auto shrink-0",
-        connected ? "cursor-default" : "cursor-pointer",
+        connected ? "cursor-default" : "cursor-pointer disabled:cursor-default",
       )}
     >
       <ItemMedia>

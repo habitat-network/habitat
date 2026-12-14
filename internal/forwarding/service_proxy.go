@@ -14,6 +14,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/authn/authnhttp"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/utils"
@@ -102,26 +103,30 @@ func parseProxyHeader(header string) (did, service string, err error) {
 // session and forwards the request to the specified service using a service
 // auth JWT signed on the caller's behalf.
 type serviceProxy struct {
-	validator  authn.RequestValidator
+	authn      *authn.Authenticator
 	hive       hive.Hive
 	dir        identity.Directory
 	httpClient *http.Client
 }
 
 // NewServiceProxy constructs a ServiceProxy, which is a MiddlewareFunc and intercepts requests that have atproto-proxy in the headers.
-// validator validates the incoming caller's session.
+// authenticator authenticates the incoming caller's session.
 // hive signs service auth JWTs for forwarded requests via hive.SignServiceAuth.
 // dir resolves external DIDs to find service endpoints.
+// client reaches those endpoints. The caller names the DID, and so the host, so
+// client should refuse non-public addresses, as [httpx.NewPublicClient] does;
+// redirects are refused whatever the client.
 func NewServiceProxy(
-	validator authn.RequestValidator,
+	authenticator *authn.Authenticator,
 	hive hive.Hive,
 	dir identity.Directory,
+	client *http.Client,
 ) func(http.Handler) http.Handler /* type of mux.MiddlewareFunc */ {
 	sp := &serviceProxy{
-		validator:  validator,
+		authn:      authenticator,
 		hive:       hive,
 		dir:        dir,
-		httpClient: httpx.NewClient(),
+		httpClient: withoutRedirects(client),
 	}
 
 	// Requests carrying an Atproto-Proxy header on an XRPC path are intercepted and
@@ -145,11 +150,15 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		httpx.WriteError(ctx, w, "InvalidToken", "Bad token method", http.StatusBadRequest)
 		return
 	}
-	// Validate the caller's OAuth session before acting on their behalf.
-	credInfo, ok := s.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	// Authenticate the caller's OAuth session before acting on their behalf.
+	caller, err := s.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		authnhttp.WriteError(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
 	if !ok {
+		authnhttp.WriteError(w, r, authn.ErrNoCredential)
 		return
 	}
 
@@ -193,17 +202,22 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		return
 	}
 
+	if err := caller.MintServiceAuth(ctx, proxyHeader, nsid); err != nil {
+		authnhttp.WriteMintError(w, r, err)
+		return
+	}
+
 	// Habitat owns hosted users' signing keys, so it signs service auth tokens
 	// on their behalf, the same role a PDS fills when calling
 	// com.atproto.server.getServiceAuth. A user whose account lives on another
 	// PDS proxies through that PDS instead, so pear refuses to act for them.
-	privKey, err := s.hive.PrivateKeyForDID(ctx, credInfo.Subject)
+	privKey, err := s.hive.PrivateKeyForDID(ctx, subject)
 	if errors.Is(err, identity.ErrDIDNotFound) {
 		slog.WarnContext(
 			ctx,
 			"[service proxy]: refused proxied call for an account pear doesn't host",
 			"did",
-			credInfo.Subject,
+			subject,
 			"proxy",
 			proxyHeader,
 			"nsid",
@@ -211,14 +225,14 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		)
 		httpx.WriteError(ctx, w, "AccountNotHosted", fmt.Sprintf(
 			"%s is not hosted here; send Atproto-Proxy calls through the account's own PDS",
-			credInfo.Subject,
+			subject,
 		), http.StatusForbidden)
 		return
 	} else if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to sign service auth: %w", err))
 		return
 	}
-	token, err := utils.ServiceAuthToken(privKey, credInfo.Subject, proxyHeader, &nsid, nil)
+	token, err := utils.ServiceAuthToken(privKey, subject, proxyHeader, &nsid, nil)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to sign service auth: %w", err))
 		return
@@ -229,57 +243,11 @@ func (s *serviceProxy) proxy(w http.ResponseWriter, r *http.Request, proxyHeader
 		httpx.WriteInvalidRequest(ctx, w, "invalid service URL in aud DID document", err)
 		return
 	}
-	forwardURL := base.ResolveReference(r.URL)
-
-	var body io.Reader
-	if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-		body = r.Body
-	}
-
-	outReq, err := http.NewRequestWithContext(ctx, r.Method, forwardURL.String(), body)
-	if err != nil {
-		utils.LogAndHTTPError(
-			ctx,
-			w,
-			err,
-			"[service proxy]: failed to build forwarded request",
-			http.StatusInternalServerError,
-		)
-		return
-	}
-
-	copyAllowedRequestHeaders(outReq.Header, r)
-	outReq.Header.Set("Authorization", "Bearer "+token)
-
-	resp, err := s.httpClient.Do(outReq)
-	if err != nil {
-		utils.LogAndHTTPError(
-			ctx,
-			w,
-			err,
-			"[service proxy]: forwarded request failed",
-			http.StatusBadGateway,
-		)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= http.StatusBadRequest {
-		writeUpstreamFailure(ctx, w, resp)
-		return
-	}
-	copyResponseHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, resp.Body); err != nil {
-		if utils.ShouldLog(err) {
-			slog.ErrorContext(
-				ctx,
-				"[service proxy]: failed to copy response body",
-				"err",
-				err,
-			)
-		}
-	}
+	forward(
+		w, r, base.ResolveReference(r.URL), s.httpClient,
+		func(h http.Header) { h.Set("Authorization", "Bearer "+token) },
+		upstreamIdleTimeout,
+	)
 }
 
 // copyAllowedRequestHeaders sends on only what the reference PDS does; notably

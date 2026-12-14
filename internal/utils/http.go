@@ -28,6 +28,8 @@ func LogAndHTTPError(
 	} else {
 		slog.WarnContext(ctx, "handler error", "err", err, "debug", debug)
 	}
+	// Set before WriteHeader, which freezes the headers.
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(&ErrorMessage{Error: err.Error()})
@@ -43,6 +45,8 @@ func ShouldLog(err error) bool {
 // LogAndHTTPError logs the error before sending and HTTP error response to the provided writer.
 // It takes in both an error and a debug message for verobosity.
 func WriteHTTPError(w http.ResponseWriter, err error, code int) {
+	// Set before WriteHeader, which freezes the headers.
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(&ErrorMessage{Error: err.Error()})

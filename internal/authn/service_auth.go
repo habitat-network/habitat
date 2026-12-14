@@ -38,12 +38,9 @@ type AtprotoServiceAuthMethod struct {
 	serviceEndpoint string
 }
 
-var (
-	_ Validator = (*AtprotoServiceAuthMethod)(nil)
-	_ Verifier  = (*AtprotoServiceAuthMethod)(nil)
-)
+var _ Verifier = (*AtprotoServiceAuthMethod)(nil)
 
-// CanHandle implements [Validator].
+// CanHandle implements [Verifier].
 func (p *AtprotoServiceAuthMethod) CanHandle(r *http.Request) bool {
 	tokenStr, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !found {
@@ -54,23 +51,6 @@ func (p *AtprotoServiceAuthMethod) CanHandle(r *http.Request) bool {
 		return false
 	}
 	return token.Headers[0].ExtraHeaders["typ"] == "JWT"
-}
-
-// Validate implements [Validator].
-func (p *AtprotoServiceAuthMethod) Validate(
-	w http.ResponseWriter,
-	r *http.Request,
-	scopes ...string,
-) (*CredentialInfo, bool) {
-	did, err := p.verify(r)
-	if err != nil {
-		writeVerifyError(r.Context(), w, err)
-		return nil, false
-	}
-	return &CredentialInfo{
-		Subject: did,
-		Method:  ValidatorMethodServiceAuth,
-	}, true
 }
 
 // Authenticate implements [Verifier].
@@ -144,7 +124,7 @@ func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 	}
 
 	// The audience is the token's own aud claim, checked above, which
-	// satisfies the validator's own (non-optional) aud check.
+	// satisfies indigo's validator's own (non-optional) aud check.
 	validator := &auth.ServiceAuthValidator{Dir: p.dir, Audience: claims.Audience[0]}
 	did, err := validator.Validate(ctx, token, &nsid)
 	if err != nil {
@@ -173,20 +153,4 @@ func (p *AtprotoServiceAuthMethod) addressedHere(ctx context.Context, aud string
 		return false
 	}
 	return ident.GetServiceEndpoint(service) == p.serviceEndpoint
-}
-
-func (p *AtprotoServiceAuthMethod) ValidateRaw(
-	ctx context.Context,
-	token string,
-	scopes ...string,
-) (*CredentialInfo, bool, error) {
-	validator := &auth.ServiceAuthValidator{Dir: p.dir}
-	did, err := validator.Validate(ctx, token, nil)
-	if err != nil {
-		return nil, false, err
-	}
-	return &CredentialInfo{
-		Subject: did,
-		Method:  ValidatorMethodServiceAuth,
-	}, true, nil
 }

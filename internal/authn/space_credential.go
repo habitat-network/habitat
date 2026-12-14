@@ -82,10 +82,7 @@ type SpaceCredentialAuthMethod struct {
 	revocations *CredentialRevocations
 }
 
-var (
-	_ Method   = (*SpaceCredentialAuthMethod)(nil)
-	_ Verifier = (*SpaceCredentialAuthMethod)(nil)
-)
+var _ Verifier = (*SpaceCredentialAuthMethod)(nil)
 
 // NewSpaceCredentialAuthMethod verifies space credentials against their
 // authority's DID document, refusing any revoked in revocations.
@@ -96,32 +93,13 @@ func NewSpaceCredentialAuthMethod(
 	return &SpaceCredentialAuthMethod{dir: directory, revocations: revocations}
 }
 
-// CanHandle implements [Method].
+// CanHandle implements [Verifier].
 func (s *SpaceCredentialAuthMethod) CanHandle(r *http.Request) bool {
 	token, err := getBearerJwt(r)
 	if err != nil {
 		return false
 	}
 	return token.Header["typ"] == "atproto-space-credential+jwt"
-}
-
-// Validate implements [Method].
-func (s *SpaceCredentialAuthMethod) Validate(
-	w http.ResponseWriter,
-	r *http.Request,
-	scopes ...string,
-) (*CredentialInfo, bool) {
-	cred, err := s.verify(r)
-	if err != nil {
-		writeVerifyError(r.Context(), w, err)
-		return nil, false
-	}
-	return &CredentialInfo{
-		Space:     cred.Space,
-		Audience:  cred.Audience,
-		Method:    ValidatorMethodSpaceCredential,
-		ExpiresAt: cred.ExpiresAt,
-	}, true
 }
 
 // Authenticate implements [Verifier].

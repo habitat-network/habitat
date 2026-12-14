@@ -67,6 +67,40 @@ func (c Account) ReadSpace(ctx context.Context, space habitat_syntax.SpaceURI) e
 	return c.scoped(access, c.Scopes.ReadAccess(space) == scope.ReadAll, "reading the space")
 }
 
+// DelegateRead implements [Caller]. An account asks for itself. A group's
+// account does not: its token names no member whose roles bound the read.
+func (c Account) DelegateRead(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" {
+		return denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.ReadAccess(space) == scope.ReadAll, "reading the space")
+}
+
+// Reads implements [Caller]. An account reads the spaces it may read that
+// its token's scopes cover: a stream carries no more than the client was
+// granted, whether or not scopes are enforced elsewhere. A group's account
+// does not read across spaces: its token names no member to bound it.
+func (c Account) Reads(ctx context.Context) (ReadGrant, error) {
+	access, err := c.access.ready()
+	if err != nil {
+		return ReadGrant{}, err
+	}
+	if c.DID == "" {
+		return ReadGrant{}, denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return ReadGrant{}, err
+	}
+	return ReadGrant{Reader: c.DID, Limit: fixedLimit{c.Scopes}}, nil
+}
+
 // WriteRepo implements [Caller]. An account writes only its own repo.
 func (c Account) WriteRepo(
 	ctx context.Context,
@@ -80,13 +114,37 @@ func (c Account) WriteRepo(
 	if c.DID == "" || repo != c.DID {
 		return denied("an account writes only its own repo")
 	}
-	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
+	// A group writes only through a session one of its members authorized,
+	// in its own spaces and in anyone else's.
+	if err := access.notGroup(ctx, c.DID); err != nil {
 		return err
 	}
-	if err := access.policy(ctx, c.DID, space, spacepolicy.ActionWrite); err != nil {
+	if err := access.writePolicy(ctx, c.DID, space); err != nil {
 		return err
 	}
 	return c.scoped(access, c.Scopes.WritesIn(space), "writing in the space")
+}
+
+// RemoveFromRepo implements [Caller]. An account deletes only from its own
+// repo.
+func (c Account) RemoveFromRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" || repo != c.DID {
+		return denied("an account deletes only from its own repo")
+	}
+	// A group writes only through a session one of its members authorized,
+	// in its own spaces and in anyone else's.
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.WritesIn(space), "deleting from the space")
 }
 
 // ManageSpace implements [Caller]. An account creates spaces only under its
@@ -164,4 +222,21 @@ func (c Account) GroupMethod(ctx context.Context, group syntax.DID, method synta
 		c.Scopes.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}),
 		"calling "+method.String(),
 	)
+}
+
+// MintServiceAuth implements [Caller]. An account is signed for in its own
+// name. A group's account is not: service auth as a group is signed only for
+// a session one of its members authorized.
+func (c Account) MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" {
+		return denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.Allows(rpcTo(aud, lxm)), "calling "+rpcName(aud, lxm))
 }

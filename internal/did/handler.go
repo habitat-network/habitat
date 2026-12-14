@@ -36,8 +36,9 @@ func NewHandler(ident *identity.Identity) *handler {
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/did+ld+json")
 	w.Header().Set("Cache-Control", "max-age=3600")
-	httpx.WriteJSON(r.Context(), w, docWithContext{
+	httpx.WriteJSON(r.Context(), w, http.StatusOK, docWithContext{
 		Context:     didCtx,
 		DIDDocument: h.ident.DIDDocument(),
 	})
+
 }

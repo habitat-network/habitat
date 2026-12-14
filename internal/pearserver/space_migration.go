@@ -11,7 +11,6 @@ import (
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -33,14 +32,13 @@ const (
 // (the repo is kept here, and its authority is told). Records in reserved collections
 // are the space's configuration, managed through their own endpoints, and
 // stay.
+//
+// A group session's clear is the deletes it stands for, held to the same
+// rules as any delete it makes: its token, its authorizer's roles, and in
+// the group's own spaces the group's write rules (so it never removes the
+// last admin).
 func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
-	if !ok {
-		return
-	}
 	var input comatproto.ComAtprotoSpaceClearRecordsInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
@@ -50,12 +48,19 @@ func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	repo, ok := httpx.ParseDIDInput(ctx, w, input.Repo, "repo")
+	caller, repo, ok := p.repoWriter(w, r, input.Repo)
 	if !ok {
 		return
 	}
-	if credInfo.Subject != repo {
-		httpx.WriteInvalidRequest(ctx, w, "repo must match the authenticated user", nil)
+	if err := caller.RemoveFromRepo(ctx, spaceURI, repo); err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if _, isSession := caller.AsGroupSession(); isSession {
+		if !p.clearAsGroup(w, r, caller, spaceURI, repo) {
+			return
+		}
+		httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceClearRecordsOutput{})
 		return
 	}
 	err := p.spacesStore.ClearRepo(ctx, spaceURI, repo)
@@ -66,19 +71,61 @@ func (p *PearServer) ClearRecords(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("clear records: %w", err))
 		return
 	}
-	httpx.WriteJSON(ctx, w, comatproto.ComAtprotoSpaceClearRecordsOutput{})
+	httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceClearRecordsOutput{})
+}
+
+// clearAsGroup deletes every record the group's repo holds in space, but for
+// reserved collections, as one batch of deletes through the write path. It
+// answers failures on w.
+func (p *PearServer) clearAsGroup(
+	w http.ResponseWriter,
+	r *http.Request,
+	caller authn.Caller,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) bool {
+	ctx := r.Context()
+	records, err := p.spacesStore.ListRecords(ctx, space, repo, nil)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("list records to clear: %w", err))
+		return false
+	}
+	var writes []spaces.Write
+	for _, record := range records {
+		if habitat_syntax.ReservedCollections.Contains(record.Collection) {
+			continue
+		}
+		writes = append(writes, spaces.Write{
+			Action:     spaces.WriteDelete,
+			Collection: record.Collection,
+			Rkey:       record.Rkey,
+		})
+	}
+	if len(writes) == 0 {
+		return true
+	}
+	_, ok := p.writeRecords(w, r, caller, space, repo, writes)
+	return ok
 }
 
 // ImportRepo implements com.atproto.space.importRepo: it replaces the caller's
 // repo in the archive's space with the archive's records, for account
 // migration. The space must exist here already (for a space this host
-// manages, restore it first with importSpaceMeta).
+// manages, restore it first with importSpaceMeta), and must let the caller
+// write.
+//
+// A group session does not import: replacing the group's repo wholesale
+// would skip the rules its records are written under.
 func (p *PearServer) ImportRepo(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
 	if !ok {
+		p.fail(w, r, authn.ErrNoCredential)
 		return
 	}
 	archive, err := spaces.ReadRepoStar(http.MaxBytesReader(w, r.Body, maxRepoImportBytes))
@@ -89,16 +136,47 @@ func (p *PearServer) ImportRepo(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("read repo archive: %w", err))
 		return
 	}
-	if archive.Commit.Repo != credInfo.Subject {
+	if archive.Commit.Repo != subject {
 		httpx.WriteError(
 			ctx, w, "RepoMismatch",
 			"the repo does not belong to the authenticated account", http.StatusBadRequest,
 		)
 		return
 	}
-	err = p.spacesStore.ImportRepo(
-		ctx, archive.Commit.Space, credInfo.Subject, archive.Records,
-	)
+	space := archive.Commit.Space
+	if _, isSession := caller.AsGroupSession(); isSession {
+		httpx.WriteError(ctx, w, "NotAuthorized",
+			"a group session does not import a repo: write the group's records instead",
+			http.StatusForbidden)
+		return
+	}
+	hosted, ok := p.hostedHere(w, r, space)
+	if !ok {
+		return
+	}
+	if !hosted {
+		httpx.WriteError(ctx, w, "SpaceNotFound", "the space has not been imported yet",
+			http.StatusBadRequest)
+		return
+	}
+	if err := caller.WriteRepo(ctx, space, subject); err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	// The archive's records are held to the rules a put of each would be.
+	puts := make([]spaces.Write, len(archive.Records))
+	for i, record := range archive.Records {
+		puts[i] = spaces.Write{
+			Action:     spaces.WritePut,
+			Collection: record.Collection,
+			Rkey:       record.Rkey,
+			Value:      record.Value,
+		}
+	}
+	if _, _, ok := p.guardWrites(w, r, caller, space, subject, puts); !ok {
+		return
+	}
+	err = p.spacesStore.ImportRepo(ctx, space, subject, archive.Records)
 	switch {
 	case errors.Is(err, spaces.ErrSpaceNotFound):
 		httpx.WriteError(ctx, w, "SpaceNotFound", "the space has not been imported yet",
@@ -124,10 +202,13 @@ func (p *PearServer) ExportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-		authn.WithSpace(spaceURI, spacepolicy.ActionManage),
-	).Validate(w, r); !ok {
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	if err := caller.ManageSpace(ctx, spaceURI, authn.ManageExport); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	meta, err := p.exportSpaceMeta(r, spaceURI)
@@ -197,10 +278,14 @@ func (p *PearServer) exportSpaceMeta(
 // account. For one that does, the caller must own it.
 func (p *PearServer) ImportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
+	caller, err := p.authn.Authenticate(r, authn.ValidatorMethodOAuth)
+	if err != nil {
+		p.fail(w, r, err)
+		return
+	}
+	subject, ok := caller.Subject()
 	if !ok {
+		p.fail(w, r, authn.ErrNoCredential)
 		return
 	}
 	meta, err := spaces.ReadSpaceMetaStar(
@@ -223,9 +308,9 @@ func (p *PearServer) ImportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := p.importSpaceMeta(r, credInfo.Subject, meta); err != nil {
+	if err := p.importSpaceMeta(r, caller, subject, meta); err != nil {
 		switch {
-		case errors.Is(err, errNotSpaceAuthority):
+		case errors.Is(err, authn.ErrDenied):
 			httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 		case errors.Is(err, spaces.ErrUnsupportedPolicy):
 			writePolicyError(ctx, w, err)
@@ -235,11 +320,12 @@ func (p *PearServer) ImportSpaceMeta(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var errNotSpaceAuthority = errors.New("not authorized to import this space")
-
+// importSpaceMeta restores meta's space as caller, whose account is subject.
+// It returns an error wrapping [authn.ErrDenied] when caller may not.
 func (p *PearServer) importSpaceMeta(
 	r *http.Request,
-	caller syntax.DID,
+	caller authn.Caller,
+	subject syntax.DID,
 	meta *spaces.SpaceMeta,
 ) error {
 	ctx := r.Context()
@@ -249,18 +335,14 @@ func (p *PearServer) importSpaceMeta(
 		return fmt.Errorf("check space: %w", err)
 	}
 	if exists {
-		decision, err := p.enforcer.Authorize(ctx, spacepolicy.Request{
-			Space: uri, Actor: spacepolicy.UserActor{DID: caller}, Action: spacepolicy.ActionManage,
-		})
-		if err != nil {
-			return fmt.Errorf("check authority: %w", err)
-		} else if !decision.Allowed {
-			return errNotSpaceAuthority
+		if err := caller.ManageSpace(ctx, uri, authn.ManageImport); err != nil {
+			return fmt.Errorf("replace space: %w", err)
 		}
 	} else {
-		// Anyone could otherwise claim a space under another account's name.
-		if caller != uri.SpaceAuthority() {
-			return errNotSpaceAuthority
+		// Only the authority's own account creates a space, so nobody claims
+		// one under another account's name.
+		if err := caller.ManageSpace(ctx, uri, authn.ManageCreate); err != nil {
+			return fmt.Errorf("create space: %w", err)
 		}
 		if _, err := p.lifecycle.Create(
 			ctx, uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey(), meta.Policy,
@@ -268,7 +350,7 @@ func (p *PearServer) importSpaceMeta(
 			return fmt.Errorf("create space: %w", err)
 		}
 		if _, err := p.permStore.SetUserRelation(
-			ctx, caller, uri, habitat_syntax.SpaceRoleOwner,
+			ctx, subject, uri, habitat_syntax.SpaceRoleOwner,
 		); err != nil {
 			return fmt.Errorf("make caller owner: %w", err)
 		}
@@ -280,7 +362,7 @@ func (p *PearServer) importSpaceMeta(
 		}
 	}
 	if meta.Policy.Type == spaces.PolicyMemberSpace {
-		if err := p.replaceMembers(r, caller, uri, meta.Members); err != nil {
+		if err := p.replaceMembers(r, subject, uri, meta.Members); err != nil {
 			return err
 		}
 	}

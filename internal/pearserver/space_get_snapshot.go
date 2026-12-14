@@ -21,22 +21,24 @@ func (p *PearServer) GetSnapshot(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "invalid query params", err)
 		return
 	}
-	cred, ok := p.validator.Request(
-		authn.WithMethods(
-			authn.ValidatorMethodOAuth,
-			authn.ValidatorMethodServiceAuth,
-			authn.ValidatorMethodSpaceCredential,
-		),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(
+		r,
+		authn.ValidatorMethodOAuth,
+		authn.ValidatorMethodServiceAuth,
+		authn.ValidatorMethodSpaceCredential,
+	)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
-	reader, ok := streamReader(cred)
-	if !ok {
-		httpx.WriteUnauthorized(ctx, w, "credential names no user or space", nil)
+	grant, err := caller.Reads(ctx)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
-	page, err := p.spaceStream.Snapshot(ctx, spacestream.Subscription{Reader: reader}, query)
+	page, err := p.spaceStream.Snapshot(
+		ctx, spacestream.Subscription{Reader: streamReader(grant)}, query,
+	)
 	if errors.Is(err, spacestream.ErrCredentialMismatch) {
 		httpx.WriteInvalidRequest(ctx, w, "invalid spaces filter", err)
 		return
