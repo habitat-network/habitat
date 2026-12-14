@@ -192,3 +192,11 @@ func runQueue(t *testing.T, q *Queue) {
 		require.ErrorIs(t, <-done, context.Canceled)
 	})
 }
+
+func TestWithRescueStuckJobsAfter(t *testing.T) {
+	// River refuses a rescue delay shorter than its job timeout; a longer one
+	// is accepted, and the largest of several wins.
+	_, err := New(testutil.NewDB(t),
+		WithRescueStuckJobsAfter(3*time.Hour), WithRescueStuckJobsAfter(time.Hour))
+	require.NoError(t, err)
+}

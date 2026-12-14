@@ -1,0 +1,909 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/habitat-network/habitat/internal/jobs"
+)
+
+// Queues the bridge's jobs run on, and how many of each run at once.
+const (
+	QueueAccess   = "bridge_access"
+	QueueContent  = "bridge_content"
+	QueueBackfill = "bridge_backfill"
+
+	accessWorkers   = 10
+	contentWorkers  = 10
+	backfillWorkers = 4
+)
+
+const (
+	scheduleEvery = time.Minute
+	watchdogEvery = 5 * time.Minute
+
+	// accessDeadline and contentDeadline bound one run of a pass. A job's
+	// River timeout is its deadline plus timeoutGrace, so a connector that
+	// honours [Kit.Deadline] returns before River cancels it.
+	accessDeadline  = 30 * time.Minute
+	contentDeadline = 2 * time.Hour
+	hostDeadline    = 5 * time.Minute
+	timeoutGrace    = 5 * time.Minute
+	// rescueAfter is when River may assume a running job's worker died. It
+	// must exceed the longest timeout, or River works a job twice at once.
+	rescueAfter = contentDeadline + timeoutGrace + time.Hour
+
+	// sliceLength is how long one slice of a full crawl runs before the job
+	// goes to the back of bridge_backfill.
+	sliceLength = 10 * time.Minute
+	// lockFor is how far ahead the per-connection lock runs out; a running
+	// job pushes it out again every lockExtendEvery.
+	lockFor         = 5 * time.Minute
+	lockExtendEvery = time.Minute
+	// busySnooze is how long a job waits for its connection's lock, or for
+	// an access job of its connection to run first.
+	busySnooze = 30 * time.Second
+	// fullRetryAfter is how long the schedule waits after a full crawl that
+	// ran to the end but was partial before it inserts another.
+	fullRetryAfter = time.Hour
+	maxAttempts    = 5
+
+	fullAttemptKey = kitStatePrefix + "full/attempted"
+)
+
+// uniqueStates are the states in which a job blocks inserting another with
+// its key. completed is left out, unlike River's default: a pass that
+// finished must not block the next until River's cleaner runs a day later.
+var uniqueStates = []rivertype.JobState{ //nolint:gochecknoglobals // a constant River takes as a slice
+	rivertype.JobStateAvailable,
+	rivertype.JobStatePending,
+	rivertype.JobStateRunning,
+	rivertype.JobStateRetryable,
+	rivertype.JobStateScheduled,
+}
+
+// QueueOptions are what the bridge needs of pear's [jobs.Queue]: its three
+// queues, the schedule tick, and a rescue delay longer than its jobs run.
+func QueueOptions() []jobs.Option {
+	return []jobs.Option{
+		jobs.WithQueue(QueueAccess, accessWorkers),
+		jobs.WithQueue(QueueContent, contentWorkers),
+		jobs.WithQueue(QueueBackfill, backfillWorkers),
+		jobs.WithPeriodic(scheduleEvery, func() river.JobArgs { return ScheduleArgs{} }, nil),
+		jobs.WithRescueStuckJobsAfter(rescueAfter),
+	}
+}
+
+// JobArgs are the args of a bridge job. [Host.RunNow] runs one.
+type JobArgs interface {
+	river.JobArgs
+	river.JobArgsWithInsertOpts
+	work(ctx context.Context, h *Host) error
+	timeout() time.Duration
+}
+
+// RegisterWorkers registers a worker for every bridge job kind on the host's
+// queue. Call it before the queue runs.
+func (h *Host) RegisterWorkers() {
+	jobs.AddWorker(h.queue, &worker[ScheduleArgs]{h: h})
+	jobs.AddWorker(h.queue, &worker[AccessArgs]{h: h})
+	jobs.AddWorker(h.queue, &worker[IdentityArgs]{h: h})
+	jobs.AddWorker(h.queue, &worker[CrawlArgs]{h: h})
+	jobs.AddWorker(h.queue, &worker[FullArgs]{h: h})
+	jobs.AddWorker(h.queue, &worker[PruneArgs]{h: h})
+	jobs.AddWorker(h.queue, &worker[WatchdogArgs]{h: h})
+	jobs.AddWorker(h.queue, &worker[TeardownArgs]{h: h})
+}
+
+// RunNow runs one job's work here and now, as its worker would, and returns
+// what the worker would return to River: nil, a river.JobSnooze or
+// river.JobCancel error, or an error River would retry. Tests drive syncs
+// through it.
+func (h *Host) RunNow(ctx context.Context, args JobArgs) error {
+	ctx, cancel := context.WithTimeout(ctx, args.timeout())
+	defer cancel()
+	return args.work(ctx, h)
+}
+
+type worker[T JobArgs] struct {
+	river.WorkerDefaults[T]
+	h *Host
+}
+
+func (w *worker[T]) Work(ctx context.Context, job *river.Job[T]) error {
+	return job.Args.work(ctx, w.h)
+}
+
+func (w *worker[T]) Timeout(job *river.Job[T]) time.Duration { return job.Args.timeout() }
+
+// connectionJob are the insert options of a job unique per connection (and
+// whatever else its args tag river:"unique").
+func connectionJob(queue string) river.InsertOpts {
+	return river.InsertOpts{
+		Queue:       queue,
+		MaxAttempts: maxAttempts,
+		UniqueOpts:  river.UniqueOpts{ByArgs: true, ByState: uniqueStates},
+	}
+}
+
+// ScheduleArgs is the tick that inserts every pass that is due.
+type ScheduleArgs struct{}
+
+func (ScheduleArgs) Kind() string { return "bridge_schedule" }
+
+func (ScheduleArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{
+		Queue:       QueueAccess,
+		MaxAttempts: maxAttempts,
+		UniqueOpts:  river.UniqueOpts{ByState: uniqueStates},
+	}
+}
+
+func (ScheduleArgs) timeout() time.Duration { return hostDeadline }
+
+// AccessArgs syncs a connection's permissions.
+type AccessArgs struct {
+	Connection ConnectionID `json:"connection" river:"unique"`
+}
+
+func (AccessArgs) Kind() string                 { return "bridge_access" }
+func (AccessArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueAccess) }
+func (AccessArgs) timeout() time.Duration       { return accessDeadline + timeoutGrace }
+
+// IdentityArgs tells a connection that a principal it watches changed.
+type IdentityArgs struct {
+	Connection ConnectionID `json:"connection" river:"unique"`
+	Principal  Principal    `json:"principal"  river:"unique"`
+}
+
+func (IdentityArgs) Kind() string                 { return "bridge_identity" }
+func (IdentityArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueAccess) }
+func (IdentityArgs) timeout() time.Duration       { return accessDeadline + timeoutGrace }
+
+// CrawlArgs runs a connection's incremental crawl.
+type CrawlArgs struct {
+	Connection ConnectionID `json:"connection" river:"unique"`
+}
+
+func (CrawlArgs) Kind() string                 { return "bridge_crawl" }
+func (CrawlArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueContent) }
+func (CrawlArgs) timeout() time.Duration       { return contentDeadline + timeoutGrace }
+
+// FullArgs runs one slice of a connection's full crawl.
+type FullArgs struct {
+	Connection ConnectionID `json:"connection" river:"unique"`
+}
+
+func (FullArgs) Kind() string                 { return "bridge_full" }
+func (FullArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueBackfill) }
+func (FullArgs) timeout() time.Duration       { return contentDeadline + timeoutGrace }
+
+// PruneArgs runs a connection's prune.
+type PruneArgs struct {
+	Connection ConnectionID `json:"connection" river:"unique"`
+}
+
+func (PruneArgs) Kind() string                 { return "bridge_prune" }
+func (PruneArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueContent) }
+func (PruneArgs) timeout() time.Duration       { return contentDeadline + timeoutGrace }
+
+// WatchdogArgs suspends stale connections and revokes the grants of people
+// who left their group.
+type WatchdogArgs struct{}
+
+func (WatchdogArgs) Kind() string { return "bridge_watchdog" }
+
+// InsertOpts implements river.JobArgsWithInsertOpts: the schedule inserts
+// it every tick, and it is unique per five minutes.
+func (WatchdogArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{
+		Queue:       QueueAccess,
+		MaxAttempts: maxAttempts,
+		UniqueOpts:  river.UniqueOpts{ByPeriod: watchdogEvery},
+	}
+}
+
+func (WatchdogArgs) timeout() time.Duration { return hostDeadline }
+
+// TeardownArgs deletes everything a removed connection made.
+type TeardownArgs struct {
+	Connection ConnectionID `json:"connection" river:"unique"`
+}
+
+func (TeardownArgs) Kind() string                 { return "bridge_teardown" }
+func (TeardownArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueContent) }
+func (TeardownArgs) timeout() time.Duration       { return contentDeadline + timeoutGrace }
+
+// pass is one kind of per-connection job.
+type pass struct {
+	deadline time.Duration
+	// supports reports whether the connector has the pass; a job of a
+	// connector without it completes as a no-op.
+	supports func(Connector) bool
+	// waitFor are job kinds that, while available or running for the same
+	// connection, make this job wait: access first, and a full crawl yields
+	// to an incremental one between slices.
+	waitFor []string
+	// teardown passes run on a removed connection, with no connector.
+	teardown bool
+	run      func(ctx context.Context, r *run) error
+}
+
+// run is one job's run of a pass.
+type run struct {
+	h         *Host
+	conn      Connection
+	connector Connector
+	kit       *Kit
+}
+
+// runnable reports whether a connection's jobs run: it is enabled, and not
+// suspended other than for staleness, which its access sync lifts.
+func runnable(conn Connection) bool {
+	return conn.Enabled && (!conn.Suspended || conn.SuspendReason == SuspendReasonStale)
+}
+
+// runPass runs p for connection id: it takes the connection's lock, builds
+// the kit, runs the pass and maps what it returns to what River should do.
+func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
+	conn, err := h.deps.Store.GetConnection(ctx, id)
+	if errors.Is(err, ErrConnectionNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var connector Connector
+	var spaceTypes []syntax.NSID
+	if p.teardown {
+		if !removed(conn) {
+			return nil
+		}
+	} else {
+		if !runnable(conn) {
+			return nil
+		}
+		connector, err = h.registry.connector(conn)
+		if err != nil {
+			return river.JobCancel(err)
+		}
+		if !p.supports(connector) {
+			return nil
+		}
+		spaceTypes = connector.SpaceTypes()
+	}
+	for _, kind := range p.waitFor {
+		pending, err := h.jobPending(ctx, kind, id)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return river.JobSnooze(busySnooze)
+		}
+	}
+	fence, err := h.lock(ctx, id, !p.teardown)
+	if errors.Is(err, errLockBusy) {
+		return river.JobSnooze(busySnooze)
+	} else if err != nil {
+		return err
+	}
+	defer fence.release(ctx)
+
+	// The kit's deadline is wall-clock time, whatever the host's clock.
+	runCtx, cancel := context.WithTimeout(ctx, p.deadline)
+	defer cancel()
+	k := NewKit(h.deps, conn, spaceTypes, fence, time.Now().Add(p.deadline))
+	err = p.run(runCtx, &run{h: h, conn: conn, connector: connector, kit: k})
+	return h.outcome(ctx, conn.ID, err)
+}
+
+// outcome maps a pass's error to what River should do with its job.
+func (h *Host) outcome(ctx context.Context, id ConnectionID, err error) error {
+	var snooze *SnoozeError
+	var creds *CredentialsError
+	var config *ConfigError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &snooze):
+		return river.JobSnooze(max(0, time.Until(snooze.Until)))
+	case errors.As(err, &creds):
+		return h.suspendAndCancel(ctx, id, SuspendReasonCredentials, "", err)
+	case errors.As(err, &config):
+		return h.suspendAndCancel(ctx, id, config.Reason, config.Remedy, err)
+	case errors.Is(err, ErrFenced):
+		// The run lost its connection: removed, or its lock taken over. A
+		// retry would be fenced too; the schedule inserts what is still due.
+		return river.JobCancel(err)
+	default:
+		return err
+	}
+}
+
+func (h *Host) suspendAndCancel(
+	ctx context.Context, id ConnectionID, reason, remedy string, cause error,
+) error {
+	err := h.suspend(context.WithoutCancel(ctx), id, reason, remedy)
+	if err != nil && !errors.Is(err, ErrConnectionRemoved) &&
+		!errors.Is(err, ErrConnectionNotFound) {
+		return fmt.Errorf("suspend after %w: %w", cause, err)
+	}
+	return river.JobCancel(cause)
+}
+
+// jobPending reports whether a job of kind for connection id is available or
+// running in River.
+func (h *Host) jobPending(ctx context.Context, kind string, id ConnectionID) (bool, error) {
+	params := river.NewJobListParams().
+		Kinds(kind).
+		States(rivertype.JobStateAvailable, rivertype.JobStateRunning).
+		Where("args ->> 'connection' = @connection", river.NamedArgs{"connection": string(id)}).
+		First(1)
+	res, err := h.queue.Client().JobList(ctx, params)
+	if err != nil {
+		return false, fmt.Errorf("list %s jobs: %w", kind, err)
+	}
+	return len(res.Jobs) > 0, nil
+}
+
+// stamp updates the connection's row in a fenced transaction.
+func (r *run) stamp(ctx context.Context, updates map[string]any) error {
+	return r.kit.write(ctx, func(tx *gorm.DB) error {
+		return tx.Model(&Connection{}).Where("id = ?", r.conn.ID).Updates(updates).Error
+	})
+}
+
+func (a AccessArgs) work(ctx context.Context, h *Host) error {
+	return h.runPass(ctx, a.Connection, pass{
+		deadline: accessDeadline,
+		supports: func(c Connector) bool { _, ok := c.(AccessSyncer); return ok },
+		run: func(ctx context.Context, r *run) error {
+			syncer, _ := r.connector.(AccessSyncer)
+			if err := syncer.SyncAccess(ctx, r.kit); err != nil {
+				return err
+			}
+			now := h.now().UTC()
+			return r.kit.write(ctx, func(tx *gorm.DB) error {
+				err := tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
+					Updates(map[string]any{"access_synced_at": now, "last_access_at": now}).Error
+				if err != nil {
+					return err
+				}
+				// A fresh access sync lifts a suspension for staleness, and
+				// only that one.
+				return tx.Model(&Connection{}).
+					Where("id = ? AND suspended AND suspend_reason = ?",
+						r.conn.ID, SuspendReasonStale).
+					Updates(map[string]any{
+						"suspended": false, "suspend_reason": "", "suspend_remedy": "",
+					}).Error
+			})
+		},
+	})
+}
+
+func (a IdentityArgs) work(ctx context.Context, h *Host) error {
+	return h.runPass(ctx, a.Connection, pass{
+		deadline: accessDeadline,
+		supports: func(c Connector) bool { _, ok := c.(IdentityWatcher); return ok },
+		run: func(ctx context.Context, r *run) error {
+			watcher, _ := r.connector.(IdentityWatcher)
+			var tags []string
+			err := h.deps.DB.WithContext(ctx).Model(&Watch{}).
+				Where("connection = ? AND principal = ?", r.conn.ID, a.Principal.String()).
+				Order("tag").Pluck("tag", &tags).Error
+			if err != nil {
+				return fmt.Errorf("list watch tags: %w", err)
+			}
+			if len(tags) == 0 {
+				return nil // unwatched since the job was inserted
+			}
+			member, resolved, err := r.kit.Identity().Resolve(ctx, a.Principal)
+			if err != nil {
+				return err
+			}
+			return watcher.IdentityChanged(ctx, r.kit, IdentityChange{
+				Principal: a.Principal, Tags: tags, Member: member.DID(), Resolved: resolved,
+			})
+		},
+	})
+}
+
+func (a CrawlArgs) work(ctx context.Context, h *Host) error {
+	return h.runPass(ctx, a.Connection, pass{
+		deadline: contentDeadline,
+		supports: func(c Connector) bool { _, ok := c.(IncrementalCrawler); return ok },
+		waitFor:  []string{AccessArgs{}.Kind()},
+		run: func(ctx context.Context, r *run) error {
+			crawler, _ := r.connector.(IncrementalCrawler)
+			err := crawler.CrawlChanges(ctx, r.kit)
+			expired := errors.Is(err, ErrCursorExpired)
+			if err != nil && !expired {
+				return err
+			}
+			// A crawl whose cursor expired hands over to a full crawl; it is
+			// stamped too, so the schedule does not run it again every tick.
+			now := h.now().UTC()
+			return r.kit.write(ctx, func(tx *gorm.DB) error {
+				err := tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
+					Update("last_crawl_at", now).Error
+				if err != nil || !expired {
+					return err
+				}
+				_, err = h.queue.InsertTx(ctx, tx, FullArgs{Connection: r.conn.ID}, nil)
+				return err
+			})
+		},
+	})
+}
+
+// work runs one slice of the full crawl, inside the connection's open item
+// generation. How the worker tells the ends of a run apart:
+//
+//   - The connector returned nil after [Kit.SliceDone] told it the slice was
+//     over (the kit records that SliceDone reported true): the slice ended.
+//     The generation stays open and the job snoozes for zero seconds, which
+//     puts it at the back of bridge_backfill without spending an attempt.
+//     It is not re-inserted: River's unique key would refuse a new
+//     bridge_full while this one is still running.
+//   - It returned nil and was never told: the crawl finished. If the run is
+//     not [Kit.Partial], every item the generation did not touch is
+//     deleted, the generation ends and LastFullAt and FullMappingVersion are
+//     stamped. A partial run sweeps nothing and keeps the generation open.
+func (a FullArgs) work(ctx context.Context, h *Host) error {
+	return h.runPass(ctx, a.Connection, pass{
+		deadline: contentDeadline,
+		supports: func(c Connector) bool { _, ok := c.(FullCrawler); return ok },
+		waitFor:  []string{AccessArgs{}.Kind(), CrawlArgs{}.Kind()},
+		run: func(ctx context.Context, r *run) error {
+			crawler, _ := r.connector.(FullCrawler)
+			k := r.kit.WithSliceDeadline(time.Now().Add(h.sliceLength))
+			gen, _, err := k.Items().BeginGeneration(ctx)
+			if err != nil {
+				return err
+			}
+			if err := crawler.CrawlAll(ctx, k); err != nil {
+				return err
+			}
+			if k.sliceEnded() {
+				return river.JobSnooze(0)
+			}
+			now := h.now().UTC()
+			if k.Partial() {
+				return r.recordFullAttempt(ctx, now)
+			}
+			if err := sweep(ctx, k, gen); err != nil {
+				return err
+			}
+			if err := k.Items().EndGeneration(ctx); err != nil {
+				return err
+			}
+			if err := r.recordFullAttempt(ctx, now); err != nil {
+				return err
+			}
+			return r.stamp(ctx, map[string]any{
+				"last_full_at":         now,
+				"full_mapping_version": r.connector.MappingVersion(),
+			})
+		},
+	})
+}
+
+// sweep deletes the records of every item generation gen did not touch.
+func sweep(ctx context.Context, k *Kit, gen int64) error {
+	last := ""
+	for item, err := range k.Items().Stale(ctx, gen) {
+		if err != nil {
+			return err
+		}
+		// Stale yields an item once per collection; Delete takes them all.
+		if item.ExternalID == last {
+			continue
+		}
+		last = item.ExternalID
+		if err := k.Records(item.Space).Delete(ctx, item.ExternalID); err != nil {
+			return fmt.Errorf("sweep %s: %w", item.ExternalID, err)
+		}
+	}
+	return nil
+}
+
+// recordFullAttempt stores when a full crawl last ran to its end, partial or
+// not, so the schedule does not retry a partial one every tick.
+func (r *run) recordFullAttempt(ctx context.Context, at time.Time) error {
+	raw, err := json.Marshal(at)
+	if err != nil {
+		return err
+	}
+	return r.kit.write(ctx, func(tx *gorm.DB) error {
+		return putState(tx, r.conn.ID, fullAttemptKey, raw)
+	})
+}
+
+func (a PruneArgs) work(ctx context.Context, h *Host) error {
+	return h.runPass(ctx, a.Connection, pass{
+		deadline: contentDeadline,
+		supports: func(c Connector) bool { _, ok := c.(Pruner); return ok },
+		waitFor:  []string{AccessArgs{}.Kind()},
+		run: func(ctx context.Context, r *run) error {
+			pruner, _ := r.connector.(Pruner)
+			if err := pruner.Prune(ctx, r.kit); err != nil {
+				return err
+			}
+			return r.stamp(ctx, map[string]any{"last_prune_at": h.now().UTC()})
+		},
+	})
+}
+
+// work deletes every space and role the connection made, then every row it
+// owns. Its fence passes while the connection is disabled for removal, and
+// only once no other job of the connection holds the lock.
+func (a TeardownArgs) work(ctx context.Context, h *Host) error {
+	return h.runPass(ctx, a.Connection, pass{
+		deadline: contentDeadline,
+		teardown: true,
+		run: func(ctx context.Context, r *run) error {
+			k := r.kit
+			spaces, err := k.Spaces().List(ctx)
+			if err != nil {
+				return err
+			}
+			// Spaces first: their policies name the connection's roles.
+			for _, sp := range spaces {
+				if err := k.Spaces().Delete(ctx, sp.Space); err != nil {
+					return err
+				}
+			}
+			var roles []string
+			err = h.deps.DB.WithContext(ctx).Model(&Role{}).
+				Where("connection = ?", r.conn.ID).Order("role_id").
+				Pluck("role_id", &roles).Error
+			if err != nil {
+				return fmt.Errorf("list roles: %w", err)
+			}
+			for _, role := range roles {
+				if err := k.Roles().Delete(ctx, role); err != nil {
+					return err
+				}
+			}
+			return k.write(ctx, func(tx *gorm.DB) error {
+				return h.deps.Store.WithTx(tx).DeleteConnectionRows(ctx, r.conn.ID)
+			})
+		},
+	})
+}
+
+// work inserts every pass that is due, for every connection whose jobs run,
+// and the watchdog.
+func (ScheduleArgs) work(ctx context.Context, h *Host) error {
+	conns, err := h.deps.Store.ListConnections(ctx)
+	if err != nil {
+		return err
+	}
+	now := h.now()
+	var errs []error
+	for _, conn := range conns {
+		if !runnable(conn) {
+			continue
+		}
+		connector, err := h.registry.connector(conn)
+		if err != nil {
+			slog.WarnContext(ctx, "bridge: scheduling connection", "connection", conn.ID,
+				"err", err)
+			continue
+		}
+		due, err := h.due(ctx, conn, connector, now)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, args := range due {
+			if _, err := h.queue.Insert(ctx, args, nil); err != nil {
+				errs = append(errs, fmt.Errorf("insert %s for %s: %w", args.Kind(), conn.ID, err))
+			}
+		}
+	}
+	if _, err := h.queue.Insert(ctx, WatchdogArgs{}, nil); err != nil {
+		errs = append(errs, fmt.Errorf("insert watchdog: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// due returns the jobs of conn that are due at now. River's unique keys drop
+// those already waiting or running.
+func (h *Host) due(
+	ctx context.Context, conn Connection, connector Connector, now time.Time,
+) ([]JobArgs, error) {
+	var out []JobArgs
+	if _, ok := connector.(AccessSyncer); ok &&
+		isDue(conn.LastAccessAt, cmpOr(conn.AccessEvery, DefaultAccessEvery), now) {
+		out = append(out, AccessArgs{Connection: conn.ID})
+	}
+	_, incremental := connector.(IncrementalCrawler)
+	if incremental && isDue(conn.LastCrawlAt, cmpOr(conn.CrawlEvery, DefaultCrawlEvery), now) {
+		out = append(out, CrawlArgs{Connection: conn.ID})
+	}
+	if _, ok := connector.(Pruner); ok &&
+		isDue(conn.LastPruneAt, cmpOr(conn.PruneEvery, DefaultPruneEvery), now) {
+		out = append(out, PruneArgs{Connection: conn.ID})
+	}
+	if _, ok := connector.(FullCrawler); ok {
+		want := conn.LastFullAt == nil ||
+			connector.MappingVersion() > conn.FullMappingVersion ||
+			(!incremental && isDue(conn.LastFullAt, cmpOr(conn.FullEvery, DefaultFullEvery), now))
+		if want {
+			attempted, err := h.lastFullAttempt(ctx, conn.ID)
+			if err != nil {
+				return nil, err
+			}
+			if isDue(attempted, fullRetryAfter, now) {
+				out = append(out, FullArgs{Connection: conn.ID})
+			}
+		}
+	}
+	return out, nil
+}
+
+func (h *Host) lastFullAttempt(ctx context.Context, id ConnectionID) (*time.Time, error) {
+	var rows []State
+	err := h.deps.DB.WithContext(ctx).
+		Where("connection = ? AND key = ?", id, fullAttemptKey).Limit(1).Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("read full crawl attempt: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	var at time.Time
+	if err := json.Unmarshal(rows[0].Value, &at); err != nil {
+		return nil, fmt.Errorf("decode full crawl attempt: %w", err)
+	}
+	return &at, nil
+}
+
+// isDue reports whether a pass last run at last (nil: never) is due at now.
+func isDue(last *time.Time, every time.Duration, now time.Time) bool {
+	return last == nil || !now.Before(last.Add(every))
+}
+
+func cmpOr(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
+}
+
+// work suspends connections whose access sync is stale, and revokes every
+// grant connections of a group made to someone no longer in it.
+//
+// TODO(bridges): reconcile memberspace FGA tuples of the spaces visited
+// against bridge_grants, to clean a tuple a crash left between Members.Put's
+// two transactions. Not done here: it needs memberspace's tuple listing per
+// space, which is not cheap for every bridged space every five minutes.
+func (WatchdogArgs) work(ctx context.Context, h *Host) error {
+	conns, err := h.deps.Store.ListConnections(ctx)
+	if err != nil {
+		return err
+	}
+	now := h.now()
+	var errs []error
+	var groups []syntax.DID
+	seen := map[syntax.DID]bool{}
+	for _, conn := range conns {
+		if !seen[conn.Group] {
+			seen[conn.Group] = true
+			groups = append(groups, conn.Group)
+		}
+		if err := h.suspendIfStale(ctx, conn, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, group := range groups {
+		if err := h.revokeFormerMembers(ctx, group); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// suspendIfStale suspends conn, with reason stale, if its connector syncs
+// access and the last sync (or, before the first, the connection's
+// creation) is older than MaxAccessStaleness.
+func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Time) error {
+	if !conn.Enabled || conn.Suspended {
+		return nil
+	}
+	connector, err := h.registry.connector(conn)
+	if err != nil {
+		return nil // nothing syncs its access; the schedule logs the source
+	}
+	if _, ok := connector.(AccessSyncer); !ok {
+		return nil
+	}
+	synced := conn.CreatedAt
+	if conn.AccessSyncedAt != nil {
+		synced = *conn.AccessSyncedAt
+	}
+	if now.Sub(synced) <= MaxAccessStaleness {
+		return nil
+	}
+	// Conditional, so it never overrides a suspension or removal made since
+	// the connection was read.
+	err = h.deps.DB.WithContext(ctx).Model(&Connection{}).
+		Where("id = ? AND enabled AND NOT suspended", conn.ID).
+		Updates(map[string]any{
+			"suspended": true, "suspend_reason": SuspendReasonStale, "suspend_remedy": "",
+		}).Error
+	if err != nil {
+		return fmt.Errorf("suspend stale connection %s: %w", conn.ID, err)
+	}
+	return nil
+}
+
+// revokeFormerMembers revokes every grant connections of group made to
+// someone who is no longer a member of it.
+func (h *Host) revokeFormerMembers(ctx context.Context, group syntax.DID) error {
+	grantees, err := h.deps.Store.Grantees(ctx, group)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, did := range grantees {
+		member, err := h.deps.Groups.IsMember(ctx, group, did)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if member {
+			continue
+		}
+		if err := h.deps.Store.RevokeMemberGrants(ctx, h.deps, group, did); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// errLockBusy is returned by lock when another job holds the connection.
+var errLockBusy = errors.New("bridge connection is locked by another job")
+
+// jobFence is a job's hold on its connection's lock, and the [Fence] of its
+// kit: a write passes only while the connection's row still holds the lock
+// value this job set (and, unless the job is a teardown, is enabled).
+type jobFence struct {
+	h              *Host
+	id             ConnectionID
+	requireEnabled bool
+
+	mu sync.Mutex
+	// held is the lock value the row has; extending is the value an
+	// extension is writing, also accepted until it commits or fails.
+	held, extending time.Time
+
+	stop chan struct{}
+	done chan struct{}
+}
+
+// lockValue returns the lock value of a lock taken or extended at now, in
+// the precision both dialects store.
+func (h *Host) lockValue(now time.Time) time.Time {
+	return now.UTC().Add(h.lockFor).Truncate(time.Microsecond)
+}
+
+// lock takes connection id's lock with a conditional update, the one
+// mechanism on both dialects, and keeps extending it until released.
+func (h *Host) lock(ctx context.Context, id ConnectionID, requireEnabled bool) (*jobFence, error) {
+	now := h.now().UTC()
+	value := h.lockValue(now)
+	res := h.deps.DB.WithContext(ctx).Model(&Connection{}).
+		Where("id = ? AND (locked_until IS NULL OR locked_until < ?)", id, now).
+		Update("locked_until", value)
+	if res.Error != nil {
+		return nil, fmt.Errorf("lock connection: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, errLockBusy
+	}
+	f := &jobFence{
+		h: h, id: id, requireEnabled: requireEnabled, held: value,
+		stop: make(chan struct{}), done: make(chan struct{}),
+	}
+	go f.keepExtending(context.WithoutCancel(ctx))
+	return f, nil
+}
+
+func (f *jobFence) keepExtending(ctx context.Context) {
+	defer close(f.done)
+	ticker := time.NewTicker(f.h.extendEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-f.stop:
+			return
+		case <-ticker.C:
+			if !f.extend(ctx) {
+				return
+			}
+		}
+	}
+}
+
+// extend pushes the lock out, and reports whether the job still holds it.
+func (f *jobFence) extend(ctx context.Context) bool {
+	next := f.h.lockValue(f.h.now())
+	f.mu.Lock()
+	held := f.held
+	f.extending = next
+	f.mu.Unlock()
+	res := f.h.deps.DB.WithContext(ctx).Model(&Connection{}).
+		Where("id = ? AND locked_until = ?", f.id, held).
+		Update("locked_until", next)
+	ok := res.Error == nil && res.RowsAffected == 1
+	f.mu.Lock()
+	if ok {
+		f.held = next
+	}
+	f.extending = time.Time{}
+	f.mu.Unlock()
+	if res.Error != nil {
+		slog.WarnContext(ctx, "bridge: extending connection lock", "connection", f.id,
+			"err", res.Error)
+	}
+	return ok
+}
+
+// release stops extending the lock and clears it, if the job still holds it.
+func (f *jobFence) release(ctx context.Context) {
+	close(f.stop)
+	<-f.done
+	f.mu.Lock()
+	held := f.held
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	err := f.h.deps.DB.WithContext(ctx).Model(&Connection{}).
+		Where("id = ? AND locked_until = ?", f.id, held).
+		Update("locked_until", nil).Error
+	if err != nil {
+		// The lock runs out by itself within lockFor.
+		slog.WarnContext(ctx, "bridge: releasing connection lock", "connection", f.id,
+			"err", err)
+	}
+}
+
+// Check implements [Fence]. It reads only the connection's row, under a
+// share lock on Postgres (SQLite serializes writers already): no other row is
+// locked, so it cannot invert the lock order of the group lock a kit write
+// takes after it. Holding the share lock to commit means the job's lock
+// cannot be taken over, nor the connection removed, under a write that
+// passed.
+func (f *jobFence) Check(ctx context.Context, tx *gorm.DB) error {
+	var row Connection
+	err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("enabled", "locked_until").Where("id = ?", f.id).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrFenced
+	} else if err != nil {
+		return fmt.Errorf("check fence: %w", err)
+	}
+	if (f.requireEnabled && !row.Enabled) || row.LockedUntil == nil {
+		return ErrFenced
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if row.LockedUntil.Equal(f.held) ||
+		(!f.extending.IsZero() && row.LockedUntil.Equal(f.extending)) {
+		return nil
+	}
+	return ErrFenced
+}

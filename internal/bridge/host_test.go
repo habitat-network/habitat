@@ -1,0 +1,935 @@
+package bridge_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/habitat-network/habitat/internal/bridge"
+	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
+	"github.com/habitat-network/habitat/internal/jobs"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+// stub is a connector whose passes record their calls and do what the test
+// sets. Which passes a connector has is its type: see the *Stub types.
+type stub struct {
+	mu      sync.Mutex
+	calls   []string
+	mapping int
+	checks  []bridge.Check
+
+	onAccess, onCrawl, onFull, onPrune func(ctx context.Context, k *bridge.Kit) error
+	onIdentity                         func(ctx context.Context, k *bridge.Kit, c bridge.IdentityChange) error
+}
+
+func (s *stub) record(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, name)
+}
+
+func (s *stub) count(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, c := range s.calls {
+		if c == name {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *stub) setMapping(v int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mapping = v
+}
+
+func (s *stub) pass(
+	ctx context.Context, k *bridge.Kit, name string,
+	f func(context.Context, *bridge.Kit) error,
+) error {
+	s.record(name)
+	if f == nil {
+		return nil
+	}
+	return f(ctx, k)
+}
+
+type baseStub struct{ s *stub }
+
+func (b baseStub) Source() string { return bridgetest.Source }
+func (b baseStub) SpaceTypes() []syntax.NSID {
+	return []syntax.NSID{bridgetest.ChannelType, bridgetest.FolderType}
+}
+
+func (b baseStub) MappingVersion() int {
+	b.s.mu.Lock()
+	defer b.s.mu.Unlock()
+	return b.s.mapping
+}
+
+func (b baseStub) Validate(context.Context, *bridge.Kit) []bridge.Check {
+	b.s.record("validate")
+	return b.s.checks
+}
+
+type accessPart struct{ s *stub }
+
+func (p accessPart) SyncAccess(ctx context.Context, k *bridge.Kit) error {
+	return p.s.pass(ctx, k, "access", p.s.onAccess)
+}
+
+type crawlPart struct{ s *stub }
+
+func (p crawlPart) CrawlChanges(ctx context.Context, k *bridge.Kit) error {
+	return p.s.pass(ctx, k, "crawl", p.s.onCrawl)
+}
+
+type fullPart struct{ s *stub }
+
+func (p fullPart) CrawlAll(ctx context.Context, k *bridge.Kit) error {
+	return p.s.pass(ctx, k, "full", p.s.onFull)
+}
+
+type prunePart struct{ s *stub }
+
+func (p prunePart) Prune(ctx context.Context, k *bridge.Kit) error {
+	return p.s.pass(ctx, k, "prune", p.s.onPrune)
+}
+
+type identityPart struct{ s *stub }
+
+func (p identityPart) IdentityChanged(
+	ctx context.Context, k *bridge.Kit, c bridge.IdentityChange,
+) error {
+	p.s.record("identity")
+	if p.s.onIdentity == nil {
+		return nil
+	}
+	return p.s.onIdentity(ctx, k, c)
+}
+
+// allStub has every pass.
+type allStub struct {
+	baseStub
+	accessPart
+	crawlPart
+	fullPart
+	prunePart
+	identityPart
+}
+
+// fullOnlyStub has no incremental crawl.
+type fullOnlyStub struct {
+	baseStub
+	accessPart
+	fullPart
+	prunePart
+}
+
+// backfillStub has only a full crawl: the schedule inserts nothing that
+// waits in front of it.
+type backfillStub struct {
+	baseStub
+	fullPart
+}
+
+// crawlStub has only an incremental crawl.
+type crawlStub struct {
+	baseStub
+	crawlPart
+}
+
+func newAllStub(s *stub) bridge.Connector {
+	return allStub{
+		baseStub{s},
+		accessPart{s},
+		crawlPart{s},
+		fullPart{s},
+		prunePart{s},
+		identityPart{s},
+	}
+}
+
+func newFullOnlyStub(s *stub) bridge.Connector {
+	return fullOnlyStub{baseStub{s}, accessPart{s}, fullPart{s}, prunePart{s}}
+}
+
+func newBackfillStub(s *stub) bridge.Connector { return backfillStub{baseStub{s}, fullPart{s}} }
+
+func newCrawlStub(s *stub) bridge.Connector { return crawlStub{baseStub{s}, crawlPart{s}} }
+
+// testClock is the host's clock, moved by hand.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// harness is a bridgetest.Env with a host running a stub connector, on a
+// River queue that only runs if the test calls runQueue.
+type harness struct {
+	t     *testing.T
+	env   *bridgetest.Env
+	stub  *stub
+	clock *testClock
+	queue *jobs.Queue
+	host  *bridge.Host
+}
+
+func newHarness(
+	t *testing.T, connector func(*stub) bridge.Connector, opts ...bridge.HostOption,
+) *harness {
+	t.Helper()
+	env := bridgetest.NewEnv(t)
+	require.NoError(t, jobs.Migrate(t.Context(), env.DB))
+	queue, err := jobs.New(env.DB,
+		append(bridge.QueueOptions(), jobs.WithPollInterval(100*time.Millisecond))...)
+	require.NoError(t, err)
+	s := &stub{}
+	c := connector(s)
+	registry := bridge.NewRegistry()
+	registry.Register(bridgetest.Source, func(bridge.Connection) (bridge.Connector, error) {
+		return c, nil
+	})
+	clock := &testClock{now: time.Now()}
+	host := bridge.NewHost(env.Deps, registry, queue,
+		append([]bridge.HostOption{bridge.WithClock(clock.Now)}, opts...)...)
+	host.RegisterWorkers()
+	return &harness{t: t, env: env, stub: s, clock: clock, queue: queue, host: host}
+}
+
+// runQueue works the queue until the test ends.
+func (h *harness) runQueue() {
+	ctx, stop := context.WithCancel(h.t.Context())
+	done := make(chan error, 1)
+	go func() { done <- h.queue.Run(ctx) }()
+	h.t.Cleanup(func() {
+		stop()
+		require.ErrorIs(h.t, <-done, context.Canceled)
+	})
+}
+
+func (h *harness) run(args bridge.JobArgs) error {
+	return h.host.RunNow(h.t.Context(), args)
+}
+
+func (h *harness) conn(id bridge.ConnectionID) bridge.Connection {
+	h.t.Helper()
+	c, err := h.env.Store.GetConnection(h.t.Context(), id)
+	require.NoError(h.t, err)
+	return c
+}
+
+func (h *harness) set(id bridge.ConnectionID, updates map[string]any) {
+	h.t.Helper()
+	require.NoError(h.t,
+		h.env.DB.Model(&bridge.Connection{}).Where("id = ?", id).Updates(updates).Error)
+}
+
+// jobsFor returns the River jobs of kind for connection id, in any state.
+func (h *harness) jobsFor(kind string, id bridge.ConnectionID) []*rivertype.JobRow {
+	h.t.Helper()
+	res, err := h.queue.Client().JobList(h.t.Context(),
+		river.NewJobListParams().Kinds(kind).First(1000))
+	require.NoError(h.t, err)
+	var out []*rivertype.JobRow
+	for _, j := range res.Jobs {
+		var args struct {
+			Connection bridge.ConnectionID `json:"connection"`
+		}
+		require.NoError(h.t, json.Unmarshal(j.EncodedArgs, &args))
+		if args.Connection == id {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+func snoozedFor(t *testing.T, err error) time.Duration {
+	t.Helper()
+	var snooze *river.JobSnoozeError
+	require.ErrorAs(t, err, &snooze)
+	return snooze.Duration
+}
+
+func requireCancelled(t *testing.T, err error) {
+	t.Helper()
+	var cancel *rivertype.JobCancelError
+	require.ErrorAs(t, err, &cancel)
+}
+
+// writeItem writes a document for externalID in the space of key, creating
+// the space.
+func writeItem(ctx context.Context, k *bridge.Kit, key, externalID string) error {
+	space, err := k.Spaces().Create(ctx, bridgetest.ChannelType, key, memberPolicy(), info(key))
+	if err != nil {
+		return err
+	}
+	_, err = k.Records(space).PutDocument(ctx, externalID, doc(externalID, ""), bridge.Origin{})
+	return err
+}
+
+func hasItem(t *testing.T, env *bridgetest.Env, externalID string) bool {
+	t.Helper()
+	rows, err := env.Kit().Items().Get(t.Context(), externalID)
+	require.NoError(t, err)
+	return len(rows) > 0
+}
+
+func TestFullCrawlRunsInSlices(t *testing.T) {
+	// Every slice ends at the connector's first check.
+	h := newHarness(t, newAllStub, bridge.WithSliceLength(time.Nanosecond))
+	ctx, id := t.Context(), h.env.Conn.ID
+	require.NoError(t, writeItem(ctx, h.env.Kit(), "s", "gone"))
+
+	// Each slice writes one item, then stops if its slice is over; the third
+	// finishes without asking.
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		for {
+			var done int
+			if _, err := k.State().Get(ctx, "done", &done); err != nil {
+				return err
+			}
+			if done == 3 {
+				return nil
+			}
+			if err := writeItem(ctx, k, "s", "item-"+string(rune('a'+done))); err != nil {
+				return err
+			}
+			if err := k.State().Set(ctx, "done", done+1); err != nil {
+				return err
+			}
+			if done+1 < 3 && k.SliceDone() {
+				return nil
+			}
+		}
+	}
+
+	require.Zero(t, snoozedFor(t, h.run(bridge.FullArgs{Connection: id})),
+		"a slice that ended goes to the back of the queue at once")
+	require.True(t, hasItem(t, h.env, "gone"), "no sweep before the crawl completes")
+
+	// A crawl waiting in River goes first: the full crawl yields to it.
+	res, err := h.queue.Insert(ctx, bridge.CrawlArgs{Connection: id}, nil)
+	require.NoError(t, err)
+	require.Equal(t, 30*time.Second, snoozedFor(t, h.run(bridge.FullArgs{Connection: id})))
+	require.Equal(t, 1, h.stub.count("full"))
+	require.NoError(t, h.run(bridge.CrawlArgs{Connection: id}))
+	require.Equal(t, 1, h.stub.count("crawl"))
+	_, err = h.queue.Client().JobCancel(ctx, res.Job.ID)
+	require.NoError(t, err)
+
+	require.Zero(t, snoozedFor(t, h.run(bridge.FullArgs{Connection: id})))
+	require.True(t, hasItem(t, h.env, "gone"))
+	require.Nil(t, h.conn(id).LastFullAt)
+
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.Equal(t, 3, h.stub.count("full"))
+	require.False(t, hasItem(t, h.env, "gone"), "the completed crawl swept what it did not see")
+	for _, item := range []string{"item-a", "item-b", "item-c"} {
+		require.True(t, hasItem(t, h.env, item))
+	}
+	require.NotNil(t, h.conn(id).LastFullAt)
+	require.Equal(t, bridge.QueueBackfill, bridge.FullArgs{}.InsertOpts().Queue)
+}
+
+func TestFullCrawlSweepsOnlyWhenComplete(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, id := t.Context(), h.env.Conn.ID
+	for _, item := range []string{"a", "b", "c"} {
+		require.NoError(t, writeItem(ctx, h.env.Kit(), "s", item))
+	}
+	partial := true
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		gen, _, err := k.Items().BeginGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		for _, item := range []string{"a", "b"} {
+			if err := k.Items().Touch(ctx, item, gen); err != nil {
+				return err
+			}
+		}
+		if partial {
+			// 20 touches, 3 failures: over a tenth failed.
+			for i := range 18 {
+				if err := k.Items().Touch(ctx, "x"+string(rune('a'+i)), gen); err != nil {
+					return err
+				}
+			}
+			for _, f := range []string{"xa", "xb", "xc"} {
+				k.Fail(bridge.Failure{ExternalID: f, Reason: "unreadable"})
+			}
+			if !k.Partial() {
+				return errors.New("expected a partial run")
+			}
+		}
+		return nil
+	}
+
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.True(t, hasItem(t, h.env, "c"), "a partial crawl deletes nothing")
+	require.Nil(t, h.conn(id).LastFullAt)
+
+	partial = false
+	h.stub.setMapping(4)
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.True(t, hasItem(t, h.env, "a"))
+	require.True(t, hasItem(t, h.env, "b"))
+	require.False(t, hasItem(t, h.env, "c"))
+	conn := h.conn(id)
+	require.NotNil(t, conn.LastFullAt)
+	require.Equal(t, 4, conn.FullMappingVersion)
+}
+
+func TestScheduleInsertsDueJobs(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id, now := h.env.Conn.ID, h.clock.Now()
+	h.set(id, map[string]any{
+		"last_access_at": now.Add(-11 * time.Minute),
+		"last_crawl_at":  now.Add(-time.Minute),
+		"last_prune_at":  now,
+		"last_full_at":   now,
+	})
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	access := h.jobsFor(bridge.AccessArgs{}.Kind(), id)
+	require.Len(t, access, 1)
+	require.Equal(t, bridge.QueueAccess, access[0].Queue)
+	require.Empty(t, h.jobsFor(bridge.CrawlArgs{}.Kind(), id))
+	require.Empty(t, h.jobsFor(bridge.PruneArgs{}.Kind(), id))
+	require.Empty(t, h.jobsFor(bridge.FullArgs{}.Kind(), id))
+
+	// The next tick finds the access job still waiting: no duplicate.
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	require.Len(t, h.jobsFor(bridge.AccessArgs{}.Kind(), id), 1)
+
+	// A disabled connection gets nothing.
+	other := h.env.NewConnection()
+	h.set(other.ID, map[string]any{"enabled": false})
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	require.Empty(t, h.jobsFor(bridge.AccessArgs{}.Kind(), other.ID))
+}
+
+func TestAccessJobStampsAndResumes(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	require.NoError(t, h.host.Suspend(t.Context(), id, bridge.SuspendReasonStale))
+
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	conn := h.conn(id)
+	require.False(t, conn.Suspended)
+	require.Empty(t, conn.SuspendReason)
+	require.NotNil(t, conn.AccessSyncedAt)
+	require.WithinDuration(t, h.clock.Now(), *conn.AccessSyncedAt, time.Second)
+	require.NotNil(t, conn.LastAccessAt)
+	require.Nil(t, conn.LockedUntil, "the lock is released")
+}
+
+func TestAccessJobDoesNotResumeCredentialSuspension(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	require.NoError(t, h.host.Suspend(t.Context(), id, bridge.SuspendReasonCredentials))
+
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.Zero(t, h.stub.count("access"))
+	conn := h.conn(id)
+	require.True(t, conn.Suspended)
+	require.Equal(t, bridge.SuspendReasonCredentials, conn.SuspendReason)
+
+	require.NoError(t, h.host.Resume(t.Context(), id))
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.Equal(t, 1, h.stub.count("access"))
+}
+
+func TestOneJobPerConnection(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	started, release := make(chan struct{}), make(chan struct{})
+	h.stub.onAccess = func(context.Context, *bridge.Kit) error {
+		close(started)
+		<-release
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.run(bridge.AccessArgs{Connection: id}) }()
+	<-started
+
+	require.Equal(t, 30*time.Second, snoozedFor(t, h.run(bridge.CrawlArgs{Connection: id})))
+	require.Zero(t, h.stub.count("crawl"))
+
+	close(release)
+	require.NoError(t, <-done)
+	require.NoError(t, h.run(bridge.CrawlArgs{Connection: id}))
+	require.Equal(t, 1, h.stub.count("crawl"))
+
+	// Access first: a content job waits while an access job of its
+	// connection is waiting in River.
+	_, err := h.queue.Insert(t.Context(), bridge.AccessArgs{Connection: id}, nil)
+	require.NoError(t, err)
+	require.Equal(t, 30*time.Second, snoozedFor(t, h.run(bridge.PruneArgs{Connection: id})))
+	require.Zero(t, h.stub.count("prune"))
+}
+
+func TestRunningJobKeepsItsLock(t *testing.T) {
+	h := newHarness(t, newAllStub, bridge.WithLockTiming(time.Minute, 10*time.Millisecond))
+	id := h.env.Conn.ID
+	var before, after time.Time
+	h.stub.onAccess = func(ctx context.Context, k *bridge.Kit) error {
+		before = *h.conn(id).LockedUntil
+		// Time passes: the lock is pushed out, and the run's writes still
+		// pass its fence.
+		h.clock.Advance(time.Hour)
+		require.Eventually(t, func() bool {
+			return h.conn(id).LockedUntil.After(before)
+		}, 5*time.Second, 10*time.Millisecond)
+		after = *h.conn(id).LockedUntil
+		return k.State().Set(ctx, "x", 1)
+	}
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.WithinDuration(t, before.Add(time.Hour), after, time.Second)
+	require.Nil(t, h.conn(id).LockedUntil)
+}
+
+func TestStalledJobLosesItsLock(t *testing.T) {
+	// The holder never extends: it is stalled.
+	h := newHarness(t, newAllStub, bridge.WithLockTiming(time.Minute, time.Hour))
+	id := h.env.Conn.ID
+	var taker error
+	var write error
+	h.stub.onCrawl = func(ctx context.Context, stalled *bridge.Kit) error {
+		h.clock.Advance(2 * time.Minute)
+		// While the job that took over holds the lock, the stalled job writes.
+		h.stub.onAccess = func(ctx context.Context, k *bridge.Kit) error {
+			write = stalled.State().Set(ctx, "y", 1)
+			return k.State().Set(ctx, "z", 1)
+		}
+		taker = h.run(bridge.AccessArgs{Connection: id})
+		return write
+	}
+	requireCancelled(t, h.run(bridge.CrawlArgs{Connection: id}))
+	require.NoError(t, taker, "a lock that ran out is taken over")
+	require.ErrorIs(t, write, bridge.ErrFenced)
+	require.Equal(t, 1, h.stub.count("access"))
+}
+
+func TestCredentialsErrorSuspends(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	h.stub.onCrawl = func(context.Context, *bridge.Kit) error {
+		return &bridge.CredentialsError{Err: errors.New("401")}
+	}
+	requireCancelled(t, h.run(bridge.CrawlArgs{Connection: id}))
+	conn := h.conn(id)
+	require.True(t, conn.Suspended)
+	require.Equal(t, bridge.SuspendReasonCredentials, conn.SuspendReason)
+	require.Nil(t, conn.LockedUntil)
+}
+
+func TestConfigErrorSuspendsWithRemedy(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	h.stub.onPrune = func(context.Context, *bridge.Kit) error {
+		return &bridge.ConfigError{Reason: "app-uninstalled", Remedy: "Reinstall the app"}
+	}
+	requireCancelled(t, h.run(bridge.PruneArgs{Connection: id}))
+	conn := h.conn(id)
+	require.True(t, conn.Suspended)
+	require.Equal(t, "app-uninstalled", conn.SuspendReason)
+	require.Equal(t, "Reinstall the app", conn.SuspendRemedy)
+}
+
+func TestOtherErrorsAreRetried(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	boom := errors.New("boom")
+	h.stub.onCrawl = func(context.Context, *bridge.Kit) error { return boom }
+	err := h.run(bridge.CrawlArgs{Connection: h.env.Conn.ID})
+	require.ErrorIs(t, err, boom)
+	var cancel *rivertype.JobCancelError
+	require.False(t, errors.As(err, &cancel))
+	require.False(t, h.conn(h.env.Conn.ID).Suspended)
+}
+
+func TestEnableRequiresPassingChecks(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx := t.Context()
+	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.Source, "Fake",
+		map[string]string{"token": "secret"}, map[string]string{"team": "t1"},
+		bridge.ConnectionOptions{AccessMode: bridge.AccessModeAdmins})
+	require.NoError(t, err)
+	stored := h.conn(conn.ID)
+	require.False(t, stored.Enabled)
+	require.Equal(t, bridge.AccessModeAdmins, stored.AccessMode)
+	require.NotContains(t, string(stored.CredentialsEnc), "secret")
+
+	var creds map[string]string
+	require.NoError(t,
+		h.env.KitFor(stored, h.env.Fence).Credentials().Get(ctx, &creds))
+	require.Equal(t, "secret", creds["token"])
+
+	h.stub.checks = []bridge.Check{
+		{Name: "token", OK: true},
+		{Name: "scopes", OK: false, Detail: "missing channels:read", Remedy: "Reinstall"},
+	}
+	checks, err := h.host.Enable(ctx, conn.ID)
+	require.NoError(t, err)
+	require.Equal(t, h.stub.checks, checks)
+	require.False(t, h.conn(conn.ID).Enabled)
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	for _, kind := range []string{"bridge_access", "bridge_crawl", "bridge_full", "bridge_prune"} {
+		require.Empty(t, h.jobsFor(kind, conn.ID), kind)
+	}
+
+	h.stub.checks = []bridge.Check{{Name: "token", OK: true}, {Name: "scopes", OK: true}}
+	checks, err = h.host.Enable(ctx, conn.ID)
+	require.NoError(t, err)
+	require.Len(t, checks, 2)
+	require.True(t, h.conn(conn.ID).Enabled)
+	require.Len(t, h.jobsFor(bridge.FullArgs{}.Kind(), conn.ID), 1)
+}
+
+func TestCreateConnectionRefusesUnknownSourceAndMode(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	_, err := h.host.CreateConnection(t.Context(), h.env.Group, "nope", "", nil, nil,
+		bridge.ConnectionOptions{})
+	require.ErrorIs(t, err, bridge.ErrUnknownSource)
+	_, err = h.host.CreateConnection(t.Context(), h.env.Group, bridgetest.Source, "", nil, nil,
+		bridge.ConnectionOptions{AccessMode: "everyone"})
+	require.ErrorIs(t, err, bridge.ErrInvalidAccessMode)
+}
+
+func TestValidateCannotWrite(t *testing.T) {
+	h := newHarness(t, func(s *stub) bridge.Connector { return writingValidator{newAllStub(s)} })
+	ctx := t.Context()
+	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.Source, "", nil, nil,
+		bridge.ConnectionOptions{})
+	require.NoError(t, err)
+	checks, err := h.host.Enable(ctx, conn.ID)
+	require.NoError(t, err)
+	require.Len(t, checks, 1)
+	require.False(t, checks[0].OK)
+	require.Contains(t, checks[0].Detail, bridge.ErrFenced.Error())
+}
+
+// writingValidator tries to write from Validate, and reports what it got.
+type writingValidator struct{ bridge.Connector }
+
+func (w writingValidator) Validate(ctx context.Context, k *bridge.Kit) []bridge.Check {
+	err := k.State().Set(ctx, "x", 1)
+	return []bridge.Check{{Name: "write", OK: err == nil, Detail: errString(err)}}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func TestCursorExpiredSchedulesFull(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	h.stub.onCrawl = func(context.Context, *bridge.Kit) error {
+		return errors.Join(errors.New("page token too old"), bridge.ErrCursorExpired)
+	}
+	require.NoError(t, h.run(bridge.CrawlArgs{Connection: id}), "completed, not retried")
+	full := h.jobsFor(bridge.FullArgs{}.Kind(), id)
+	require.Len(t, full, 1)
+	require.Equal(t, bridge.QueueBackfill, full[0].Queue)
+}
+
+func TestMappingVersionBumpSchedulesFull(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id, now := h.env.Conn.ID, h.clock.Now()
+	h.stub.setMapping(1)
+	h.set(id, map[string]any{"last_full_at": now, "full_mapping_version": 1})
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	require.Empty(t, h.jobsFor(bridge.FullArgs{}.Kind(), id))
+
+	h.stub.setMapping(2)
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	require.Len(t, h.jobsFor(bridge.FullArgs{}.Kind(), id), 1)
+}
+
+func TestFullOnlyConnectorIsCrawledOnFullCadence(t *testing.T) {
+	h := newHarness(t, newFullOnlyStub)
+	id := h.env.Conn.ID
+	h.set(id, map[string]any{"last_full_at": h.clock.Now()})
+
+	h.clock.Advance(23 * time.Hour)
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	require.Empty(t, h.jobsFor(bridge.FullArgs{}.Kind(), id))
+	require.Empty(t, h.jobsFor(bridge.CrawlArgs{}.Kind(), id))
+
+	h.clock.Advance(2 * time.Hour)
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	require.Len(t, h.jobsFor(bridge.FullArgs{}.Kind(), id), 1)
+	require.Empty(t, h.jobsFor(bridge.CrawlArgs{}.Kind(), id))
+}
+
+func TestPartialFullCrawlIsNotRetriedEveryTick(t *testing.T) {
+	h := newHarness(t, newFullOnlyStub)
+	id := h.env.Conn.ID
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		for i := range 20 {
+			if err := k.Items().Touch(ctx, string(rune('a'+i)), 1); err != nil {
+				return err
+			}
+		}
+		for i := range 3 {
+			k.Fail(bridge.Failure{ExternalID: string(rune('a' + i)), Reason: "bad"})
+		}
+		return nil
+	}
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.Nil(t, h.conn(id).LastFullAt)
+
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	require.Empty(t, h.jobsFor(bridge.FullArgs{}.Kind(), id))
+	h.clock.Advance(time.Hour)
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	require.Len(t, h.jobsFor(bridge.FullArgs{}.Kind(), id), 1)
+}
+
+func TestSnoozeErrorSnoozes(t *testing.T) {
+	h := newHarness(t, newCrawlStub)
+	id := h.env.Conn.ID
+	until := time.Now().Add(time.Hour)
+	h.stub.onCrawl = func(context.Context, *bridge.Kit) error {
+		return &bridge.SnoozeError{Until: until, Err: errors.New("429")}
+	}
+	require.InDelta(t, time.Hour, snoozedFor(t, h.run(bridge.CrawlArgs{Connection: id})),
+		float64(time.Minute))
+
+	// Through River: the schedule's first tick inserts the crawl.
+	events, cancel := h.queue.Client().Subscribe(river.EventKindJobSnoozed)
+	defer cancel()
+	h.runQueue()
+	select {
+	case ev := <-events:
+		require.Equal(t, bridge.CrawlArgs{}.Kind(), ev.Job.Kind)
+		require.Equal(t, bridge.QueueContent, ev.Job.Queue)
+		job, err := h.queue.Client().JobGet(t.Context(), ev.Job.ID)
+		require.NoError(t, err)
+		require.Equal(t, rivertype.JobStateScheduled, job.State)
+		require.Zero(t, job.Attempt, "a snooze spends no attempt")
+		require.WithinDuration(t, until, job.ScheduledAt, time.Minute)
+	case <-time.After(10 * time.Second):
+		t.Fatal("crawl was not snoozed")
+	}
+}
+
+func TestRiverRunsEnabledConnection(t *testing.T) {
+	h := newHarness(t, newBackfillStub)
+	ctx := t.Context()
+	h.set(h.env.Conn.ID, map[string]any{"enabled": false})
+	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.Source, "", nil, nil,
+		bridge.ConnectionOptions{})
+	require.NoError(t, err)
+
+	events, cancel := h.queue.Client().Subscribe(river.EventKindJobCompleted)
+	defer cancel()
+	h.runQueue()
+	_, err = h.host.Enable(ctx, conn.ID)
+	require.NoError(t, err)
+	deadline := time.After(10 * time.Second)
+	for done := false; !done; {
+		select {
+		case ev := <-events:
+			if ev.Job.Kind == (bridge.FullArgs{}).Kind() {
+				require.Equal(t, bridge.QueueBackfill, ev.Job.Queue)
+				done = true
+			}
+		case <-deadline:
+			t.Fatal("full crawl was not worked")
+		}
+	}
+	require.Equal(t, 1, h.stub.count("full"))
+	require.NotNil(t, h.conn(conn.ID).LastFullAt)
+
+	// A completed job does not block the next one of its key.
+	res, err := h.queue.Insert(ctx, bridge.FullArgs{Connection: conn.ID}, nil)
+	require.NoError(t, err)
+	require.False(t, res.UniqueSkippedAsDuplicate)
+}
+
+func TestJobsAreUniquePerConnection(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx := t.Context()
+	a, b := h.env.Conn.ID, h.env.NewConnection().ID
+	insert := func(args bridge.JobArgs) bool {
+		res, err := h.queue.Insert(ctx, args, nil)
+		require.NoError(t, err)
+		return !res.UniqueSkippedAsDuplicate
+	}
+	require.True(t, insert(bridge.AccessArgs{Connection: a}))
+	require.False(t, insert(bridge.AccessArgs{Connection: a}))
+	require.True(t, insert(bridge.AccessArgs{Connection: b}))
+	require.True(t, insert(bridge.CrawlArgs{Connection: a}))
+
+	ana := emailOf(h.env.Ana)
+	bo := emailOf(h.env.Bo)
+	require.True(t, insert(bridge.IdentityArgs{Connection: a, Principal: ana}))
+	require.False(t, insert(bridge.IdentityArgs{Connection: a, Principal: ana}))
+	require.True(t, insert(bridge.IdentityArgs{Connection: a, Principal: bo}))
+
+	require.True(t, insert(bridge.ScheduleArgs{}))
+	require.False(t, insert(bridge.ScheduleArgs{}))
+	require.True(t, insert(bridge.WatchdogArgs{}))
+	require.False(t, insert(bridge.WatchdogArgs{}))
+}
+
+func TestWatchdogSuspendsStale(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	stale, fresh := h.env.Conn.ID, h.env.NewConnection().ID
+	now := h.clock.Now()
+	h.set(stale, map[string]any{"access_synced_at": now.Add(-25 * time.Hour)})
+	h.set(fresh, map[string]any{"access_synced_at": now.Add(-23 * time.Hour)})
+
+	require.NoError(t, h.run(bridge.WatchdogArgs{}))
+	conn := h.conn(stale)
+	require.True(t, conn.Suspended)
+	require.Equal(t, bridge.SuspendReasonStale, conn.SuspendReason)
+	require.False(t, h.conn(fresh).Suspended)
+}
+
+func TestWatchdogRevokesFormerMembers(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env := t.Context(), h.env
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	members := []bridge.Member{resolve(t, k, env.Ana), resolve(t, k, env.Bo)}
+	require.NoError(t, k.Members(space).Put(ctx, members))
+
+	env.RemoveMember(env.Ana.DID)
+	require.NoError(t, h.run(bridge.WatchdogArgs{}))
+
+	grants, err := env.Store.GrantsForMember(ctx, env.Group, env.Ana.DID)
+	require.NoError(t, err)
+	require.Empty(t, grants)
+	listed, err := k.Members(space).List(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{env.Bo.DID}, listed)
+
+	// Rejoining grants nothing back.
+	env.AddMember(env.Ana.DID)
+	require.False(t, env.CanRead(env.Ana.DID, space))
+	require.True(t, env.CanRead(env.Bo.DID, space))
+}
+
+func TestRemoveConnectionFencesRunningJob(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env, id := t.Context(), h.env, h.env.Conn.ID
+	started, release := make(chan struct{}), make(chan struct{})
+	var first habitat_syntax.SpaceURI
+	var later error
+	h.stub.onAccess = func(ctx context.Context, k *bridge.Kit) error {
+		var err error
+		first, err = k.Spaces().Create(ctx, bridgetest.ChannelType, "a", memberPolicy(), info("a"))
+		if err != nil {
+			return err
+		}
+		role, err := k.Roles().Ensure(ctx, "members")
+		if err != nil {
+			return err
+		}
+		ana, _, err := k.Identity().Resolve(ctx,
+			emailOf(env.Ana))
+		if err != nil {
+			return err
+		}
+		if err := k.Roles().Assign(ctx, ana, role); err != nil {
+			return err
+		}
+		close(started)
+		<-release
+		_, later = k.Spaces().Create(ctx, bridgetest.ChannelType, "b", memberPolicy(), info("b"))
+		return later
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.run(bridge.AccessArgs{Connection: id}) }()
+	<-started
+
+	require.NoError(t, h.host.RemoveConnection(ctx, id))
+	require.Len(t, h.jobsFor(bridge.TeardownArgs{}.Kind(), id), 1)
+	// Teardown waits for the running job.
+	require.Equal(t, 30*time.Second, snoozedFor(t, h.run(bridge.TeardownArgs{Connection: id})))
+	require.ErrorIs(t, h.host.Resume(ctx, id), bridge.ErrConnectionRemoved)
+	_, err := h.host.Enable(ctx, id)
+	require.ErrorIs(t, err, bridge.ErrConnectionRemoved)
+
+	close(release)
+	err = <-done
+	requireCancelled(t, err)
+	require.ErrorIs(t, later, bridge.ErrFenced)
+
+	require.NoError(t, h.run(bridge.TeardownArgs{Connection: id}))
+	exists, err := env.Spaces.CheckSpaceExists(ctx, first)
+	require.NoError(t, err)
+	require.False(t, exists)
+	_, err = env.Store.GetConnection(ctx, id)
+	require.ErrorIs(t, err, bridge.ErrConnectionNotFound)
+	for _, model := range []any{
+		&bridge.Space{}, &bridge.Grant{}, &bridge.Role{}, &bridge.Watch{},
+		&bridge.Item{}, &bridge.State{}, &bridge.FailureRow{},
+	} {
+		var n int64
+		require.NoError(t, env.DB.Model(model).Where("connection = ?", id).Count(&n).Error)
+		require.Zero(t, n, "%T", model)
+	}
+	m, err := env.Groups.GetMembership(ctx, env.Group, env.Ana.DID)
+	require.NoError(t, err)
+	require.NotContains(t, m.Roles, bridge.RoleID(id, "members"))
+}
+
+func TestIdentityChangedEnqueuesForWatchers(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env := t.Context(), h.env
+	c1, c2, c3 := env.Conn, env.NewConnection(), env.NewConnection()
+	ana := emailOf(env.Ana)
+	bo := emailOf(env.Bo)
+	require.NoError(t, env.KitFor(c1, env.Fence).Identity().Watch(ctx, ana, "room-1"))
+	require.NoError(t, env.KitFor(c1, env.Fence).Identity().Watch(ctx, ana, "room-2"))
+	require.NoError(t, env.KitFor(c2, env.Fence).Identity().Watch(ctx, ana, "room-1"))
+	require.NoError(t, env.KitFor(c3, env.Fence).Identity().Watch(ctx, bo, "room-1"))
+
+	require.NoError(t, env.DB.Transaction(func(tx *gorm.DB) error {
+		return h.host.IdentityChanged(ctx, tx, env.Group, ana)
+	}))
+	require.Len(t, h.jobsFor(bridge.IdentityArgs{}.Kind(), c1.ID), 1)
+	require.Len(t, h.jobsFor(bridge.IdentityArgs{}.Kind(), c2.ID), 1)
+	require.Empty(t, h.jobsFor(bridge.IdentityArgs{}.Kind(), c3.ID))
+
+	var got bridge.IdentityChange
+	h.stub.onIdentity = func(_ context.Context, _ *bridge.Kit, c bridge.IdentityChange) error {
+		got = c
+		return nil
+	}
+	require.NoError(t, h.run(bridge.IdentityArgs{Connection: c1.ID, Principal: ana}))
+	require.Equal(t, bridge.IdentityChange{
+		Principal: ana, Tags: []string{"room-1", "room-2"}, Member: env.Ana.DID, Resolved: true,
+	}, got)
+}

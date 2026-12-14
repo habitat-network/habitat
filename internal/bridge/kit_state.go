@@ -47,6 +47,9 @@ type runState struct {
 	mu       sync.Mutex
 	touches  int
 	failures []Failure
+	// sliceEnded is set once SliceDone has reported true: the connector was
+	// told its slice is over, so a nil return means "stopped", not "done".
+	sliceEnded bool
 }
 
 // KitState is the connector's own key/value state, and its checkpoints.
@@ -250,5 +253,19 @@ func (k *Kit) WithSliceDeadline(t time.Time) *Kit {
 // SliceDone reports that a full crawl's slice time is up: the connector saves
 // its checkpoint and returns nil. A slice that ends is not a partial run.
 func (k *Kit) SliceDone() bool {
-	return !k.sliceDeadline.IsZero() && !time.Now().Before(k.sliceDeadline)
+	done := !k.sliceDeadline.IsZero() && !time.Now().Before(k.sliceDeadline)
+	if done {
+		k.run.mu.Lock()
+		k.run.sliceEnded = true
+		k.run.mu.Unlock()
+	}
+	return done
+}
+
+// sliceEnded reports whether SliceDone has told the connector its slice is
+// over during this run.
+func (k *Kit) sliceEnded() bool {
+	k.run.mu.Lock()
+	defer k.run.mu.Unlock()
+	return k.run.sliceEnded
 }

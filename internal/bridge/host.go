@@ -1,0 +1,318 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+
+	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/jobs"
+)
+
+// Default cadences of a new connection.
+const (
+	DefaultAccessEvery = 10 * time.Minute
+	DefaultCrawlEvery  = 15 * time.Minute
+	DefaultPruneEvery  = 24 * time.Hour
+	// DefaultFullEvery is the full-crawl cadence of a connector with no
+	// incremental pass.
+	DefaultFullEvery = 24 * time.Hour
+	// MaxAccessStaleness is how old a connection's last access sync may be
+	// before the watchdog suspends it.
+	MaxAccessStaleness = 24 * time.Hour
+	// longSuspension is how long a connection may be suspended before
+	// resuming it schedules a full crawl: a connector's cursor may have aged
+	// out meanwhile.
+	longSuspension = 7 * 24 * time.Hour
+)
+
+// Suspend reasons the host sets itself.
+const (
+	// SuspendReasonStale: the access sync is older than MaxAccessStaleness. A
+	// successful access sync lifts it.
+	SuspendReasonStale = "stale"
+	// SuspendReasonCredentials: the source rejected the credentials.
+	SuspendReasonCredentials = "credentials"
+	// SuspendReasonRemoved: the connection is being torn down. It is never
+	// lifted.
+	SuspendReasonRemoved = "removed"
+)
+
+var (
+	// ErrConnectionRemoved is returned for enabling or resuming a connection
+	// that is being torn down.
+	ErrConnectionRemoved = errors.New("bridge connection is being removed")
+	// ErrInvalidAccessMode is returned for an access mode that is not one of
+	// the AccessMode* constants.
+	ErrInvalidAccessMode = errors.New("invalid bridge access mode")
+)
+
+// Host runs connectors: it creates, enables, suspends and removes
+// connections, and its job workers run each connection's passes.
+type Host struct {
+	deps     Deps
+	registry *Registry
+	queue    *jobs.Queue
+
+	now         func() time.Time
+	sliceLength time.Duration
+	lockFor     time.Duration
+	extendEvery time.Duration
+}
+
+// HostOption configures a [Host].
+type HostOption func(*Host)
+
+// WithClock sets the clock the host stamps and schedules by. The default is
+// time.Now. The kit keeps its own clock: deadlines are wall-clock time.
+func WithClock(now func() time.Time) HostOption {
+	return func(h *Host) { h.now = now }
+}
+
+// WithSliceLength sets how long one slice of a full crawl runs. The default
+// is ten minutes.
+func WithSliceLength(d time.Duration) HostOption {
+	return func(h *Host) { h.sliceLength = d }
+}
+
+// NewHost returns a host running the connectors of registry, with its jobs
+// on queue. Call [Host.RegisterWorkers] before the queue runs, and build the
+// queue with [QueueOptions].
+func NewHost(deps Deps, registry *Registry, queue *jobs.Queue, opts ...HostOption) *Host {
+	h := &Host{
+		deps:        deps,
+		registry:    registry,
+		queue:       queue,
+		now:         time.Now,
+		sliceLength: sliceLength,
+		lockFor:     lockFor,
+		extendEvery: lockExtendEvery,
+	}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+// ConnectionOptions are a new connection's access settings. The zero value
+// mirrors the source's permissions and does not mirror public scopes.
+type ConnectionOptions struct {
+	// AccessMode is one of the AccessMode* constants; empty means mirror.
+	AccessMode   string
+	MirrorPublic bool
+}
+
+// CreateConnection creates a disabled connection of group to source, with
+// creds encrypted at rest and config stored as JSON. [Host.Enable] enables
+// it once its checks pass.
+func (h *Host) CreateConnection(
+	ctx context.Context,
+	group syntax.DID,
+	source, name string,
+	creds any,
+	config any,
+	opts ConnectionOptions,
+) (Connection, error) {
+	if !h.registry.has(source) {
+		return Connection{}, fmt.Errorf("%w: %q", ErrUnknownSource, source)
+	}
+	mode := opts.AccessMode
+	if mode == "" {
+		mode = AccessModeMirror
+	}
+	switch mode {
+	case AccessModeMirror, AccessModeDeclared, AccessModeOrg, AccessModeAdmins:
+	default:
+		return Connection{}, fmt.Errorf("%w: %q", ErrInvalidAccessMode, mode)
+	}
+	conn := Connection{
+		ID:           NewConnectionID(),
+		Group:        group,
+		Source:       source,
+		Name:         name,
+		AccessMode:   mode,
+		MirrorPublic: opts.MirrorPublic,
+		AccessEvery:  DefaultAccessEvery,
+		CrawlEvery:   DefaultCrawlEvery,
+		PruneEvery:   DefaultPruneEvery,
+		FullEvery:    DefaultFullEvery,
+		CreatedAt:    h.now().UTC(),
+	}
+	if creds != nil {
+		enc, err := encrypt.EncryptCBOR(creds, h.deps.SecretKey)
+		if err != nil {
+			return Connection{}, fmt.Errorf("encrypt credentials: %w", err)
+		}
+		conn.CredentialsEnc = []byte(enc)
+	}
+	if config != nil {
+		raw, err := json.Marshal(config)
+		if err != nil {
+			return Connection{}, fmt.Errorf("encode config: %w", err)
+		}
+		conn.Config = datatypes.JSON(raw)
+	}
+	if err := h.deps.Store.CreateConnection(ctx, conn); err != nil {
+		return Connection{}, err
+	}
+	return conn, nil
+}
+
+// Enable runs the connector's checks and enables the connection only if
+// every one is OK, inserting its first full crawl. It returns the checks
+// either way. The checks run with a kit whose every write is fenced.
+func (h *Host) Enable(ctx context.Context, id ConnectionID) ([]Check, error) {
+	conn, err := h.deps.Store.GetConnection(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if removed(conn) {
+		return nil, ErrConnectionRemoved
+	}
+	connector, err := h.registry.connector(conn)
+	if err != nil {
+		return nil, err
+	}
+	k := NewKit(h.deps, conn, connector.SpaceTypes(), readOnlyFence{},
+		time.Now().Add(accessDeadline))
+	checks := connector.Validate(ctx, k)
+	for _, c := range checks {
+		if !c.OK {
+			return checks, nil
+		}
+	}
+	err = h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&Connection{}).
+			Where("id = ? AND NOT (suspended AND suspend_reason = ?)", id, SuspendReasonRemoved).
+			Update("enabled", true)
+		if res.Error != nil {
+			return fmt.Errorf("enable connection: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return ErrConnectionRemoved
+		}
+		_, err := h.queue.InsertTx(ctx, tx, FullArgs{Connection: id}, nil)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return checks, nil
+}
+
+// Suspend suspends the connection: nobody but the group reads its spaces,
+// and its jobs stop until [Host.Resume]. A connection suspended for
+// staleness still runs its access sync, which resumes it.
+func (h *Host) Suspend(ctx context.Context, id ConnectionID, reason string) error {
+	return h.suspend(ctx, id, reason, "")
+}
+
+func (h *Host) suspend(ctx context.Context, id ConnectionID, reason, remedy string) error {
+	conn, err := h.deps.Store.GetConnection(ctx, id)
+	if err != nil {
+		return err
+	}
+	if removed(conn) {
+		return ErrConnectionRemoved
+	}
+	return h.deps.Store.SetSuspendedWithRemedy(ctx, id, true, reason, remedy)
+}
+
+// Resume lifts a suspension. A connection whose last content pass is older
+// than a week gets a full crawl: its cursor may have aged out.
+func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
+	conn, err := h.deps.Store.GetConnection(ctx, id)
+	if err != nil {
+		return err
+	}
+	if removed(conn) {
+		return ErrConnectionRemoved
+	}
+	return h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := h.deps.Store.WithTx(tx).SetSuspended(ctx, id, false, ""); err != nil {
+			return err
+		}
+		last := latest(conn.LastCrawlAt, conn.LastFullAt)
+		if !conn.Enabled || !conn.Suspended ||
+			(last != nil && h.now().Sub(*last) < longSuspension) {
+			return nil
+		}
+		_, err := h.queue.InsertTx(ctx, tx, FullArgs{Connection: id}, nil)
+		return err
+	})
+}
+
+// RemoveConnection disables the connection and marks it removed, so every
+// running job's next kit write is fenced, and inserts its teardown, which
+// deletes everything the connection made once no job of it runs.
+func (h *Host) RemoveConnection(ctx context.Context, id ConnectionID) error {
+	return h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&Connection{}).Where("id = ?", id).Updates(map[string]any{
+			"enabled":        false,
+			"suspended":      true,
+			"suspend_reason": SuspendReasonRemoved,
+			"suspend_remedy": "",
+		})
+		if res.Error != nil {
+			return fmt.Errorf("disable connection: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return ErrConnectionNotFound
+		}
+		_, err := h.queue.InsertTx(ctx, tx, TeardownArgs{Connection: id}, nil)
+		return err
+	})
+}
+
+// IdentityChanged inserts, in tx, a bridge_identity job for every enabled
+// connection of group that watches p.
+func (h *Host) IdentityChanged(
+	ctx context.Context, tx *gorm.DB, group syntax.DID, p Principal,
+) error {
+	var ids []ConnectionID
+	err := tx.WithContext(ctx).Model(&Watch{}).
+		Distinct("bridge_watches.connection").
+		Joins("JOIN bridge_connections ON bridge_connections.id = bridge_watches.connection").
+		Where(`bridge_watches.principal = ? AND bridge_connections."group" = ?
+			AND bridge_connections.enabled`, p.String(), group).
+		Order("bridge_watches.connection").
+		Pluck("bridge_watches.connection", &ids).Error
+	if err != nil {
+		return fmt.Errorf("list watching connections: %w", err)
+	}
+	for _, id := range ids {
+		args := IdentityArgs{Connection: id, Principal: p}
+		if _, err := h.queue.InsertTx(ctx, tx, args, nil); err != nil {
+			return fmt.Errorf("insert identity job: %w", err)
+		}
+	}
+	return nil
+}
+
+// removed reports whether conn is being torn down.
+func removed(conn Connection) bool {
+	return conn.Suspended && conn.SuspendReason == SuspendReasonRemoved
+}
+
+// latest returns the later of a and b, or nil when both are.
+func latest(a, b *time.Time) *time.Time {
+	switch {
+	case a == nil:
+		return b
+	case b == nil || a.After(*b):
+		return a
+	default:
+		return b
+	}
+}
+
+// readOnlyFence fences every write: [Connector.Validate] reads only.
+type readOnlyFence struct{}
+
+func (readOnlyFence) Check(context.Context, *gorm.DB) error { return ErrFenced }
