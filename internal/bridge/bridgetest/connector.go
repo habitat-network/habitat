@@ -22,8 +22,9 @@ const (
 	// accountsRole is the connection role held by every member with an
 	// account at the source: org-wide rooms grant it read.
 	accountsRole = "accounts"
-	// fullPass names the full crawl's checkpoint.
-	fullPass = "full"
+	// fullPass names the full crawl's checkpoint: the host's, which it
+	// clears whenever a crawl ends, so a partial crawl is never resumed.
+	fullPass = bridge.FullCrawlPass
 	// State keys of the fake connector.
 	roleKey = "role"
 	// retryAfter is how long a run that lost too many reads waits.

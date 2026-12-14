@@ -26,6 +26,10 @@ const (
 	failPersistWait   = 10 * time.Second
 
 	checkpointPrefix = "cp/"
+	// FullCrawlPass is the checkpoint pass in which a full crawl keeps its
+	// place between slices. The host clears it whenever a crawl ends, whole
+	// or partial, so the next crawl begins from the start.
+	FullCrawlPass = "full"
 	// kitStatePrefix is for the kit's own keys in bridge_state.
 	kitStatePrefix = "kit/"
 )
@@ -113,12 +117,17 @@ func (s *KitState) ClearCheckpoints(ctx context.Context, pass string) error {
 	if err != nil {
 		return err
 	}
-	// substr compares exactly, on both dialects: LIKE would be case-blind on
-	// SQLite and would need its wildcards escaped.
 	return s.k.write(ctx, func(tx *gorm.DB) error {
-		return tx.Where("connection = ? AND substr(key, 1, ?) = ?",
-			s.k.conn.ID, utf8.RuneCountInString(key), key).Delete(&State{}).Error
+		return deleteCheckpoints(tx, s.k.conn.ID, key)
 	})
+}
+
+// deleteCheckpoints deletes the connection's state rows whose key starts with
+// prefix. substr compares exactly, on both dialects: LIKE would be
+// case-blind on SQLite and would need its wildcards escaped.
+func deleteCheckpoints(tx *gorm.DB, conn ConnectionID, prefix string) error {
+	return tx.Where("connection = ? AND substr(key, 1, ?) = ?",
+		conn, utf8.RuneCountInString(prefix), prefix).Delete(&State{}).Error
 }
 
 func checkpointKey(pass, scope string) (string, error) {
@@ -238,9 +247,14 @@ func (k *Kit) Failures() []Failure {
 // MarkPartial declares that the run did not cover everything, for a reason
 // the kit cannot see (a listing cut short, permissions that could not be
 // read). [Kit.Partial] then reports true for the rest of the run and, in a
-// full crawl, for every later slice of the same generation: the host neither
-// sweeps after the crawl nor counts an access sync as fresh. It writes
-// nothing itself; a full crawl's worker keeps it with the crawl's tally.
+// full crawl, for every later slice of the same attempt: the host does not
+// count an access sync as fresh, and a full crawl that ends partial sweeps
+// nothing. Such a crawl also ends its item generation and clears its
+// [FullCrawlPass] checkpoints, so the next crawl lists the source again from
+// the start in a new generation: a generation sweeps only after one attempt
+// covered it end to end, and resuming happens only between the slices of
+// one attempt. MarkPartial writes nothing itself; a full crawl's worker
+// keeps the mark with the attempt's tally.
 func (k *Kit) MarkPartial() {
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()
@@ -250,7 +264,7 @@ func (k *Kit) MarkPartial() {
 // Partial reports whether the run did not cover everything: its deadline has
 // passed, the connector called [Kit.MarkPartial], or more than a tenth of the
 // items it touched failed, once it has touched 20. In a full crawl the
-// marks, touches and failures of the generation's earlier slices count too.
+// marks, touches and failures of the attempt's earlier slices count too.
 func (k *Kit) Partial() bool {
 	if k.deadlinePassed() {
 		return true

@@ -1078,41 +1078,93 @@ func TestSuspendNeverOverwritesRemoval(t *testing.T) {
 	require.ErrorIs(t, err, bridge.ErrConnectionNotFound)
 }
 
-func TestFullCrawlMarkedPartialHoldsForTheGeneration(t *testing.T) {
+// A full crawl that ends partial ends its generation without sweeping, and
+// the next crawl begins a new one from the start: a generation sweeps only
+// after one attempt covered it end to end, so an item a partial attempt
+// skipped is never swept by an attempt that resumed past it.
+func TestFullCrawlEndingPartialStartsTheNextFromTheBeginning(t *testing.T) {
 	h := newHarness(t, newAllStub, bridge.WithSliceLength(time.Nanosecond))
 	ctx, id := t.Context(), h.env.Conn.ID
 	require.NoError(t, writeItem(ctx, h.env.Kit(), "s", "keep"))
-	slice := 0
-	var partialInLastSlice bool
+	source := []string{"a", "keep", "z"}
+	unreadable := map[string]bool{"keep": true}
+	var seen []string
+	var partialAtEnd bool
+	// One item a slice, its place kept in a checkpoint the connector never
+	// clears itself: resuming past "keep" is the host's to prevent.
 	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
 		gen, _, err := k.Items().BeginGeneration(ctx)
 		if err != nil {
 			return err
 		}
-		slice++
-		if slice == 1 {
-			// The connector knows it missed something: "keep" was not read.
-			k.MarkPartial()
-			if !k.SliceDone() {
-				return errors.New("expected the slice to be over")
-			}
-			return nil
+		var after string
+		if _, err := k.State().Checkpoint(ctx, bridge.FullCrawlPass, "", &after); err != nil {
+			return err
 		}
-		partialInLastSlice = k.Partial()
-		return k.Items().Touch(ctx, "y", gen)
+		for _, item := range source {
+			if item <= after {
+				continue
+			}
+			seen = append(seen, item)
+			if unreadable[item] {
+				k.MarkPartial()
+			} else if err := k.Items().Touch(ctx, item, gen); err != nil {
+				return err
+			} else if !hasItem(t, h.env, item) {
+				if err := writeItem(ctx, k, "s", item); err != nil {
+					return err
+				}
+			}
+			if err := k.State().SetCheckpoint(ctx, bridge.FullCrawlPass, "", item); err != nil {
+				return err
+			}
+			if k.SliceDone() {
+				return nil
+			}
+		}
+		partialAtEnd = k.Partial()
+		return nil
 	}
-	require.Zero(t, snoozedFor(t, h.run(bridge.FullArgs{Connection: id})))
-	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
-	require.True(t, partialInLastSlice, "a slice of a generation marked partial is partial")
-	require.True(t, hasItem(t, h.env, "keep"), "a crawl marked partial sweeps nothing")
-	require.Nil(t, h.conn(id).LastFullAt)
+	crawl := func() {
+		t.Helper()
+		seen = nil
+		for range 10 {
+			err := h.run(bridge.FullArgs{Connection: id})
+			if err == nil {
+				return
+			}
+			require.Zero(t, snoozedFor(t, err), "only a slice that ends snoozes")
+		}
+		t.Fatal("the crawl did not end")
+	}
 
-	// The next crawl starts afresh: clean, it sweeps.
-	slice = 1
-	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
-	require.False(t, partialInLastSlice)
-	require.False(t, hasItem(t, h.env, "keep"))
+	// The first attempt skips "keep" and is partial to its last slice.
+	crawl()
+	require.Equal(t, []string{"a", "keep", "z"}, seen)
+	require.True(t, partialAtEnd, "a slice after the mark is partial")
+	require.True(t, hasItem(t, h.env, "keep"), "a partial crawl sweeps nothing")
+	require.Nil(t, h.conn(id).LastFullAt)
+	_, open, err := h.env.Kit().Items().Generation(ctx)
+	require.NoError(t, err)
+	require.False(t, open, "a partial end ends the generation")
+	var after string
+	found, err := h.env.Kit().State().Checkpoint(ctx, bridge.FullCrawlPass, "", &after)
+	require.NoError(t, err)
+	require.False(t, found, "and clears the crawl's place")
+
+	// The next attempt lists from the start, reads "keep" now, and keeps it.
+	unreadable = nil
+	crawl()
+	require.Equal(t, []string{"a", "keep", "z"}, seen)
+	require.False(t, partialAtEnd)
+	require.True(t, hasItem(t, h.env, "keep"), "an item the source still has is never swept")
 	require.NotNil(t, h.conn(id).LastFullAt)
+
+	// Only an item really gone is swept.
+	source = []string{"a", "z"}
+	crawl()
+	require.False(t, hasItem(t, h.env, "keep"))
+	require.True(t, hasItem(t, h.env, "a"))
 }
 
 func TestPartialAccessSyncIsNotStamped(t *testing.T) {

@@ -137,7 +137,9 @@ type MemberLists interface {
 // fenced. Among its calls:
 //
 //   - [Kit.MarkPartial] declares the run partial for a reason the kit cannot
-//     see; a full crawl stays partial for its whole generation.
+//     see. A full crawl stays partial for the rest of the attempt; one that
+//     ends partial sweeps nothing and ends its generation, and the next
+//     crawl starts from the beginning ([FullCrawlPass]).
 //   - [KitItems.Generation] reads the open item generation without writing.
 //   - [KitItems.TouchScope] keeps every item of a scope that could not be
 //     read this crawl, in one statement, so the sweep spares them.

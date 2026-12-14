@@ -473,17 +473,24 @@ func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 //     puts it at the back of bridge_backfill without spending an attempt.
 //     It is not re-inserted: River's unique key would refuse a new
 //     bridge_full while this one is still running.
-//   - It returned nil and was never told: the crawl finished. If the crawl
-//     is not partial, every item the generation did not touch is deleted,
-//     the generation ends and LastFullAt and FullMappingVersion are stamped.
-//     A partial crawl sweeps nothing and keeps the generation open.
+//   - It returned nil and was never told: the attempt finished. If it is not
+//     partial, every item the generation did not touch is deleted and
+//     LastFullAt and FullMappingVersion are stamped. A partial attempt sweeps
+//     nothing. Either way the generation ends and the [FullCrawlPass]
+//     checkpoints are cleared, so the next attempt lists the source from the
+//     start in a new generation.
 //
-// A crawl is partial when its last slice ran past its deadline, when the
+// The invariant: a generation that sweeps was covered end to end by one
+// attempt that was not partial. Resuming happens only between the slices of
+// one attempt; a partial attempt is never resumed, since an item it skipped
+// would be swept by an attempt that started past it.
+//
+// An attempt is partial when its last slice ran past its deadline, when the
 // connector called [Kit.MarkPartial] in any slice, or when failures make it
 // so counted over every slice: each slice that ends adds its touches,
 // failures and mark to a tally kept in bridge_state, since a kit counts only
 // its own run. The tally is read before the connector runs, so [Kit.Partial]
-// answers for the whole generation.
+// answers for the whole attempt.
 func (a FullArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: contentDeadline,
@@ -512,15 +519,12 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			}
 			now := h.now().UTC()
 			if k.Partial() {
-				return r.recordFullAttempt(ctx, now)
+				return r.endFullAttempt(ctx, now)
 			}
 			if err := sweep(ctx, k, gen); err != nil {
 				return err
 			}
-			if err := k.Items().EndGeneration(ctx); err != nil {
-				return err
-			}
-			if err := r.recordFullAttempt(ctx, now); err != nil {
+			if err := r.endFullAttempt(ctx, now); err != nil {
 				return err
 			}
 			return r.stamp(ctx, map[string]any{
@@ -550,11 +554,17 @@ func sweep(ctx context.Context, k *Kit, gen int64) error {
 	return nil
 }
 
-// recordFullAttempt stores when a full crawl last ran to its end, partial or
-// not, so the schedule does not retry a partial one every tick, and drops the
-// crawl's tally: the next crawl counts afresh.
-func (r *run) recordFullAttempt(ctx context.Context, at time.Time) error {
+// endFullAttempt ends a full crawl's attempt that ran to its end, partial or
+// not, in one fenced transaction: it stores when, so the schedule does not
+// retry a partial one every tick; ends the item generation; and drops the
+// attempt's tally and its [FullCrawlPass] checkpoints. The next attempt
+// starts from the beginning, in a new generation, and counts afresh.
+func (r *run) endFullAttempt(ctx context.Context, at time.Time) error {
 	raw, err := json.Marshal(at)
+	if err != nil {
+		return err
+	}
+	cp, err := checkpointKey(FullCrawlPass, "")
 	if err != nil {
 		return err
 	}
@@ -562,8 +572,11 @@ func (r *run) recordFullAttempt(ctx context.Context, at time.Time) error {
 		if err := putState(tx, r.conn.ID, fullAttemptKey, raw); err != nil {
 			return err
 		}
-		return tx.Where("connection = ? AND key = ?", r.conn.ID, fullTallyKey).
-			Delete(&State{}).Error
+		if err := deleteCheckpoints(tx, r.conn.ID, cp); err != nil {
+			return err
+		}
+		return tx.Where("connection = ? AND key IN ?", r.conn.ID,
+			[]string{fullTallyKey, genOpenKey}).Delete(&State{}).Error
 	})
 }
 
