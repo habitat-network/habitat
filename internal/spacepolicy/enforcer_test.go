@@ -286,3 +286,88 @@ func TestEnforcerReadersAddsTheAuthority(t *testing.T) {
 	_, err = newEnforcer(t, fakeSource{}).Readers(t.Context(), space)
 	require.Error(t, err)
 }
+
+// fakeGate is a Gate with fixed answers that records its calls.
+type fakeGate struct {
+	blocked, closed bool
+	err             error
+	blockedCalls    int
+}
+
+func (g *fakeGate) Blocked(
+	context.Context, habitat_syntax.SpaceURI, spacepolicy.Actor,
+) (bool, error) {
+	g.blockedCalls++
+	return g.blocked, g.err
+}
+
+func (g *fakeGate) Closed(context.Context, habitat_syntax.SpaceURI) (bool, error) {
+	return g.closed, g.err
+}
+
+func gatedEnforcer(t *testing.T, g spacepolicy.Gate) *spacepolicy.Enforcer {
+	t.Helper()
+	src := fakeSource{raw: map[habitat_syntax.SpaceURI]json.RawMessage{
+		space: json.RawMessage(`{"$type":"com.example.test.policy","allow":[0]}`),
+	}}
+	return newEnforcer(t, src).WithGate(g)
+}
+
+func readRequest(did syntax.DID) spacepolicy.Request {
+	return spacepolicy.Request{
+		Space:  space,
+		Actor:  spacepolicy.UserActor{DID: did},
+		Action: spacepolicy.ActionRead,
+	}
+}
+
+func TestAuthorizeGateBlocks(t *testing.T) {
+	e := gatedEnforcer(t, &fakeGate{blocked: true})
+	d, err := e.Authorize(t.Context(), readRequest(alice))
+	require.NoError(t, err)
+	require.False(t, d.Allowed)
+	require.Equal(t, spacepolicy.DenyGated, d.Reason)
+}
+
+func TestAuthorizeGateSkipsAuthority(t *testing.T) {
+	g := &fakeGate{blocked: true}
+	e := gatedEnforcer(t, g)
+	d, err := e.Authorize(t.Context(), readRequest(authority))
+	require.NoError(t, err)
+	require.True(t, d.Allowed)
+	require.Zero(t, g.blockedCalls)
+}
+
+func TestAuthorizeGateErrorFailsClosed(t *testing.T) {
+	e := gatedEnforcer(t, &fakeGate{err: errors.New("boom")})
+	d, err := e.Authorize(t.Context(), readRequest(alice))
+	require.Error(t, err)
+	require.False(t, d.Allowed)
+}
+
+func TestAuthorizeGateAllowingFallsThroughToPolicy(t *testing.T) {
+	e := gatedEnforcer(t, &fakeGate{})
+	d, err := e.Authorize(t.Context(), readRequest(alice))
+	require.NoError(t, err)
+	require.True(t, d.Allowed)
+}
+
+func TestReadersClosedIsAuthorityOnly(t *testing.T) {
+	e := gatedEnforcer(t, &fakeGate{closed: true})
+	a, err := e.Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, spacepolicy.Audience{Users: []syntax.DID{authority}}, a)
+}
+
+func TestReadersOpenGateKeepsAudience(t *testing.T) {
+	e := gatedEnforcer(t, &fakeGate{})
+	a, err := e.Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Contains(t, a.Users, syntax.DID("did:plc:reader"))
+}
+
+func TestReadersGateErrorFailsClosed(t *testing.T) {
+	e := gatedEnforcer(t, &fakeGate{err: errors.New("boom")})
+	_, err := e.Readers(t.Context(), space)
+	require.Error(t, err)
+}

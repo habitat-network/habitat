@@ -45,6 +45,7 @@ type Enforcer struct {
 	source      PolicySource
 	registry    *Registry
 	authorities Authorities
+	gate        Gate
 }
 
 // NewEnforcer returns an Enforcer that reads policies from source, parses
@@ -81,7 +82,9 @@ func (e *Enforcer) Config(ctx context.Context, uri habitat_syntax.SpaceURI) (Con
 //  1. a deleted space returns [ErrSpaceDeleted] and a missing one
 //     spaces.ErrSpaceNotFound;
 //  2. the space's authority may read, write and manage;
-//  3. everyone else is decided by the space's policy.
+//  3. if a [Gate] is set and blocks the actor, the request is denied with
+//     [DenyGated]; a gate error is returned, so the decision fails closed;
+//  4. everyone else is decided by the space's policy.
 func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error) {
 	if req.Actor == nil {
 		return Decision{}, errors.New("authorize: request has no actor")
@@ -99,15 +102,34 @@ func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error)
 			return Allow(), nil
 		}
 	}
+	if e.gate != nil {
+		blocked, err := e.gate.Blocked(ctx, req.Space, req.Actor)
+		if err != nil {
+			return Decision{}, fmt.Errorf("check gate: %w", err)
+		}
+		if blocked {
+			return Deny(DenyGated), nil
+		}
+	}
 	return cfg.Check(ctx, req)
 }
 
 // Readers returns who may read space: its policy's audience plus the
-// authority, which 0016 always admits.
+// authority, which 0016 always admits. When a [Gate] reports the space closed,
+// only the authority is returned.
 func (e *Enforcer) Readers(ctx context.Context, space habitat_syntax.SpaceURI) (Audience, error) {
 	cfg, err := e.Config(ctx, space)
 	if err != nil {
 		return Audience{}, err
+	}
+	if e.gate != nil {
+		closed, err := e.gate.Closed(ctx, space)
+		if err != nil {
+			return Audience{}, fmt.Errorf("check gate: %w", err)
+		}
+		if closed {
+			return Audience{Users: []syntax.DID{space.SpaceAuthority()}}, nil
+		}
 	}
 	audience, err := cfg.Readers(ctx, space)
 	if err != nil {
