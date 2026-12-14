@@ -197,3 +197,27 @@ are built as written below unless changed.
 52. **`Enforcer.Readers` now drops users the gate blocks**, at a cost of
     two queries per reader for bridged spaces. A large channel makes the
     search indexer slow; the gate needs a batch form.
+
+## Phase 1, task 9 (records)
+
+53. **`ApplyWrites` on a transaction-bound store notifies before the
+    outer transaction commits.** The kit needed a new
+    `spaces.Store.WithDeferredNotifications`. This is an existing hazard
+    for any caller that composes store writes in its own transaction.
+54. **A resumable full crawl needs an open generation that survives
+    jobs.** `BeginGeneration` became `(gen, resumed, err)` with an
+    `EndGeneration`, stored in `bridge_state`. The plan's signature could
+    not support slices.
+55. **Orphaned blobs are never collected.** A blob uploaded before a
+    write that then fails stays in the blob store. pear has no blob GC.
+56. **"Blob over 5 MiB is skipped with a recorded failure" is split.**
+    The kit returns `ErrBlobTooLarge`; recording the failure is the
+    connector's job. The plan read as if the kit did both.
+57. **Truncating to 1 MiB must measure the JSON form too**, and text that
+    inflates in JSON (`<`, `&`) is currently cut too far. The plan only
+    said "truncate to fit".
+58. **The idempotence check trusts the item row.** A record removed
+    behind the kit's back is not rewritten while its hash matches. Fine
+    while only the kit writes bridged spaces; it depends on host rule 6.
+59. **Kit state keys starting `cp/` and `kit/` are reserved**; connectors
+    get an error for them.
