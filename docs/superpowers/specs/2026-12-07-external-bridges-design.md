@@ -716,8 +716,9 @@ a write (a link record, a membership change) are inserted with
 `internal/jobs` needs two small additions, as options on `jobs.New`:
 
 - **Named queues** with their own worker limits: `bridge_access` (permission
-  and identity work) and `bridge_content` (crawl, backfill, prune), so a
-  backfill cannot starve a permission sync or pear's existing jobs on the
+  and identity work), `bridge_content` (incremental crawl, prune, teardown)
+  and `bridge_backfill` (full crawls only). A backfill cannot starve a
+  permission sync, an incremental crawl, or pear's existing jobs on the
   default queue.
 - **Periodic jobs** (`river.PeriodicJob`), for the scheduler tick.
 
@@ -739,6 +740,26 @@ What we add on top: per-connection serialisation (one access or content job
 per connection at a time, access first), which River does not do natively.
 The job worker takes a Postgres advisory lock on the connection id before
 calling the connector, and snoozes if it is held.
+
+**Fairness between groups.** Workers are shared by every group on the
+host, so the queues are what keeps one group's work from delaying
+another's:
+
+- Each connection runs at most one job per queue at a time, so no group
+  takes more than one worker of a queue per connection.
+- Full crawls have their own queue with a small worker limit. However many
+  groups install or re-walk at once, they wait for each other and never
+  for a worker that incremental crawls or permission syncs need.
+- A full crawl runs in slices. After about ten minutes it saves its
+  checkpoint and re-enqueues itself at the back of `bridge_backfill`, so
+  waiting backfills take turns and one large group does not hold a worker
+  for hours.
+- A full crawl and an incremental crawl of the same connection still do
+  not run together (the per-connection lock). Between slices the
+  incremental crawl gets its turn, so a connection that is backfilling
+  keeps receiving new changes.
+- Rate limits are per connection, so a group that exhausts its source
+  quota slows only itself.
 
 Scheduling: one periodic job, `bridge.schedule`, runs every minute and
 inserts whatever is due for each connection as a unique job, from the
@@ -770,7 +791,7 @@ similar (a service to operate).
 | `bridge.access` | `AccessSyncer.SyncAccess`. On success the host stamps `access_synced_at`. | `bridge_access` | 10 min |
 | `bridge.identity` | `IdentityWatcher.IdentityChanged` for one principal or member. | `bridge_access` | on event |
 | `bridge.crawl` | `IncrementalCrawler.CrawlChanges`, after retrying recorded failures. | `bridge_content` | 15 min |
-| `bridge.full` | `FullCrawler.CrawlAll`. Resumable, lower priority, reports progress. Sweeps untouched items when it completes. | `bridge_content` | on install, and on the triggers in "Full and incremental"; every 24 h for a connector with no incremental pass |
+| `bridge.full` | `FullCrawler.CrawlAll`, one slice at a time; re-enqueues itself until done. Reports progress. Sweeps untouched items when it completes. | `bridge_backfill` | on install, and on the triggers in "Full and incremental"; every 24 h for a connector with no incremental pass |
 | `bridge.prune` | `Pruner.Prune`. | `bridge_content` | 24 h |
 | `bridge.event` | `EventReceiver.HandleEvent` for each stored event of one connection, in order. | `bridge_access` | on event |
 | `bridge.stream` | `Streamer.Stream`, held open; restarted with backoff. | `bridge_access` | always, one per connection |

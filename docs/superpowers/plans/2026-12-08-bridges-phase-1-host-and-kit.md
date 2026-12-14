@@ -23,7 +23,7 @@
 - skey for a bridged space is lowercase base32 (no padding) of `sha256(connectionID || 0x00 || key)`.
 - Record value limit 1 MiB; blob limit `spaces.MaxBlobBytes` (5 MiB).
 - Default `maxAccessStaleness` is 24 h. Default cadences: access 10 min, crawl 15 min, full crawl 24 h (only for a connector with no incremental pass), prune 24 h, watchdog 5 min, schedule tick 1 min.
-- Queues: `bridge_access` (10 workers), `bridge_content` (10 workers).
+- Queues: `bridge_access` (10 workers), `bridge_content` (10 workers), `bridge_backfill` (4 workers; full crawls only).
 - Out of scope for this phase (do not build): push (`EventReceiver`, `Subscriber`, the events endpoint, `bridge_events`; spec "Push and poll"), `k.Relations`, identity link records, the connection record lexicon, any real connector, admin UI, `bridge.listSpaces`, changing a space between atgrp and a non-atgrp policy kind (return `ErrPolicyKindChange`).
 - Run `moon run :format` and `moon run :lint-check` before each commit. Commit messages follow the repo style (`bridge: ...`, `jobs: ...`).
 
@@ -468,7 +468,7 @@ type CredentialsError struct{ Err error }     // a connector returns it when the
 type Host struct{ /* deps, registry, queue */ }
 func NewHost(deps Deps, registry *Registry, queue *jobs.Queue) *Host
 func (h *Host) RegisterWorkers()                       // jobs.AddWorker for every kind below
-func QueueOptions() []jobs.Option                      // the two queues and the schedule tick
+func QueueOptions() []jobs.Option                      // the three queues and the schedule tick
 func (h *Host) CreateConnection(ctx, group syntax.DID, source, name string, creds any, config any) (Connection, error) // encrypts creds
 func (h *Host) RemoveConnection(ctx, id ConnectionID) error   // disables, enqueues teardown
 func (h *Host) Suspend(ctx, id ConnectionID, reason string) error
@@ -485,20 +485,22 @@ Job kinds (River `Kind()` strings) and queues:
 | `bridge_access` | `bridge_access` | connection | `SyncAccess`; on success set `AccessSyncedAt` and `LastAccessAt`, and `Resume` if the suspend reason was staleness. |
 | `bridge_identity` | `bridge_access` | connection + principal | `IdentityChanged`. |
 | `bridge_crawl` | `bridge_content` | connection | `CrawlChanges`. On `ErrCursorExpired`, insert `bridge_full` and complete. Skipped for a connector that is not an `IncrementalCrawler`. |
-| `bridge_full` | `bridge_content` | connection | `CrawlAll` inside `BeginGeneration`. Priority 4. On success with `!k.Partial()`: delete every `Stale` item's record, set `LastFullAt` and `FullMappingVersion`. Inserted by `Enable`, by the schedule when `MappingVersion() > FullMappingVersion`, when the connection was suspended longer than 7 days, and every `FullEvery` (24 h) for a connector that is not an `IncrementalCrawler`. |
+| `bridge_full` | `bridge_backfill` | connection | `CrawlAll` inside `BeginGeneration`, with a 10-minute slice deadline on the kit's context: when it passes, the connector returns at its next checkpoint (`k.SliceDone()` reports true), the generation stays open, and the worker re-inserts `bridge_full` and completes. On success with `!k.Partial()`: delete every `Stale` item's record, set `LastFullAt` and `FullMappingVersion`. Inserted by `Enable`, by the schedule when `MappingVersion() > FullMappingVersion`, when the connection was suspended longer than 7 days, and every `FullEvery` (24 h) for a connector that is not an `IncrementalCrawler`. |
 | `bridge_prune` | `bridge_content` | connection | `Prune`. |
 | `bridge_watchdog` | `bridge_access` | kind | Suspend connections with `AccessSyncedAt` older than 24 h (reason `stale`); for each group with connections, call `RevokeMemberGrants` for every grantee who is no longer a member. Inserted by the schedule tick every 5 min. |
 | `bridge_teardown` | `bridge_content` | connection | Delete every space and role in the ledger, then `DeleteConnectionRows`. |
 
 Worker rules:
 - **Per-connection lock.** Before calling a connector, set `LockedUntil = now + 5 min` with a conditional update (`WHERE locked_until IS NULL OR locked_until < now`); if no row changed, `river.JobSnooze(30s)`. Extend it every minute while running; clear it on return. Use this one mechanism on both dialects.
-- **Access first.** A content job snoozes 30 s if a `bridge_access` job for its connection is available or running.
+- **Access first.** A content or backfill job snoozes 30 s if a `bridge_access` job for its connection is available or running.
+- **Backfill yields.** `bridge_full` takes the same per-connection lock as `bridge_crawl`, so the two never overlap; between slices a due `bridge_crawl` runs.
 - **Fence.** The job's `Fence.Check` fails with `ErrFenced` unless, in the given transaction, the connection row exists and is enabled, and its `LockedUntil` is still the value this worker set.
 - **Deadline.** The kit's deadline is job start + 30 min for access, + 2 h for content.
 - `SnoozeError` → `river.JobSnooze`. `CredentialsError` → `Host.Suspend(id, "credentials")` and `river.JobCancel`. `ConfigError` → `Host.Suspend(id, reason)` with the remedy stored, and `river.JobCancel`. Any other error → returned (River retries, max 5 attempts).
 - A connector lacking the interface a job needs → the job completes as a no-op.
 
 - [ ] **Step 1: Write failing tests** with a stub connector that records calls, run on SQLite and Postgres:
+  - `TestFullCrawlRunsInSlices`: a fake full crawl that needs three slices finishes after three `bridge_full` runs on `bridge_backfill`; the generation sweep happens only after the last; a `bridge_crawl` due meanwhile runs between slices.
   - `TestScheduleInsertsDueJobs`: a connection with `LastAccessAt` 11 min ago and `LastCrawlAt` 1 min ago gets a `bridge_access` job and no `bridge_crawl` job.
   - `TestAccessJobStampsAndResumes`: connection suspended with reason `stale`; after a successful access job, `Suspended == false` and `AccessSyncedAt` is set.
   - `TestAccessJobDoesNotResumeCredentialSuspension`.
