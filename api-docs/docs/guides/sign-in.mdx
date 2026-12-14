@@ -95,7 +95,31 @@ const res = await session.fetchHandler("/xrpc/com.atproto.space.listSpaces");
 const { spaces } = await res.json();
 ```
 
+This works for members whose identity Habitat hosts. If a member signs in with an
+account hosted elsewhere, such as Bluesky, sign-in proves their DID, but
+`fetchHandler` calls their own PDS instead of Habitat. Read and write org data
+with the [org session](./get-app-approved.mdx) in that case.
+
 The [HTTP reference](/docs/api) lists every endpoint.
+
+### Local development
+
+Habitat can't fetch client metadata from your machine, so use AT Protocol's
+[localhost client ID](https://atproto.com/specs/oauth#localhost-client-development),
+which carries the redirect URI and scopes itself:
+
+```ts
+import { buildAtprotoLoopbackClientId } from "@atproto/oauth-client";
+
+const client_id = buildAtprotoLoopbackClientId({
+  redirect_uris: ["http://127.0.0.1:8787/oauth/callback"],
+  scope: "atproto",
+});
+```
+
+Use `127.0.0.1`, not `localhost`, in the redirect URI. Any program on a computer can
+use a localhost client ID, so only approve one on a test org. Changing the scopes
+changes the client ID, so an admin has to approve it again.
 
 ### Signing in from a backend
 
@@ -116,7 +140,8 @@ import (
 
 dir := apidir.NewAPIDirectory("https://pear.habitat.network")
 ident, err := dir.LookupHandle(ctx, syntax.Handle("alice.bsky.social"))
-// ident.PDSEndpoint() == "https://pear.habitat.network"
+// ident.PDSEndpoint() is Habitat for identities it hosts, and the account's own
+// PDS otherwise.
 ```
 
 ## Any language
@@ -128,7 +153,8 @@ curl "https://pear.habitat.network/xrpc/com.atproto.identity.resolveIdentity?ide
 ```
 
 The response contains the `did`, `handle`, and `didDoc`, with
-`#atproto_pds` pointing at Habitat.
+`#atproto_pds` pointing at the server that hosts the account: Habitat for
+identities it hosts, and the account's own PDS for others, like this one.
 
 ## Trust
 

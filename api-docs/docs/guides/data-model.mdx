@@ -125,11 +125,18 @@ determines the scopes you ask for:
 
 ```
 space:*?authority=*&action=read
-space:com.example.notes.notebook?authority=*&action=create&action=read&action=update&action=delete&manage=create
+space:com.example.notes.notebook?authority=*&collection=com.example.notes.note&action=create&action=read&action=update&action=delete&manage=create
 ```
 
 The first scope lets the app read every space the user can read. The second
-lets it create notebooks and write records in them. Ask only for what you use:
+lets it create notebooks (`manage=create`) and write notes in them.
+
+Write access is granted per collection. Add a `collection` for every record type
+your app writes. If you leave it out, the scope covers only the collections in the
+space type's published declaration, and writing anything else fails with
+`403 NotAuthorized: insufficient scope for <collection>`.
+
+Ask only for what you use:
 admins approve the whole list for their org.
 
 ## Checklist
