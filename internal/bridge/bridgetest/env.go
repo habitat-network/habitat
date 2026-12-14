@@ -162,6 +162,7 @@ func NewEnv(t *testing.T) *Env {
 			Resolver:  bridge.NewEmailDomainResolver(emails),
 			Blobs:     spaces_testutil.NewTestBlobStore(t),
 			SecretKey: encrypt.TestKey,
+			Relations: permStore,
 		},
 		MemberManager: memberManager,
 		Admin:         "did:plc:admin",

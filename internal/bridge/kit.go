@@ -75,6 +75,18 @@ type Deps struct {
 	// indexer keeps its own copy of each space's readers and recomputes it
 	// only when told. Nil tells nobody.
 	ReadersChanged ReadersNotifier
+	// Relations lists the relationship tuples of a space, so the watchdog can
+	// find tuples no grant in the ledger accounts for. perms.Store
+	// implements it. Nil skips that reconciliation.
+	Relations Relations
+}
+
+// Relations lists who holds a relationship role on a space, as OpenFGA has
+// it. perms.Store implements it.
+type Relations interface {
+	ListUserSubjects(
+		ctx context.Context, space habitat_syntax.SpaceURI, role habitat_syntax.SpaceRole,
+	) ([]syntax.DID, error)
 }
 
 // ReadersNotifier is told that who may read space changed.

@@ -64,6 +64,9 @@ type Host struct {
 	sliceLength time.Duration
 	lockFor     time.Duration
 	extendEvery time.Duration
+	// reconcileSpaces and reconcileRemovals bound one watchdog tick's tuple
+	// reconciliation per connection: see [Host.reconcileTuples].
+	reconcileSpaces, reconcileRemovals int
 }
 
 // HostOption configures a [Host].
@@ -93,6 +96,9 @@ func NewHost(deps Deps, registry *Registry, queue *jobs.Queue, opts ...HostOptio
 		sliceLength: sliceLength,
 		lockFor:     lockFor,
 		extendEvery: lockExtendEvery,
+
+		reconcileSpaces:   reconcileSpaces,
+		reconcileRemovals: reconcileRemovals,
 	}
 	for _, opt := range opts {
 		opt(h)

@@ -10,3 +10,12 @@ func WithLockTiming(lockFor, extendEvery time.Duration) HostOption {
 		h.extendEvery = extendEvery
 	}
 }
+
+// WithReconcileBatch sets how many spaces of a connection one watchdog tick
+// reconciles, and how many orphaned grants it removes at most.
+func WithReconcileBatch(spaces, removals int) HostOption {
+	return func(h *Host) {
+		h.reconcileSpaces = spaces
+		h.reconcileRemovals = removals
+	}
+}

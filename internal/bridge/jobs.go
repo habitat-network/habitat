@@ -785,6 +785,9 @@ func (WatchdogArgs) work(ctx context.Context, h *Host) error {
 		if err := h.suspendIfStale(ctx, conn, now); err != nil {
 			errs = append(errs, err)
 		}
+		if err := h.reconcileTuples(ctx, conn); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	for _, group := range groups {
 		if err := h.revokeFormerMembers(ctx, group); err != nil {

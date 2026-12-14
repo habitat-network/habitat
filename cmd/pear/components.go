@@ -391,6 +391,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		Resolver:  bridge.NewEmailDomainResolver(emailDomainStore),
 		Blobs:     blobStore,
 		SecretKey: credKey,
+		Relations: permStore,
 	}
 	if searchIndexer != nil {
 		bridgeDeps.ReadersChanged = searchIndexer
