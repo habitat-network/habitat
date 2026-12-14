@@ -11,9 +11,8 @@ import (
 )
 
 // EmailDirectory resolves identities through a base directory and, when an
-// EmailResolver is configured, also resolves work emails in place of a handle
-// (minting an identity on first sight). Identities are returned exactly as the
-// base directory resolves them.
+// EmailResolver is configured, also resolves emails in place of a handle.
+// Identities are returned exactly as the base directory resolves them.
 type EmailDirectory struct {
 	identity.Directory
 	emailResolver *EmailResolver
@@ -28,18 +27,17 @@ func NewEmailDirectory(
 	return &dir
 }
 
-// WithEmailResolver lets the directory resolve a work email in place of a
-// handle, minting an identity on first sight (see EmailResolver). Without it,
-// email identifiers are rejected.
+// WithEmailResolver lets the directory resolve an email in place of a handle.
+// Without it, email identifiers are rejected.
 func WithEmailResolver(r *EmailResolver) utils.Opt[EmailDirectory] {
 	return func(d *EmailDirectory) {
 		d.emailResolver = r
 	}
 }
 
-// LookupEmail resolves a work email, minting an identity on first sight. It
-// returns identity.ErrInvalidHandle when no EmailResolver is configured and
-// identity.ErrDIDNotFound when the email's domain isn't mapped.
+// LookupEmail resolves an email that has an identity. It returns
+// identity.ErrInvalidHandle when no EmailResolver is configured, and what
+// EmailResolver.ResolveEmailIdentity does for an email without one.
 func (d *EmailDirectory) LookupEmail(
 	ctx context.Context,
 	email emaildomain.Email,
@@ -55,7 +53,7 @@ func (d *EmailDirectory) LookupEmail(
 // identity.ErrInvalidHandle for input that is neither, or for a valid email
 // when no EmailResolver is configured; identity.ErrHandleNotFound for an
 // at-identifier the base directory can't resolve; and identity.ErrDIDNotFound
-// for a valid email whose domain isn't mapped (surfaced from LookupEmail).
+// for a valid email without an identity (surfaced from LookupEmail).
 func (d *EmailDirectory) LookupIdentifier(
 	ctx context.Context,
 	identifier string,

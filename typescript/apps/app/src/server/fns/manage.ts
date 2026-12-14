@@ -11,7 +11,6 @@ import { Effect, Schema } from "effect";
 import * as atgrp from "internal/atgrp";
 import { BadRequest } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
-import { OAuth } from "@/server/effect/services";
 import { Xrpc } from "@/server/xrpc/client";
 import {
   groupAccess,
@@ -29,6 +28,7 @@ import {
   roster,
   type MemberView,
 } from "@/server/group/profile";
+import { resolveInvitee } from "@/server/group/invitee";
 import { groupRepo, writeInvite } from "@/server/group/writes";
 
 // Managing a group: its roster and invites, its roles and what they're
@@ -102,7 +102,7 @@ const listInvitedInboxes = Effect.fn("listInvitedInboxes")(function* (
   return spaces.map((s): string => SpaceRef.parse(s.space).spaceDid);
 });
 
-// inviteMember invites someone, by handle or DID: it writes an
+// inviteMember invites someone, by handle, DID or email: it writes an
 // org.atgrp.invite into the invitee's inbox as the group. An invite carries
 // no roles: the group admits with its default roles, and managers assign
 // others after. Inviting someone with a pending invite leaves that one as
@@ -112,12 +112,7 @@ export const inviteMember = createServerFn({ method: "POST" })
   .handler(
     orgFn("members.invite", function* ({ did, org }, input) {
       yield* requireCan(did, org, "invite");
-      const oauth = yield* OAuth;
-      const who = input.invitee.trim().replace(/^@/, "");
-      const { did: invitee } = yield* Effect.tryPromise({
-        try: () => oauth.identityResolver.resolve(who),
-        catch: () => new BadRequest({ message: `Couldn't find ${who}` }),
-      });
+      const invitee = yield* resolveInvitee(org, input.invitee);
       const [memberships, invited] = yield* Effect.all(
         [roster(did, org), listInvitedInboxes(org)],
         { concurrency: "unbounded" },

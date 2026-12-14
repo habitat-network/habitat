@@ -72,9 +72,22 @@ type loginHop struct {
 	ProviderStateKey string     `json:"p"`
 	Subject          syntax.DID `json:"s"`
 	GroupAuthorizer  syntax.DID `json:"a,omitempty"`
+	// Email is set if the person signing in was named by their email. Without
+	// a Subject it has no identity yet, and gets one by signing in.
+	Email emaildomain.Email `json:"e,omitempty"`
 	// Create is the group a prompt=create login creates once GroupAuthorizer,
 	// its creator, has signed in.
 	Create *pendingGroup `json:"c,omitempty"`
+}
+
+// account is who the provider was asked to sign in: the group's authorizer for
+// a group, else the subject.
+func (h loginHop) account() login.Account {
+	did := h.Subject
+	if h.GroupAuthorizer != "" {
+		did = h.GroupAuthorizer
+	}
+	return login.Account{DID: did, Email: h.Email}
 }
 
 // saveLoginHop binds the provider's state to the outer request, its subject,
@@ -100,7 +113,7 @@ func saveLoginHop(
 func takeLoginHop(session *sessions.Session, state string) (loginHop, bool) {
 	hops := loadLoginHops(session)
 	hop, ok := hops[state]
-	if state == "" || !ok || hop.Subject == "" {
+	if state == "" || !ok || hop.account() == (login.Account{}) {
 		return loginHop{}, false
 	}
 	delete(hops, state)
@@ -124,8 +137,9 @@ func loadLoginHops(session *sessions.Session) map[string]loginHop {
 	return hops
 }
 
-// EmailIdentityResolver resolves a work email typed as a login hint to the
-// identity provisioned for it (see identity.EmailResolver).
+// EmailIdentityResolver resolves an email typed as a login hint to the
+// identity provisioned for it (see identity.EmailResolver). It returns
+// emaildomain.ErrNotProvisioned for one that gets its identity by signing in.
 type EmailIdentityResolver interface {
 	ResolveEmailIdentity(ctx context.Context, email emaildomain.Email) (*identity.Identity, error)
 }
@@ -327,10 +341,33 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	did := syntax.DID(requester.GetSession().GetSubject())
+	email := o.namedEmail(r, requester)
+	if email != "" {
+		named, err := o.resolveLoginHint(ctx, string(email))
+		switch {
+		case did == "" && err != nil:
+			httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
+			return
+		case did == "" && named.DID != "":
+			if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, named.DID); err != nil {
+				o.metrics.authorizeErr(ctx, err, "update_subject")
+				httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
+				return
+			}
+			did = named.DID
+		case err != nil || named.DID != did:
+			// The request is for someone else, so the email isn't theirs to
+			// sign in with.
+			email = ""
+		default:
+			email = named.Email
+		}
+	}
 	// No login hint: sign in as whoever last signed in through pear, unless the
 	// client asked for the account prompt.
 	usingRemembered := false
-	if remembered, ok := o.loginHint.read(r); did == "" && ok && !asksForAccount(requester) {
+	if remembered, ok := o.loginHint.read(r); did == "" && email == "" && ok &&
+		!asksForAccount(requester) {
 		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, remembered.DID); err != nil {
 			o.metrics.authorizeErr(ctx, err, "update_subject")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
@@ -339,7 +376,7 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		did = remembered.DID
 		usingRemembered = true
 	}
-	if did == "" {
+	if did == "" && email == "" {
 		if err := session.Save(r, w); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_cookie")
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
@@ -368,7 +405,9 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, opensocialPath, http.StatusSeeOther)
 		return
 	}
-	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
+	redirect, state, providerStateKey, err := o.loginRouter.Authorize(
+		ctx, login.Account{DID: did, Email: email},
+	)
 	if err != nil && usingRemembered {
 		// The remembered account can't sign in anymore (e.g. it left its
 		// org): forget it and fall back to asking who the user is.
@@ -387,7 +426,7 @@ func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := saveLoginHop(session, state, loginHop{
-		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
+		RequestKey: requestKey, Subject: did, Email: email, ProviderStateKey: providerStateKey,
 	}); err != nil {
 		o.metrics.authorizeErr(ctx, err, "bind_login")
 		httpx.WriteServerError(ctx, w, err)
@@ -418,7 +457,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 			loginHint = r.URL.Query().Get("handle")
 		}
 		o.normalizeLoopbackRedirect(ctx, r.Form)
-		did, err := o.resolveLoginHint(ctx, loginHint)
+		account, err := o.resolveLoginHint(ctx, loginHint)
 		if err != nil {
 			httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
 			return nil, ""
@@ -429,7 +468,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 			return nil, ""
 		}
 		sess := newSession()
-		sess.SetSubject(did.String())
+		sess.SetSubject(account.DID.String())
 		requester.SetSession(sess)
 		// for non-par, create a fake PAR session to persist it
 		uri := requester.GetID()
@@ -443,12 +482,12 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 	}
 	requestKey, _ := cookieSession.Values[requestKeyCookie].(string)
 	if r.FormValue("disambiguation") != "" {
-		did, err := o.resolveLoginHint(ctx, r.FormValue("disambiguation"))
+		account, err := o.resolveLoginHint(ctx, r.FormValue("disambiguation"))
 		if err != nil {
 			httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
 			return nil, ""
 		}
-		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
+		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, account.DID); err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
 			return nil, ""
 		}
@@ -488,12 +527,12 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err == nil {
 		o.normalizeLoopbackRedirect(ctx, r.Form)
 	}
-	did, err := o.resolveLoginHint(ctx, r.FormValue("login_hint"))
+	account, err := o.resolveLoginHint(ctx, r.FormValue("login_hint"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
 		return
 	}
-	sess.SetSubject(did.String())
+	sess.SetSubject(account.DID.String())
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
@@ -507,27 +546,57 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	o.provider.WritePushedAuthorizeResponse(ctx, w, req, resp)
 }
 
-func (o *OAuthServer) resolveLoginHint(ctx context.Context, loginHint string) (syntax.DID, error) {
+// namedEmail returns the email this request names the person signing in by, or
+// "" if it names them some other way or not at all. What they entered on the
+// disambiguation page counts over the client's login_hint, which it can put on
+// the authorize URL as well as push.
+func (o *OAuthServer) namedEmail(
+	r *http.Request, requester fosite.AuthorizeRequester,
+) emaildomain.Email {
+	hints := []string{r.FormValue("disambiguation")}
+	if hints[0] == "" {
+		query := r.URL.Query()
+		hints = []string{
+			query.Get("login_hint"),
+			query.Get("handle"),
+			requester.GetRequestForm().Get("login_hint"),
+		}
+	}
+	for _, hint := range hints {
+		if email, err := emaildomain.ParseEmail(hint); err == nil {
+			return email
+		}
+	}
+	return ""
+}
+
+// resolveLoginHint returns who loginHint names: no one if it is empty or not an
+// identifier, and an account without a DID for an email that gets its identity
+// by signing in.
+func (o *OAuthServer) resolveLoginHint(
+	ctx context.Context, loginHint string,
+) (login.Account, error) {
 	if loginHint == "" {
-		return "", nil
+		return login.Account{}, nil
 	}
 	if atid, err := syntax.ParseAtIdentifier(loginHint); err == nil {
 		id, err := o.directory.Lookup(ctx, atid)
 		if err != nil {
-			return "", fmt.Errorf("failed to lookup handle: %w", err)
+			return login.Account{}, fmt.Errorf("failed to lookup handle: %w", err)
 		}
-		return id.DID, nil
+		return login.Account{DID: id.DID}, nil
 	}
-	// A work email resolves (minting on first sight) to the identity
-	// provisioned for it in its domain's org; see identity.EmailResolver.
 	if email, err := emaildomain.ParseEmail(loginHint); err == nil && o.emailResolver != nil {
 		id, err := o.emailResolver.ResolveEmailIdentity(ctx, email)
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve email: %w", err)
+		if errors.Is(err, emaildomain.ErrNotProvisioned) {
+			return login.Account{Email: email}, nil
 		}
-		return id.DID, nil
+		if err != nil {
+			return login.Account{}, fmt.Errorf("failed to resolve email: %w", err)
+		}
+		return login.Account{DID: id.DID, Email: email}, nil
 	}
-	return "", nil
+	return login.Account{}, nil
 }
 
 // HandleCallback processes the OAuth callback from the user's PDS.
@@ -570,21 +639,18 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	if hop.Create != nil {
 		// The creator signed in: create their group, and authorize this
 		// request as the group through them.
-		requester, ok = o.completeGroupCreate(ctx, w, r, cookie, hop)
+		requester, creator, ok := o.completeGroupCreate(ctx, w, r, cookie, hop)
 		if !ok {
 			return
 		}
 		o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, loginProof{
 			RequestKey: hop.RequestKey,
 			Subject:    syntax.DID(requester.GetSession().GetSubject()),
-			Authorizer: hop.GroupAuthorizer,
+			Authorizer: creator,
 		})
 		return
 	}
-	did := hop.Subject
-	proof := loginProof{RequestKey: hop.RequestKey, Subject: did}
-
-	isGroupAccount, err := o.isGroupAccount(ctx, did)
+	isGroupAccount, err := o.isGroupAccount(ctx, hop.Subject)
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, "check_group_account")
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group account: %w", err))
@@ -599,32 +665,62 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	if isGroupAccount {
-		loginID, _, err := o.loginRouter.Pds.Exchange(ctx, r.URL.Query(), hop.ProviderStateKey)
-		if err != nil {
-			o.metrics.callbackErr(ctx, err, "complete_login")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
-			return
-		}
-		if loginID != hop.GroupAuthorizer.String() {
-			httpx.WriteUnauthorized(ctx, w, "PDS authenticated a different account", nil)
-			return
-		}
-		proof.Authorizer = hop.GroupAuthorizer
-		if !o.requireGroupAuthorizer(ctx, w, did, proof.Authorizer) {
-			return
-		}
-	} else if err := o.loginRouter.Exchange(ctx, did, r.URL.Query(), hop.ProviderStateKey); err != nil {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
+	signedIn, err := o.loginRouter.Exchange(
+		ctx, hop.account(), r.URL.Query(), hop.ProviderStateKey,
+	)
+	if err != nil {
+		o.failLogin(ctx, w, err)
 		return
+	}
+	proof := loginProof{RequestKey: hop.RequestKey, Subject: hop.Subject}
+	if isGroupAccount {
+		proof.Authorizer = signedIn
+		if !o.requireGroupAuthorizer(ctx, w, hop.Subject, proof.Authorizer) {
+			return
+		}
 	} else {
+		if hop.Subject == "" {
+			// Signing in gave their email an identity: the request is for it.
+			requester, err = o.setSubject(ctx, hop.RequestKey, signedIn)
+			if err != nil {
+				o.metrics.callbackErr(ctx, err, "update_subject")
+				httpx.WriteServerError(ctx, w, err)
+				return
+			}
+			proof.Subject = signedIn
+		}
 		// The user just proved who they are: remember them for the next app.
 		// Skipped for opensocial org logins above, whose subject is the org,
 		// not the person (their own nested PDS login sets it for them).
-		o.loginHint.set(ctx, w, o.directory, did)
+		o.loginHint.set(ctx, w, o.directory, signedIn)
 	}
 	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
+}
+
+// setSubject points the authorization request at subject and returns it as it
+// now is.
+func (o *OAuthServer) setSubject(
+	ctx context.Context, requestKey string, subject syntax.DID,
+) (fosite.AuthorizeRequester, error) {
+	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, subject); err != nil {
+		return nil, fmt.Errorf("failed to update PAR subject: %w", err)
+	}
+	requester, err := o.storage.GetPARSession(ctx, requestKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get request: %w", err)
+	}
+	return requester, nil
+}
+
+// failLogin answers a callback whose sign-in didn't complete. Someone who
+// signed in with another account is told which one to use.
+func (o *OAuthServer) failLogin(ctx context.Context, w http.ResponseWriter, err error) {
+	o.metrics.callbackErr(ctx, err, "complete_login")
+	if errors.Is(err, login.ErrWrongAccount) {
+		httpx.WriteUnauthorized(ctx, w, err.Error(), err)
+		return
+	}
+	httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
 }
 
 // continueToConsent sends the user on to approve the request proof signed in
@@ -1108,18 +1204,18 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The client named the member signing in: that's who signs in.
-	memberID := loadSignInHint(session).DID
-	if memberID == "" {
-		memberID, err = o.resolveLoginHint(ctx, r.FormValue("handle"))
+	member := login.Account{DID: loadSignInHint(session).DID}
+	if member.DID == "" {
+		member, err = o.resolveLoginHint(ctx, r.FormValue("handle"))
 		if err != nil {
 			httpx.WriteInvalidRequest(ctx, w, "failed to resolve handle", err)
 			return
 		}
 	}
-	if !o.requireGroupAuthorizer(ctx, w, orgDID, memberID) {
+	if !o.requireGroupAuthorizer(ctx, w, orgDID, member.DID) {
 		return
 	}
-	redirectURL, state, providerStateKey, err := o.loginRouter.Pds.Authorize(ctx, memberID.String())
+	redirectURL, state, providerStateKey, err := o.loginRouter.Authorize(ctx, member)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get authorize url: %w", err))
 		return
@@ -1127,7 +1223,8 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 	if err := saveLoginHop(session, state, loginHop{
 		RequestKey:       requestKey,
 		Subject:          orgDID,
-		GroupAuthorizer:  memberID,
+		GroupAuthorizer:  member.DID,
+		Email:            member.Email,
 		ProviderStateKey: providerStateKey,
 	}); err != nil {
 		httpx.WriteServerError(ctx, w, err)

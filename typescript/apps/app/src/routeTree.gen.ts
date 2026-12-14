@@ -17,6 +17,7 @@ import { Route as MemberOrganizationsRouteImport } from './routes/_member/organi
 import { Route as ApiDownloadRouteImport } from './routes/api.download'
 import { Route as ApiGroupAvatarRouteImport } from './routes/api.group-avatar'
 import { Route as ApiUploadRouteImport } from './routes/api.upload'
+import { Route as JoinOrgRouteImport } from './routes/join.$org'
 import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
 import { Route as OauthClientMetadataDotjsonRouteImport } from './routes/oauth.client-metadata[.]json'
 import { Route as Relay7f3aSplatRouteImport } from './routes/relay-7f3a.$'
@@ -78,6 +79,11 @@ const ApiGroupAvatarRoute = ApiGroupAvatarRouteImport.update({
 const ApiUploadRoute = ApiUploadRouteImport.update({
   id: '/api/upload',
   path: '/api/upload',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const JoinOrgRoute = JoinOrgRouteImport.update({
+  id: '/join/$org',
+  path: '/join/$org',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OauthCallbackRoute = OauthCallbackRouteImport.update({
@@ -210,6 +216,7 @@ export interface FileRoutesByFullPath {
   '/api/download': typeof ApiDownloadRoute
   '/api/group-avatar': typeof ApiGroupAvatarRoute
   '/api/upload': typeof ApiUploadRoute
+  '/join/$org': typeof JoinOrgRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
   '/relay-7f3a/$': typeof Relay7f3aSplatRoute
@@ -241,6 +248,7 @@ export interface FileRoutesByTo {
   '/api/download': typeof ApiDownloadRoute
   '/api/group-avatar': typeof ApiGroupAvatarRoute
   '/api/upload': typeof ApiUploadRoute
+  '/join/$org': typeof JoinOrgRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
   '/relay-7f3a/$': typeof Relay7f3aSplatRoute
@@ -273,6 +281,7 @@ export interface FileRoutesById {
   '/api/download': typeof ApiDownloadRoute
   '/api/group-avatar': typeof ApiGroupAvatarRoute
   '/api/upload': typeof ApiUploadRoute
+  '/join/$org': typeof JoinOrgRoute
   '/oauth/callback': typeof OauthCallbackRoute
   '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
   '/relay-7f3a/$': typeof Relay7f3aSplatRoute
@@ -308,6 +317,7 @@ export interface FileRouteTypes {
     | '/api/download'
     | '/api/group-avatar'
     | '/api/upload'
+    | '/join/$org'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
     | '/relay-7f3a/$'
@@ -339,6 +349,7 @@ export interface FileRouteTypes {
     | '/api/download'
     | '/api/group-avatar'
     | '/api/upload'
+    | '/join/$org'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
     | '/relay-7f3a/$'
@@ -370,6 +381,7 @@ export interface FileRouteTypes {
     | '/api/download'
     | '/api/group-avatar'
     | '/api/upload'
+    | '/join/$org'
     | '/oauth/callback'
     | '/oauth/client-metadata.json'
     | '/relay-7f3a/$'
@@ -403,6 +415,7 @@ export interface RootRouteChildren {
   ApiDownloadRoute: typeof ApiDownloadRoute
   ApiGroupAvatarRoute: typeof ApiGroupAvatarRoute
   ApiUploadRoute: typeof ApiUploadRoute
+  JoinOrgRoute: typeof JoinOrgRoute
   OauthCallbackRoute: typeof OauthCallbackRoute
   OauthClientMetadataDotjsonRoute: typeof OauthClientMetadataDotjsonRoute
   Relay7f3aSplatRoute: typeof Relay7f3aSplatRoute
@@ -465,6 +478,13 @@ declare module '@tanstack/react-router' {
       path: '/api/upload'
       fullPath: '/api/upload'
       preLoaderRoute: typeof ApiUploadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/join/$org': {
+      id: '/join/$org'
+      path: '/join/$org'
+      fullPath: '/join/$org'
+      preLoaderRoute: typeof JoinOrgRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/oauth/callback': {
@@ -716,6 +736,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiDownloadRoute: ApiDownloadRoute,
   ApiGroupAvatarRoute: ApiGroupAvatarRoute,
   ApiUploadRoute: ApiUploadRoute,
+  JoinOrgRoute: JoinOrgRoute,
   OauthCallbackRoute: OauthCallbackRoute,
   OauthClientMetadataDotjsonRoute: OauthClientMetadataDotjsonRoute,
   Relay7f3aSplatRoute: Relay7f3aSplatRoute,

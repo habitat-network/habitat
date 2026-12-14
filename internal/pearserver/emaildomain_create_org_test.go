@@ -19,24 +19,39 @@ import (
 
 func TestServer_CreateEmailDomainOrg(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	create := func(
+	type result struct {
+		Org   syntax.DID `json:"org"`
+		Error string     `json:"error"`
+	}
+	post := func(
 		ts *pearserver_testutil.TestServer,
-		handle, domain string,
-	) (habitat.NetworkHabitatEmaildomainCreateOrgOutput, int) {
-		var out habitat.NetworkHabitatEmaildomainCreateOrgOutput
-		code := client.Procedure(
-			ts.Server.CreateEmailDomainOrg,
-			habitat.NetworkHabitatEmaildomainCreateOrgInput{Handle: handle, Domain: domain},
-			&out,
-		)
+		in habitat.NetworkHabitatEmaildomainCreateOrgInput,
+	) (result, int) {
+		var out result
+		code := client.Procedure(ts.Server.CreateEmailDomainOrg, in, &out)
 		return out, code
+	}
+	create := func(ts *pearserver_testutil.TestServer, handle, domain string) (result, int) {
+		return post(ts, habitat.NetworkHabitatEmaildomainCreateOrgInput{
+			Handle: handle, Domain: domain,
+		})
+	}
+	requireAdmin := func(t *testing.T, ts *pearserver_testutil.TestServer, org, did syntax.DID) {
+		t.Helper()
+		groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
+		membership, err := groups.GetMembership(t.Context(), org, did)
+		require.NoError(t, err)
+		require.Equal(t, []string{atgrp.AdminRole, atgrp.MemberRole}, membership.Roles)
+		confirmed, err := groups.IsConfirmedMember(t.Context(), org, did)
+		require.NoError(t, err)
+		require.True(t, confirmed)
 	}
 
 	t.Run("creates org mapped to domain with no members", func(t *testing.T) {
 		ts := newTestServer(t, alice)
 		out, code := create(ts, "acme", "ACME.com")
 		require.Equal(t, http.StatusOK, code)
-		org := syntax.DID(out.Org)
+		org := out.Org
 
 		groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
 		isGroup, err := groups.IsGroup(t.Context(), org)
@@ -115,7 +130,7 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 		}{
 			{"empty handle", "", "acme.com"},
 			{"dotted handle", "sub.acme", "acme.com"},
-			{"empty domain", "acme", ""},
+			{"neither domain nor creator email", "acme", ""},
 			{"single-label domain", "acme", "localhost"},
 			{"invalid domain", "acme", "not a domain!"},
 		}
@@ -126,5 +141,116 @@ func TestServer_CreateEmailDomainOrg(t *testing.T) {
 				require.Equal(t, http.StatusBadRequest, code)
 			})
 		}
+	})
+
+	t.Run("creator email makes an invite-only org", func(t *testing.T) {
+		ts := newTestServer(t, alice)
+		out, code := post(ts, habitat.NetworkHabitatEmaildomainCreateOrgInput{
+			Handle: "acme", CreatorEmail: " Sam@Gmail.com ",
+			DisplayName: "Acme Inc", Description: "Anvils",
+		})
+		require.Equal(t, http.StatusOK, code)
+		sam, ok, err := ts.EmailDomainStore.GetDID(t.Context(), "sam@gmail.com")
+		require.NoError(t, err)
+		require.True(t, ok)
+		requireAdmin(t, ts, out.Org, sam)
+		_, _, ok, err = ts.EmailDomainStore.LookupDomain(t.Context(), "gmail.com")
+		require.NoError(t, err)
+		require.False(t, ok)
+		about, err := atgrp.NewStore(ts.DB, ts.SpaceStore).About(t.Context(), out.Org)
+		require.NoError(t, err)
+		require.Equal(t, "Acme Inc", about.DisplayName)
+		require.Equal(t, "Anvils", about.Description)
+	})
+
+	t.Run("creator email with a domain", func(t *testing.T) {
+		ts := newTestServer(t, alice)
+		out, code := post(ts, habitat.NetworkHabitatEmaildomainCreateOrgInput{
+			Handle: "acme", CreatorEmail: "alice@acme.com", Domain: "acme.com",
+		})
+		require.Equal(t, http.StatusOK, code)
+		mapped, _, ok, err := ts.EmailDomainStore.LookupDomain(t.Context(), "acme.com")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, out.Org, mapped)
+		creator, ok, err := ts.EmailDomainStore.GetDID(t.Context(), "alice@acme.com")
+		require.NoError(t, err)
+		require.True(t, ok)
+		requireAdmin(t, ts, out.Org, creator)
+		joins, ok, err := ts.EmailDomainStore.GetOrgDID(t.Context(), creator)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, out.Org, joins)
+	})
+
+	t.Run("creator who already has an identity", func(t *testing.T) {
+		ts := newTestServer(t, alice)
+		in := habitat.NetworkHabitatEmaildomainCreateOrgInput{
+			Handle: "acme", CreatorEmail: "sam@gmail.com",
+		}
+		first, code := post(ts, in)
+		require.Equal(t, http.StatusOK, code)
+		sam, _, err := ts.EmailDomainStore.GetDID(t.Context(), "sam@gmail.com")
+		require.NoError(t, err)
+		in.Handle = "widgets"
+		second, code := post(ts, in)
+		require.Equal(t, http.StatusOK, code)
+		again, _, err := ts.EmailDomainStore.GetDID(t.Context(), "sam@gmail.com")
+		require.NoError(t, err)
+		require.Equal(t, sam, again)
+		requireAdmin(t, ts, first.Org, sam)
+		requireAdmin(t, ts, second.Org, sam)
+	})
+
+	t.Run("refuses public domains", func(t *testing.T) {
+		ts := newTestServer(t, alice)
+		for _, creator := range []string{"", "sam@gmail.com"} {
+			out, code := post(ts, habitat.NetworkHabitatEmaildomainCreateOrgInput{
+				Handle: "acme", Domain: "Gmail.com", CreatorEmail: creator,
+			})
+			require.Equal(t, http.StatusBadRequest, code)
+			require.Equal(t, "PublicDomain", out.Error)
+		}
+		_, code := create(ts, "acme", "acme.com")
+		require.Equal(t, http.StatusOK, code)
+	})
+
+	t.Run("refuses a bad creator email", func(t *testing.T) {
+		out, code := post(
+			newTestServer(t, alice),
+			habitat.NetworkHabitatEmaildomainCreateOrgInput{
+				Handle: "acme", CreatorEmail: "not an email",
+			},
+		)
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, "InvalidEmail", out.Error)
+	})
+
+	// Otherwise anyone could be admin of an org that a company's staff join
+	// just by signing in.
+	t.Run("refuses a domain other than the creator's", func(t *testing.T) {
+		ts := newTestServer(t, alice)
+		out, code := post(ts, habitat.NetworkHabitatEmaildomainCreateOrgInput{
+			Handle: "acme", CreatorEmail: "mallory@gmail.com", Domain: "acme.com",
+		})
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, "InvalidRequest", out.Error)
+		_, _, ok, err := ts.EmailDomainStore.LookupDomain(t.Context(), "acme.com")
+		require.NoError(t, err)
+		require.False(t, ok)
+	})
+
+	t.Run("a taken handle leaves nothing behind", func(t *testing.T) {
+		ts := newTestServer(t, alice)
+		_, code := create(ts, "acme", "acme.com")
+		require.Equal(t, http.StatusOK, code)
+		out, code := post(ts, habitat.NetworkHabitatEmaildomainCreateOrgInput{
+			Handle: "acme", CreatorEmail: "new@gmail.com",
+		})
+		require.Equal(t, http.StatusConflict, code)
+		require.Equal(t, "HandleTaken", out.Error)
+		_, ok, err := ts.EmailDomainStore.GetDID(t.Context(), "new@gmail.com")
+		require.NoError(t, err)
+		require.False(t, ok)
 	})
 }

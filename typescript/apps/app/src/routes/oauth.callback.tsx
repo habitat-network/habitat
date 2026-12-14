@@ -1,6 +1,7 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { z } from "zod";
-import { completeOAuth, type OAuthRedirect } from "@/server/fns/auth";
+import { completeOAuth } from "@/server/fns/auth";
+import type { OAuthRedirect } from "@/server/oauth";
 
 // pear redirects here at the end of the OAuth flow with the usual
 // code/state/iss query, for a member signing in and for an admin connecting

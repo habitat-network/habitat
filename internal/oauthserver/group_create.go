@@ -17,6 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/login"
 )
 
 // GroupCreator creates Atmosphere Groups, for prompt=create.
@@ -199,10 +200,10 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 		sendBackToCreateGroup(w, r, session, form)
 		return
 	}
-	creator := hint.DID
+	creator := login.Account{DID: hint.DID}
 	if !hint.Fixed {
 		creator, err = o.resolveLoginHint(ctx, form.Creator)
-		if err != nil || creator == "" {
+		if err != nil || creator == (login.Account{}) {
 			form.Error = &formError{
 				Field:   "creator",
 				Message: "We couldn't find that account. Check your handle and try again.",
@@ -213,7 +214,7 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 	}
 	// Until the group exists the request is the creator's, which also binds
 	// the creator's sign-in to it.
-	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, creator); err != nil {
+	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, creator.DID); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
 		return
 	}
@@ -224,8 +225,9 @@ func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := saveLoginHop(session, state, loginHop{
 		RequestKey:       requestKey,
-		Subject:          creator,
-		GroupAuthorizer:  creator,
+		Subject:          creator.DID,
+		GroupAuthorizer:  creator.DID,
+		Email:            creator.Email,
 		ProviderStateKey: providerStateKey,
 		Create:           &form.Group,
 	}); err != nil {
@@ -290,7 +292,7 @@ func saveSignInHint(session *sessions.Session, hint signInHint) error {
 // sign-in the pushed hint is the group itself, so only a login_hint on the
 // URL that names someone else is the member's. Without one, it is whoever
 // last signed in through pear, which they can change. Only a handle or DID
-// is taken, never a work email, which would provision an identity. It is a
+// is taken, never an email, which the page has no need to show. It is a
 // prefill and nothing more: the person still signs in as themselves.
 func (o *OAuthServer) signInHintFor(
 	r *http.Request, requester fosite.AuthorizeRequester, group syntax.DID,
@@ -339,8 +341,8 @@ func validGroupHandle(handle string) bool {
 
 // completeGroupCreate finishes the creator's sign-in for a prompt=create
 // login, creates the group with them as its admin, and points the
-// authorization request at the new group. It returns the updated request,
-// or false once it has written a response: an error, or, when the handle
+// authorization request at the new group. It returns the updated request
+// and the creator, or false once it has written a response: an error, or, when the handle
 // was taken while the creator was signing in, the create-group page again.
 func (o *OAuthServer) completeGroupCreate(
 	ctx context.Context,
@@ -348,13 +350,13 @@ func (o *OAuthServer) completeGroupCreate(
 	r *http.Request,
 	cookie *sessions.Session,
 	hop loginHop,
-) (fosite.AuthorizeRequester, bool) {
-	creator := hop.GroupAuthorizer
-	err := o.loginRouter.Exchange(ctx, creator, r.URL.Query(), hop.ProviderStateKey)
+) (fosite.AuthorizeRequester, syntax.DID, bool) {
+	creator, err := o.loginRouter.Exchange(
+		ctx, hop.account(), r.URL.Query(), hop.ProviderStateKey,
+	)
 	if err != nil {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
-		return nil, false
+		o.failLogin(ctx, w, err)
+		return nil, "", false
 	}
 	o.loginHint.set(ctx, w, o.directory, creator)
 	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
@@ -374,26 +376,22 @@ func (o *OAuthServer) completeGroupCreate(
 	switch {
 	case errors.Is(err, hive.ErrNotCreated):
 		sendBack(errHandleTaken)
-		return nil, false
+		return nil, "", false
 	case errors.Is(err, identity.ErrInvalidHandle):
 		sendBack(errHandleInvalid)
-		return nil, false
+		return nil, "", false
 	case errors.Is(err, atgrp.ErrInvalidRecord):
 		sendBack(&formError{Message: "pear couldn't create the group: " + err.Error()})
-		return nil, false
+		return nil, "", false
 	case err != nil:
 		httpx.WriteServerError(ctx, w, fmt.Errorf("create group: %w", err))
-		return nil, false
+		return nil, "", false
 	}
 	delete(cookie.Values, createGroupFormCookie)
-	if err := o.storage.UpdatePARSessionSubject(ctx, hop.RequestKey, group); err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
-		return nil, false
-	}
-	requester, err := o.storage.GetPARSession(ctx, hop.RequestKey)
+	requester, err := o.setSubject(ctx, hop.RequestKey, group)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get request: %w", err))
-		return nil, false
+		httpx.WriteServerError(ctx, w, err)
+		return nil, "", false
 	}
-	return requester, true
+	return requester, creator, true
 }

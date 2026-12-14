@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/emaildomain"
@@ -23,14 +24,14 @@ const (
 	mintAttempts = 5
 )
 
-// EmailResolver resolves a work email to the habitat identity provisioned
-// for it, minting one on first sight (see
-// emaildomain.Store.CreateDomainMapping). Minting only reserves a DID and
-// records the email->DID mapping; it does NOT add the identity to the org.
-// That only happens once the user actually completes sign-in with that
-// email (see login.Router.Exchange) — otherwise resolving a mistyped or
-// unowned email (e.g. while an OAuth client is merely rendering a login
-// screen) would silently enroll a ghost member.
+// EmailResolver resolves an email to the habitat identity provisioned for it.
+// Anyone may look an email up, so a lookup never mints one. An email gets an
+// identity when it is invited or creates an org (see Provision), or, if its
+// domain is mapped to an org (see emaildomain.Store.CreateDomainMapping), when
+// its owner first signs in (see ProvisionSignedIn).
+//
+// Minting only reserves a DID and records the email->DID mapping; it does NOT
+// add the identity to an org, which login.Router.Exchange does.
 type EmailResolver struct {
 	db         *gorm.DB
 	emailStore *emaildomain.Store
@@ -45,12 +46,59 @@ func NewEmailResolver(
 	return &EmailResolver{db: db, emailStore: emailStore, hive: h}
 }
 
-// ResolveEmailIdentity returns the identity provisioned for email, minting
-// one if email's domain is mapped to an org and email hasn't been seen
-// before. It returns identity.ErrDIDNotFound if the domain isn't mapped.
-// Minting alone does not add the identity to the org; see EmailResolver's
-// doc comment.
+// WithTx returns a copy of the resolver whose operations run on tx.
+func (r *EmailResolver) WithTx(tx *gorm.DB) *EmailResolver {
+	return &EmailResolver{
+		db: tx, emailStore: r.emailStore.WithTx(tx), hive: r.hive.WithTx(tx),
+	}
+}
+
+// Provision returns the identity provisioned for email, minting one if it has
+// none. The caller has decided that email should have an identity: it is being
+// invited, or is creating an org. An email at a mapped domain is provisioned as
+// looking it up would; any other is named under the org under, and belongs to
+// no org until it is admitted to one.
+func (r *EmailResolver) Provision(
+	ctx context.Context,
+	email emaildomain.Email,
+	under syntax.DID,
+) (*identity.Identity, error) {
+	if _, _, mapped, err := r.emailStore.LookupDomain(ctx, email.Domain()); err != nil {
+		return nil, fmt.Errorf("lookup email domain: %w", err)
+	} else if mapped {
+		return r.ProvisionSignedIn(ctx, email)
+	}
+	if ident, ok, err := r.lookupProvisioned(ctx, email); err != nil || ok {
+		return ident, err
+	}
+	return r.mint(ctx, email, under, "")
+}
+
+// ResolveEmailIdentity returns the identity provisioned for email. If it has
+// none, it returns emaildomain.ErrNotProvisioned when email's domain is mapped to an
+// org, and identity.ErrDIDNotFound otherwise.
 func (r *EmailResolver) ResolveEmailIdentity(
+	ctx context.Context,
+	email emaildomain.Email,
+) (*identity.Identity, error) {
+	if ident, ok, err := r.lookupProvisioned(ctx, email); err != nil || ok {
+		return ident, err
+	}
+	_, _, mapped, err := r.emailStore.LookupDomain(ctx, email.Domain())
+	if err != nil {
+		return nil, fmt.Errorf("lookup email domain: %w", err)
+	}
+	if !mapped {
+		return nil, identity.ErrDIDNotFound
+	}
+	return nil, emaildomain.ErrNotProvisioned
+}
+
+// ProvisionSignedIn returns the identity provisioned for email, minting one if
+// it has none and its domain is mapped to an org. The caller has checked that
+// email belongs to whoever is asking, by signing them in. It returns
+// identity.ErrDIDNotFound for an email without either.
+func (r *EmailResolver) ProvisionSignedIn(
 	ctx context.Context,
 	email emaildomain.Email,
 ) (*identity.Identity, error) {
@@ -64,7 +112,17 @@ func (r *EmailResolver) ResolveEmailIdentity(
 	if !ok {
 		return nil, identity.ErrDIDNotFound
 	}
-	orgIdent, err := r.hive.LookupDID(ctx, orgDID)
+	return r.mint(ctx, email, orgDID, orgDID)
+}
+
+// mint mints an identity for email named under the org under, and records it
+// as joining the org joins at sign-in, or none if joins is empty.
+func (r *EmailResolver) mint(
+	ctx context.Context,
+	email emaildomain.Email,
+	under, joins syntax.DID,
+) (*identity.Identity, error) {
+	orgIdent, err := r.hive.LookupDID(ctx, under)
 	if err != nil {
 		return nil, fmt.Errorf("lookup org identity: %w", err)
 	}
@@ -78,7 +136,7 @@ func (r *EmailResolver) ResolveEmailIdentity(
 		if err != nil {
 			return err
 		}
-		if err := r.emailStore.WithTx(tx).Provision(ctx, email, orgDID, ident.DID); err != nil {
+		if err := r.emailStore.WithTx(tx).Provision(ctx, email, joins, ident.DID); err != nil {
 			return err
 		}
 		minted = ident

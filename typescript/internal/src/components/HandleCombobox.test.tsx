@@ -120,6 +120,23 @@ describe("HandleCombobox", () => {
     expect(screen.queryByText("Alice")).toBeNull();
   });
 
+  it("never searches for an email", async () => {
+    render(<Harness />);
+    type("sam@gmail.com");
+    // Longer than the debounce, after which a handle would be searched for.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(searches).toEqual([]);
+    expect(resolves).toEqual([]);
+    expect(screen.queryByText(/No matching accounts/)).toBeNull();
+    expect(screen.queryByLabelText("Searching")).toBeNull();
+  });
+
+  it("still searches for a handle typed with its @", async () => {
+    render(<Harness />);
+    type("@alice");
+    await waitFor(() => expect(searches).toEqual(["@alice"]));
+  });
+
   it("shows an error when the typeahead fails, and keeps the input", async () => {
     server.use(
       http.get(TYPEAHEAD, () => HttpResponse.json({}, { status: 500 })),

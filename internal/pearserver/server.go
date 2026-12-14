@@ -17,6 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
+	habitat_identity "github.com/habitat-network/habitat/internal/identity"
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/notify"
@@ -99,6 +100,9 @@ type PearServer struct {
 	// emailDomainStore maps email domains to orgs for email-based sign-in.
 	emailDomainStore *emaildomain.Store
 
+	// emailResolver provisions identities for invited emails and orgs' creators.
+	emailResolver *habitat_identity.EmailResolver
+
 	// searcher answers searchRecords.
 	searcher *search.Searcher
 
@@ -142,6 +146,7 @@ func New(app *pearapp.App) *PearServer {
 		llmStore:              app.LLMStore,
 		pdsForwarding:         app.PDSForwarding,
 		emailDomainStore:      app.EmailDomainStore,
+		emailResolver:         app.EmailResolver,
 		searcher:              app.Searcher,
 		searchConfig:          app.SearchConfig,
 		bskyAppView:           app.BskyAppView,

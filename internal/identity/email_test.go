@@ -75,7 +75,7 @@ func (f emailFixture) memberships(t *testing.T) int {
 // never becomes a ghost member.
 func TestEmailResolverMintsWithoutOrgMembership(t *testing.T) {
 	f := newEmailFixture(t)
-	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
+	ident, err := f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
 	require.Equal(t, syntax.Handle("alice.acme.example.com"), ident.Handle)
 
@@ -96,9 +96,9 @@ func TestEmailResolverMintsWithoutOrgMembership(t *testing.T) {
 
 func TestEmailResolverDistinctEmailsGetDistinctIdentities(t *testing.T) {
 	f := newEmailFixture(t)
-	alice, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
+	alice, err := f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
-	bob, err := f.resolver.ResolveEmailIdentity(t.Context(), "bob@acme.com")
+	bob, err := f.resolver.ProvisionSignedIn(t.Context(), "bob@acme.com")
 	require.NoError(t, err)
 	require.NotEqual(t, alice.DID, bob.DID)
 	require.Equal(t, 0, f.memberships(t))
@@ -106,21 +106,41 @@ func TestEmailResolverDistinctEmailsGetDistinctIdentities(t *testing.T) {
 
 func TestEmailResolverReturningMember(t *testing.T) {
 	f := newEmailFixture(t)
-	first, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
+	first, err := f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
 
 	// Differently-cased input normalizes to the same email.
 	email, err := emaildomain.ParseEmail("Alice@ACME.com")
 	require.NoError(t, err)
-	again, err := f.resolver.ResolveEmailIdentity(t.Context(), email)
+	again, err := f.resolver.ProvisionSignedIn(t.Context(), email)
 	require.NoError(t, err)
 	require.Equal(t, first.DID, again.DID)
 	require.Equal(t, 0, f.memberships(t))
 }
 
+// Anyone can look an email up, so doing so mints nothing, even at a mapped
+// domain: that waits until someone proves the email is theirs.
+func TestEmailResolverLookupDoesNotMint(t *testing.T) {
+	f := newEmailFixture(t)
+	_, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
+	require.ErrorIs(t, err, emaildomain.ErrNotProvisioned)
+	_, ok, err := f.emailStore.GetDID(t.Context(), "alice@acme.com")
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	alice, err := f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
+	require.NoError(t, err)
+	found, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
+	require.NoError(t, err)
+	require.Equal(t, alice.DID, found.DID)
+}
+
 func TestEmailResolverUnknownDomain(t *testing.T) {
 	f := newEmailFixture(t)
 	_, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@other.com")
+	require.ErrorIs(t, err, identity.ErrDIDNotFound)
+	require.NotErrorIs(t, err, emaildomain.ErrNotProvisioned)
+	_, err = f.resolver.ProvisionSignedIn(t.Context(), "alice@other.com")
 	require.ErrorIs(t, err, identity.ErrDIDNotFound)
 	_, ok, err := f.emailStore.GetDID(t.Context(), "alice@other.com")
 	require.NoError(t, err)
@@ -129,10 +149,10 @@ func TestEmailResolverUnknownDomain(t *testing.T) {
 
 func TestEmailResolverHandleCollision(t *testing.T) {
 	f := newEmailFixture(t)
-	alice, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
+	alice, err := f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
 	// "a.lice" sanitizes to the same "alice" handle prefix.
-	other, err := f.resolver.ResolveEmailIdentity(t.Context(), "a.lice@acme.com")
+	other, err := f.resolver.ProvisionSignedIn(t.Context(), "a.lice@acme.com")
 	require.NoError(t, err)
 	require.NotEqual(t, alice.DID, other.DID)
 	require.Regexp(t, `^alice[0-9a-f]{8}\.acme\.example\.com$`, other.Handle.String())
@@ -147,7 +167,7 @@ func TestEmailResolverConcurrentSameEmail(t *testing.T) {
 	)
 	for i := range 2 {
 		wg.Go(func() {
-			results[i], errs[i] = f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
+			results[i], errs[i] = f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
 		})
 	}
 	wg.Wait()
@@ -161,6 +181,57 @@ func TestEmailResolverConcurrentSameEmail(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, results[0].DID, did)
 	require.Equal(t, 0, f.memberships(t))
+}
+
+// An invited email, or a new org's creator, gets an identity named under that
+// org without its domain being mapped, and without joining anything.
+func TestProvisionUnmappedEmail(t *testing.T) {
+	f := newEmailFixture(t)
+	sam, err := f.resolver.Provision(t.Context(), "sam@gmail.com", f.org)
+	require.NoError(t, err)
+	require.Equal(t, syntax.Handle("sam.acme.example.com"), sam.Handle)
+	_, ok, err := f.emailStore.GetOrgDID(t.Context(), sam.DID)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, 0, f.memberships(t))
+
+	again, err := f.resolver.Provision(t.Context(), "sam@gmail.com", f.org)
+	require.NoError(t, err)
+	require.Equal(t, sam.DID, again.DID)
+	// Once provisioned, a plain lookup finds it, which is how they sign in.
+	found, err := f.resolver.ResolveEmailIdentity(t.Context(), "sam@gmail.com")
+	require.NoError(t, err)
+	require.Equal(t, sam.DID, found.DID)
+}
+
+func TestProvisionMappedEmailKeepsItsDomainOrg(t *testing.T) {
+	f := newEmailFixture(t)
+	alice, err := f.resolver.Provision(
+		t.Context(), "alice@acme.com", "did:web:other.example.com",
+	)
+	require.NoError(t, err)
+	org, ok, err := f.emailStore.GetOrgDID(t.Context(), alice.DID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, f.org, org)
+}
+
+func TestProvisionConcurrentSameEmail(t *testing.T) {
+	f := newEmailFixture(t)
+	var (
+		wg      sync.WaitGroup
+		results [2]*identity.Identity
+		errs    [2]error
+	)
+	for i := range 2 {
+		wg.Go(func() {
+			results[i], errs[i] = f.resolver.Provision(t.Context(), "sam@gmail.com", f.org)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	require.Equal(t, results[0].DID, results[1].DID)
 }
 
 func emailServer(f emailFixture, opts ...func(*Server)) *Server {
@@ -179,8 +250,19 @@ func emailServer(f emailFixture, opts ...func(*Server)) *Server {
 
 func TestResolveIdentityEmail(t *testing.T) {
 	f := newEmailFixture(t)
-	var out atproto.IdentityDefs_IdentityInfo
+	var failure struct{ Error string }
 	code := httpx_testutil.NewTestXRPCClient(t).Query(
+		emailServer(f).ResolveIdentity,
+		url.Values{"identifier": []string{"alice@acme.com"}},
+		&failure,
+	)
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Equal(t, "EmailNotProvisioned", failure.Error)
+
+	_, err := f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
+	require.NoError(t, err)
+	var out atproto.IdentityDefs_IdentityInfo
+	code = httpx_testutil.NewTestXRPCClient(t).Query(
 		emailServer(f).ResolveIdentity,
 		url.Values{"identifier": []string{"alice@acme.com"}},
 		&out,
@@ -195,6 +277,8 @@ func TestResolveIdentityEmail(t *testing.T) {
 
 func TestResolveHandleEmail(t *testing.T) {
 	f := newEmailFixture(t)
+	_, err := f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
+	require.NoError(t, err)
 	var out atproto.IdentityResolveHandle_Output
 	code := httpx_testutil.NewTestXRPCClient(t).Query(
 		emailServer(f).ResolveHandle,

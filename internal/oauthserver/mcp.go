@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/login"
 	"github.com/ory/fosite"
 )
 
@@ -263,20 +264,20 @@ func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(ctx, w, "InvalidRequest", "Enter your handle.", http.StatusBadRequest)
 		return
 	}
-	did, err := o.resolveLoginHint(ctx, handle)
-	if err != nil || did == "" {
+	account, err := o.resolveLoginHint(ctx, handle)
+	if err != nil || account == (login.Account{}) {
 		httpx.WriteError(
 			ctx, w, "InvalidRequest", "Couldn't sign in with that handle. Check it and try again.",
 			http.StatusBadRequest,
 		)
 		return
 	}
-	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
+	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, account.DID); err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update request subject: %w", err))
 		return
 	}
 
-	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
+	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, account)
 	if err != nil {
 		httpx.WriteError(
 			ctx, w, "InvalidRequest", "Couldn't sign in with that handle. Check it and try again.",
@@ -285,7 +286,8 @@ func (o *OAuthServer) HandleMCPAuthorizeSubmit(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if err := saveLoginHop(session, state, loginHop{
-		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
+		RequestKey: requestKey, Subject: account.DID, Email: account.Email,
+		ProviderStateKey: providerStateKey,
 	}); err != nil {
 		httpx.WriteServerError(ctx, w, err)
 		return

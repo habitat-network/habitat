@@ -56,6 +56,9 @@ type requestRecord struct {
 	// Prompt is the client's OIDC prompt param; prompt=login/select_account
 	// stops a remembered login from skipping the account prompt.
 	Prompt string `json:"prompt,omitempty"`
+	// LoginHint is the login hint the client pushed. Subject is who it resolved
+	// to, which for an email without an identity is nobody yet.
+	LoginHint string `json:"login_hint,omitempty"`
 }
 
 // toAuthorizeRequest rebuilds the fosite.AuthorizeRequest this row was stored
@@ -85,6 +88,7 @@ func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.Authori
 				"code_challenge":        {r.CodeChallenge},
 				"code_challenge_method": {r.CodeChallengeMethod},
 				"prompt":                {r.Prompt},
+				"login_hint":            {r.LoginHint},
 			},
 			RequestedAt: time.Now().UTC(),
 		},
@@ -113,6 +117,7 @@ func requestRecordFrom(requester fosite.Requester) requestRecord {
 		ResponseType:        form.Get("response_type"),
 		ResponseMode:        form.Get("response_mode"),
 		Prompt:              form.Get("prompt"),
+		LoginHint:           form.Get("login_hint"),
 		Subject:             requester.GetSession().GetSubject(),
 	}
 }

@@ -4,8 +4,11 @@ package habitat
 
 // NetworkHabitatEmaildomainCreateOrgInput represents the input for network.habitat.emaildomain.createOrg
 type NetworkHabitatEmaildomainCreateOrgInput struct {
-	Domain string `json:"domain"`
-	Handle string `json:"handle"`
+	CreatorEmail string `json:"creatorEmail,omitempty"`
+	Description  string `json:"description,omitempty"`
+	DisplayName  string `json:"displayName,omitempty"`
+	Domain       string `json:"domain,omitempty"`
+	Handle       string `json:"handle"`
 }
 
 // NetworkHabitatEmaildomainCreateOrgOutput represents the output for network.habitat.emaildomain.createOrg

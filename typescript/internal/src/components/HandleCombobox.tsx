@@ -36,9 +36,15 @@ const actorValue = (a: Actor) => a.handle ?? a.did;
 const looksComplete = (q: string) =>
   q.startsWith("did:") || /^[^.\s]+(\.[^.\s]+)+$/.test(q);
 
+// looksLikeEmail is whether q reads as an email rather than a handle, which
+// may be typed with a leading @.
+const looksLikeEmail = (q: string) =>
+  q.indexOf("@") > 0 && !q.startsWith("did:");
+
 // HandleCombobox is a handle input that suggests accounts from bsky's
 // actor typeahead as you type. It stays a plain text field: a handle or DID
-// typed in full works without picking a suggestion.
+// typed in full works without picking a suggestion, and so does an email,
+// which is never sent to bsky.
 export function HandleCombobox({
   value,
   onValueChange,
@@ -47,6 +53,7 @@ export function HandleCombobox({
 }: HandleComboboxProps) {
   const query = value.trim();
   const debounced = useDebounce(query, DEBOUNCE_MS);
+  const isEmail = looksLikeEmail(query);
   const {
     data: suggestions = [],
     isFetching,
@@ -55,7 +62,9 @@ export function HandleCombobox({
     queryKey: ["actorSearch", debounced, identityResolverUrl],
     queryFn: ({ signal }) =>
       searchActorsTypeahead(debounced, { identityResolverUrl, signal }),
-    enabled: debounced.length > 0,
+    // debounced is checked too: it's still the email for a moment after the
+    // field stops holding one.
+    enabled: debounced.length > 0 && !isEmail && !looksLikeEmail(debounced),
     staleTime: 60 * 1000,
     retry: false,
   });
@@ -63,18 +72,18 @@ export function HandleCombobox({
   // so the list never offers accounts that don't match what's typed. An
   // account whose handle is already typed in full is left out: there's
   // nothing left to pick.
-  const pending = query.length > 0 && (query !== debounced || isFetching);
+  const pending =
+    query.length > 0 && !isEmail && (query !== debounced || isFetching);
   const items =
-    pending || isError
+    pending || isError || isEmail
       ? []
       : suggestions.filter((a) => actorValue(a) !== query);
   // The popup only opens when there's something to pick. While it's open,
   // the rest of the dialog is hidden from assistive tech and partly covered,
   // so loading, empty and error states show inline instead, and a typed
   // handle can be submitted straight away.
-  const hint = !query
-    ? null
-    : pending
+  const hint =
+    !query || isEmail || pending
       ? null
       : isError
         ? "Couldn't load suggestions. You can still type a full handle."

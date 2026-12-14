@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/emaildomain"
+	"github.com/habitat-network/habitat/internal/login"
 )
 
 // fakeEmailResolver resolves a fixed set of emails.
@@ -32,16 +33,16 @@ func TestResolveLoginHintEmail(t *testing.T) {
 		emailResolver: fakeEmailResolver{"alice@acme.com": alice},
 	}
 
-	did, err := o.resolveLoginHint(t.Context(), "Alice@acme.com")
+	account, err := o.resolveLoginHint(t.Context(), "Alice@acme.com")
 	require.NoError(t, err)
-	require.Equal(t, alice, did)
+	require.Equal(t, login.Account{DID: alice, Email: "alice@acme.com"}, account)
 
 	_, err = o.resolveLoginHint(t.Context(), "bob@other.com")
 	require.ErrorIs(t, err, identity.ErrDIDNotFound)
 
 	// Without a resolver, emails keep resolving to no subject, as before.
 	o.emailResolver = nil
-	did, err = o.resolveLoginHint(t.Context(), "alice@acme.com")
+	account, err = o.resolveLoginHint(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
-	require.Empty(t, did)
+	require.Empty(t, account)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/authn/authnhttp"
 	"github.com/habitat-network/habitat/internal/did"
+	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -225,7 +226,7 @@ func (s *Server) ResolveHandle(w http.ResponseWriter, r *http.Request) {
 	}
 	ident, err := s.directory.LookupIdentifier(ctx, handleStr)
 	if errors.Is(err, identity.ErrDIDNotFound) {
-		// an email whose domain isn't mapped reads as an unknown handle
+		// an email without an identity reads as an unknown handle
 		err = identity.ErrHandleNotFound
 	}
 	if errors.Is(err, identity.ErrHandleNotFound) {
@@ -255,6 +256,15 @@ func (s *Server) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ident, err := s.directory.LookupIdentifier(ctx, identifier)
+	if errors.Is(err, emaildomain.ErrNotProvisioned) {
+		// Told apart so a client can start this person's first sign-in, by
+		// sending them to pear with the email as the login hint.
+		httpx.WriteError(
+			ctx, w, "EmailNotProvisioned", "email has no identity until it signs in",
+			http.StatusBadRequest,
+		)
+		return
+	}
 	if errors.Is(err, identity.ErrDIDNotFound) {
 		httpx.WriteError(ctx, w, "DidNotFound", "DID not found", http.StatusBadRequest)
 		return
