@@ -156,3 +156,18 @@ func TestGateLeaveAndRejoin(t *testing.T) {
 	f.members.set(groupA, alice, true)
 	require.False(t, blocked(t, f, actor))
 }
+
+func TestGateBlocksSpaceThatIsNotActive(t *testing.T) {
+	for _, state := range []string{bridge.SpaceStateCreating, bridge.SpaceStateDeleting} {
+		t.Run(state, func(t *testing.T) {
+			f := newGateFixture(t)
+			f.members.set(groupA, alice, true)
+			require.NoError(t, f.db.Model(&bridge.Space{}).
+				Where("connection = ?", f.conn.ID).Update("state", state).Error)
+			require.True(t, blocked(t, f, spacepolicy.UserActor{DID: alice}))
+			closed, err := f.gate.Closed(t.Context(), f.space)
+			require.NoError(t, err)
+			require.True(t, closed)
+		})
+	}
+}

@@ -1,0 +1,394 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/bluesky-social/indigo/atproto/atdata"
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
+
+	habitat_api "github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+// ScopeCollection is the collection of the record describing a bridged space,
+// kept under the rkey "self" in the space.
+const ScopeCollection = syntax.NSID("network.habitat.bridge.scope")
+
+var skeyEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// SpaceKey returns the skey of the space conn creates for key: lowercase
+// base32, without padding, of sha256(conn || 0x00 || key). It never changes
+// for a scope, and two connections never share one.
+func SpaceKey(conn ConnectionID, key string) habitat_syntax.SpaceKey {
+	h := sha256.New()
+	h.Write([]byte(conn))
+	h.Write([]byte{0})
+	h.Write([]byte(key))
+	return habitat_syntax.SpaceKey(strings.ToLower(skeyEncoding.EncodeToString(h.Sum(nil))))
+}
+
+// SpaceInfo describes a scope, for the record that labels its space.
+type SpaceInfo struct {
+	// Name is the scope's name; the key is used when it is empty.
+	Name string
+	// URL is the scope's page in the source, if it has one.
+	URL string
+	// Parent is the URI of the space this one sits under, if any.
+	Parent string
+}
+
+// KitSpaces creates and manages the connection's spaces.
+type KitSpaces struct{ k *Kit }
+
+// Spaces returns the kit's spaces part.
+func (k *Kit) Spaces() *KitSpaces { return &KitSpaces{k: k} }
+
+// Create returns the space of key, creating it under the group with policy if
+// it does not exist. For a key whose space exists, policy is applied as
+// [KitSpaces.SetPolicy] would, and the space's description updated, so a job
+// retried after a crash finishes what it started.
+func (s *KitSpaces) Create(
+	ctx context.Context,
+	spaceType syntax.NSID,
+	key string,
+	policy spaces.Policy,
+	info SpaceInfo,
+) (habitat_syntax.SpaceURI, error) {
+	k := s.k
+	if !slices.Contains(k.spaceTypes, spaceType) ||
+		!habitat_syntax.IsBridgeSpaceType(spaceType) {
+		return "", fmt.Errorf("%w: %s", ErrSpaceTypeNotDeclared, spaceType)
+	}
+	policy, err := readOnly(policy)
+	if err != nil {
+		return "", err
+	}
+	if info.Name == "" {
+		info.Name = key
+	}
+	uri := habitat_syntax.ConstructSpaceURI(k.conn.Group, spaceType, SpaceKey(k.conn.ID, key))
+	err = k.write(ctx, func(tx *gorm.DB) error {
+		row, found, err := ownedSpace(ctx, tx, "connection = ? AND key = ?", k.conn.ID, key)
+		if err != nil {
+			return err
+		}
+		switch {
+		case !found:
+			row = Space{
+				Connection: k.conn.ID, Key: key, Space: uri,
+				PolicyKind: policy.Type, Name: info.Name, State: SpaceStateCreating,
+			}
+			if err := tx.Create(&row).Error; err != nil {
+				return fmt.Errorf("record space: %w", err)
+			}
+		case row.Space != uri:
+			return fmt.Errorf("key %q is already the key of space %s", key, row.Space)
+		case row.State == SpaceStateDeleting:
+			// A deletion that never finished: finish it, then start afresh.
+			if err := s.removeSpace(ctx, tx, uri); err != nil {
+				return err
+			}
+		}
+		exists, err := k.deps.Spaces.WithTx(tx).CheckSpaceExists(ctx, uri)
+		if err != nil {
+			return err
+		}
+		if exists {
+			err = s.applyPolicy(ctx, tx, uri, policy)
+		} else {
+			err = s.createSpace(ctx, tx, uri, policy)
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.putScope(ctx, tx, uri, info); err != nil {
+			return err
+		}
+		return tx.Model(&Space{}).
+			Where("connection = ? AND key = ?", k.conn.ID, key).
+			Updates(map[string]any{
+				"state": SpaceStateActive, "policy_kind": policy.Type, "name": info.Name,
+			}).Error
+	})
+	if err != nil {
+		return "", fmt.Errorf("create bridged space: %w", err)
+	}
+	return uri, nil
+}
+
+// SetPolicy replaces the policy of a space the connection created. A change
+// between two policy kinds other than org.atgrp.policy first revokes every
+// grant the old kind holds; a change to or from org.atgrp.policy is
+// [ErrPolicyKindChange].
+func (s *KitSpaces) SetPolicy(
+	ctx context.Context, space habitat_syntax.SpaceURI, policy spaces.Policy,
+) error {
+	policy, err := readOnly(policy)
+	if err != nil {
+		return err
+	}
+	k := s.k
+	err = k.write(ctx, func(tx *gorm.DB) error {
+		if _, err := s.owned(ctx, tx, space); err != nil {
+			return err
+		}
+		if err := s.applyPolicy(ctx, tx, space, policy); err != nil {
+			return err
+		}
+		return tx.Model(&Space{}).
+			Where("connection = ? AND space = ?", k.conn.ID, space).
+			Update("policy_kind", policy.Type).Error
+	})
+	if err != nil {
+		return fmt.Errorf("set bridged space policy: %w", err)
+	}
+	return nil
+}
+
+// Delete deletes a space the connection created, with its records and every
+// row the host keeps about it.
+func (s *KitSpaces) Delete(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	k := s.k
+	err := k.write(ctx, func(tx *gorm.DB) error {
+		row, err := s.owned(ctx, tx, space)
+		if err != nil {
+			return err
+		}
+		mine := tx.Where("connection = ? AND key = ?", k.conn.ID, row.Key)
+		if err := mine.Model(&Space{}).Update("state", SpaceStateDeleting).Error; err != nil {
+			return err
+		}
+		if err := s.removeSpace(ctx, tx, space); err != nil {
+			return err
+		}
+		return tx.Where("connection = ? AND key = ?", k.conn.ID, row.Key).
+			Delete(&Space{}).Error
+	})
+	if err != nil {
+		return fmt.Errorf("delete bridged space: %w", err)
+	}
+	return nil
+}
+
+// Get returns the space of key, if it was created and is active.
+func (s *KitSpaces) Get(ctx context.Context, key string) (habitat_syntax.SpaceURI, bool, error) {
+	row, found, err := ownedSpace(ctx, s.k.deps.DB,
+		"connection = ? AND key = ? AND state = ?", s.k.conn.ID, key, SpaceStateActive)
+	if err != nil || !found {
+		return "", false, err
+	}
+	return row.Space, true, nil
+}
+
+// List returns every space the connection created, in any state, by key.
+func (s *KitSpaces) List(ctx context.Context) ([]Space, error) {
+	var rows []Space
+	err := s.k.deps.DB.WithContext(ctx).
+		Where("connection = ?", s.k.conn.ID).Order("key").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list bridged spaces: %w", err)
+	}
+	return rows, nil
+}
+
+// owned returns the ledger row of space, or ErrNotOwned when the kit's
+// connection did not create it.
+func (s *KitSpaces) owned(
+	ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI,
+) (Space, error) {
+	row, found, err := ownedSpace(ctx, tx, "connection = ? AND space = ?", s.k.conn.ID, space)
+	if err != nil {
+		return Space{}, err
+	}
+	if !found {
+		return Space{}, fmt.Errorf("%w: %s", ErrNotOwned, space)
+	}
+	return row, nil
+}
+
+func ownedSpace(ctx context.Context, db *gorm.DB, query string, args ...any) (Space, bool, error) {
+	var row Space
+	err := db.WithContext(ctx).Where(query, args...).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Space{}, false, nil
+	}
+	if err != nil {
+		return Space{}, false, fmt.Errorf("get bridged space: %w", err)
+	}
+	return row, true, nil
+}
+
+// readOnly checks policy grants nobody but the group write, and marks a group
+// policy unlisted: bridged spaces stay off the group's space index.
+func readOnly(policy spaces.Policy) (spaces.Policy, error) {
+	if policy.PublicWrite {
+		return spaces.Policy{}, fmt.Errorf("%w: public write", ErrWriteGrant)
+	}
+	if policy.Type != spaces.PolicyAtgrp {
+		return policy, nil
+	}
+	for _, g := range policy.Grants {
+		if g.Write {
+			return spaces.Policy{}, fmt.Errorf("%w: role %q", ErrWriteGrant, g.Role)
+		}
+	}
+	policy.Grants = slices.Clone(policy.Grants)
+	policy.Unlisted = true
+	return policy, nil
+}
+
+// createSpace creates the space under policy: a group policy through the
+// group store, every other kind through the lifecycle.
+func (s *KitSpaces) createSpace(
+	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI, policy spaces.Policy,
+) error {
+	deps := s.k.deps
+	var err error
+	if policy.Type == spaces.PolicyAtgrp {
+		_, err = deps.Groups.WithTx(tx).
+			CreateSpace(ctx, uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey(), policy)
+	} else {
+		_, err = deps.Lifecycle.WithTx(tx).
+			Create(ctx, uri.SpaceAuthority(), uri.SpaceType(), uri.SpaceKey(), policy)
+	}
+	return err
+}
+
+// applyPolicy replaces the policy of an existing space, unless it is the
+// policy already stored.
+func (s *KitSpaces) applyPolicy(
+	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI, policy spaces.Policy,
+) error {
+	deps := s.k.deps
+	old, err := deps.Spaces.WithTx(tx).GetSpacePolicy(ctx, uri)
+	if err != nil {
+		return err
+	}
+	if (old.Type == spaces.PolicyAtgrp) != (policy.Type == spaces.PolicyAtgrp) {
+		return fmt.Errorf("%w: %s to %s", ErrPolicyKindChange, old.Type, policy.Type)
+	}
+	if samePolicy(old, policy) {
+		return nil
+	}
+	if policy.Type == spaces.PolicyAtgrp {
+		return deps.Groups.WithTx(tx).SetSpacePolicy(ctx, uri, policy)
+	}
+	if old.Type != policy.Type {
+		if err := s.revokeMemberGrants(ctx, tx, uri); err != nil {
+			return err
+		}
+	}
+	return deps.Lifecycle.WithTx(tx).SetPolicy(ctx, uri, policy)
+}
+
+// samePolicy reports whether a and b encode to the same policy object.
+func samePolicy(a, b spaces.Policy) bool {
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
+}
+
+// revokeMemberGrants takes every member the connection granted uri out of its
+// member list, with the relationship roles the list keeps, and drops their
+// grant rows.
+func (s *KitSpaces) revokeMemberGrants(
+	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI,
+) error {
+	k := s.k
+	grants := tx.Where("connection = ? AND target = ? AND kind = ?",
+		k.conn.ID, string(uri), GrantKindMember)
+	var dids []syntax.DID
+	if err := grants.Model(&Grant{}).Pluck("member", &dids).Error; err != nil {
+		return fmt.Errorf("list grants: %w", err)
+	}
+	if len(dids) == 0 {
+		return nil
+	}
+	if err := k.deps.Members(tx).RemoveMembers(ctx, uri, dids); err != nil {
+		return fmt.Errorf("revoke member grants: %w", err)
+	}
+	return tx.Where("connection = ? AND target = ? AND kind = ?",
+		k.conn.ID, string(uri), GrantKindMember).Delete(&Grant{}).Error
+}
+
+// removeSpace deletes the space, if it exists, and the grant and item rows the
+// connection keeps for it.
+func (s *KitSpaces) removeSpace(
+	ctx context.Context,
+	tx *gorm.DB,
+	uri habitat_syntax.SpaceURI,
+) error {
+	k := s.k
+	store := k.deps.Spaces.WithTx(tx)
+	exists, err := store.CheckSpaceExists(ctx, uri)
+	if err != nil {
+		return err
+	}
+	if exists {
+		policy, err := store.GetSpacePolicy(ctx, uri)
+		if err != nil {
+			return err
+		}
+		if policy.Type == spaces.PolicyAtgrp {
+			err = k.deps.Groups.WithTx(tx).DeleteSpace(ctx, uri)
+		} else {
+			err = k.deps.Lifecycle.WithTx(tx).Delete(ctx, uri)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Where("connection = ? AND target = ?", k.conn.ID, string(uri)).
+		Delete(&Grant{}).Error; err != nil {
+		return fmt.Errorf("delete grants: %w", err)
+	}
+	if err := tx.Where("connection = ? AND space = ?", k.conn.ID, uri).
+		Delete(&Item{}).Error; err != nil {
+		return fmt.Errorf("delete items: %w", err)
+	}
+	return nil
+}
+
+// putScope writes the space's description record, unless it already says
+// the same.
+func (s *KitSpaces) putScope(
+	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI, info SpaceInfo,
+) error {
+	k := s.k
+	store := k.deps.Spaces.WithTx(tx)
+	scope := habitat_api.NetworkHabitatBridgeScope{
+		Name: info.Name, Url: info.URL, Parent: info.Parent, Source: k.conn.Source,
+	}
+	raw, err := json.Marshal(scope)
+	if err != nil {
+		return err
+	}
+	want, err := atdata.UnmarshalJSON(raw)
+	if err != nil {
+		return fmt.Errorf("%w: %w", spaces.ErrInvalidRecord, err)
+	}
+	existing, err := store.GetRecord(ctx, uri, k.conn.Group, ScopeCollection, "self")
+	switch {
+	case err == nil && reflect.DeepEqual(existing.Value, want):
+		return nil
+	case err != nil && !errors.Is(err, spaces.ErrRecordNotFound):
+		return err
+	}
+	value, err := spaces.MarshalRecord(scope)
+	if err != nil {
+		return err
+	}
+	_, _, err = store.PutRecord(ctx, uri, k.conn.Group, ScopeCollection, "self", value)
+	return err
+}

@@ -191,3 +191,27 @@ func TestSyncPolicyRecordPublishesAndUnpublishes(t *testing.T) {
 	require.NoError(t, spacepolicy.SyncPolicyRecord(ctx, store, uri, cfg, false),
 		"removing a record that isn't there is not an error")
 }
+
+func TestLifecycleWithTxJoinsTheCallersTransaction(t *testing.T) {
+	db := pear_testutil.NewPearDB(t)
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	registry, err := spacepolicy.NewRegistry(
+		allowPolicy{typ: syntax.NSID(spaces.PolicyPersonalSpace)},
+	)
+	require.NoError(t, err)
+	lifecycle := spacepolicy.NewLifecycle(db, store, registry, nil)
+	ctx := t.Context()
+	errRollback := errors.New("roll back")
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		_, err := lifecycle.WithTx(tx).Create(
+			ctx, authority, "com.example.space", "s", policy(spaces.PolicyPersonalSpace))
+		require.NoError(t, err)
+		return errRollback
+	})
+	require.ErrorIs(t, err, errRollback)
+	uri := habitat_syntax.ConstructSpaceURI(authority, "com.example.space", "s")
+	exists, err := store.CheckSpaceExists(ctx, uri)
+	require.NoError(t, err)
+	require.False(t, exists, "the space is rolled back with the caller's transaction")
+}

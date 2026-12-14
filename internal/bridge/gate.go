@@ -23,7 +23,7 @@ type gate struct {
 }
 
 // NewGate returns the [spacepolicy.Gate] for bridged spaces: a kill switch for
-// suspended spaces and connections, and a members-only rule that applies
+// suspended spaces and connections and for spaces that are not active, and a members-only rule that applies
 // whatever a space's policy grants. Spaces of other types are never gated.
 func NewGate(store *Store, members Memberships) spacepolicy.Gate {
 	return &gate{store: store, members: members}
@@ -43,7 +43,7 @@ func (g *gate) Blocked(
 	if err != nil {
 		return false, err
 	}
-	if sp.Suspended || conn.Suspended {
+	if shut(sp, conn) {
 		return true, nil
 	}
 	did, ok := actor.Account()
@@ -69,5 +69,12 @@ func (g *gate) Closed(ctx context.Context, space habitat_syntax.SpaceURI) (bool,
 	if err != nil {
 		return false, err
 	}
-	return sp.Suspended || conn.Suspended, nil
+	return shut(sp, conn), nil
+}
+
+// shut reports whether the kill switch is on for sp: the space or its
+// connection is suspended, or the space is not active (still being created,
+// or being deleted).
+func shut(sp Space, conn Connection) bool {
+	return sp.Suspended || conn.Suspended || sp.State != SpaceStateActive
 }

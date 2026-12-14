@@ -1,0 +1,179 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+var (
+	// ErrFenced is returned by a kit write from a job that no longer owns its
+	// run: its connection was removed, or its job was rescued. The write
+	// changes nothing.
+	ErrFenced = errors.New("bridge job no longer owns this run")
+	// ErrNotOwned is returned for a space, role or grant the kit's connection
+	// did not create.
+	ErrNotOwned = errors.New("not owned by this connection")
+	// ErrSpaceTypeNotDeclared is returned for creating a space of a type the
+	// connector did not declare, or that is not a bridge space type.
+	ErrSpaceTypeNotDeclared = errors.New("space type not declared by the connector")
+	// ErrPolicyKindChange is returned for moving a space between
+	// org.atgrp.policy and any other policy kind.
+	ErrPolicyKindChange = errors.New(
+		"cannot change a bridged space between atgrp and another policy kind",
+	)
+	// ErrWriteGrant is returned for a policy that would let anyone but the
+	// group write: the kit grants read only.
+	ErrWriteGrant = errors.New("bridged spaces grant read only")
+	// ErrNoCredentials is returned by [KitCredentials.Get] for a connection
+	// with no stored credentials.
+	ErrNoCredentials = errors.New("connection has no credentials")
+)
+
+// Fence is a job's claim on its run. Every kit write checks it first, inside
+// the write's own transaction.
+type Fence interface {
+	// Check returns ErrFenced when the job no longer owns the run.
+	Check(ctx context.Context, tx *gorm.DB) error
+}
+
+// Deps is what a kit is built over: the host's own stores.
+type Deps struct {
+	DB        *gorm.DB
+	Store     *Store
+	Spaces    *spaces.Store
+	Lifecycle *spacepolicy.Lifecycle
+	Groups    *atgrp.Store
+	// Members returns memberspace's member lists with their writes joined to
+	// tx: in pear, manager.Manager.WithTx. It is a function, not the manager,
+	// because this package cannot import the manager: cmd/pear/migrations
+	// imports this package for its models, and perms' own tests import
+	// cmd/pear/migrations, so bridge -> manager -> perms would be a cycle.
+	Members  func(tx *gorm.DB) MemberLists
+	Resolver Resolver
+	Blobs    spaces.BlobStore
+	// SecretKey encrypts connection credentials at rest with
+	// [encrypt.EncryptCBOR]: 32 bytes, pear's credential key.
+	SecretKey []byte
+}
+
+// MemberLists is the part of memberspace's manager the kit uses.
+// The memberspace manager (spacepolicy/memberspace/manager) implements it.
+type MemberLists interface {
+	// RemoveMembers takes each DID out of the space's member list, with the
+	// relationship roles the list keeps.
+	RemoveMembers(ctx context.Context, uri habitat_syntax.SpaceURI, dids []syntax.DID) error
+}
+
+// Kit is the toolkit a connector is handed for one job run, bound to one
+// connection and its group.
+type Kit struct {
+	deps       Deps
+	conn       Connection
+	spaceTypes []syntax.NSID
+	fence      Fence
+	deadline   time.Time
+}
+
+// NewKit returns the kit for one run of a job of conn. spaceTypes are the
+// space types the connector declared; fence is the job's claim on the run,
+// and deadline when the run must end.
+func NewKit(
+	deps Deps, conn Connection, spaceTypes []syntax.NSID, fence Fence, deadline time.Time,
+) *Kit {
+	return &Kit{deps: deps, conn: conn, spaceTypes: spaceTypes, fence: fence, deadline: deadline}
+}
+
+// Deadline is when the run must end.
+func (k *Kit) Deadline() time.Time { return k.deadline }
+
+// Group is the group the kit's connection belongs to: the authority of every
+// space the kit creates.
+func (k *Kit) Group() syntax.DID { return k.conn.Group }
+
+// write runs fn in one transaction whose first statement is the fence check.
+func (k *Kit) write(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	return k.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := k.fence.Check(ctx, tx); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+// Settings are a connection's settings.
+type Settings struct {
+	AccessMode   string
+	MirrorPublic bool
+	// Raw is the connector's own settings, as the admin entered them.
+	Raw json.RawMessage
+}
+
+// Config returns the connection's settings.
+func (k *Kit) Config() Settings {
+	return Settings{
+		AccessMode:   k.conn.AccessMode,
+		MirrorPublic: k.conn.MirrorPublic,
+		Raw:          json.RawMessage(k.conn.Config),
+	}
+}
+
+// KitCredentials reads and refreshes the connection's credentials.
+type KitCredentials struct{ k *Kit }
+
+// Credentials returns the connection's credentials.
+func (k *Kit) Credentials() *KitCredentials { return &KitCredentials{k: k} }
+
+// Get decrypts the connection's current credentials into out. It reads them
+// afresh, so it sees a refresh another job stored.
+func (c *KitCredentials) Get(ctx context.Context, out any) error {
+	conn, err := c.k.deps.Store.GetConnection(ctx, c.k.conn.ID)
+	if err != nil {
+		return err
+	}
+	if len(conn.CredentialsEnc) == 0 {
+		return ErrNoCredentials
+	}
+	if err := encrypt.DecryptCBOR(
+		string(conn.CredentialsEnc),
+		c.k.deps.SecretKey,
+		out,
+	); err != nil {
+		return fmt.Errorf("decrypt credentials: %w", err)
+	}
+	return nil
+}
+
+// Set encrypts value and stores it as the connection's credentials, under a
+// lock on the connection's row, as a token refresh does.
+func (c *KitCredentials) Set(ctx context.Context, value any) error {
+	enc, err := encrypt.EncryptCBOR(value, c.k.deps.SecretKey)
+	if err != nil {
+		return fmt.Errorf("encrypt credentials: %w", err)
+	}
+	return c.k.write(ctx, func(tx *gorm.DB) error {
+		var conn Connection
+		// SQLite ignores the row lock; its transactions are serialized already.
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", c.k.conn.ID).Take(&conn).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrConnectionNotFound
+		} else if err != nil {
+			return fmt.Errorf("lock connection: %w", err)
+		}
+		return tx.Model(&Connection{}).Where("id = ?", conn.ID).
+			Update("credentials_enc", []byte(enc)).Error
+	})
+}
