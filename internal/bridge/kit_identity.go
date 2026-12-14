@@ -56,6 +56,8 @@ type emailDomainResolver struct{ emails *emaildomain.Store }
 // NewEmailDomainResolver returns the phase 1 [Resolver]: an email resolves
 // to the account provisioned for it in the email-domain store, and an account
 // in a source never resolves.
+//
+// Deprecated: use [NewLinkResolver]. Kept only until pear's wiring moves.
 func NewEmailDomainResolver(emails *emaildomain.Store) Resolver {
 	return &emailDomainResolver{emails: emails}
 }
@@ -101,6 +103,24 @@ func (i *KitIdentity) Resolve(ctx context.Context, p Principal) (Member, bool, e
 		return Member{}, false, nil
 	}
 	return Member{did: did}, true, nil
+}
+
+// ResolveAny tries each principal in order, as [KitIdentity.Resolve] does,
+// and returns the first member one of them names, with the principal that
+// named it. It is false when none names a current member.
+func (i *KitIdentity) ResolveAny(
+	ctx context.Context, ps ...Principal,
+) (Member, Principal, bool, error) {
+	for _, p := range ps {
+		m, ok, err := i.Resolve(ctx, p)
+		if err != nil {
+			return Member{}, Principal{}, false, err
+		}
+		if ok {
+			return m, p, true, nil
+		}
+	}
+	return Member{}, Principal{}, false, nil
 }
 
 // Watch records that the connection wants to hear about changes to p, under

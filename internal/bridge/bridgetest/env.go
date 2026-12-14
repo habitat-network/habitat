@@ -80,6 +80,9 @@ type Env struct {
 	Queue *jobs.Queue
 	// Links writes link records through Spaces, which has the observer.
 	Links *bridge.LinkStore
+	// Minter mints identities for Deps.Resolver, the link resolver, as
+	// identity.EmailResolver does.
+	Minter *FakeMinter
 	// host is the host Queue's workers work with.
 	host atomic.Pointer[bridge.Host]
 	// MemberManager is memberspace's manager, which Deps.Members wraps.
@@ -159,10 +162,13 @@ func NewEnv(t *testing.T) *Env {
 	emails, err := emaildomain.NewStore(db)
 	require.NoError(t, err)
 
+	links := bridge.NewLinkStore(db, store, groups)
+	minter := NewFakeMinter(emails)
 	e = &Env{
 		t:        t,
 		Queue:    queue,
-		Links:    bridge.NewLinkStore(db, store, groups),
+		Links:    links,
+		Minter:   minter,
 		Notifier: notifier,
 		DB:       db,
 		Spaces:   store,
@@ -181,7 +187,7 @@ func NewEnv(t *testing.T) *Env {
 			Members: func(tx *gorm.DB) bridge.MemberLists {
 				return memberManager.WithTx(tx)
 			},
-			Resolver:  bridge.NewEmailDomainResolver(emails),
+			Resolver:  bridge.NewLinkResolver(links, emails, minter),
 			Blobs:     spaces_testutil.NewTestBlobStore(t),
 			SecretKey: encrypt.TestKey,
 			Relations: permStore,

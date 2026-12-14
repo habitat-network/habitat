@@ -143,12 +143,15 @@ func TestRolesAreFenced(t *testing.T) {
 	id, err := k.Roles().Ensure(ctx, "team")
 	require.NoError(t, err)
 	ana := resolve(t, k, env.Ana)
+	// Resolving writes the group's domain link, which is not the
+	// connection's to fence, so Bo is resolved before the fence closes.
+	bo := resolve(t, k, env.Bo)
 	require.NoError(t, k.Roles().Assign(ctx, ana, id))
 	before := env.Snapshot()
 	env.CloseFence()
 	_, err = k.Roles().Ensure(ctx, "other")
 	require.ErrorIs(t, err, bridge.ErrFenced)
-	require.ErrorIs(t, k.Roles().Assign(ctx, resolve(t, k, env.Bo), id), bridge.ErrFenced)
+	require.ErrorIs(t, k.Roles().Assign(ctx, bo, id), bridge.ErrFenced)
 	require.ErrorIs(t, k.Roles().Unassign(ctx, env.Ana.DID, id), bridge.ErrFenced)
 	require.ErrorIs(t, k.Roles().Delete(ctx, id), bridge.ErrFenced)
 	require.Equal(t, before, env.Snapshot())

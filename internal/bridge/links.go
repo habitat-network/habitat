@@ -295,6 +295,21 @@ func (s *LinkStore) Put(ctx context.Context, l Link) error {
 	return nil
 }
 
+// AttestOIDC writes the group's [MethodOIDC] link of email to member, who
+// just proved the email by signing in through issuer.
+func (s *LinkStore) AttestOIDC(
+	ctx context.Context, group, member syntax.DID, email emaildomain.Email, issuer string,
+) error {
+	return s.Put(ctx, Link{
+		Group:     group,
+		Principal: Principal{Kind: PrincipalEmail, Value: string(email)},
+		Subject:   member,
+		Method:    MethodOIDC,
+		Issuer:    issuer,
+		At:        time.Now(),
+	})
+}
+
 // Delete deletes the group's link for p. Deleting a link that does not
 // exist is a no-op.
 func (s *LinkStore) Delete(ctx context.Context, group syntax.DID, p Principal) error {

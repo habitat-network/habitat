@@ -164,11 +164,13 @@ func TestMembersPutIsFenced(t *testing.T) {
 	k := env.Kit()
 	uri := createSpace(t, k, "general", memberPolicy())
 	ana := resolve(t, k, env.Ana)
+	// Resolving writes the group's domain link, which is not the
+	// connection's to fence, so Bo is resolved before the fence closes.
+	bo := resolve(t, k, env.Bo)
 	require.NoError(t, k.Members(uri).Put(t.Context(), []bridge.Member{ana}))
 	before := env.Snapshot()
 	env.CloseFence()
-	require.ErrorIs(t, k.Members(uri).Put(t.Context(), []bridge.Member{resolve(t, k, env.Bo)}),
-		bridge.ErrFenced)
+	require.ErrorIs(t, k.Members(uri).Put(t.Context(), []bridge.Member{bo}), bridge.ErrFenced)
 	require.ErrorIs(t, k.Members(uri).Remove(t.Context(), []bridge.Member{ana}), bridge.ErrFenced)
 	require.ErrorIs(t, k.Members(uri).RemoveDIDs(t.Context(), []syntax.DID{ana.DID()}),
 		bridge.ErrFenced)

@@ -306,3 +306,101 @@ func TestLoginRouterEmailDomainLaterMembers(t *testing.T) {
 	signIn(t, alice, "alice@acme.com")
 	requireAdmitted(t, alice, []string{atgrp.AdminRole, atgrp.MemberRole})
 }
+
+// linkCall is one call of a recordingLinks.
+type linkCall struct {
+	group, member syntax.DID
+	email         emaildomain.Email
+	issuer        string
+}
+
+// recordingLinks is a login.LinkWriter that records its calls and fails with
+// err when set.
+type recordingLinks struct {
+	calls []linkCall
+	err   error
+}
+
+func (l *recordingLinks) AttestOIDC(
+	_ context.Context, group, member syntax.DID, email emaildomain.Email, issuer string,
+) error {
+	l.calls = append(l.calls, linkCall{group, member, email, issuer})
+	return l.err
+}
+
+func TestGoogleSignInWritesOIDCLink(t *testing.T) {
+	emailStore, groups, orgDID := newEmailOrg(t)
+	alice := syntax.DID("did:web:alice.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "alice@acme.com", orgDID, alice))
+	links := &recordingLinks{}
+	router := &login.Router{
+		Google: &stubProvider{loginID: "Alice@Acme.com"}, EmailStore: emailStore,
+		Groups: groups, Links: links,
+	}
+
+	require.NoError(t, router.Exchange(t.Context(), alice, url.Values{}, ""))
+	require.Equal(t, []linkCall{{
+		group: orgDID, member: alice, email: "alice@acme.com",
+		issuer: login.GoogleIssuer,
+	}}, links.calls)
+	member, err := groups.IsMember(t.Context(), orgDID, alice)
+	require.NoError(t, err)
+	require.True(t, member)
+
+	// Without a group store the member is not admitted, but the link is
+	// still the org's.
+	links.calls = nil
+	router.Groups = nil
+	require.NoError(t, router.Exchange(t.Context(), alice, url.Values{}, ""))
+	require.Len(t, links.calls, 1)
+}
+
+func TestPDSSignInWritesNoLink(t *testing.T) {
+	emailStore, groups, _ := newEmailOrg(t)
+	links := &recordingLinks{}
+	pdsUser := syntax.DID("did:web:pds.example.com")
+	personal := syntax.DID("did:web:solo.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "solo@gmail.com", "", personal))
+	router := &login.Router{
+		Pds:    &stubProvider{loginID: pdsUser.String()},
+		Google: &stubProvider{loginID: "solo@gmail.com"}, EmailStore: emailStore,
+		Groups: groups, Links: links,
+	}
+
+	require.NoError(t, router.Exchange(t.Context(), pdsUser, url.Values{}, ""))
+	// A personal email belongs to no org, so no org holds its link.
+	require.NoError(t, router.Exchange(t.Context(), personal, url.Values{}, ""))
+	require.Empty(t, links.calls)
+}
+
+func TestPassthroughSignInWritesNoLink(t *testing.T) {
+	emailStore, groups, _ := newEmailOrg(t)
+	links := &recordingLinks{}
+	router := &login.Router{
+		Passthrough: &stubProvider{}, EmailStore: emailStore, Groups: groups, Links: links,
+	}
+	did := syntax.DID("did:web:dev" + login.PassthroughHandleSuffix)
+	require.NoError(t, router.Exchange(t.Context(), did, url.Values{}, ""))
+	require.Empty(t, links.calls)
+}
+
+func TestOIDCLinkFailureFailsSignIn(t *testing.T) {
+	emailStore, groups, orgDID := newEmailOrg(t)
+	alice := syntax.DID("did:web:alice.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "alice@acme.com", orgDID, alice))
+	links := &recordingLinks{err: errors.New("boom")}
+	router := &login.Router{
+		Google: &stubProvider{loginID: "alice@acme.com"}, EmailStore: emailStore,
+		Groups: groups, Links: links,
+	}
+	err := router.Exchange(t.Context(), alice, url.Values{}, "")
+	require.ErrorContains(t, err, "boom")
+	require.Len(t, links.calls, 1)
+
+	// A sign-in with the wrong account writes no link.
+	links.calls = nil
+	router.Google = &stubProvider{loginID: "mallory@acme.com"}
+	require.ErrorIs(t, router.Exchange(t.Context(), alice, url.Values{}, ""),
+		login.ErrWrongAccount)
+	require.Empty(t, links.calls)
+}
