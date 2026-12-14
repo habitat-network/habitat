@@ -2538,3 +2538,46 @@ func mustJSON(t *testing.T, v any) []byte {
 	require.NoError(t, err)
 	return b
 }
+
+func TestListSpacesExcept(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	ctx := t.Context()
+	coll := syntax.NSID("network.habitat.note")
+	value := spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1})
+	policy := spaces.Policy{Type: spaces.PolicyMemberSpace}
+
+	create := func(spaceType syntax.NSID, skey habitat_syntax.SpaceKey) habitat_syntax.SpaceURI {
+		uri, err := s.CreateSpace(ctx, orgID, spaceType, skey, policy)
+		require.NoError(t, err)
+		_, _, err = s.PutRecord(ctx, uri, orgID, coll, "k", value)
+		require.NoError(t, err)
+		return uri
+	}
+	docs := create("network.habitat.docs", "a")
+	bridged := create("network.habitat.bridge.fake.room", "b")
+	// The prefix is literal: a type that only matches it as a LIKE pattern
+	// is kept.
+	lookalike := create("network.habitatXbridgeY.docs", "c")
+	other := create("network.habitat.docs", "d")
+	_ = create("network.habitat.bridge.other", "e")
+
+	t.Run("excludes the prefix", func(t *testing.T) {
+		got, err := s.ListSpacesExcept(ctx, orgID, &orgID, habitat_syntax.BridgeSpaceTypePrefix)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []habitat_syntax.SpaceURI{docs, lookalike, other}, got)
+		require.NotContains(t, got, bridged)
+	})
+	t.Run("wildcards in the prefix are literal", func(t *testing.T) {
+		got, err := s.ListSpacesExcept(ctx, orgID, &orgID, "network.habitat_bridge%")
+		require.NoError(t, err)
+		require.Len(t, got, 5)
+	})
+	t.Run("empty prefix excludes nothing", func(t *testing.T) {
+		got, err := s.ListSpacesExcept(ctx, orgID, &orgID, "")
+		require.NoError(t, err)
+		all, err := s.ListSpaces(ctx, orgID, &orgID, nil)
+		require.NoError(t, err)
+		require.ElementsMatch(t, all, got)
+		require.Len(t, got, 5)
+	})
+}

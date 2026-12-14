@@ -221,7 +221,12 @@ func (s *Store) AuthorizeGroupScopes(
 	}) {
 		// Publishing the policy creates a group-authored record in every
 		// canonical space, even when it is absent from the space index.
-		uris, err := s.spaces.ListSpaces(ctx, group, &group, nil)
+		uris, err := s.spaces.ListSpacesExcept(
+			ctx,
+			group,
+			&group,
+			habitat_syntax.BridgeSpaceTypePrefix,
+		)
 		if err != nil {
 			return nil, err
 		}

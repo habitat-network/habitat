@@ -46,7 +46,12 @@ func (s *Store) ApplyGroupWrites(
 			return err
 		}
 		if plan.ChangedRoles {
-			uris, err := tx2.spaces.ListSpaces(ctx, group, &group, nil)
+			uris, err := tx2.spaces.ListSpacesExcept(
+				ctx,
+				group,
+				&group,
+				habitat_syntax.BridgeSpaceTypePrefix,
+			)
 			if err != nil {
 				return err
 			}
@@ -82,6 +87,9 @@ func (s *Store) UpdateSpacePolicyAs(
 	token scope.Set,
 	policy spaces.Policy,
 ) error {
+	if habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) {
+		return spaces.ErrReservedSpace
+	}
 	group := uri.SpaceAuthority()
 	if authorizer == "" || authorizer == group {
 		return fmt.Errorf("%w: missing group session authorizer", ErrWriteForbidden)
@@ -139,7 +147,8 @@ func (s *Store) CreateSpaceAs(
 	skey habitat_syntax.SpaceKey,
 	policy spaces.Policy,
 ) (uri habitat_syntax.SpaceURI, err error) {
-	if habitat_syntax.IsAtgrpConfigurationSpaceType(spaceType) {
+	if habitat_syntax.IsAtgrpConfigurationSpaceType(spaceType) ||
+		habitat_syntax.IsBridgeSpaceType(spaceType) {
 		return "", spaces.ErrReservedSpace
 	}
 	if policy.Type != spaces.PolicyAtgrp {
@@ -182,7 +191,8 @@ func (s *Store) DeleteSpaceAs(
 	authorizer syntax.DID,
 	token scope.Set,
 ) error {
-	if habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) {
+	if habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) ||
+		habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) {
 		return spaces.ErrReservedSpace
 	}
 	group := uri.SpaceAuthority()

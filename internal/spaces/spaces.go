@@ -123,6 +123,28 @@ func (s *Store) ListSpaces(
 	filterOwner *syntax.DID,
 	filterType *syntax.NSID,
 ) ([]habitat_syntax.SpaceURI, error) {
+	return s.listSpaces(ctx, member, filterOwner, filterType, "")
+}
+
+// ListSpacesExcept is [Store.ListSpaces] without the spaces whose type
+// starts with exceptTypePrefix, filtered in SQL. The prefix is matched
+// literally; an empty prefix excludes nothing.
+func (s *Store) ListSpacesExcept(
+	ctx context.Context,
+	member syntax.DID,
+	filterOwner *syntax.DID,
+	exceptTypePrefix string,
+) ([]habitat_syntax.SpaceURI, error) {
+	return s.listSpaces(ctx, member, filterOwner, nil, exceptTypePrefix)
+}
+
+func (s *Store) listSpaces(
+	ctx context.Context,
+	member syntax.DID,
+	filterOwner *syntax.DID,
+	filterType *syntax.NSID,
+	exceptTypePrefix string,
+) ([]habitat_syntax.SpaceURI, error) {
 	// The writer set is the whole answer: spaceRepo holds one row per repo a
 	// member has written into a space, keyed by the space URI, so the URIs are
 	// read straight out of it. The spaces table is not consulted, which means a
@@ -150,6 +172,12 @@ func (s *Store) ListSpaces(
 		if filterType != nil {
 			query = query.Where("space_type = ?", *filterType)
 		}
+	}
+
+	if exceptTypePrefix != "" {
+		query = query.Where(
+			`space_type NOT LIKE ? ESCAPE '\'`, escapeLike(exceptTypePrefix)+"%",
+		)
 	}
 
 	var rows []spaceRepo

@@ -33,6 +33,11 @@ type GroupSession struct {
 
 var _ Caller = GroupSession{}
 
+// bridgedSpaceWrite is the denial of a group session that writes or manages
+// a bridged space. The group's roles read a bridged space like any other, but
+// only the connection that owns it changes it.
+const bridgedSpaceWrite = "bridged spaces are written only by their connection"
+
 // Subject implements [Caller].
 func (c GroupSession) Subject() (syntax.DID, bool) { return c.Group, c.Group != "" }
 
@@ -157,6 +162,9 @@ func (c GroupSession) WriteRepo(
 	if c.Group == "" || repo != c.Group {
 		return denied("a group session writes only the group's repo")
 	}
+	if habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		return denied(bridgedSpaceWrite)
+	}
 	held, err := c.permissions(ctx, access, space)
 	if err != nil {
 		return err
@@ -182,6 +190,9 @@ func (c GroupSession) RemoveFromRepo(
 	if c.Group == "" || repo != c.Group {
 		return denied("a group session deletes only from the group's repo")
 	}
+	if habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		return denied(bridgedSpaceWrite)
+	}
 	held, err := c.permissions(ctx, access, space)
 	if err != nil {
 		return err
@@ -202,6 +213,10 @@ func (c GroupSession) ManageSpace(
 	access, err := c.access.ready()
 	if err != nil {
 		return err
+	}
+	// Reading a bridged space's policy stays allowed, as reading it does.
+	if op != ManageGetSpace && habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		return denied(bridgedSpaceWrite)
 	}
 	held, err := c.permissions(ctx, access, space)
 	if err != nil {

@@ -570,7 +570,7 @@ func (s *Store) visitGroupPolicies(
 	group syntax.DID,
 	f func(habitat_syntax.SpaceURI, spaces.Policy) error,
 ) error {
-	uris, err := s.spaces.ListSpaces(ctx, group, &group, nil)
+	uris, err := s.spaces.ListSpacesExcept(ctx, group, &group, habitat_syntax.BridgeSpaceTypePrefix)
 	if err != nil {
 		return err
 	}
