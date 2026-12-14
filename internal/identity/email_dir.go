@@ -39,7 +39,7 @@ func WithEmailResolver(r *EmailResolver) utils.Opt[EmailDirectory] {
 
 // LookupEmail resolves a work email, minting an identity on first sight. It
 // returns identity.ErrInvalidHandle when no EmailResolver is configured and
-// identity.ErrDIDNotFound when the email's domain isn't mapped.
+// identity.ErrDIDNotFound for an email that gets no identity (see EmailResolver).
 func (d *EmailDirectory) LookupEmail(
 	ctx context.Context,
 	email emaildomain.Email,
@@ -55,7 +55,7 @@ func (d *EmailDirectory) LookupEmail(
 // identity.ErrInvalidHandle for input that is neither, or for a valid email
 // when no EmailResolver is configured; identity.ErrHandleNotFound for an
 // at-identifier the base directory can't resolve; and identity.ErrDIDNotFound
-// for a valid email whose domain isn't mapped (surfaced from LookupEmail).
+// for a valid email that gets no identity (surfaced from LookupEmail).
 func (d *EmailDirectory) LookupIdentifier(
 	ctx context.Context,
 	identifier string,

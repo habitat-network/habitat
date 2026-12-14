@@ -45,6 +45,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"gocloud.dev/blob"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/remotesync"
@@ -367,6 +368,11 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	spaceLifecycle := spacepolicy.NewLifecycle(
 		database, spacesStore, policyRegistry, perms.SpaceCleanup(permStore),
 	)
+	// An identity minted for an email gets its inbox with it, so groups can
+	// invite its owner before they first sign in.
+	emailResolver.Spaces = func(tx *gorm.DB) habitat_identity.SpaceCreator {
+		return spaceLifecycle.WithTx(tx)
+	}
 
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token

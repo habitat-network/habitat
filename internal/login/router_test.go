@@ -184,6 +184,35 @@ func TestLoginRouterEmailDomainWithoutGroups(t *testing.T) {
 	require.NoError(t, router.Exchange(t.Context(), alice, url.Values{}, ""))
 }
 
+// A personal email's identity belongs to no org: it signs in with Google and
+// is admitted nowhere.
+func TestLoginRouterPersonalEmail(t *testing.T) {
+	emailStore, groups, orgDID := newEmailOrg(t)
+	alice := syntax.DID("did:web:alice.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "alice@gmail.com", "", alice))
+
+	google := &stubProvider{loginID: "alice@gmail.com"}
+	router := &login.Router{
+		Pds: &stubProvider{}, Google: google, EmailStore: emailStore, Groups: groups,
+	}
+
+	_, _, _, err := router.Authorize(t.Context(), alice)
+	require.NoError(t, err)
+	require.Equal(t, "alice@gmail.com", google.loginHint)
+	require.NoError(t, router.Exchange(t.Context(), alice, url.Values{}, ""))
+	require.Equal(t, 1, google.exchanges)
+
+	member, err := groups.IsMember(t.Context(), orgDID, alice)
+	require.NoError(t, err)
+	require.False(t, member)
+
+	// Only the owner of the email may sign in as it.
+	google.loginID = "mallory@gmail.com"
+	require.ErrorContains(
+		t, router.Exchange(t.Context(), alice, url.Values{}, ""), "login id mismatch",
+	)
+}
+
 func TestLoginRouterEmailStoreError(t *testing.T) {
 	// A database without the email tables makes GetLoginMethod fail.
 	brokenStore, err := emaildomain.NewStore(db_testutil.NewDB(t))
