@@ -727,3 +727,21 @@ where it assumes something different. The plan-level issues:
     any group or repo lock". Setting a policy and deleting a space
     still touch the space's ledger row in opposite orders; only the
     per-connection lock keeps them apart.
+
+## Phase 2, task 4 (link resolver)
+
+196. **Resolving a principal can write (a `domain` link) outside the
+    job's fence.** A job that has lost its lock can still add a
+    group-level link. Harmless (the link is true whoever writes it)
+    but it breaks "a fenced job writes nothing"; closing it means
+    giving the resolver the fence.
+197. **Members with personal email identities no longer resolve by
+    email.** Phase 1 matched them by address; now only a link
+    resolves them, and nothing in phase 2 writes a link for a personal
+    address except account linking. They get no bridged access until
+    they link an account. **decision**
+198. **Every Google sign-in rewrites the member's `oidc` link** with a
+    new time: one repo write per sign-in, no job.
+199. **The plan and its notes disagreed on what makes an email
+    mintable.** Both checks are applied: the domain is mapped to this
+    group, and the identity is provisioned under this group.
