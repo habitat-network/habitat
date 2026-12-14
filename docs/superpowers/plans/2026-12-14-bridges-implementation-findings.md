@@ -713,8 +713,14 @@ where it assumes something different. The plan-level issues:
 193. **The watchdog's time budget for reconciliation was never
     specified**; three of the five minutes was chosen.
 194. **Saving the failure count of a slice that errors and is retried
-    can double-count** the items between its last checkpoint and the
-    error. It can only make a crawl look more partial, never less.
+    double-counts the items between its last checkpoint and the
+    error.** Because "partial" is a ratio (failures over items
+    touched), re-counted healthy items dilute it: a rate-limited slice
+    retried twenty times can turn a partial crawl into a "complete"
+    one, which then sweeps. On an abnormal exit only the mark and the
+    failures may be saved, never the touches. (Found by the re-review
+    of the fix; being corrected in phase 2 task 5.) More generally, a
+    ratio is a poor test for "partial" across retries.
 195. **"Take the grant rows first" cannot be the first statement after
     the fence everywhere**: creating and deleting a space write the
     space's ledger row first. The rule that holds is "grant rows before
