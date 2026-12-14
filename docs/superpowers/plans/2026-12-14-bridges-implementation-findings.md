@@ -379,3 +379,41 @@ plan-level issues are below. Items marked **decision** need the user.
     already is one.
 106. `listAccountLinks` returns a `connection` that link rows do not
     store.
+
+## Phase 1, task 13 (hardening: access holes)
+
+107. **Leave and rejoin within five minutes keeps bridge access.** The
+    grant ledger has no per-member state; the gate checks group
+    membership only, and grants are revoked by the watchdog every five
+    minutes. A member who leaves and rejoins between two ticks keeps
+    their old grants. Phase 2's membership observer (leave jobs) closes
+    most of it; a full fix stores the membership's creation time on
+    each grant and has the gate compare them.
+108. **Search never refreshes readers on member-list or policy
+    changes, for any memberspace** (not only bridged ones). It
+    recomputes only when a relation record is written. A reader removed
+    from a member list stays able to find the space's records in
+    search. This is an existing bug outside the bridge work.
+109. **Search is not re-checked at query time**, so after a suspension
+    bridged records stay searchable until the queued refresh runs.
+110. **A bridged space with public read is indexed as public**, so
+    anyone can find its records in search although the gate refuses
+    non-members on read. "Public" for a bridged space has to mean "all
+    members of the group" everywhere, or the kit must refuse it.
+    **decision**
+111. **The deferred-notification helper from task 9 only covered one
+    store.** Lifecycle, groups and member lists each bind their own
+    store to the transaction. It was replaced by a per-transaction
+    registry.
+112. **Tuple reconciliation is partial.** It covers reader tuples and
+    member-list entries on active member-list spaces. Not covered:
+    role assignments left without a ledger row (these give access to
+    every space granting the role), tuples on spaces with no ledger
+    row, and role-policy spaces. It also lists subjects for up to 50
+    spaces per connection every tick; that cost was never budgeted.
+113. **A batch gate needs a batch membership query**, which the groups
+    store did not have; it is one query per 500 people, not constant.
+114. **A gated caller gets 400 "space not found", not 403**, on the
+    relationship endpoints; the plan said only "no".
+115. **Most packages' "Postgres" test runs are still SQLite**; only the
+    bridge test environment and the spaces package switch dialect.
