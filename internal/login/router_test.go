@@ -256,6 +256,13 @@ func TestLoginRouterPDSFallback(t *testing.T) {
 		require.NoError(t, router.Exchange(t.Context(), unknown, url.Values{}, key))
 	})
 
+	t.Run("the PDS signing in someone else is refused", func(t *testing.T) {
+		pds := &stubProvider{loginID: "did:web:mallory.example.com"}
+		router := &login.Router{Pds: pds}
+		err := router.Exchange(t.Context(), unknown, url.Values{}, "")
+		require.ErrorIs(t, err, login.ErrWrongAccount)
+	})
+
 	t.Run("pds exchange failure is wrapped", func(t *testing.T) {
 		pds := &stubProvider{exchangeErr: errors.New("boom")}
 		router := &login.Router{Pds: pds}
