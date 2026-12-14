@@ -697,3 +697,27 @@ where it assumes something different. The plan-level issues:
 189. Finding 153 (access waits up to two hours behind content) applies to
     event and targeted jobs too, since they take the same lock. Push gives
     little speed-up until content passes slice or yield (added task P3-A).
+
+## Phase 1, fix wave after the whole-branch review
+
+190. **Excluding a space type by prefix would also hide look-alike
+    types** (`…identityX`). Reserved types are now excluded by exact
+    name; bridge types by their prefix. A group session that asks for
+    one of those types gets an empty list, not an error.
+191. **Listing spaces is still unpaginated** for everyone; nothing in
+    the plans addresses it.
+192. **A fair, rotating order for watchdog work needs host-wide
+    state**, which does not exist (state rows are per connection). The
+    rotation is kept in memory: it restarts from the lowest id on every
+    restart and each pear process rotates on its own.
+193. **The watchdog's time budget for reconciliation was never
+    specified**; three of the five minutes was chosen.
+194. **Saving the failure count of a slice that errors and is retried
+    can double-count** the items between its last checkpoint and the
+    error. It can only make a crawl look more partial, never less.
+195. **"Take the grant rows first" cannot be the first statement after
+    the fence everywhere**: creating and deleting a space write the
+    space's ledger row first. The rule that holds is "grant rows before
+    any group or repo lock". Setting a policy and deleting a space
+    still touch the space's ledger row in opposite orders; only the
+    per-connection lock keeps them apart.
