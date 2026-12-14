@@ -1,8 +1,10 @@
 package bridge_test
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/atgrp"
@@ -169,4 +171,44 @@ func TestOrgSpaceViaConnectionRole(t *testing.T) {
 
 	require.NoError(t, k.Roles().Unassign(ctx, env.Ana.DID, id))
 	require.False(t, env.CanRead(env.Ana.DID, uri))
+}
+
+func TestRolesHolders(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	ctx := t.Context()
+	id, err := k.Roles().Ensure(ctx, "team")
+	require.NoError(t, err)
+	holders, err := k.Roles().Holders(ctx, "team")
+	require.NoError(t, err)
+	require.Empty(t, holders)
+
+	require.NoError(t, k.Roles().Assign(ctx, resolve(t, k, env.Bo), id))
+	require.NoError(t, k.Roles().Assign(ctx, resolve(t, k, env.Ana), id))
+	other := env.KitFor(env.NewConnection(), env.Fence)
+	theirs, err := other.Roles().Ensure(ctx, "team")
+	require.NoError(t, err)
+	require.NoError(t, other.Roles().Assign(ctx, resolve(t, other, env.Cy), theirs))
+
+	// A read is not fenced. Holders are listed by DID, in order: someone
+	// who has left the group is still listed until unassigned.
+	env.CloseFence()
+	env.RemoveMember(env.Bo.DID)
+	holders, err = k.Roles().Holders(ctx, "team")
+	require.NoError(t, err)
+	want := []syntax.DID{env.Ana.DID, env.Bo.DID}
+	slices.Sort(want)
+	require.Equal(t, want, holders)
+	env.Fence.Open()
+
+	require.NoError(t, k.Roles().Unassign(ctx, env.Bo.DID, id))
+	holders, err = k.Roles().Holders(ctx, "team")
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{env.Ana.DID}, holders)
+
+	holders, err = k.Roles().Holders(ctx, "never-made")
+	require.NoError(t, err)
+	require.Empty(t, holders)
+	_, err = k.Roles().Holders(ctx, "Bad Name")
+	require.Error(t, err)
 }

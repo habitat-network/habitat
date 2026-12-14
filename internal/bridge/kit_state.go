@@ -50,6 +50,11 @@ type runState struct {
 	// sliceEnded is set once SliceDone has reported true: the connector was
 	// told its slice is over, so a nil return means "stopped", not "done".
 	sliceEnded bool
+	// marked is set by MarkPartial.
+	marked bool
+	// carried is what the earlier slices of a full crawl's generation
+	// counted: the worker sets it from the tally it keeps in bridge_state.
+	carried fullTally
 }
 
 // KitState is the connector's own key/value state, and its checkpoints.
@@ -230,15 +235,28 @@ func (k *Kit) Failures() []Failure {
 	return append([]Failure(nil), k.run.failures...)
 }
 
+// MarkPartial declares that the run did not cover everything, for a reason
+// the kit cannot see (a listing cut short, permissions that could not be
+// read). [Kit.Partial] then reports true for the rest of the run and, in a
+// full crawl, for every later slice of the same generation: the host neither
+// sweeps after the crawl nor counts an access sync as fresh. It writes
+// nothing itself; a full crawl's worker keeps it with the crawl's tally.
+func (k *Kit) MarkPartial() {
+	k.run.mu.Lock()
+	defer k.run.mu.Unlock()
+	k.run.marked = true
+}
+
 // Partial reports whether the run did not cover everything: its deadline has
-// passed, or more than a tenth of the items it touched failed, once it has
-// touched 20.
+// passed, the connector called [Kit.MarkPartial], or more than a tenth of the
+// items it touched failed, once it has touched 20. In a full crawl the
+// marks, touches and failures of the generation's earlier slices count too.
 func (k *Kit) Partial() bool {
 	if k.deadlinePassed() {
 		return true
 	}
-	touches, failures := k.runCounts()
-	return failedTooMany(touches, failures)
+	t := k.tally()
+	return t.Partial || failedTooMany(t.Touches, t.Failures)
 }
 
 // deadlinePassed reports whether the run's deadline has passed.
@@ -246,11 +264,23 @@ func (k *Kit) deadlinePassed() bool {
 	return !k.deadline.IsZero() && !time.Now().Before(k.deadline)
 }
 
-// runCounts returns how many items this run touched and how many failed.
-func (k *Kit) runCounts() (touches, failures int) {
+// tally returns what this run counted, added to what it carried over from
+// the earlier slices of its generation.
+func (k *Kit) tally() fullTally {
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()
-	return k.run.touches, len(k.run.failures)
+	t := k.run.carried
+	t.Touches += k.run.touches
+	t.Failures += len(k.run.failures)
+	t.Partial = t.Partial || k.run.marked
+	return t
+}
+
+// carry sets what the earlier slices of a full crawl's generation counted.
+func (k *Kit) carry(t fullTally) {
+	k.run.mu.Lock()
+	defer k.run.mu.Unlock()
+	k.run.carried = t
 }
 
 // failedTooMany reports whether failures make a run of touches partial.

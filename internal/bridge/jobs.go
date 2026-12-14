@@ -374,6 +374,12 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 				return err
 			}
 			now := h.now().UTC()
+			// A partial sync ran, so the schedule waits for the next one, but
+			// it is not a fresh view of who may read: it neither resets the
+			// staleness clock nor lifts a suspension for staleness.
+			if r.kit.Partial() {
+				return r.stamp(ctx, map[string]any{"last_access_at": now})
+			}
 			var lifted bool
 			err := r.kit.write(ctx, func(tx *gorm.DB) error {
 				err := tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
@@ -472,10 +478,12 @@ func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 //     the generation ends and LastFullAt and FullMappingVersion are stamped.
 //     A partial crawl sweeps nothing and keeps the generation open.
 //
-// A crawl is partial when its last slice ran past its deadline, or when
-// failures make it so counted over every slice: each slice that ends adds
-// its touches and failures to a tally kept in bridge_state, since a kit
-// counts only its own run.
+// A crawl is partial when its last slice ran past its deadline, when the
+// connector called [Kit.MarkPartial] in any slice, or when failures make it
+// so counted over every slice: each slice that ends adds its touches,
+// failures and mark to a tally kept in bridge_state, since a kit counts only
+// its own run. The tally is read before the connector runs, so [Kit.Partial]
+// answers for the whole generation.
 func (a FullArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: contentDeadline,
@@ -488,24 +496,22 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			if err != nil {
 				return err
 			}
-			if err := crawler.CrawlAll(ctx, k); err != nil {
-				return err
-			}
-			tally, err := r.readTally(ctx, gen)
+			carried, err := r.readTally(ctx, gen)
 			if err != nil {
 				return err
 			}
-			touches, failures := k.runCounts()
-			tally.Touches += touches
-			tally.Failures += failures
+			k.carry(carried)
+			if err := crawler.CrawlAll(ctx, k); err != nil {
+				return err
+			}
 			if k.sliceEnded() {
-				if err := r.saveTally(ctx, tally); err != nil {
+				if err := r.saveTally(ctx, k.tally()); err != nil {
 					return err
 				}
 				return river.JobSnooze(0)
 			}
 			now := h.now().UTC()
-			if k.deadlinePassed() || failedTooMany(tally.Touches, tally.Failures) {
+			if k.Partial() {
 				return r.recordFullAttempt(ctx, now)
 			}
 			if err := sweep(ctx, k, gen); err != nil {
@@ -561,10 +567,12 @@ func (r *run) recordFullAttempt(ctx context.Context, at time.Time) error {
 	})
 }
 
-// fullTally is what the ended slices of a full crawl touched and failed.
+// fullTally is what the ended slices of a full crawl touched and failed, and
+// whether the connector marked any of them partial.
 type fullTally struct {
 	Generation        int64
 	Touches, Failures int
+	Partial           bool `json:",omitempty"`
 }
 
 // readTally returns the tally of the crawl in generation gen; a tally of

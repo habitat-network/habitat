@@ -126,6 +126,26 @@ func (r *KitRoles) Delete(ctx context.Context, roleID string) error {
 	return nil
 }
 
+// Holders returns the accounts holding the connection's role called name,
+// by DID in order, as the connection's ledger has them: someone who left the
+// group is listed until their grant is revoked. A role never made has none.
+// It reads, so is not fenced.
+func (r *KitRoles) Holders(ctx context.Context, name string) ([]syntax.DID, error) {
+	if !roleNamePattern.MatchString(name) {
+		return nil, fmt.Errorf("invalid role name %q: want %s", name, roleNamePattern)
+	}
+	k := r.k
+	holders := []syntax.DID{}
+	err := k.deps.DB.WithContext(ctx).Model(&Grant{}).
+		Where("connection = ? AND target = ? AND kind = ?",
+			k.conn.ID, RoleID(k.conn.ID, name), GrantKindRole).
+		Order("member").Pluck("member", &holders).Error
+	if err != nil {
+		return nil, fmt.Errorf("list role holders: %w", err)
+	}
+	return holders, nil
+}
+
 // owned returns ErrNotOwned unless the connection created roleID.
 func (r *KitRoles) owned(ctx context.Context, tx *gorm.DB, roleID string) error {
 	var row Role

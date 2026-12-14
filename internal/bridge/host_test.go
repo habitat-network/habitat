@@ -1077,3 +1077,68 @@ func TestSuspendNeverOverwritesRemoval(t *testing.T) {
 	_, err := h.env.Store.GetConnection(ctx, id)
 	require.ErrorIs(t, err, bridge.ErrConnectionNotFound)
 }
+
+func TestFullCrawlMarkedPartialHoldsForTheGeneration(t *testing.T) {
+	h := newHarness(t, newAllStub, bridge.WithSliceLength(time.Nanosecond))
+	ctx, id := t.Context(), h.env.Conn.ID
+	require.NoError(t, writeItem(ctx, h.env.Kit(), "s", "keep"))
+	slice := 0
+	var partialInLastSlice bool
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		gen, _, err := k.Items().BeginGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		slice++
+		if slice == 1 {
+			// The connector knows it missed something: "keep" was not read.
+			k.MarkPartial()
+			if !k.SliceDone() {
+				return errors.New("expected the slice to be over")
+			}
+			return nil
+		}
+		partialInLastSlice = k.Partial()
+		return k.Items().Touch(ctx, "y", gen)
+	}
+	require.Zero(t, snoozedFor(t, h.run(bridge.FullArgs{Connection: id})))
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.True(t, partialInLastSlice, "a slice of a generation marked partial is partial")
+	require.True(t, hasItem(t, h.env, "keep"), "a crawl marked partial sweeps nothing")
+	require.Nil(t, h.conn(id).LastFullAt)
+
+	// The next crawl starts afresh: clean, it sweeps.
+	slice = 1
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.False(t, partialInLastSlice)
+	require.False(t, hasItem(t, h.env, "keep"))
+	require.NotNil(t, h.conn(id).LastFullAt)
+}
+
+func TestPartialAccessSyncIsNotStamped(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	stale := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	h.set(id, map[string]any{
+		"access_synced_at": stale,
+		"suspended":        true, "suspend_reason": bridge.SuspendReasonStale,
+	})
+	partial := true
+	h.stub.onAccess = func(_ context.Context, k *bridge.Kit) error {
+		if partial {
+			k.MarkPartial()
+		}
+		return nil
+	}
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	conn := h.conn(id)
+	require.True(t, conn.AccessSyncedAt.Equal(stale), "a partial sync is not a fresh one")
+	require.True(t, conn.Suspended, "a partial sync lifts no staleness suspension")
+	require.NotNil(t, conn.LastAccessAt, "it ran, so the schedule waits for the next")
+
+	partial = false
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	conn = h.conn(id)
+	require.True(t, conn.AccessSyncedAt.After(stale))
+	require.False(t, conn.Suspended)
+}

@@ -17,6 +17,10 @@ const (
 	staleBatch = 500
 )
 
+// ErrNoOpenGeneration is returned by [KitItems.TouchScope] when no
+// generation is open.
+var ErrNoOpenGeneration = errors.New("no item generation is open")
+
 // KitItems is the map from the source's objects to the records written for
 // them.
 type KitItems struct{ k *Kit }
@@ -73,6 +77,19 @@ func (i *KitItems) BeginGeneration(ctx context.Context) (gen int64, resumed bool
 	return gen, resumed, nil
 }
 
+// Generation returns the open generation, with open true, or else the last
+// generation begun (0 if none ever was), with open false. It writes nothing,
+// and is not fenced.
+func (i *KitItems) Generation(ctx context.Context) (gen int64, open bool, err error) {
+	k := i.k
+	gen, open, err = readGeneration(ctx, k.deps.DB, k.conn.ID, genOpenKey)
+	if err != nil || open {
+		return gen, open, err
+	}
+	gen, _, err = readGeneration(ctx, k.deps.DB, k.conn.ID, genLastKey)
+	return gen, false, err
+}
+
 // EndGeneration closes the open generation, if any: the crawl finished, so
 // the next one starts a new generation.
 func (i *KitItems) EndGeneration(ctx context.Context) error {
@@ -112,6 +129,30 @@ func (i *KitItems) Touch(ctx context.Context, externalID string, generation int6
 		return tx.Model(&Item{}).
 			Where("connection = ? AND external_id = ?", k.conn.ID, externalID).
 			Update("generation", generation).Error
+	})
+}
+
+// TouchScope marks every record of every item in the space of spaceKey as
+// seen in the open generation, in one statement however many there are: a
+// scope that cannot be read this crawl keeps what it has. A key with no
+// space touches nothing. With no generation open it returns
+// [ErrNoOpenGeneration]. Unlike [KitItems.Touch] it does not count toward
+// [Kit.Partial]'s failure fraction: the items were kept, not read.
+func (i *KitItems) TouchScope(ctx context.Context, spaceKey string) error {
+	k := i.k
+	return k.write(ctx, func(tx *gorm.DB) error {
+		gen, open, err := readGeneration(ctx, tx, k.conn.ID, genOpenKey)
+		if err != nil {
+			return err
+		}
+		if !open {
+			return ErrNoOpenGeneration
+		}
+		space := tx.Model(&Space{}).Select("space").
+			Where("connection = ? AND key = ?", k.conn.ID, spaceKey)
+		return tx.Model(&Item{}).
+			Where("connection = ? AND space IN (?)", k.conn.ID, space).
+			Update("generation", gen).Error
 	})
 }
 

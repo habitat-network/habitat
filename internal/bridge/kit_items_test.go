@@ -8,8 +8,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	habitat_api "github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 func staleIDs(t *testing.T, k *bridge.Kit, gen int64) []string {
@@ -260,4 +262,89 @@ func TestFencedStateAndFailureChangeNothing(t *testing.T) {
 	require.ErrorIs(t, k.Items().Touch(t.Context(), "a", 1), bridge.ErrFenced)
 	k.Fail(bridge.Failure{ExternalID: "a", Reason: "r"})
 	require.Equal(t, before, env.Snapshot())
+}
+
+func TestMarkPartialHoldsForTheRun(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	sliced := k.WithSliceDeadline(time.Now().Add(time.Hour))
+	require.False(t, k.Partial())
+	sliced.MarkPartial()
+	require.True(t, k.Partial(), "copies of a kit share their run")
+	require.True(t, sliced.Partial())
+	require.False(t, env.Kit().Partial(), "another run is not partial")
+}
+
+func TestItemsGenerationReadsWithoutWriting(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	ctx := t.Context()
+	gen, open, err := k.Items().Generation(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), gen)
+	require.False(t, open)
+
+	begun, _, err := k.Items().BeginGeneration(ctx)
+	require.NoError(t, err)
+	// A read is not fenced, and writes nothing.
+	before := env.Snapshot()
+	env.CloseFence()
+	gen, open, err = k.Items().Generation(ctx)
+	require.NoError(t, err)
+	require.Equal(t, begun, gen)
+	require.True(t, open)
+	require.Equal(t, before, env.Snapshot())
+	env.Fence.Open()
+
+	require.NoError(t, k.Items().EndGeneration(ctx))
+	gen, open, err = k.Items().Generation(ctx)
+	require.NoError(t, err)
+	require.Equal(t, begun, gen, "the last generation, closed")
+	require.False(t, open)
+}
+
+func TestItemsTouchScopeKeepsAScopesItems(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	ctx := t.Context()
+	s := createSpace(t, k, "s", memberPolicy())
+	o := createSpace(t, k, "o", memberPolicy())
+	for space, ids := range map[habitat_syntax.SpaceURI][]string{
+		s: {"s1", "s2"}, o: {"o1"},
+	} {
+		for _, id := range ids {
+			_, err := k.Records(space).PutDocument(ctx, id, doc(id, ""), bridge.Origin{})
+			require.NoError(t, err)
+		}
+	}
+	// A message beside the document: every collection of the scope is kept.
+	_, err := k.Records(s).PutMessage(ctx, "s1", habitat_api.NetworkHabitatBridgeMessage{
+		Text: "m", CreatedAt: "2026-12-01T10:00:00Z",
+	}, bridge.Origin{})
+	require.NoError(t, err)
+
+	require.ErrorIs(t, k.Items().TouchScope(ctx, "s"), bridge.ErrNoOpenGeneration)
+
+	gen, _, err := k.Items().BeginGeneration(ctx)
+	require.NoError(t, err)
+	before := env.Snapshot()
+	env.CloseFence()
+	require.ErrorIs(t, k.Items().TouchScope(ctx, "s"), bridge.ErrFenced)
+	require.Equal(t, before, env.Snapshot())
+	env.Fence.Open()
+
+	require.NoError(t, k.Items().TouchScope(ctx, "s"))
+	require.NoError(t, k.Items().TouchScope(ctx, "unknown"), "a scope with no space keeps nothing")
+	require.Equal(t, []string{"o1"}, staleIDs(t, k, gen))
+
+	// Another connection's scope of the same key is not ours to touch.
+	other := env.KitFor(env.NewConnection(), env.Fence)
+	theirs := createSpace(t, other, "o", memberPolicy())
+	_, err = other.Records(theirs).PutDocument(ctx, "x1", doc("x1", ""), bridge.Origin{})
+	require.NoError(t, err)
+	otherGen, _, err := other.Items().BeginGeneration(ctx)
+	require.NoError(t, err)
+	require.NoError(t, k.Items().TouchScope(ctx, "o"))
+	require.Empty(t, staleIDs(t, k, gen))
+	require.Equal(t, []string{"x1"}, staleIDs(t, other, otherGen))
 }

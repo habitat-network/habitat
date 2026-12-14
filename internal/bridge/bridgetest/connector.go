@@ -25,9 +25,7 @@ const (
 	// fullPass names the full crawl's checkpoint.
 	fullPass = "full"
 	// State keys of the fake connector.
-	roleKey      = "role"
-	holdersKey   = "role-holders"
-	roomItemsKey = "items/"
+	roleKey = "role"
 	// retryAfter is how long a run that lost too many reads waits.
 	retryAfter = time.Minute
 	// createdAt is the creation time of every document the fake writes.
@@ -71,8 +69,10 @@ type fakeConnector struct {
 // It has an access sync, a full crawl (and no incremental one: every sync is
 // a full crawl), a prune and an identity watcher. Every pass that writes
 // grants applies all removals before any addition, and a pass that lost more
-// than a tenth of its reads applies removals only and returns a
-// [bridge.SnoozeError].
+// than a tenth of its reads applies removals only and marks its run partial
+// ([bridge.Kit.MarkPartial]). A room whose permissions turn from org-wide to
+// listed members, or back, needs a new space: a whole pass deletes the old one
+// and creates the new, a partial pass only revokes everyone from the old one.
 func NewFakeConnector(src *Source) bridge.Connector { return &fakeConnector{src: src} }
 
 // Source implements [bridge.Connector].
@@ -101,7 +101,8 @@ func (c *fakeConnector) SyncAccess(ctx context.Context, k *bridge.Kit) error {
 	if err != nil {
 		return err
 	}
-	return plan.reads.outcome()
+	plan.reads.markPartial(k)
+	return nil
 }
 
 // IdentityChanged implements [bridge.IdentityWatcher]: a watched principal
@@ -129,8 +130,9 @@ func (c *fakeConnector) CrawlAll(ctx context.Context, k *bridge.Kit) error {
 	if err != nil {
 		return err
 	}
-	if err := plan.reads.outcome(); err != nil {
-		return err
+	if plan.reads.markPartial(k) {
+		// Access was applied in part only: new rooms have no space yet.
+		return nil
 	}
 	var after string
 	if _, err := k.State().Checkpoint(ctx, fullPass, "", &after); err != nil {
@@ -146,7 +148,7 @@ func (c *fakeConnector) CrawlAll(ctx context.Context, k *bridge.Kit) error {
 		}
 		if ra.failed || !ok {
 			// Nothing to write into: keep what the room has.
-			if err := c.touchKnown(ctx, k, ra.room.ID, gen); err != nil {
+			if err := k.Items().TouchScope(ctx, ra.room.ID); err != nil {
 				return err
 			}
 		} else if err := c.crawlRoom(ctx, k, space, ra.room.ID, gen, plan.reads); err != nil {
@@ -162,7 +164,8 @@ func (c *fakeConnector) CrawlAll(ctx context.Context, k *bridge.Kit) error {
 	if err := k.State().ClearCheckpoints(ctx, fullPass); err != nil {
 		return err
 	}
-	return plan.reads.outcome()
+	plan.reads.markPartial(k)
+	return nil
 }
 
 // Prune implements [bridge.Pruner]: it deletes the space of every room the
@@ -223,8 +226,17 @@ func (r *readTally) count(err error) error {
 // partial reports whether more than a tenth of the reads failed.
 func (r *readTally) partial() bool { return r.failed*10 > r.reads }
 
-// outcome is what a pass returns once it is done: a snooze when it was
-// partial, so the host neither stamps it nor sweeps after it.
+// markPartial marks k's run partial when it was, so the host neither counts
+// it as fresh nor sweeps after it, and reports whether it was.
+func (r *readTally) markPartial(k *bridge.Kit) bool {
+	if r.partial() {
+		k.MarkPartial()
+	}
+	return r.partial()
+}
+
+// outcome is what a prune returns when it could not list the rooms: a
+// snooze, to try again soon.
 func (r *readTally) outcome() error {
 	if !r.partial() {
 		return nil
@@ -369,7 +381,7 @@ type applier struct {
 	// spaces are the connection's active spaces, by key.
 	spaces map[string]bridge.Space
 	// role is the id of the accounts role, if it was ever created, and
-	// holders who holds it.
+	// holders who holds it, as the kit's ledger has it.
 	role    string
 	holders []syntax.DID
 }
@@ -388,7 +400,7 @@ func (a *applier) load(ctx context.Context) error {
 	if _, err := a.k.State().Get(ctx, roleKey, &a.role); err != nil {
 		return err
 	}
-	_, err = a.k.State().Get(ctx, holdersKey, &a.holders)
+	a.holders, err = a.k.Roles().Holders(ctx, accountsRole)
 	return err
 }
 
@@ -412,6 +424,13 @@ func (a *applier) removals(ctx context.Context) error {
 		}
 		switch {
 		case ra.audience == audienceNobody:
+			if err := a.revokeAll(ctx, sp); err != nil {
+				return err
+			}
+		case (ra.audience == audienceAccounts) != (sp.PolicyKind == spaces.PolicyAtgrp) &&
+			a.p.reads.partial():
+			// A partial pass makes no space: it only revokes everyone, and
+			// leaves the move across to the next whole pass.
 			if err := a.revokeAll(ctx, sp); err != nil {
 				return err
 			}
@@ -469,11 +488,8 @@ func (a *applier) removals(ctx context.Context) error {
 			return err
 		}
 	}
-	if len(kept) == len(a.holders) {
-		return nil
-	}
 	a.holders = kept
-	return k.State().Set(ctx, holdersKey, a.holders)
+	return nil
 }
 
 // revokeAll makes sp readable by nobody, keeping its policy kind.
@@ -553,7 +569,6 @@ func (a *applier) additions(ctx context.Context) error {
 	if err := a.watch(ctx, unresolved, accountsRole); err != nil {
 		return err
 	}
-	changed := false
 	for _, m := range want {
 		if slices.Contains(a.holders, m.DID()) {
 			continue
@@ -561,12 +576,9 @@ func (a *applier) additions(ctx context.Context) error {
 		if err := k.Roles().Assign(ctx, m, a.role); err != nil {
 			return err
 		}
-		a.holders, changed = append(a.holders, m.DID()), true
+		a.holders = append(a.holders, m.DID())
 	}
-	if !changed {
-		return nil
-	}
-	return k.State().Set(ctx, holdersKey, a.holders)
+	return nil
 }
 
 // grantMembers puts the room's members who are not listed yet on the
@@ -630,24 +642,19 @@ func (a *applier) watch(ctx context.Context, principals []bridge.Principal, tag 
 	return nil
 }
 
-// crawlRoom writes a room's items into its space. A listing that fails, or
-// that is empty for a room that had items, is an outage: the room's known
-// items are kept. An item that cannot be read is recorded as a failure, and
-// its old records kept.
+// crawlRoom writes a room's items into its space. A listing that fails is an
+// outage: the room's items are kept. An item that cannot be read is recorded
+// as a failure, and its old records kept.
 func (c *fakeConnector) crawlRoom(
 	ctx context.Context, k *bridge.Kit, space habitat_syntax.SpaceURI, room string, gen int64,
 	reads *readTally,
 ) error {
-	var known []string
-	if _, err := k.State().Get(ctx, roomItemsKey+room, &known); err != nil {
-		return err
-	}
 	ids, err := c.src.Items(room)
 	if cerr := reads.count(err); cerr != nil {
 		return cerr
 	}
-	if err != nil || (len(ids) == 0 && len(known) > 0) {
-		return c.touch(ctx, k, known, gen)
+	if err != nil {
+		return k.Items().TouchScope(ctx, room)
 	}
 	for _, id := range ids {
 		it, err := c.src.ReadItem(id)
@@ -665,32 +672,6 @@ func (c *fakeConnector) crawlRoom(
 			Title: it.ID, Text: it.Text, CreatedAt: createdAt,
 		}, bridge.Origin{URL: "https://fake.test/items/" + it.ID})
 		if err != nil {
-			return err
-		}
-	}
-	if slices.Equal(ids, known) {
-		return nil
-	}
-	return k.State().Set(ctx, roomItemsKey+room, ids)
-}
-
-// touchKnown keeps the items a room had when it was last crawled.
-func (c *fakeConnector) touchKnown(
-	ctx context.Context,
-	k *bridge.Kit,
-	room string,
-	gen int64,
-) error {
-	var known []string
-	if _, err := k.State().Get(ctx, roomItemsKey+room, &known); err != nil {
-		return err
-	}
-	return c.touch(ctx, k, known, gen)
-}
-
-func (c *fakeConnector) touch(ctx context.Context, k *bridge.Kit, ids []string, gen int64) error {
-	for _, id := range ids {
-		if err := k.Items().Touch(ctx, id, gen); err != nil {
 			return err
 		}
 	}

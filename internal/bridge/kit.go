@@ -129,7 +129,16 @@ type MemberLists interface {
 }
 
 // Kit is the toolkit a connector is handed for one job run, bound to one
-// connection and its group.
+// connection and its group. Every call that writes runs in one transaction
+// whose first statement is the fence check; calls that only read are not
+// fenced. Among its calls:
+//
+//   - [Kit.MarkPartial] declares the run partial for a reason the kit cannot
+//     see; a full crawl stays partial for its whole generation.
+//   - [KitItems.Generation] reads the open item generation without writing.
+//   - [KitItems.TouchScope] keeps every item of a scope that could not be
+//     read this crawl, in one statement, so the sweep spares them.
+//   - [KitRoles.Holders] lists who holds one of the connection's roles.
 type Kit struct {
 	deps       Deps
 	conn       Connection
