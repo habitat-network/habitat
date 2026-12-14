@@ -371,13 +371,19 @@ func TestStreamSpaceDeletions(t *testing.T) {
 				log.deleteSpace(spaceA)
 				log.deleteSpace(spaceB)
 				log.deleteSpace(spaceC)
-				conn, stop := setupStream(t, log, &fakeRoles{}, spaces.NewEventLog(log), Subscription{
-					Query: Query{
-						Cursor: new(spaces.EventSeq(0)),
-						Filter: spaces.EventFilter{Spaces: tt.filter},
+				conn, stop := setupStream(
+					t,
+					log,
+					&fakeRoles{},
+					spaces.NewEventLog(log),
+					Subscription{
+						Query: Query{
+							Cursor: new(spaces.EventSeq(0)),
+							Filter: spaces.EventFilter{Spaces: tt.filter},
+						},
+						Reader: tt.reader,
 					},
-					Reader: tt.reader,
-				})
+				)
 				require.Equal(t, tt.want, summary(conn.take()))
 				require.ErrorIs(t, stop(), context.Canceled)
 			})
