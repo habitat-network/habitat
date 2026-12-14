@@ -154,6 +154,9 @@ func TestRolesAreFenced(t *testing.T) {
 	require.ErrorIs(t, k.Roles().Assign(ctx, bo, id), bridge.ErrFenced)
 	require.ErrorIs(t, k.Roles().Unassign(ctx, env.Ana.DID, id), bridge.ErrFenced)
 	require.ErrorIs(t, k.Roles().Delete(ctx, id), bridge.ErrFenced)
+	// Resolving someone not yet linked is fenced too: no link, no mint.
+	_, _, err = k.Identity().Resolve(ctx, emailOf(env.Cy))
+	require.ErrorIs(t, err, bridge.ErrFenced)
 	require.Equal(t, before, env.Snapshot())
 }
 

@@ -174,6 +174,9 @@ func TestMembersPutIsFenced(t *testing.T) {
 	require.ErrorIs(t, k.Members(uri).Remove(t.Context(), []bridge.Member{ana}), bridge.ErrFenced)
 	require.ErrorIs(t, k.Members(uri).RemoveDIDs(t.Context(), []syntax.DID{ana.DID()}),
 		bridge.ErrFenced)
+	// Resolving someone not yet linked is fenced too: no link, no mint.
+	_, _, err := k.Identity().Resolve(t.Context(), emailOf(env.Cy))
+	require.ErrorIs(t, err, bridge.ErrFenced)
 	require.Equal(t, before, env.Snapshot())
 	require.True(t, env.CanRead(env.Ana.DID, uri))
 }

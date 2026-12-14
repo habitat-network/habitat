@@ -138,7 +138,10 @@ type MemberLists interface {
 // Kit is the toolkit a connector is handed for one job run, bound to one
 // connection and its group. Every call that writes runs in one transaction
 // whose first statement is the fence check; calls that only read are not
-// fenced. Among its calls:
+// fenced. The exception is [KitIdentity.Resolve], which may mint an identity
+// and write a group link through stores that own their transactions: it
+// checks the fence in a transaction of its own first, so the check and the
+// write are not atomic. Among its calls:
 //
 //   - [Kit.MarkPartial] declares the run partial for a reason the kit cannot
 //     see. A full crawl stays partial for the rest of the attempt; one that
@@ -178,6 +181,14 @@ func (k *Kit) Deadline() time.Time { return k.deadline }
 // Group is the group the kit's connection belongs to: the authority of every
 // space the kit creates.
 func (k *Kit) Group() syntax.DID { return k.conn.Group }
+
+// checkFence checks the fence in a transaction of its own, for a call whose
+// writes the kit cannot put in its transaction.
+func (k *Kit) checkFence(ctx context.Context) error {
+	return k.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return k.fence.Check(ctx, tx)
+	})
+}
 
 // write runs fn in one transaction whose first statement is the fence check.
 // What the space stores would announce of fn's writes (through any store

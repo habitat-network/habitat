@@ -33,7 +33,8 @@ type linkResolver struct {
 // through its link, or, when its domain is mapped to the group, to the
 // account the group's email domain provisioned for it, minted by minter if
 // there is none; the resolver then writes a [MethodDomain] link, so that the
-// next call reads the link. An email provisioned under another org, or as a
+// next call reads the link. That write never replaces a link written since
+// the lookup ([LinkStore.PutIfAbsent]): that link wins. An email provisioned under another org, or as a
 // personal email, never resolves without a link: nothing is linked or minted
 // across orgs.
 func NewLinkResolver(links *LinkStore, emails *emaildomain.Store, minter EmailMinter) Resolver {
@@ -62,11 +63,20 @@ func (r *linkResolver) Resolve(
 	if err != nil || !ok {
 		return "", false, err
 	}
-	err = r.links.Put(ctx, Link{
+	written, err := r.links.PutIfAbsent(ctx, Link{
 		Group: group, Principal: p, Subject: did, Method: MethodDomain, At: r.now(),
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("link %s: %w", p, err)
+	}
+	if !written {
+		// A link was written since the lookup, such as a sign-in's: it
+		// stands, and names the member.
+		row, ok, err := r.links.Lookup(ctx, group, p)
+		if err != nil || !ok {
+			return "", false, err
+		}
+		return row.DID, true, nil
 	}
 	slog.InfoContext(ctx, "bridge: linked email by domain",
 		"group", group, "subject", did)

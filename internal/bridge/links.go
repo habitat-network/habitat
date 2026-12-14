@@ -259,40 +259,94 @@ func NewLinkStore(db *gorm.DB, sp *spaces.Store, groups *atgrp.Store) *LinkStore
 // subject included. It refuses, writing nothing, a link the index would not
 // take ([ErrInvalidPrincipal], [ErrInvalidLink]) and a group that is not one.
 func (s *LinkStore) Put(ctx context.Context, l Link) error {
-	p, err := NormalizePrincipal(l.Principal)
-	if err != nil {
-		return err
-	}
-	l.Principal = p
-	if l.At.IsZero() {
-		return fmt.Errorf("%w: no attestation time", ErrInvalidLink)
-	}
-	rec := recordOf(l)
-	value, err := json.Marshal(rec)
-	if err != nil {
-		return fmt.Errorf("encode link: %w", err)
-	}
-	rkey := LinkKey(p)
-	if _, err := parseLinkRecord(l.Group, rkey, value); err != nil {
-		return err
-	}
-	if err := s.requireGroup(ctx, l.Group); err != nil {
-		return err
-	}
-	marshaled, err := spaces.MarshalRecord(rec)
-	if err != nil {
-		return fmt.Errorf("marshal link: %w", err)
-	}
-	space, err := s.groups.EnsureIdentitySpace(ctx, l.Group)
+	space, rkey, rec, err := s.prepare(ctx, l)
 	if err != nil {
 		return err
 	}
 	_, _, err = s.spaces.PutRecord(ctx, space, l.Group,
-		habitat_syntax.IdentityLinkCollection, rkey, marshaled)
+		habitat_syntax.IdentityLinkCollection, rkey, rec)
 	if err != nil {
 		return fmt.Errorf("put link: %w", err)
 	}
 	return nil
+}
+
+// PutIfAbsent is [LinkStore.Put] for a principal the group has no link for:
+// it writes l only if no link of l's principal exists, and reports whether it
+// wrote. The check and the write hold the identity repo's lock in one
+// transaction, so a link written concurrently is never replaced.
+func (s *LinkStore) PutIfAbsent(ctx context.Context, l Link) (bool, error) {
+	space, rkey, rec, err := s.prepare(ctx, l)
+	if err != nil {
+		return false, err
+	}
+	written := false
+	var end func(context.Context, bool)
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		end = s.spaces.DeferNotifications(tx)
+		sp := s.spaces.WithTx(tx)
+		if err := sp.LockRepo(ctx, space, l.Group); err != nil {
+			return err
+		}
+		_, err := sp.GetRecord(ctx, space, l.Group, habitat_syntax.IdentityLinkCollection, rkey)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, spaces.ErrRecordNotFound) {
+			return fmt.Errorf("get link: %w", err)
+		}
+		_, _, err = sp.PutRecord(ctx, space, l.Group,
+			habitat_syntax.IdentityLinkCollection, rkey, rec)
+		if err != nil {
+			return fmt.Errorf("put link: %w", err)
+		}
+		written = true
+		return nil
+	})
+	if end != nil {
+		end(ctx, err == nil)
+	}
+	if err != nil {
+		return false, err
+	}
+	return written, nil
+}
+
+// prepare checks l as [LinkStore.Put] does, ensures the group's identity
+// space, and returns it with l's record and its key.
+func (s *LinkStore) prepare(
+	ctx context.Context, l Link,
+) (habitat_syntax.SpaceURI, syntax.RecordKey, spaces.MarshaledRecord, error) {
+	var none spaces.MarshaledRecord
+	p, err := NormalizePrincipal(l.Principal)
+	if err != nil {
+		return "", "", none, err
+	}
+	l.Principal = p
+	if l.At.IsZero() {
+		return "", "", none, fmt.Errorf("%w: no attestation time", ErrInvalidLink)
+	}
+	rec := recordOf(l)
+	value, err := json.Marshal(rec)
+	if err != nil {
+		return "", "", none, fmt.Errorf("encode link: %w", err)
+	}
+	rkey := LinkKey(p)
+	if _, err := parseLinkRecord(l.Group, rkey, value); err != nil {
+		return "", "", none, err
+	}
+	if err := s.requireGroup(ctx, l.Group); err != nil {
+		return "", "", none, err
+	}
+	marshaled, err := spaces.MarshalRecord(rec)
+	if err != nil {
+		return "", "", none, fmt.Errorf("marshal link: %w", err)
+	}
+	space, err := s.groups.EnsureIdentitySpace(ctx, l.Group)
+	if err != nil {
+		return "", "", none, err
+	}
+	return space, rkey, marshaled, nil
 }
 
 // AttestOIDC writes the group's [MethodOIDC] link of email to member, who

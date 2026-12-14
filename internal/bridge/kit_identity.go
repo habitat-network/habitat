@@ -86,10 +86,21 @@ func (k *Kit) Identity() *KitIdentity { return &KitIdentity{k: k} }
 // Resolve returns the member p names. It is false for a principal that does
 // not resolve, and for one that resolves to someone who is not a current
 // member of the group: the connector must treat both as "nobody to grant".
+//
+// Resolving may write: the link resolver mints an identity for an email at
+// the group's domain and writes the group's [MethodDomain] link of it. So
+// every call, a link hit included, first checks the fence, in a transaction
+// of its own, and a fenced kit gets [ErrFenced] and resolves, mints and
+// writes nothing. The check and the link write are not one transaction (the
+// [LinkStore] owns the write's), so a job fenced between the two can still
+// write one link; the link is the group's evidence, true whoever writes it.
 func (i *KitIdentity) Resolve(ctx context.Context, p Principal) (Member, bool, error) {
 	k := i.k
 	if k.deps.Resolver == nil {
 		return Member{}, false, nil
+	}
+	if err := k.checkFence(ctx); err != nil {
+		return Member{}, false, err
 	}
 	did, ok, err := k.deps.Resolver.Resolve(ctx, k.conn.Group, p)
 	if err != nil || !ok {
@@ -106,8 +117,8 @@ func (i *KitIdentity) Resolve(ctx context.Context, p Principal) (Member, bool, e
 }
 
 // ResolveAny tries each principal in order, as [KitIdentity.Resolve] does,
-// and returns the first member one of them names, with the principal that
-// named it. It is false when none names a current member.
+// fence check included, and returns the first member one of them names, with
+// the principal that named it. It is false when none names a current member.
 func (i *KitIdentity) ResolveAny(
 	ctx context.Context, ps ...Principal,
 ) (Member, Principal, bool, error) {

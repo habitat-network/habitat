@@ -302,3 +302,92 @@ func TestAttestOIDCWritesLink(t *testing.T) {
 	require.Equal(t, bridge.MethodOIDC, row.Method)
 	require.Equal(t, "https://accounts.google.com", row.Issuer)
 }
+
+// A fenced job resolves nothing: it neither mints an identity nor writes a
+// link, whatever it is asked to resolve.
+func TestKitResolveIsFenced(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	linked := accountPrincipal("slack", "U1")
+	require.NoError(t, env.Links.Put(t.Context(), newLink(env, linked, env.Ana.DID)))
+	before := env.Snapshot()
+	env.CloseFence()
+
+	fresh := emailPrincipal("fresh@" + bridgetest.Domain)
+	for name, p := range map[string]bridge.Principal{
+		"unlinked group-domain email": fresh,
+		"provisioned member email":    emailOf(env.Bo),
+		"linked account":              linked,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ok, err := k.Identity().Resolve(t.Context(), p)
+			require.ErrorIs(t, err, bridge.ErrFenced)
+			require.False(t, ok)
+		})
+	}
+	_, _, ok, err := k.Identity().ResolveAny(t.Context(), fresh, linked)
+	require.ErrorIs(t, err, bridge.ErrFenced)
+	require.False(t, ok)
+
+	require.Zero(t, env.Minter.Calls())
+	_, ok, err = env.Emails.GetDID(t.Context(), "fresh@"+bridgetest.Domain)
+	require.NoError(t, err)
+	require.False(t, ok, "nothing is minted")
+	require.Equal(t, before, env.Snapshot(), "no link record and no index row")
+}
+
+// signInDuringMint is a minter during whose call the email's owner signs in,
+// so an oidc link lands between the resolver's lookup and its write.
+type signInDuringMint struct {
+	*bridgetest.FakeMinter
+	env *bridgetest.Env
+}
+
+func (m signInDuringMint) ResolveEmailIdentity(
+	ctx context.Context, email emaildomain.Email,
+) (*identity.Identity, error) {
+	ident, err := m.FakeMinter.ResolveEmailIdentity(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	err = m.env.Links.AttestOIDC(ctx, m.env.Group, ident.DID, email, "https://accounts.google.com")
+	return ident, err
+}
+
+// The resolver's domain link never replaces a link written meanwhile.
+func TestResolveKeepsLinkWrittenMeanwhile(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	r := bridge.NewLinkResolver(env.Links, env.Emails,
+		signInDuringMint{FakeMinter: bridgetest.NewFakeMinter(env.Emails), env: env})
+	p := emailPrincipal("new@" + bridgetest.Domain)
+
+	did, ok, err := r.Resolve(t.Context(), env.Group, p)
+	require.NoError(t, err)
+	require.True(t, ok)
+	row, ok, err := env.Links.Lookup(t.Context(), env.Group, p)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, did, row.DID)
+	require.Equal(t, bridge.MethodOIDC, row.Method, "the sign-in's link stands")
+}
+
+func TestPutIfAbsent(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	p := emailOf(env.Ana)
+	first := newLink(env, p, env.Ana.DID)
+	written, err := env.Links.PutIfAbsent(t.Context(), first)
+	require.NoError(t, err)
+	require.True(t, written)
+
+	rows, rev := linkRows(t, env), identityRepoRev(t, env)
+	second := newLink(env, p, env.Bo.DID)
+	second.Method = bridge.MethodDomain
+	written, err = env.Links.PutIfAbsent(t.Context(), second)
+	require.NoError(t, err)
+	require.False(t, written)
+	require.Equal(t, rows, linkRows(t, env))
+	require.Equal(t, rev, identityRepoRev(t, env))
+
+	_, err = env.Links.PutIfAbsent(t.Context(), newLink(env, emailPrincipal("bad"), env.Bo.DID))
+	require.ErrorIs(t, err, bridge.ErrInvalidPrincipal)
+}
