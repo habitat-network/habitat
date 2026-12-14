@@ -492,3 +492,11 @@ plan-level issues are below. Items marked **decision** need the user.
     one root spaces store.** Building the groups store from a second
     one silently turns deferral off; only the wiring order in pear
     guarantees it.
+134. **The host must know which checkpoints belong to the full crawl**
+    to clear them after a partial end, so connectors have to keep their
+    full-crawl position under one host-defined name
+    (`bridge.FullCrawlPass`). A connector that keeps it elsewhere is
+    still resumed past what it skipped. The suite should check this.
+135. **A scope that is always unreadable must be handled with
+    `TouchScope`, not by marking the run partial**, or the connection
+    never sweeps and re-crawls from the start every time.
