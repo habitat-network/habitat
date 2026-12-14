@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,12 +13,15 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/stretchr/testify/require"
 	tc "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/urfave/cli/v3"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/pearapp"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -205,4 +209,78 @@ func TestPearStartsWithBridgeHost(t *testing.T) {
 	bridged := readable(newSpace("network.habitat.bridge.fake.room"))
 	require.False(t, bridged.Allowed)
 	require.Equal(t, spacepolicy.DenyGated, bridged.Reason)
+
+	requireKitWritesAnnounceOnlyOnCommit(t, app)
+}
+
+// requireKitWritesAnnounceOnlyOnCommit writes, as a bridge kit's write does
+// (it holds the space store's notifications for its transaction), through
+// the components the kit's dependencies are built from that announce: the
+// memberspace manager and the group store. A rolled-back write announces
+// nothing, which holds only if every one of them shares the spaces store's
+// deferral registry; a committed one announces once it commits. With no
+// connector registered, pear builds no kit itself, so this mirrors
+// bridge.Kit's write.
+func requireKitWritesAnnounceOnlyOnCommit(t *testing.T, app *pearapp.App) {
+	ctx := t.Context()
+	const authority = syntax.DID("did:plc:kitauthority")
+	space := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	// Creating a memberspace announces nothing to check, so it is made first.
+	created, err := app.SpaceLifecycle.Create(
+		ctx, authority, "network.habitat.bridge.fake.room", "kit", space)
+	require.NoError(t, err)
+	group, err := atgrp.NewProvisioner(app.DB, app.SpacesStore, app.Hive).CreateGroup(
+		ctx, atgrp.CreateGroupInput{
+			Handle: "kitgroup", Creator: authority,
+			About: atgrp_api.OrgAtgrpAbout{DisplayName: "Kit"},
+		},
+	)
+	require.NoError(t, err)
+	writes := []struct {
+		name  string
+		write func(tx *gorm.DB) error
+	}{
+		{"member manager", func(tx *gorm.DB) error {
+			return app.MemberManager.WithTx(tx).PutMembers(ctx, created, []memberspace.Entry{
+				{DID: "did:plc:kitmember", Member: memberspace.Member{Read: true}},
+			})
+		}},
+		{"group store", func(tx *gorm.DB) error {
+			return app.Groups.WithTx(tx).PutRole(ctx, group, "bridge-abcdefghijklmnop-team",
+				atgrp_api.OrgAtgrpRole{DisplayName: "Team"})
+		}},
+	}
+	errRollback := errors.New("roll back")
+	for _, w := range writes {
+		for _, commit := range []bool{false, true} {
+			woken := app.SpaceEvents.Wait()
+			var end func(context.Context, bool)
+			err := app.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				end = app.SpacesStore.DeferNotifications(tx)
+				if err := w.write(tx); err != nil {
+					return err
+				}
+				if !commit {
+					return errRollback
+				}
+				return nil
+			})
+			end(ctx, err == nil)
+			if !commit {
+				require.ErrorIs(t, err, errRollback, w.name)
+				select {
+				case <-woken:
+					t.Fatalf("%s: a rolled-back kit write announced", w.name)
+				default:
+				}
+				continue
+			}
+			require.NoError(t, err, w.name)
+			select {
+			case <-woken:
+			default:
+				t.Fatalf("%s: a committed kit write announced nothing", w.name)
+			}
+		}
+	}
 }
