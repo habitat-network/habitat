@@ -417,6 +417,14 @@ func (a *Access) holdsRole(
 	if did == "" {
 		return denied("caller identifies no account")
 	}
+	// Every role but reader writes relationships, which on a bridged space
+	// only its connection does, through the bridge kit and not through any
+	// caller: not even the group, which owns the space, in a group session or
+	// under service auth. The bridge's watchdog counts on it.
+	if role != habitat_syntax.SpaceRoleReader &&
+		habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		return denied(bridgedSpaceWrite)
+	}
 	ok, err := a.roles.CheckUserHasSpaceRole(ctx, did, space, role)
 	if err != nil {
 		return notFound(fmt.Errorf("check space role: %w", err))

@@ -85,3 +85,67 @@ func TestAdminTokenDoesNotReadBridgedSpace(t *testing.T) {
 		"the group session reads it like any other group space",
 	)
 }
+
+// Nothing but the connection writes a bridged space's member list, tuples or
+// policy, or deletes it: the bridge's watchdog counts on it when it takes an
+// entry with no grant behind it for an orphan. Every caller is refused every
+// management operation and every relationship role that writes, under every
+// policy kind a connection gives its spaces, the group's own admin included.
+func TestNoCallerManagesABridgedSpace(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	bridged := func(key habitat_syntax.SpaceKey, kind string) habitat_syntax.SpaceURI {
+		uri, err := h.spaces.CreateSpace(
+			ctx, h.group, "network.habitat.bridge.fake.room", key, spaces.Policy{Type: kind})
+		require.NoError(t, err)
+		// The authority holds every role on its spaces, as its tuples say.
+		for _, role := range []habitat_syntax.SpaceRole{
+			habitat_syntax.SpaceRoleOwner, habitat_syntax.SpaceRoleManager,
+			habitat_syntax.SpaceRoleWriter, habitat_syntax.SpaceRoleReader,
+		} {
+			h.roles[fakeRole{h.group, uri, role}] = true
+		}
+		return uri
+	}
+	rooms := map[string]habitat_syntax.SpaceURI{
+		"atgrp":         bridgedRoom(t, h),
+		"memberspace":   bridged("members", spaces.PolicyMemberSpace),
+		"relationspace": bridged("relations", spaces.PolicyRelationSpace),
+	}
+	callers := map[string]authn.Caller{
+		"admin's account":       h.access.Account(admin, fullScopes(admin)),
+		"member's account":      h.access.Account(member, fullScopes(member)),
+		"group's account":       h.access.Account(h.group, fullScopes(h.group)),
+		"admin's service auth":  h.access.Service(admin),
+		"group's service auth":  h.access.Service(h.group),
+		"admin's group session": h.access.GroupSession(h.group, admin, fullScopes(h.group)),
+	}
+	for kind, room := range rooms {
+		for name, caller := range callers {
+			for _, op := range []authn.ManageOp{
+				authn.ManageUpdate, authn.ManageDelete, authn.ManageRemoveWriter,
+				authn.ManageMembers, authn.ManageImport,
+			} {
+				require.ErrorIs(t, caller.ManageSpace(ctx, room, op), authn.ErrDenied,
+					"%s: %s on a bridged %s", name, op, kind)
+			}
+			for _, role := range []habitat_syntax.SpaceRole{
+				habitat_syntax.SpaceRoleOwner, habitat_syntax.SpaceRoleManager,
+				habitat_syntax.SpaceRoleWriter,
+			} {
+				require.ErrorIs(t, caller.HoldRole(ctx, room, role), authn.ErrDenied,
+					"%s: %s of a bridged %s", name, role, kind)
+			}
+		}
+	}
+
+	// An ordinary relationspace of the group's is still the group session's
+	// to manage.
+	plain, err := h.spaces.CreateSpace(
+		ctx, h.group, "com.example.space", "plain",
+		spaces.Policy{Type: spaces.PolicyRelationSpace})
+	require.NoError(t, err)
+	h.roles[fakeRole{h.group, plain, habitat_syntax.SpaceRoleManager}] = true
+	require.NoError(t, callers["admin's group session"].HoldRole(
+		ctx, plain, habitat_syntax.SpaceRoleManager))
+}

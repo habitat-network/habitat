@@ -66,6 +66,7 @@ func (f fakeRoles) CheckUserHasSpaceRole(
 // stores, and the access rules callers are checked against.
 type host struct {
 	groups   *atgrp.Store
+	spaces   *spaces.Store
 	access   *authn.Access
 	enforced *authn.Access // the same rules, with account scopes enforced
 	roles    fakeRoles
@@ -131,7 +132,7 @@ func setupHost(t *testing.T) host {
 	}
 	require.NoError(t, groups.Leave(ctx, group, former))
 
-	h := host{groups: groups, group: group, roles: fakeRoles{}}
+	h := host{groups: groups, spaces: store, group: group, roles: fakeRoles{}}
 	h.docs, err = groups.CreateSpace(ctx, group, docsType, "docs", spaces.Policy{
 		Type:   spaces.PolicyAtgrp,
 		Grants: []spaces.AtgrpGrant{{Role: atgrp.AdminRole, Read: true, Write: true}},
