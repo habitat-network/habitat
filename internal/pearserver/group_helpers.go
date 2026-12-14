@@ -14,11 +14,11 @@ import (
 	"github.com/habitat-network/habitat/internal/telemetry"
 )
 
-// handleLabelRegex matches a single handle label per the atproto handle
-// grammar (github.com/bluesky-social/indigo/atproto/syntax.ParseHandle),
-// minus the "." and repeated-label parts, since group handles are a single
-// label (e.g. "acme"), not a full dotted handle.
-var handleLabelRegex = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+// handleLabelRegex matches the group handles atgrp's CreateGroup takes: a
+// single lowercase label (e.g. "acme"), not a full dotted handle, with no
+// hyphen, which is what joins a member's name to its group's in the member's
+// handle (see hive.MemberLabel), and short enough to leave room for that name.
+var handleLabelRegex = regexp.MustCompile(`^[a-z0-9]{1,32}$`)
 
 // parseHandle validates that handleStr is a single label suitable for use as
 // the group's subdomain (e.g. "acme"), not a full dotted handle.

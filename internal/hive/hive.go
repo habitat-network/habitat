@@ -17,6 +17,24 @@ import (
 
 var handlePattern = regexp.MustCompile(`^[a-zA-Z0-9]{1,50}$`)
 
+// MaxLabelLen is the longest label DNS allows in a name, and so in a handle.
+const MaxLabelLen = 63
+
+// MemberLabelSeparator joins a member's name to its org's in the member's
+// handle. Org handles can't contain it (see atgrp's validateGroupHandle), so
+// a member's label never reads as some other org's.
+const MemberLabelSeparator = "-"
+
+// MemberLabel is the label a member named prefix gets under org: "alice" in
+// "acme" is "alice-acme", for the handle "alice-acme.<memberDomain>". It is
+// one label rather than "alice.acme" so every handle sits directly under the
+// member domain, where a single wildcard certificate (*.<memberDomain>)
+// covers it: a wildcard matches one label only, so a handle nested under its
+// org's would need a certificate per org to resolve over HTTPS.
+func MemberLabel(prefix, org string) string {
+	return prefix + MemberLabelSeparator + org
+}
+
 // hive roughly stands for "habitat identity verification and enrollment" and it is an identity
 // service for habitat organizations.
 // This package serves org identities based on the DID spec and the did:web: method to be legible to and interoperable
@@ -29,7 +47,9 @@ type Hive interface {
 	// subdomain: no identity holds it yet. It reserves nothing, so a mint
 	// can still find it taken (ErrNotCreated).
 	OrgHandleAvailable(ctx context.Context, subdomain string) (bool, error)
-	// Minting new identities for members
+	// Minting new identities for members. The handle is
+	// MemberLabel(handle, subdomain) under the member domain, and
+	// [identity.ErrInvalidHandle] if that is longer than MaxLabelLen.
 	MintIdentity(ctx context.Context, handle string, subdomain string) (*identity.Identity, error)
 	PrivateKeyForDID(ctx context.Context, did syntax.DID) (atcrypto.PrivateKey, error)
 	// KEMKeyForDID returns the private half of the identity's #atproto_kem
@@ -48,7 +68,7 @@ type Hive interface {
 
 type hive struct {
 	// member namespace / subdomain where identities are created
-	// "members" in alice.members.sf.club and "" in alice.sf.club
+	// "members.sf.club" in alice-acme.members.sf.club
 	memberDomain string
 
 	// The domain at which identity's pear is hosted at (what goes in the #atgrp) service in DID doc
@@ -119,7 +139,7 @@ func (h *hive) LookupDID(ctx context.Context, did syntax.DID) (*identity.Identit
 
 // LookupHandle implements identity.Directory
 // It strips the member domain suffix from the given handle. Handle format is <internal-handle>.<memberDomain>
-// (e.g. "admin.acmecorp2" for org subdomain handles).
+// (e.g. "acmecorp2" for an org, "admin-acmecorp2" for one of its members).
 func (h *hive) LookupHandle(ctx context.Context, handle syntax.Handle) (*identity.Identity, error) {
 	internalHandle, found := strings.CutSuffix(handle.String(), "."+h.memberDomain)
 	if !found {
@@ -185,8 +205,11 @@ func (h *hive) MintIdentity(
 	if !handlePattern.MatchString(handlePrefix) {
 		return nil, identity.ErrInvalidHandle
 	}
-	fullHandle := handlePrefix + "." + subdomain
-	return h.store.mintIdentity(ctx, fullHandle)
+	label := MemberLabel(handlePrefix, subdomain)
+	if len(label) > MaxLabelLen {
+		return nil, identity.ErrInvalidHandle
+	}
+	return h.store.mintIdentity(ctx, label)
 }
 
 func (h *hive) WithTx(tx *gorm.DB) Hive {
