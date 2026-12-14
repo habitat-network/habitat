@@ -461,3 +461,7 @@ plan-level issues are below. Items marked **decision** need the user.
     partial end now closes the generation without sweeping and clears
     the crawl's checkpoints; the next crawl starts over. Resuming is
     only for slices of one attempt.
+127. **The periodic-job test is timing-sensitive.** It allows five
+    seconds for two runs; on CI it timed out once on SQLite (River must
+    win leadership before periodic jobs start). Tests of periodic jobs
+    need a generous deadline or a way to force leadership.
