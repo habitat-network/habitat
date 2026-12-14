@@ -1,6 +1,6 @@
-# Syncer and the access index — design
+# Syncer and the access tables — design
 
-Status: draft for approval. Date: 2026-12-09.
+Status: draft for approval. Date: 2026-12-09, reworked 2026-12-14.
 
 Items marked **(call)** are the designer's decisions, not something the owner
 stated. Everything else under "Decided" came from the owner.
@@ -14,59 +14,69 @@ OpenFGA, so "which spaces can this user access" cannot be answered for the
 other policies, and group members are patched in with contextual tuples on
 every check (GR6).
 
-The owner wants OpenFGA to be a derived index, fed the same way search is, by
-one syncer that follows the host's event log. The index should cover every
-policy pear knows, and its relations should be the space scope actions rather
-than a separate owner/manager/writer/reader vocabulary.
+The owner wants access to be derived from records and policy state, to cover
+every policy pear knows, and to be expressed in the space scope actions
+rather than a separate owner/manager/writer/reader vocabulary. Search should
+be fed by a syncer that follows the host's event log.
 
 ## Decided
 
-- **Fully async.** Nothing writes tuples in the request path. A grant or a
-  revoke takes effect when the syncer applies it.
-- **Tail the event log, one cursor per index.** Indexes read
-  `spaces.Store.ListEvents` from a saved sequence number, as a
-  `network.habitat.space.subscribe` subscriber does.
-- **Policy changes are a new event kind** in the same log. The subscribe
+- **Access lives in pear's own database, written in the same transaction as
+  the change that causes it.** OpenFGA is removed. This replaces the earlier
+  decision to sync OpenFGA asynchronously: no engine can join pear's
+  transaction, and for a model this small a grants table is as fast or
+  faster (see "Approaches").
+- **Search is an index behind a syncer that tails the event log**, with one
+  cursor per index, as a `network.habitat.space.subscribe` subscriber does.
+- **Access changes are a new event kind** in the same log. The subscribe
   stream and `getSnapshot` do not carry it for now.
-- **All known policies are modelled** in OpenFGA, so list queries cover them.
+- **One in-process wake** for everything that reads the log (review 4.2).
+- **All known policies are modelled**, so list queries cover them.
 - **Relations are the space scopes.** User relations say what access a user
   has on a space in scope terms; space relations are defined with the same
   terms.
-- **Search and OpenFGA are both indexes** behind the syncer.
+- **Search keeps a per-document audience** and filters on it at query time.
+  A permission change recomputes the audience of the space and of every
+  downstream space.
+- **Writer-set admission is out of scope.** pear keeps refusing a write the
+  policy denies; making writes always succeed and deciding the writer set
+  later is a follow-up project.
 
 ## Goals
 
-1. One `Syncer` and one `Index` interface. Search and the access index are the
-   two implementations.
-2. Records and policy state are the only truth. Deleting an index's cursor and
-   its contents and replaying the log rebuilds it exactly.
+1. Records and policy state are the only truth. The grant tables can be
+   deleted and rebuilt from them exactly.
+2. A grant or revoke is effective when its transaction commits.
 3. `ListSpaces(user, access)` returns spaces of every modelled policy.
 4. The relation vocabulary is `read`, `create`, `update`, `delete`,
-   `manage:update`, `manage:delete`, in records, the API and the model.
-5. Less code than today: the search indexer's queue and sweep, the tuple
-   writes in `perms`, the memberspace mirror and the group contextual tuples
-   all go.
+   `manage:update`, `manage:delete`, in records, the API and the tables.
+5. One `Syncer` and one `Index` interface; search is the first index.
+6. Less code than today: OpenFGA and `fgastore`, the tuple writes in `perms`,
+   the memberspace mirror, the group contextual tuples, and the search
+   indexer's queue and sweep all go.
 
 ## Non-goals
 
 - The review's River outbox (4.2) and indexing on River (7.2). The owner chose
   the event-log tail instead. Only 4.2's single in-process wake is taken.
   `spaces.Notifier` stays for webhooks.
-- Enforcing memberspace, atgrp, personalspace or managedspace through
-  OpenFGA. Their `Config.Check` stays the request-time decision **(call)**.
-  Only relationspace is enforced from the index, as it is today.
+- Enforcing memberspace, atgrp, personalspace or managedspace from the grant
+  tables. Their `Config.Check` stays the request-time decision **(call)**.
+  Only relationspace is enforced from the tables, as it is from OpenFGA
+  today.
 - Per-collection grants. Scopes constrain writes by collection; relations do
   not.
 - `read_self` and `manage:create`. Neither is a relation a user holds on an
   existing space.
 - Spaces hosted elsewhere. pear does not know their policy.
-- Carrying policy events on the subscribe stream.
+- Carrying access events on the subscribe stream.
+- Writer-set admission (above).
 
 ## Anti-goals
 
-- A second place that writes tuples "just for this one case".
-- An index that can only be built incrementally and never rebuilt.
-- A revoke that is lost. Late is accepted; never applied is not.
+- A second place that writes grant rows "just for this one case".
+- Grant rows that can only be maintained incrementally and never rebuilt.
+- An access change that commits without its grant rows.
 
 ## How it works today
 
@@ -89,19 +99,31 @@ than a separate owner/manager/writer/reader vocabulary.
 
 ## Approaches considered
 
-1. **Outbox and River jobs with per-repo cursors.** The review's
-   recommendation. Durable with per-job retries, but the most plumbing, and
-   policy changes still need their own channel.
-2. **Tail the event log, one cursor per index.** Chosen by the owner. One
-   loop and one cursor per index. Costs: a failing event blocks its index
-   until it succeeds, and non-record changes must be made into events.
-3. **The access index as another `Notifier` with its own queue.** Rejected:
-   it copies the queue the review wants deleted.
+**Where access is kept**
 
-For how the access index applies an event, re-projecting the affected object
-(read its full desired tuples, diff against stored) was chosen over
-translating each op into tuple writes. It is idempotent, repairs drift, and
-is the review's `SyncSpace` (6.5).
+1. **OpenFGA, synced asynchronously from the event log.** The first design.
+   Every policy modelled, but a grant or revoke lags, the app must wait after
+   granting, a new store must catch up before pear serves, and search must be
+   ordered behind it.
+2. **Grant tables in pear's database, written in the change's transaction.**
+   Chosen. Every input to access is already local (the policy on the space
+   row, the member table, relation and membership records in repos pear
+   hosts), so the projection can run where the change is made. OpenFGA's
+   storage is one SQL tuple table with the same shape, evaluated with one
+   query per graph step and no cache enabled; a recursive query does the
+   same walk in one round trip. Cost: pear owns the recursive queries, on
+   two dialects.
+3. **Another engine** (SpiceDB, Keto, Casbin, Cedar, OPA). Rejected: the
+   first two are separate services, Casbin evaluates an in-memory copy with
+   no efficient listing, and the last two evaluate rules over data pear
+   would still have to store and index.
+
+**How search is fed**
+
+1. **Outbox and River jobs with per-repo cursors** (the review). Durable with
+   per-job retries, but the most plumbing.
+2. **Tail the event log, one cursor per index.** Chosen by the owner.
+3. **Another `Notifier` with its own queue.** Rejected.
 
 ## Design
 
@@ -120,15 +142,14 @@ type PolicyEvent struct {
 ```
 
 - One row per space, rewritten by each change, like `space_deleted`.
-- Written in the transaction that makes the change:
-  - `spaces.Store` when a space is created or its policy is saved;
-  - `memberspace.Store` on `PutMember`, `AddMemberIfMissing`, `DeleteMember`
-    **(call: member-list changes are policy events)**.
+- Written by the access projector (section 5), in the same transaction,
+  whenever it changes a space's grant rows. That covers a new space, a policy
+  save, a member-list change and a relation record write with one rule, and
+  a change that alters nothing logs nothing.
 - `EventFilter` gains a way to name the kinds wanted. The stream and
   `getSnapshot` ask for commits and space deletions only, so their output is
   unchanged.
-- A migration writes a pending `policy` event for every existing space that
-  is not deleted, so a new index sees every space.
+- The grants backfill (Migrations) logs one for every existing space.
 - **Delete then recreate (call).** Today `DeleteSpace` drops the space's
   events and `CreateSpace` drops its `space_deleted` row, so an index that is
   behind never sees the deletion and would keep the old space's contents.
@@ -158,16 +179,6 @@ type Index interface {
 	// Resync rebuilds everything the index holds for space from current
 	// state. The syncer calls it for a space it parked.
 	Resync(ctx context.Context, space habitat_syntax.SpaceURI) error
-	// Park puts space in a safe state when the syncer gives up on one of its
-	// events. The access index removes the space's tuples; search does
-	// nothing.
-	Park(ctx context.Context, space habitat_syntax.SpaceURI) error
-}
-
-// Cursors stores how far each index has read.
-type Cursors interface {
-	Cursor(ctx context.Context, index IndexName) (spaces.EventSeq, error)
-	SetCursor(ctx context.Context, index IndexName, seq spaces.EventSeq) error
 }
 ```
 
@@ -176,32 +187,23 @@ type Cursors interface {
   The cursor is saved only after `Apply` returns nil. `ListEvents` is
   inclusive, so the saved cursor is the last applied seq plus one.
 - Cursors live in a new table in pear's database, `index_cursors(name, seq)`.
-- Indexes are given in order. An index never reads past the cursor of the
-  index before it. The access index is first and search second, so search
-  computes a space's audience from tuples that already include the event it
-  is handling.
+- Indexes are independent of each other. Search is the only one for now.
 - Failures **(call)**:
-  - Bad data is not an error. An index decides what a malformed record or an
-    unparseable policy means (it grants nothing; the document is skipped) and
-    returns nil. `Apply` returns an error only when it could not do its work,
-    such as OpenFGA or Meilisearch being unreachable.
+  - Bad data is not an error. An index decides what a malformed record means
+    (the document is skipped) and returns nil. `Apply` returns an error only
+    when it could not do its work, such as Meilisearch being unreachable.
   - A failed `Apply` is retried with backoff and logged.
   - After a few attempts on the same page, the syncer narrows the failure to
     one event, records its space in `index_parked(index, space, error)`, and
-    moves the cursor past it. A periodic pass asks the index to resync each
-    parked space (`Index.Resync(ctx, space)`) and clears the row on success.
-  - A space parked for the access index fails closed: its tuples are removed
-    until it resyncs. A space parked for search keeps its last indexed state.
-  - When a parked space resyncs in one index, the syncer also calls `Resync`
-    for that space on every index after it. Search stored an empty audience
-    while the access index had the space parked, and nothing else would tell
-    it the tuples are back.
+    moves the cursor past it. A periodic pass calls `Index.Resync` for each
+    parked space and clears the row on success. A parked space keeps its
+    last indexed state.
   - Lag (log head minus cursor) and the parked count are metrics per index.
 - More than one pear instance may run the loop. `Apply` is idempotent and
   `SetCursor` only moves forward **(call)**.
 - Wake and sequencing come from `spaces.EventLog` (section 1).
 - `Syncer.CaughtUp(ctx)` reports whether every index is at the head. Tests
-  and e2e helpers wait on it.
+  and the reindex task wait on it.
 
 ### 3. Relations as scopes
 
@@ -257,7 +259,7 @@ alias for the old role names is kept **(call)**.
 ### 4. What each policy grants
 
 `spacepolicy.Config.Readers` is replaced by one method that states the whole
-policy, used by both indexes:
+policy. The access projector stores what it returns:
 
 ```go
 // Grants lists who the policy gives access to space, apart from the
@@ -286,236 +288,218 @@ type Grant struct {
 `Readers` already notes.
 
 The memberspace `publicWrite` exception (a listed member with write false is
-denied) is an exclusion in the model (section 5).
+denied) is stored as write blocks (section 5).
 
-### 5. OpenFGA model
+`Grants` is evaluated inside the transaction that changed its inputs, so it
+must read through that transaction. `spacepolicy.Policy` gains
+`WithTx(tx) Policy` and `Registry` gains `WithTx(tx)`, following the stores'
+existing `WithTx`; a policy with no state returns itself.
 
-```
-model
-  schema 1.1
+### 5. Access tables and projection (`internal/access`, replaces `internal/perms`)
 
-type user
+**Tables**, in pear's database:
 
-type role
-  relations
-    define assignee: [user]
+- `space_grants`: one row per (space, access, subject).
+  - `space_owner, space_type, space_skey`: the space.
+  - `access`: one `Access`, or `*` for the authority's row, which stands for
+    all six.
+  - `subject_kind`: `user`, `public`, `role` or `space`.
+  - `subject`: the user's DID, the role's group DID, or the subject space's
+    authority. Empty for `public`.
+  - `subject_type, subject_skey`: the rest of a subject space. Empty
+    otherwise.
+  - `detail`: the role ID for `role`; the subject access for `space`. Empty
+    otherwise.
+  - Primary key: every column. Second index: (`subject_kind`, `subject`,
+    `subject_type`, `subject_skey`, `detail`).
+- `space_write_blocks(space…, did)`: members a `publicWrite` memberspace
+  lists with write false. A public write grant does not reach them.
+- `role_assignees(group_did, role, member)`, with an index on `member`.
 
-type space
-  relations
-    define authority: [user]
-    define public_write: [user:*]
-    define write_blocked: [user]
+Every space has one authority row: `(space, *, user, <authority>)`. It
+replaces the owner contextual tuple and is all a personalspace has.
 
-    define read: [user, user:*, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority
-    define create: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority or (public_write but not write_blocked)
-    define update: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority or (public_write but not write_blocked)
-    define delete: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority or (public_write but not write_blocked)
-    define manage_update: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority
-    define manage_delete: [user, role#assignee, space#read, space#create, space#update, space#delete, space#manage_update, space#manage_delete] or authority
-
-    define write: create or update or delete
-```
-
-Objects:
-
-- `user:<did>`, `space:<space URI>`, `role:<group DID>/<role ID>`, each
-  URL-encoded as `fgastore/encoding.go` does today.
-- `manage:update` and `manage:delete` are spelled `manage_update` and
-  `manage_delete`, since a relation name cannot hold a colon.
-
-Relations on `space`:
-
-- **The six access relations** are what a `Grant` writes. Each takes a user,
-  the assignees of a role, or the holders of any access relation on another
-  space. None implies another.
-- **`authority`** is the space's authority, written for every space. It is
-  unioned into all six, which replaces the owner contextual tuple and is the
-  whole of personalspace.
-- **`user:*` on `read`** is public read. Only `read` accepts it.
-- **`public_write` and `write_blocked`** carry memberspace's `publicWrite`:
-  anyone may write except a member listed with write false. They are kept
-  apart from the direct grants so the exclusion cannot cancel a grant made
-  another way.
-- **`write`** is computed and never written. It is `ActionWrite`: in the
-  writer set.
-
-What each `Grant` subject becomes, for `access` A on space S:
-
-| Subject                     | Tuple                                             |
-| --------------------------- | ------------------------------------------------- |
-| `UserSubject{did}`          | `space:S#A@user:did`                              |
-| `RoleSubject{group, role}`  | `space:S#A@role:group/role#assignee`              |
-| `SpaceSubject{T, B}`        | `space:S#A@space:T#B`                             |
-| `PublicSubject{}`, A = read | `space:S#read@user:*`                             |
-| `PublicSubject{}`, A writes | `space:S#public_write@user:*`, once               |
-
-memberspace also writes `space:S#write_blocked@user:did` for each member
-listed with write false, when `publicWrite` is set. That settles the
-question section 4 left open: the exclusion is in the model.
-
-Checked against an in-memory OpenFGA 1.23 store: the model is accepted, and
-`Check`, `ListObjects` and `ListUsers` give the expected answers for an
-authority-only space, a role grant, a space relation two levels deep, public
-read, public write with a blocked member, and two spaces that grant to each
-other (a cycle resolves; it does not error).
-
-The model is new and incompatible with the old one. It goes in a new OpenFGA
-store; the old store is deleted **(call)**. No tuples are migrated: the index
-builds from cursor 0. While touching `fgastore`, fix `Read` paging (GR4) and
-pin the model id on every call (GR5). Drop the `organization` type and
-`Store.Write`/`Delete`.
-
-### 6. The access index (`internal/access`, replaces `internal/perms`)
-
-Two halves over one `fgastore`:
-
-**`access.Index`** implements `syncer.Index`. It is built from sources:
+**Projection.** `access.Projector` keeps the tables in step. It is called
+inside the transaction of every change that can alter access:
 
 ```go
-// source owns the tuples of some objects.
-type source interface {
-	// affected returns the objects whose tuples ev may change.
-	affected(ev spaces.Event) []object
-	// tuples returns every tuple object should have now.
-	tuples(ctx context.Context, o object) ([]fgastore.Tuple, error)
+// spaces.AccessHook is implemented by access.Projector. The spaces store
+// calls it in the write's transaction.
+type AccessHook interface {
+	// Collections are the record collections whose writes are reported.
+	Collections() []syntax.NSID
+	// SpaceChanged: space was created, or its policy was saved.
+	SpaceChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
+	// SpaceDeleted: space was deleted.
+	SpaceDeleted(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
+	// RecordsChanged: the space's authority wrote records in Collections.
+	RecordsChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI, records []RecordRef) error
 }
 ```
 
-For each affected object the index reads the stored tuples, diffs them
-against `tuples`, and writes the difference.
+- `memberspace.Store` calls `SpaceChanged` on `PutMember`, an
+  `AddMemberIfMissing` that inserts, and `DeleteMember`.
+- Only records in the **authority's** repo are reported. A relation record
+  in anyone else's repo grants nothing, as today.
+- What the projector does:
+  - `SpaceChanged`, or a relation record → re-project the space: parse its
+    policy through the transaction (`Registry.WithTx(tx)`), take `Grants`
+    and write blocks, diff against the stored rows, write the difference. If
+    any row changed, log a `PolicyEvent` (section 1).
+  - `SpaceDeleted` → delete the space's grant rows and write blocks. Rows on
+    other spaces that name it as a subject stay: the relation record that
+    produced them still exists, they grant nobody once the subject has no
+    rows, and search uses them to find downstream spaces.
+  - An `org.atgrp.membership` record → re-project that member's rows in
+    `role_assignees` from `atgrp.Store.WithTx(tx).MemberRoles`.
+  - An `org.atgrp.role` record → re-project every member of the group, since
+    `MemberRoles` only counts roles whose record exists.
+- A policy that does not parse, or a malformed relation record, grants
+  nothing. It is not an error and does not fail the write.
+- A failure to write grant rows fails the transaction.
+- The hook is set once at startup (`spaces.Store.SetAccessHook`), because
+  the projector needs the policy registry and the group store, which need
+  the spaces store. This is the same late registration `jobs.AddWorker`
+  uses.
+- `Projector.ProjectAll(ctx, tx)` rebuilds all three tables from current
+  state. The backfill migration and a `pear run reproject-access` task use
+  it.
 
-- **Space grants.** Affected by a `PolicyEvent`, a `SpaceDeletedEvent`, and a
-  commit in a relation collection. Desired tuples are the space's authority
-  plus its policy's `Grants`. A deleted or missing space has none. Tuples
-  on other spaces that name a deleted space as their subject are left
-  alone: the relation record that produced them still exists, they grant
-  nobody once the subject has no tuples, and search needs them to find the
-  downstream spaces (section 7).
-- **Group roles.** Affected by a commit to a group's membership records. The
-  unit is one member in one group; desired tuples are `assignee` on each role
-  `atgrp.Store.MemberRoles` returns for them.
+**Queries.** `access.Queries` is a concrete type (review 6.5) over the same
+database. Each method is one SQL statement; those that follow space
+subjects use `WITH RECURSIVE`, with `UNION` for cycles and a depth limit of
+25.
 
-**Behaviour change:** today a `spaceRelation` naming a group's members space
-reaches a member only if they hold a repo in that space, and only for reader
-and writer checks. With real tuples it reaches anyone holding a role the
-members space's policy grants, for any access.
+- `Check(user, access, space)` walks from the space toward the user: the
+  set of (space, access) nodes reachable through space subjects, then
+  whether the user matches a row at any node (their own row, a public row
+  not blocked for them, or a role they are an assignee of).
+- `CheckWrite(user, space)`: any of `create`, `update`, `delete`.
+- `CheckSpace(subject, subjectAccess, access, space)`: whether (subject,
+  subjectAccess) is one of those nodes.
+- `ListSpaces(user, access, spaceType)` walks from the user outward.
+  Spaces with a public grant are included.
+- `ListSubjects(space, access)`: the users, with roles expanded to
+  assignees.
+- `Downstream(space)`: every space whose access depends on who holds access
+  to space, transitively.
+- `Inheriting(space, access)`: spaces on which holders of access on space
+  hold it too.
+- `Audience(space)`: who can read space, down to users, public and roles.
+  Roles are returned as roles, not expanded.
 
-**`access.Queries`** is a concrete type (review 6.5) with the read side:
-`Check(user, access, space)`, `ListSpaces(user, access, spaceType)`,
-`ListSubjects(space, access)`, `Downstream(space)`, `Inheriting(space,
-access)`, and `Audience(space)`.
-
-- `Downstream(space)` is every space whose access depends on who holds
-  access to space: those with a tuple naming it as subject, transitively.
-- `Audience(space)` is who can read space, expanded through space subjects
-  down to users, public and roles. Roles are returned as roles, not expanded
-  to their assignees. No contextual tuples: the authority and group members are real
-tuples now.
-
-Relation **records** are written by relationspace, not by this package:
-`relationspace` gains `SetUserRelation`, `SetSpaceRelation` and
-`DeleteRelation`, which only write records through `spaces.Store`.
-Deterministic rkeys stay.
+Relation **records** are written by relationspace: it gains
+`SetUserRelation`, `SetSpaceRelation` and `DeleteRelation`, which write
+records through `spaces.Store`. The grant rows follow in the same
+transaction through the hook. Deterministic rkeys stay.
 
 Removed:
-- `internal/perms`.
+- `internal/perms`, `internal/fgastore`, and the OpenFGA dependencies.
 - The memberspace mirror: `manager.putMember`'s relation writes,
   `BackfillMembers`, and the call in `space_migration.go`. This settles the
   review's open decision 8. `Manager.IsMember` answers from OpenFGA today;
   it reads the member list instead.
-- `perms.SpaceCleanup` in `Lifecycle`. Deletion is an event.
+- `perms.SpaceCleanup` in `Lifecycle`. Deletion goes through the hook.
 - The `CheckUserHasSpaceRole` interfaces redeclared in `authn`,
   `spacepolicy`, `relationspace` and `policies`; they take `Queries.Check`.
+- Review findings GR3 to GR6 no longer apply.
 
-### 7. Search as an index
+**Behaviour change:** today a `spaceRelation` naming a group's members space
+reaches a member only if they hold a repo in that space, and only for reader
+and writer checks. With real rows it reaches anyone holding a role the
+members space's policy grants, for any access.
+
+### 6. Search as an index
 
 `search.Indexer` becomes a `syncer.Index`:
 
 - `CommitEvent` → put or delete the document. Blob text as today.
-- `SpaceDeletedEvent` → `DeleteSpace`.
-- A permission change recomputes stored audiences. A permission change is a
-  `PolicyEvent`, a `SpaceDeletedEvent`, or a commit in a relation
-  collection. Search calls `SetSpaceAccess` for the event's space and for
-  every space in `access.Queries.Downstream(space)`.
+- `SpaceDeletedEvent` → `DeleteSpace`, then `SetSpaceAccess` for every space
+  in `access.Queries.Downstream(space)`.
+- `PolicyEvent` → `SetSpaceAccess` for the space and for every space in
+  `Downstream(space)`. Search does not need to know which collections are
+  relation records: the projector logs the event.
 - Each document keeps its space's audience, and a query filters on it, as
   today. The audience is `access.Queries.Audience(space)`: public, users,
   and roles as `CommunityRoles`.
 - Roles stay unexpanded all the way through space subjects, and are resolved
   for the caller at query time as today. So a group membership change needs
-  no recompute anywhere, including for spaces that reach the group through a
-  space relation.
-- Search runs behind the access index (section 2), so `Downstream` and
-  `Audience` already reflect the event being handled.
+  no recompute anywhere.
+- Grant rows are committed before their event is visible, so search always
+  reads an audience at least as new as the event it is handling.
 
 Removed from search: the job queue, the sweep, `NotifyWrite` and the other
 `Notifier` methods, the per-repo cursor methods on `search.Index`, and
 `AccessSource`/`DependentSpaces`/`ReaderSource`.
 
 Kept: rev-guarded `Put`, role principals resolved at query time, and the
-`Reindexer`'s atomic swap. How a reindex is expressed with a log cursor (a
-second index name read from 0, swapped when caught up) is the builder's.
+`Reindexer`'s atomic swap. A reindex is a second index name read from 0 and
+swapped in when caught up.
 
-### 8. Consequences of async, accepted
+### 7. Consequences
 
-- `setUserRelation` then an immediate read can be denied. A revoke can be
-  honoured for a short time after it returns.
-- The relationship handlers' own checks ("is the subject currently an
-  owner") read the index and can be stale by the same amount.
-- Go tests and e2e tests that grant and then read must wait for
-  `Syncer.CaughtUp`, or poll.
+- Access is exact at commit. No waiting in the app, in tests or at deploy.
+- Permission changes do slightly more work in their transaction: a
+  re-projection of one space, or of one member's roles.
+- Search audiences lag by the syncer, as search itself does today.
+- Go tests and e2e tests that change access and then **search** must wait
+  for `Syncer.CaughtUp`, or poll.
 
 ## Migrations
 
-1. Schema: `index_cursors`; whatever the `policy` event kind needs. Atlas plus
-   goose, per dialect, as the repo does now.
-2. Data: a pending `policy` event per existing space.
-3. Data: run `BackfillMembers` one last time, so every memberspace member
-   list is complete before the old tuples go. Then delete the mirrored
-   `userRelation` records in memberspaces **(call)**.
-4. Data: rewrite every remaining `userRelation` and `spaceRelation` record to
+1. Schema: `space_grants`, `space_write_blocks`, `role_assignees`,
+   `index_cursors`, `index_parked`. Atlas plus goose, per dialect.
+2. Data: complete every memberspace member list from the old OpenFGA tuples
+   (what `BackfillMembers` does on every start), reading OpenFGA's `tuple`
+   table with plain SQL. Then delete the mirrored `userRelation` records in
+   memberspaces **(call)**.
+3. Data: rewrite every remaining `userRelation` and `spaceRelation` record to
    the new shape through `spaces.Store`, so the repo's commit and the oplog
    stay right. Where the rkey depends on the role, delete the old record.
-5. OpenFGA: new store. Delete the old one after the new index has caught up.
-6. **Cutover (call).** The new store starts empty and relationspace is
-   enforced from it, so pear must not serve until the access index has read
-   the log to its head. The deploy's migrate step runs the syncer to
-   `CaughtUp` before the new version takes traffic. The same applies to any
-   later wipe and rebuild.
-7. Search: clear the per-repo cursors; the index is rebuilt from the log on
-   first run.
+4. Data: `Projector.ProjectAll`, which fills the tables and logs a `policy`
+   event per space.
+5. Search: the old per-repo cursors are dropped. The `search` cursor starts
+   at 0, so the first run replays the log; `Put` is rev-guarded.
+6. OpenFGA's own tables (Postgres) and its database file (SQLite) are
+   removed by a one-off `pear run drop-legacy-fga` task after the release,
+   not by a migration: Atlas does not know them, and Go migrations must not
+   change schema.
 
 ## Order of work
 
 Each step leaves pear working.
 
-1. Event log: `PolicyEvent`, the kind filter, emit sites, backfill.
-2. `internal/syncer` with its cursor table, tested against a fake index.
-3. `Grants` on every policy, replacing `Readers`.
-4. New model and `internal/access`; relationspace writes records only;
-   switch every reader of `perms` to `access.Queries`; delete `perms` and the
-   mirror.
-5. Scope vocabulary: lexicons, records migration, handlers, TypeScript
-   callers. (Steps 4 and 5 may be one change if splitting them means writing
-   a throwaway role mapping.)
-6. Search onto the syncer.
+1. One wake on the spaces store.
+2. `PolicyEvent` and the kind filter; deletion survives recreation.
+3. `internal/syncer`.
+4. `Access`, `Grants` and `WithTx` on every policy.
+5. Access tables, projector and hook; backfill.
+6. `access.Queries`.
+7. Cut over: relationspace writes records only; every reader of `perms`
+   moves to `Queries`; delete `perms`, `fgastore`, the mirror.
+8. Scope vocabulary: lexicons, records migration, handlers, TypeScript.
+9. Search onto the syncer.
 
 ## Testing
 
-- Go TDD per the repo's `go-tdd` skill.
-- Syncer: order, resume after a failed `Apply`, cursor never ahead of an
-  applied page, the ordering rule between indexes.
+- Go TDD per the repo's `go-tdd` skill. Query tests run on SQLite and
+  Postgres.
 - **Parity:** for memberspace, atgrp and personalspace, across a table of
-  policies and members, once the index has caught up
-  `Queries.Check(user, access, space)` equals `Config.Check`. Document the
-  known exceptions (`allowedApps`, managedspace, and `publicWrite` exclusion
-  if left out).
-- Rebuild: wipe the store and cursor, replay, and get the same tuples.
+  policies and members, `Queries.Check(user, access, space)` equals
+  `Config.Check`. Known exceptions: `allowedApps` and managedspace.
+- **Same transaction:** a write that is rolled back leaves no grant rows; a
+  committed revoke is denied by the very next check.
+- **Rebuild:** empty the three tables, run `ProjectAll`, and get the same
+  rows.
+- Cycles terminate; depth is bounded.
+- Syncer: order, resume after a failed `Apply`, cursor never ahead of an
+  applied page, parking and resync.
 - Stream output is byte-for-byte unchanged when policy events are present.
 
 ## Left to the builder
 
 - Names and file layout inside the new packages.
-- How `memberspace.Store` reaches the event writer.
 - Poll interval, page size, backoff.
-- Whether the access index resyncs an object once per page or once per event.
-- The reindex mechanism in section 7.
+- The exact SQL, provided it is one statement per query and passes on both
+  dialects.
+- Whether `ProjectAll` batches by space or streams.
