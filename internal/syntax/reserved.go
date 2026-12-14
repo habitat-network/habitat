@@ -1,6 +1,8 @@
 package syntax
 
 import (
+	"strings"
+
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/bradenaw/juniper/xmaps"
 )
@@ -22,6 +24,14 @@ const (
 // may create a space of this type.
 func IsAtgrpConfigurationSpaceType(spaceType syntax.NSID) bool {
 	return spaceType == AtgrpMetaSpaceType || spaceType == AtgrpMembersSpaceType
+}
+
+// BridgeSpaceTypePrefix is the NSID prefix of every bridge space type.
+const BridgeSpaceTypePrefix = "network.habitat.bridge."
+
+// IsBridgeSpaceType reports whether spaceType is a bridge space type.
+func IsBridgeSpaceType(spaceType syntax.NSID) bool {
+	return strings.HasPrefix(string(spaceType), BridgeSpaceTypePrefix)
 }
 
 var (

@@ -25,3 +25,10 @@ func TestGroupConfigurationSpaceTypes(t *testing.T) {
 	require.True(t, habitat_syntax.ReservedCollections.Contains("org.atgrp.space"))
 	require.True(t, habitat_syntax.ReservedCollections.Contains("com.atproto.space.policy"))
 }
+
+func TestIsBridgeSpaceType(t *testing.T) {
+	require.True(t, habitat_syntax.IsBridgeSpaceType("network.habitat.bridge.slack.channel"))
+	require.False(t, habitat_syntax.IsBridgeSpaceType("network.habitat.bridge"))
+	require.False(t, habitat_syntax.IsBridgeSpaceType("network.habitat.bridgex.a"))
+	require.False(t, habitat_syntax.IsBridgeSpaceType("network.habitat.docs"))
+}
