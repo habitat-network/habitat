@@ -753,3 +753,24 @@ where it assumes something different. The plan-level issues:
 201. **An address under a domain that has since been unmapped from the
     group no longer resolves** without a link, even for an identity
     the group provisioned.
+
+## Phase 2, task 5 (identity jobs)
+
+202. **A leave job that runs late would revoke grants made after a
+    rejoin.** The plan's leave job revoked everything the member had.
+    It now keeps a member grant whose stamp matches the current
+    membership, and a role grant if the current membership holds the
+    role (role grants carry no stamp, so this is weaker).
+203. **The lost wake-up cannot be fully closed with River's unique
+    keys.** Workers re-read at their end and run again if something
+    changed, but a change that commits after that last read and before
+    River marks the job done is still dropped. The backstops are the
+    watchdog (leaves) and the next access sync (links, joins).
+204. **Test scripts cannot assume the queue holds only the step's own
+    jobs.** Resolving an address writes a link, whose job then hides
+    whether a later join was observed. Subtests must drain first.
+205. **Rebuilding the link index needs the repo write lock**, not just
+    one transaction (Postgres reads committed data mid-transaction);
+    the spaces store had to export its repo lock.
+206. **"Local group" for a membership write only means "this members
+    space exists on this host"**; there is no stronger check to make.
