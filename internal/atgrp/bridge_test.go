@@ -4,6 +4,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -227,4 +228,74 @@ func TestGroupSessionCannotGrantBridgeRoleInSpacePolicy(t *testing.T) {
 	require.ErrorIs(
 		t, s.UpdateSpacePolicyAs(ctx, uri, creator, token, changed), ErrReservedRole,
 	)
+}
+
+func TestInviteRecordsCannotNameBridgeRoles(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	inbox := InboxSpace(member)
+	write := func(value map[string]any) spaces.Write {
+		return spaces.Write{
+			Action: spaces.WriteCreate, Collection: InviteCollection, Rkey: "3jzfcijpj2z2a",
+			Value: spaces_testutil.MustMarshalRecord(t, value),
+		}
+	}
+	base := map[string]any{"$type": InviteCollection, "createdAt": "2026-01-01T00:00:00Z"}
+	named := map[string]any{
+		"$type": InviteCollection, "createdAt": "2026-01-01T00:00:00Z",
+		"roles": []any{MemberRole, bridgeRole},
+	}
+	err := s.AuthorizeSessionWrites(
+		ctx,
+		inbox,
+		testGroup,
+		creator,
+		held(nil),
+		[]spaces.Write{write(named)},
+	)
+	require.ErrorIs(t, err, ErrReservedRole)
+	// An ordinary invite gets past this rule, to the scope check.
+	err = s.AuthorizeSessionWrites(
+		ctx,
+		inbox,
+		testGroup,
+		creator,
+		held(nil),
+		[]spaces.Write{write(base)},
+	)
+	require.NotErrorIs(t, err, ErrReservedRole)
+}
+
+func TestJoinNeverAssignsBridgeRoles(t *testing.T) {
+	store, repo, group := newGroup(t, JoinPolicyInvite)
+	ctx := t.Context()
+	// Even a trusted write that marks a bridge role default is not inherited.
+	_, _, err := repo.PutRecord(
+		ctx, MembersSpace(group), group, RoleCollection, bridgeRole,
+		spaces_testutil.MustMarshalRecord(t, atgrp_api.OrgAtgrpRole{
+			DisplayName: "Staff", Default: true,
+		}),
+	)
+	require.NoError(t, err)
+	defaults, err := store.DefaultRoles(ctx, group)
+	require.NoError(t, err)
+	require.Equal(t, []string{MemberRole}, defaults)
+
+	// An invite carrying roles is ignored: admission uses the defaults only.
+	inbox := InboxSpace(joiner)
+	_, err = repo.CreateSpace(ctx, joiner, InboxSpaceType, "self", spaces.Policy{
+		Type: spaces.PolicyMemberSpace, PublicWrite: true,
+	})
+	require.NoError(t, err)
+	uri, _, err := repo.PutRecord(ctx, inbox, group, InviteCollection, "3jzfcijpj2z2a",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{
+			"$type": InviteCollection, "createdAt": time.Now().UTC().Format(time.RFC3339),
+			"roles": []any{bridgeRole},
+		}))
+	require.NoError(t, err)
+	_, err = store.Join(ctx, group, joiner, uri.AtSpace().String())
+	require.NoError(t, err)
+	membership, err := store.GetMembership(ctx, group, joiner)
+	require.NoError(t, err)
+	require.Equal(t, []string{MemberRole}, membership.Roles)
 }

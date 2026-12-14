@@ -409,7 +409,8 @@ func (s *Store) DefaultRoles(ctx context.Context, group syntax.DID) ([]string, e
 		if err != nil {
 			return nil, err
 		}
-		if role.Default {
+		// Bridge roles are granted only by the bridge host, never by default.
+		if role.Default && !habitat_syntax.IsBridgeRoleID(record.Rkey.String()) {
 			roles = append(roles, record.Rkey.String())
 		}
 	}

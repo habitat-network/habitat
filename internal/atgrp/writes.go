@@ -153,6 +153,11 @@ func (s *Store) AuthorizeSessionWrites(
 	token scope.Set,
 	writes []spaces.Write,
 ) error {
+	for _, write := range writes {
+		if err := checkInviteRoles(write); err != nil {
+			return err
+		}
+	}
 	held, err := s.SessionPermissions(ctx, group, authorizer, token, space)
 	if err != nil {
 		return err
@@ -541,6 +546,26 @@ func (c recordWriteCheck) membership(ctx context.Context, write spaces.Write) (s
 		}
 	}
 	return did, nil
+}
+
+// checkInviteRoles refuses an invite record that names a bridge role. Invites
+// do not grant roles (admission uses the group's default roles), but a record
+// that names one must not be stored.
+func checkInviteRoles(write spaces.Write) error {
+	if write.Collection != InviteCollection || write.Action == spaces.WriteDelete {
+		return nil
+	}
+	var invite map[string]any
+	if err := decodeWrite(write, &invite); err != nil {
+		return err
+	}
+	roles, _ := invite["roles"].([]any)
+	for _, role := range roles {
+		if id, ok := role.(string); ok && habitat_syntax.IsBridgeRoleID(id) {
+			return fmt.Errorf("%w: invite names role %q", ErrReservedRole, id)
+		}
+	}
+	return nil
 }
 
 // withoutBridgeRoles returns roles without the bridge roles.
