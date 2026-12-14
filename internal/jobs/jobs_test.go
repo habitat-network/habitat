@@ -2,12 +2,14 @@ package jobs
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -172,7 +174,8 @@ func testPeriodic(t *testing.T, gdb *gorm.DB) {
 	AddWorker(q, worker)
 	runQueue(t, q)
 
-	deadline := time.After(5 * time.Second)
+	// Generous: a loaded CI machine has missed a 5 s deadline on SQLite.
+	deadline := time.After(30 * time.Second)
 	for range 2 {
 		select {
 		case name := <-worker.worked:
@@ -238,11 +241,23 @@ func testRescueStuckJobsAfter(t *testing.T, gdb *gorm.DB) {
 
 	// The rescuer runs once its client leads, then every 30 seconds: one run
 	// looks at both jobs.
-	require.Eventually(t, func() bool {
+	// The condition runs on another goroutine, where require must not stop
+	// the test: it keeps the last error to report instead.
+	var lastErr atomic.Pointer[error]
+	rescued := assert.Eventually(t, func() bool {
 		job, err := q.Client().JobGet(ctx, long)
-		require.NoError(t, err)
+		if err != nil {
+			lastErr.Store(&err)
+			return false
+		}
 		return job.State != rivertype.JobStateRunning
 	}, 20*time.Second, 50*time.Millisecond, "the job stuck past the delay is rescued")
+	if !rescued {
+		if err := lastErr.Load(); err != nil {
+			t.Fatalf("reading the stuck job: %v", *err)
+		}
+		t.FailNow()
+	}
 	job, err := q.Client().JobGet(ctx, short)
 	require.NoError(t, err)
 	require.Equal(t, rivertype.JobStateRunning, job.State,
