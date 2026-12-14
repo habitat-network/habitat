@@ -36,9 +36,6 @@ const (
 
 	// MaxRecordBytes is the largest record the kit writes, as DAG-CBOR.
 	MaxRecordBytes = atdata.MAX_CBOR_RECORD_SIZE
-	// fitSlack is room left when cutting text to fit, for the length header
-	// and the truncated flag the cut adds.
-	fitSlack = 32
 
 	// Limits of the lexicons under lexicons/network/habitat/bridge/: bytes,
 	// then graphemes where the lexicon has them.
@@ -144,10 +141,11 @@ func (k *Kit) stampOrigin(externalID string, o Origin) habitat_api.NetworkHabita
 	return out
 }
 
-// PutBlob stores a blob and returns the reference to put in a record. A blob
-// over [spaces.MaxBlobBytes] is [ErrBlobTooLarge] and nothing is stored. size
-// is the length the source reported; the body is not read past the limit
-// whatever it says.
+// PutBlob stores a blob and returns the reference to put in a record, whose
+// mimeType is cut to the lexicon's limit as the record will carry it. The
+// fence is checked first. A blob over [spaces.MaxBlobBytes] is
+// [ErrBlobTooLarge] and nothing is stored. size is the length the source
+// reported; the body is not read past the limit whatever it says.
 //
 // The blob store is not transactional: the fence is checked first, but a blob
 // stored for a record that is then never written stays in the store, which has
@@ -156,11 +154,12 @@ func (k *Kit) stampOrigin(externalID string, o Origin) habitat_api.NetworkHabita
 func (r *KitRecords) PutBlob(
 	ctx context.Context, mimeType string, body io.Reader, size int64,
 ) (*atdata.Blob, error) {
-	if size > spaces.MaxBlobBytes {
-		return nil, ErrBlobTooLarge
-	}
+	// The fence first, so a fenced run hears so whatever it sends.
 	if err := r.k.write(ctx, func(*gorm.DB) error { return nil }); err != nil {
 		return nil, err
+	}
+	if size > spaces.MaxBlobBytes {
+		return nil, ErrBlobTooLarge
 	}
 	data, err := io.ReadAll(io.LimitReader(body, spaces.MaxBlobBytes+1))
 	if err != nil {
@@ -169,7 +168,8 @@ func (r *KitRecords) PutBlob(
 	if len(data) > spaces.MaxBlobBytes {
 		return nil, ErrBlobTooLarge
 	}
-	c, n, err := r.k.deps.Blobs.PutBlob(ctx, clamp(mimeType, maxMimeTypeBytes, 0), data)
+	mimeType = clamp(mimeType, maxMimeTypeBytes, 0)
+	c, n, err := r.k.deps.Blobs.PutBlob(ctx, mimeType, data)
 	if err != nil {
 		return nil, fmt.Errorf("store blob: %w", err)
 	}
@@ -298,29 +298,88 @@ func (r *KitRecords) put(
 	return changed, nil
 }
 
-// fit marshals value, whose text field is *text, and cuts the text until the
-// record fits both [MaxRecordBytes] as DAG-CBOR and [atdata.MAX_JSON_RECORD_SIZE]
-// as JSON, setting *truncated when it cuts.
+// fit marshals value, whose text field is *text, cutting the text when the
+// record does not fit both [MaxRecordBytes] as DAG-CBOR and
+// [atdata.MAX_JSON_RECORD_SIZE] as JSON: to the longest prefix, ending on a
+// grapheme boundary, with which it fits, and setting *truncated. Text that
+// inflates in JSON ("<" is six bytes there) is cut by what it costs encoded,
+// not by its own length.
 func fit(value any, text *string, truncated *bool) (spaces.MarshaledRecord, error) {
+	ok, err := fits(value, text)
+	if err != nil {
+		return spaces.MarshaledRecord{}, err
+	}
+	if ok {
+		return spaces.MarshalRecord(value)
+	}
+	full := *text
+	*truncated = true
+	// The longest fitting prefix, by binary search over its length: a longer
+	// prefix never encodes shorter. lo always fits, hi never does.
+	// The text is valid UTF-8, so each candidate is cut between runes.
+	lo, hi := 0, len(full)
 	for {
-		cborSize, jsonSize, err := recordSizes(value, text)
+		mid := runeFloor(full, lo+(hi-lo)/2)
+		if mid <= lo {
+			_, size := utf8.DecodeRuneInString(full[lo:])
+			mid = lo + size
+		}
+		if mid >= hi {
+			break
+		}
+		*text = full[:mid]
+		ok, err := fits(value, text)
 		if err != nil {
 			return spaces.MarshaledRecord{}, err
 		}
-		excess := max(cborSize-MaxRecordBytes, jsonSize-atdata.MAX_JSON_RECORD_SIZE)
-		if excess <= 0 {
-			return spaces.MarshalRecord(value)
+		if ok {
+			lo = mid
+		} else {
+			hi = mid
 		}
-		if *text == "" {
-			return spaces.MarshaledRecord{}, spaces.ErrRecordTooLarge
-		}
-		cut := max(len(*text)-excess-fitSlack, 0)
-		for cut > 0 && !utf8.RuneStart((*text)[cut]) {
-			cut--
-		}
-		*text = (*text)[:cut]
-		*truncated = true
 	}
+	*text = full[:graphemeFloor(full, lo)]
+	ok, err = fits(value, text)
+	if err != nil {
+		return spaces.MarshaledRecord{}, err
+	}
+	if !ok {
+		return spaces.MarshaledRecord{}, spaces.ErrRecordTooLarge
+	}
+	return spaces.MarshalRecord(value)
+}
+
+// fits reports whether value, whose text field is *text, fits both limits.
+func fits(value any, text *string) (bool, error) {
+	cborSize, jsonSize, err := recordSizes(value, text)
+	if err != nil {
+		return false, err
+	}
+	return cborSize <= MaxRecordBytes && jsonSize <= atdata.MAX_JSON_RECORD_SIZE, nil
+}
+
+// runeFloor returns the largest n' <= n at which s can be cut between runes.
+func runeFloor(s string, n int) int {
+	for n > 0 && n < len(s) && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return n
+}
+
+// graphemeFloor returns the length of the longest prefix of s, at most n
+// bytes, that ends on a grapheme boundary.
+func graphemeFloor(s string, n int) int {
+	pos, state := 0, -1
+	rest := s
+	for rest != "" {
+		var cluster string
+		cluster, rest, _, state = uniseg.FirstGraphemeClusterInString(rest, state)
+		if pos+len(cluster) > n {
+			break
+		}
+		pos += len(cluster)
+	}
+	return pos
 }
 
 // recordSizes returns the length of value as DAG-CBOR and as JSON. It never

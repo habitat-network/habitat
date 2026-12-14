@@ -396,3 +396,66 @@ func TestPutTruncatesTextThatInflatesInJSON(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, true, rec.Value["truncated"])
 }
+
+func TestPutKeepsTheLongestPrefixOfTextThatInflatesInJSON(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	// 1 MiB of "<", six bytes each in JSON: 6 MiB, three times the JSON limit.
+	text := strings.Repeat("<", 1<<20)
+	_, err := k.Records(space).PutDocument(t.Context(), "html", doc("Html", text), bridge.Origin{})
+	require.NoError(t, err)
+	rec, err := getRecord(t, env, space, bridge.DocumentCollection,
+		bridge.DocumentKey(env.Conn.ID, "html"))
+	require.NoError(t, err)
+	require.Equal(t, true, rec.Value["truncated"])
+	stored, ok := rec.Value["text"].(string)
+	require.True(t, ok)
+	// The record without its text takes a few hundred bytes of the 2 MiB.
+	require.Greater(t, len(stored), (2<<20)/6-200, "cut to fit, and no further")
+	require.Less(t, len(stored), (2<<20)/6)
+}
+
+func TestPutCutsTextOnAGraphemeBoundary(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	// A family emoji is one grapheme of seven code points, 25 bytes: a cut
+	// on a code point boundary would split it.
+	const family = "\U0001F468\u200d\U0001F469\u200d\U0001F467\u200d\U0001F466"
+	text := strings.Repeat(family+"<", (3<<20)/len(family))
+	_, err := k.Records(space).PutDocument(t.Context(), "f", doc("F", text), bridge.Origin{})
+	require.NoError(t, err)
+	rec, err := getRecord(t, env, space, bridge.DocumentCollection,
+		bridge.DocumentKey(env.Conn.ID, "f"))
+	require.NoError(t, err)
+	stored, ok := rec.Value["text"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, stored)
+	require.True(t, strings.HasPrefix(text, stored))
+	rest := strings.TrimPrefix(text, stored)
+	require.True(t, strings.HasPrefix(rest, family) || strings.HasPrefix(rest, "<"),
+		"the cut splits a grapheme: the rest starts %q", rest[:min(len(rest), 8)])
+}
+
+func TestPutBlobChecksTheFenceBeforeTheSize(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	env.CloseFence()
+	data := bytes.Repeat([]byte{7}, spaces.MaxBlobBytes+1)
+	_, err := k.Records(space).PutBlob(t.Context(), "application/pdf",
+		bytes.NewReader(data), int64(len(data)))
+	require.ErrorIs(t, err, bridge.ErrFenced, "a fenced run learns it is fenced, whatever it sends")
+}
+
+func TestPutBlobReturnsTheMimeTypeTheRecordCarries(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	mimeType := "application/" + strings.Repeat("x", 300)
+	blob, err := k.Records(space).PutBlob(t.Context(), mimeType, strings.NewReader("data"), 4)
+	require.NoError(t, err)
+	require.Len(t, blob.MimeType, 255)
+	require.True(t, strings.HasPrefix(mimeType, blob.MimeType))
+}
