@@ -97,6 +97,14 @@ type TestServer struct {
 	SpaceEvents *spacestream.Broadcaster
 	// Enforcer decides space access under each space's policy.
 	Enforcer *spacepolicy.Enforcer
+	// gate, when set, is installed on Enforcer. See WithGate.
+	gate spacepolicy.Gate
+}
+
+// WithGate installs g on the server's enforcer, as pear installs the bridge
+// gate.
+func WithGate(g spacepolicy.Gate) utils.Opt[TestServer] {
+	return func(o *TestServer) { o.gate = g }
 }
 
 // WithVerifier authenticates requests presenting method's credential with
@@ -263,6 +271,9 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		org,
 	)
 	require.NoError(t, err)
+	if ts.gate != nil {
+		enforcer = enforcer.WithGate(ts.gate)
+	}
 	lifecycle := spacepolicy.NewLifecycle(ts.DB, ts.SpaceStore, registry, perms.SpaceCleanup(ps))
 
 	ts.MemberManager = ss

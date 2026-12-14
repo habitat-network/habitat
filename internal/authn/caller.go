@@ -146,6 +146,9 @@ type SpaceRoleValidator interface {
 // [spacepolicy.Enforcer] implements it.
 type SpaceAuthorizer interface {
 	Authorize(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error)
+	// Gated reports whether the enforcer's gate blocks did from reading
+	// space whatever relationships it holds there.
+	Gated(ctx context.Context, space habitat_syntax.SpaceURI, did syntax.DID) (bool, error)
 }
 
 // ManageOp is an operation on a space itself.
@@ -401,7 +404,10 @@ func (a *Access) notGroup(ctx context.Context, did syntax.DID) error {
 	return nil
 }
 
-// holdsRole checks did's relationship role on space.
+// holdsRole checks did's relationship role on space. On a bridged space the
+// enforcer's gate is asked too, since the relationship tuples alone do not
+// know that a connection is suspended or that did left the group: someone
+// the gate blocks holds no role there.
 func (a *Access) holdsRole(
 	ctx context.Context,
 	did syntax.DID,
@@ -417,6 +423,15 @@ func (a *Access) holdsRole(
 	}
 	if !ok {
 		return denied("%s does not hold the %s role on the space", did, role)
+	}
+	if habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		gated, err := a.policies.Gated(ctx, space, did)
+		if err != nil {
+			return err
+		}
+		if gated {
+			return denied("%s may not read the bridged space now", did)
+		}
 	}
 	return nil
 }

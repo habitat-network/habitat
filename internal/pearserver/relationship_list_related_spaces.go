@@ -54,6 +54,18 @@ func (p *PearServer) ListRelatedSpaces(w http.ResponseWriter, r *http.Request) {
 	// Only return spaces the caller is allowed to read.
 	out := make([]string, 0, len(spaceURIs))
 	for _, space := range spaceURIs {
+		// did holds no relation on a bridged space the gate blocks it from,
+		// whatever its tuples say.
+		if habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+			gated, err := p.enforcer.Gated(ctx, space, did)
+			if err != nil {
+				httpx.WriteServerError(ctx, w, fmt.Errorf("check gate: %w", err))
+				return
+			}
+			if gated {
+				continue
+			}
+		}
 		readable, err := holdsRole(ctx, caller, space, habitat_syntax.SpaceRoleReader)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("check read permission: %w", err))

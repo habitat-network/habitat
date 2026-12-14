@@ -57,6 +57,10 @@ func (nothing) Authorize(context.Context, spacepolicy.Request) (spacepolicy.Deci
 	return spacepolicy.Decision{}, spaces.ErrSpaceNotFound
 }
 
+func (nothing) Gated(context.Context, habitat_syntax.SpaceURI, syntax.DID) (bool, error) {
+	return false, nil
+}
+
 func (nothing) CheckUserHasSpaceRole(
 	context.Context, syntax.DID, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
 ) (bool, error) {

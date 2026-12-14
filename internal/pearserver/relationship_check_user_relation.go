@@ -39,6 +39,16 @@ func (p *PearServer) CheckUserRelation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check user relation: %w", err))
 		return
 	}
+	// A bridged space's tuples do not know that its connection is suspended
+	// or that subject left the group: the gate does.
+	if allowed && habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		gated, err := p.enforcer.Gated(ctx, space, subject)
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("check user relation: %w", err))
+			return
+		}
+		allowed = !gated
+	}
 	httpx.WriteJSON(ctx, w, http.StatusOK,
 		habitat.NetworkHabitatRelationshipCheckUserRelationOutput{Allowed: allowed})
 

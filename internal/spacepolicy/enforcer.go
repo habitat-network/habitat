@@ -114,23 +114,52 @@ func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error)
 	return cfg.Check(ctx, req)
 }
 
-// ungated returns those of users the gate does not block from reading space.
-// The authority is never gated.
-func (e *Enforcer) ungated(
+// Gated reports whether the gate blocks did from reading space whatever the
+// space's policy says. The authority is never gated, and with no gate nobody
+// is. Read paths that answer from relationship tuples rather than through
+// [Enforcer.Authorize] (relationship methods, role checks) must ask it too.
+// A gate error is returned, so callers fail closed.
+func (e *Enforcer) Gated(
+	ctx context.Context, space habitat_syntax.SpaceURI, did syntax.DID,
+) (bool, error) {
+	if e.gate == nil || did == space.SpaceAuthority() {
+		return false, nil
+	}
+	blocked, err := e.gate.Blocked(ctx, space, UserActor{DID: did})
+	if err != nil {
+		return false, fmt.Errorf("check gate: %w", err)
+	}
+	return blocked, nil
+}
+
+// Ungated returns those of users the gate does not block from reading space,
+// in order, asking the gate once for all of them. The authority is never
+// gated, and with no gate users is returned as is.
+func (e *Enforcer) Ungated(
 	ctx context.Context, space habitat_syntax.SpaceURI, users []syntax.DID,
 ) ([]syntax.DID, error) {
-	kept := make([]syntax.DID, 0, len(users))
+	if e.gate == nil {
+		return users, nil
+	}
+	asked := make([]syntax.DID, 0, len(users))
 	for _, did := range users {
 		if did != space.SpaceAuthority() {
-			blocked, err := e.gate.Blocked(ctx, space, UserActor{DID: did})
-			if err != nil {
-				return nil, fmt.Errorf("check gate: %w", err)
-			}
-			if blocked {
-				continue
-			}
+			asked = append(asked, did)
 		}
-		kept = append(kept, did)
+	}
+	var blocked map[syntax.DID]bool
+	if len(asked) > 0 {
+		var err error
+		blocked, err = e.gate.BlockedAmong(ctx, space, asked)
+		if err != nil {
+			return nil, fmt.Errorf("check gate: %w", err)
+		}
+	}
+	kept := make([]syntax.DID, 0, len(users))
+	for _, did := range users {
+		if !blocked[did] {
+			kept = append(kept, did)
+		}
 	}
 	return kept, nil
 }
@@ -159,7 +188,7 @@ func (e *Enforcer) Readers(ctx context.Context, space habitat_syntax.SpaceURI) (
 	if e.gate != nil {
 		// The gate may veto individual readers (the bridge gate admits only
 		// current members of the group), so the audience must not list them.
-		audience.Users, err = e.ungated(ctx, space, audience.Users)
+		audience.Users, err = e.Ungated(ctx, space, audience.Users)
 		if err != nil {
 			return Audience{}, err
 		}

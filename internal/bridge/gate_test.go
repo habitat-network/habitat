@@ -34,6 +34,21 @@ func (f *fakeMemberships) IsMember(_ context.Context, group, did syntax.DID) (bo
 	return f.members[group][did], f.err
 }
 
+func (f *fakeMemberships) MembersAmong(
+	_ context.Context, group syntax.DID, dids []syntax.DID,
+) (map[syntax.DID]bool, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := map[syntax.DID]bool{}
+	for _, did := range dids {
+		if f.members[group][did] {
+			out[did] = true
+		}
+	}
+	return out, nil
+}
+
 // gateFixture is a connection of groupA with one bridged space.
 type gateFixture struct {
 	gate    spacepolicy.Gate
@@ -170,4 +185,56 @@ func TestGateBlocksSpaceThatIsNotActive(t *testing.T) {
 			require.True(t, closed)
 		})
 	}
+}
+
+// BlockedAmong answers exactly as Blocked does for each user, in every state
+// the gate distinguishes.
+func TestGateBlockedAmongMatchesBlocked(t *testing.T) {
+	users := []syntax.DID{alice, bob, "did:plc:carol"}
+	for name, setup := range map[string]func(f gateFixture) habitat_syntax.SpaceURI{
+		"active": func(f gateFixture) habitat_syntax.SpaceURI { return f.space },
+		"suspended connection": func(f gateFixture) habitat_syntax.SpaceURI {
+			require.NoError(t, f.store.SetSuspended(t.Context(), f.conn.ID, true, "why"))
+			return f.space
+		},
+		"suspended space": func(f gateFixture) habitat_syntax.SpaceURI {
+			require.NoError(t, f.db.Model(&bridge.Space{}).
+				Where("connection = ?", f.conn.ID).Update("suspended", true).Error)
+			return f.space
+		},
+		"creating": func(f gateFixture) habitat_syntax.SpaceURI {
+			require.NoError(t, f.db.Model(&bridge.Space{}).
+				Where("connection = ?", f.conn.ID).
+				Update("state", bridge.SpaceStateCreating).Error)
+			return f.space
+		},
+		"unknown bridged space": func(gateFixture) habitat_syntax.SpaceURI {
+			return spaceURI("nope")
+		},
+		"other type": func(gateFixture) habitat_syntax.SpaceURI {
+			return habitat_syntax.ConstructSpaceURI(groupA, "com.example.space", "self")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t)
+			f.members.set(groupA, alice, true)
+			f.members.set(groupA, bob, false)
+			f.members.set(groupB, "did:plc:carol", true)
+			space := setup(f)
+			got, err := f.gate.BlockedAmong(t.Context(), space, users)
+			require.NoError(t, err)
+			for _, did := range users {
+				want, err := f.gate.Blocked(t.Context(), space, spacepolicy.UserActor{DID: did})
+				require.NoError(t, err)
+				require.Equal(t, want, got[did], "%s", did)
+			}
+		})
+	}
+}
+
+func TestGateBlockedAmongMembershipErrorFailsClosed(t *testing.T) {
+	f := newGateFixture(t)
+	f.members.err = errors.New("boom")
+	_, err := f.gate.BlockedAmong(t.Context(), f.space, []syntax.DID{alice})
+	require.Error(t, err)
 }

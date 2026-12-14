@@ -11,10 +11,17 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// Memberships answers whether did is a current member of group.
-// atgrp.Store.IsMember implements it.
+// Memberships answers who is a current member of group. atgrp.Store
+// implements it.
 type Memberships interface {
 	IsMember(ctx context.Context, group, did syntax.DID) (bool, error)
+	// MembersAmong returns the set of those of dids that are members of
+	// group, in a number of queries that does not grow with len(dids).
+	MembersAmong(
+		ctx context.Context,
+		group syntax.DID,
+		dids []syntax.DID,
+	) (map[syntax.DID]bool, error)
 }
 
 type gate struct {
@@ -55,6 +62,43 @@ func (g *gate) Blocked(
 		return false, fmt.Errorf("check group membership: %w", err)
 	}
 	return !member, nil
+}
+
+// BlockedAmong implements [spacepolicy.Gate]: two queries for the space and
+// its connection, and the membership batch.
+func (g *gate) BlockedAmong(
+	ctx context.Context, space habitat_syntax.SpaceURI, users []syntax.DID,
+) (map[syntax.DID]bool, error) {
+	blocked := make(map[syntax.DID]bool)
+	if !habitat_syntax.IsBridgeSpaceType(space.SpaceType()) || len(users) == 0 {
+		return blocked, nil
+	}
+	all := func() map[syntax.DID]bool {
+		for _, did := range users {
+			blocked[did] = true
+		}
+		return blocked
+	}
+	sp, conn, err := g.store.SpaceBySpaceURI(ctx, space)
+	if errors.Is(err, ErrNotBridged) {
+		return all(), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if shut(sp, conn) {
+		return all(), nil
+	}
+	members, err := g.members.MembersAmong(ctx, conn.Group, users)
+	if err != nil {
+		return nil, fmt.Errorf("check group membership: %w", err)
+	}
+	for _, did := range users {
+		if !members[did] {
+			blocked[did] = true
+		}
+	}
+	return blocked, nil
 }
 
 // Closed implements [spacepolicy.Gate].

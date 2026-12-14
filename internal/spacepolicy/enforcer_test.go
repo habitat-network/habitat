@@ -294,6 +294,8 @@ type fakeGate struct {
 	blockedDIDs  map[syntax.DID]bool
 	err          error
 	blockedCalls int
+	// amongCalls counts BlockedAmong calls.
+	amongCalls int
 }
 
 func (g *fakeGate) Blocked(
@@ -308,6 +310,22 @@ func (g *fakeGate) Blocked(
 
 func (g *fakeGate) Closed(context.Context, habitat_syntax.SpaceURI) (bool, error) {
 	return g.closed, g.err
+}
+
+func (g *fakeGate) BlockedAmong(
+	_ context.Context, _ habitat_syntax.SpaceURI, users []syntax.DID,
+) (map[syntax.DID]bool, error) {
+	g.amongCalls++
+	if g.err != nil {
+		return nil, g.err
+	}
+	blocked := map[syntax.DID]bool{}
+	for _, did := range users {
+		if g.blocked || g.blockedDIDs[did] {
+			blocked[did] = true
+		}
+	}
+	return blocked, nil
 }
 
 func gatedEnforcer(t *testing.T, g spacepolicy.Gate) *spacepolicy.Enforcer {
@@ -384,4 +402,44 @@ func TestReadersDropsAudienceTheGateBlocks(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, a.Users, reader)
 	require.Contains(t, a.Users, authority, "the authority is never gated")
+}
+
+func TestReadersAsksTheGateOnceForTheWholeAudience(t *testing.T) {
+	g := &fakeGate{blockedDIDs: map[syntax.DID]bool{"did:plc:reader": true}}
+	e := gatedEnforcer(t, g)
+	_, err := e.Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.Equal(t, 1, g.amongCalls)
+	require.Zero(t, g.blockedCalls, "no per-user question")
+}
+
+func TestGated(t *testing.T) {
+	ctx := t.Context()
+	g := &fakeGate{blockedDIDs: map[syntax.DID]bool{alice: true, authority: true}}
+	e := gatedEnforcer(t, g)
+
+	blocked, err := e.Gated(ctx, space, alice)
+	require.NoError(t, err)
+	require.True(t, blocked)
+	blocked, err = e.Gated(ctx, space, "did:plc:reader")
+	require.NoError(t, err)
+	require.False(t, blocked)
+	blocked, err = e.Gated(ctx, space, authority)
+	require.NoError(t, err)
+	require.False(t, blocked, "the authority is never gated")
+
+	kept, err := e.Ungated(ctx, space, []syntax.DID{alice, "did:plc:reader", authority})
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{"did:plc:reader", authority}, kept)
+
+	ungated := newEnforcer(t, fakeSource{})
+	blocked, err = ungated.Gated(ctx, space, alice)
+	require.NoError(t, err)
+	require.False(t, blocked, "with no gate nobody is gated")
+	kept, err = ungated.Ungated(ctx, space, []syntax.DID{alice})
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{alice}, kept)
+
+	_, err = gatedEnforcer(t, &fakeGate{err: errors.New("boom")}).Gated(ctx, space, alice)
+	require.Error(t, err, "a gate error fails closed")
 }

@@ -35,6 +35,15 @@ func (p *PearServer) ResolveRelations(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list subjects: %w", err))
 		return
 	}
+	// Whoever the gate blocks on a bridged space holds no relation there,
+	// whatever its tuples say.
+	if habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		dids, err = p.enforcer.Ungated(ctx, space, dids)
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("list subjects: %w", err))
+			return
+		}
+	}
 	out := make([]string, len(dids))
 	for i, did := range dids {
 		out[i] = did.String()

@@ -65,6 +65,9 @@ type Env struct {
 	Emails   *emaildomain.Store
 	Store    *bridge.Store
 	Enforcer *spacepolicy.Enforcer
+	// Perms answers relationship tuples (OpenFGA), as pear's relationship
+	// methods and role checks read them.
+	Perms perms.Store
 	// Notifier records what the spaces store notified, in order.
 	Notifier *notify_testutil.TestNotifier
 	// Deps are the kit's dependencies.
@@ -144,6 +147,7 @@ func NewEnv(t *testing.T) *Env {
 		Groups:   groups,
 		Emails:   emails,
 		Store:    bridgeStore,
+		Perms:    permStore,
 		Enforcer: policies.NewEnforcer(registry, store, permStore, "did:web:pear.example.com").
 			WithGate(bridge.NewGate(bridgeStore, groups)),
 		Deps: bridge.Deps{

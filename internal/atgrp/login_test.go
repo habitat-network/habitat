@@ -58,3 +58,31 @@ func TestStoreAnswersGroupSignIn(t *testing.T) {
 	require.Equal(t, []any{"atproto", "space:*"}, record.Value["scopes"])
 	require.Error(t, store.RecordAppAccess(ctx, group, "", nil), "an empty client ID")
 }
+
+func TestStoreMembersAmongMatchesIsMember(t *testing.T) {
+	p, store, _ := newProvisioner(t)
+	ctx := t.Context()
+	group, err := p.CreateGroup(ctx, CreateGroupInput{
+		Handle: "gardeners", Creator: creator,
+		About: atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+	})
+	require.NoError(t, err)
+	joined, left := syntax.DID("did:plc:joined"), syntax.DID("did:plc:left")
+	require.NoError(t, store.Admit(ctx, group, joined))
+	require.NoError(t, store.Admit(ctx, group, left))
+	require.NoError(t, store.Leave(ctx, group, left))
+
+	dids := []syntax.DID{creator, joined, left, "did:plc:stranger", group, joined}
+	members, err := store.MembersAmong(ctx, group, dids)
+	require.NoError(t, err)
+	for _, did := range dids {
+		want, err := store.IsMember(ctx, group, did)
+		require.NoError(t, err)
+		require.Equal(t, want, members[did], "%s", did)
+	}
+	require.Len(t, members, 3, "only members are in the set")
+
+	none, err := store.MembersAmong(ctx, group, nil)
+	require.NoError(t, err)
+	require.Empty(t, none)
+}

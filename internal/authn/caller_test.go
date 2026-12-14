@@ -1127,6 +1127,10 @@ func (failingRules) Authorize(
 	return spacepolicy.Decision{}, errRulesDown
 }
 
+func (failingRules) Gated(context.Context, habitat_syntax.SpaceURI, syntax.DID) (bool, error) {
+	return false, errRulesDown
+}
+
 func (failingRules) CheckUserHasSpaceRole(
 	context.Context, syntax.DID, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
 ) (bool, error) {
