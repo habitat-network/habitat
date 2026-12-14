@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
@@ -154,4 +155,32 @@ func (s *Store) Grantees(ctx context.Context, group syntax.DID) ([]syntax.DID, e
 		return nil, fmt.Errorf("listing grantees: %w", err)
 	}
 	return members, nil
+}
+
+// grantStampsBatch bounds how many members one query of
+// [Store.MemberGrantStamps] asks about, under both dialects' bind-variable
+// limits.
+const grantStampsBatch = 500
+
+// MemberGrantStamps returns, for each of members the connection holds a
+// member grant for on space, the membership stamp the grant was made under,
+// in one query per 500 members.
+func (s *Store) MemberGrantStamps(
+	ctx context.Context, conn ConnectionID, space habitat_syntax.SpaceURI, members []syntax.DID,
+) (map[syntax.DID]string, error) {
+	stamps := make(map[syntax.DID]string, len(members))
+	for batch := range slices.Chunk(members, grantStampsBatch) {
+		var rows []Grant
+		err := s.db.WithContext(ctx).
+			Where("connection = ? AND target = ? AND kind = ? AND member IN ?",
+				conn, string(space), GrantKindMember, batch).
+			Find(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("listing member grants: %w", err)
+		}
+		for _, row := range rows {
+			stamps[row.Member] = row.Membership
+		}
+	}
+	return stamps, nil
 }

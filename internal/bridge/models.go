@@ -113,6 +113,13 @@ type Grant struct {
 	Member syntax.DID `gorm:"primaryKey;index"`
 	// Kind is GrantKindMember or GrantKindRole.
 	Kind string `gorm:"not null"`
+	// Membership is the stamp of the group membership the member held when
+	// the grant was made (atgrp's membership createdAt). The gate admits a
+	// member through a member grant only while they hold that same
+	// membership, so leaving and rejoining voids the grant until a connector
+	// grants again. Empty on rows from before it was kept: the gate blocks
+	// their member on the space until a connector grants again.
+	Membership string `gorm:"not null;default:''"`
 }
 
 // TableName implements gorm's Tabler.

@@ -9,7 +9,6 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
-	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -298,16 +297,7 @@ func TestSetPolicyKindChangeRevokesGrants(t *testing.T) {
 	env := bridgetest.NewEnv(t)
 	k := env.Kit()
 	uri := createSpace(t, k, "general", memberPolicy())
-	// A member list grant, as the kit's member part makes them.
-	require.NoError(t, env.MemberManager.PutMembers(t.Context(), uri, []memberspace.Entry{
-		{DID: env.Ana.DID, Member: memberspace.Member{Read: true}},
-	}))
-	require.NoError(t, env.DB.Create(&bridge.Grant{
-		Connection: env.Conn.ID,
-		Target:     string(uri),
-		Member:     env.Ana.DID,
-		Kind:       bridge.GrantKindMember,
-	}).Error)
+	require.NoError(t, k.Members(uri).Put(t.Context(), []bridge.Member{resolve(t, k, env.Ana)}))
 	require.True(t, env.CanRead(env.Ana.DID, uri))
 
 	require.NoError(t, k.Spaces().SetPolicy(t.Context(), uri,

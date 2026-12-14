@@ -30,20 +30,16 @@ func (f *fakeMemberships) set(group, did syntax.DID, member bool) {
 	f.members[group][did] = member
 }
 
-func (f *fakeMemberships) IsMember(_ context.Context, group, did syntax.DID) (bool, error) {
-	return f.members[group][did], f.err
-}
-
-func (f *fakeMemberships) MembersAmong(
+func (f *fakeMemberships) MembershipsAmong(
 	_ context.Context, group syntax.DID, dids []syntax.DID,
-) (map[syntax.DID]bool, error) {
+) (map[syntax.DID]string, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	out := map[syntax.DID]bool{}
+	out := map[syntax.DID]string{}
 	for _, did := range dids {
 		if f.members[group][did] {
-			out[did] = true
+			out[did] = "stamp"
 		}
 	}
 	return out, nil

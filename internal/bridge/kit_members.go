@@ -52,9 +52,21 @@ func (m *KitMembers) Put(ctx context.Context, members []Member) error {
 		if err != nil {
 			return err
 		}
+		memberships, err := k.deps.Groups.WithTx(tx).MembershipsAmong(ctx, k.conn.Group, current)
+		if err != nil {
+			return fmt.Errorf("read memberships: %w", err)
+		}
 		for _, did := range current {
-			err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Grant{
+			// The grant is tied to the membership did holds now: a grant made
+			// under an earlier membership (they left and rejoined) is renewed.
+			err := tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{
+					{Name: "connection"}, {Name: "target"}, {Name: "member"},
+				},
+				DoUpdates: clause.AssignmentColumns([]string{"membership"}),
+			}).Create(&Grant{
 				Connection: k.conn.ID, Target: string(m.space), Member: did, Kind: GrantKindMember,
+				Membership: memberships[did],
 			}).Error
 			if err != nil {
 				return fmt.Errorf("record grant: %w", err)

@@ -36,6 +36,11 @@ func TestMembersPutGrantsReadOnly(t *testing.T) {
 	require.True(t, env.CanRead(env.Bo.DID, uri))
 	require.False(t, env.CanWrite(env.Ana.DID, uri))
 	require.False(t, env.CanRead(env.Cy.DID, uri))
+	rows := grantRows(t, env)
+	for i := range rows {
+		require.NotEmpty(t, rows[i].Membership, "a grant records the membership it was made under")
+		rows[i].Membership = ""
+	}
 	require.Equal(t, []bridge.Grant{
 		{
 			Connection: env.Conn.ID,
@@ -49,7 +54,7 @@ func TestMembersPutGrantsReadOnly(t *testing.T) {
 			Member:     env.Bo.DID,
 			Kind:       bridge.GrantKindMember,
 		},
-	}, grantRows(t, env))
+	}, rows)
 
 	got, err := k.Members(uri).List(t.Context())
 	require.NoError(t, err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -185,8 +186,30 @@ func memberKey(group, member syntax.DID) (syntax.RecordKey, error) {
 
 func newMembership(roles []string) (spaces.MarshaledRecord, error) {
 	return spaces.MarshalRecord(atgrp_api.OrgAtgrpMembership{
-		Roles: append([]string{}, roles...), CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Roles: append([]string{}, roles...), CreatedAt: membershipClock.next(),
 	})
+}
+
+// membershipClock stamps new memberships. A membership's createdAt is what
+// the bridge ties its grants to, so two memberships of one person must never
+// share it, however quickly they leave and rejoin: it has nanoseconds, and
+// never repeats or goes back within the process even if the wall clock does.
+var membershipClock monotonicClock
+
+type monotonicClock struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (c *monotonicClock) next() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now().UTC()
+	if !now.After(c.last) {
+		now = c.last.Add(time.Nanosecond)
+	}
+	c.last = now
+	return now.Format(time.RFC3339Nano)
 }
 
 func (s *Store) GetMembership(ctx context.Context, group, member syntax.DID) (Membership, error) {

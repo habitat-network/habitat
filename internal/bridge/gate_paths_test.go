@@ -1,6 +1,9 @@
 package bridge_test
 
 import (
+	"fmt"
+	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -11,6 +14,7 @@ import (
 	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -67,38 +71,90 @@ func (p gatePaths) tuple(t *testing.T, did syntax.DID, space habitat_syntax.Spac
 	return ok
 }
 
-// A role check on a bridged space follows the gate: someone who left is
-// refused while their tuple is still there, and stays refused after
-// rejoining. An ordinary space answers from its tuples as before.
-func TestHoldRoleFollowsTheGateOnLeaveAndRejoin(t *testing.T) {
+// reads is every gated read path's answer for did on space: Authorize,
+// Readers, the role check (account and service callers), and the gate checks
+// pear's relationship methods make (Gated for one subject, Ungated for a
+// list).
+func (p gatePaths) reads(
+	t *testing.T,
+	did syntax.DID,
+	space habitat_syntax.SpaceURI,
+) map[string]bool {
+	t.Helper()
+	ctx := t.Context()
+	audience, err := p.env.Enforcer.Readers(ctx, space)
+	require.NoError(t, err)
+	gated, err := p.env.Enforcer.Gated(ctx, space, did)
+	require.NoError(t, err)
+	ungated, err := p.env.Enforcer.Ungated(ctx, space, []syntax.DID{did})
+	require.NoError(t, err)
+	return map[string]bool{
+		"authorize":    p.env.CanRead(did, space),
+		"readers":      slices.Contains(audience.Users, did),
+		"role account": p.holds(t, p.access.Account(did, scope.Set{}), space),
+		"role service": p.holds(t, p.access.Service(did), space),
+		"gated":        !gated,
+		"ungated":      len(ungated) == 1,
+	}
+}
+
+func (p gatePaths) requireReads(
+	t *testing.T, want bool, did syntax.DID, space habitat_syntax.SpaceURI, when string,
+) {
+	t.Helper()
+	for path, got := range p.reads(t, did, space) {
+		require.Equal(t, want, got, "%s: %s", when, path)
+	}
+}
+
+// Leaving and rejoining, however quickly and with no revocation in between,
+// takes a member's bridge access away on every gated path, until a connector
+// grants again. An ordinary space answers from its tuples as before.
+func TestLeaveAndRejoinLosesBridgeAccessOnEveryPath(t *testing.T) {
 	p := newGatePaths(t)
 	env, ctx := p.env, t.Context()
-	callers := map[string]authn.Caller{
-		"account": p.access.Account(env.Ana.DID, scope.Set{}),
-		"service": p.access.Service(env.Ana.DID),
-	}
-	for name, caller := range callers {
-		require.True(t, p.holds(t, caller, p.bridged), name)
-		require.True(t, p.holds(t, caller, p.plain), name)
-	}
+	k := env.Kit()
+	p.requireReads(t, true, env.Ana.DID, p.bridged, "granted")
+	plainBefore := p.reads(t, env.Ana.DID, p.plain)
 
 	env.RemoveMember(env.Ana.DID)
 	require.True(t, p.tuple(t, env.Ana.DID, p.bridged), "the tuple outlives the leave")
-	for name, caller := range callers {
-		require.False(t, p.holds(t, caller, p.bridged), "%s after leaving", name)
-		require.Equal(t, p.tuple(t, env.Ana.DID, p.plain), p.holds(t, caller, p.plain),
-			"%s: an ordinary space answers from its tuples", name)
-	}
+	p.requireReads(t, false, env.Ana.DID, p.bridged, "after leaving")
 
-	require.NoError(t, env.Store.RevokeMemberGrants(ctx, env.Deps, env.Group, env.Ana.DID))
 	env.AddMember(env.Ana.DID)
-	for name, caller := range callers {
-		require.False(t, p.holds(t, caller, p.bridged), "%s after rejoining", name)
-		require.Equal(t, p.tuple(t, env.Ana.DID, p.plain), p.holds(t, caller, p.plain),
-			"%s: an ordinary space answers from its tuples", name)
-	}
-	require.True(t, p.holds(t, p.access.Account(env.Bo.DID, scope.Set{}), p.bridged),
-		"Bo never left")
+	require.True(t, p.tuple(t, env.Ana.DID, p.bridged), "nothing revoked the tuple")
+	require.Len(t, grantRows(t, env), 2, "nor the ledger row")
+	p.requireReads(t, false, env.Ana.DID, p.bridged, "after rejoining")
+	require.Equal(t, plainBefore, p.reads(t, env.Ana.DID, p.plain),
+		"an ordinary space is not gated")
+	p.requireReads(t, true, env.Bo.DID, p.bridged, "Bo never left")
+
+	// The connector's next grant restores access.
+	require.NoError(t, k.Members(p.bridged).Put(ctx, []bridge.Member{resolve(t, k, env.Ana)}))
+	p.requireReads(t, true, env.Ana.DID, p.bridged, "granted again")
+}
+
+// A connection role goes with the membership: leaving drops the
+// membership's roles, so a rejoined member holds none of them until the
+// connector assigns the role again.
+func TestLeaveAndRejoinDropsConnectionRoles(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	ctx, k := t.Context(), env.Kit()
+	roleID, err := k.Roles().Ensure(ctx, "readers")
+	require.NoError(t, err)
+	org := createSpace(t, k, "org", atgrpPolicyFor(roleID))
+	require.NoError(t, k.Roles().Assign(ctx, resolve(t, k, env.Ana), roleID))
+	require.True(t, env.CanRead(env.Ana.DID, org))
+
+	env.RemoveMember(env.Ana.DID)
+	env.AddMember(env.Ana.DID)
+	membership, err := env.Groups.GetMembership(ctx, env.Group, env.Ana.DID)
+	require.NoError(t, err)
+	require.NotContains(t, membership.Roles, roleID, "a new membership has default roles only")
+	require.False(t, env.CanRead(env.Ana.DID, org))
+
+	require.NoError(t, k.Roles().Assign(ctx, resolve(t, k, env.Ana), roleID))
+	require.True(t, env.CanRead(env.Ana.DID, org))
 }
 
 // A suspended connection's spaces are held by no caller but the group.
@@ -119,6 +175,9 @@ func TestHoldRoleRefusedWhileSuspended(t *testing.T) {
 	require.True(t, p.holds(t, p.access.Account(env.Ana.DID, scope.Set{}), p.bridged))
 }
 
+// queryCounters keeps each queryCount's callbacks' names unique.
+var queryCounters atomic.Int64
+
 // queryCount counts the statements db runs while fn runs.
 func queryCount(t *testing.T, db *gorm.DB, fn func()) int {
 	t.Helper()
@@ -128,7 +187,7 @@ func queryCount(t *testing.T, db *gorm.DB, fn func()) int {
 			n++
 		}
 	}
-	name := "test:count:" + t.Name()
+	name := fmt.Sprintf("test:count:%s:%d", t.Name(), queryCounters.Add(1))
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(name, count))
 	require.NoError(t, db.Callback().Row().Before("gorm:row").Register(name, count))
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register(name, count))
@@ -151,6 +210,10 @@ func TestGateBlockedAmongIsConstantQueries(t *testing.T) {
 		env.AddMember(did)
 		many = append(many, did)
 	}
+	k := env.Kit()
+	require.NoError(t, k.Members(uri).Put(t.Context(), []bridge.Member{
+		resolve(t, k, env.Ana), resolve(t, k, env.Bo),
+	}))
 	env.RemoveMember(env.Bo.DID)
 
 	var fewBlocked, manyBlocked map[syntax.DID]bool
@@ -165,11 +228,17 @@ func TestGateBlockedAmongIsConstantQueries(t *testing.T) {
 		require.NoError(t, err)
 	})
 	require.Equal(t, fewQueries, manyQueries, "queries do not grow with the audience")
+	// Bo left and Dee is no member; Ana and the extras hold their memberships
+	// (the extras have no grant, which this check leaves to the member list).
 	require.Equal(t, map[syntax.DID]bool{env.Bo.DID: true, env.Dee.DID: true}, fewBlocked)
 	require.Equal(t, fewBlocked, manyBlocked)
+	for _, did := range many {
+		blocked, err := g.Blocked(t.Context(), uri, spacepolicy.UserActor{DID: did})
+		require.NoError(t, err)
+		require.Equal(t, manyBlocked[did], blocked, "Blocked agrees with BlockedAmong for %s", did)
+	}
 
 	// Readers, which asks once, equals the per-user answer.
-	k := env.Kit()
 	env.AddMember(env.Bo.DID)
 	require.NoError(t, k.Members(uri).Put(t.Context(), []bridge.Member{
 		resolve(t, k, env.Ana), resolve(t, k, env.Bo), resolve(t, k, env.Cy),
@@ -190,4 +259,21 @@ func TestGateBlockedAmongIsConstantQueries(t *testing.T) {
 	want = append(want, env.Group)
 	require.ElementsMatch(t, want, audience.Users)
 	require.NotContains(t, audience.Users, env.Cy.DID)
+}
+
+// A member grant from before grants recorded their membership blocks its
+// member until a connector grants again.
+func TestUnstampedMemberGrantBlocksUntilRegranted(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	uri := createSpace(t, k, "general", memberPolicy())
+	require.NoError(t, k.Members(uri).Put(t.Context(), []bridge.Member{resolve(t, k, env.Ana)}))
+	require.True(t, env.CanRead(env.Ana.DID, uri))
+
+	require.NoError(t, env.DB.Model(&bridge.Grant{}).
+		Where("member = ?", env.Ana.DID).Update("membership", "").Error)
+	require.False(t, env.CanRead(env.Ana.DID, uri), "an unstamped grant admits nobody")
+
+	require.NoError(t, k.Members(uri).Put(t.Context(), []bridge.Member{resolve(t, k, env.Ana)}))
+	require.True(t, env.CanRead(env.Ana.DID, uri), "granting again stamps the row")
 }

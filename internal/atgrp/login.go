@@ -29,20 +29,22 @@ func (s *Store) IsMember(ctx context.Context, group, actor syntax.DID) (bool, er
 	return access.Member, nil
 }
 
-// membersAmongBatch bounds how many membership records one query of
-// [Store.MembersAmong] fetches, under the bind-variable limits of both
+// membershipsAmongBatch bounds how many membership records one query of
+// [Store.MembershipsAmong] fetches, under the bind-variable limits of both
 // dialects.
-const membersAmongBatch = 500
+const membershipsAmongBatch = 500
 
-// MembersAmong returns the set of those of dids that are members of group, as
-// [Store.IsMember] answers for each, in one query per 500 dids. The group
-// itself is a member. A membership is read but its roles are not loaded, so a
-// member whose role records are unreadable counts here where IsMember would
-// fail.
-func (s *Store) MembersAmong(
+// MembershipsAmong returns, for each of dids that is a member of group as
+// [Store.IsMember] answers, the membership's stamp: its createdAt, which a
+// role change keeps and which differs for every membership, so leaving and
+// rejoining changes it. The group itself is a member, with an empty stamp.
+// It runs one query per 500 dids. A membership is read but its roles are not
+// loaded, so a member whose role records are unreadable counts here where
+// IsMember would fail.
+func (s *Store) MembershipsAmong(
 	ctx context.Context, group syntax.DID, dids []syntax.DID,
-) (map[syntax.DID]bool, error) {
-	members := make(map[syntax.DID]bool)
+) (map[syntax.DID]string, error) {
+	members := make(map[syntax.DID]string)
 	space := MembersSpace(group)
 	var uris []habitat_syntax.SpaceRecordURI
 	for _, did := range dids {
@@ -50,7 +52,7 @@ func (s *Store) MembersAmong(
 		case group == "" || did == "":
 			continue
 		case did == group:
-			members[did] = true
+			members[did] = ""
 			continue
 		}
 		key, err := memberKey(group, did)
@@ -60,16 +62,17 @@ func (s *Store) MembersAmong(
 		uris = append(uris, habitat_syntax.ConstructSpaceRecordURI(
 			space, group, MembershipCollection, key))
 	}
-	for batch := range slices.Chunk(uris, membersAmongBatch) {
+	for batch := range slices.Chunk(uris, membershipsAmongBatch) {
 		records, err := s.spaces.GetRecords(ctx, batch)
 		if err != nil {
 			return nil, fmt.Errorf("get memberships: %w", err)
 		}
 		for i := range records {
-			if _, err := readMembership(space, &records[i]); err != nil {
+			membership, err := readMembership(space, &records[i])
+			if err != nil {
 				return nil, err
 			}
-			members[syntax.DID(records[i].Rkey)] = true
+			members[syntax.DID(records[i].Rkey)] = membership.CreatedAt
 		}
 	}
 	return members, nil

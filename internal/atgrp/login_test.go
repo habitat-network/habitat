@@ -59,7 +59,7 @@ func TestStoreAnswersGroupSignIn(t *testing.T) {
 	require.Error(t, store.RecordAppAccess(ctx, group, "", nil), "an empty client ID")
 }
 
-func TestStoreMembersAmongMatchesIsMember(t *testing.T) {
+func TestStoreMembershipsAmongMatchesIsMember(t *testing.T) {
 	p, store, _ := newProvisioner(t)
 	ctx := t.Context()
 	group, err := p.CreateGroup(ctx, CreateGroupInput{
@@ -73,16 +73,57 @@ func TestStoreMembersAmongMatchesIsMember(t *testing.T) {
 	require.NoError(t, store.Leave(ctx, group, left))
 
 	dids := []syntax.DID{creator, joined, left, "did:plc:stranger", group, joined}
-	members, err := store.MembersAmong(ctx, group, dids)
+	members, err := store.MembershipsAmong(ctx, group, dids)
 	require.NoError(t, err)
 	for _, did := range dids {
 		want, err := store.IsMember(ctx, group, did)
 		require.NoError(t, err)
-		require.Equal(t, want, members[did], "%s", did)
+		_, got := members[did]
+		require.Equal(t, want, got, "%s", did)
 	}
 	require.Len(t, members, 3, "only members are in the set")
+	membership, err := store.GetMembership(ctx, group, joined)
+	require.NoError(t, err)
+	require.Equal(t, membership.CreatedAt, members[joined], "a member's stamp is its createdAt")
 
-	none, err := store.MembersAmong(ctx, group, nil)
+	none, err := store.MembershipsAmong(ctx, group, nil)
 	require.NoError(t, err)
 	require.Empty(t, none)
+}
+
+// A membership's stamp survives role changes and differs after leaving and
+// rejoining, however quickly: the bridge ties its grants to it.
+func TestStoreMembershipStampChangesOnlyOnRejoin(t *testing.T) {
+	p, store, _ := newProvisioner(t)
+	ctx := t.Context()
+	group, err := p.CreateGroup(ctx, CreateGroupInput{
+		Handle: "gardeners", Creator: creator,
+		About: atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+	})
+	require.NoError(t, err)
+	member := syntax.DID("did:plc:member")
+	stamp := func() string {
+		t.Helper()
+		got, err := store.MembershipsAmong(ctx, group, []syntax.DID{member})
+		require.NoError(t, err)
+		return got[member]
+	}
+	require.NoError(t, store.Admit(ctx, group, member))
+	first := stamp()
+	require.NotEmpty(t, first)
+
+	membership, err := store.GetMembership(ctx, group, member)
+	require.NoError(t, err)
+	require.NoError(t, store.putMembershipRoles(ctx, group, member, membership.CreatedAt,
+		append(membership.Roles, AdminRole)))
+	require.Equal(t, first, stamp(), "a role change keeps the membership")
+
+	seen := map[string]bool{first: true}
+	for range 5 {
+		require.NoError(t, store.Leave(ctx, group, member))
+		require.NoError(t, store.Admit(ctx, group, member))
+		next := stamp()
+		require.False(t, seen[next], "rejoining is a new membership")
+		seen[next] = true
+	}
 }
