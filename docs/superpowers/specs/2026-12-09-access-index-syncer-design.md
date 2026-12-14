@@ -1,7 +1,8 @@
 # Access tables and search jobs — design
 
 Status: draft for approval. Date: 2026-12-09, reworked 2026-12-14 (grant
-tables; then search on River jobs in place of a log-tailing syncer).
+tables; search on River jobs in place of a log-tailing syncer; an event
+dispatcher in place of per-consumer hooks on the spaces store).
 
 Items marked **(call)** are the designer's decisions, not something the owner
 stated. Everything else under "Decided" came from the owner.
@@ -34,6 +35,11 @@ in place of today's in-memory queue and sweep.
   per index at the cost of a new event kind, two tables, and retry and
   parking machinery River already has.
 - **The event log does not change.** No new event kind.
+- **The spaces store dispatches typed events and downstream parts listen.**
+  One dispatcher replaces the store's per-consumer interfaces (the webhook
+  notifier, the repo-update and remote-sync queues) and the hooks this
+  design would otherwise add for access and search. Built in pear, not taken
+  from a framework (see "Approaches").
 - **One in-process wake** for everything that reads the log (review 4.2).
 - **All known policies are modelled**, so list queries cover them.
 - **Relations are the space scopes.** User relations say what access a user
@@ -56,14 +62,19 @@ in place of today's in-memory queue and sweep.
    `manage:update`, `manage:delete`, in records, the API and the tables.
 5. Search holds no work in memory: everything that changes the index is a
    durable job, committed or rolled back with its cause.
-6. Less code than today: OpenFGA and `fgastore`, the tuple writes in `perms`,
+6. Less code than today: the store's `Notifier`, `Notifiers`,
+   `RepoUpdateQueue` and `RemoteSyncQueue`, OpenFGA and `fgastore`, the tuple writes in `perms`,
    the memberspace mirror, the group contextual tuples, and the search
    indexer's queue and sweep all go.
 
 ## Non-goals
 
 - The review's River outbox for webhooks and the stream (4.2). Only its
-  single in-process wake is taken. `spaces.Notifier` stays for webhooks.
+  single in-process wake is taken. Webhook delivery becomes an after-commit
+  listener and stays best-effort at the moment of the write, as today.
+- A general event bus: events over the network, listeners added at run
+  time, or delivery to other processes. External consumers have the event
+  log and the subscribe stream.
 - Collapsing a burst of writes into one job. River's unique jobs must count
   a running job as a duplicate (`UniqueOpts.ByState` requires it in v0.51),
   which would drop a write that lands while its repo is being indexed. So
@@ -138,20 +149,110 @@ in place of today's in-memory queue and sweep.
 3. **Another `Notifier` with its own queue.** Rejected: that is today's
    design, and it loses work on a restart.
 
+**How parts of pear hear about a change**
+
+1. **One interface per consumer on the spaces store.** Today's shape
+   (`Notifier`, `RepoUpdateQueue`, `RemoteSyncQueue`), which this design
+   would have grown by three (`AccessHook`, `IndexQueue`, `ChangeSink`).
+   Each new consumer changes the store's constructor.
+2. **A typed dispatcher in pear.** Chosen. About sixty lines, no reflection,
+   and it knows the one thing a library does not: which listeners must run
+   inside the write's transaction.
+3. **A framework's events** (Laravel for Go, which the owner pointed to).
+   The same two phases, listeners inside the transaction and listeners
+   after commit, but its queued listeners are pushed after commit from
+   memory, so a crash in between loses the job, and it is tied to its own
+   application bootstrap and transaction helper. River inserts inside the
+   transaction are stronger.
+4. **Watermill.** A message-broker library with an SQL outbox; it would
+   duplicate River.
+
 ## Design
 
-### 1. One wake on the event log
+### 1. Events inside pear
 
-The event log's contents and the subscribe stream's output do not change.
+**The dispatcher (`internal/spaceevents`).** A closed set of event structs
+and one `Dispatcher` holding a topic per event. Everything that changes a
+space emits through it; everything that reacts listens.
 
-One cleanup is taken from review 4.2, at the owner's request. The store owns
-a `spaces.EventLog`: `Wake()`, `Wait()` and `Sequence(ctx)`. Whatever commits
-a change that adds an event calls `Wake()` after commit: record writes,
-remote syncs and space deletion. Streams wait on it and share its sequencing
-run. This removes `spaces.Notifiers`, the three `Notifier` methods on
-`spacestream.Broadcaster` (and the type), the stream's private sequencer,
-and `remotesync`'s notifier argument. `spaces.Notifier` stays, with one
-implementation: the webhook `notify.Deliverer`.
+```go
+// Topic is the listeners of one event type.
+type Topic[E any] struct{ /* unexported */ }
+
+// InTx registers a listener that runs inside the transaction of the change.
+// Its error fails the change. It must do its database work through tx.
+func (t *Topic[E]) InTx(l func(ctx context.Context, tx *gorm.DB, e E) error)
+// AfterCommit registers a listener that runs once the change has committed.
+// It cannot fail the change.
+func (t *Topic[E]) AfterCommit(l func(ctx context.Context, e E))
+
+// Emit runs the in-transaction listeners, in the order registered, and
+// stops at the first error. The emitter calls it inside its transaction.
+func (t *Topic[E]) Emit(ctx context.Context, tx *gorm.DB, e E) error
+// Committed runs the after-commit listeners. The emitter calls it after
+// its transaction commits.
+func (t *Topic[E]) Committed(ctx context.Context, e E)
+
+type Dispatcher struct {
+	SpaceCreated        Topic[SpaceCreated]
+	PolicyChanged       Topic[PolicyChanged]
+	SpaceDeleted        Topic[SpaceDeleted]
+	RecordsWritten      Topic[RecordsWritten]
+	RemoteWriteReported Topic[RemoteWriteReported]
+	RemoteRecordsSynced Topic[RemoteRecordsSynced]
+	WriterRemoved       Topic[WriterRemoved]
+	AccessChanged       Topic[AccessChanged]
+}
+```
+
+| Event | Emitted by | Means |
+| ----- | ---------- | ----- |
+| `SpaceCreated{Space}` | `spaces.Store.CreateSpace` | a space exists |
+| `PolicyChanged{Space}` | the store on a policy save; `memberspace.Store` on a member-list write | the policy object, or state it reads, changed |
+| `SpaceDeleted{Space}` | `spaces.Store.DeleteSpace` | the space is gone |
+| `RecordsWritten{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev, Records, AuthorityElsewhere}` | the store's local write path | a repo here advanced; `Records` names each record written |
+| `RemoteWriteReported{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev}` | the store, when an external writer's host reports a write or a writer is first seen | records are held elsewhere and not yet here |
+| `RemoteRecordsSynced{Space, Repo, Rev}` | `spaces.Store.ApplyRemoteSync` | an external writer's records were stored |
+| `WriterRemoved{Space, Repo, SpaceRev, PrevSpaceRev}` | `spaces.Store.RemoveWriter` | a repo left the writer set |
+| `AccessChanged{Space}` | `access.Projector` | a space's grant rows changed |
+
+Who listens:
+
+| Listener | In the transaction | After commit |
+| -------- | ------------------ | ------------ |
+| `access.Projector` (section 4) | `SpaceCreated`, `PolicyChanged`, `SpaceDeleted`, `RecordsWritten` | |
+| `search.Queue` (section 5) | `RecordsWritten` (including `AuthorityElsewhere`), `RemoteRecordsSynced`, `SpaceDeleted`, `AccessChanged` | |
+| `repoupdate.Queue` | `RecordsWritten` where `AuthorityElsewhere` | |
+| `remotesync` queue | `RemoteWriteReported` | |
+| `notify.Deliverer` (webhooks) | | `RecordsWritten` unless `AuthorityElsewhere`, `RemoteWriteReported`, `WriterRemoved`, `SpaceDeleted` |
+
+Rules:
+
+- The dispatcher is created first and empty, passed to the stores and the
+  projector, and listeners are registered in `cmd/pear` before pear serves.
+  Registration is not safe once requests run. This late registration is
+  what breaks the construction cycle between the stores, the policy
+  registry and the projector.
+- A job that must not be lost is an in-transaction listener that inserts a
+  River job with `jobs.Queue.InsertTx`. Nothing durable is ever done from an
+  after-commit listener.
+- In-transaction listeners run in registration order. No listener depends
+  on another having run first: workers read state after commit.
+- **A known limit, unchanged from today (call).** When a caller owns the
+  transaction around store calls, the store calls `Committed` when its own
+  part returns, which is before the caller's commit. After-commit listeners
+  therefore fire slightly early for those writes, as the notifier does now.
+  Fixing it needs the transaction to carry its pending events, which the
+  repo's rule against values in `context` rules out for now.
+- `spaces.Notifier`, `Notifiers`, `RepoUpdateQueue` and `RemoteSyncQueue`
+  are deleted. `spaces.NewStore` takes the database, the local identities
+  and the dispatcher.
+
+**One wake on the event log (done, PR #1842).** The event log's contents
+and the subscribe stream's output do not change. The store owns a
+`spaces.EventLog`: `Wake()`, `Wait()` and `Sequence(ctx)`. The store wakes
+it itself after each commit that adds an event; it is the store's own log,
+so this is not a listener. Streams wait on it and share its sequencing run.
 
 ### 2. Relations as scopes
 
@@ -267,60 +368,33 @@ existing `WithTx`; a policy with no state returns itself.
 Every space has one authority row: `(space, *, user, <authority>)`. It
 replaces the owner contextual tuple and is all a personalspace has.
 
-**Projection.** `access.Projector` keeps the tables in step. It is called
-inside the transaction of every change that can alter access:
+**Projection.** `access.Projector` keeps the tables in step. It is an
+in-transaction listener (section 1), so it runs inside the transaction of
+every change that can alter access:
 
-```go
-// spaces.AccessHook is implemented by access.Projector. The spaces store
-// calls it in the write's transaction.
-type AccessHook interface {
-	// Collections are the record collections whose writes are reported.
-	Collections() []syntax.NSID
-	// SpaceChanged: space was created, or its policy was saved.
-	SpaceChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-	// SpaceDeleted: space was deleted.
-	SpaceDeleted(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-	// RecordsChanged: the space's authority wrote records in Collections.
-	RecordsChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI, records []RecordRef) error
-}
-```
-
-- `memberspace.Store` calls `SpaceChanged` on `PutMember`, an
-  `AddMemberIfMissing` that inserts, and `DeleteMember`.
-- Only records in the **authority's** repo are reported. A relation record
-  in anyone else's repo grants nothing, as today.
-- What the projector does:
-  - `SpaceChanged`, or a relation record → re-project the space: parse its
-    policy through the transaction (`Registry.WithTx(tx)`), take `Grants`
-    and write blocks, diff against the stored rows, write the difference. If
-    any row changed, tell the `ChangeSink` (below).
-  - `SpaceDeleted` → delete the space's grant rows and write blocks, and
-    tell the `ChangeSink`. Rows on
-    other spaces that name it as a subject stay: the relation record that
-    produced them still exists, they grant nobody once the subject has no
-    rows, and search uses them to find downstream spaces.
-  - An `org.atgrp.membership` record → re-project that member's rows in
-    `role_assignees` from `atgrp.Store.WithTx(tx).MemberRoles`.
-  - An `org.atgrp.role` record → re-project every member of the group, since
-    `MemberRoles` only counts roles whose record exists.
+- `SpaceCreated`, `PolicyChanged`, or a `RecordsWritten` holding a relation
+  record → re-project the space: parse its policy through the transaction
+  (`Registry.WithTx(tx)`), take `Grants` and write blocks, diff against the
+  stored rows, write the difference. If any row changed, emit
+  `AccessChanged`.
+- `SpaceDeleted` → delete the space's grant rows and write blocks, and emit
+  `AccessChanged`. Rows on other spaces that name it as a subject stay: the
+  relation record that produced them still exists, they grant nobody once
+  the subject has no rows, and search uses them to find downstream spaces.
+- A `RecordsWritten` holding an `org.atgrp.membership` record → re-project
+  that member's rows in `role_assignees` from
+  `atgrp.Store.WithTx(tx).MemberRoles`.
+- A `RecordsWritten` holding an `org.atgrp.role` record → re-project every
+  member of the group, since `MemberRoles` only counts roles whose record
+  exists.
+- The projector does its own filtering. It acts on `RecordsWritten` only
+  when `Repo` is the space's **authority** and a record is in one of its
+  four collections. A relation record in anyone else's repo grants nothing,
+  as today.
 - A policy that does not parse, or a malformed relation record, grants
   nothing. It is not an error and does not fail the write.
 - A failure to write grant rows fails the transaction.
-- The hook is set once at startup (`spaces.Store.SetAccessHook`), because
-  the projector needs the policy registry and the group store, which need
-  the spaces store. This is the same late registration `jobs.AddWorker`
-  uses.
-- The projector reports changes to one listener, inside the transaction:
-
-  ```go
-  // ChangeSink hears that who may access space changed.
-  type ChangeSink interface {
-  	AccessChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-  }
-  ```
-
-  Search's job queue implements it (section 5). It is nil when search is
-  off. A change to `role_assignees` is not reported: nothing downstream
+- A change to `role_assignees` alone emits nothing: nothing downstream
   stores expanded roles.
 - `Projector.ProjectAll(ctx, tx)` rebuilds all three tables from current
   state. The backfill migration and a `pear run reproject-access` task use
@@ -352,7 +426,7 @@ subjects use `WITH RECURSIVE`, with `UNION` for cycles and a depth limit of
 Relation **records** are written by relationspace: it gains
 `SetUserRelation`, `SetSpaceRelation` and `DeleteRelation`, which write
 records through `spaces.Store`. The grant rows follow in the same
-transaction through the hook. Deterministic rkeys stay.
+transaction through the projector. Deterministic rkeys stay.
 
 Removed:
 - `internal/perms`, `internal/fgastore`, and the OpenFGA dependencies.
@@ -360,7 +434,7 @@ Removed:
   `BackfillMembers`, and the call in `space_migration.go`. This settles the
   review's open decision 8. `Manager.IsMember` answers from OpenFGA today;
   it reads the member list instead.
-- `perms.SpaceCleanup` in `Lifecycle`. Deletion goes through the hook.
+- `perms.SpaceCleanup` in `Lifecycle`. Deletion goes through the projector.
 - The `CheckUserHasSpaceRole` interfaces redeclared in `authn`,
   `spacepolicy`, `relationspace` and `policies`; they take `Queries.Check`.
 - Review findings GR3 to GR6 no longer apply.
@@ -375,16 +449,14 @@ members space's policy grants, for any access.
 `search.Indexer` stops being a `spaces.Notifier` with a queue of its own.
 Three job kinds replace it, each inserted in the transaction of its cause:
 
-| Job                    | Inserted by                                              | Work |
+| Job                    | Inserted                                                 | Work |
 | ---------------------- | -------------------------------------------------------- | ---- |
-| `IndexRepo{space, repo, rev}` | `spaces.Store`, wherever a repo's oplog gains ops: local writes and applied remote syncs | index the repo's ops after its cursor |
-| `RefreshAccess{space}` | `access.Projector`, through `ChangeSink`                 | rewrite the audience of the space's documents, and of every space in `Queries.Downstream(space)` |
-| `PurgeSpace{space}`    | `spaces.Store.DeleteSpace`                               | delete the space's documents and cursors |
+| `IndexRepo{space, repo, rev}` | on `RecordsWritten` and `RemoteRecordsSynced` | index the repo's ops after its cursor |
+| `RefreshAccess{space}` | on `AccessChanged` | rewrite the audience of the space's documents, and of every space in `Queries.Downstream(space)` |
+| `PurgeSpace{space}`    | on `SpaceDeleted` | delete the space's documents and cursors |
 
-`search.Queue` inserts them. It implements `spaces.IndexQueue` (a new
-constructor argument of the spaces store, beside `RepoUpdateQueue` and
-`RemoteSyncQueue`) and `access.ChangeSink`. Both are nil when Meilisearch is
-not configured.
+`search.Queue` inserts them from in-transaction listeners (section 1). It
+is not registered when Meilisearch is not configured.
 
 - Each document keeps its space's audience, and a query filters on it, as
   today. The audience is `access.Queries.Audience(space)`: public, users,
@@ -480,14 +552,15 @@ changes whose jobs ran against the old index while the new one was built.
 
 Each step leaves pear working.
 
-1. One wake on the spaces store.
-2. `Access`, `Grants` and `WithTx` on every policy.
-3. Access tables, projector and hook; backfill.
-4. `access.Queries`.
-5. Search onto River jobs, reading audiences from `Queries`.
-6. Cut over: relationspace writes records only; every reader of `perms`
+1. One wake on the spaces store (done).
+2. The dispatcher; webhooks, repo updates and remote sync move onto it.
+3. `Access`, `Grants` and `WithTx` on every policy.
+4. Access tables and the projector as a listener; backfill.
+5. `access.Queries`.
+6. Search onto River jobs, queued by listeners.
+7. Cut over: relationspace writes records only; every reader of `perms`
    moves to `Queries`; delete `perms`, `fgastore`, the mirror.
-7. Scope vocabulary: lexicons, records migration, handlers, TypeScript.
+8. Scope vocabulary: lexicons, records migration, handlers, TypeScript.
 
 ## Testing
 
@@ -504,6 +577,11 @@ Each step leaves pear working.
 - Search workers converge when interleaved: a stale put followed by a
   delete, an audience that changes during a write, a purge that lands after
   the space was recreated. Each is a test that drives two workers by hand.
+- Dispatcher: listeners run in order; an in-transaction listener's error
+  fails the write and stops the rest; after-commit listeners do not run for
+  a write that failed.
+- Webhook, repo-update and remote-sync behaviour is unchanged by the move:
+  their existing tests pass with listeners in place of the interfaces.
 - Stream output is byte-for-byte unchanged.
 
 ## Left to the builder

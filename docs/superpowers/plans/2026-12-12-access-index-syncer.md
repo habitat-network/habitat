@@ -4,7 +4,7 @@
 
 **Goal:** Replace OpenFGA with grant tables in pear's database that are written in the same transaction as the change that causes them, cover every known space policy in the vocabulary of space scopes, and feed search from River jobs inserted in the transaction of the change.
 
-**Architecture:** `internal/access` holds three tables, a `Projector` the spaces store calls inside its write transactions, and `Queries` that answer checks and lists with one SQL statement each. `spaces.Store` gains an `EventLog` handle (one wake, one shared sequencing run); the event log's contents do not change. Search is three River job kinds (`IndexRepo`, `RefreshAccess`, `PurgeSpace`) inserted by the spaces store and the projector, with workers that converge when they run concurrently. Relation records are written by `relationspace` alone. `internal/perms`, `internal/fgastore` and OpenFGA are deleted.
+**Architecture:** `internal/access` holds three tables, a `Projector` that runs inside write transactions as a listener, and `Queries` that answer checks and lists with one SQL statement each. `internal/spaceevents` is a typed dispatcher: the stores and the projector emit events, and the projector, the job queues and the webhook deliverer listen, either inside the transaction of the change or after its commit. `spaces.Store` owns an `EventLog` (one wake, one shared sequencing run); the event log's contents do not change. Search is three River job kinds (`IndexRepo`, `RefreshAccess`, `PurgeSpace`) queued by in-transaction listeners, with workers that converge when they run concurrently. Relation records are written by `relationspace` alone. `internal/perms`, `internal/fgastore` and OpenFGA are deleted.
 
 **Tech Stack:** Go 1.26, gorm (Postgres and SQLite), goose + Atlas migrations, River v0.51 (`internal/jobs`), Meilisearch, testify. TypeScript app (`typescript/apps/app`) for the relationship callers.
 
@@ -18,21 +18,22 @@
 - `Access` values, exactly: `read`, `create`, `update`, `delete`, `manage:update`, `manage:delete`. The authority's row uses `*`.
 - Every `access.Queries` method is one SQL statement that passes on SQLite and Postgres. Recursive ones use `WITH RECURSIVE … UNION` and stop at depth 25.
 - The subscribe stream and `getSnapshot` output must not change.
+- Whatever must not be lost is done by an in-transaction listener (`Topic.InTx`), through the `tx` it is given. After-commit listeners are best-effort only. Listeners are registered in `cmd/pear` before pear serves, never later.
 - Search jobs are inserted with `jobs.Queue.InsertTx` in the transaction of their cause, never after it. No `river.UniqueOpts`: River requires a running job to count as a duplicate, which would drop a write that lands mid-run.
 - Search workers may run concurrently and out of order. Each one re-reads its source after its last write and repeats if it moved (spec section 5).
 - Schema changes: edit the GORM model, then `moon run pear:migration-diff -- <name>` (both dialects). Data changes: `moon run pear:migration-create -- <name> go`; a Go migration must not change schema. See `cmd/pear/migrations/README.md`.
 - Go tests: `go test ./internal/<pkg>/...` from the repo root. Tests that must run on Postgres follow the existing dual-dialect helpers in `cmd/pear/testutil`. Lint: `golangci-lint run ./internal/<pkg>/`.
 - Commit after each task. Commit messages follow the repo's `area: sentence` form (`git log --oneline`).
-- `typescript/apps/app` is mid-refactor (`docs/superpowers/plans/2026-12-03-app-server-refactor.md`). Task 8 touches four of its server files; rebase onto `main` first and keep the edits to the relation values only.
+- `typescript/apps/app` is mid-refactor (`docs/superpowers/plans/2026-12-03-app-server-refactor.md`). Task 9 touches four of its server files; rebase onto `main` first and keep the edits to the relation values only.
 
 ## Review Focus
 
-1. **A revoke followed at once by a request.** A relation is deleted and the same user reads or writes on the next call. Expected: denied. Pinned in Task 6 (`TestRevoke_DeniedOnNextCheck`).
-2. **A write that rolls back.** A relation record write fails after the projector ran. Expected: no grant rows and no search job. Pinned in Task 3 (`TestProjector_RollbackLeavesNothing`).
-3. **A relation record in a repo that is not the authority's.** Expected: it grants nothing. Pinned in Task 3.
-4. **Space deleted and recreated at the same URI while search is behind.** Expected: the old grants are gone at once, and whichever order the purge and the new space's index jobs run in, search ends with the new space's documents only. Pinned in Tasks 3 and 5.
-5. **Two search workers interleaved.** One worker puts a record's old version after another deleted it; an audience changes between a worker's read and its write. Expected: the index ends at current state. Pinned in Task 5.
-6. **Two spaces that grant to each other, or a chain deeper than 25.** Expected: checks and lists return, with no error and no runaway query. Pinned in Task 4.
+1. **A revoke followed at once by a request.** A relation is deleted and the same user reads or writes on the next call. Expected: denied. Pinned in Task 7 (`TestRevoke_DeniedOnNextCheck`).
+2. **A write that rolls back.** A relation record write fails after the projector ran. Expected: no grant rows and no search job. Pinned in Task 4 (`TestProjector_RollbackLeavesNothing`).
+3. **A relation record in a repo that is not the authority's.** Expected: it grants nothing. Pinned in Task 4.
+4. **Space deleted and recreated at the same URI while search is behind.** Expected: the old grants are gone at once, and whichever order the purge and the new space's index jobs run in, search ends with the new space's documents only. Pinned in Tasks 4 and 6.
+5. **Two search workers interleaved.** One worker puts a record's old version after another deleted it; an audience changes between a worker's read and its write. Expected: the index ends at current state. Pinned in Task 6.
+6. **Two spaces that grant to each other, or a chain deeper than 25.** Expected: checks and lists return, with no error and no runaway query. Pinned in Task 5.
 
 ---
 
@@ -41,8 +42,7 @@
 | Path | Responsibility |
 | --- | --- |
 | `internal/spaces/eventlog.go` (new) | `EventLog`: wake, wait, shared sequencing |
-| `internal/spaces/access_hook.go` (new) | `AccessHook`, `RecordRef`, `Store.SetAccessHook` |
-| `internal/spaces/index_queue.go` (new) | `IndexQueue`, called in write transactions |
+| `internal/spaceevents/` (new) | event types and the `Dispatcher` |
 | `internal/syntax/relationship.go` | `Access` replaces `SpaceRole` |
 | `internal/spacepolicy/grant.go` (new) | `Grant`, `Subject` |
 | `internal/spacepolicy/relationspace/records.go` (new) | parse and write relation records |
@@ -54,7 +54,7 @@
 
 ---
 
-### Task 1: One wake on the spaces store
+### Task 1: One wake on the spaces store (done, PR #1842)
 
 **Files:**
 - Create: `internal/spaces/eventlog.go`, `internal/spaces/eventlog_test.go`
@@ -80,7 +80,7 @@ func remotesync.New(store Store, dir identity.Directory, keys OwnerKeys,
 	hostKey atcrypto.PrivateKey, httpc *http.Client) (*Syncer, error)
 ```
 
-- [ ] **Step 1: Move the tests.** Port `spacestream/sequencer_test.go` and `broadcaster_test.go` to `spaces/eventlog_test.go` against `EventLog`. Add:
+- [x] **Step 1: Move the tests.** Port `spacestream/sequencer_test.go` and `broadcaster_test.go` to `spaces/eventlog_test.go` against `EventLog`. Add:
 
 ```go
 func TestStore_WakesAfterWrite(t *testing.T)        // take Events().Wait(), PutRecord, channel is closed
@@ -88,18 +88,130 @@ func TestStore_WakesAfterDeleteSpace(t *testing.T)
 func TestStore_WakesAfterApplyRemoteSync(t *testing.T)
 ```
 
-- [ ] **Step 2: Run** `go test ./internal/spaces/ -run 'EventLog|Wakes'`. Expected: FAIL, `EventLog` undefined.
-- [ ] **Step 3: Implement `EventLog`** from the two deleted files (same algorithm; `Sequence` calls the root store's `SequenceEvents`). The store calls `s.events.Wake()` wherever it calls `s.notifier.Notify*` today, and after `ApplyRemoteSync`'s transaction. Inside a caller's own transaction the store's wake comes before the commit, as the broadcaster's did; the streams' poll interval covers it. Waking after those commits is not done here.
-- [ ] **Step 4: Rewire.** `spacestream.Server` holds `*spaces.EventLog` in place of `broadcaster` and `sequencer`. `spaces.Notifiers` stays until Task 5: the search indexer is still a `Notifier` beside the webhook deliverer until then. Remove `spaceEvents` from `pearapp.New`.
-- [ ] **Step 5: Run** `go test ./internal/spaces/... ./internal/spacestream/... ./internal/remotesync/... ./internal/pearserver/... ./cmd/pear/...`. Expected: PASS.
-- [ ] **Step 6: Commit** `spaces: one event-log wake shared by streams`.
+- [x] **Step 2: Run** `go test ./internal/spaces/ -run 'EventLog|Wakes'`. Expected: FAIL, `EventLog` undefined.
+- [x] **Step 3: Implement `EventLog`** from the two deleted files (same algorithm; `Sequence` calls the root store's `SequenceEvents`). The store calls `s.events.Wake()` wherever it calls `s.notifier.Notify*` today, and after `ApplyRemoteSync`'s transaction. Inside a caller's own transaction the store's wake comes before the commit, as the broadcaster's did; the streams' poll interval covers it. Waking after those commits is not done here.
+- [x] **Step 4: Rewire.** `spacestream.Server` holds `*spaces.EventLog` in place of `broadcaster` and `sequencer`. `spaces.Notifiers` stays until Task 2 replaces the notifier with the dispatcher. Remove `spaceEvents` from `pearapp.New`.
+- [x] **Step 5: Run** `go test ./internal/spaces/... ./internal/spacestream/... ./internal/remotesync/... ./internal/pearserver/... ./cmd/pear/...`. Expected: PASS.
+- [x] **Step 6: Commit** `spaces: one event-log wake shared by streams`.
 
 ---
 
-### Task 2: `Access`, `Grant`, and what each policy grants
+### Task 2: Event dispatcher
+
+Separable from the access work, like Task 1: it changes how the store tells others about a change, not what happens.
 
 **Files:**
-- Modify: `internal/syntax/relationship.go` (add `Access`; `SpaceRole` stays until Task 6)
+- Create: `internal/spaceevents/events.go`, `dispatcher.go`, `dispatcher_test.go`
+- Modify: `internal/spaces/store.go` (`NewStore`; delete `Notifier`, `Notifiers`), `repo_update.go` (delete `RepoUpdateQueue`, `RemoteSyncQueue` and their no-op types), `writes.go`, `writers.go`, `spaces.go`, `policy.go`, `remote.go`, `testutil/store.go`
+- Modify: `internal/notify` (the `Deliverer` and `testutil.TestNotifier` become listeners), `internal/repoupdate/sender.go`, `internal/remotesync/remotesync.go` (their `Queue` types become listeners), `internal/search/indexer.go` (the three `Notify*` methods become listener functions; nothing else changes until Task 6)
+- Modify: `cmd/pear/components.go`, `internal/pearserver/testutil/server.go`, every other `spaces.NewStore` caller
+
+**Interfaces:**
+- Produces:
+```go
+package spaceevents
+
+type RecordRef struct{ Collection syntax.NSID; Rkey syntax.RecordKey }
+
+type SpaceCreated struct{ Space habitat_syntax.SpaceURI }
+type PolicyChanged struct{ Space habitat_syntax.SpaceURI }
+type SpaceDeleted struct{ Space habitat_syntax.SpaceURI }
+type RecordsWritten struct {
+	Space                  habitat_syntax.SpaceURI
+	Repo                   syntax.DID
+	Rev                    syntax.TID
+	Hash                   []byte
+	SpaceRev, PrevSpaceRev syntax.TID
+	Records                []RecordRef
+	AuthorityElsewhere     bool // the space's authority is hosted on another server
+}
+type RemoteWriteReported struct {
+	Space                  habitat_syntax.SpaceURI
+	Repo                   syntax.DID
+	Rev                    syntax.TID
+	Hash                   []byte
+	SpaceRev, PrevSpaceRev syntax.TID
+}
+type RemoteRecordsSynced struct{ Space habitat_syntax.SpaceURI; Repo syntax.DID; Rev syntax.TID }
+type WriterRemoved struct{ Space habitat_syntax.SpaceURI; Repo syntax.DID; SpaceRev, PrevSpaceRev syntax.TID }
+type AccessChanged struct{ Space habitat_syntax.SpaceURI } // emitted from Task 4 on
+
+type Topic[E any] struct{ /* unexported */ }
+func (t *Topic[E]) InTx(l func(ctx context.Context, tx *gorm.DB, e E) error)
+func (t *Topic[E]) AfterCommit(l func(ctx context.Context, e E))
+func (t *Topic[E]) Emit(ctx context.Context, tx *gorm.DB, e E) error // in-tx listeners, registration order, stops at the first error
+func (t *Topic[E]) Committed(ctx context.Context, e E)               // after-commit listeners
+
+type Dispatcher struct {
+	SpaceCreated        Topic[SpaceCreated]
+	PolicyChanged       Topic[PolicyChanged]
+	SpaceDeleted        Topic[SpaceDeleted]
+	RecordsWritten      Topic[RecordsWritten]
+	RemoteWriteReported Topic[RemoteWriteReported]
+	RemoteRecordsSynced Topic[RemoteRecordsSynced]
+	WriterRemoved       Topic[WriterRemoved]
+	AccessChanged       Topic[AccessChanged]
+}
+func New() *Dispatcher
+
+// internal/spaces
+func NewStore(db *gorm.DB, local LocalIdentities, events *spaceevents.Dispatcher) *Store // nil dispatcher = an empty one
+
+// listeners, each registering itself on the topics it needs
+func (d *notify.Deliverer) Listen(events *spaceevents.Dispatcher)
+func (q *repoupdate.Queue) Listen(events *spaceevents.Dispatcher)
+func (q *remotesync.Queue) Listen(events *spaceevents.Dispatcher) // the type that holds QueueRemoteSync today
+func (x *search.Indexer) Listen(events *spaceevents.Dispatcher)   // until Task 6
+```
+- Where the store emits (spec section 1, first table). Each `Emit` replaces a call that exists today, at the same place in the transaction, and each `Committed` replaces a `s.notifier.Notify*` call:
+
+| Today | Becomes |
+| --- | --- |
+| `repoUpdates.QueueRepoUpdate` in `applyWrites` (space hosted elsewhere) | `RecordsWritten.Emit` for **every** local write, with `AuthorityElsewhere` set; `repoupdate.Queue` acts only when it is true |
+| `notifier.NotifyWrite` after `applyWrites` | `RecordsWritten.Committed`; the deliverer and the indexer skip `AuthorityElsewhere` |
+| `remoteSyncs.QueueRemoteSync` (two sites in `writers.go`) | `RemoteWriteReported.Emit` |
+| `notifier.NotifyWrite` after `RegisterRemoteWrite` | `RemoteWriteReported.Committed` |
+| `notifier.NotifyWriterRemoved` | `WriterRemoved.Committed` |
+| `notifier.NotifySpaceDeleted` | `SpaceDeleted.Emit` in the delete transaction, then `Committed` |
+| (nothing) | `SpaceCreated.Emit` in `CreateSpace`; `PolicyChanged.Emit` in `saveSpacePolicy`; `RemoteRecordsSynced.Emit` in `ApplyRemoteSync`. No listeners until Tasks 4 and 6 |
+
+- The store keeps waking its own `EventLog` directly (Task 1); that is not a listener.
+- A `WithTx` copy of the store shares the dispatcher.
+
+- [ ] **Step 1: Write failing dispatcher tests.**
+
+```go
+func TestTopic_InTxRunsInOrder(t *testing.T)
+func TestTopic_InTxErrorStopsAndIsReturned(t *testing.T)  // second of three fails → third not called, Emit returns that error
+func TestTopic_CommittedRunsAfterCommitListenersOnly(t *testing.T)
+func TestTopic_NoListeners(t *testing.T)                 // Emit returns nil, Committed does nothing
+```
+
+- [ ] **Step 2: Run** `go test ./internal/spaceevents/`. Expected: FAIL, package does not exist.
+- [ ] **Step 3: Implement** the package. `Topic` is two slices; no locking (registration happens before pear serves).
+- [ ] **Step 4: Write failing store tests** in `internal/spaces` with a recording dispatcher:
+
+```go
+func TestStore_EmitsRecordsWritten(t *testing.T)          // PutRecord → one event in tx with Records = [{collection, rkey}], Rev = head; then Committed
+func TestStore_InTxListenerErrorFailsTheWrite(t *testing.T) // listener returns an error → PutRecord fails, record absent, Committed not called
+func TestStore_EmitsSpaceLifecycle(t *testing.T)          // CreateSpace → SpaceCreated; SetSpacePolicy → PolicyChanged; DeleteSpace → SpaceDeleted
+func TestStore_EmitsRemoteEvents(t *testing.T)            // RegisterRemoteWrite → RemoteWriteReported; ApplyRemoteSync → RemoteRecordsSynced
+func TestStore_EmitsWriterRemoved(t *testing.T)
+func TestStore_NoEventForAnEmptyWrite(t *testing.T)       // deleting a missing record emits nothing, as it notifies nothing today
+```
+
+- [ ] **Step 5: Run** `go test ./internal/spaces/`. Expected: FAIL.
+- [ ] **Step 6: Emit from the store** per the table, and delete `Notifier`, `Notifiers`, `RepoUpdateQueue`, `RemoteSyncQueue`.
+- [ ] **Step 7: Move the consumers.** Add the four `Listen` methods; each registers closures that call the code the old interface methods ran. `components.go` creates the dispatcher first, passes it to `spaces.NewStore`, and calls each `Listen` before the server starts. Test helpers (`TestNotifier`, `RepoUpdateLog`, the spaces test store's options) register listeners in place of implementing the interfaces.
+- [ ] **Step 8: Run** `go test ./...` in both modules. Expected: PASS with the existing webhook, repo-update, remote-sync and search assertions unchanged. `grep -rn "spaces.Notifier\|RepoUpdateQueue\|RemoteSyncQueue" --include=*.go .` prints nothing.
+- [ ] **Step 9: Commit** `spaces: dispatch typed events to listeners`.
+
+---
+
+### Task 3: `Access`, `Grant`, and what each policy grants
+
+**Files:**
+- Modify: `internal/syntax/relationship.go` (add `Access`; `SpaceRole` stays until Task 7)
 - Create: `internal/spacepolicy/grant.go`, `internal/spacepolicy/relationspace/records.go` + tests
 - Modify: `internal/spacepolicy/policy.go` (`Policy` gains `WithTx`, `Config` gains `Grants`), `registry.go` (`WithTx`), and `personalspace`, `memberspace`, `managedspace`, `atgrp`, `relationspace`
 - Modify: `internal/spacepolicy/policies/policies.go`, `cmd/pear/components.go` (relationspace needs the spaces store)
@@ -128,7 +240,7 @@ type Grant struct{ Subject Subject; Access []habitat_syntax.Access }
 WithTx(tx *gorm.DB) Policy // reads through tx; a policy with no state returns itself
 // Registry gains:
 func (r *Registry) WithTx(tx *gorm.DB) *Registry
-// Config gains (Readers stays until Task 5):
+// Config gains (Readers stays until Task 6):
 Grants(ctx context.Context, space habitat_syntax.SpaceURI) ([]Grant, error)
 // memberspace only (for space_write_blocks):
 func (c Config) WriteBlocked(ctx context.Context, space habitat_syntax.SpaceURI) ([]syntax.DID, error)
@@ -139,7 +251,7 @@ func LegacyRoleGrants(role string) ([]habitat_syntax.Access, bool) // reader/wri
 func LegacyRoleCheck(role string) (habitat_syntax.Access, bool)    // reader→read, writer→create, manager→manage:update, owner→manage:delete
 func New(roles RoleChecker, records *spaces.Store) Policy
 ```
-- `ParseRelation` accepts the new shape (`access: [...]`, `subjectAccess`) and, until Task 7 removes it, the old one (`relation`, `subjectRole`) through the two `Legacy*` functions.
+- `ParseRelation` accepts the new shape (`access: [...]`, `subjectAccess`) and, until Task 8 removes it, the old one (`relation`, `subjectRole`) through the two `Legacy*` functions.
 - relationspace's `Grants` lists both relation collections in the **authority's** repo of the space only.
 
 - [ ] **Step 1: Write failing tests.** Table tests, one per policy, named `TestConfig_Grants`:
@@ -165,34 +277,20 @@ func New(roles RoleChecker, records *spaces.Store) Policy
 
 ---
 
-### Task 3: Access tables and the projector
+### Task 4: Access tables and the projector
 
 **Files:**
 - Create: `internal/access/models.go`, `projector.go`, `projector_test.go`
-- Create: `internal/spaces/access_hook.go`; modify `internal/spaces/spaces.go` (`CreateSpace`, `DeleteSpace`), `policy.go` (`saveSpacePolicy`), `writes.go` (after the op loop in `applyWrites`)
 - Modify: `internal/spacepolicy/memberspace/store.go`
 - Modify: `cmd/pear/components.go`, `internal/pearapp/pearapp.go`, `cmd/pear/migrations/models.go`, `migrations.go` (`PearMigrationContext.Access`), `cmd/pear/tasks.go`
 - Create: generated SQL migration `access_tables`; Go migration `<ts>_backfill_space_grants.go` + test
 
 **Interfaces:**
-- Consumes: Task 2 `Registry.WithTx`, `Grants`, `WriteBlocked`.
+- Consumes: Task 3 `Registry.WithTx`, `Grants`, `WriteBlocked`.
 - Produces:
 ```go
-// internal/spaces
-type RecordRef struct{ Collection syntax.NSID; Rkey syntax.RecordKey }
-type AccessHook interface {
-	Collections() []syntax.NSID
-	SpaceChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-	SpaceDeleted(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-	RecordsChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI, records []RecordRef) error
-}
-func (s *Store) SetAccessHook(h AccessHook) // once, at startup; shared by every WithTx copy
-
 // internal/spacepolicy/memberspace
-type AccessHook interface {
-	SpaceChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-}
-func (s *Store) SetAccessHook(h AccessHook) // once, at startup; shared by every WithTx copy. Late, like the spaces store's: the projector needs the registry, which needs this store.
+func NewStore(db *gorm.DB, events *spaceevents.Dispatcher) *Store // emits PolicyChanged in the transaction of PutMember, an inserting AddMemberIfMissing, and DeleteMember
 
 // internal/access
 func Models() []any // space_grants, space_write_blocks, role_assignees; columns and indexes per spec section 4
@@ -200,26 +298,25 @@ type GroupRoles interface { // tx-bound: built from atgrp.Store.WithTx(tx)
 	MemberRoles(ctx context.Context, group, member syntax.DID) ([]atgrp_policy.RoleID, error)
 	Members(ctx context.Context, group syntax.DID) ([]syntax.DID, error)
 }
-// ChangeSink hears, in the transaction, that who may access space changed.
-type ChangeSink interface {
-	AccessChanged(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-}
 func NewProjector(spaces *spaces.Store, registry *spacepolicy.Registry,
-	groups func(tx *gorm.DB) GroupRoles, sink ChangeSink) *Projector // implements spaces.AccessHook and memberspace.AccessHook; nil sink = none
+	groups func(tx *gorm.DB) GroupRoles, events *spaceevents.Dispatcher) *Projector
+// Listen registers the projector's in-transaction listeners on SpaceCreated,
+// PolicyChanged, SpaceDeleted and RecordsWritten.
+func (p *Projector) Listen(events *spaceevents.Dispatcher)
 func (p *Projector) ProjectAll(ctx context.Context, tx *gorm.DB) error
 ```
-- The spaces store calls the hook: `SpaceChanged` in `CreateSpace` and `saveSpacePolicy`; `SpaceDeleted` in `DeleteSpace`; `RecordsChanged` in `applyWrites` for ops in `Collections()` **when `repo == space.SpaceAuthority()`**. A nil hook is a no-op.
-- `Collections()` is `UserRelationCollection`, `SpaceRelationCollection`, `atgrp.MembershipCollection`, `atgrp.RoleCollection`.
-- Row rules: spec section 4. The authority row is `(space, "*", user, authority)`. `Public` with read → one `public` row with access `read`; with writes → three `public` rows. `sink.AccessChanged` is called only when the diff for the space is non-empty, and on `SpaceDeleted`. A change to `role_assignees` alone does not call it.
+- Consumes: Task 2 `spaceevents`. The projector filters `RecordsWritten` itself: it acts only when `Repo == Space.SpaceAuthority()` and a record's collection is `UserRelationCollection`, `SpaceRelationCollection`, `atgrp.MembershipCollection` or `atgrp.RoleCollection`.
+- The memberspace store's member writes must run in a transaction so the projection is atomic with them; wrap them in one where the store's handle is not already a transaction.
+- Row rules: spec section 4. The authority row is `(space, "*", user, authority)`. `Public` with read → one `public` row with access `read`; with writes → three `public` rows. `AccessChanged` is emitted (in the same transaction) only when the diff for the space is non-empty, and on `SpaceDeleted`. A change to `role_assignees` alone emits nothing.
 - A policy that fails to parse (`ErrInvalidPolicy`, `ErrUnsupportedPolicy`) projects the authority row only.
 
 - [ ] **Step 1: Write failing tests** (real spaces store on both dialects, real registry):
 
 ```go
 func TestProjector_AuthorityRowOnCreate(t *testing.T)
-func TestProjector_PolicySaveReprojects(t *testing.T)            // memberspace publicRead off → on adds the public row and calls the sink once
-func TestProjector_NoChangeDoesNotCallSink(t *testing.T)         // saving the same policy twice → one AccessChanged
-func TestProjector_RoleAssigneeChangeDoesNotCallSink(t *testing.T)
+func TestProjector_PolicySaveReprojects(t *testing.T)            // memberspace publicRead off → on adds the public row and emits AccessChanged once
+func TestProjector_NoChangeEmitsNothing(t *testing.T)            // saving the same policy twice → one AccessChanged
+func TestProjector_RoleAssigneeChangeEmitsNothing(t *testing.T)
 func TestProjector_MemberListChange(t *testing.T)                // PutMember → rows; DeleteMember → gone; write false under publicWrite → write block
 func TestProjector_RelationRecordGrantsAndRevokes(t *testing.T)  // put userRelation → row in the same tx; delete → gone
 func TestProjector_IgnoresNonAuthorityRelationRecords(t *testing.T)
@@ -227,20 +324,20 @@ func TestProjector_MembershipAndRoleRecords(t *testing.T)        // roles [a] �
 func TestProjector_DeleteSpaceKeepsDownstreamRows(t *testing.T)  // B grants to A#read; delete A → A's rows gone, B's row naming A remains
 func TestProjector_DeleteThenRecreate(t *testing.T)              // old grants gone at delete; new authority row at create
 func TestProjector_BadDataGrantsNothing(t *testing.T)            // malformed relation record, unparseable policy → write succeeds, authority row only
-func TestProjector_RollbackLeavesNothing(t *testing.T)           // PutRecord of a userRelation inside a tx that is rolled back → no grant row (the sink's job insert rolls back with it; pinned in Task 5)
+func TestProjector_RollbackLeavesNothing(t *testing.T)           // PutRecord of a userRelation inside a tx that is rolled back → no grant row (the search job queued on AccessChanged rolls back with it; pinned in Task 6)
 func TestProjector_ProjectAllRebuilds(t *testing.T)              // snapshot the three tables, truncate, ProjectAll → identical rows
 func TestBackfillSpaceGrants(t *testing.T)                       // migration: two existing spaces → authority rows for both
 ```
 
 - [ ] **Step 2: Run** `go test ./internal/access/ ./internal/spaces/ ./internal/spacepolicy/memberspace/`. Expected: FAIL.
-- [ ] **Step 3: Implement** models, the hook calls in the spaces store, and the projector with one `syncSpace(tx, space)` (desired rows from `registry.WithTx(tx)`; diff; write; `sink.AccessChanged` if changed) and one `syncMember(tx, group, member)`.
-- [ ] **Step 4: Schema and wiring.** `moon run pear:migration-diff -- access_tables`. In `components.go`: build the projector after the registry and `groups`, with a nil sink until Task 5, call `spacesStore.SetAccessHook(projector)` and `memberStore.SetAccessHook(projector)`. Add `Access *access.Projector` to `PearMigrationContext`. The backfill migration calls `ProjectAll`. Add task `pear run reproject-access` that runs `ProjectAll` in one transaction.
+- [ ] **Step 3: Implement** models, the memberspace store's `PolicyChanged`, and the projector with one `syncSpace(tx, space)` (desired rows from `registry.WithTx(tx)`; diff; write; emit `AccessChanged` if changed) and one `syncMember(tx, group, member)`.
+- [ ] **Step 4: Schema and wiring.** `moon run pear:migration-diff -- access_tables`. In `components.go`: build the projector after the registry and `groups`, and call `projector.Listen(events)`. Add `Access *access.Projector` to `PearMigrationContext`. The backfill migration calls `ProjectAll`. Add task `pear run reproject-access` that runs `ProjectAll` in one transaction.
 - [ ] **Step 5: Run** `go test ./internal/... ./cmd/pear/...` and `moon run pear:migration-check`. Expected: PASS. `perms` still answers every request; the tables fill beside it.
 - [ ] **Step 6: Commit** `access: grant tables projected in the write's transaction`.
 
 ---
 
-### Task 4: `access.Queries`
+### Task 5: `access.Queries`
 
 **Files:**
 - Create: `internal/access/queries.go`, `queries_test.go`
@@ -299,36 +396,29 @@ func TestQueries_Parity(t *testing.T)
 
 ---
 
-### Task 5: Search on River jobs
+### Task 6: Search on River jobs
 
 **Files:**
-- Create: `internal/spaces/index_queue.go`; modify `internal/spaces/store.go` (`NewStore`), `writes.go` (`applyWrites`), `remote.go` (`ApplyRemoteSync`), `spaces.go` (`DeleteSpace`), `testutil/store.go`
 - Create: `internal/search/jobs.go`, `jobs_test.go`
 - Modify: `internal/search/indexer.go` (rewrite), `search.go` (`Index` loses `Cursors`), `meilisearch.go`, `reindexer.go`, `telemetry.go`
 - Modify: `internal/spacepolicy/policy.go` and every `Config` (delete `Readers` and `Audience`), `enforcer.go` (delete `Readers`)
 - Modify: `cmd/pear/components.go`, `main.go`, `reindex.go`, `internal/pearapp/pearapp.go`, `internal/pearserver/testutil/server.go`
-- Tests: `internal/search/indexer_test.go`, `reindexer_test.go`, `internal/spaces/index_queue_test.go`
+- Tests: `internal/search/indexer_test.go`, `reindexer_test.go`
 
 **Interfaces:**
-- Consumes: Task 3 `access.ChangeSink`; Task 4 `Queries.Audience`, `Queries.Downstream`; `jobs.Queue.InsertTx`, `jobs.AddWorker`.
+- Consumes: Task 2 `spaceevents` (`RecordsWritten`, `RemoteRecordsSynced`, `SpaceDeleted`); Task 4 `AccessChanged`; Task 5 `Queries.Audience`, `Queries.Downstream`; `jobs.Queue.InsertTx`, `jobs.AddWorker`.
 - Produces:
 ```go
-// internal/spaces
-// IndexQueue queues index work in the transaction of the change. search.Queue implements it.
-type IndexQueue interface {
-	QueueRepoIndex(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI, repo syntax.DID, rev syntax.TID) error
-	QueueSpacePurge(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-}
-func NewStore(db *gorm.DB, notifier Notifier, local LocalIdentities,
-	repoUpdates RepoUpdateQueue, remoteSyncs RemoteSyncQueue, index IndexQueue) *Store // nil index = none
-
 // internal/search
 type IndexRepoArgs struct{ Space habitat_syntax.SpaceURI; Repo syntax.DID; Rev syntax.TID } // Kind "search_index_repo"
 type RefreshAccessArgs struct{ Space habitat_syntax.SpaceURI }                               // Kind "search_refresh_access"
 type PurgeSpaceArgs struct{ Space habitat_syntax.SpaceURI }                                  // Kind "search_purge_space"
 
-type Queue struct{ /* *jobs.Queue */ } // implements spaces.IndexQueue and access.ChangeSink
+type Queue struct{ /* *jobs.Queue */ }
 func NewQueue(q *jobs.Queue) *Queue
+// Listen registers in-transaction listeners that insert the jobs: IndexRepo on RecordsWritten and
+// RemoteRecordsSynced, PurgeSpace on SpaceDeleted, RefreshAccess on AccessChanged.
+func (q *Queue) Listen(events *spaceevents.Dispatcher)
 
 type RepoSource interface { // *spaces.Store
 	ListRepoOps(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID, after spaces.OpCursor, limit int) (spaces.OpsPage, error)
@@ -350,7 +440,7 @@ func AddWorkers(q *jobs.Queue, x *Indexer) // one river.Worker per job kind, eac
 // internal/pearserver/testutil
 func (s *TestServer) WaitForSearch(t *testing.T) // returns when no search job is available, running, retryable or scheduled
 ```
-- Where the store inserts: `QueueRepoIndex` once per repo per `applyWrites` call and once per `ApplyRemoteSync`, with the repo's new head rev, next to the existing `QueueRepoUpdate`/remote-sync inserts; `QueueSpacePurge` in `DeleteSpace`.
+- One `IndexRepo` job per `RecordsWritten` and per `RemoteRecordsSynced`, with the event's `Rev`. That includes writes to spaces hosted elsewhere (`AuthorityElsewhere`): today the notifier skips them and the sweep indexes them later, and with the sweep gone the job is the only path.
 - Worker rules (spec section 5, "Jobs may run at the same time"):
   - `IndexRepo`: return nil if the stored cursor is at or past `rev`. Page `ListRepoOps` from the stored cursor, then from its own position, until a page is **empty** (not merely short). `ErrRevTooFar` → start the repo over. Documents are written with the audience read before the first page that has documents; after the last page, read the audience again and, if it differs, set the space's audience.
   - Setting a space's audience (`setAccess`, unexported): read `Audience`, `SetSpaceAccess`, read `Audience` again; repeat while it differs, at most 3 rounds, then return an error so River retries.
@@ -359,18 +449,15 @@ func (s *TestServer) WaitForSearch(t *testing.T) // returns when no search job i
   - `search.Access` from `access.Audience`: `Public`; `Users` → `Principals.Users`; `Roles` → `CommunityRoles{Community: Group, Role}`.
   - Reserved collections are skipped, as today. A record that cannot become a document is skipped, not an error.
 - Jobs use River's default attempts and backoff. No `UniqueOpts`.
-- `pear` builds `search.NewQueue(jobQueue)` when Meilisearch is configured, passes it to `spaces.NewStore` and `access.NewProjector`, and calls `search.AddWorkers`. `main.go` no longer runs `SearchIndexer.Run`.
+- `pear` builds `search.NewQueue(jobQueue)` when Meilisearch is configured, calls its `Listen(events)` and `search.AddWorkers`, and no longer calls `Indexer.Listen` (deleted with the `Notify*` code). `main.go` no longer runs `SearchIndexer.Run`.
 - `WaitForSearch` polls `Queue.Client().JobList` for the three kinds. Confirm the `JobList` parameters against River v0.51 before writing it.
 
 - [ ] **Step 1: Write failing tests.** Indexer tests use a fake `Index` and fake sources whose hooks let a test run code between a worker's read and its write.
 
 ```go
-// internal/spaces
-func TestStore_QueuesRepoIndexInWriteTx(t *testing.T)     // PutRecord → one QueueRepoIndex(space, repo, head rev); a rolled-back write → none
-func TestStore_QueuesRepoIndexOnRemoteSync(t *testing.T)
-func TestStore_QueuesSpacePurgeOnDelete(t *testing.T)
 // internal/search
-func TestQueue_InsertsRollBackWithTx(t *testing.T)        // real jobs.Queue: AccessChanged in a rolled-back tx → no job row
+func TestQueue_ListensAndInsertsJobs(t *testing.T)        // real jobs.Queue and dispatcher: each of the four events → its job kind, with the event's space, repo and rev
+func TestQueue_InsertsRollBackWithTx(t *testing.T)        // AccessChanged emitted in a rolled-back tx → no job row
 func TestIndexRepo_PutsAndDeletesDocuments(t *testing.T)
 func TestIndexRepo_SkipsReservedCollections(t *testing.T)
 func TestIndexRepo_ReturnsEarlyWhenCursorPastRev(t *testing.T) // no ListRepoOps call
@@ -389,10 +476,8 @@ func TestReindexer_CatchesUpAfterSwap(t *testing.T)       // a write and an acce
 ```
   And one end-to-end test in `internal/pearserver` (Meilisearch test harness as the existing search tests use): a group member reads a doc space through a space relation and finds its record; remove their membership; the next search returns nothing, with no `WaitForSearch` in between (roles resolve at query time). Then remove the space relation, `WaitForSearch`, and a second member finds nothing.
 
-- [ ] **Step 2: Run** `go test ./internal/search/... ./internal/spaces/...`. Expected: FAIL.
-- [ ] **Step 3: Add `IndexQueue`** and its three call sites in the spaces store; update every `NewStore` caller.
-- [ ] **Step 4: Rewrite `Indexer`.** Delete the in-memory queue, sweep, `Notify*`, `Run`, `CaughtUp`, `AccessSource`, `DependentSpaces`, `ReaderSource`, `NewAccessSource`, `accessCollections` and `changesAccess`. Keep `apply`, `document()`, blob text extraction and telemetry spans.
-- [ ] **Step 4b: Delete `spaces.Notifiers`** and its test; `components.go` passes the `notify.Deliverer` alone.
+- [ ] **Step 2: Run** `go test ./internal/search/...`. Expected: FAIL.
+- [ ] **Step 4: Rewrite `Indexer`.** Delete the in-memory queue, sweep, `Listen` and the notify functions, `Run`, `CaughtUp`, `AccessSource`, `DependentSpaces`, `ReaderSource`, `NewAccessSource`, `accessCollections` and `changesAccess`. Keep `apply`, `document()`, blob text extraction and telemetry spans.
 - [ ] **Step 5: Add `jobs.go`:** args, `Queue`, the three workers, `AddWorkers`. Count discarded jobs in `telemetry.go` (`habitat.search.jobs_discarded`, attribute `kind`).
 - [ ] **Step 6: Reindexer.** After the swap it calls `CatchUp` on an `Indexer` over the new index. `Index.Cursors` is deleted if nothing else uses it.
 - [ ] **Step 7: Wire** `components.go` and `main.go`; delete `Readers`/`Audience` from `spacepolicy`. Existing search tests that write and then search call `WaitForSearch` between.
@@ -401,7 +486,7 @@ func TestReindexer_CatchesUpAfterSwap(t *testing.T)       // a write and an acce
 
 ---
 
-### Task 6: Cut over and delete `perms` and OpenFGA
+### Task 7: Cut over and delete `perms` and OpenFGA
 
 This is one change because every reader has to leave `perms` before it can be deleted.
 
@@ -414,7 +499,7 @@ This is one change because every reader has to leave `perms` before it can be de
 - Delete: `internal/perms/`, `internal/fgastore/`, `internal/syntax` `SpaceRole`
 
 **Interfaces:**
-- Consumes: Task 4 `Queries`.
+- Consumes: Task 5 `Queries`.
 - Produces:
 ```go
 // relationspace: records only, deterministic rkeys kept (move perms/rkey.go here)
@@ -437,7 +522,7 @@ LegacyFGA *gorm.DB // OpenFGA's tables: pear's own DB on Postgres, "<db>.fga.db"
   - Relationship handlers still speak roles on the wire in this task. They convert with `LegacyRoleGrants` (to write) and `LegacyRoleCheck` (to check). The owner rules in `relationship_helpers.go` become: changing relations needs `manage:update`; granting, changing or removing a grant that includes `manage:delete` needs `manage:delete`. `deleteRelation` applies the same rule to the record it deletes (review A10).
   - `manager.putMember` and `RemoveMembers` drop their `perms` calls. `Manager.IsMember` reads `memberspace.Store.GetMember` (`Read || Write`). `BackfillMembers` and its call in `commands.go` are deleted.
   - `Lifecycle` loses its cleanup argument.
-  - `migrations.Relations` is implemented by a records-only adapter over `relationspace` (old migration `20261202230000` keeps compiling and deletes records; grant rows follow through the hook).
+  - `migrations.Relations` is implemented by a records-only adapter over `relationspace` (old migration `20261202230000` keeps compiling and deletes records; grant rows follow through the projector).
 - `complete_member_lists` ports `manager.BackfillMembers` (`manager.go:272-310`): for every memberspace-policy space, read its tuples with plain SQL from `LegacyFGA`'s `tuple` table (`object_type = 'space'`, `object_id` = the URL-escaped legacy URI, `user_type = 'user'`, relations `can_read`/`can_write`/`can_manage_members`/`owner`, in the store named `habitat`) and add the members the list lacks. Nil `LegacyFGA` → no-op.
 
 - [ ] **Step 1: Write failing tests.**
@@ -471,7 +556,7 @@ func TestCompleteMemberLists(t *testing.T)
 
 ---
 
-### Task 7: Scope vocabulary in records and lexicons
+### Task 8: Scope vocabulary in records and lexicons
 
 **Files:**
 - Modify: `lexicons/network/habitat/relationship/*.json` (all eleven), regenerate `api/habitat/relationship_*.go` (`go run ./cmd/lexgen`, per `lexgen.json`) and the TypeScript API (see `typescript/api/moon.yml` for the task)
@@ -505,14 +590,14 @@ func TestRewriteRelationRecords(t *testing.T)
 ```
 
 - [ ] **Step 2: Run** `go test ./cmd/pear/migrations/...`. Expected: FAIL.
-- [ ] **Step 3: Implement the two migrations**, in that order by timestamp, both after Task 6's `complete_member_lists`. All record writes go through `spaces.Store` from `GetPearMigrationContext`, so the hook keeps the grant rows in step.
+- [ ] **Step 3: Implement the two migrations**, in that order by timestamp, both after Task 7's `complete_member_lists`. All record writes go through `spaces.Store` from `GetPearMigrationContext`, so the hook keeps the grant rows in step.
 - [ ] **Step 4: Change the lexicons, regenerate, and update the handlers** to parse with `ParseAccess` and answer `InvalidRequest` for an unknown or duplicate value. Update handler tests to the new fields.
 - [ ] **Step 5: Run** `go test ./...`. Expected: PASS. `grep -rn "Legacy\|subjectRole" --include=*.go internal` prints nothing.
 - [ ] **Step 6: Commit** `relationship: relations are space scopes`.
 
 ---
 
-### Task 8: TypeScript callers
+### Task 9: TypeScript callers
 
 **Files:**
 - Modify: `typescript/apps/app/src/server/fns/docs.ts`, `src/server/docs/comments.server.ts`, `src/server/docs/sink.ts`, `src/server/docs/docs.server.ts`, `src/db/docs.ts`, `src/db/schema.ts`
@@ -540,7 +625,7 @@ export const holds = { read: "read", write: "create", manage: "manage:update", o
 
 ---
 
-### Task 9: Clean up and verify end to end
+### Task 10: Clean up and verify end to end
 
 **Files:**
 - Modify: `cmd/pear/tasks.go` (task `drop-legacy-fga`), `internal/access/doc.go`, `cmd/pear/migrations/README.md`
@@ -560,9 +645,9 @@ export const holds = { read: "read", write: "create", manage: "manage:update", o
 
 | Spec section | Task |
 | --- | --- |
-| 1 One wake | 1 |
-| 2 Relations as scopes | 2, 6, 7, 8 |
-| 3 What each policy grants | 2 |
-| 4 Access tables, projection, queries, removals | 3, 4, 6 |
-| 5 Search on River jobs | 5 |
-| Migrations 1–6 | 3, 6, 7, 9 |
+| 1 Events inside pear: dispatcher, one wake | 1, 2 |
+| 2 Relations as scopes | 3, 7, 8, 9 |
+| 3 What each policy grants | 3 |
+| 4 Access tables, projection, queries, removals | 4, 5, 7 |
+| 5 Search on River jobs | 6 |
+| Migrations 1–6 | 4, 7, 8, 10 |
