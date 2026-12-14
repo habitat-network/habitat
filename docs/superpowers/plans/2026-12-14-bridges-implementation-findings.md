@@ -288,3 +288,19 @@ are built as written below unless changed.
 78. **The crash test cuts between transactions only.** Writes that
     memberspace makes outside the transaction (finding 20) are never
     cut half-way, so that failure is not exercised.
+
+## Phase 1, task 12 (wiring into pear)
+
+79. **The gate cannot be installed "where the enforcer is constructed".**
+    `WithGate` returns a copy and the hosted-policies constructor takes
+    no gate, so the wiring reassigns the enforcer before anything else
+    is given it. Anything built from the enforcer earlier would be
+    un-gated; the order is now load-bearing and nothing enforces it.
+80. **Bridge secrets share the PDS credential key.** The plan named no
+    key source; the wiring reuses `--pds_cred_encrypt_key`. A dedicated
+    key (and rotation) is undecided.
+81. **`pearapp.App` needed a `Bridge` field**, a file the plan did not
+    list.
+82. **No test starts the queue with the bridge workers registered**, so
+    the periodic schedule tick with an empty registry is untested
+    outside CI's integration run.
