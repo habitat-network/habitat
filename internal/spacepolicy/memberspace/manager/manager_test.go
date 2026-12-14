@@ -36,6 +36,7 @@ var (
 type testManager struct {
 	*manager.Manager
 	lifecycle *spacepolicy.Lifecycle
+	db        *gorm.DB
 	spaces    *spaces.Store
 	perms     perms.Store
 }
@@ -93,6 +94,7 @@ func buildManager(
 			registry,
 			perms.SpaceCleanup(permsStore),
 		),
+		db:     db,
 		spaces: spacesStore,
 		perms:  permsStore,
 	}
@@ -604,4 +606,28 @@ func TestPutMembersFailingEntryAppliesNoEntry(t *testing.T) {
 	published, err := spacesStore.ListRecords(t.Context(), uri, orgID, &collection)
 	require.NoError(t, err)
 	require.Empty(t, published, "no member record was published")
+}
+
+// TestWithTxRemovesMembersInTheCallersTransaction removes a writer inside a
+// transaction the caller holds. The writer set is changed on that
+// transaction too: on another connection it would wait on the caller's.
+func TestWithTxRemovesMembersInTheCallersTransaction(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(
+		ctx,
+		orgID,
+		groupType,
+		"g",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	require.NoError(t, s.AddMember(ctx, uri, alice))
+
+	require.NoError(t, s.db.Transaction(func(tx *gorm.DB) error {
+		return s.WithTx(tx).RemoveMembers(ctx, uri, []syntax.DID{alice})
+	}))
+	ok, err := s.IsMember(ctx, orgID, uri, alice)
+	require.NoError(t, err)
+	require.False(t, ok)
 }

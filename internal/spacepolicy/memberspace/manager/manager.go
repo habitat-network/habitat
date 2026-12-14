@@ -29,10 +29,12 @@ type Manager struct {
 }
 
 // Spaces is the part of [spaces.Store] a [Manager] uses: it checks a space
-// exists and takes a removed member out of its writer set.
+// exists and takes a removed member out of its writer set, in the manager's
+// transaction when it has one.
 type Spaces interface {
 	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceString) (bool, error)
 	RemoveWriter(ctx context.Context, uri habitat_syntax.SpaceURI, repo syntax.DID) error
+	WithTx(tx *gorm.DB) *spaces.Store
 }
 
 var (
@@ -55,7 +57,11 @@ func NewManager(
 // WithTx returns a manager whose DB operations run on tx.
 func (m *Manager) WithTx(tx *gorm.DB) *Manager {
 	return &Manager{
-		db: tx, spaces: m.spaces, perms: m.perms, members: m.members.WithTx(tx), publish: m.publish,
+		db:      tx,
+		spaces:  m.spaces.WithTx(tx),
+		perms:   m.perms,
+		members: m.members.WithTx(tx),
+		publish: m.publish,
 	}
 }
 
