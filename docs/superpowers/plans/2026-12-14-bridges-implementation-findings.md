@@ -389,11 +389,12 @@ plan-level issues are below. Items marked **decision** need the user.
     their old grants. Phase 2's membership observer (leave jobs) closes
     most of it; a full fix stores the membership's creation time on
     each grant and has the gate compare them.
-108. **Search never refreshes readers on member-list or policy
-    changes, for any memberspace** (not only bridged ones). It
-    recomputes only when a relation record is written. A reader removed
-    from a member list stays able to find the space's records in
-    search. This is an existing bug outside the bridge work.
+108. **Search does not refresh readers when a space's policy changes,
+    for any member-list space** (not only bridged ones). Removing a
+    member does refresh it, because that deletes a relation record;
+    setting a new policy does not. This is an existing gap outside the
+    bridge work (`internal/search/indexer.go` `accessCollections`,
+    `spacepolicy/lifecycle.go` `SetPolicy`).
 109. **Search is not re-checked at query time**, so after a suspension
     bridged records stay searchable until the queued refresh runs.
 110. **A bridged space with public read is indexed as public**, so
@@ -417,3 +418,39 @@ plan-level issues are below. Items marked **decision** need the user.
     relationship endpoints; the plan said only "no".
 115. **Most packages' "Postgres" test runs are still SQLite**; only the
     bridge test environment and the spaces package switch dialect.
+
+## Phase 1, task 14 (kit gaps)
+
+116. **"Public" on a bridged space now means the group's `member`
+    role**, the only group-wide reader form search understands. A
+    member without that role cannot find public bridged records in
+    search (fails closed). A real "every member" principal in search is
+    missing. **decision** (see 110)
+117. **Granting access tells search nothing.** Only narrowing calls
+    notify it. Someone granted later through a member list cannot find
+    the space's existing records in search until something else
+    refreshes the space.
+118. **A partial access sync must not count as fresh.** It no longer
+    stamps the synced time or lifts a stale suspension, but it does
+    record that it ran, so the schedule does not retry every tick. The
+    plan covered only content runs.
+119. **The kit must load the saved failure count before the connector
+    runs**, or `Partial()` inside a later slice ignores earlier slices.
+120. **`TouchScope` needs an open generation** and fails without one
+    (`ErrNoOpenGeneration`). `Generation` returns the last generation
+    begun when none is open.
+121. **"A partial run deletes no space" is hard to test generally.**
+    The subtest only bites when the harness's failure pattern happens
+    to hit the right scope.
+122. **The check for stray or half-created ledger rows after a crash
+    has no failing variant**: the kit repairs them on the next create,
+    so no fake could be made to leave one.
+123. **Harness is an interface, so new suite options must be optional
+    interfaces** (`MaxCutter`), or every connector's harness breaks.
+124. **Reader-change notices to search are a second deferred channel**
+    beside record notifications; both are held until commit in
+    `Kit.write`, separately.
+125. **The pull request conflicted with main for most of phase 1**
+    (main added its own `Lifecycle.WithTx`), so CI and the integration
+    test did not run after the sixth task. Long-running branches need
+    main merged at every task boundary.
