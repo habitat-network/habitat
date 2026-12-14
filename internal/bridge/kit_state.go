@@ -291,6 +291,19 @@ func (k *Kit) tally() fullTally {
 	return t
 }
 
+// stoppedTally returns what a full crawl's slice that stopped short keeps:
+// its tally without its own touches. The slice is retried from its last
+// checkpoint and touches those items again, so counting them on every try
+// would dilute the failures; its failures and mark only ever make the
+// attempt more partial.
+func (k *Kit) stoppedTally() fullTally {
+	t := k.tally()
+	k.run.mu.Lock()
+	defer k.run.mu.Unlock()
+	t.Touches = k.run.carried.Touches
+	return t
+}
+
 // carry sets what the earlier slices of a full crawl's generation counted.
 func (k *Kit) carry(t fullTally) {
 	k.run.mu.Lock()

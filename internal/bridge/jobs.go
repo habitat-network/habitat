@@ -540,9 +540,11 @@ func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 // An attempt is partial when its last slice ran past its deadline, when the
 // connector called [Kit.MarkPartial] in any slice, or when failures make it
 // so counted over every slice: each slice that stops, by ending, by an
-// error, a snooze or a panic, adds its touches, failures and mark to a tally
-// kept in bridge_state, since a kit counts only its own run. The tally is read before the connector runs, so [Kit.Partial]
-// answers for the whole attempt.
+// error, a snooze or a panic, adds its failures and mark to a tally kept in
+// bridge_state, since a kit counts only its own run; only a slice that ends
+// adds its touches, since one that stops is retried and touches them again.
+// The tally is read before the connector runs, so [Kit.Partial] answers for
+// the whole attempt.
 func (a FullArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: contentDeadline,
@@ -563,27 +565,40 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			// Until the slice has saved its tally or ended the attempt,
 			// every way out of it saves the tally: an error, a snooze or a
 			// panic would otherwise lose a MarkPartial, and a later clean
-			// slice would sweep what this one skipped.
+			// slice would sweep what this one skipped. A slice that stops
+			// short keeps its mark and failures but not its touches: its
+			// retry starts again from the last checkpoint and touches the
+			// same items, which counted once per try would dilute the
+			// attempt's failures until a partial attempt passed as whole.
 			tallied := false
 			defer func() {
 				if tallied {
 					return
 				}
-				// A tally that could not be saved replaces a snooze with
-				// an error, so River retries rather than running the next
-				// slice at once.
-				if saveErr := r.keepTally(ctx, k.tally()); saveErr != nil {
-					err = fmt.Errorf("%w; the slice stopped with: %v", saveErr, err)
+				saveErr := r.keepTally(ctx, k.stoppedTally())
+				switch {
+				case saveErr == nil:
+				case err == nil:
+					err = saveErr
+				case isSnooze(err):
+					// A tally that could not be saved replaces a snooze
+					// with an error, so River retries rather than running
+					// the next slice at once.
+					err = fmt.Errorf("%w; the slice snoozed with: %v", saveErr, err)
+				default:
+					// Wrapped, so outcome still sees a credentials or
+					// config error and suspends.
+					err = fmt.Errorf("%w; the slice stopped with: %w", saveErr, err)
 				}
 			}()
 			if err := crawler.CrawlAll(ctx, k); err != nil {
 				return err
 			}
 			if k.sliceEnded() {
-				tallied = true
 				if err := r.saveTally(ctx, k.tally()); err != nil {
 					return err
 				}
+				tallied = true
 				return river.JobSnooze(0)
 			}
 			now := h.now().UTC()
@@ -682,6 +697,13 @@ func (r *run) readTally(ctx context.Context, gen int64) (fullTally, error) {
 		return t, nil
 	}
 	return stored, nil
+}
+
+// isSnooze reports whether err asks River, or the host, to snooze the job.
+func isSnooze(err error) bool {
+	var riverSnooze *river.JobSnoozeError
+	var snooze *SnoozeError
+	return errors.As(err, &riverSnooze) || errors.As(err, &snooze)
 }
 
 // keepTally saves t when a slice stops, however it stops: by then the run's

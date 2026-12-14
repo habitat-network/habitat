@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -1281,4 +1282,103 @@ func TestCredentialsErrorOfFencedJobDoesNotSuspend(t *testing.T) {
 			require.Empty(t, conn.SuspendReason)
 		})
 	}
+}
+
+// A slice that stops short is retried from its last checkpoint and touches
+// the same items again. Only a slice that ends counts its touches, so retries
+// do not dilute the failures of the attempt's earlier slices: an attempt
+// partial by failures stays partial however often a slice is retried.
+func TestRetriedSliceDoesNotDiluteFailures(t *testing.T) {
+	h := newHarness(t, newAllStub, bridge.WithSliceLength(time.Nanosecond))
+	ctx, id := t.Context(), h.env.Conn.ID
+	require.NoError(t, writeItem(ctx, h.env.Kit(), "s", "keep"))
+	const retries = 20
+	slice := 0
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		gen, _, err := k.Items().BeginGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		slice++
+		touch := func(prefix string, n int) error {
+			for i := range n {
+				if err := k.Items().Touch(ctx, fmt.Sprintf("%s%03d", prefix, i), gen); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		switch {
+		case slice == 1:
+			// 100 touches, 15 failures ("keep" among them): partial.
+			if err := touch("a", 100); err != nil {
+				return err
+			}
+			k.Fail(bridge.Failure{ExternalID: "keep", Reason: "unreadable"})
+			for i := range 14 {
+				k.Fail(bridge.Failure{ExternalID: fmt.Sprintf("a%03d", i), Reason: "unreadable"})
+			}
+			if !k.SliceDone() {
+				return errors.New("expected the slice to be over")
+			}
+			return nil
+		case slice <= 1+retries:
+			// The next slice touches the same 20 items on every try, then
+			// the source fails before it saves a checkpoint.
+			if err := touch("b", 20); err != nil {
+				return err
+			}
+			return errors.New("source unavailable")
+		default:
+			return touch("b", 20)
+		}
+	}
+	require.Zero(t, snoozedFor(t, h.run(bridge.FullArgs{Connection: id})))
+	for range retries {
+		require.Error(t, h.run(bridge.FullArgs{Connection: id}))
+	}
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.True(t, hasItem(t, h.env, "keep"), "an attempt partial by failures sweeps nothing")
+	require.Nil(t, h.conn(id).LastFullAt)
+}
+
+// failStateWrites makes every later write to bridge_state fail.
+func failStateWrites(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	stmts := []string{
+		`CREATE TRIGGER fail_state_insert BEFORE INSERT ON bridge_state
+			BEGIN SELECT RAISE(ABORT, 'state is read-only'); END`,
+		`CREATE TRIGGER fail_state_update BEFORE UPDATE ON bridge_state
+			BEGIN SELECT RAISE(ABORT, 'state is read-only'); END`,
+	}
+	if db.Name() == "postgres" {
+		stmts = []string{
+			`CREATE FUNCTION fail_state() RETURNS trigger LANGUAGE plpgsql AS
+				$$ BEGIN RAISE EXCEPTION 'state is read-only'; END $$`,
+			`CREATE TRIGGER fail_state BEFORE INSERT OR UPDATE ON bridge_state
+				FOR EACH ROW EXECUTE FUNCTION fail_state()`,
+		}
+	}
+	for _, stmt := range stmts {
+		require.NoError(t, db.Exec(stmt).Error)
+	}
+}
+
+// A slice whose source rejects the credentials suspends the connection even
+// when its tally cannot be saved: the error the slice stopped with still
+// reaches the host.
+func TestFullSliceCredentialsErrorSurvivesFailedTallySave(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		if _, _, err := k.Items().BeginGeneration(ctx); err != nil {
+			return err
+		}
+		failStateWrites(t, h.env.DB)
+		return &bridge.CredentialsError{Err: errors.New("401")}
+	}
+	requireCancelled(t, h.run(bridge.FullArgs{Connection: id}))
+	conn := h.conn(id)
+	require.True(t, conn.Suspended)
+	require.Equal(t, bridge.SuspendReasonCredentials, conn.SuspendReason)
 }
