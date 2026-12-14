@@ -614,3 +614,25 @@ indexing.
     gate closes**, including for listing relations and subscribing.
     Stated in the design as a limit; phase 2 task 9 shortens it for
     bridge types.
+
+## Phase 2, task 3b (link store and observer)
+
+163. **A change that commits while a job for the same thing is running
+    is lost.** Jobs are unique by their arguments across waiting and
+    running states (River requires "running" in the set), so the
+    second insert is skipped and the running job finishes on what it
+    read earlier. Every "X changed" worker must re-read at the end and
+    run again if X moved. Phase 1's identity job has the same flaw.
+164. **Workers had to bind their host late.** The test environment
+    needs the queue (and so registered workers) before any group
+    exists, but the host is built afterwards. Workers now look the
+    host up when a job runs; one host per test environment.
+165. **Account sources may not contain a colon**, or two different
+    accounts could map to the same principal string and record key.
+166. **Re-attesting a link to the same member enqueues nothing**, or
+    the resolver would churn a job per email on every sync.
+167. **Rebuilding the index reads the records outside the transaction
+    that replaces the rows**, so a link written during a rebuild can
+    be missing from the index until it is next written.
+168. **Every test environment now runs River's migrations**, which
+    adds log noise and time to the whole bridge suite.
