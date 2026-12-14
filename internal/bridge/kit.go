@@ -91,6 +91,10 @@ type Kit struct {
 	spaceTypes []syntax.NSID
 	fence      Fence
 	deadline   time.Time
+	// sliceDeadline is when a full crawl's slice ends; zero when unset.
+	sliceDeadline time.Time
+	// run is what the run has seen so far, shared by copies of the kit.
+	run *runState
 }
 
 // NewKit returns the kit for one run of a job of conn. spaceTypes are the
@@ -99,7 +103,10 @@ type Kit struct {
 func NewKit(
 	deps Deps, conn Connection, spaceTypes []syntax.NSID, fence Fence, deadline time.Time,
 ) *Kit {
-	return &Kit{deps: deps, conn: conn, spaceTypes: spaceTypes, fence: fence, deadline: deadline}
+	return &Kit{
+		deps: deps, conn: conn, spaceTypes: spaceTypes, fence: fence, deadline: deadline,
+		run: &runState{},
+	}
 }
 
 // Deadline is when the run must end.

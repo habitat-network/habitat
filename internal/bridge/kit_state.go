@@ -1,0 +1,254 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	// retryAttempts is how many attempts a failed item gets before it waits
+	// retryAfter for another.
+	retryAttempts = 5
+	retryAfter    = 24 * time.Hour
+	// partialMinTouches says when failures make a run
+	// partial: more than a tenth of the items touched, of at least 20.
+	partialMinTouches = 20
+	failPersistWait   = 10 * time.Second
+
+	checkpointPrefix = "cp/"
+	// kitStatePrefix is for the kit's own keys in bridge_state.
+	kitStatePrefix = "kit/"
+)
+
+// ErrReservedStateKey is returned for a state key the kit keeps for itself.
+var ErrReservedStateKey = errors.New("state key is reserved")
+
+// ErrInvalidPass is returned for a checkpoint pass name that contains "/".
+var ErrInvalidPass = errors.New("checkpoint pass must not contain /")
+
+// Failure is an external object that could not be synced.
+type Failure struct {
+	ExternalID, Reason string
+}
+
+// runState is what one run has seen: the items it touched and those that
+// failed. Copies of a kit share it.
+type runState struct {
+	mu       sync.Mutex
+	touches  int
+	failures []Failure
+}
+
+// KitState is the connector's own key/value state, and its checkpoints.
+type KitState struct{ k *Kit }
+
+// State returns the kit's state part.
+func (k *Kit) State() *KitState { return &KitState{k: k} }
+
+func checkReserved(key string) error {
+	if strings.HasPrefix(key, checkpointPrefix) || strings.HasPrefix(key, kitStatePrefix) {
+		return fmt.Errorf("%w: %q", ErrReservedStateKey, key)
+	}
+	return nil
+}
+
+// Get decodes the value stored under key into out, and reports whether there
+// was one.
+func (s *KitState) Get(ctx context.Context, key string, out any) (bool, error) {
+	if err := checkReserved(key); err != nil {
+		return false, err
+	}
+	return s.get(ctx, key, out)
+}
+
+// Set stores value, as JSON, under key.
+func (s *KitState) Set(ctx context.Context, key string, value any) error {
+	if err := checkReserved(key); err != nil {
+		return err
+	}
+	return s.set(ctx, key, value)
+}
+
+// Checkpoint decodes the checkpoint of scope in pass into out, and reports
+// whether there was one.
+func (s *KitState) Checkpoint(ctx context.Context, pass, scope string, out any) (bool, error) {
+	key, err := checkpointKey(pass, scope)
+	if err != nil {
+		return false, err
+	}
+	return s.get(ctx, key, out)
+}
+
+// SetCheckpoint stores value as the checkpoint of scope in pass.
+func (s *KitState) SetCheckpoint(ctx context.Context, pass, scope string, value any) error {
+	key, err := checkpointKey(pass, scope)
+	if err != nil {
+		return err
+	}
+	return s.set(ctx, key, value)
+}
+
+// ClearCheckpoints deletes every checkpoint of pass, in one statement however
+// many scopes there are.
+func (s *KitState) ClearCheckpoints(ctx context.Context, pass string) error {
+	key, err := checkpointKey(pass, "")
+	if err != nil {
+		return err
+	}
+	// substr compares exactly, on both dialects: LIKE would be case-blind on
+	// SQLite and would need its wildcards escaped.
+	return s.k.write(ctx, func(tx *gorm.DB) error {
+		return tx.Where("connection = ? AND substr(key, 1, ?) = ?",
+			s.k.conn.ID, utf8.RuneCountInString(key), key).Delete(&State{}).Error
+	})
+}
+
+func checkpointKey(pass, scope string) (string, error) {
+	if strings.Contains(pass, "/") {
+		return "", fmt.Errorf("%w: %q", ErrInvalidPass, pass)
+	}
+	return checkpointPrefix + pass + "/" + scope, nil
+}
+
+func (s *KitState) get(ctx context.Context, key string, out any) (bool, error) {
+	var row State
+	err := s.k.deps.DB.WithContext(ctx).
+		Where("connection = ? AND key = ?", s.k.conn.ID, key).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get state %q: %w", key, err)
+	}
+	if err := json.Unmarshal(row.Value, out); err != nil {
+		return false, fmt.Errorf("decode state %q: %w", key, err)
+	}
+	return true, nil
+}
+
+func (s *KitState) set(ctx context.Context, key string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("encode state %q: %w", key, err)
+	}
+	return s.k.write(ctx, func(tx *gorm.DB) error { return putState(tx, s.k.conn.ID, key, raw) })
+}
+
+func putState(tx *gorm.DB, conn ConnectionID, key string, raw []byte) error {
+	err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "connection"}, {Name: "key"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value"}),
+	}).Create(&State{Connection: conn, Key: key, Value: raw}).Error
+	if err != nil {
+		return fmt.Errorf("set state %q: %w", key, err)
+	}
+	return nil
+}
+
+// Fail records that the item could not be synced: in memory, for this run's
+// [Kit.Failures] and [Kit.Partial], and in bridge_failures, with one more
+// attempt, so a later run retries it. A fenced run records nothing in the
+// database.
+func (k *Kit) Fail(f Failure) {
+	k.run.mu.Lock()
+	replaced := false
+	for i := range k.run.failures {
+		if k.run.failures[i].ExternalID == f.ExternalID {
+			k.run.failures[i], replaced = f, true
+		}
+	}
+	if !replaced {
+		k.run.failures = append(k.run.failures, f)
+	}
+	k.run.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), failPersistWait)
+	defer cancel()
+	err := k.write(ctx, func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "connection"}, {Name: "external_id"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"reason":        f.Reason,
+				"attempts":      gorm.Expr("bridge_failures.attempts + 1"),
+				"last_tried_at": time.Now(),
+			}),
+		}).Create(&FailureRow{
+			Connection: k.conn.ID, ExternalID: f.ExternalID, Reason: f.Reason,
+			Attempts: 1, LastTriedAt: time.Now(),
+		}).Error
+	})
+	if err != nil && !errors.Is(err, ErrFenced) {
+		slog.WarnContext(ctx, "bridge: recording failure", "connection", k.conn.ID,
+			"externalID", f.ExternalID, "err", err)
+	}
+}
+
+// Retries returns the recorded failures due a retry: those with under 5
+// attempts, and those last tried over 24 hours ago.
+func (k *Kit) Retries(ctx context.Context) ([]Failure, error) {
+	var rows []FailureRow
+	err := k.deps.DB.WithContext(ctx).
+		Where("connection = ? AND (attempts < ? OR last_tried_at < ?)",
+			k.conn.ID, retryAttempts, time.Now().Add(-retryAfter)).
+		Order("last_tried_at, external_id").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list retries: %w", err)
+	}
+	out := make([]Failure, len(rows))
+	for i, r := range rows {
+		out[i] = Failure{ExternalID: r.ExternalID, Reason: r.Reason}
+	}
+	return out, nil
+}
+
+// Resolved clears the recorded failure of an item that no longer exists. A
+// successful Put clears its own.
+func (k *Kit) Resolved(ctx context.Context, externalID string) error {
+	return k.write(ctx, func(tx *gorm.DB) error {
+		return tx.Where("connection = ? AND external_id = ?", k.conn.ID, externalID).
+			Delete(&FailureRow{}).Error
+	})
+}
+
+// Failures returns the items that failed in this run, oldest first.
+func (k *Kit) Failures() []Failure {
+	k.run.mu.Lock()
+	defer k.run.mu.Unlock()
+	return append([]Failure(nil), k.run.failures...)
+}
+
+// Partial reports whether the run did not cover everything: its deadline has
+// passed, or more than a tenth of the items it touched failed, once it has
+// touched 20.
+func (k *Kit) Partial() bool {
+	if !k.deadline.IsZero() && !time.Now().Before(k.deadline) {
+		return true
+	}
+	k.run.mu.Lock()
+	defer k.run.mu.Unlock()
+	return k.run.touches >= partialMinTouches && len(k.run.failures)*10 > k.run.touches
+}
+
+// WithSliceDeadline returns a kit for the same run whose [Kit.SliceDone] turns
+// true at t: a full crawl runs in slices over several jobs.
+func (k *Kit) WithSliceDeadline(t time.Time) *Kit {
+	c := *k
+	c.sliceDeadline = t
+	return &c
+}
+
+// SliceDone reports that a full crawl's slice time is up: the connector saves
+// its checkpoint and returns nil. A slice that ends is not a partial run.
+func (k *Kit) SliceDone() bool {
+	return !k.sliceDeadline.IsZero() && !time.Now().Before(k.sliceDeadline)
+}

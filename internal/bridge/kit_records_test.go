@@ -1,0 +1,398 @@
+package bridge_test
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/ipfs/go-cid"
+	"github.com/multiformats/go-multihash"
+	"github.com/stretchr/testify/require"
+
+	habitat_api "github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/bridge"
+	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+func doc(title, text string) habitat_api.NetworkHabitatBridgeDocument {
+	return habitat_api.NetworkHabitatBridgeDocument{
+		Title: title, Text: text, CreatedAt: "2026-12-01T10:00:00Z",
+	}
+}
+
+func getRecord(
+	t *testing.T, env *bridgetest.Env, space habitat_syntax.SpaceURI,
+	collection syntax.NSID, rkey syntax.RecordKey,
+) (*spaces.Record, error) {
+	t.Helper()
+	return env.Spaces.GetRecord(t.Context(), space, env.Group, collection, rkey)
+}
+
+func TestDocumentKeyDeterministic(t *testing.T) {
+	a := bridge.DocumentKey("aaaa", "doc-1")
+	require.Equal(t, a, bridge.DocumentKey("aaaa", "doc-1"))
+	require.NotEqual(t, a, bridge.DocumentKey("aaaa", "doc-2"))
+	require.NotEqual(t, a, bridge.DocumentKey("bbbb", "doc-1"))
+	require.Len(t, a, 32)
+	_, err := syntax.ParseRecordKey(string(a))
+	require.NoError(t, err)
+}
+
+func TestMessageKeySortsByTime(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	first := bridge.MessageKey("aaaa", "m1", at)
+	second := bridge.MessageKey("aaaa", "m2", at.Add(time.Second))
+	require.Less(t, string(first), string(second))
+	require.Equal(t, first, bridge.MessageKey("aaaa", "m1", at))
+	require.NotEqual(t, first, bridge.MessageKey("aaaa", "m2", at))
+	_, err := syntax.ParseTID(string(first))
+	require.NoError(t, err)
+}
+
+func TestPutDocumentStampsOrigin(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+
+	d := doc("Plan", "text")
+	d.Origin.Connection = "forged"
+	d.Origin.Source = "forged"
+	changed, err := k.Records(space).PutDocument(t.Context(), "doc-1", d, bridge.Origin{
+		URL: "https://fake.test/doc-1", AuthorExternalID: "u1", AuthorDID: "did:plc:ana",
+	})
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	rec, err := getRecord(t, env, space, bridge.DocumentCollection,
+		bridge.DocumentKey(env.Conn.ID, "doc-1"))
+	require.NoError(t, err)
+	origin, ok := rec.Value["origin"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, string(env.Conn.ID), origin["connection"])
+	require.Equal(t, bridgetest.Source, origin["source"])
+	require.Equal(t, "doc-1", origin["externalId"])
+	// No author name: the external id stands in, as the lexicon requires one.
+	require.Equal(t, map[string]any{"externalId": "u1", "name": "u1", "did": "did:plc:ana"},
+		withoutType(origin["author"]))
+}
+
+func withoutType(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	delete(m, "$type")
+	return m
+}
+
+func TestPutOmitsAuthorWithoutExternalID(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	_, err := k.Records(space).PutDocument(t.Context(), "d", doc("T", ""),
+		bridge.Origin{AuthorName: "Ana"})
+	require.NoError(t, err)
+	rec, err := getRecord(t, env, space, bridge.DocumentCollection,
+		bridge.DocumentKey(env.Conn.ID, "d"))
+	require.NoError(t, err)
+	origin, ok := rec.Value["origin"].(map[string]any)
+	require.True(t, ok)
+	require.NotContains(t, origin, "author")
+}
+
+func TestPutIsIdempotent(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	key := bridge.DocumentKey(env.Conn.ID, "d")
+	r := k.Records(space)
+
+	changed, err := r.PutDocument(t.Context(), "d", doc("T", "one"), bridge.Origin{})
+	require.NoError(t, err)
+	require.True(t, changed)
+	before, err := getRecord(t, env, space, bridge.DocumentCollection, key)
+	require.NoError(t, err)
+	notified := len(env.Notifier.Writes)
+
+	changed, err = r.PutDocument(t.Context(), "d", doc("T", "one"), bridge.Origin{})
+	require.NoError(t, err)
+	require.False(t, changed)
+	after, err := getRecord(t, env, space, bridge.DocumentCollection, key)
+	require.NoError(t, err)
+	require.Equal(t, before.Rev, after.Rev)
+	require.Len(t, env.Notifier.Writes, notified)
+
+	changed, err = r.PutDocument(t.Context(), "d", doc("T", "two"), bridge.Origin{})
+	require.NoError(t, err)
+	require.True(t, changed)
+}
+
+func TestPutTruncatesOversizedText(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	// Multi-byte text, so the cut must land on a character boundary.
+	text := strings.Repeat("日本語", 2<<20/9+1)
+	require.Greater(t, len(text), 2<<20)
+
+	changed, err := k.Records(space).PutDocument(t.Context(), "big", doc("Big", text),
+		bridge.Origin{})
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	rec, err := getRecord(t, env, space, bridge.DocumentCollection,
+		bridge.DocumentKey(env.Conn.ID, "big"))
+	require.NoError(t, err)
+	require.Equal(t, true, rec.Value["truncated"])
+	stored, ok := rec.Value["text"].(string)
+	require.True(t, ok)
+	require.Less(t, len(stored), 1<<20)
+	require.Greater(t, len(stored), 1<<20-1024)
+	require.True(t, strings.HasPrefix(text, stored))
+}
+
+func TestPutMessageTruncatesOversizedText(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	msg := habitat_api.NetworkHabitatBridgeMessage{
+		Text: strings.Repeat("x", 3<<20), CreatedAt: "2026-12-01T10:00:00Z",
+	}
+	_, err := k.Records(space).PutMessage(t.Context(), "m", msg, bridge.Origin{})
+	require.NoError(t, err)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	rec, err := getRecord(t, env, space, bridge.MessageCollection,
+		bridge.MessageKey(env.Conn.ID, "m", at))
+	require.NoError(t, err)
+	require.Equal(t, true, rec.Value["truncated"])
+}
+
+func TestPutClampsTitle(t *testing.T) {
+	tests := []struct {
+		name     string
+		title    string
+		maxBytes int
+	}{
+		{"ascii", strings.Repeat("a", 5000), 512},
+		// 4-byte graphemes: the 5120 byte limit is not what binds.
+		{"emoji", strings.Repeat("😀", 2000), 2048},
+		// A grapheme of many code points is never cut in two.
+		{"combined", strings.Repeat("e\u0301", 3000), 1536},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := bridgetest.NewEnv(t)
+			k := env.Kit()
+			space := createSpace(t, k, "s", memberPolicy())
+			_, err := k.Records(space).PutDocument(t.Context(), "d", doc(tc.title, ""),
+				bridge.Origin{})
+			require.NoError(t, err)
+			rec, err := getRecord(t, env, space, bridge.DocumentCollection,
+				bridge.DocumentKey(env.Conn.ID, "d"))
+			require.NoError(t, err)
+			stored, ok := rec.Value["title"].(string)
+			require.True(t, ok)
+			require.Len(t, stored, tc.maxBytes)
+			require.True(t, strings.HasPrefix(tc.title, stored))
+		})
+	}
+}
+
+func TestPutClampsBytesBesideGraphemes(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	// 3-byte graphemes under 512 graphemes would be 1536 bytes: fine. The
+	// author name's 256 graphemes of 4 bytes is 1024 bytes: also under 2560.
+	_, err := k.Records(space).PutDocument(t.Context(), "d", doc("T", ""), bridge.Origin{
+		AuthorExternalID: "u", AuthorName: strings.Repeat("😀", 1000),
+	})
+	require.NoError(t, err)
+	rec, err := getRecord(t, env, space, bridge.DocumentCollection,
+		bridge.DocumentKey(env.Conn.ID, "d"))
+	require.NoError(t, err)
+	origin, ok := rec.Value["origin"].(map[string]any)
+	require.True(t, ok)
+	author := withoutType(origin["author"])
+	require.Len(t, author["name"], 1024)
+}
+
+func TestPutBlobTooLarge(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	r := k.Records(space)
+	data := bytes.Repeat([]byte{7}, spaces.MaxBlobBytes+1)
+
+	_, err := r.PutBlob(t.Context(), "application/pdf", bytes.NewReader(data), int64(len(data)))
+	require.ErrorIs(t, err, bridge.ErrBlobTooLarge)
+	// A source that reports no size is read only as far as the limit.
+	_, err = r.PutBlob(t.Context(), "application/pdf", bytes.NewReader(data), -1)
+	require.ErrorIs(t, err, bridge.ErrBlobTooLarge)
+
+	c, err := cid.NewPrefixV1(cid.Raw, multihash.SHA2_256).Sum(data)
+	require.NoError(t, err)
+	_, _, err = env.Deps.Blobs.GetBlob(t.Context(), c)
+	require.ErrorIs(t, err, spaces.ErrBlobNotFound)
+}
+
+func TestPutBlobStoresAndReferences(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	r := k.Records(space)
+	data := []byte("%PDF-1.4")
+
+	blob, err := r.PutBlob(t.Context(), "application/pdf", bytes.NewReader(data), int64(len(data)))
+	require.NoError(t, err)
+	require.Equal(t, int64(len(data)), blob.Size)
+	_, got, err := env.Deps.Blobs.GetBlob(t.Context(), cid.Cid(blob.Ref))
+	require.NoError(t, err)
+	require.Equal(t, data, got)
+
+	d := doc("With file", "")
+	d.File = blob
+	_, err = r.PutDocument(t.Context(), "d", d, bridge.Origin{})
+	require.NoError(t, err)
+}
+
+func TestPutBlobFencedStoresNothing(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	env.CloseFence()
+	data := []byte("secret")
+	_, err := k.Records(space).PutBlob(t.Context(), "text/plain", bytes.NewReader(data), 6)
+	require.ErrorIs(t, err, bridge.ErrFenced)
+	c, err := cid.NewPrefixV1(cid.Raw, multihash.SHA2_256).Sum(data)
+	require.NoError(t, err)
+	_, _, err = env.Deps.Blobs.GetBlob(t.Context(), c)
+	require.ErrorIs(t, err, spaces.ErrBlobNotFound)
+}
+
+func TestPutMovesItemDeleteFirst(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	a := createSpace(t, k, "a", memberPolicy())
+	b := createSpace(t, k, "b", memberPolicy())
+	key := bridge.DocumentKey(env.Conn.ID, "d")
+
+	_, err := k.Records(a).PutDocument(t.Context(), "d", doc("T", "x"), bridge.Origin{})
+	require.NoError(t, err)
+	seen := len(env.Notifier.Writes)
+
+	changed, err := k.Records(b).PutDocument(t.Context(), "d", doc("T", "x"), bridge.Origin{})
+	require.NoError(t, err)
+	require.True(t, changed, "the same content in a new space is a write")
+
+	_, err = getRecord(t, env, a, bridge.DocumentCollection, key)
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
+	_, err = getRecord(t, env, b, bridge.DocumentCollection, key)
+	require.NoError(t, err)
+
+	moved := env.Notifier.Writes[seen:]
+	require.Len(t, moved, 2)
+	require.Equal(t, a, moved[0].Space, "the delete is notified first")
+	require.Equal(t, b, moved[1].Space)
+
+	items, err := k.Items().Get(t.Context(), "d")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, b, items[0].Space)
+}
+
+func TestPutIntoForeignSpace(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	other := env.NewConnection()
+	foreign := createSpace(t, env.KitFor(other, env.Fence), "theirs", memberPolicy())
+	k := env.Kit()
+
+	_, err := k.Records(foreign).PutDocument(t.Context(), "d", doc("T", ""), bridge.Origin{})
+	require.ErrorIs(t, err, bridge.ErrNotOwned)
+	missing := habitat_syntax.ConstructSpaceURI(env.Group, bridgetest.ChannelType, "nope")
+	_, err = k.Records(missing).PutDocument(t.Context(), "d", doc("T", ""), bridge.Origin{})
+	require.ErrorIs(t, err, bridge.ErrNotOwned)
+}
+
+func TestFencedPutChangesNothing(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	_, err := k.Records(space).PutDocument(t.Context(), "old", doc("Old", ""), bridge.Origin{})
+	require.NoError(t, err)
+	before := env.Snapshot()
+	notified := len(env.Notifier.Writes)
+	env.CloseFence()
+
+	_, err = k.Records(space).PutDocument(t.Context(), "d", doc("T", ""), bridge.Origin{})
+	require.ErrorIs(t, err, bridge.ErrFenced)
+	require.ErrorIs(t, k.Records(space).Delete(t.Context(), "old"), bridge.ErrFenced)
+	require.Equal(t, before, env.Snapshot())
+	require.Len(t, env.Notifier.Writes, notified)
+}
+
+func TestRecordsDeleteRemovesEveryCollection(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	r := k.Records(space)
+	msg := habitat_api.NetworkHabitatBridgeMessage{Text: "hi", CreatedAt: "2026-12-01T10:00:00Z"}
+	_, err := r.PutDocument(t.Context(), "x", doc("T", ""), bridge.Origin{})
+	require.NoError(t, err)
+	_, err = r.PutMessage(t.Context(), "x", msg, bridge.Origin{})
+	require.NoError(t, err)
+	_, err = r.PutDocument(t.Context(), "keep", doc("Keep", ""), bridge.Origin{})
+	require.NoError(t, err)
+	items, err := k.Items().Get(t.Context(), "x")
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+
+	require.NoError(t, r.Delete(t.Context(), "x"))
+	for _, it := range items {
+		_, err := getRecord(t, env, space, it.Collection, it.Rkey)
+		require.ErrorIs(t, err, spaces.ErrRecordNotFound)
+	}
+	items, err = k.Items().Get(t.Context(), "x")
+	require.NoError(t, err)
+	require.Empty(t, items)
+	_, err = getRecord(t, env, space, bridge.DocumentCollection,
+		bridge.DocumentKey(env.Conn.ID, "keep"))
+	require.NoError(t, err)
+
+	require.NoError(t, r.Delete(t.Context(), "never-existed"))
+}
+
+func TestPutAfterRecordLostRewrites(t *testing.T) {
+	// A message edited so its createdAt changes moves to a new key; the old one goes.
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	r := k.Records(space)
+	first := habitat_api.NetworkHabitatBridgeMessage{Text: "a", CreatedAt: "2026-12-01T10:00:00Z"}
+	second := habitat_api.NetworkHabitatBridgeMessage{Text: "a", CreatedAt: "2026-12-01T10:00:05Z"}
+	_, err := r.PutMessage(t.Context(), "m", first, bridge.Origin{})
+	require.NoError(t, err)
+	_, err = r.PutMessage(t.Context(), "m", second, bridge.Origin{})
+	require.NoError(t, err)
+	items, err := k.Items().Get(t.Context(), "m")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	oldKey := bridge.MessageKey(env.Conn.ID, "m", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	_, err = getRecord(t, env, space, bridge.MessageCollection, oldKey)
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
+}
+
+func TestPutTruncatesTextThatInflatesInJSON(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	// Each "<" is six bytes in JSON: the JSON limit binds before the CBOR one.
+	text := strings.Repeat("<", 900<<10)
+	_, err := k.Records(space).PutDocument(t.Context(), "html", doc("Html", text), bridge.Origin{})
+	require.NoError(t, err)
+	rec, err := getRecord(t, env, space, bridge.DocumentCollection,
+		bridge.DocumentKey(env.Conn.ID, "html"))
+	require.NoError(t, err)
+	require.Equal(t, true, rec.Value["truncated"])
+}

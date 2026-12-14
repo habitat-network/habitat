@@ -162,6 +162,63 @@ func (s *Store) WithTx(tx *gorm.DB) *Store {
 	}
 }
 
+// WithDeferredNotifications returns a copy of the store scoped to tx, as
+// [Store.WithTx] does, whose notifications are held back instead of sent, and
+// a function that sends them in the order they were raised. A write inside a
+// caller-managed transaction notifies before that transaction commits; a
+// caller that may still roll back calls send only after it commits, and
+// drops the held notifications otherwise.
+func (s *Store) WithDeferredNotifications(
+	tx *gorm.DB,
+) (_ *Store, send func(ctx context.Context)) {
+	held := &heldNotifier{}
+	scoped := s.WithTx(tx)
+	scoped.notifier = held
+	to := s.notifier
+	return scoped, func(ctx context.Context) {
+		for _, n := range held.calls {
+			n(ctx, to)
+		}
+	}
+}
+
+// heldNotifier is a [Notifier] that keeps what it is told, to replay later.
+type heldNotifier struct {
+	calls []func(ctx context.Context, to Notifier)
+}
+
+func (h *heldNotifier) NotifyWrite(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	rev syntax.TID,
+	hash []byte,
+	spaceRev syntax.TID,
+	prevSpaceRev syntax.TID,
+) {
+	h.calls = append(h.calls, func(ctx context.Context, to Notifier) {
+		to.NotifyWrite(ctx, space, repo, rev, hash, spaceRev, prevSpaceRev)
+	})
+}
+
+func (h *heldNotifier) NotifyWriterRemoved(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	spaceRev syntax.TID,
+	prevSpaceRev syntax.TID,
+) {
+	h.calls = append(h.calls, func(ctx context.Context, to Notifier) {
+		to.NotifyWriterRemoved(ctx, space, repo, spaceRev, prevSpaceRev)
+	})
+}
+
+func (h *heldNotifier) NotifySpaceDeleted(_ context.Context, space habitat_syntax.SpaceURI) {
+	h.calls = append(h.calls, func(ctx context.Context, to Notifier) {
+		to.NotifySpaceDeleted(ctx, space)
+	})
+}
+
 // lockRepo acquires the per-repo advisory lock applyWrites holds for a whole
 // write, so a read inside the same transaction cannot race a
 // concurrent writer: it blocks until an in-flight write finishes and holds the

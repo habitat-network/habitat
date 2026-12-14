@@ -26,6 +26,7 @@ import (
 	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/keyval/keyvaltest"
+	notify_testutil "github.com/habitat-network/habitat/internal/notify/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
@@ -64,6 +65,8 @@ type Env struct {
 	Emails   *emaildomain.Store
 	Store    *bridge.Store
 	Enforcer *spacepolicy.Enforcer
+	// Notifier records what the spaces store notified, in order.
+	Notifier *notify_testutil.TestNotifier
 	// Deps are the kit's dependencies.
 	Deps bridge.Deps
 	// MemberManager is memberspace's manager, which Deps.Members wraps.
@@ -109,8 +112,10 @@ func NewEnv(t *testing.T) *Env {
 	fga, err := fgastore.NewMemory(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = fga.Close() })
+	notifier := &notify_testutil.TestNotifier{}
 	store := spaces_testutil.NewTestStore(t,
-		spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga))
+		spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga),
+		spaces_testutil.WithNotifier(notifier))
 	hve, err := hive.NewHive("example.com", "pear.example.com", db)
 	require.NoError(t, err)
 	groups := atgrp.NewStore(db, store)
@@ -132,12 +137,13 @@ func NewEnv(t *testing.T) *Env {
 	require.NoError(t, err)
 
 	e := &Env{
-		t:      t,
-		DB:     db,
-		Spaces: store,
-		Groups: groups,
-		Emails: emails,
-		Store:  bridgeStore,
+		t:        t,
+		Notifier: notifier,
+		DB:       db,
+		Spaces:   store,
+		Groups:   groups,
+		Emails:   emails,
+		Store:    bridgeStore,
 		Enforcer: policies.NewEnforcer(registry, store, permStore, "did:web:pear.example.com").
 			WithGate(bridge.NewGate(bridgeStore, groups)),
 		Deps: bridge.Deps{
