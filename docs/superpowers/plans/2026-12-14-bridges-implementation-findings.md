@@ -500,3 +500,15 @@ plan-level issues are below. Items marked **decision** need the user.
 135. **A scope that is always unreadable must be handled with
     `TouchScope`, not by marking the run partial**, or the connection
     never sweeps and re-crawls from the start every time.
+
+## Phase 2, task 1 (identity lexicons)
+
+136. **The lexicon generator emits no error constants**, so the error
+    names declared in the new methods exist only as documentation;
+    handlers must spell them by hand.
+137. **The link record's schema cannot require a value per kind** (an
+    email link with no address is schema-valid), and the record key
+    format (a hash) cannot be expressed either. The store must
+    validate both.
+138. **Generated types for nested objects are untyped maps**, so later
+    tasks need their own structs for a link's identity and attestation.
