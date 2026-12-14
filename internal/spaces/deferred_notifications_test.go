@@ -15,7 +15,7 @@ import (
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
-func TestStoreWithDeferredNotificationsSendsOnlyWhenAsked(t *testing.T) {
+func TestStoreDeferNotificationsSendsOnlyOnCommit(t *testing.T) {
 	db := db_testutil.NewDB(t, spaces.Models())
 	notifier := &notify_testutil.TestNotifier{}
 	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db),
@@ -36,11 +36,10 @@ func TestStoreWithDeferredNotificationsSendsOnlyWhenAsked(t *testing.T) {
 	}
 	errRollback := errors.New("rollback")
 
-	var send func(context.Context)
 	err = db.Transaction(func(tx *gorm.DB) error {
-		var held *spaces.Store
-		held, send = s.WithDeferredNotifications(tx)
-		_, err := held.ApplyWrites(t.Context(), hosted, alice, write("k1"))
+		end := s.DeferNotifications(tx)
+		defer end(t.Context(), false)
+		_, err := s.WithTx(tx).ApplyWrites(t.Context(), hosted, alice, write("k1"))
 		require.NoError(t, err)
 		require.Empty(t, notifier.Writes, "nothing is sent before the caller says so")
 		return errRollback
@@ -48,17 +47,27 @@ func TestStoreWithDeferredNotificationsSendsOnlyWhenAsked(t *testing.T) {
 	require.ErrorIs(t, err, errRollback)
 	require.Empty(t, notifier.Writes, "a rolled back write is never announced")
 
+	var end func(context.Context, bool)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		held, sendCommitted := s.WithDeferredNotifications(tx)
-		for _, k := range []string{"k2", "k3"} {
-			_, err := held.ApplyWrites(t.Context(), hosted, alice, write(k))
-			require.NoError(t, err)
-		}
-		send = sendCommitted
-		return nil
+		end = s.DeferNotifications(tx)
+		// A store another component holds, bound to the same transaction,
+		// defers too, inside a nested transaction (a savepoint) as well.
+		other := s.WithTx(db)
+		_, err := other.WithTx(tx).ApplyWrites(t.Context(), hosted, alice, write("k2"))
+		require.NoError(t, err)
+		return tx.Transaction(func(nested *gorm.DB) error {
+			_, err := s.WithTx(nested.WithContext(t.Context())).
+				ApplyWrites(t.Context(), hosted, alice, write("k3"))
+			return err
+		})
 	}))
 	require.Empty(t, notifier.Writes)
-	send(t.Context())
+	end(t.Context(), true)
 	require.Len(t, notifier.Writes, 2)
 	require.Less(t, notifier.Writes[0].Rev, notifier.Writes[1].Rev, "in the order raised")
+
+	// Once ended, the transaction's connection notifies as usual again.
+	_, err = s.ApplyWrites(t.Context(), hosted, alice, write("k4"))
+	require.NoError(t, err)
+	require.Len(t, notifier.Writes, 3)
 }

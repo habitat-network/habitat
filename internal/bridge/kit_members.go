@@ -235,7 +235,11 @@ func (s *Store) RevokeMemberGrants(ctx context.Context, deps Deps, group, member
 		return err
 	}
 	for _, g := range grants {
+		var end func(context.Context, bool)
 		err := deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// The member list record memberspace publishes is announced
+			// only once the revocation commits.
+			end = deps.Spaces.DeferNotifications(tx)
 			var row Grant
 			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 				Where("connection = ? AND target = ? AND member = ?",
@@ -264,6 +268,9 @@ func (s *Store) RevokeMemberGrants(ctx context.Context, deps Deps, group, member
 			return tx.Where("connection = ? AND target = ? AND member = ?",
 				row.Connection, row.Target, row.Member).Delete(&Grant{}).Error
 		})
+		if end != nil {
+			end(ctx, err == nil)
+		}
 		if err != nil {
 			return fmt.Errorf("revoke %s grant on %s: %w", g.Kind, g.Target, err)
 		}

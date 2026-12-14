@@ -302,3 +302,6 @@ func (f *Fence) Check(context.Context, *gorm.DB) error {
 
 // Close makes every later Check fail.
 func (f *Fence) Close() { f.closed.Store(true) }
+
+// Open lets writes through again after [Fence.Close].
+func (f *Fence) Open() { f.closed.Store(false) }

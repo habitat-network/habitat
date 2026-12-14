@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -115,6 +116,9 @@ type Store struct {
 	local       LocalIdentities
 	repoUpdates RepoUpdateQueue
 	remoteSyncs RemoteSyncQueue
+	// deferred holds the transactions whose notifications are held back.
+	// See [Store.DeferNotifications].
+	deferred *deferredTxs
 }
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
@@ -146,45 +150,105 @@ func NewStore(
 		local:       local,
 		repoUpdates: repoUpdates,
 		remoteSyncs: remoteSyncs,
+		deferred:    &deferredTxs{},
 	}
 }
 
 // WithTx returns a copy of the store scoped to the given transaction, so its
-// DB writes participate in a caller-managed transaction.
+// DB writes participate in a caller-managed transaction. If tx's
+// notifications are deferred ([Store.DeferNotifications]), so are the copy's.
 func (s *Store) WithTx(tx *gorm.DB) *Store {
+	notifier := s.notifier
+	if held, ok := s.deferred.notifier(tx); ok {
+		notifier = held
+	}
 	return &Store{
 		db:          tx,
 		clock:       s.clock,
-		notifier:    s.notifier,
+		notifier:    notifier,
 		local:       s.local,
 		repoUpdates: s.repoUpdates,
 		remoteSyncs: s.remoteSyncs,
+		deferred:    s.deferred,
 	}
 }
 
-// WithDeferredNotifications returns a copy of the store scoped to tx, as
-// [Store.WithTx] does, whose notifications are held back instead of sent, and
-// a function that sends them in the order they were raised. A write inside a
-// caller-managed transaction notifies before that transaction commits; a
-// caller that may still roll back calls send only after it commits, and
-// drops the held notifications otherwise.
-func (s *Store) WithDeferredNotifications(
-	tx *gorm.DB,
-) (_ *Store, send func(ctx context.Context)) {
+// DeferNotifications holds back every notification raised by a write on tx,
+// until end is called: end(ctx, true) sends them in the order they were
+// raised, end(ctx, false) drops them. Every store sharing this one's root
+// (made from it by WithTx, or the store another component was built with)
+// holds them back once bound to tx with [Store.WithTx], so a caller that
+// composes other components' writes in its own transaction defers theirs too.
+// A write inside a caller-managed transaction otherwise notifies before that
+// transaction commits: call end(ctx, true) only after it commits. end must be
+// called exactly once, whatever the outcome.
+func (s *Store) DeferNotifications(tx *gorm.DB) (end func(ctx context.Context, commit bool)) {
 	held := &heldNotifier{}
-	scoped := s.WithTx(tx)
-	scoped.notifier = held
+	key := tx.Statement.ConnPool
+	s.deferred.put(key, held)
 	to := s.notifier
-	return scoped, func(ctx context.Context) {
-		for _, n := range held.calls {
+	return func(ctx context.Context, commit bool) {
+		s.deferred.remove(key)
+		if !commit {
+			return
+		}
+		for _, n := range held.take() {
 			n(ctx, to)
 		}
 	}
 }
 
+// deferredTxs maps each transaction whose notifications are held back, by its
+// connection, to the notifier holding them. Every copy of a store shares one.
+type deferredTxs struct {
+	mu   sync.Mutex
+	held map[gorm.ConnPool]*heldNotifier
+}
+
+func (d *deferredTxs) put(key gorm.ConnPool, h *heldNotifier) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.held == nil {
+		d.held = make(map[gorm.ConnPool]*heldNotifier)
+	}
+	d.held[key] = h
+}
+
+func (d *deferredTxs) remove(key gorm.ConnPool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.held, key)
+}
+
+// notifier returns the notifier holding tx's notifications, if any.
+func (d *deferredTxs) notifier(tx *gorm.DB) (*heldNotifier, bool) {
+	if d == nil || tx == nil || tx.Statement == nil || tx.Statement.ConnPool == nil {
+		return nil, false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	h, ok := d.held[tx.Statement.ConnPool]
+	return h, ok
+}
+
 // heldNotifier is a [Notifier] that keeps what it is told, to replay later.
 type heldNotifier struct {
+	mu    sync.Mutex
 	calls []func(ctx context.Context, to Notifier)
+}
+
+func (h *heldNotifier) hold(call func(ctx context.Context, to Notifier)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, call)
+}
+
+func (h *heldNotifier) take() []func(ctx context.Context, to Notifier) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	calls := h.calls
+	h.calls = nil
+	return calls
 }
 
 func (h *heldNotifier) NotifyWrite(
@@ -196,7 +260,7 @@ func (h *heldNotifier) NotifyWrite(
 	spaceRev syntax.TID,
 	prevSpaceRev syntax.TID,
 ) {
-	h.calls = append(h.calls, func(ctx context.Context, to Notifier) {
+	h.hold(func(ctx context.Context, to Notifier) {
 		to.NotifyWrite(ctx, space, repo, rev, hash, spaceRev, prevSpaceRev)
 	})
 }
@@ -208,13 +272,13 @@ func (h *heldNotifier) NotifyWriterRemoved(
 	spaceRev syntax.TID,
 	prevSpaceRev syntax.TID,
 ) {
-	h.calls = append(h.calls, func(ctx context.Context, to Notifier) {
+	h.hold(func(ctx context.Context, to Notifier) {
 		to.NotifyWriterRemoved(ctx, space, repo, spaceRev, prevSpaceRev)
 	})
 }
 
 func (h *heldNotifier) NotifySpaceDeleted(_ context.Context, space habitat_syntax.SpaceURI) {
-	h.calls = append(h.calls, func(ctx context.Context, to Notifier) {
+	h.hold(func(ctx context.Context, to Notifier) {
 		to.NotifySpaceDeleted(ctx, space)
 	})
 }

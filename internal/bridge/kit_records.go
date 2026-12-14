@@ -180,10 +180,8 @@ func (r *KitRecords) PutBlob(
 // rows. An item the connection never wrote is not an error.
 func (r *KitRecords) Delete(ctx context.Context, externalID string) error {
 	k := r.k
-	var send func(context.Context)
 	err := k.write(ctx, func(tx *gorm.DB) error {
-		var store *spaces.Store
-		store, send = k.deps.Spaces.WithDeferredNotifications(tx)
+		store := k.deps.Spaces.WithTx(tx)
 		var rows []Item
 		if err := tx.Where("connection = ? AND external_id = ?", k.conn.ID, externalID).
 			Order("space, collection").Find(&rows).Error; err != nil {
@@ -194,7 +192,6 @@ func (r *KitRecords) Delete(ctx context.Context, externalID string) error {
 	if err != nil {
 		return fmt.Errorf("delete item: %w", err)
 	}
-	send(ctx)
 	return nil
 }
 
@@ -230,13 +227,9 @@ func (r *KitRecords) put(
 	k := r.k
 	sum := sha256.Sum256(value.CBOR())
 	hash := hex.EncodeToString(sum[:])
-	var (
-		changed bool
-		send    func(context.Context)
-	)
+	var changed bool
 	err := k.write(ctx, func(tx *gorm.DB) error {
-		var store *spaces.Store
-		store, send = k.deps.Spaces.WithDeferredNotifications(tx)
+		store := k.deps.Spaces.WithTx(tx)
 		changed = false
 		row, found, err := ownedSpace(ctx, tx, "connection = ? AND space = ?", k.conn.ID, r.space)
 		if err != nil {
@@ -302,7 +295,6 @@ func (r *KitRecords) put(
 	if err != nil {
 		return false, fmt.Errorf("put record: %w", err)
 	}
-	send(ctx)
 	return changed, nil
 }
 

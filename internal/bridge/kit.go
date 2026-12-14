@@ -117,13 +117,22 @@ func (k *Kit) Deadline() time.Time { return k.deadline }
 func (k *Kit) Group() syntax.DID { return k.conn.Group }
 
 // write runs fn in one transaction whose first statement is the fence check.
+// What the space stores would announce of fn's writes (through any store
+// bound to tx) is announced only once the transaction commits, so a write
+// that is fenced or rolls back announces nothing.
 func (k *Kit) write(ctx context.Context, fn func(tx *gorm.DB) error) error {
-	return k.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var end func(context.Context, bool)
+	err := k.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		end = k.deps.Spaces.DeferNotifications(tx)
 		if err := k.fence.Check(ctx, tx); err != nil {
 			return err
 		}
 		return fn(tx)
 	})
+	if end != nil {
+		end(ctx, err == nil)
+	}
+	return err
 }
 
 // Settings are a connection's settings.
