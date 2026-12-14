@@ -198,10 +198,21 @@ func TestObserverIgnoresForeignMemberships(t *testing.T) {
 			require.NoError(t, err)
 			write(t, env, other, env.Group)
 		}},
-		{"a user, in a look-alike space of their own", func(t *testing.T, env *bridgetest.Env) {
+		{"a user, in a space of their own", func(t *testing.T, env *bridgetest.Env) {
 			own, err := env.Spaces.CreateSpace(ctx, env.Ana.DID, "network.habitat.docs", "self",
 				spaces.Policy{Type: spaces.PolicyMemberSpace})
 			require.NoError(t, err)
+			write(t, env, own, env.Ana.DID)
+		}},
+		{"a user, in a members space of their own", func(t *testing.T, env *bridgetest.Env) {
+			// The look-alike: a members space under the user's own DID
+			// (which only group provisioning may create) makes the user a
+			// group as IsGroup has it. The user has no connection, so
+			// nothing is told.
+			own, err := env.Spaces.CreateSpace(ctx, env.Ana.DID, atgrp.MembersSpaceType, "self",
+				spaces.Policy{Type: spaces.PolicyMemberSpace})
+			require.NoError(t, err)
+			require.Equal(t, atgrp.MembersSpace(env.Ana.DID), own)
 			write(t, env, own, env.Ana.DID)
 		}},
 		{"a group's members space hosted elsewhere", func(t *testing.T, env *bridgetest.Env) {
@@ -386,36 +397,70 @@ func TestIdentityJobRunsAgainForAChangeWhileItRan(t *testing.T) {
 	require.Equal(t, []syntax.DID{env.Ana.DID, env.Bo.DID}, told)
 }
 
+// tellsConnector requires that the job run since the identity jobs were
+// last cleared inserted one for the environment's connection and p, and
+// that running it tells the connector want, then clears them again.
+func tellsConnector(t *testing.T, h *harness, p bridge.Principal, want bridge.IdentityChange) {
+	t.Helper()
+	require.Equal(t,
+		[]bridge.IdentityArgs{{Connection: h.env.Conn.ID, Principal: p}},
+		identityJobs(t, h.env), "the connector is told again")
+	var got []bridge.IdentityChange
+	h.stub.onIdentity = func(_ context.Context, _ *bridge.Kit, c bridge.IdentityChange) error {
+		got = append(got, c)
+		return nil
+	}
+	require.NoError(t, h.run(bridge.IdentityArgs{Connection: h.env.Conn.ID, Principal: p}))
+	require.Equal(t, []bridge.IdentityChange{want}, got)
+	clearJobs(t, h.env, bridge.IdentityArgs{}.Kind())
+}
+
 func TestLinkChangedJobRunsAgainForAChangeWhileItRan(t *testing.T) {
 	h := newHarness(t, newAllStub)
 	ctx, env := t.Context(), h.env
+	require.NoError(t, env.Kit().Identity().Watch(ctx, slackU1, "room"))
 	require.NoError(t, env.Links.Put(ctx, newLink(env, slackU1, env.Ana.DID)))
 	arm := afterQuery(t, env.DB, "identity_links", func() {
+		// Bo signs in to the same account meanwhile.
 		require.NoError(t, env.Links.Put(ctx, newLink(env, slackU1, env.Bo.DID)))
 	})
 	args := bridge.LinkChangedArgs{Group: env.Group, Principal: slackU1}
 	arm()
 	require.Zero(t, snoozedFor(t, h.run(args)))
+	clearJobs(t, env, bridge.IdentityArgs{}.Kind())
 	require.NoError(t, h.run(args))
+	tellsConnector(t, h, slackU1, bridge.IdentityChange{
+		Principal: slackU1, Tags: []string{"room"}, Member: env.Bo.DID, Resolved: true,
+	})
 }
 
 func TestMemberJoinedJobRunsAgainForALeaveWhileItRan(t *testing.T) {
 	h := newHarness(t, newAllStub)
 	env := h.env
 	resolve(t, env.Kit(), env.Ana) // links her email
+	require.NoError(t, env.Kit().Identity().Watch(t.Context(), emailOf(env.Ana), "room"))
 	arm := afterQuery(t, env.DB, "identity_links", func() { env.RemoveMember(env.Ana.DID) })
 	args := bridge.MemberChangedArgs{Group: env.Group, Member: env.Ana.DID, Joined: true}
 	arm()
 	require.Zero(t, snoozedFor(t, h.run(args)))
+	clearJobs(t, env, bridge.IdentityArgs{}.Kind())
 	require.NoError(t, h.run(args))
+	tellsConnector(t, h, emailOf(env.Ana), bridge.IdentityChange{
+		Principal: emailOf(env.Ana), Tags: []string{"room"},
+	})
 }
 
 func TestMemberLeftJobRunsAgainForAChangeWhileItRan(t *testing.T) {
-	for name, change := range map[string]func(env *bridgetest.Env, space habitat_syntax.SpaceURI){
-		"rejoined": func(env *bridgetest.Env, _ habitat_syntax.SpaceURI) {
+	for _, tc := range []struct {
+		name   string
+		change func(env *bridgetest.Env, space habitat_syntax.SpaceURI)
+		// member: Ana is a member at the end, and her email resolves.
+		member bool
+	}{
+		{"rejoined", func(env *bridgetest.Env, _ habitat_syntax.SpaceURI) {
 			env.AddMember(env.Ana.DID)
-		},
-		"rejoined, granted and left again": func(
+		}, true},
+		{"rejoined, granted and left again", func(
 			env *bridgetest.Env, space habitat_syntax.SpaceURI,
 		) {
 			env.AddMember(env.Ana.DID)
@@ -423,9 +468,10 @@ func TestMemberLeftJobRunsAgainForAChangeWhileItRan(t *testing.T) {
 			require.NoError(t, k.Members(space).Put(t.Context(),
 				[]bridge.Member{resolve(t, k, env.Ana)}))
 			env.RemoveMember(env.Ana.DID)
-		},
+		}, false},
 	} {
-		t.Run(name, func(t *testing.T) {
+		change := tc.change
+		t.Run(tc.name, func(t *testing.T) {
 			env := bridgetest.NewEnv(t)
 			var once sync.Once
 			var space habitat_syntax.SpaceURI
@@ -441,11 +487,18 @@ func TestMemberLeftJobRunsAgainForAChangeWhileItRan(t *testing.T) {
 			space = createSpace(t, k, "general", memberPolicy())
 			require.NoError(t, k.Members(space).Put(t.Context(),
 				[]bridge.Member{resolve(t, k, env.Ana)}))
+			require.NoError(t, k.Identity().Watch(t.Context(), emailOf(env.Ana), "room"))
 			env.RemoveMember(env.Ana.DID)
 
 			args := bridge.MemberChangedArgs{Group: env.Group, Member: env.Ana.DID}
 			require.Zero(t, snoozedFor(t, h.run(args)))
+			clearJobs(t, env, bridge.IdentityArgs{}.Kind())
 			require.NoError(t, h.run(args))
+			want := bridge.IdentityChange{Principal: emailOf(env.Ana), Tags: []string{"room"}}
+			if tc.member {
+				want.Member, want.Resolved = env.Ana.DID, true
+			}
+			tellsConnector(t, h, emailOf(env.Ana), want)
 			require.Empty(t, grantRows(t, env))
 			require.False(t, env.CanRead(env.Ana.DID, space))
 		})

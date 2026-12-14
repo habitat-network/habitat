@@ -49,6 +49,9 @@ const (
 	// flawMoveWhenPartial deletes a space whose policy kind must change even
 	// in a partial pass.
 	flawMoveWhenPartial
+	// flawIgnoreIdentity watches principals but does nothing when told one
+	// changed: a link or a membership waits for the next sync.
+	flawIgnoreIdentity
 )
 
 // fakeConnector is the reference connector over a [Source]. It uses only the
@@ -114,6 +117,9 @@ func (c *fakeConnector) SyncAccess(ctx context.Context, k *bridge.Kit) error {
 func (c *fakeConnector) IdentityChanged(
 	ctx context.Context, k *bridge.Kit, _ bridge.IdentityChange,
 ) error {
+	if c.flaw == flawIgnoreIdentity {
+		return nil
+	}
 	return c.SyncAccess(ctx, k)
 }
 

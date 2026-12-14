@@ -79,8 +79,9 @@ const membershipCollection = syntax.NSID(atgrp.MembershipCollection)
 // observeMemberships inserts a bridge_member_changed job for each membership
 // of group created or deleted in a batch written in its members space. A
 // membership's key is its member's DID. An update (a role change) changes
-// nobody's membership, and tells nobody. Importing or clearing the members
-// space is a batch like any other: it inserts one job per membership.
+// nobody's membership, and tells nobody; nor does anything of a group with
+// no bridge connection. Importing or clearing the members space is a batch
+// like any other: it inserts one job per membership.
 func (o *Observer) observeMemberships(
 	ctx context.Context,
 	tx *gorm.DB,
@@ -93,6 +94,13 @@ func (o *Observer) observeMemberships(
 	}
 	ok, err := isLocalGroupSpace(ctx, tx, space, group)
 	if err != nil || !ok {
+		return err
+	}
+	// Nothing to tell an account with no connections, such as a user who
+	// made a members space of their own: it has no grant to revoke and no
+	// connector to tell. A connection made later resolves at run time.
+	connected, err := hasConnections(ctx, tx, group)
+	if err != nil || !connected {
 		return err
 	}
 	for _, op := range ops {
@@ -120,6 +128,18 @@ func (o *Observer) observeMemberships(
 		}
 	}
 	return nil
+}
+
+// hasConnections reports whether group has a bridge connection, in any
+// state: a removed one may still hold grants until its teardown.
+func hasConnections(ctx context.Context, tx *gorm.DB, group syntax.DID) (bool, error) {
+	var ids []ConnectionID
+	err := tx.WithContext(ctx).Model(&Connection{}).Where(`"group" = ?`, group).
+		Limit(1).Pluck("id", &ids).Error
+	if err != nil {
+		return false, fmt.Errorf("check connections: %w", err)
+	}
+	return len(ids) > 0, nil
 }
 
 // isLocalGroupSpace reports whether space has a row in this store (so is

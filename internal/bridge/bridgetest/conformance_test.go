@@ -167,6 +167,8 @@ func TestConformanceCatchesBadConnectors(t *testing.T) {
 			"BrokenPermissionsDoNotWiden", "broken permissions must not widen"},
 		{"replaces a space in a partial pass", flawMoveWhenPartial,
 			"PartialRunNeverWidens", "a partial run deletes"},
+		{"ignores identity changes", flawIgnoreIdentity,
+			"LinkGrantsWithoutSync", "grants without waiting for a sync"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := slices.IndexFunc(
