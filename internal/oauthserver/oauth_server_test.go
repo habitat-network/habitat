@@ -1282,6 +1282,9 @@ func runOpensocialSignIn(t *testing.T, opts opensocialSignIn) {
 		emailStore, err := emaildomain.NewStore(db)
 		require.NoError(t, err)
 		require.NoError(t, emailStore.Provision(t.Context(), "admin@gmail.com", "", adminDID))
+		if pds.LoginID == "" {
+			pds.LoginID = "admin@gmail.com"
+		}
 		router = &login.Router{Pds: unusedProvider{t}, Google: pds, EmailStore: emailStore}
 	}
 
@@ -1422,7 +1425,8 @@ func runOpensocialSignIn(t *testing.T, opts opensocialSignIn) {
 	if opts.signInAs != "" {
 		require.Equal(t, http.StatusUnauthorized, result.StatusCode, "%s", respBytes)
 		if opts.emailAdmin {
-			require.Contains(t, string(respBytes), "sign in with admin@gmail.com")
+			// They were named by handle, so the email behind it stays private.
+			require.NotContains(t, string(respBytes), "admin@gmail.com")
 		}
 		require.False(t, consentVisited)
 		require.Empty(t, capturedToken)

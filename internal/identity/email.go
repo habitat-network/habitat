@@ -25,17 +25,13 @@ const (
 )
 
 // EmailResolver resolves an email to the habitat identity provisioned for it.
-// Looking one up mints an identity only if the email's domain is mapped to an
-// org (see emaildomain.Store.CreateDomainMapping); any other email gets one
-// through Provision, when it is invited or creates an org. Anyone may look an
-// email up, so a lookup must not mint for just any address.
+// Anyone may look an email up, so a lookup never mints one. An email gets an
+// identity when it is invited or creates an org (see Provision), or, if its
+// domain is mapped to an org (see emaildomain.Store.CreateDomainMapping), when
+// its owner first signs in (see ProvisionSignedIn).
 //
-// Minting only reserves a DID and
-// records the email->DID mapping; it does NOT add the identity to an org.
-// For a mapped domain that only happens once the user actually completes
-// sign-in with that email (see login.Router.Exchange) — otherwise resolving a mistyped or
-// unowned email (e.g. while an OAuth client is merely rendering a login
-// screen) would silently enroll a ghost member.
+// Minting only reserves a DID and records the email->DID mapping; it does NOT
+// add the identity to an org, which login.Router.Exchange does.
 type EmailResolver struct {
 	db         *gorm.DB
 	emailStore *emaildomain.Store
@@ -70,7 +66,7 @@ func (r *EmailResolver) Provision(
 	if _, _, mapped, err := r.emailStore.LookupDomain(ctx, email.Domain()); err != nil {
 		return nil, fmt.Errorf("lookup email domain: %w", err)
 	} else if mapped {
-		return r.ResolveEmailIdentity(ctx, email)
+		return r.ProvisionSignedIn(ctx, email)
 	}
 	if ident, ok, err := r.lookupProvisioned(ctx, email); err != nil || ok {
 		return ident, err
@@ -78,12 +74,31 @@ func (r *EmailResolver) Provision(
 	return r.mint(ctx, email, under, "")
 }
 
-// ResolveEmailIdentity returns the identity provisioned for email, minting
-// one if email's domain is mapped to an org and email hasn't been seen
-// before. It returns identity.ErrDIDNotFound if the domain isn't mapped.
-// Minting alone does not add the identity to the org; see EmailResolver's
-// doc comment.
+// ResolveEmailIdentity returns the identity provisioned for email. If it has
+// none, it returns emaildomain.ErrNotProvisioned when email's domain is mapped to an
+// org, and identity.ErrDIDNotFound otherwise.
 func (r *EmailResolver) ResolveEmailIdentity(
+	ctx context.Context,
+	email emaildomain.Email,
+) (*identity.Identity, error) {
+	if ident, ok, err := r.lookupProvisioned(ctx, email); err != nil || ok {
+		return ident, err
+	}
+	_, _, mapped, err := r.emailStore.LookupDomain(ctx, email.Domain())
+	if err != nil {
+		return nil, fmt.Errorf("lookup email domain: %w", err)
+	}
+	if !mapped {
+		return nil, identity.ErrDIDNotFound
+	}
+	return nil, emaildomain.ErrNotProvisioned
+}
+
+// ProvisionSignedIn returns the identity provisioned for email, minting one if
+// it has none and its domain is mapped to an org. The caller has checked that
+// email belongs to whoever is asking, by signing them in. It returns
+// identity.ErrDIDNotFound for an email without either.
+func (r *EmailResolver) ProvisionSignedIn(
 	ctx context.Context,
 	email emaildomain.Email,
 ) (*identity.Identity, error) {

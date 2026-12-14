@@ -7,10 +7,12 @@ import {
 } from "@atproto/oauth-client-browser";
 import { HabitatIdentityResolver } from "@habitat-network/habitat";
 import clientMetadata from "./clientMetadata";
+import { authorizeUrlFor } from "./emailSignIn";
 import { forgetRememberedLogin } from "./rememberedLogin";
 
 export class AuthManager implements Agent {
   private client: BrowserOAuthClient;
+  private serverUrl: string;
   private session: OAuthSession | undefined;
   private onUnauthenticated: (error?: string) => void;
   private initPromise: Promise<void> | undefined;
@@ -33,6 +35,7 @@ export class AuthManager implements Agent {
     scope?: string,
   ) {
     this.onUnauthenticated = onUnauthenticated;
+    this.serverUrl = serverUrl;
     this.client = new BrowserOAuthClient({
       clientMetadata: clientMetadata(appName, baseUrl, scope),
       // Resolve handles/DIDs through the habitat instance's own identity
@@ -83,11 +86,23 @@ export class AuthManager implements Agent {
     return { did: this.session.did };
   }
 
-  login(handle: string, redirectUrl?: string) {
-    return this.client.signInRedirect(handle, {
+  // login sends the browser to sign in as who, a handle, DID or email. Like the
+  // client's signInRedirect, it only settles if that fails or the person comes
+  // back to this page.
+  async login(who: string, redirectUrl?: string): Promise<never> {
+    const options = {
       redirect_uri: redirectUrl
         ? oauthRedirectUriSchema.parse(redirectUrl)
         : undefined,
+    };
+    const url = await authorizeUrlFor(
+      (input) => this.client.authorize(input, options),
+      this.serverUrl,
+      who,
+    );
+    window.location.href = url.href;
+    return new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("User navigated back")), 5_000);
     });
   }
 

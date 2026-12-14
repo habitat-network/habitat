@@ -17,7 +17,11 @@ import {
 import { confirm, ensureInbox } from "@/server/group/writes";
 import { requireGroupAdmin } from "@/server/group/access";
 import { readGroupProfile } from "@/server/group/profile";
-import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
+import {
+  authorizeUrlFor,
+  EMAIL_DOMAIN_NOT_FOUND_MESSAGE,
+  hasXrpcError,
+} from "internal";
 import {
   afterMemberSignIn,
   scopeFor,
@@ -40,32 +44,29 @@ const authorize = Effect.fn("authorize")(function* (
   prompt?: "create",
 ) {
   const oauth = yield* OAuth;
+  const env = yield* AppEnv;
   const url = yield* Effect.tryPromise({
     try: () =>
-      oauth.authorize(loginHint, {
-        scope: scopeFor(state.kind),
-        state: JSON.stringify(state),
-        prompt,
-      }),
+      authorizeUrlFor(
+        (input) =>
+          oauth.authorize(input, {
+            scope: scopeFor(state.kind),
+            state: JSON.stringify(state),
+            prompt,
+          }),
+        env.APP_HABITAT_URL,
+        loginHint,
+      ),
     catch: (cause) =>
       new BadRequest({
         message:
-          loginHint.includes("@") && isDidNotFound(cause)
+          loginHint.includes("@") && hasXrpcError(cause, "DidNotFound")
             ? EMAIL_DOMAIN_NOT_FOUND_MESSAGE
             : `Couldn't start sign-in for ${loginHint}: ${messageOf(cause)}`,
       }),
   });
   return { redirectUrl: url.toString() };
 });
-
-// isDidNotFound reports whether the identity resolver said a work email's
-// domain isn't mapped to any group.
-function isDidNotFound(err: unknown): boolean {
-  for (let e = err; e instanceof Error; e = e.cause) {
-    if ((e as { xrpcError?: unknown }).xrpcError === "DidNotFound") return true;
-  }
-  return false;
-}
 
 // startLogin begins signing a member in. joinOrg is the group whose join page
 // they're on, which they come back to.

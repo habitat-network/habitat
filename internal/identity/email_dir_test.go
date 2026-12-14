@@ -6,6 +6,8 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/emaildomain"
 )
 
 func aliceBase() *identity.MockDirectory {
@@ -66,20 +68,19 @@ func TestEmailDirectoryLookupIdentifierInvalid(t *testing.T) {
 	require.ErrorIs(t, err, identity.ErrInvalidHandle)
 }
 
-func TestEmailDirectoryLookupEmailMints(t *testing.T) {
+func TestEmailDirectoryLookupEmailNotProvisioned(t *testing.T) {
 	f := newEmailFixture(t)
 	dir := NewEmailDirectory(identity.NewMockDirectory(), WithEmailResolver(f.resolver))
 
-	ident, err := dir.LookupEmail(t.Context(), "alice@acme.com")
-	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("alice.acme.example.com"), ident.Handle)
-	// Minting alone must not enroll the identity in the org.
-	require.Equal(t, 0, f.memberships(t))
+	_, err := dir.LookupEmail(t.Context(), "alice@acme.com")
+	require.ErrorIs(t, err, emaildomain.ErrNotProvisioned)
 }
 
 func TestEmailDirectoryLookupIdentifierEmail(t *testing.T) {
 	f := newEmailFixture(t)
 	dir := NewEmailDirectory(identity.NewMockDirectory(), WithEmailResolver(f.resolver))
+	_, err := f.resolver.ProvisionSignedIn(t.Context(), "alice@acme.com")
+	require.NoError(t, err)
 
 	ident, err := dir.LookupIdentifier(t.Context(), "alice@acme.com")
 	require.NoError(t, err)

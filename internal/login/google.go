@@ -76,15 +76,15 @@ func (p *googleProvider) Authorize(
 	); err != nil {
 		return "", "", "", fmt.Errorf("store google state: %w", err)
 	}
-	authURL := p.oauthCfg.AuthCodeURL(
-		stateStr,
+	opts := []oauth2.AuthCodeOption{
 		oauth2.AccessTypeOffline,
 		oauth2.S256ChallengeOption(verifier),
-		oauth2.SetAuthURLParam("login_hint", loginHint),
 		oauth2.SetAuthURLParam("prompt", "select_account"),
-	)
-
-	return authURL, stateStr, key, nil
+	}
+	if loginHint != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", loginHint))
+	}
+	return p.oauthCfg.AuthCodeURL(stateStr, opts...), stateStr, key, nil
 }
 
 func (p *googleProvider) Exchange(

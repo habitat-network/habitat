@@ -36,7 +36,7 @@ type Groups interface {
 // isGroupAccount reports whether did is a group, so signs in through one of
 // its members rather than directly.
 func (o *OAuthServer) isGroupAccount(ctx context.Context, did syntax.DID) (bool, error) {
-	if o.groups == nil {
+	if o.groups == nil || did == "" {
 		return false, nil
 	}
 	return o.groups.IsGroup(ctx, did)

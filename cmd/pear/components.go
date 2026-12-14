@@ -289,6 +289,8 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		database.WithContext(ctx), emailDomainStore, hive,
 	)
 
+	loginRouter.Emails = emailResolver
+
 	// The MCP endpoints sign users in through this same loginRouter (see
 	// OAuthServer.HandleMCPAuthorizeSubmit): whichever login method a user's
 	// org configures (PDS, Google, or password) is what an MCP client's login

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 )
@@ -13,6 +14,12 @@ import (
 var (
 	ErrDomainTaken      = errors.New("email domain is already mapped to an org")
 	ErrEmailProvisioned = errors.New("email is already provisioned")
+	// ErrNotProvisioned is returned for an email that has no identity yet but
+	// gets one by signing in, since its domain is mapped to an org. To anything
+	// that only wants the identity, that is the same as not finding one.
+	ErrNotProvisioned = fmt.Errorf(
+		"email has no identity until it signs in: %w", identity.ErrDIDNotFound,
+	)
 )
 
 // domainMapping routes an email domain to the org that owns it and the

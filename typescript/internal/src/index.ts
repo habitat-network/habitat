@@ -4,6 +4,7 @@ export {
   default as SignInForm,
   EMAIL_DOMAIN_NOT_FOUND_MESSAGE,
 } from "./SignInForm";
+export { authorizeUrlFor, hasXrpcError } from "./emailSignIn";
 export { UserAvatar } from "./components/UserAvatar";
 export type { UserAvatarProps } from "./components/UserAvatar";
 export { OrgAvatar } from "./components/OrgAvatar";
