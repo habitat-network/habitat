@@ -14,6 +14,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -75,6 +76,11 @@ type MemberLists interface {
 	// RemoveMembers takes each DID out of the space's member list, with the
 	// relationship roles the list keeps.
 	RemoveMembers(ctx context.Context, uri habitat_syntax.SpaceURI, dids []syntax.DID) error
+	// PutMembers adds each entry to the space's member list, or changes the
+	// access of one already listed.
+	PutMembers(ctx context.Context, uri habitat_syntax.SpaceURI, entries []memberspace.Entry) error
+	// ListMembers lists the space's members with their access.
+	ListMembers(ctx context.Context, uri habitat_syntax.SpaceURI) ([]memberspace.Entry, error)
 }
 
 // Kit is the toolkit a connector is handed for one job run, bound to one

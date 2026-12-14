@@ -290,14 +290,19 @@ func TestEnforcerReadersAddsTheAuthority(t *testing.T) {
 // fakeGate is a Gate with fixed answers that records its calls.
 type fakeGate struct {
 	blocked, closed bool
-	err             error
-	blockedCalls    int
+	// blockedDIDs, when set, blocks only these accounts, not everyone.
+	blockedDIDs  map[syntax.DID]bool
+	err          error
+	blockedCalls int
 }
 
 func (g *fakeGate) Blocked(
-	context.Context, habitat_syntax.SpaceURI, spacepolicy.Actor,
+	_ context.Context, _ habitat_syntax.SpaceURI, actor spacepolicy.Actor,
 ) (bool, error) {
 	g.blockedCalls++
+	if did, ok := actor.Account(); ok && g.blockedDIDs != nil {
+		return g.blockedDIDs[did], g.err
+	}
 	return g.blocked, g.err
 }
 
@@ -370,4 +375,13 @@ func TestReadersGateErrorFailsClosed(t *testing.T) {
 	e := gatedEnforcer(t, &fakeGate{err: errors.New("boom")})
 	_, err := e.Readers(t.Context(), space)
 	require.Error(t, err)
+}
+
+func TestReadersDropsAudienceTheGateBlocks(t *testing.T) {
+	reader := syntax.DID("did:plc:reader")
+	e := gatedEnforcer(t, &fakeGate{blockedDIDs: map[syntax.DID]bool{reader: true}})
+	a, err := e.Readers(t.Context(), space)
+	require.NoError(t, err)
+	require.NotContains(t, a.Users, reader)
+	require.Contains(t, a.Users, authority, "the authority is never gated")
 }

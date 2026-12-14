@@ -114,6 +114,27 @@ func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error)
 	return cfg.Check(ctx, req)
 }
 
+// ungated returns those of users the gate does not block from reading space.
+// The authority is never gated.
+func (e *Enforcer) ungated(
+	ctx context.Context, space habitat_syntax.SpaceURI, users []syntax.DID,
+) ([]syntax.DID, error) {
+	kept := make([]syntax.DID, 0, len(users))
+	for _, did := range users {
+		if did != space.SpaceAuthority() {
+			blocked, err := e.gate.Blocked(ctx, space, UserActor{DID: did})
+			if err != nil {
+				return nil, fmt.Errorf("check gate: %w", err)
+			}
+			if blocked {
+				continue
+			}
+		}
+		kept = append(kept, did)
+	}
+	return kept, nil
+}
+
 // Readers returns who may read space: its policy's audience plus the
 // authority, which 0016 always admits. When a [Gate] reports the space closed,
 // only the authority is returned.
@@ -134,6 +155,14 @@ func (e *Enforcer) Readers(ctx context.Context, space habitat_syntax.SpaceURI) (
 	audience, err := cfg.Readers(ctx, space)
 	if err != nil {
 		return Audience{}, fmt.Errorf("list readers: %w", err)
+	}
+	if e.gate != nil {
+		// The gate may veto individual readers (the bridge gate admits only
+		// current members of the group), so the audience must not list them.
+		audience.Users, err = e.ungated(ctx, space, audience.Users)
+		if err != nil {
+			return Audience{}, err
+		}
 	}
 	if !slices.Contains(audience.Users, space.SpaceAuthority()) {
 		audience.Users = append(audience.Users, space.SpaceAuthority())

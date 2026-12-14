@@ -64,8 +64,7 @@ type Env struct {
 	Emails   *emaildomain.Store
 	Store    *bridge.Store
 	Enforcer *spacepolicy.Enforcer
-	// Deps are the kit's dependencies. Resolver is nil until the kit's
-	// identity part exists.
+	// Deps are the kit's dependencies.
 	Deps bridge.Deps
 	// MemberManager is memberspace's manager, which Deps.Members wraps.
 	MemberManager *manager.Manager
@@ -150,6 +149,7 @@ func NewEnv(t *testing.T) *Env {
 			Members: func(tx *gorm.DB) bridge.MemberLists {
 				return memberManager.WithTx(tx)
 			},
+			Resolver:  bridge.NewEmailDomainResolver(emails),
 			Blobs:     spaces_testutil.NewTestBlobStore(t),
 			SecretKey: encrypt.TestKey,
 		},
