@@ -410,6 +410,7 @@ func (k *Kit) Retries(ctx) ([]Failure, error) // recorded failures due a retry: 
 func (k *Kit) Resolved(ctx, externalID string) error // a Put for a failed item clears its row automatically; this is for items that no longer exist
 func (k *Kit) Failures() []Failure
 func (k *Kit) Partial() bool   // deadline passed, or failures exceed 10% of Touch calls (minimum 20 touches)
+func (k *Kit) SliceDone() bool // a full crawl's slice time is up: save the checkpoint and return nil. Not a partial run.
 ```
 
 Behaviour:
