@@ -1,0 +1,62 @@
+{
+    "lexicon": 1,
+    "id": "network.habitat.bridge.document",
+    "defs": {
+        "main": {
+            "type": "record",
+            "description": "A document copied from an external source by a bridge.",
+            "key": "any",
+            "record": {
+                "type": "object",
+                "required": [
+                    "title",
+                    "origin",
+                    "createdAt"
+                ],
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "maxLength": 5120,
+                        "maxGraphemes": 512
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "The document's text as markdown. May be truncated; the record size limit governs its length."
+                    },
+                    "truncated": {
+                        "type": "boolean",
+                        "description": "True when text was cut to fit the record size limit. The url points at the full document."
+                    },
+                    "file": {
+                        "type": "blob",
+                        "accept": [
+                            "*/*"
+                        ],
+                        "maxSize": 5242880,
+                        "description": "The original file, when it is small enough to copy."
+                    },
+                    "mimeType": {
+                        "type": "string",
+                        "maxLength": 255
+                    },
+                    "url": {
+                        "type": "string",
+                        "format": "uri"
+                    },
+                    "createdAt": {
+                        "type": "string",
+                        "format": "datetime"
+                    },
+                    "updatedAt": {
+                        "type": "string",
+                        "format": "datetime"
+                    },
+                    "origin": {
+                        "type": "ref",
+                        "ref": "network.habitat.bridge.defs#origin"
+                    }
+                }
+            }
+        }
+    }
+}

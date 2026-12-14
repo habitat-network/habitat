@@ -1,0 +1,37 @@
+{
+    "lexicon": 1,
+    "id": "network.habitat.bridge.scope",
+    "defs": {
+        "main": {
+            "type": "record",
+            "description": "Describes a bridged space: one record under the literal key 'self' in each space a bridge creates, so an app can label the space after syncing it.",
+            "key": "literal:self",
+            "record": {
+                "type": "object",
+                "required": [
+                    "name",
+                    "source"
+                ],
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "maxLength": 5120,
+                        "maxGraphemes": 512
+                    },
+                    "url": {
+                        "type": "string",
+                        "format": "uri"
+                    },
+                    "source": {
+                        "type": "string",
+                        "maxLength": 64
+                    },
+                    "parent": {
+                        "type": "string",
+                        "description": "The URI of the space this one sits under, such as a workspace."
+                    }
+                }
+            }
+        }
+    }
+}

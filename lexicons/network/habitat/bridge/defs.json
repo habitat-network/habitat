@@ -1,0 +1,65 @@
+{
+    "lexicon": 1,
+    "id": "network.habitat.bridge.defs",
+    "defs": {
+        "origin": {
+            "type": "object",
+            "description": "Where a bridged record came from. Present on every record a bridge writes. Consumers must honour it only on records in the group's own repo.",
+            "required": [
+                "connection",
+                "source",
+                "externalId"
+            ],
+            "properties": {
+                "connection": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "The id of the connection that wrote the record."
+                },
+                "source": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "The kind of source, such as 'slack' or 'gdrive'."
+                },
+                "externalId": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "description": "The item's id in the source."
+                },
+                "url": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "A link to the item in the source."
+                },
+                "author": {
+                    "type": "ref",
+                    "ref": "#author"
+                }
+            }
+        },
+        "author": {
+            "type": "object",
+            "description": "The item's author in the source.",
+            "required": [
+                "externalId",
+                "name"
+            ],
+            "properties": {
+                "externalId": {
+                    "type": "string",
+                    "maxLength": 1024
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": 2560,
+                    "maxGraphemes": 256
+                },
+                "did": {
+                    "type": "string",
+                    "format": "did",
+                    "description": "The author's DID, when the source account is linked to a member."
+                }
+            }
+        }
+    }
+}
