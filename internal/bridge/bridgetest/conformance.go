@@ -64,6 +64,19 @@ type Harness interface {
 	CutRunsShort(bool)
 }
 
+// DefaultMaxCuts is how many stops ResumesFromAnyStop tries at most, unless
+// the harness implements [MaxCutter].
+const DefaultMaxCuts = 40
+
+// MaxCutter is an option a [Harness] may implement: MaxCuts bounds the stops
+// ResumesFromAnyStop tries, to keep it fast for a connector whose clean full
+// crawl makes many writes. Past it, stops are spread evenly over the writes,
+// so some are not tried. A harness that does not implement it gets
+// [DefaultMaxCuts]; a value under 1 means every write.
+type MaxCutter interface {
+	MaxCuts() int
+}
+
 // Subtest is one obligation of the conformance suite, run on a fresh
 // [Suite]. Run asserts through s.TB.
 type Subtest struct {
@@ -389,6 +402,10 @@ func removalRevokes(s *Suite) {
 	s.requireReaders("s", map[Person]bool{env.Ana: true, env.Bo: false})
 }
 
+// narrowFirst requires a removal from a space's member list before an
+// addition to it in the same sync. It observes member list events only
+// (EventMembersRemove, EventMembersPut): the order of connection role
+// assignments, and of policy changes, is not checked here.
 func narrowFirst(s *Suite) {
 	env := s.Env
 	s.Connect(bridge.ConnectionOptions{})
@@ -497,16 +514,24 @@ func partialRunNeverWidens(s *Suite) {
 		s.H.AddScope(scope, false, email(env.Ana))
 		s.H.AddItem(scope, scope+"1")
 	}
+	// And one that turns org-wide, which a whole run may need a new space
+	// for: a partial run must not delete the old one. (Its name places its
+	// permissions among the reads the fake source answers.)
+	s.H.AddScope("pk", false, email(env.Ana))
+	s.H.AddItem("pk", "pk1")
 	s.RequireSync()
 	before := s.ledger()
 	for _, scope := range scopes {
 		s.H.SetScopeMembers(scope, email(env.Ana), email(env.Bo))
 	}
+	s.H.RemoveScope("pk")
+	s.H.AddScope("pk", true)
+	s.H.AddItem("pk", "pk1")
 	s.H.CutRunsShort(true)
 	mark := s.Rec.Mark()
 	_, _ = s.Sync()
 	s.H.CutRunsShort(false)
-	for _, scope := range scopes {
+	for _, scope := range append(scopes, "pk") {
 		require.False(s.TB, s.Reads(env.Bo, scope), "a partial run must not widen scope %q", scope)
 		require.True(s.TB, s.HasItem(scope, scope+"1"), "a partial run deletes nothing")
 	}
@@ -522,12 +547,20 @@ func partialRunNeverWidens(s *Suite) {
 	}
 }
 
-// stateSnapshot is what a connection made, by scope, free of anything that
-// names the connection: for comparing two connections that synced the same
-// source.
-type stateSnapshot map[string]scopeSnapshot
+// stateSnapshot is what a connection made, free of anything that names the
+// connection: for comparing two connections that synced the same source.
+type stateSnapshot struct {
+	// Keys are the keys of every space in the connection's ledger, in any
+	// state: a stray space is a difference.
+	Keys []string
+	// Scopes are the scopes asked for, by scope.
+	Scopes map[string]scopeSnapshot
+}
 
 type scopeSnapshot struct {
+	// State is the ledger row's state: a space left "creating" by a cut run
+	// is a difference.
+	State      string
 	PolicyKind string
 	Readers    []string
 	// Records are "<collection> <external id> <title> <text>".
@@ -539,20 +572,23 @@ type scopeSnapshot struct {
 func (s *Suite) snapshot(scopes []string) (stateSnapshot, map[syntax.RecordKey]bool) {
 	s.TB.Helper()
 	env, ctx := s.Env, s.TB.Context()
-	snap := stateSnapshot{}
+	snap := stateSnapshot{Scopes: map[string]scopeSnapshot{}}
 	rkeys := map[syntax.RecordKey]bool{}
 	ledger := s.ledger()
+	for _, sp := range ledger {
+		snap.Keys = append(snap.Keys, sp.Key)
+	}
 	for _, scope := range scopes {
 		i := slices.IndexFunc(
 			ledger,
 			func(sp bridge.Space) bool { return sp.Key == s.H.SpaceFor(scope) },
 		)
 		if i < 0 {
-			snap[scope] = scopeSnapshot{}
+			snap.Scopes[scope] = scopeSnapshot{}
 			continue
 		}
 		sp := ledger[i]
-		ss := scopeSnapshot{PolicyKind: sp.PolicyKind}
+		ss := scopeSnapshot{State: sp.State, PolicyKind: sp.PolicyKind}
 		for _, p := range []Person{env.Ana, env.Bo, env.Cy, env.Dee} {
 			if env.CanRead(p.DID, sp.Space) {
 				ss.Readers = append(ss.Readers, email(p))
@@ -577,7 +613,7 @@ func (s *Suite) snapshot(scopes []string) (stateSnapshot, map[syntax.RecordKey]b
 			}
 		}
 		slices.Sort(ss.Records)
-		snap[scope] = ss
+		snap.Scopes[scope] = ss
 	}
 	return snap, rkeys
 }
@@ -608,11 +644,6 @@ func silenceLogs() func() {
 	return func() { slog.SetDefault(prev) }
 }
 
-// maxCuts bounds the stops ResumesFromAnyStop tries, to keep it fast for a
-// connector whose clean full crawl makes many writes: past it, stops are
-// spread evenly.
-const maxCuts = 40
-
 func resumesFromAnyStop(s *Suite) {
 	env := s.Env
 	scopes := []string{"a", "b", "c"}
@@ -636,11 +667,18 @@ func resumesFromAnyStop(s *Suite) {
 	want, held := s.snapshot(scopes)
 	s.requireOneRkeyPerRecord(mark, held, "uninterrupted run")
 	for _, scope := range scopes {
-		require.NotEmpty(s.TB, want[scope].Records, "the clean run wrote scope %q", scope)
+		require.NotEmpty(s.TB, want.Scopes[scope].Records, "the clean run wrote scope %q", scope)
 	}
 
 	defer silenceLogs()()
-	step := max(1, (writes+maxCuts-1)/maxCuts)
+	maxCuts := DefaultMaxCuts
+	if mc, ok := s.H.(MaxCutter); ok {
+		maxCuts = mc.MaxCuts()
+	}
+	step := 1
+	if maxCuts > 0 {
+		step = max(1, (writes+maxCuts-1)/maxCuts)
+	}
 	for n := 1; n < writes; n += step {
 		mark := s.Rec.Mark()
 		s.Connect(bridge.ConnectionOptions{})

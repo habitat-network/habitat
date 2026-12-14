@@ -74,10 +74,11 @@ func TestFakeConnectorConforms(t *testing.T) {
 type recordingTB struct {
 	testing.TB // the real test: context, cleanup and logging
 
-	mu      sync.Mutex
-	failed  bool
-	skipped bool
-	msgs    []string
+	mu         sync.Mutex
+	failed     bool
+	skipped    bool
+	skipReason string
+	msgs       []string
 }
 
 func (r *recordingTB) Helper() {}
@@ -120,15 +121,18 @@ func (r *recordingTB) Fatalf(format string, args ...any) {
 	r.FailNow()
 }
 
-func (r *recordingTB) SkipNow() {
+func (r *recordingTB) SkipNow() { r.skip("") }
+
+func (r *recordingTB) Skip(args ...any) { r.skip(fmt.Sprint(args...)) }
+
+func (r *recordingTB) Skipf(format string, args ...any) { r.skip(fmt.Sprintf(format, args...)) }
+
+func (r *recordingTB) skip(reason string) {
 	r.mu.Lock()
-	r.skipped = true
+	r.skipped, r.skipReason = true, reason
 	r.mu.Unlock()
 	runtime.Goexit()
 }
-
-func (r *recordingTB) Skip(...any)          { r.SkipNow() }
-func (r *recordingTB) Skipf(string, ...any) { r.SkipNow() }
 
 func (r *recordingTB) Skipped() bool {
 	r.mu.Lock()
@@ -161,6 +165,8 @@ func TestConformanceCatchesBadConnectors(t *testing.T) {
 			"NarrowFirst", "narrow first"},
 		{"keeps members when permissions fail", flawTrustMembers,
 			"BrokenPermissionsDoNotWiden", "broken permissions must not widen"},
+		{"replaces a space in a partial pass", flawMoveWhenPartial,
+			"PartialRunNeverWidens", "a partial run deletes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := slices.IndexFunc(
@@ -171,7 +177,7 @@ func TestConformanceCatchesBadConnectors(t *testing.T) {
 			rec := &recordingTB{TB: t}
 			s := NewSuite(t, rec, newFlawedHarness(tc.flaw))
 			runRecorded(func() { Subtests()[i].Run(s) })
-			require.False(t, rec.Skipped())
+			require.False(t, rec.Skipped(), "skipped: %s", rec.skipReason)
 			require.True(
 				t,
 				rec.Failed(),

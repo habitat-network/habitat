@@ -45,6 +45,9 @@ const (
 	// flawTrustMembers ignores a permissions failure: it keeps the room's
 	// last known members and adds whoever joined the room.
 	flawTrustMembers
+	// flawMoveWhenPartial deletes a space whose policy kind must change even
+	// in a partial pass.
+	flawMoveWhenPartial
 )
 
 // fakeConnector is the reference connector over a [Source]. It uses only the
@@ -428,7 +431,7 @@ func (a *applier) removals(ctx context.Context) error {
 				return err
 			}
 		case (ra.audience == audienceAccounts) != (sp.PolicyKind == spaces.PolicyAtgrp) &&
-			a.p.reads.partial():
+			a.p.reads.partial() && a.c.flaw != flawMoveWhenPartial:
 			// A partial pass makes no space: it only revokes everyone, and
 			// leaves the move across to the next whole pass.
 			if err := a.revokeAll(ctx, sp); err != nil {
