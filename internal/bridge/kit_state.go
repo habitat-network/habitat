@@ -254,7 +254,8 @@ func (k *Kit) Failures() []Failure {
 // the start in a new generation: a generation sweeps only after one attempt
 // covered it end to end, and resuming happens only between the slices of
 // one attempt. MarkPartial writes nothing itself; a full crawl's worker
-// keeps the mark with the attempt's tally.
+// keeps the mark with the attempt's tally when the slice stops, whether it
+// ends, fails or snoozes.
 func (k *Kit) MarkPartial() {
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()

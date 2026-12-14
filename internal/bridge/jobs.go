@@ -521,16 +521,16 @@ func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 //
 // An attempt is partial when its last slice ran past its deadline, when the
 // connector called [Kit.MarkPartial] in any slice, or when failures make it
-// so counted over every slice: each slice that ends adds its touches,
-// failures and mark to a tally kept in bridge_state, since a kit counts only
-// its own run. The tally is read before the connector runs, so [Kit.Partial]
+// so counted over every slice: each slice that stops, by ending, by an
+// error, a snooze or a panic, adds its touches, failures and mark to a tally
+// kept in bridge_state, since a kit counts only its own run. The tally is read before the connector runs, so [Kit.Partial]
 // answers for the whole attempt.
 func (a FullArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: contentDeadline,
 		supports: func(c Connector) bool { _, ok := c.(FullCrawler); return ok },
 		waitFor:  []string{AccessArgs{}.Kind(), CrawlArgs{}.Kind()},
-		run: func(ctx context.Context, r *run) error {
+		run: func(ctx context.Context, r *run) (err error) {
 			crawler, _ := r.connector.(FullCrawler)
 			k := r.kit.WithSliceDeadline(time.Now().Add(h.sliceLength))
 			gen, _, err := k.Items().BeginGeneration(ctx)
@@ -542,10 +542,27 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 				return err
 			}
 			k.carry(carried)
+			// Until the slice has saved its tally or ended the attempt,
+			// every way out of it saves the tally: an error, a snooze or a
+			// panic would otherwise lose a MarkPartial, and a later clean
+			// slice would sweep what this one skipped.
+			tallied := false
+			defer func() {
+				if tallied {
+					return
+				}
+				// A tally that could not be saved replaces a snooze with
+				// an error, so River retries rather than running the next
+				// slice at once.
+				if saveErr := r.keepTally(ctx, k.tally()); saveErr != nil {
+					err = fmt.Errorf("%w; the slice stopped with: %v", saveErr, err)
+				}
+			}()
 			if err := crawler.CrawlAll(ctx, k); err != nil {
 				return err
 			}
 			if k.sliceEnded() {
+				tallied = true
 				if err := r.saveTally(ctx, k.tally()); err != nil {
 					return err
 				}
@@ -553,7 +570,9 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			}
 			now := h.now().UTC()
 			if k.Partial() {
-				return r.endFullAttempt(ctx, now)
+				err := r.endFullAttempt(ctx, now)
+				tallied = err == nil
+				return err
 			}
 			if err := sweep(ctx, k, gen); err != nil {
 				return err
@@ -561,6 +580,8 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			if err := r.endFullAttempt(ctx, now); err != nil {
 				return err
 			}
+			// The attempt's tally is gone with it; nothing to keep.
+			tallied = true
 			return r.stamp(ctx, map[string]any{
 				"last_full_at":         now,
 				"full_mapping_version": r.connector.MappingVersion(),
@@ -643,6 +664,18 @@ func (r *run) readTally(ctx context.Context, gen int64) (fullTally, error) {
 		return t, nil
 	}
 	return stored, nil
+}
+
+// keepTally saves t when a slice stops, however it stops: by then the run's
+// context may be done, so it writes outside it, still fenced. A fenced write
+// is not an error here: the connection's new holder keeps its own tally.
+func (r *run) keepTally(ctx context.Context, t fullTally) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := r.saveTally(ctx, t); err != nil && !errors.Is(err, ErrFenced) {
+		return fmt.Errorf("save full crawl tally: %w", err)
+	}
+	return nil
 }
 
 func (r *run) saveTally(ctx context.Context, t fullTally) error {

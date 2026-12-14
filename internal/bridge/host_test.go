@@ -1194,3 +1194,64 @@ func TestPartialAccessSyncIsNotStamped(t *testing.T) {
 	require.True(t, conn.AccessSyncedAt.After(stale))
 	require.False(t, conn.Suspended)
 }
+
+// A slice that marks the attempt partial and then stops with an error, or
+// snoozes for a rate limit, keeps its mark: a later slice that finishes clean
+// does not end the attempt as complete and sweep what the marked slice
+// skipped.
+func TestFullCrawlKeepsMarkOfSliceThatStops(t *testing.T) {
+	for name, stop := range map[string]error{
+		"snooze": &bridge.SnoozeError{Until: time.Now().Add(time.Minute)},
+		"error":  errors.New("source unavailable"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, newAllStub, bridge.WithSliceLength(time.Nanosecond))
+			ctx, id := t.Context(), h.env.Conn.ID
+			require.NoError(t, writeItem(ctx, h.env.Kit(), "s", "keep"))
+			h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+				gen, _, err := k.Items().BeginGeneration(ctx)
+				if err != nil {
+					return err
+				}
+				var after string
+				if _, err := k.State().
+					Checkpoint(ctx, bridge.FullCrawlPass, "", &after); err != nil {
+					return err
+				}
+				for _, item := range []string{"a", "keep", "z"} {
+					if item <= after {
+						continue
+					}
+					if err := k.State().
+						SetCheckpoint(ctx, bridge.FullCrawlPass, "", item); err != nil {
+						return err
+					}
+					if item == "keep" {
+						k.MarkPartial() // unreadable, then the source pushes back
+						return stop
+					}
+					if err := k.Items().Touch(ctx, item, gen); err != nil {
+						return err
+					}
+					if k.SliceDone() {
+						return nil
+					}
+				}
+				return nil
+			}
+
+			ended := false
+			for range 10 {
+				err := h.run(bridge.FullArgs{Connection: id})
+				if err == nil {
+					ended = true
+					break
+				}
+			}
+			require.True(t, ended, "the crawl did not end")
+			require.True(t, hasItem(t, h.env, "keep"),
+				"an attempt one of whose slices was partial sweeps nothing")
+			require.Nil(t, h.conn(id).LastFullAt)
+		})
+	}
+}
