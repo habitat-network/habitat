@@ -164,7 +164,32 @@ func (c GroupSession) WriteRepo(
 	if !held.WritesIn(space) {
 		return c.insufficient("writing in the space")
 	}
-	return access.policy(ctx, c.Group, space, spacepolicy.ActionWrite)
+	return access.writePolicy(ctx, c.Group, space)
+}
+
+// RemoveFromRepo implements [Caller]. A group session deletes only from the
+// group's repo, and only where its token and its authorizer's roles both
+// allow writing. Which records it may delete is checked with the write.
+func (c GroupSession) RemoveFromRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" || repo != c.Group {
+		return denied("a group session deletes only from the group's repo")
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if !held.WritesIn(space) {
+		return c.insufficient("deleting from the space")
+	}
+	return nil
 }
 
 // ManageSpace implements [Caller]. A group session creates spaces only under
@@ -264,6 +289,29 @@ func (c GroupSession) GroupMethod(
 	}
 	if !held.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}) {
 		return c.insufficient("calling " + method.String())
+	}
+	return nil
+}
+
+// MintServiceAuth implements [Caller]. The session is signed for as its
+// group only for a call both its token and its authorizer's current roles
+// allow, as an rpc: permission for lxm at aud. A group grants its roles the
+// methods its sessions call as the group, such as the relationship methods,
+// the same way it grants its own.
+func (c GroupSession) MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" {
+		return denied("the group session names no group")
+	}
+	held, err := c.permissions(ctx, access, "")
+	if err != nil {
+		return err
+	}
+	if !held.Allows(rpcTo(aud, lxm)) {
+		return c.insufficient("calling " + rpcName(aud, lxm))
 	}
 	return nil
 }

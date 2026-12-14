@@ -10,12 +10,9 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
-	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // applyWritesOp is the union of the create/update/delete write ops. The
@@ -43,24 +40,18 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	hosted, ok := p.hostedHere(w, r, spaceURI)
+	caller, repo, ok := p.repoWriter(w, r, input.Repo)
 	if !ok {
 		return
 	}
-	opts := []utils.Opt[authn.EndpointOptions]{authn.WithMethods(authn.ValidatorMethodOAuth)}
-	if hosted {
-		opts = append(opts, authn.WithSpace(spaceURI, spacepolicy.ActionWrite))
+	// Deletes alone are not held to the space's write policy: an account
+	// takes its own records out of a space that no longer lets it write.
+	may := caller.WriteRepo
+	if len(input.Writes) > 0 && allDeletes(input.Writes) {
+		may = caller.RemoveFromRepo
 	}
-	credInfo, ok := p.validator.Request(opts...).Validate(w, r)
-	if !ok {
-		return
-	}
-	repo, ok := httpx.ParseDIDInput(ctx, w, input.Repo, "repo")
-	if !ok {
-		return
-	}
-	if credInfo.Subject != repo {
-		httpx.WriteInvalidRequest(ctx, w, "can't write to other repo", fmt.Errorf("wrong repo"))
+	if err := may(ctx, spaceURI, repo); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 
@@ -74,7 +65,7 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 		writes[i] = write
 	}
 
-	results, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, writes)
+	results, ok := p.writeRecords(w, r, caller, spaceURI, repo, writes)
 	if !ok {
 		return
 	}
@@ -97,6 +88,22 @@ func (p *PearServer) ApplyWrites(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK, out)
+}
+
+// allDeletes reports whether every entry of the writes union is a delete. An
+// entry that doesn't parse is not one: parsing it answers the request.
+func allDeletes(raws []any) bool {
+	for _, raw := range raws {
+		op, ok := raw.(map[string]any)
+		if !ok {
+			return false
+		}
+		kind, _ := op["$type"].(string)
+		if _, frag, _ := strings.Cut(kind, "#"); frag != "delete" {
+			return false
+		}
+	}
+	return true
 }
 
 // parseApplyWritesOp validates one entry of the writes union and converts it

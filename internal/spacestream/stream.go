@@ -12,7 +12,7 @@
 //     versions are not kept.
 //   - Streams are pull-based, as in Jetstream: each reads the log from its
 //     own cursor, so a slow reader just falls behind and there is no
-//     per-stream buffer. A stream at the head waits on a [Broadcaster] wake
+//     per-stream buffer. A stream at the head waits on a [spaces.EventLog] wake
 //     from the store, or a poll tick for writes made by other pear instances.
 //   - Unlike public data, every event is authorized for its subscriber as it
 //     is delivered. A user (OAuth or service auth) receives events from the

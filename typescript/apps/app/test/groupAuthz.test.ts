@@ -85,6 +85,18 @@ describe("requireCan", () => {
     );
   });
 
+  it("lets only roles that may delete memberships remove members", async () => {
+    expect(refused(await run(requireCan(MEMBER, ORG, "removeMembers")))).toBe(
+      true,
+    );
+    expect(refused(await run(requireCan(MANAGER, ORG, "removeMembers")))).toBe(
+      true,
+    );
+    expect(
+      Exit.isSuccess(await run(requireCan(ADMIN, ORG, "removeMembers"))),
+    ).toBe(true);
+  });
+
   it("refuses someone who isn't in the group", async () => {
     expect(
       refused(await run(requireCan("did:plc:stranger", ORG, "invite"))),

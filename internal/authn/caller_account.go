@@ -114,13 +114,37 @@ func (c Account) WriteRepo(
 	if c.DID == "" || repo != c.DID {
 		return denied("an account writes only its own repo")
 	}
-	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
+	// A group writes only through a session one of its members authorized,
+	// in its own spaces and in anyone else's.
+	if err := access.notGroup(ctx, c.DID); err != nil {
 		return err
 	}
-	if err := access.policy(ctx, c.DID, space, spacepolicy.ActionWrite); err != nil {
+	if err := access.writePolicy(ctx, c.DID, space); err != nil {
 		return err
 	}
 	return c.scoped(access, c.Scopes.WritesIn(space), "writing in the space")
+}
+
+// RemoveFromRepo implements [Caller]. An account deletes only from its own
+// repo.
+func (c Account) RemoveFromRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" || repo != c.DID {
+		return denied("an account deletes only from its own repo")
+	}
+	// A group writes only through a session one of its members authorized,
+	// in its own spaces and in anyone else's.
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.WritesIn(space), "deleting from the space")
 }
 
 // ManageSpace implements [Caller]. An account creates spaces only under its
@@ -198,4 +222,21 @@ func (c Account) GroupMethod(ctx context.Context, group syntax.DID, method synta
 		c.Scopes.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}),
 		"calling "+method.String(),
 	)
+}
+
+// MintServiceAuth implements [Caller]. An account is signed for in its own
+// name. A group's account is not: service auth as a group is signed only for
+// a session one of its members authorized.
+func (c Account) MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" {
+		return denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.Allows(rpcTo(aud, lxm)), "calling "+rpcName(aud, lxm))
 }

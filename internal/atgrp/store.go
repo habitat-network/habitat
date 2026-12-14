@@ -30,13 +30,14 @@ const (
 const adminSpacePermissions = "space:*?collection=*&manage=create&manage=update&manage=delete"
 
 // adminPermissions are the admin role's group-wide permissions: everything in
-// every group space, member management, and Habitat's own configuration
-// methods.
+// every group space, member management, and Habitat's own methods, both
+// those that configure the group and those every member may call.
 func adminPermissions() []string {
 	return []string{
 		adminSpacePermissions,
 		"include:org.atgrp.authManageMembers",
-		RPCPermission(append(append([]string{}, ConfigureMethods...), MCPConfigureMethods...)...),
+		configurePermission(),
+		memberPermission(),
 	}
 }
 
@@ -131,7 +132,11 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 			CanAssign:   []string{wildcard},
 			Permissions: adminPermissions(),
 		}},
-		{MemberRole, atgrp_api.OrgAtgrpRole{DisplayName: "Member", Default: true}},
+		{MemberRole, atgrp_api.OrgAtgrpRole{
+			DisplayName: "Member",
+			Default:     true,
+			Permissions: []string{memberPermission()},
+		}},
 	}
 	writes := make([]spaces.Write, 0, len(builtins)+1)
 	for _, builtin := range builtins {

@@ -1,0 +1,63 @@
+name: Terraform apply
+
+# Plans and applies every root module under terraform/, in order, on each push to
+# main that touches them. Setup is described in terraform-plan.yml.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform-apply.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Apply order: ci first (it grants the others' access), meilisearch before pear and
+  # demo (both read its state).
+  MODULES: ci meilisearch pear cloudflare demo
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  TF_VAR_riverui_accessors: ${{ vars.RIVERUI_ACCESSORS }}
+
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: terraform
+    concurrency:
+      group: terraform-apply
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: version
+        # The first `terraform =` line is the version; a later one is proto's plugin.
+        run: echo "terraform=$(grep -m1 '^terraform *=' .prototools | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ steps.version.outputs.terraform }}
+          terraform_wrapper: false
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_APPLY_SERVICE_ACCOUNT }}
+
+      - name: Apply
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          for m in $MODULES; do
+            echo "::group::terraform/$m"
+            terraform -chdir="terraform/$m" init -no-color
+            terraform -chdir="terraform/$m" plan -no-color -out=tfplan
+            terraform -chdir="terraform/$m" apply -no-color tfplan
+            echo "::endgroup::"
+          done

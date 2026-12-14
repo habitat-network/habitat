@@ -49,3 +49,16 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.WriteServerError(ctx, w, err)
 	}
 }
+
+// WriteMintError answers a request with the error
+// [authn.Caller.MintServiceAuth] returned for it: 403 Forbidden, with the
+// reason, when the caller may not have service auth signed, and a server
+// error when that could not be decided.
+func WriteMintError(w http.ResponseWriter, r *http.Request, err error) {
+	ctx := r.Context()
+	if errors.Is(err, authn.ErrDenied) {
+		httpx.WriteError(ctx, w, "Forbidden", err.Error(), http.StatusForbidden)
+		return
+	}
+	httpx.WriteServerError(ctx, w, err)
+}

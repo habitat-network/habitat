@@ -8,7 +8,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/comatproto"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -16,12 +15,6 @@ import (
 
 func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth),
-	).Validate(w, r)
-	if !ok {
-		return
-	}
 	var input comatproto.ComAtprotoSpaceDeleteRecordInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "decode request body", err)
@@ -35,12 +28,14 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	repo, ok := httpx.ParseDIDInput(ctx, w, input.Repo, "repo")
+	caller, repo, ok := p.repoWriter(w, r, input.Repo)
 	if !ok {
 		return
 	}
-	if credInfo.Subject != repo {
-		httpx.WriteInvalidRequest(ctx, w, "can't write to other repo", nil)
+	// An account deletes its own records whether or not the space still
+	// lets it write.
+	if err := caller.RemoveFromRepo(ctx, spaceURI, repo); err != nil {
+		p.fail(w, r, err)
 		return
 	}
 	collection, ok := httpx.ParseNSIDInput(ctx, w, input.Collection, "collection")
@@ -60,13 +55,13 @@ func (p *PearServer) DeleteRecord(w http.ResponseWriter, r *http.Request) {
 		Action: spaces.WriteDelete, Collection: collection, Rkey: syntax.RecordKey(input.Rkey),
 	}}
 	if !hosted {
-		if _, ok := p.writeRecords(w, r, credInfo, spaceURI, repo, writes); !ok {
+		if _, ok := p.writeRecords(w, r, caller, spaceURI, repo, writes); !ok {
 			return
 		}
 		httpx.WriteJSON(ctx, w, http.StatusOK, comatproto.ComAtprotoSpaceDeleteRecordOutput{})
 		return
 	}
-	_, handled, ok := p.guardAtgrpWrites(w, r, credInfo, spaceURI, repo, writes)
+	_, handled, ok := p.guardWrites(w, r, caller, spaceURI, repo, writes)
 	if !ok {
 		return
 	}

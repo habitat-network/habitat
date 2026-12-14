@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/authn/authnhttp"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -20,8 +22,7 @@ import (
 //	denied                                      400 SpaceNotFound
 //	anything else                               500 ServerError
 //
-// These are the answers the validator has always given. In particular a
-// caller the space does not admit is told the space is not there, and a
+// In particular a caller the space does not admit is told the space is not there, and a
 // lookup that failed is a server error, never a denial.
 func (p *PearServer) fail(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
@@ -39,4 +40,24 @@ func (p *PearServer) fail(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		httpx.WriteServerError(ctx, w, err)
 	}
+}
+
+// callerAccount authenticates a request with one of methods for a handler
+// that only needs to know which account is calling: the method acts on that
+// account alone, so there is nothing further to ask the caller. It answers
+// failures on w.
+func (p *PearServer) callerAccount(
+	w http.ResponseWriter, r *http.Request, methods ...authn.ValidatorMethod,
+) (syntax.DID, bool) {
+	caller, err := p.authn.Authenticate(r, methods...)
+	if err != nil {
+		p.fail(w, r, err)
+		return "", false
+	}
+	did, ok := caller.Subject()
+	if !ok {
+		p.fail(w, r, authn.ErrNoCredential)
+		return "", false
+	}
+	return did, true
 }

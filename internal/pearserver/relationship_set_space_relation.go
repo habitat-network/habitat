@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -29,10 +28,7 @@ func (p *PearServer) SetSpaceRelation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-		authn.WithSpaceRole(space, habitat_syntax.SpaceRoleManager),
-	).Validate(w, r)
+	caller, ok := p.roleHolder(w, r, space, habitat_syntax.SpaceRoleManager, accountMethods...)
 	if !ok {
 		return
 	}
@@ -57,7 +53,8 @@ func (p *PearServer) SetSpaceRelation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check subject is owner: %w", err))
 		return
 	}
-	if !p.authorizeCanWrite(ctx, w, credInfo, isSubjectCurrentlyOwner, space, role) {
+	refusal := ownerChange(role, isSubjectCurrentlyOwner)
+	if !p.authorizeOwnerChange(ctx, w, caller, space, refusal) {
 		return
 	}
 	uri, err := p.permStore.SetSpaceRoleRelation(ctx, subject, subjectRole, space, role)

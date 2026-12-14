@@ -70,6 +70,7 @@ describe("atgrp", () => {
       editConfig: true,
       editRoles: true,
       assignRoles: true,
+      removeMembers: true,
       invite: true,
       createSpaces: true,
     });

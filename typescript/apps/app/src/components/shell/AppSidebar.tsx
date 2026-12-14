@@ -27,6 +27,7 @@ import {
   BookOpen,
   Building2,
   ChevronsUpDown,
+  Database,
   FolderOpen,
   Home,
   LogOut,
@@ -95,6 +96,16 @@ export function AppSidebar({
         { to: "/g/$org/roles", label: "Roles & access", icon: Shield },
         { to: "/g/$org/mcp", label: "MCP servers", icon: Plug },
         { to: "/g/$org/settings", label: "Group settings", icon: Settings },
+        // The records explorer is a dev-only tool.
+        ...(import.meta.env.DEV
+          ? [
+              {
+                to: "/g/$org/explorer" as const,
+                label: "Records explorer",
+                icon: Database,
+              },
+            ]
+          : []),
       ]
     : [];
 
@@ -141,7 +152,8 @@ type GroupPath =
   | "/g/$org/members"
   | "/g/$org/roles"
   | "/g/$org/mcp"
-  | "/g/$org/settings";
+  | "/g/$org/settings"
+  | "/g/$org/explorer";
 
 interface NavItem {
   to: GroupPath;

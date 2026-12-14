@@ -42,8 +42,10 @@ to its URL.
 - For use-cases where users bring their own AT Protocol account,
   Habitat acts as the [identity resolver](https://atproto.com/specs/did)
   (see also the [atproto identity guide](https://atproto.com/guides/identity)).
-  It rewrites the `#atproto_pds` entry in a resolved DID document to point at itself, 
-  so standard atproto clients route through it without Habitat-specific code.
+  For identities Habitat hosts, the resolved DID document's `#atproto_pds`
+  points at Habitat. For accounts hosted elsewhere (e.g. Bluesky) it points at
+  their own PDS, so their session calls that PDS, not Habitat. Use the org
+  session for org data.
 - Data is AT Protocol records and blobs, stored in per-identity
   repositories and addressed by collection NSID plus record key.
 - A space groups records across repositories and is the unit that
@@ -51,10 +53,12 @@ to its URL.
 
 ## Which APIs to use
 
-- `network.habitat.space.*` covers records and blobs within spaces. This is
+- `com.atproto.space.*` covers records and blobs within spaces. This is
   the primary surface: `putRecord`, `getRecord`, `listRecords`,
-  `deleteRecord`, `applyWrites`, `getBlob`, `listSpaces`, `searchRecords`,
-  plus `subscribe` and `getSnapshot` for change streams.
+  `deleteRecord`, `applyWrites`, `getBlob` and `listSpaces`.
+- `network.habitat.space.*` adds Habitat's own `searchRecords`, plus
+  `subscribe` and `getSnapshot` for change streams. The record methods above
+  don't exist under this prefix.
 - `network.habitat.repo.uploadBlob` uploads a file before you reference it
   from a record.
 - `com.atproto.space.createSpace` creates a space. With an `org.atgrp.policy`
@@ -66,11 +70,8 @@ to its URL.
   `setUserRelation`, `setSpaceRelation`, `deleteRelation`,
   `resolveRelations` (who can access a space), and `listRelatedSpaces`
   (which spaces a DID can access).
-- The permissioned-data proposal's official NSIDs are also served as
-  aliases with the same handlers: `com.atproto.space.*` (e.g.
-  `com.atproto.space.putRecord` = `network.habitat.space.putRecord`) and
-  `com.atproto.repo.uploadBlob` = `network.habitat.repo.uploadBlob`. Either
-  works, so code using one is not a bug.
+- `com.atproto.repo.uploadBlob` is an alias of
+  `network.habitat.repo.uploadBlob`. Either works.
 - `network.habitat.mcp.search` searches Habitat records and the org's
   connected apps together.
 
@@ -88,10 +89,10 @@ to its URL.
   `tipSeq + 1`.
 - **UI reads from the app's own database**, kept current by the stream.
   Don't query Habitat on every page load.
-- **Reference app.** Drop
-  (https://github.com/habitat-network/habitat/tree/main/typescript/apps/drop)
-  is a complete example of sign-in, org approval, one space per file, blob
-  upload, and the event stream.
+- **Name collections in write scopes.** `create`, `update` and `delete` are
+  granted per collection, so add `collection=<nsid>` for each one the app
+  writes. Without it, writes fail with
+  `403 NotAuthorized: insufficient scope for <collection>`.
 
 ## Documentation
 
@@ -103,16 +104,14 @@ to its URL.
 ## Conventions
 
 - Never invent Habitat lexicon names. Every valid Habitat NSID appears in
-  the OpenAPI spec, so check there before calling an endpoint. Define the
+  the OpenAPI spec (except the `network.habitat.space.subscribe` WebSocket),
+  so check there before calling an endpoint. Define the
   app's own record and space types under a domain it controls (e.g.
   `com.example.app.note`).
 - Use a standard atproto OAuth client and XRPC client rather than
   hand-rolled auth. When users sign in with an existing AT Protocol
   account, use `HabitatIdentityResolver` from `@habitat-network/habitat` as
   the OAuth client's identity resolver, so requests route through Habitat.
-- Don't use `network.habitat.space.createSpace`, `addMember`,
-  `removeMember` or `deleteSpace`. They are deprecated aliases of the
-  `com.atproto.space.*` methods.
 - **Don't use anything that references cliques.** Cliques are a deprecated
   permissioning primitive.
 ````

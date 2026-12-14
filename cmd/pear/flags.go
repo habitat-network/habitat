@@ -29,6 +29,7 @@ var (
 	fBlobBucket            = "blob_bucket"
 	fMeilisearchURL        = "meilisearch_url"
 	fMeilisearchAPIKey     = "meilisearch_api_key"
+	fSearchIndex           = "search_index"
 	fEmbedderURL           = "embedder_url"
 	fEmbedderAPIKey        = "embedder_api_key"
 	fEmbedderModel         = "embedder_model"
@@ -173,6 +174,12 @@ func getFlags() []cli.Flag {
 			Name:    fMeilisearchAPIKey,
 			Usage:   "API key for the Meilisearch server",
 			Sources: getSources(fMeilisearchAPIKey),
+		},
+		&cli.StringFlag{
+			Name:    fSearchIndex,
+			Usage:   "Name of the Meilisearch index of space records; its cursors are in <name>_cursors. Give each pear sharing a Meilisearch server its own",
+			Value:   "space_records",
+			Sources: getSources(fSearchIndex),
 		},
 		&cli.StringFlag{
 			Name:    fEmbedderURL,

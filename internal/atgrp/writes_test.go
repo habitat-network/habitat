@@ -52,7 +52,7 @@ func runGroupWritesInSpace(
 	ctx := t.Context()
 	return s.WithGroupTx(ctx, testGroup, func(tx *gorm.DB) error {
 		group := s.WithTx(tx)
-		plan, err := group.AuthorizeGroupRecordWrites(ctx, space, authorizer, scopes, writes)
+		plan, err := group.AuthorizeGroupRecordWrites(ctx, space, authorizer, held(scopes), writes)
 		if err != nil {
 			return err
 		}
@@ -180,11 +180,56 @@ func TestGroupRecordGuardPreservesInviteOnlyAndLastAdmin(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, recovery)
 
-	for _, action := range []spaces.WriteAction{spaces.WriteCreate, spaces.WriteDelete} {
-		direct := removal
-		direct.Action = action
-		require.ErrorIs(t, runGroupWrites(t, s, creator, token, direct), ErrWriteForbidden)
+	direct := removal
+	direct.Action = spaces.WriteCreate
+	require.ErrorIs(t, runGroupWrites(t, s, creator, token, direct), ErrWriteForbidden)
+	eject := spaces.Write{
+		Action:     spaces.WriteDelete,
+		Collection: MembershipCollection,
+		Rkey:       syntax.RecordKey(creator),
 	}
+	require.ErrorIs(t, runGroupWrites(t, s, creator, token, eject), ErrLastAdmin)
+}
+
+func TestEjectRequiresAssigningEveryRoleAndRemovesWriters(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	ctx := t.Context()
+	token := held([]string{memberAdminScope})
+	members := MembersSpace(testGroup)
+	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{
+		Permissions: []string{memberAdminScope},
+		CanAssign:   []string{MemberRole},
+	})
+	admit(t, s, member, "helper")
+	admit(t, s, joiner, MemberRole)
+	value, err := spaces.MarshalRecord(map[string]any{"$type": "com.example.note", "text": "hi"})
+	require.NoError(t, err)
+	_, _, err = repo.PutRecord(ctx, members, joiner, "com.example.note", "a", value)
+	require.NoError(t, err)
+	eject := func(did syntax.DID) []spaces.Write {
+		return []spaces.Write{
+			{
+				Action:     spaces.WriteDelete,
+				Collection: MembershipCollection,
+				Rkey:       syntax.RecordKey(did),
+			},
+		}
+	}
+
+	_, err = s.ApplyGroupWrites(ctx, members, member, token, eject(creator))
+	require.ErrorIs(t, err, ErrWriteForbidden, "helper can't assign admin, so can't eject an admin")
+	_, err = s.GetMembership(ctx, testGroup, creator)
+	require.NoError(t, err)
+
+	_, err = s.ApplyGroupWrites(ctx, members, member, token, eject(joiner))
+	require.NoError(t, err)
+	_, err = s.GetMembership(ctx, testGroup, joiner)
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
+	require.NotContains(t, writerDIDs(t, repo, members, testGroup), joiner,
+		"an ejected member no longer writes to the group's spaces")
+
+	_, err = s.ApplyGroupWrites(ctx, members, member, token, eject(joiner))
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "they're already gone")
 }
 
 func TestRoleCannotBeDeletedWhileReferenced(t *testing.T) {
@@ -298,22 +343,41 @@ func TestConfirmationRequiresPersonalScopeAndCurrentMembership(t *testing.T) {
 	space := MembersSpace(testGroup)
 	require.NoError(
 		t,
-		s.AuthorizePersonalRecordWrites(ctx, space, member, token, []spaces.Write{write}),
+		s.AuthorizePersonalRecordWrites(
+			ctx,
+			space,
+			member,
+			scope.Granted(token, member),
+			[]spaces.Write{write},
+		),
 	)
 	require.ErrorIs(
 		t,
-		s.AuthorizePersonalRecordWrites(ctx, space, member, nil, []spaces.Write{write}),
+		s.AuthorizePersonalRecordWrites(ctx, space, member, scope.Set{}, []spaces.Write{write}),
 		ErrWriteForbidden,
 	)
 	require.ErrorIs(
 		t,
-		s.AuthorizePersonalRecordWrites(ctx, space, testGroup, token, []spaces.Write{write}),
+		s.AuthorizePersonalRecordWrites(
+			ctx,
+			space,
+			testGroup,
+			scope.Granted(token, testGroup),
+			[]spaces.Write{write},
+		),
 		ErrWriteForbidden,
 	)
 	wrongKey := write
 	wrongKey.Rkey = "other"
 	require.ErrorIs(
-		t, s.AuthorizePersonalRecordWrites(ctx, space, member, token, []spaces.Write{wrongKey}),
+		t,
+		s.AuthorizePersonalRecordWrites(
+			ctx,
+			space,
+			member,
+			scope.Granted(token, member),
+			[]spaces.Write{wrongKey},
+		),
 		ErrInvalidRecord,
 	)
 	badDate := write
@@ -321,7 +385,14 @@ func TestConfirmationRequiresPersonalScopeAndCurrentMembership(t *testing.T) {
 		CreatedAt: "not-a-date",
 	})
 	require.ErrorIs(
-		t, s.AuthorizePersonalRecordWrites(ctx, space, member, token, []spaces.Write{badDate}),
+		t,
+		s.AuthorizePersonalRecordWrites(
+			ctx,
+			space,
+			member,
+			scope.Granted(token, member),
+			[]spaces.Write{badDate},
+		),
 		ErrInvalidRecord,
 	)
 	require.ErrorIs(
@@ -332,7 +403,13 @@ func TestConfirmationRequiresPersonalScopeAndCurrentMembership(t *testing.T) {
 	require.NoError(t, s.DeleteMembership(ctx, testGroup, member))
 	require.ErrorIs(
 		t,
-		s.AuthorizePersonalRecordWrites(ctx, space, member, token, []spaces.Write{write}),
+		s.AuthorizePersonalRecordWrites(
+			ctx,
+			space,
+			member,
+			scope.Granted(token, member),
+			[]spaces.Write{write},
+		),
 		ErrWriteForbidden,
 	)
 }
@@ -396,17 +473,17 @@ func TestApplyGroupWritesChecksAppliesAndReconciles(t *testing.T) {
 	create.Action = spaces.WriteCreate
 
 	members := MembersSpace(testGroup)
-	_, err := s.ApplyGroupWrites(ctx, members, member, scopes, []spaces.Write{create})
+	_, err := s.ApplyGroupWrites(ctx, members, member, held(scopes), []spaces.Write{create})
 	require.ErrorIs(t, err, ErrWriteForbidden)
 	_, err = s.getRole(ctx, testGroup, "helper")
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "a refused batch writes nothing")
 
-	results, err := s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{create})
+	results, err := s.ApplyGroupWrites(ctx, members, creator, held(scopes), []spaces.Write{create})
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 
 	assign := membershipWrite(t, s, member, MemberRole, "helper")
-	_, err = s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{assign})
+	_, err = s.ApplyGroupWrites(ctx, members, creator, held(scopes), []spaces.Write{assign})
 	require.NoError(t, err)
 	got, err := s.GetMembership(ctx, testGroup, member)
 	require.NoError(t, err)
@@ -427,7 +504,7 @@ func TestApplyGroupWritesAuthorizesPutsAsWhatTheyDo(t *testing.T) {
 	role.Action = spaces.WritePut
 	assign := membershipWrite(t, s, member, MemberRole, "helper")
 	assign.Action = spaces.WritePut
-	_, err := s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{role, assign})
+	_, err := s.ApplyGroupWrites(ctx, members, creator, held(scopes), []spaces.Write{role, assign})
 	require.NoError(t, err, "a put of a new role creates it, a put of a membership updates it")
 	got, err := s.GetMembership(ctx, testGroup, member)
 	require.NoError(t, err)
@@ -439,7 +516,7 @@ func TestApplyGroupWritesAuthorizesPutsAsWhatTheyDo(t *testing.T) {
 			CreatedAt: got.CreatedAt, Roles: []string{MemberRole},
 		}),
 	}
-	_, err = s.ApplyGroupWrites(ctx, members, creator, scopes, []spaces.Write{stranger})
+	_, err = s.ApplyGroupWrites(ctx, members, creator, held(scopes), []spaces.Write{stranger})
 	require.ErrorIs(t, err, ErrWriteForbidden, "a put of a new membership is a create")
 }
 
@@ -455,7 +532,7 @@ func TestAuthorizePersonalRecordWritesResolvesPuts(t *testing.T) {
 	}
 	token := []string{"include:org.atgrp.authParticipate"}
 	require.NoError(t, s.AuthorizePersonalRecordWrites(
-		ctx, MembersSpace(testGroup), member, token, []spaces.Write{write}))
+		ctx, MembersSpace(testGroup), member, scope.Granted(token, member), []spaces.Write{write}))
 }
 
 // held is what a session of the test group holds with scopes in its token.

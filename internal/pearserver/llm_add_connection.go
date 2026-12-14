@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/llmgateway"
 )
@@ -14,9 +13,7 @@ import (
 // AddLlmConnection implements network.habitat.llm.addConnection.
 func (p *PearServer) AddLlmConnection(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, _, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -30,13 +27,7 @@ func (p *PearServer) AddLlmConnection(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !p.requireConfigure(
-		ctx,
-		w,
-		org,
-		credInfo.Subject,
-		"network.habitat.llm.addConnection",
-	) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.llm.addConnection") {
 		return
 	}
 

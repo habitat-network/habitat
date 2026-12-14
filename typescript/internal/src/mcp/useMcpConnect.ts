@@ -6,20 +6,23 @@ import { toast } from "../components/ui/toast";
 // that opened it (pearserver.mcpOAuthCallbackMessageType in Go).
 const OAUTH_CALLBACK_MESSAGE_TYPE = "habitat-mcp-oauth";
 
-// useMcpConnect connects the member to an oauth MCP server: it opens a popup
-// for the server's authorization URL and, once the popup closes (whether the
-// member finished or gave up), calls onSettled so the caller can refetch the
-// servers' connected status. How the authorization URL is obtained differs by
-// app (frontend calls pear straight from the browser, brain through a server
-// function), so it's passed in as start.
-export function useMcpConnect({
+// useMcpConnect connects the member to an oauth MCP server: it opens the
+// server's authorization URL in a new tab, so the page that started the
+// connection stays where it was, and once that tab reports back or closes
+// (whether the member finished or gave up), calls onSettled so the caller
+// can refetch the servers' connected status. How the authorization URL is
+// obtained differs by app, so it's passed in as start, with whatever input
+// that app needs.
+export function useMcpConnect<T = string>({
   start,
   onSettled,
+  onError,
 }: {
-  start: (id: string) => Promise<string | undefined>;
+  start: (input: T) => Promise<string | undefined>;
   onSettled: () => void;
+  onError?: (error: Error) => void;
 }) {
-  // The popup the member authorizes in, while it's open. Its lifecycle
+  // The tab the member authorizes in, while it's open. Its lifecycle
   // belongs to the browser rather than to a mutation, so it's tracked
   // separately.
   const [popup, setPopup] = useState<Window | null>(null);
@@ -58,14 +61,12 @@ export function useMcpConnect({
     error,
   } = useMutation({ mutationFn: start });
 
-  const connect = (id: string) => {
+  const connect = (input: T) => {
     // Opened right away, in the click's handler, so pop-up blockers allow
-    // it; it's pointed at the authorization URL once pear returns one.
-    const opened = window.open(
-      "",
-      "habitat-mcp-oauth",
-      "popup,width=600,height=720",
-    );
+    // it; it's pointed at the authorization URL once pear returns one. No
+    // noopener: pear's callback page posts back to this window and closes
+    // the tab.
+    const opened = window.open("", "habitat-mcp-oauth");
     if (!opened) {
       toast.add({
         type: "error",
@@ -73,7 +74,7 @@ export function useMcpConnect({
       });
       return;
     }
-    mutate(id, {
+    mutate(input, {
       onSuccess(authorizationUrl) {
         if (!authorizationUrl) {
           opened.close();
@@ -82,8 +83,9 @@ export function useMcpConnect({
         opened.location.href = authorizationUrl;
         setPopup(opened);
       },
-      onError() {
+      onError(error) {
         opened.close();
+        onError?.(error);
       },
     });
   };

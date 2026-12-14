@@ -41,7 +41,9 @@ import {
 // - a blob in a repo the space's authority doesn't host (a member on an
 //   outside PDS);
 // - reads of a group the app holds no session for (membership bootstrap,
-//   names on the Organizations page, the admin check before connecting).
+//   names on the Organizations page, the admin check before connecting);
+// - the records explorer's reads of members' repos in a group's spaces
+//   (raw), which may live on outside PDSes.
 //
 // It goes through internal/spaceClient's SpaceClient, one per reader for the
 // layer's lifetime (a request), so a space's credential is minted once per
@@ -56,6 +58,21 @@ export interface CredentialReads {
   readonly listWriters: (
     space: SpaceRefString,
   ) => Effect.Effect<ReadonlyArray<Writer>, CallError>;
+  // raw reads repo's records as the host answers, with no schema: one page
+  // of a listing, and one record. For the records explorer.
+  readonly raw: (repo: DidString) => {
+    readonly listRecords: (
+      space: SpaceRefString,
+      collection: string | undefined,
+      cursor: string | undefined,
+    ) => Effect.Effect<com.atproto.space.listRecords.$OutputBody, CallError>;
+    readonly getRecord: (
+      at: RecordAt & { readonly collection: string },
+    ) => Effect.Effect<
+      com.atproto.space.getRecord.$OutputBody | undefined,
+      CallError
+    >;
+  };
   // getBlob reads a blob from repo's own host, checked against cid.
   readonly getBlob: (
     space: SpaceRefString,
@@ -143,6 +160,24 @@ export class SpaceCredentials extends Context.Service<
               ).pipe(
                 Effect.flatMap((records) => parseRecords(schema, records)),
               ),
+          }),
+          raw: (repo) => ({
+            listRecords: (space, collection, cursor) =>
+              read(
+                "listRecords",
+                space,
+                { repo, collection: collection ?? "" },
+                (client, ref) =>
+                  client.listRecords(ref, repo, collection, cursor),
+              ),
+            getRecord: (at) =>
+              read(
+                "getRecord",
+                at.space,
+                { repo, collection: at.collection, rkey: at.rkey },
+                (client, ref) =>
+                  client.getRecord(ref, repo, at.collection, at.rkey),
+              ).pipe(Effect.map((res) => res?.body)),
           }),
           listWriters: (space) =>
             read("listWriters", space, {}, (client, ref) =>

@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 )
@@ -14,9 +13,7 @@ import (
 // StartAuthorization implements network.habitat.mcp.startAuthorization.
 func (p *PearServer) StartAuthorization(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, member, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -34,7 +31,7 @@ func (p *PearServer) StartAuthorization(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteInvalidRequest(ctx, w, "missing required fields", nil)
 		return
 	}
-	if !p.requireMember(ctx, w, org, credInfo.Subject) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.mcp.startAuthorization") {
 		return
 	}
 
@@ -45,10 +42,10 @@ func (p *PearServer) StartAuthorization(w http.ResponseWriter, r *http.Request) 
 	var authorizationURL string
 	var err error
 	if input.Token != "" {
-		err = p.mcpGatewayStore.ConnectWithToken(ctx, credInfo.Subject, org, name, input.Token)
+		err = p.mcpGatewayStore.ConnectWithToken(ctx, member, org, name, input.Token)
 	} else {
 		authorizationURL, err = p.mcpGatewayStore.StartAuthorization(
-			ctx, credInfo.Subject, org, name,
+			ctx, member, org, name,
 		)
 	}
 	if errors.Is(err, mcpgateway.ErrServerNotFound) {

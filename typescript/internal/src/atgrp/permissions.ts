@@ -285,6 +285,19 @@ export class PermissionSet {
     });
   }
 
+  // allowsScope reports whether this set already covers everything scope, a
+  // role permission written for group, grants: what pear asks before letting
+  // a member add it to a role. A scope that doesn't parse is never covered.
+  allowsScope(group: string, scope: string): boolean {
+    let wanted: Permission[];
+    try {
+      wanted = parseScope(group, scope);
+    } catch {
+      return false;
+    }
+    return wanted.every((want) => this.allows(want));
+  }
+
   // allowsRpc checks a call to method at audience (a service DID with its
   // fragment).
   allowsRpc(method: string, audience: string): boolean {
@@ -296,5 +309,17 @@ export class PermissionSet {
       collection: "",
       operation: "",
     });
+  }
+}
+
+// permissionError is why scope can't be a role permission, or null when it
+// parses. pear ignores a permission it can't parse, so a role editor should
+// refuse one before saving it.
+export function permissionError(scope: string): string | null {
+  try {
+    parseScope("did:web:group.invalid", scope);
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
   }
 }

@@ -8,16 +8,13 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 )
 
 // ListSearchCollections implements network.habitat.search.listCollections.
 func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, _, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -30,13 +27,7 @@ func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !p.requireConfigure(
-		ctx,
-		w,
-		org,
-		credInfo.Subject,
-		"network.habitat.search.listCollections",
-	) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.search.listCollections") {
 		return
 	}
 	configured, err := p.searchConfig.List(ctx, org)
@@ -56,9 +47,7 @@ func (p *PearServer) ListSearchCollections(w http.ResponseWriter, r *http.Reques
 // AddSearchCollection implements network.habitat.search.addCollection.
 func (p *PearServer) AddSearchCollection(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, _, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -75,13 +64,7 @@ func (p *PearServer) AddSearchCollection(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !p.requireConfigure(
-		ctx,
-		w,
-		org,
-		credInfo.Subject,
-		"network.habitat.search.addCollection",
-	) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.search.addCollection") {
 		return
 	}
 	if err := p.searchConfig.Add(ctx, org, collection); err != nil {
@@ -93,9 +76,7 @@ func (p *PearServer) AddSearchCollection(w http.ResponseWriter, r *http.Request)
 // RemoveSearchCollection implements network.habitat.search.removeCollection.
 func (p *PearServer) RemoveSearchCollection(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
+	caller, _, ok := p.groupHostCaller(w, r)
 	if !ok {
 		return
 	}
@@ -112,13 +93,7 @@ func (p *PearServer) RemoveSearchCollection(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if !p.requireConfigure(
-		ctx,
-		w,
-		org,
-		credInfo.Subject,
-		"network.habitat.search.removeCollection",
-	) {
+	if !p.requireGroupMethod(w, r, caller, org, "network.habitat.search.removeCollection") {
 		return
 	}
 	if err := p.searchConfig.Remove(ctx, org, collection); err != nil {

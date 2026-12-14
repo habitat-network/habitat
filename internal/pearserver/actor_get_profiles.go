@@ -12,7 +12,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/utils"
 )
@@ -38,10 +37,9 @@ const profileReadConcurrency = 8
 // member of that group.
 func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
-	if !ok {
+	caller, err := p.authn.Authenticate(r, accountMethods...)
+	if err != nil {
+		p.fail(w, r, err)
 		return
 	}
 
@@ -55,7 +53,7 @@ func (p *PearServer) GetProfiles(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if !p.requireMember(ctx, w, org, credInfo.Subject) {
+		if !p.requireGroupMember(w, r, caller, org) {
 			return
 		}
 	}

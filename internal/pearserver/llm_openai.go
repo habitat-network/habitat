@@ -55,10 +55,11 @@ func writeOpenAIError(
 	}})
 }
 
-// authenticateLLM validates an OpenAI-style request: the access token is sent
-// as the API key (Authorization: Bearer), and the caller must be a member of
-// the org in the path. It writes the OpenAI-format error and returns false
-// otherwise.
+// authenticateLLM authenticates an OpenAI-style request: the member's access
+// token is sent as the API key (Authorization: Bearer), and the caller must
+// be a member of the org in the path. A group's session is refused: the
+// gateway is used by a member, in their own name. It writes the OpenAI-format
+// error and returns false otherwise.
 func (p *PearServer) authenticateLLM(w http.ResponseWriter, r *http.Request) (syntax.DID, bool) {
 	ctx := r.Context()
 	org, err := syntax.ParseDID(mux.Vars(r)["org"])
@@ -67,26 +68,29 @@ func (p *PearServer) authenticateLLM(w http.ResponseWriter, r *http.Request) (sy
 			"the org in the URL must be a DID")
 		return "", false
 	}
-	// The validator writes its own (XRPC-format) 401 on failure.
-	credInfo, ok := p.validator.Request(
-		authn.WithMethods(authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth),
-	).Validate(w, r)
-	if !ok {
-		return "", false
-	}
-	member, err := p.isMember(ctx, org, credInfo.Subject)
+	// A refused credential is answered in XRPC format.
+	caller, err := p.authn.Authenticate(r, accountMethods...)
 	if err != nil {
-		slog.ErrorContext(ctx, "check group member", "err", err)
-		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "", "internal error")
+		p.fail(w, r, err)
 		return "", false
 	}
-	annotateAuthz(ctx, org, "member", member)
-	if !member {
+	err = caller.GroupMember(ctx, org)
+	if _, isGroup := caller.AsGroupSession(); isGroup && err == nil {
+		err = authn.ErrDenied
+	}
+	switch {
+	case err == nil:
+		annotateAuthz(ctx, org, "member", true)
+		return org, true
+	case errors.Is(err, authn.ErrDenied):
+		annotateAuthz(ctx, org, "member", false)
 		writeOpenAIError(w, http.StatusForbidden, "invalid_request_error", "not_a_member",
 			"caller is not a member of this group")
-		return "", false
+	default:
+		slog.ErrorContext(ctx, "check group member", "err", err)
+		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "", "internal error")
 	}
-	return org, true
+	return "", false
 }
 
 // ListLlmModels implements the OpenAI GET /v1/models, listing the org's

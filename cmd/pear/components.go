@@ -45,6 +45,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"gocloud.dev/blob"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/remotesync"
@@ -52,10 +53,6 @@ import (
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
-
-// searchIndexName names the Meilisearch index of space records; their
-// cursors are in <name>_cursors.
-const searchIndexName = "space_records"
 
 // searchIndexOptions returns the settings of the search index the flags
 // describe.
@@ -269,7 +266,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 			ctx,
 			meilisearchURL,
 			cmd.String(fMeilisearchAPIKey),
-			searchIndexName,
+			cmd.String(fSearchIndex),
 			searchIndexOptions(cmd)...,
 		)
 		if err != nil {
@@ -355,14 +352,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, err
 	}
-	validator := authn.NewValidator(
-		oauthServer,
-		serviceAuth,
-		spaceCredential,
-		permStore,
-		enforcer,
-	)
-	// Handlers move from the validator to the authenticator group by group.
 	authenticator := authn.NewAuthenticator(
 		authn.NewAccess(enforcer, permStore, groups),
 		oauthServer,
@@ -377,6 +366,11 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	spaceLifecycle := spacepolicy.NewLifecycle(
 		database, spacesStore, policyRegistry, perms.SpaceCleanup(permStore),
 	)
+	// An identity minted for an email gets its inbox with it, so groups can
+	// invite its owner before they first sign in.
+	emailResolver.Spaces = func(tx *gorm.DB) habitat_identity.SpaceCreator {
+		return spaceLifecycle.WithTx(tx)
+	}
 
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token
@@ -489,7 +483,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		serviceAuth,
 		permStore,
 		enforcer,
-		validator,
 		authenticator,
 		credentialRevocations,
 		kv.Namespace("space_delegation_spent"),

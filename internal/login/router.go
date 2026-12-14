@@ -2,6 +2,7 @@ package login
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -11,6 +12,10 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 )
+
+// ErrWrongAccount is returned for a sign-in that completed with an account
+// other than the one it was started for.
+var ErrWrongAccount = errors.New("signed in with a different account")
 
 type Router struct {
 	Pds    Provider
@@ -41,7 +46,7 @@ func (r *Router) emailProvider(method emaildomain.LoginMethod) Provider {
 }
 
 // emailLogin returns the login provider and provisioned email for did if it
-// was provisioned via email-domain sign-in; ok is false for any other DID.
+// was provisioned for an email; ok is false for any other DID.
 func (r *Router) emailLogin(
 	ctx context.Context,
 	did syntax.DID,
@@ -73,7 +78,8 @@ func (r *Router) emailLogin(
 // provisionEmailMember admits did to its org now that it has verified its
 // provisioned email via sign-in: the org's first member becomes its admin,
 // later ones get its default roles (see atgrp.Store.Admit). It's a no-op if
-// Groups isn't set.
+// Groups isn't set, or for a personal email, which belongs to no org and
+// joins groups only by accepting their invites.
 func (r *Router) provisionEmailMember(ctx context.Context, did syntax.DID) error {
 	if r.Groups == nil {
 		return nil
@@ -83,7 +89,7 @@ func (r *Router) provisionEmailMember(ctx context.Context, did syntax.DID) error
 		return fmt.Errorf("get provisioned org: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("no org provisioned for %s", did)
+		return nil
 	}
 	if err := r.Groups.Admit(ctx, orgDID, did); err != nil {
 		return fmt.Errorf("admit group member: %w", err)
@@ -149,13 +155,17 @@ func (r *Router) Exchange(
 			return fmt.Errorf("failed to exchange code: %w", err)
 		}
 		if !strings.EqualFold(loginID, string(email)) {
-			return fmt.Errorf("login id mismatch: %s != %s", email, loginID)
+			return fmt.Errorf("login id mismatch: %w: %s != %s", ErrWrongAccount, email, loginID)
 		}
 		return r.provisionEmailMember(ctx, did)
 	}
 	// Everything else signs in through its PDS.
-	if _, _, err := r.Pds.Exchange(ctx, query, providerStateKey); err != nil {
+	loginID, _, err := r.Pds.Exchange(ctx, query, providerStateKey)
+	if err != nil {
 		return fmt.Errorf("failed to exchange code: %w", err)
+	}
+	if loginID != did.String() {
+		return fmt.Errorf("login id mismatch: %w: %s != %s", ErrWrongAccount, did, loginID)
 	}
 	return nil
 }

@@ -599,29 +599,32 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
+	// Whoever signs in does so the way they always do: the group's authorizer
+	// for a group, else the subject.
+	signingIn := did
 	if isGroupAccount {
-		loginID, _, err := o.loginRouter.Pds.Exchange(ctx, r.URL.Query(), hop.ProviderStateKey)
-		if err != nil {
-			o.metrics.callbackErr(ctx, err, "complete_login")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
-			return
-		}
-		if loginID != hop.GroupAuthorizer.String() {
-			httpx.WriteUnauthorized(ctx, w, "PDS authenticated a different account", nil)
-			return
-		}
+		signingIn = hop.GroupAuthorizer
+	}
+	err = o.loginRouter.Exchange(ctx, signingIn, r.URL.Query(), hop.ProviderStateKey)
+	if errors.Is(err, login.ErrWrongAccount) {
+		o.metrics.callbackErr(ctx, err, "complete_login")
+		httpx.WriteUnauthorized(ctx, w, "signed in with a different account", err)
+		return
+	}
+	if err != nil {
+		o.metrics.callbackErr(ctx, err, "complete_login")
+		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
+		return
+	}
+	if isGroupAccount {
 		proof.Authorizer = hop.GroupAuthorizer
 		if !o.requireGroupAuthorizer(ctx, w, did, proof.Authorizer) {
 			return
 		}
-	} else if err := o.loginRouter.Exchange(ctx, did, r.URL.Query(), hop.ProviderStateKey); err != nil {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
-		return
 	} else {
 		// The user just proved who they are: remember them for the next app.
 		// Skipped for opensocial org logins above, whose subject is the org,
-		// not the person (their own nested PDS login sets it for them).
+		// not the person (their own nested login sets it for them).
 		o.loginHint.set(ctx, w, o.directory, did)
 	}
 	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
@@ -902,10 +905,7 @@ func logError(ctx context.Context, err error) {
 	}
 }
 
-var (
-	_ authn.Method   = (*OAuthServer)(nil)
-	_ authn.Verifier = (*OAuthServer)(nil)
-)
+var _ authn.Verifier = (*OAuthServer)(nil)
 
 func (o *OAuthServer) CanHandle(r *http.Request) bool {
 	token, err := jwt.ParseSigned(tokenFromRequest(r))
@@ -915,7 +915,9 @@ func (o *OAuthServer) CanHandle(r *http.Request) bool {
 	return r.Header.Get("Habitat-Auth-Method") == "oauth"
 }
 
-// Validate validates the given token and writes an error response to w if validation fails
+// Validate validates the request's access token and writes an error response
+// to w if validation fails. It serves the OAuth server's own endpoints; XRPC
+// handlers authenticate through [OAuthServer.Authenticate].
 func (o *OAuthServer) Validate(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -978,7 +980,7 @@ func tokenFromRequest(r *http.Request) string {
 	return tokenStr
 }
 
-// ValidateRaw validates the given token and writes an error response to w if validation fails
+// ValidateRaw validates the given token and returns what it carries.
 func (o *OAuthServer) ValidateRaw(
 	ctx context.Context,
 	token string,
@@ -1120,7 +1122,7 @@ func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
 	if !o.requireGroupAuthorizer(ctx, w, orgDID, memberID) {
 		return
 	}
-	redirectURL, state, providerStateKey, err := o.loginRouter.Pds.Authorize(ctx, memberID.String())
+	redirectURL, state, providerStateKey, err := o.loginRouter.Authorize(ctx, memberID)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get authorize url: %w", err))
 		return

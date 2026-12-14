@@ -1,0 +1,62 @@
+name: Deploy demo app
+
+# Deploys typescript/apps/app to the demo Worker (app-demo, terraform/demo) on every
+# push to the demo branch: applies D1 migrations to app-demo, builds with the
+# wrangler.jsonc `demo` environment, and deploys. The demo pear is deployed by its
+# Cloud Build trigger (terraform/demo/pear.tf), not here.
+#
+# Needs the environment "demo" with secret CLOUDFLARE_API_TOKEN (Workers scripts and
+# D1: edit). Set the Worker's secrets once by hand:
+#   pnpm exec wrangler secret put APP_SESSION_SECRET --env demo
+#   pnpm exec wrangler secret put APP_CREDENTIALS_KEY --env demo
+
+on:
+  push:
+    branches: [demo]
+    paths:
+      - "typescript/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/deploy-demo-app.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-demo-app
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/demo'
+    runs-on: ubuntu-latest
+    environment: demo
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 9d89c4466d31f841cc873ba3a8651df7
+      CLOUDFLARE_ENV: demo
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup moon
+        uses: moonrepo/setup-toolchain@v0.6.5
+        with:
+          auto-install: true
+
+      - run: pnpm install --frozen-lockfile --filter app...
+
+      - name: Apply D1 migrations
+        working-directory: typescript/apps/app
+        run: pnpm exec wrangler d1 migrations apply app-demo --remote --env demo
+
+      # The Cloudflare Vite plugin reads CLOUDFLARE_ENV and writes the flattened
+      # `demo` config next to the build, which `wrangler deploy` then uses.
+      - name: Build
+        working-directory: typescript/apps/app
+        run: pnpm run build
+
+      - name: Deploy
+        working-directory: typescript/apps/app
+        run: pnpm exec wrangler deploy
