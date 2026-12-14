@@ -168,3 +168,32 @@ are built as written below unless changed.
     `mirrorPublic` and text extraction from binaries, and role maps.
 46. **No connector can be tested against its real service here.** Every
     plan lists the behaviours checked only against hand-written fixtures.
+
+## Phase 1, task 8 (who can read)
+
+47. **The gate does not cover every read path.** pear's relationship
+    endpoints (`relationship_check_user_relation`,
+    `relationship_resolve_spaces`, `relationship_list_related_spaces`) and
+    `authn`'s `holdsRole` ask OpenFGA directly, not the enforcer. A
+    suspended connection, or a member who left, is still reported as a
+    reader there until the tuple is removed. The design's kill switch
+    assumes one choke point; there are at least three. The host rules need
+    to list every path, and each must consult the gate.
+48. **A member-list grant takes two transactions**, not one: the ledger
+    row commits first, then the list entry and its tuple. This is what
+    keeps a crash from leaving access wider than the ledger. The plan's
+    "one transaction" constraint is wrong for grants.
+49. **`Put` and `Assign` skip someone who left the group between resolve
+    and grant**, silently. Correct, but connectors cannot tell; the kit
+    should report who was skipped.
+50. **`Roles.Delete` leaves policies that grant the role.** The connector
+    must re-policy those spaces first; the kit could refuse to delete a
+    role still granted in the ledger.
+51. **The 100-roles-per-member cap fails a whole sync job** when one
+    member is at the cap. With connection roles per public Slack workspace
+    this is unlikely, but a role per repository (GitHub) would hit it.
+    Role-per-scope designs do not scale; the GitHub plan must use member
+    lists for private repositories.
+52. **`Enforcer.Readers` now drops users the gate blocks**, at a cost of
+    two queries per reader for bridged spaces. A large channel makes the
+    search indexer slow; the gate needs a batch form.
