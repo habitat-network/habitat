@@ -62,6 +62,8 @@ type config struct {
 	logger         *slog.Logger
 	tracerProvider trace.TracerProvider
 	meterProvider  metric.MeterProvider
+	queues         map[string]river.QueueConfig
+	periodicJobs   []*river.PeriodicJob
 }
 
 // Option configures a [Queue].
@@ -101,9 +103,35 @@ func WithMeterProvider(mp metric.MeterProvider) Option {
 	return func(c *config) { c.meterProvider = mp }
 }
 
+// WithQueue adds a queue named name that works up to maxWorkers jobs at once,
+// besides the default queue. A job goes to it when inserted with
+// river.InsertOpts{Queue: name}.
+func WithQueue(name string, maxWorkers int) Option {
+	return func(c *config) {
+		c.queues[name] = river.QueueConfig{MaxWorkers: maxWorkers}
+	}
+}
+
+// WithPeriodic inserts the job args returns, with opts, every interval, and
+// once when the queue starts. args is called for each insert.
+func WithPeriodic(every time.Duration, args func() river.JobArgs, opts *river.InsertOpts) Option {
+	return func(c *config) {
+		c.periodicJobs = append(c.periodicJobs, river.NewPeriodicJob(
+			river.PeriodicInterval(every),
+			func() (river.JobArgs, *river.InsertOpts) { return args(), opts },
+			&river.PeriodicJobOpts{RunOnStart: true},
+		))
+	}
+}
+
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
-	cfg := config{logger: slog.Default()}
+	cfg := config{
+		logger: slog.Default(),
+		queues: map[string]river.QueueConfig{
+			river.QueueDefault: {MaxWorkers: defaultMaxWorkers},
+		},
+	}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -126,9 +154,8 @@ func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 				MeterProvider:               cfg.meterProvider,
 			}),
 		},
-		Queues: map[string]river.QueueConfig{
-			river.QueueDefault: {MaxWorkers: defaultMaxWorkers},
-		},
+		Queues:       cfg.queues,
+		PeriodicJobs: cfg.periodicJobs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create river client: %w", err)

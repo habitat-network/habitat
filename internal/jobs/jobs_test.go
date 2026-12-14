@@ -112,3 +112,83 @@ func TestRunWithoutWorkersWaits(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, q.Run(ctx), context.Canceled)
 }
+
+func TestNamedQueueSQLite(t *testing.T) {
+	testNamedQueue(t, testutil.NewDB(t))
+}
+
+func TestNamedQueuePostgres(t *testing.T) {
+	testNamedQueue(t, keyvaltest.NewDB(t))
+}
+
+// testNamedQueue checks that a job inserted on a queue added with WithQueue is
+// worked.
+func testNamedQueue(t *testing.T, gdb *gorm.DB) {
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+
+	worker := &pingWorker{worked: make(chan string, 10)}
+	q, err := New(gdb, WithPollInterval(200*time.Millisecond), WithQueue("side", 1))
+	require.NoError(t, err)
+	AddWorker(q, worker)
+	runQueue(t, q)
+
+	_, err = q.Insert(ctx, pingArgs{Name: "side job"}, &river.InsertOpts{Queue: "side"})
+	require.NoError(t, err)
+
+	select {
+	case name := <-worker.worked:
+		require.Equal(t, "side job", name)
+	case <-time.After(5 * time.Second):
+		t.Fatal("job on the named queue was not worked")
+	}
+}
+
+func TestPeriodicSQLite(t *testing.T) {
+	testPeriodic(t, testutil.NewDB(t))
+}
+
+func TestPeriodicPostgres(t *testing.T) {
+	testPeriodic(t, keyvaltest.NewDB(t))
+}
+
+// testPeriodic checks that a WithPeriodic job runs on start and again every
+// interval.
+func testPeriodic(t *testing.T, gdb *gorm.DB) {
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+
+	worker := &pingWorker{worked: make(chan string, 100)}
+	q, err := New(
+		gdb,
+		WithPollInterval(100*time.Millisecond),
+		WithPeriodic(200*time.Millisecond, func() river.JobArgs {
+			return pingArgs{Name: "tick"}
+		}, nil),
+	)
+	require.NoError(t, err)
+	AddWorker(q, worker)
+	runQueue(t, q)
+
+	deadline := time.After(5 * time.Second)
+	for range 2 {
+		select {
+		case name := <-worker.worked:
+			require.Equal(t, "tick", name)
+		case <-deadline:
+			t.Fatal("periodic job did not run twice")
+		}
+	}
+}
+
+// runQueue runs q until the test ends.
+func runQueue(t *testing.T, q *Queue) {
+	t.Helper()
+	runCtx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- q.Run(runCtx) }()
+	t.Cleanup(func() {
+		stop()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
