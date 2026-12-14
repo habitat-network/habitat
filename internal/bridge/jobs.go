@@ -60,6 +60,7 @@ const (
 	maxAttempts    = 5
 
 	fullAttemptKey = kitStatePrefix + "full/attempted"
+	fullTallyKey   = kitStatePrefix + "full/tally"
 )
 
 // uniqueStates are the states in which a job blocks inserting another with
@@ -456,10 +457,15 @@ func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 //     puts it at the back of bridge_backfill without spending an attempt.
 //     It is not re-inserted: River's unique key would refuse a new
 //     bridge_full while this one is still running.
-//   - It returned nil and was never told: the crawl finished. If the run is
-//     not [Kit.Partial], every item the generation did not touch is
-//     deleted, the generation ends and LastFullAt and FullMappingVersion are
-//     stamped. A partial run sweeps nothing and keeps the generation open.
+//   - It returned nil and was never told: the crawl finished. If the crawl
+//     is not partial, every item the generation did not touch is deleted,
+//     the generation ends and LastFullAt and FullMappingVersion are stamped.
+//     A partial crawl sweeps nothing and keeps the generation open.
+//
+// A crawl is partial when its last slice ran past its deadline, or when
+// failures make it so counted over every slice: each slice that ends adds
+// its touches and failures to a tally kept in bridge_state, since a kit
+// counts only its own run.
 func (a FullArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: contentDeadline,
@@ -475,11 +481,21 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			if err := crawler.CrawlAll(ctx, k); err != nil {
 				return err
 			}
+			tally, err := r.readTally(ctx, gen)
+			if err != nil {
+				return err
+			}
+			touches, failures := k.runCounts()
+			tally.Touches += touches
+			tally.Failures += failures
 			if k.sliceEnded() {
+				if err := r.saveTally(ctx, tally); err != nil {
+					return err
+				}
 				return river.JobSnooze(0)
 			}
 			now := h.now().UTC()
-			if k.Partial() {
+			if k.deadlinePassed() || failedTooMany(tally.Touches, tally.Failures) {
 				return r.recordFullAttempt(ctx, now)
 			}
 			if err := sweep(ctx, k, gen); err != nil {
@@ -519,14 +535,58 @@ func sweep(ctx context.Context, k *Kit, gen int64) error {
 }
 
 // recordFullAttempt stores when a full crawl last ran to its end, partial or
-// not, so the schedule does not retry a partial one every tick.
+// not, so the schedule does not retry a partial one every tick, and drops the
+// crawl's tally: the next crawl counts afresh.
 func (r *run) recordFullAttempt(ctx context.Context, at time.Time) error {
 	raw, err := json.Marshal(at)
 	if err != nil {
 		return err
 	}
 	return r.kit.write(ctx, func(tx *gorm.DB) error {
-		return putState(tx, r.conn.ID, fullAttemptKey, raw)
+		if err := putState(tx, r.conn.ID, fullAttemptKey, raw); err != nil {
+			return err
+		}
+		return tx.Where("connection = ? AND key = ?", r.conn.ID, fullTallyKey).
+			Delete(&State{}).Error
+	})
+}
+
+// fullTally is what the ended slices of a full crawl touched and failed.
+type fullTally struct {
+	Generation        int64
+	Touches, Failures int
+}
+
+// readTally returns the tally of the crawl in generation gen; a tally of
+// another generation is a leftover, and counts nothing.
+func (r *run) readTally(ctx context.Context, gen int64) (fullTally, error) {
+	var rows []State
+	err := r.h.deps.DB.WithContext(ctx).
+		Where("connection = ? AND key = ?", r.conn.ID, fullTallyKey).Limit(1).Find(&rows).Error
+	if err != nil {
+		return fullTally{}, fmt.Errorf("read full crawl tally: %w", err)
+	}
+	t := fullTally{Generation: gen}
+	if len(rows) == 0 {
+		return t, nil
+	}
+	var stored fullTally
+	if err := json.Unmarshal(rows[0].Value, &stored); err != nil {
+		return fullTally{}, fmt.Errorf("decode full crawl tally: %w", err)
+	}
+	if stored.Generation != gen {
+		return t, nil
+	}
+	return stored, nil
+}
+
+func (r *run) saveTally(ctx context.Context, t fullTally) error {
+	raw, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	return r.kit.write(ctx, func(tx *gorm.DB) error {
+		return putState(tx, r.conn.ID, fullTallyKey, raw)
 	})
 }
 
@@ -584,7 +644,7 @@ func (a TeardownArgs) work(ctx context.Context, h *Host) error {
 }
 
 // work inserts every pass that is due, for every connection whose jobs run,
-// and the watchdog.
+// the teardown of every removed connection, and the watchdog.
 func (ScheduleArgs) work(ctx context.Context, h *Host) error {
 	conns, err := h.deps.Store.ListConnections(ctx)
 	if err != nil {
@@ -593,6 +653,14 @@ func (ScheduleArgs) work(ctx context.Context, h *Host) error {
 	now := h.now()
 	var errs []error
 	for _, conn := range conns {
+		if removed(conn) {
+			// Again, in case its teardown was cancelled or ran out of
+			// attempts; a waiting one makes this a no-op.
+			if _, err := h.queue.Insert(ctx, TeardownArgs{Connection: conn.ID}, nil); err != nil {
+				errs = append(errs, fmt.Errorf("insert teardown for %s: %w", conn.ID, err))
+			}
+			continue
+		}
 		if !runnable(conn) {
 			continue
 		}
@@ -838,7 +906,9 @@ func (f *jobFence) keepExtending(ctx context.Context) {
 	}
 }
 
-// extend pushes the lock out, and reports whether the job still holds it.
+// extend pushes the lock out, and reports whether the job may still hold it:
+// false only when the row no longer has the job's lock value. A failed update
+// is logged and tried again at the next tick, before the lock runs out.
 func (f *jobFence) extend(ctx context.Context) bool {
 	next := f.h.lockValue(f.h.now())
 	f.mu.Lock()
@@ -848,9 +918,9 @@ func (f *jobFence) extend(ctx context.Context) bool {
 	res := f.h.deps.DB.WithContext(ctx).Model(&Connection{}).
 		Where("id = ? AND locked_until = ?", f.id, held).
 		Update("locked_until", next)
-	ok := res.Error == nil && res.RowsAffected == 1
+	extended := res.Error == nil && res.RowsAffected == 1
 	f.mu.Lock()
-	if ok {
+	if extended {
 		f.held = next
 	}
 	f.extending = time.Time{}
@@ -858,8 +928,9 @@ func (f *jobFence) extend(ctx context.Context) bool {
 	if res.Error != nil {
 		slog.WarnContext(ctx, "bridge: extending connection lock", "connection", f.id,
 			"err", res.Error)
+		return true
 	}
-	return ok
+	return extended
 }
 
 // release stops extending the lock and clears it, if the job still holds it.

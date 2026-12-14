@@ -234,12 +234,28 @@ func (k *Kit) Failures() []Failure {
 // passed, or more than a tenth of the items it touched failed, once it has
 // touched 20.
 func (k *Kit) Partial() bool {
-	if !k.deadline.IsZero() && !time.Now().Before(k.deadline) {
+	if k.deadlinePassed() {
 		return true
 	}
+	touches, failures := k.runCounts()
+	return failedTooMany(touches, failures)
+}
+
+// deadlinePassed reports whether the run's deadline has passed.
+func (k *Kit) deadlinePassed() bool {
+	return !k.deadline.IsZero() && !time.Now().Before(k.deadline)
+}
+
+// runCounts returns how many items this run touched and how many failed.
+func (k *Kit) runCounts() (touches, failures int) {
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()
-	return k.run.touches >= partialMinTouches && len(k.run.failures)*10 > k.run.touches
+	return k.run.touches, len(k.run.failures)
+}
+
+// failedTooMany reports whether failures make a run of touches partial.
+func failedTooMany(touches, failures int) bool {
+	return touches >= partialMinTouches && failures*10 > touches
 }
 
 // WithSliceDeadline returns a kit for the same run whose [Kit.SliceDone] turns

@@ -903,3 +903,177 @@ func TestIdentityChangedEnqueuesForWatchers(t *testing.T) {
 		Principal: ana, Tags: []string{"room-1", "room-2"}, Member: env.Ana.DID, Resolved: true,
 	}, got)
 }
+
+func TestFullCrawlCountsFailuresAcrossSlices(t *testing.T) {
+	h := newHarness(t, newAllStub, bridge.WithSliceLength(time.Nanosecond))
+	ctx, id := t.Context(), h.env.Conn.ID
+	require.NoError(t, writeItem(ctx, h.env.Kit(), "s", "keep"))
+	slice := 0
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		gen, _, err := k.Items().BeginGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		slice++
+		if slice == 1 {
+			// 20 touches, 3 failures: this slice alone is partial. "keep"
+			// is one of the failures, so it is never touched.
+			for i := range 20 {
+				if err := k.Items().Touch(ctx, "x"+string(rune('a'+i)), gen); err != nil {
+					return err
+				}
+			}
+			for _, f := range []string{"keep", "xa", "xb"} {
+				k.Fail(bridge.Failure{ExternalID: f, Reason: "unreadable"})
+			}
+			if !k.SliceDone() {
+				return errors.New("expected the slice to be over")
+			}
+			return nil
+		}
+		// The last slice is clean on its own.
+		return k.Items().Touch(ctx, "y", gen)
+	}
+	require.Zero(t, snoozedFor(t, h.run(bridge.FullArgs{Connection: id})))
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.True(t, hasItem(t, h.env, "keep"), "a crawl partial over its slices sweeps nothing")
+	require.Nil(t, h.conn(id).LastFullAt)
+
+	// The next crawl counts afresh: clean, it sweeps.
+	slice = 1
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.False(t, hasItem(t, h.env, "keep"))
+	require.NotNil(t, h.conn(id).LastFullAt)
+}
+
+func TestCredentialsErrorAfterRemovalKeepsTeardown(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env, id := t.Context(), h.env, h.env.Conn.ID
+	started, release := make(chan struct{}), make(chan struct{})
+	var space habitat_syntax.SpaceURI
+	h.stub.onCrawl = func(ctx context.Context, k *bridge.Kit) error {
+		var err error
+		space, err = k.Spaces().Create(ctx, bridgetest.ChannelType, "a", memberPolicy(), info("a"))
+		if err != nil {
+			return err
+		}
+		close(started)
+		<-release
+		return &bridge.CredentialsError{Err: errors.New("401")}
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.run(bridge.CrawlArgs{Connection: id}) }()
+	<-started
+	require.NoError(t, h.host.RemoveConnection(ctx, id))
+	close(release)
+	requireCancelled(t, <-done)
+	conn := h.conn(id)
+	require.Equal(t, bridge.SuspendReasonRemoved, conn.SuspendReason)
+	require.ErrorIs(t, h.host.Suspend(ctx, id, "maintenance"), bridge.ErrConnectionRemoved)
+
+	require.NoError(t, h.run(bridge.TeardownArgs{Connection: id}))
+	exists, err := env.Spaces.CheckSpaceExists(ctx, space)
+	require.NoError(t, err)
+	require.False(t, exists)
+	_, err = env.Store.GetConnection(ctx, id)
+	require.ErrorIs(t, err, bridge.ErrConnectionNotFound)
+}
+
+func TestScheduleReinsertsTeardown(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, id := t.Context(), h.env.Conn.ID
+	require.NoError(t, h.host.RemoveConnection(ctx, id))
+	teardown := h.jobsFor(bridge.TeardownArgs{}.Kind(), id)
+	require.Len(t, teardown, 1)
+	_, err := h.queue.Client().JobCancel(ctx, teardown[0].ID)
+	require.NoError(t, err)
+
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	var waiting int
+	for _, j := range h.jobsFor(bridge.TeardownArgs{}.Kind(), id) {
+		if j.State == rivertype.JobStateAvailable {
+			waiting++
+		}
+	}
+	require.Equal(t, 1, waiting)
+	require.Empty(
+		t,
+		h.jobsFor(bridge.AccessArgs{}.Kind(), id),
+		"a removed connection syncs nothing",
+	)
+}
+
+func TestResumeInsertsAccess(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, id := t.Context(), h.env.Conn.ID
+	h.set(id, map[string]any{"last_crawl_at": h.clock.Now()})
+	require.NoError(t, h.host.Suspend(ctx, id, "maintenance"))
+	require.NoError(t, h.host.Resume(ctx, id))
+	require.Len(t, h.jobsFor(bridge.AccessArgs{}.Kind(), id), 1)
+	require.Empty(
+		t,
+		h.jobsFor(bridge.FullArgs{}.Kind(), id),
+		"a short suspension needs no full crawl",
+	)
+}
+
+func TestLockSurvivesTransientExtendError(t *testing.T) {
+	h := newHarness(t, newAllStub, bridge.WithLockTiming(time.Minute, 10*time.Millisecond))
+	id := h.env.Conn.ID
+	// Fails the next update of the lock column, once armed.
+	var mu sync.Mutex
+	failNext := false
+	require.NoError(t, h.env.DB.Callback().Update().Before("gorm:update").
+		Register("test:fail-lock-extend", func(db *gorm.DB) {
+			mu.Lock()
+			defer mu.Unlock()
+			updates, ok := db.Statement.Dest.(map[string]any)
+			if _, lock := updates["locked_until"]; failNext && ok && lock &&
+				db.Statement.Table == "bridge_connections" {
+				failNext = false
+				_ = db.AddError(errors.New("transient"))
+			}
+		}))
+	t.Cleanup(func() { _ = h.env.DB.Callback().Update().Remove("test:fail-lock-extend") })
+
+	var before time.Time
+	h.stub.onAccess = func(ctx context.Context, k *bridge.Kit) error {
+		before = *h.conn(id).LockedUntil
+		mu.Lock()
+		failNext = true
+		mu.Unlock()
+		h.clock.Advance(time.Hour)
+		require.Eventually(t, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return !failNext && h.conn(id).LockedUntil.After(before)
+		}, 5*time.Second, 10*time.Millisecond, "the lock is extended after a failed extension")
+		return k.State().Set(ctx, "x", 1)
+	}
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+}
+
+func TestSuspendNeverOverwritesRemoval(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, id := t.Context(), h.env.Conn.ID
+	// The removal commits after Suspend read the row, just before it writes.
+	armed := true
+	// It runs before the update's own transaction begins, as SQLite has one
+	// writer at a time.
+	require.NoError(t, h.env.DB.Callback().Update().Before("gorm:begin_transaction").
+		Register("test:remove-first", func(db *gorm.DB) {
+			updates, ok := db.Statement.Dest.(map[string]any)
+			if _, suspend := updates["suspend_reason"]; armed && ok && suspend {
+				armed = false
+				_ = db.AddError(h.host.RemoveConnection(ctx, id))
+			}
+		}))
+	t.Cleanup(func() { _ = h.env.DB.Callback().Update().Remove("test:remove-first") })
+
+	require.ErrorIs(t, h.host.Suspend(ctx, id, bridge.SuspendReasonCredentials),
+		bridge.ErrConnectionRemoved)
+	require.Equal(t, bridge.SuspendReasonRemoved, h.conn(id).SuspendReason)
+	require.NoError(t, h.run(bridge.TeardownArgs{Connection: id}))
+	_, err := h.env.Store.GetConnection(ctx, id)
+	require.ErrorIs(t, err, bridge.ErrConnectionNotFound)
+}

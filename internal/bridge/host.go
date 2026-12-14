@@ -214,33 +214,52 @@ func (h *Host) Suspend(ctx context.Context, id ConnectionID, reason string) erro
 }
 
 func (h *Host) suspend(ctx context.Context, id ConnectionID, reason, remedy string) error {
-	conn, err := h.deps.Store.GetConnection(ctx, id)
-	if err != nil {
-		return err
-	}
-	if removed(conn) {
-		return ErrConnectionRemoved
-	}
-	return h.deps.Store.SetSuspendedWithRemedy(ctx, id, true, reason, remedy)
+	return h.setSuspended(ctx, h.deps.DB, id, true, reason, remedy)
 }
 
-// Resume lifts a suspension. A connection whose last content pass is older
-// than a week gets a full crawl: its cursor may have aged out.
+// setSuspended suspends or resumes the connection, unless it is being torn
+// down: the update is conditional, so a removal that commits after the
+// caller read the row is never overwritten.
+func (h *Host) setSuspended(
+	ctx context.Context, db *gorm.DB, id ConnectionID, suspended bool, reason, remedy string,
+) error {
+	res := db.WithContext(ctx).Model(&Connection{}).
+		Where("id = ? AND NOT (suspended AND suspend_reason = ?)", id, SuspendReasonRemoved).
+		Updates(map[string]any{
+			"suspended": suspended, "suspend_reason": reason, "suspend_remedy": remedy,
+		})
+	if res.Error != nil {
+		return fmt.Errorf("set suspended: %w", res.Error)
+	}
+	if res.RowsAffected > 0 {
+		return nil
+	}
+	if _, err := h.deps.Store.WithTx(db).GetConnection(ctx, id); err != nil {
+		return err
+	}
+	return ErrConnectionRemoved
+}
+
+// Resume lifts a suspension and inserts an access sync, which picks up what
+// changed meanwhile. A connection whose last content pass is older than a
+// week also gets a full crawl: its cursor may have aged out.
 func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
 	conn, err := h.deps.Store.GetConnection(ctx, id)
 	if err != nil {
 		return err
 	}
-	if removed(conn) {
-		return ErrConnectionRemoved
-	}
 	return h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := h.deps.Store.WithTx(tx).SetSuspended(ctx, id, false, ""); err != nil {
+		if err := h.setSuspended(ctx, tx, id, false, "", ""); err != nil {
+			return err
+		}
+		if !conn.Enabled || !conn.Suspended {
+			return nil
+		}
+		if _, err := h.queue.InsertTx(ctx, tx, AccessArgs{Connection: id}, nil); err != nil {
 			return err
 		}
 		last := latest(conn.LastCrawlAt, conn.LastFullAt)
-		if !conn.Enabled || !conn.Suspended ||
-			(last != nil && h.now().Sub(*last) < longSuspension) {
+		if last != nil && h.now().Sub(*last) < longSuspension {
 			return nil
 		}
 		_, err := h.queue.InsertTx(ctx, tx, FullArgs{Connection: id}, nil)
