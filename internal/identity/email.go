@@ -9,10 +9,14 @@ import (
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 const (
@@ -26,18 +30,48 @@ const (
 	mintAttempts = 5
 )
 
-// EmailResolver resolves a work email to the habitat identity provisioned
-// for it, minting one on first sight (see
-// emaildomain.Store.CreateDomainMapping). Minting only reserves a DID and
-// records the email->DID mapping; it does NOT add the identity to the org.
-// That only happens once the user actually completes sign-in with that
-// email (see login.Router.Exchange) — otherwise resolving a mistyped or
-// unowned email (e.g. while an OAuth client is merely rendering a login
-// screen) would silently enroll a ghost member.
+// personalDomains are the public email providers whose addresses get an
+// identity of their own, belonging to no org, mapped to the label their
+// handles are minted under: alice@gmail.com is "alice-gmail.<memberDomain>".
+// Only providers whose addresses sign in with Google belong here (see
+// emaildomain.Store.GetLoginMethod).
+var personalDomains = map[string]string{
+	"gmail.com": "gmail",
+}
+
+// SpaceCreator creates spaces; spacepolicy.Lifecycle is the one pear uses.
+type SpaceCreator interface {
+	Create(
+		ctx context.Context,
+		authority syntax.DID,
+		spaceType syntax.NSID,
+		skey habitat_syntax.SpaceKey,
+		policy spaces.Policy,
+	) (habitat_syntax.SpaceURI, error)
+}
+
+// EmailResolver resolves an email to the habitat identity provisioned for it,
+// minting one on first sight. Every email it knows how to sign in has an
+// identity as far as anyone asking can tell: one at a domain mapped to an org
+// (see emaildomain.Store.CreateDomainMapping), or at one of personalDomains.
+// That lets a group invite someone before they have ever signed in: the invite
+// waits in the inbox minted with their identity.
+//
+// Minting only reserves a DID, records the email->DID mapping and creates the
+// identity's inbox; it does NOT add the identity to an org. That only happens
+// once the user actually completes sign-in with that email (see
+// login.Router.Exchange) — otherwise resolving a mistyped or unowned email
+// (e.g. while an OAuth client is merely rendering a login screen) would
+// silently enroll a ghost member.
 type EmailResolver struct {
 	db         *gorm.DB
 	emailStore *emaildomain.Store
 	hive       hive.Hive
+	// Spaces, if set, returns the SpaceCreator that creates a minted
+	// identity's inbox on tx, the transaction minting it. Without it no
+	// inbox is created, and the identity can't be invited until its owner's
+	// first sign-in creates one.
+	Spaces func(tx *gorm.DB) SpaceCreator
 }
 
 func NewEmailResolver(
@@ -49,10 +83,10 @@ func NewEmailResolver(
 }
 
 // ResolveEmailIdentity returns the identity provisioned for email, minting
-// one if email's domain is mapped to an org and email hasn't been seen
-// before. It returns identity.ErrDIDNotFound if the domain isn't mapped.
-// Minting alone does not add the identity to the org; see EmailResolver's
-// doc comment.
+// one if email hasn't been seen before and is at a domain mapped to an org or
+// a personal one. It returns identity.ErrDIDNotFound for any other email.
+// Minting alone does not add the identity to an org; see EmailResolver's doc
+// comment.
 func (r *EmailResolver) ResolveEmailIdentity(
 	ctx context.Context,
 	email emaildomain.Email,
@@ -60,28 +94,21 @@ func (r *EmailResolver) ResolveEmailIdentity(
 	if ident, ok, err := r.lookupProvisioned(ctx, email); err != nil || ok {
 		return ident, err
 	}
-	orgDID, _, ok, err := r.emailStore.LookupDomain(ctx, email.Domain())
+	orgDID, label, err := r.namespace(ctx, email.Domain())
 	if err != nil {
-		return nil, fmt.Errorf("lookup email domain: %w", err)
+		return nil, err
 	}
-	if !ok {
-		return nil, identity.ErrDIDNotFound
-	}
-	orgIdent, err := r.hive.LookupDID(ctx, orgDID)
-	if err != nil {
-		return nil, fmt.Errorf("lookup org identity: %w", err)
-	}
-	// Org handles are a single label minted as "<label>.<memberDomain>";
-	// members are minted beside it, e.g. "alice-acme.<memberDomain>".
-	orgLabel, _, _ := strings.Cut(orgIdent.Handle.String(), ".")
 
 	var minted *identity.Identity
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		ident, err := mintMemberIdentity(ctx, r.hive.WithTx(tx), email, orgLabel)
+		ident, err := mintMemberIdentity(ctx, r.hive.WithTx(tx), email, label)
 		if err != nil {
 			return err
 		}
 		if err := r.emailStore.WithTx(tx).Provision(ctx, email, orgDID, ident.DID); err != nil {
+			return err
+		}
+		if err := r.createInbox(ctx, tx, ident.DID); err != nil {
 			return err
 		}
 		minted = ident
@@ -103,6 +130,50 @@ func (r *EmailResolver) ResolveEmailIdentity(
 		return nil, fmt.Errorf("provision %s: %w", email, err)
 	}
 	return minted, nil
+}
+
+// namespace returns the org an email at domain joins by signing in, and the
+// label its handle is minted under. A personal domain has no org. It returns
+// identity.ErrDIDNotFound for a domain whose emails get no identity.
+func (r *EmailResolver) namespace(
+	ctx context.Context,
+	domain string,
+) (syntax.DID, string, error) {
+	orgDID, _, ok, err := r.emailStore.LookupDomain(ctx, domain)
+	if err != nil {
+		return "", "", fmt.Errorf("lookup email domain: %w", err)
+	}
+	if !ok {
+		label, ok := personalDomains[domain]
+		if !ok {
+			return "", "", identity.ErrDIDNotFound
+		}
+		return "", label, nil
+	}
+	orgIdent, err := r.hive.LookupDID(ctx, orgDID)
+	if err != nil {
+		return "", "", fmt.Errorf("lookup org identity: %w", err)
+	}
+	// Org handles are a single label minted as "<label>.<memberDomain>";
+	// members are minted beside it, e.g. "alice-acme.<memberDomain>".
+	label, _, _ := strings.Cut(orgIdent.Handle.String(), ".")
+	return orgDID, label, nil
+}
+
+// createInbox creates the inbox groups write did's invites into (see
+// atgrp.InboxSpace), on tx so an identity is never minted without one.
+func (r *EmailResolver) createInbox(ctx context.Context, tx *gorm.DB, did syntax.DID) error {
+	if r.Spaces == nil {
+		return nil
+	}
+	_, err := r.Spaces(tx).Create(
+		ctx, did, atgrp.InboxSpaceType, "self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace, PublicWrite: true},
+	)
+	if err != nil {
+		return fmt.Errorf("create inbox: %w", err)
+	}
+	return nil
 }
 
 // lookupProvisioned returns the identity email was already provisioned as,

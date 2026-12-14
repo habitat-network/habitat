@@ -67,6 +67,12 @@ func NewLifecycle(
 	return &Lifecycle{db: db, spaces: store, registry: registry, cleanup: cleanup}
 }
 
+// WithTx returns a copy of the lifecycle whose operations run on tx, so they
+// commit or roll back with it.
+func (l *Lifecycle) WithTx(tx *gorm.DB) *Lifecycle {
+	return &Lifecycle{db: tx, spaces: l.spaces, registry: l.registry, cleanup: l.cleanup}
+}
+
 // Create creates a space owned by authority under policy.
 func (l *Lifecycle) Create(
 	ctx context.Context,
