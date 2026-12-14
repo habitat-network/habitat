@@ -35,14 +35,14 @@ const (
 
 	// accessDeadline and contentDeadline bound one run of a pass. A job's
 	// River timeout is its deadline plus timeoutGrace, so a connector that
-	// honours [Kit.Deadline] returns before River cancels it.
+	// honours [Kit.Deadline] returns before River cancels it. River's
+	// rescuer leaves a running job alone until its timeout has passed, so
+	// a content job running past River's rescue delay of an hour is not
+	// worked twice.
 	accessDeadline  = 30 * time.Minute
 	contentDeadline = 2 * time.Hour
 	hostDeadline    = 5 * time.Minute
 	timeoutGrace    = 5 * time.Minute
-	// rescueAfter is when River may assume a running job's worker died. It
-	// must exceed the longest timeout, or River works a job twice at once.
-	rescueAfter = contentDeadline + timeoutGrace + time.Hour
 
 	// sliceLength is how long one slice of a full crawl runs before the job
 	// goes to the back of bridge_backfill.
@@ -75,14 +75,13 @@ var uniqueStates = []rivertype.JobState{ //nolint:gochecknoglobals // a constant
 }
 
 // QueueOptions are what the bridge needs of pear's [jobs.Queue]: its three
-// queues, the schedule tick, and a rescue delay longer than its jobs run.
+// queues and the schedule tick.
 func QueueOptions() []jobs.Option {
 	return []jobs.Option{
 		jobs.WithQueue(QueueAccess, accessWorkers),
 		jobs.WithQueue(QueueContent, contentWorkers),
 		jobs.WithQueue(QueueBackfill, backfillWorkers),
 		jobs.WithPeriodic(scheduleEvery, func() river.JobArgs { return ScheduleArgs{} }, nil),
-		jobs.WithRescueStuckJobsAfter(rescueAfter),
 	}
 }
 

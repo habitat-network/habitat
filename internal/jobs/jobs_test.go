@@ -198,30 +198,44 @@ func runQueue(t *testing.T, q *Queue) {
 	})
 }
 
-func TestWithRescueStuckJobsAfterSQLite(t *testing.T) {
-	testRescueStuckJobsAfter(t, testutil.NewDB(t))
+func TestRescueHonoursWorkerTimeoutSQLite(t *testing.T) {
+	testRescueHonoursWorkerTimeout(t, testutil.NewDB(t))
 }
 
-func TestWithRescueStuckJobsAfterPostgres(t *testing.T) {
-	testRescueStuckJobsAfter(t, keyvaltest.NewDB(t))
+func TestRescueHonoursWorkerTimeoutPostgres(t *testing.T) {
+	testRescueHonoursWorkerTimeout(t, keyvaltest.NewDB(t))
 }
 
-// testRescueStuckJobsAfter checks that River's rescuer uses the delay
-// WithRescueStuckJobsAfter sets, the largest of several: of two jobs left
-// running by a worker that died, it rescues the one stuck past three hours
-// and leaves the one stuck for two, which River's default of an hour would
-// rescue too.
-func testRescueStuckJobsAfter(t *testing.T, gdb *gorm.DB) {
+// slowArgs is the job of a worker whose Timeout is longer than River's
+// default rescue delay of an hour, as a bridge content job's is.
+type slowArgs struct {
+	Name string `json:"name"`
+}
+
+func (slowArgs) Kind() string { return "jobs_test_slow" }
+
+type slowWorker struct {
+	river.WorkerDefaults[slowArgs]
+}
+
+func (*slowWorker) Work(context.Context, *river.Job[slowArgs]) error { return nil }
+
+func (*slowWorker) Timeout(*river.Job[slowArgs]) time.Duration { return 3 * time.Hour }
+
+// testRescueHonoursWorkerTimeout checks that River's rescuer, at its default
+// delay of an hour, leaves a job still inside its worker's Timeout to that
+// worker and rescues one past it. A queue whose workers run longer than an
+// hour therefore needs no longer rescue delay, which would hold back the
+// rescue of every other job too.
+func testRescueHonoursWorkerTimeout(t *testing.T, gdb *gorm.DB) {
 	ctx := t.Context()
 	require.NoError(t, Migrate(ctx, gdb))
-	worker := &pingWorker{worked: make(chan string, 10)}
-	q, err := New(gdb, WithPollInterval(100*time.Millisecond),
-		WithRescueStuckJobsAfter(3*time.Hour), WithRescueStuckJobsAfter(time.Hour))
+	q, err := New(gdb, WithPollInterval(100*time.Millisecond))
 	require.NoError(t, err)
-	AddWorker(q, worker)
+	AddWorker(q, &slowWorker{})
 
 	stuck := func(name string, since time.Duration) int64 {
-		res, err := q.Insert(ctx, pingArgs{Name: name}, nil)
+		res, err := q.Insert(ctx, slowArgs{Name: name}, nil)
 		require.NoError(t, err)
 		at := time.Now().Add(-since)
 		_, err = q.Client().Driver().GetExecutor().JobUpdateFull(ctx,
@@ -235,8 +249,8 @@ func testRescueStuckJobsAfter(t *testing.T, gdb *gorm.DB) {
 		require.NoError(t, err)
 		return res.Job.ID
 	}
-	long := stuck("stuck four hours", 4*time.Hour)
-	short := stuck("stuck two hours", 2*time.Hour)
+	past := stuck("running four hours", 4*time.Hour)
+	inside := stuck("running two hours", 2*time.Hour)
 	runQueue(t, q)
 
 	// The rescuer runs once its client leads, then every 30 seconds: one run
@@ -245,21 +259,21 @@ func testRescueStuckJobsAfter(t *testing.T, gdb *gorm.DB) {
 	// the test: it keeps the last error to report instead.
 	var lastErr atomic.Pointer[error]
 	rescued := assert.Eventually(t, func() bool {
-		job, err := q.Client().JobGet(ctx, long)
+		job, err := q.Client().JobGet(ctx, past)
 		if err != nil {
 			lastErr.Store(&err)
 			return false
 		}
 		return job.State != rivertype.JobStateRunning
-	}, 20*time.Second, 50*time.Millisecond, "the job stuck past the delay is rescued")
+	}, 20*time.Second, 50*time.Millisecond, "the job past its worker's timeout is rescued")
 	if !rescued {
 		if err := lastErr.Load(); err != nil {
 			t.Fatalf("reading the stuck job: %v", *err)
 		}
 		t.FailNow()
 	}
-	job, err := q.Client().JobGet(ctx, short)
+	job, err := q.Client().JobGet(ctx, inside)
 	require.NoError(t, err)
 	require.Equal(t, rivertype.JobStateRunning, job.State,
-		"a job running for less than the delay is left to its worker")
+		"a job inside its worker's timeout is left to its worker, though past an hour")
 }

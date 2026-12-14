@@ -64,7 +64,6 @@ type config struct {
 	meterProvider  metric.MeterProvider
 	queues         map[string]river.QueueConfig
 	periodicJobs   []*river.PeriodicJob
-	rescueAfter    time.Duration
 }
 
 // Option configures a [Queue].
@@ -125,14 +124,6 @@ func WithPeriodic(every time.Duration, args func() river.JobArgs, opts *river.In
 	}
 }
 
-// WithRescueStuckJobsAfter sets how long a job may run before River assumes
-// its worker died and makes it available again. The default is an hour; a
-// queue whose workers set a longer Timeout must raise it above that, or a
-// job still running is worked a second time.
-func WithRescueStuckJobsAfter(d time.Duration) Option {
-	return func(c *config) { c.rescueAfter = max(c.rescueAfter, d) }
-}
-
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 	cfg := config{
@@ -163,9 +154,8 @@ func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 				MeterProvider:               cfg.meterProvider,
 			}),
 		},
-		Queues:               cfg.queues,
-		PeriodicJobs:         cfg.periodicJobs,
-		RescueStuckJobsAfter: cfg.rescueAfter,
+		Queues:       cfg.queues,
+		PeriodicJobs: cfg.periodicJobs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create river client: %w", err)

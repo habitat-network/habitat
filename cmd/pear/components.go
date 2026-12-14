@@ -233,9 +233,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 	// Durable background jobs, kept in pear's database. Each job's worker is
 	// registered with jobs.AddWorker, once what it uses is built.
-	// The bridge's queues and periodic jobs ride on it. Its rescue delay
-	// (jobs.WithRescueStuckJobsAfter) applies to every job in pear, not only
-	// the bridge's: accepted, as bridge jobs run longer than River's default.
+	// The bridge's queues and periodic jobs ride on it. River's rescue delay
+	// stays at its default: the rescuer leaves a job inside its worker's
+	// Timeout alone, so the bridge's long jobs need no longer delay.
 	jobQueue, err := jobs.New(database, bridge.QueueOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("setup job queue: %w", err)
