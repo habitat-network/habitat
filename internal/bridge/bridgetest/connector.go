@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"golang.org/x/oauth2"
 
 	habitat_api "github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/bridge"
@@ -74,12 +76,14 @@ type fakeConnector struct {
 // readable by nobody. The declared mode has no behaviour yet and mirrors.
 //
 // It has an access sync, a full crawl (and no incremental one: every sync is
-// a full crawl), a prune and an identity watcher. Every pass that writes
-// grants applies all removals before any addition, and a pass that lost more
-// than a tenth of its reads applies removals only and marks its run partial
-// ([bridge.Kit.MarkPartial]). A room whose permissions turn from org-wide to
-// listed members, or back, needs a new space: a whole pass deletes the old one
-// and creates the new, a partial pass only revokes everyone from the old one.
+// a full crawl), a prune, an identity watcher and an account linker, which
+// signs members in through the source's [OAuthServer] ([Source.SetOAuth]).
+// Every pass that writes grants applies all removals before any addition,
+// and a pass that lost more than a tenth of its reads applies removals only
+// and marks its run partial ([bridge.Kit.MarkPartial]). A room whose
+// permissions turn from org-wide to listed members, or back, needs a new
+// space: a whole pass deletes the old one and creates the new, a partial pass
+// only revokes everyone from the old one.
 func NewFakeConnector(src *Source) bridge.Connector { return &fakeConnector{src: src} }
 
 // Source implements [bridge.Connector].
@@ -121,6 +125,27 @@ func (c *fakeConnector) IdentityChanged(
 		return nil
 	}
 	return c.SyncAccess(ctx, k)
+}
+
+// LinkOAuth implements [bridge.AccountLinker] with the source's
+// [OAuthServer].
+func (c *fakeConnector) LinkOAuth(ctx context.Context, env bridge.LinkEnv) (*oauth2.Config, error) {
+	srv, err := c.src.oauthServer()
+	if err != nil {
+		return nil, err
+	}
+	return srv.LinkOAuth(ctx, env)
+}
+
+// Whoami implements [bridge.AccountLinker] with the source's [OAuthServer].
+func (c *fakeConnector) Whoami(
+	ctx context.Context, env bridge.LinkEnv, client *http.Client,
+) (bridge.LinkedAccount, error) {
+	srv, err := c.src.oauthServer()
+	if err != nil {
+		return bridge.LinkedAccount{}, err
+	}
+	return srv.Whoami(ctx, env, client)
 }
 
 // CrawlAll implements [bridge.FullCrawler]. It applies access first, so

@@ -75,6 +75,10 @@ type Host struct {
 	reconcileBudget time.Duration
 	reconcileMu     sync.Mutex
 	reconcileFrom   ConnectionID
+
+	// linking is how members link their source accounts: see
+	// [Host.WithAccountLinking]. Its Flows is nil until then.
+	linking LinkFlowOptions
 }
 
 // HostOption configures a [Host].

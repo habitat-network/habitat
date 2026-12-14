@@ -379,6 +379,59 @@ func (s *LinkStore) Delete(ctx context.Context, group syntax.DID, p Principal) e
 	return nil
 }
 
+// DeleteIfSubject deletes the group's link for p only if it links p to
+// subject, and reports whether it deleted. The check and the delete hold the
+// identity repo's lock in one transaction, so a link another member wrote
+// meanwhile is never deleted.
+func (s *LinkStore) DeleteIfSubject(
+	ctx context.Context, group syntax.DID, p Principal, subject syntax.DID,
+) (bool, error) {
+	p, err := NormalizePrincipal(p)
+	if err != nil {
+		return false, err
+	}
+	space, rkey := atgrp.IdentitySpace(group), LinkKey(p)
+	collection := habitat_syntax.IdentityLinkCollection
+	deleted := false
+	var end func(context.Context, bool)
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		end = s.spaces.DeferNotifications(tx)
+		sp := s.spaces.WithTx(tx)
+		if err := sp.LockRepo(ctx, space, group); err != nil {
+			return err
+		}
+		rec, err := sp.GetRecord(ctx, space, group, collection, rkey)
+		if errors.Is(err, spaces.ErrRecordNotFound) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("get link: %w", err)
+		}
+		value, err := json.Marshal(rec.Value)
+		if err != nil {
+			return fmt.Errorf("encode link record: %w", err)
+		}
+		var link linkRecord
+		if err := json.Unmarshal(value, &link); err != nil {
+			return fmt.Errorf("decode link record: %w", err)
+		}
+		if link.Subject != subject.String() {
+			return nil
+		}
+		if err := sp.DeleteRecord(ctx, space, group, collection, rkey.String()); err != nil {
+			return fmt.Errorf("delete link: %w", err)
+		}
+		deleted = true
+		return nil
+	})
+	if end != nil {
+		end(ctx, err == nil)
+	}
+	if err != nil {
+		return false, err
+	}
+	return deleted, nil
+}
+
 // Lookup returns the index row of the group's link for p, if there is one.
 func (s *LinkStore) Lookup(
 	ctx context.Context, group syntax.DID, p Principal,

@@ -276,11 +276,14 @@ type Settings struct {
 }
 
 // Config returns the connection's settings.
-func (k *Kit) Config() Settings {
+func (k *Kit) Config() Settings { return settingsOf(k.conn) }
+
+// settingsOf returns conn's settings.
+func settingsOf(conn Connection) Settings {
 	return Settings{
-		AccessMode:   k.conn.AccessMode,
-		MirrorPublic: k.conn.MirrorPublic,
-		Raw:          json.RawMessage(k.conn.Config),
+		AccessMode:   conn.AccessMode,
+		MirrorPublic: conn.MirrorPublic,
+		Raw:          json.RawMessage(conn.Config),
 	}
 }
 

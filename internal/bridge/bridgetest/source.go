@@ -69,6 +69,8 @@ type Source struct {
 	failFrac    float64
 	reads       int
 	revoked     bool
+
+	oauth *OAuthServer
 }
 
 // NewSource returns an empty source.
@@ -81,6 +83,27 @@ func NewSource() *Source {
 		failListing: map[string]bool{},
 		failItems:   map[string]bool{},
 	}
+}
+
+// SetOAuth makes members sign in to the source through srv when they link
+// their account: the fake connector's [bridge.AccountLinker] delegates to it.
+func (s *Source) SetOAuth(srv *OAuthServer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.oauth = srv
+}
+
+// ErrNoOAuth is returned for linking an account at a source with no OAuth
+// server: [Source.SetOAuth].
+var ErrNoOAuth = errors.New("fake source: no oauth server to sign in with")
+
+func (s *Source) oauthServer() (*OAuthServer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.oauth == nil {
+		return nil, ErrNoOAuth
+	}
+	return s.oauth, nil
 }
 
 // AddRoom adds a room, or replaces the room with that id. Each member gets
