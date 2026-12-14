@@ -45,23 +45,22 @@ type Host struct {
 }
 
 // NewHost returns a host over deps (env.Deps, or a wrapping of them) that
-// runs connector for its source, with River's tables migrated into env's
-// database. Its clock is a [Clock]; opts come after the clock option.
+// runs connector for its source, on env's queue, whose workers then work
+// with it. An environment has one host. Its clock is a [Clock]; opts come
+// after the clock option.
 func NewHost(
 	t *testing.T, env *Env, deps bridge.Deps, connector bridge.Connector, opts ...bridge.HostOption,
 ) *Host {
 	t.Helper()
-	require.NoError(t, jobs.Migrate(t.Context(), env.DB))
-	queue, err := jobs.New(env.DB,
-		append(bridge.QueueOptions(), jobs.WithPollInterval(100*time.Millisecond))...)
-	require.NoError(t, err)
 	registry := bridge.NewRegistry()
 	registry.Register(connector.Source(), func(bridge.Connection) (bridge.Connector, error) {
 		return connector, nil
 	})
 	clock := NewClock()
-	host := bridge.NewHost(deps, registry, queue,
+	host := bridge.NewHost(deps, registry, env.Queue,
 		append([]bridge.HostOption{bridge.WithClock(clock.Now)}, opts...)...)
-	host.RegisterWorkers()
-	return &Host{Host: host, Queue: queue, Clock: clock}
+	// env.Queue's workers are registered already, and River panics on a
+	// second registration: they work with the host env holds.
+	require.True(t, env.host.CompareAndSwap(nil, host), "an environment has one host")
+	return &Host{Host: host, Queue: env.Queue, Clock: clock}
 }

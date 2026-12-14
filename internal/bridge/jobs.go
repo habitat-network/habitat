@@ -95,16 +95,27 @@ type JobArgs interface {
 }
 
 // RegisterWorkers registers a worker for every bridge job kind on the host's
-// queue. Call it before the queue runs.
+// queue. Call it before the queue runs, and before anything inserts a bridge
+// job: River refuses a job of a kind with no worker.
 func (h *Host) RegisterWorkers() {
-	jobs.AddWorker(h.queue, &worker[ScheduleArgs]{h: h})
-	jobs.AddWorker(h.queue, &worker[AccessArgs]{h: h})
-	jobs.AddWorker(h.queue, &worker[IdentityArgs]{h: h})
-	jobs.AddWorker(h.queue, &worker[CrawlArgs]{h: h})
-	jobs.AddWorker(h.queue, &worker[FullArgs]{h: h})
-	jobs.AddWorker(h.queue, &worker[PruneArgs]{h: h})
-	jobs.AddWorker(h.queue, &worker[WatchdogArgs]{h: h})
-	jobs.AddWorker(h.queue, &worker[TeardownArgs]{h: h})
+	RegisterWorkers(h.queue, func() *Host { return h })
+}
+
+// RegisterWorkers registers a worker for every bridge job kind on q, each
+// working its jobs with the host host returns when a job runs. It is for a
+// queue whose jobs are inserted before the host exists, as an [Observer]'s
+// are: a worker that runs while host returns nil fails its job, and River
+// retries it. Register the workers of a queue once.
+func RegisterWorkers(q *jobs.Queue, host func() *Host) {
+	jobs.AddWorker(q, &worker[ScheduleArgs]{host: host})
+	jobs.AddWorker(q, &worker[AccessArgs]{host: host})
+	jobs.AddWorker(q, &worker[IdentityArgs]{host: host})
+	jobs.AddWorker(q, &worker[CrawlArgs]{host: host})
+	jobs.AddWorker(q, &worker[FullArgs]{host: host})
+	jobs.AddWorker(q, &worker[PruneArgs]{host: host})
+	jobs.AddWorker(q, &worker[WatchdogArgs]{host: host})
+	jobs.AddWorker(q, &worker[TeardownArgs]{host: host})
+	jobs.AddWorker(q, &worker[LinkChangedArgs]{host: host})
 }
 
 // RunNow runs one job's work here and now, as its worker would, and returns
@@ -119,17 +130,24 @@ func (h *Host) RunNow(ctx context.Context, args JobArgs) error {
 
 type worker[T JobArgs] struct {
 	river.WorkerDefaults[T]
-	h *Host
+	host func() *Host
 }
 
+// errNoHost fails a job worked before its queue's host exists.
+var errNoHost = errors.New("bridge: no host works this queue yet")
+
 func (w *worker[T]) Work(ctx context.Context, job *river.Job[T]) error {
-	return job.Args.work(ctx, w.h)
+	h := w.host()
+	if h == nil {
+		return errNoHost
+	}
+	return job.Args.work(ctx, h)
 }
 
 func (w *worker[T]) Timeout(job *river.Job[T]) time.Duration { return job.Args.timeout() }
 
-// connectionJob are the insert options of a job unique per connection (and
-// whatever else its args tag river:"unique").
+// connectionJob are the insert options of a job unique by the args it tags
+// river:"unique": per connection, for every job of a connection.
 func connectionJob(queue string) river.InsertOpts {
 	return river.InsertOpts{
 		Queue:       queue,
@@ -171,6 +189,21 @@ type IdentityArgs struct {
 func (IdentityArgs) Kind() string                 { return "bridge_identity" }
 func (IdentityArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueAccess) }
 func (IdentityArgs) timeout() time.Duration       { return accessDeadline + timeoutGrace }
+
+// LinkChangedArgs tells the bridge that who a group's link for a principal
+// names changed: the link was written to a new subject, or removed. Inserted
+// by the [Observer] in the link write's transaction.
+type LinkChangedArgs struct {
+	Group     syntax.DID `json:"group"     river:"unique"`
+	Principal Principal  `json:"principal" river:"unique"`
+}
+
+func (LinkChangedArgs) Kind() string                 { return "bridge_link_changed" }
+func (LinkChangedArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueAccess) }
+func (LinkChangedArgs) timeout() time.Duration       { return hostDeadline + timeoutGrace }
+
+// work does nothing yet: phase 2 Task 5 tells the watching connections.
+func (LinkChangedArgs) work(context.Context, *Host) error { return nil }
 
 // CrawlArgs runs a connection's incremental crawl.
 type CrawlArgs struct {

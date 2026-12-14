@@ -1,0 +1,167 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
+
+// Observer is the [spaces.WriteObserver] pear installs on its spaces store.
+// It keeps identity_links in step with the link records of every group's
+// identity space, and inserts a bridge_link_changed job for each principal
+// whose link changes, in the write's transaction.
+type Observer struct {
+	queue *jobs.Queue
+}
+
+// NewObserver returns an observer that inserts its jobs on queue, which must
+// have the bridge's workers registered before the first write it observes:
+// River refuses a job of a kind with no worker.
+func NewObserver(queue *jobs.Queue) *Observer {
+	return &Observer{queue: queue}
+}
+
+// ObserveWrites implements [spaces.WriteObserver]. It takes link records
+// only from a group's own identity space, written in the group's own repo,
+// and ignores every other batch: the link records a member, another account
+// or a space hosted elsewhere holds are forgeries the index must never see.
+// A link record it cannot index (malformed, at the wrong key, or with a
+// method other than the three indexed) is logged and treated as absent: the
+// write stands, and drops any row its key had.
+func (o *Observer) ObserveWrites(
+	ctx context.Context,
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	ops []spaces.ObservedOp,
+) error {
+	group := space.SpaceAuthority()
+	if space != atgrp.IdentitySpace(group) || repo != group ||
+		!hasCollection(ops, habitat_syntax.IdentityLinkCollection) {
+		return nil
+	}
+	ok, err := isLocalGroupSpace(ctx, tx, space, group)
+	if err != nil || !ok {
+		return err
+	}
+	for _, op := range ops {
+		if op.Collection != habitat_syntax.IdentityLinkCollection {
+			continue
+		}
+		if err := o.indexLink(ctx, tx, space, group, op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// isLocalGroupSpace reports whether space has a row in this store (so is
+// not a repo of a space hosted elsewhere) and its authority group is a group
+// here, with a members space.
+func isLocalGroupSpace(
+	ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI, group syntax.DID,
+) (bool, error) {
+	st := spaces.NewStore(tx, nil, nil, nil, nil)
+	for _, uri := range []habitat_syntax.SpaceURI{space, atgrp.MembersSpace(group)} {
+		ok, err := st.CheckSpaceExists(ctx, uri)
+		if err != nil {
+			return false, fmt.Errorf("check space %s: %w", uri, err)
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func hasCollection(ops []spaces.ObservedOp, collection syntax.NSID) bool {
+	for _, op := range ops {
+		if op.Collection == collection {
+			return true
+		}
+	}
+	return false
+}
+
+// indexLink applies one link record op to identity_links, and inserts a
+// bridge_link_changed job when who the principal resolves to changed: a row
+// added or removed, or its subject replaced. A re-attestation to the same
+// subject changes nothing a connector resolves, so tells nobody.
+func (o *Observer) indexLink(
+	ctx context.Context,
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	group syntax.DID,
+	op spaces.ObservedOp,
+) error {
+	tx = tx.WithContext(ctx)
+	var old LinkRow
+	err := tx.Where(`"group" = ? AND rkey = ?`, group, op.Rkey).Take(&old).Error
+	found := err == nil
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("read link %s: %w", op.Rkey, err)
+	}
+
+	var row *LinkRow
+	if op.Value != nil {
+		parsed, err := parseLinkRecord(group, op.Rkey, op.Value)
+		if err != nil {
+			logSkippedLink(ctx, space, op.Rkey, err)
+		} else {
+			row = &parsed
+		}
+	}
+
+	switch {
+	case row != nil:
+		err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "group"}, {Name: "rkey"}},
+			UpdateAll: true,
+		}).Create(row).Error
+		if err != nil {
+			return fmt.Errorf("index link %s: %w", op.Rkey, err)
+		}
+		if found && old.DID == row.DID {
+			return nil
+		}
+		return o.linkChanged(ctx, tx, group, row.Principal())
+	case found:
+		if err := tx.Where(`"group" = ? AND rkey = ?`, group, op.Rkey).
+			Delete(&LinkRow{}).Error; err != nil {
+			return fmt.Errorf("unindex link %s: %w", op.Rkey, err)
+		}
+		return o.linkChanged(ctx, tx, group, old.Principal())
+	default:
+		return nil
+	}
+}
+
+func (o *Observer) linkChanged(
+	ctx context.Context,
+	tx *gorm.DB,
+	group syntax.DID,
+	p Principal,
+) error {
+	_, err := o.queue.InsertTx(ctx, tx, LinkChangedArgs{Group: group, Principal: p}, nil)
+	if err != nil {
+		return fmt.Errorf("insert link job: %w", err)
+	}
+	return nil
+}
+
+func logSkippedLink(
+	ctx context.Context, space habitat_syntax.SpaceURI, rkey syntax.RecordKey, err error,
+) {
+	slog.WarnContext(ctx, "bridge: identity link record not indexed",
+		"space", space, "rkey", rkey, "err", err)
+}

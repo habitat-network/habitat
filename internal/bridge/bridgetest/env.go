@@ -25,6 +25,7 @@ import (
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/keyval/keyvaltest"
 	notify_testutil "github.com/habitat-network/habitat/internal/notify/testutil"
 	"github.com/habitat-network/habitat/internal/perms"
@@ -72,6 +73,15 @@ type Env struct {
 	Notifier *notify_testutil.TestNotifier
 	// Deps are the kit's dependencies.
 	Deps bridge.Deps
+	// Queue is the River queue bridge jobs go to, the [bridge.Observer]'s
+	// included. Its workers are registered before the group is made, and work
+	// with the environment's [Host] once [NewHost] made it. It does not run
+	// unless a test runs it.
+	Queue *jobs.Queue
+	// Links writes link records through Spaces, which has the observer.
+	Links *bridge.LinkStore
+	// host is the host Queue's workers work with.
+	host atomic.Pointer[bridge.Host]
 	// MemberManager is memberspace's manager, which Deps.Members wraps.
 	MemberManager *manager.Manager
 
@@ -116,9 +126,19 @@ func NewEnv(t *testing.T) *Env {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = fga.Close() })
 	notifier := &notify_testutil.TestNotifier{}
+	// The queue and its workers exist before the first write: the observer
+	// inserts jobs from the group's own writes, and River refuses a job of a
+	// kind with no worker.
+	require.NoError(t, jobs.Migrate(ctx, db))
+	queue, err := jobs.New(db,
+		append(bridge.QueueOptions(), jobs.WithPollInterval(100*time.Millisecond))...)
+	require.NoError(t, err)
+	var e *Env
+	bridge.RegisterWorkers(queue, func() *bridge.Host { return e.host.Load() })
 	store := spaces_testutil.NewTestStore(t,
 		spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga),
-		spaces_testutil.WithNotifier(notifier))
+		spaces_testutil.WithNotifier(notifier),
+		spaces_testutil.WithWriteObserver(bridge.NewObserver(queue)))
 	hve, err := hive.NewHive("example.com", "pear.example.com", db)
 	require.NoError(t, err)
 	groups := atgrp.NewStore(db, store)
@@ -139,8 +159,10 @@ func NewEnv(t *testing.T) *Env {
 	emails, err := emaildomain.NewStore(db)
 	require.NoError(t, err)
 
-	e := &Env{
+	e = &Env{
 		t:        t,
+		Queue:    queue,
+		Links:    bridge.NewLinkStore(db, store, groups),
 		Notifier: notifier,
 		DB:       db,
 		Spaces:   store,
