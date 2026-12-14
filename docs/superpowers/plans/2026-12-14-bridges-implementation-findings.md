@@ -304,3 +304,78 @@ are built as written below unless changed.
 82. **No test starts the queue with the bridge workers registered**, so
     the periodic schedule tick with an empty registry is untested
     outside CI's integration run.
+
+## Phase 2 plan, checked against phase 1 as built (before execution)
+
+The phase 2 plan was written before phase 1 existed. A scan against the
+real code found 37 places where it assumes something different; the
+plan-level issues are below. Items marked **decision** need the user.
+
+83. A River job cannot be inserted before its worker is registered. Task 
+    3 inserts `bridge_link_changed`, but its worker arrives only in Task 5, 
+    so Task 3 must register a stub.
+84. `spaces.Store.WithTx` copies fields one by one. Unless the new 
+    observer field is copied too, every membership write (all of which go 
+    through `atgrp`'s transaction-scoped store) is invisible to the observer. 
+    The plan does not mention this.
+85. The observer's rule (type, key `self`, writer = authority, 
+    collection) also accepts a user's own `network.habitat.identity/self`. It 
+    must also check that the authority is a group. The plan's own test 
+    expects that check.
+86. `ObservedOp` uses `MarshaledRecord`, which cannot be nil and cannot 
+    be read as JSON outside `spaces`. It should carry JSON.
+87. Link-changed jobs are unique by args, so two changes to the same 
+    principal before the job runs make one job, not the two the test expects.
+88. Repo import and repo clear go through the observed write path, 
+    contrary to Open Question 7, so importing a members space fires a join 
+    job per member. Reserving the link collection also makes `ImportRepo` 
+    refuse a group's identity repo, so migrating a group that has links 
+    fails. When `Rebuild` runs is still undecided.
+89. Task 4 deletes `NewEmailDomainResolver`, which pear's wiring still 
+    uses until Task 10. The deletion belongs in Task 10.
+90. The resolver's mint fallback calls `ResolveEmailIdentity`, which 
+    returns an identity already provisioned under another org. Without an 
+    extra check this links another org's account, breaking the "no cross-org 
+    minting" constraint.
+91. Nothing gives the Host a `LinkStore`, which Tasks 5 and 6 both need. 
+    Add it to `Deps`.
+92. The bridgetest Env must own the job queue and observer, because group 
+    setup writes memberships before any host exists. Today the host builds 
+    its own queue.
+93. The conformance suite has no way to run queued jobs. It needs a drain 
+    helper that also deletes the rows; otherwise later identical jobs are 
+    swallowed. Its people do not include Eve.
+94. keyval has no test clock. Link-flow expiry must be checked against 
+    the host clock.
+95. **Design deviation:** the design says `oauth` links come from 
+    connecting an account through `mcpgateway`. The plan builds a separate 
+    per-connection sign-in flow. Needs the user's decision.
+96. New member methods reach existing groups only through a new Go 
+    migration. The plan implies `GrantBuiltinMethods` alone does it.
+97. The kit refuses changes between `org.atgrp.policy` and other policy 
+    kinds (phase 3), so Task 8's test that switches a space to memberspace 
+    cannot pass as written.
+98. Task 8's scope check ignores that `ReadAccess` takes a context and 
+    returns an error. A group session is recognised by `Reader == group`, not 
+    by a missing field.
+99. Task 8's handler needs `App.BridgeDiscovery`, which only Task 10 
+    creates. The pearserver test server has no bridge host at all, so Tasks 7 
+    and 8 must add one.
+100. Credential verification does not require `iat`, so a bridge 
+    credential with no `iat` would escape the new lifetime check.
+101. A leave job that runs after the member has already rejoined revokes 
+    grants a connector made after the rejoin. The plan's "re-admit" subtest 
+    hides this; the worker should re-check membership or the design should 
+    accept it.
+102. The resolver writes a `domain` link for every newly resolved email, 
+    one repo write plus one job each, serialised on the group's identity 
+    repo. The first access sync of a large workspace does thousands of these.
+103. Global Constraints say River tests need Postgres. River runs on 
+    SQLite, and bridgetest already switches dialect, so the constraint is 
+    wrong.
+104. Phase 1 Tasks 13 and 14 (in flight) edit the same kit and bridgetest 
+    files as phase 2 Tasks 5 and 8. Phase 2 must wait for them.
+105. Task 5 asks for the fake connector to become an identity watcher. It 
+    already is one.
+106. `listAccountLinks` returns a `connection` that link rows do not 
+    store.
