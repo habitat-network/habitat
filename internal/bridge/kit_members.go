@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -252,11 +253,12 @@ func (k *Kit) currentMembers(
 
 // RevokeMemberGrants removes every grant the connections of group made to
 // member: their member list entries and their connection roles, with the
-// ledger rows. The host calls it when someone leaves the group, so that
-// rejoining grants nothing until a connector grants again. It works for
-// someone who is no longer in the group, and is idempotent. It needs no
-// fence: it is the host's. Each grant is revoked in its own transaction, the
-// access first and its row with it, so a failure leaves rows for a retry.
+// ledger rows. It works for someone who is no longer in the group, and is
+// idempotent. It needs no fence: it is the host's. Each grant is revoked in
+// its own transaction, the access first and its row with it, so a failure
+// leaves rows for a retry. The host itself calls
+// [Store.RevokeFormerMemberGrants], which keeps what a member who rejoined
+// was granted since.
 //
 // Lock order: every path that changes a grant's access takes the
 // bridge_grants rows it changes (locking or deleting them) before the
@@ -266,11 +268,36 @@ func (k *Kit) currentMembers(
 // likewise.
 // A path that took the group or repo lock first could deadlock with it.
 func (s *Store) RevokeMemberGrants(ctx context.Context, deps Deps, group, member syntax.DID) error {
+	return s.revokeMemberGrants(ctx, deps, group, member, false)
+}
+
+// RevokeFormerMemberGrants removes the grants the connections of group made
+// to member under a membership member does not hold now, as
+// [Store.RevokeMemberGrants] does: every grant of someone who is not in the
+// group, and, for someone who left and rejoined, those made before they
+// rejoined. The host calls it when someone leaves the group, so that
+// rejoining grants nothing until a connector grants again. Whether a grant
+// was made under the current membership is read in the grant's own
+// transaction, after its row is locked, so a revocation that runs late
+// (after the member rejoined and a connector granted again) never undoes the
+// new grant: a member grant carries the membership it was made under, and a
+// role grant is current when the member's membership holds the role, since
+// leaving drops the membership and the roles in it.
+func (s *Store) RevokeFormerMemberGrants(
+	ctx context.Context, deps Deps, group, member syntax.DID,
+) error {
+	return s.revokeMemberGrants(ctx, deps, group, member, true)
+}
+
+func (s *Store) revokeMemberGrants(
+	ctx context.Context, deps Deps, group, member syntax.DID, keepCurrent bool,
+) error {
 	grants, err := s.GrantsForMember(ctx, group, member)
 	if err != nil {
 		return err
 	}
 	for _, g := range grants {
+		revoked := false
 		// The member list record memberspace publishes is announced only once
 		// the revocation commits.
 		err := deps.transact(ctx, func(tx *gorm.DB) error {
@@ -283,6 +310,17 @@ func (s *Store) RevokeMemberGrants(ctx context.Context, deps Deps, group, member
 				return nil // revoked meanwhile
 			} else if err != nil {
 				return err
+			}
+			if keepCurrent {
+				current, err := grantedUnderCurrentMembership(
+					ctx,
+					deps.Groups.WithTx(tx),
+					group,
+					row,
+				)
+				if err != nil || current {
+					return err
+				}
 			}
 			switch row.Kind {
 			case GrantKindMember:
@@ -299,13 +337,61 @@ func (s *Store) RevokeMemberGrants(ctx context.Context, deps Deps, group, member
 			if err != nil {
 				return err
 			}
+			revoked = true
 			return tx.Where("connection = ? AND target = ? AND member = ?",
 				row.Connection, row.Target, row.Member).Delete(&Grant{}).Error
 		})
 		if err != nil {
 			return fmt.Errorf("revoke %s grant on %s: %w", g.Kind, g.Target, err)
 		}
-		deps.grantRevoked(ctx, g)
+		if revoked {
+			deps.grantRevoked(ctx, g)
+		}
 	}
 	return nil
+}
+
+// hasFormerGrants reports whether connections of group hold a grant to
+// member made under a membership member does not hold now: one
+// [Store.RevokeFormerMemberGrants] would revoke.
+func (s *Store) hasFormerGrants(
+	ctx context.Context, groups *atgrp.Store, group, member syntax.DID,
+) (bool, error) {
+	grants, err := s.GrantsForMember(ctx, group, member)
+	if err != nil {
+		return false, err
+	}
+	for _, g := range grants {
+		current, err := grantedUnderCurrentMembership(ctx, groups, group, g)
+		if err != nil {
+			return false, err
+		}
+		if !current {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// grantedUnderCurrentMembership reports whether g was made under the
+// membership its member holds now in group, its connection's group: a member grant
+// stamped with that membership, or a role grant whose role that membership
+// holds. Someone who is not a member holds no current grant.
+func grantedUnderCurrentMembership(
+	ctx context.Context, groups *atgrp.Store, group syntax.DID, g Grant,
+) (bool, error) {
+	m, err := groups.GetMembership(ctx, group, g.Member)
+	if errors.Is(err, spaces.ErrRecordNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("read membership: %w", err)
+	}
+	switch g.Kind {
+	case GrantKindMember:
+		return g.Membership != "" && g.Membership == m.CreatedAt, nil
+	case GrantKindRole:
+		return slices.Contains(m.Roles, g.Target), nil
+	default:
+		return false, nil
+	}
 }

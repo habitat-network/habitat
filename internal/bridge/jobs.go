@@ -117,6 +117,7 @@ func RegisterWorkers(q *jobs.Queue, host func() *Host) {
 	jobs.AddWorker(q, &worker[WatchdogArgs]{host: host})
 	jobs.AddWorker(q, &worker[TeardownArgs]{host: host})
 	jobs.AddWorker(q, &worker[LinkChangedArgs]{host: host})
+	jobs.AddWorker(q, &worker[MemberChangedArgs]{host: host})
 }
 
 // RunNow runs one job's work here and now, as its worker would, and returns
@@ -190,21 +191,6 @@ type IdentityArgs struct {
 func (IdentityArgs) Kind() string                 { return "bridge_identity" }
 func (IdentityArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueAccess) }
 func (IdentityArgs) timeout() time.Duration       { return accessDeadline + timeoutGrace }
-
-// LinkChangedArgs tells the bridge that who a group's link for a principal
-// names changed: the link was written to a new subject, or removed. Inserted
-// by the [Observer] in the link write's transaction.
-type LinkChangedArgs struct {
-	Group     syntax.DID `json:"group"     river:"unique"`
-	Principal Principal  `json:"principal" river:"unique"`
-}
-
-func (LinkChangedArgs) Kind() string                 { return "bridge_link_changed" }
-func (LinkChangedArgs) InsertOpts() river.InsertOpts { return connectionJob(QueueAccess) }
-func (LinkChangedArgs) timeout() time.Duration       { return hostDeadline + timeoutGrace }
-
-// work does nothing yet: phase 2 Task 5 tells the watching connections.
-func (LinkChangedArgs) work(context.Context, *Host) error { return nil }
 
 // CrawlArgs runs a connection's incremental crawl.
 type CrawlArgs struct {
@@ -477,13 +463,30 @@ func (a IdentityArgs) work(ctx context.Context, h *Host) error {
 			if len(tags) == 0 {
 				return nil // unwatched since the job was inserted
 			}
-			member, resolved, err := r.kit.Identity().Resolve(ctx, a.Principal)
+			before, err := r.identityView(ctx, a.Principal)
 			if err != nil {
 				return err
 			}
-			return watcher.IdentityChanged(ctx, r.kit, IdentityChange{
-				Principal: a.Principal, Tags: tags, Member: member.DID(), Resolved: resolved,
+			err = watcher.IdentityChanged(ctx, r.kit, IdentityChange{
+				Principal: a.Principal,
+				Tags:      tags,
+				Member:    before.member,
+				Resolved:  before.resolved,
 			})
+			if err != nil {
+				return err
+			}
+			// A change that committed while this job ran found it running,
+			// and River's unique key skipped its job as a duplicate: run
+			// again for it.
+			after, err := r.identityView(ctx, a.Principal)
+			if err != nil {
+				return err
+			}
+			if after != before {
+				return river.JobSnooze(0)
+			}
+			return nil
 		},
 	})
 }
@@ -1022,7 +1025,9 @@ func (h *Host) revokeFormerMembers(ctx context.Context, group syntax.DID) error 
 		if _, member := members[did]; member {
 			continue
 		}
-		if err := h.deps.Store.RevokeMemberGrants(ctx, h.deps, group, did); err != nil {
+		// Former only: they may have rejoined, and been granted again, since
+		// their membership was read.
+		if err := h.deps.Store.RevokeFormerMemberGrants(ctx, h.deps, group, did); err != nil {
 			errs = append(errs, err)
 		}
 	}

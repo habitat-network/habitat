@@ -294,6 +294,18 @@ func (h *heldNotifier) NotifySpaceDeleted(_ context.Context, space habitat_synta
 	})
 }
 
+// LockRepo takes, in the transaction the store is bound to by
+// [Store.WithTx], the lock every batch applied to repo in space holds: until
+// that transaction ends, no write to the repo commits, and none is in
+// flight. A caller that reads the repo's records and writes what it derives
+// from them in one transaction takes it first, so no write lands between its
+// read and its commit. It is a no-op outside Postgres.
+func (s *Store) LockRepo(
+	ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID,
+) error {
+	return lockRepo(s.db.WithContext(ctx), space, repo)
+}
+
 // lockRepo acquires the per-repo advisory lock applyWrites holds for a whole
 // write, so a read inside the same transaction cannot race a
 // concurrent writer: it blocks until an in-flight write finishes and holds the

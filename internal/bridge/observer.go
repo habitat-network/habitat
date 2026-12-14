@@ -19,7 +19,8 @@ import (
 // Observer is the [spaces.WriteObserver] pear installs on its spaces store.
 // It keeps identity_links in step with the link records of every group's
 // identity space, and inserts a bridge_link_changed job for each principal
-// whose link changes, in the write's transaction.
+// whose link changes, and a bridge_member_changed job for each membership a
+// group creates or deletes, in the write's transaction.
 type Observer struct {
 	queue *jobs.Queue
 }
@@ -38,6 +39,10 @@ func NewObserver(queue *jobs.Queue) *Observer {
 // A link record it cannot index (malformed, at the wrong key, or with a
 // method other than the three indexed) is logged and treated as absent: the
 // write stands, and drops any row its key had.
+//
+// Memberships are taken likewise only from a group's own members space,
+// written in the group's own repo: a membership record anywhere else names
+// no member of any group here.
 func (o *Observer) ObserveWrites(
 	ctx context.Context,
 	tx *gorm.DB,
@@ -45,6 +50,9 @@ func (o *Observer) ObserveWrites(
 	repo syntax.DID,
 	ops []spaces.ObservedOp,
 ) error {
+	if space == atgrp.MembersSpace(repo) {
+		return o.observeMemberships(ctx, tx, space, repo, ops)
+	}
 	group := space.SpaceAuthority()
 	if space != atgrp.IdentitySpace(group) || repo != group ||
 		!hasCollection(ops, habitat_syntax.IdentityLinkCollection) {
@@ -60,6 +68,55 @@ func (o *Observer) ObserveWrites(
 		}
 		if err := o.indexLink(ctx, tx, space, group, op); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// membershipCollection is the collection of a group's membership records.
+const membershipCollection = syntax.NSID(atgrp.MembershipCollection)
+
+// observeMemberships inserts a bridge_member_changed job for each membership
+// of group created or deleted in a batch written in its members space. A
+// membership's key is its member's DID. An update (a role change) changes
+// nobody's membership, and tells nobody. Importing or clearing the members
+// space is a batch like any other: it inserts one job per membership.
+func (o *Observer) observeMemberships(
+	ctx context.Context,
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+	group syntax.DID,
+	ops []spaces.ObservedOp,
+) error {
+	if !hasCollection(ops, membershipCollection) {
+		return nil
+	}
+	ok, err := isLocalGroupSpace(ctx, tx, space, group)
+	if err != nil || !ok {
+		return err
+	}
+	for _, op := range ops {
+		if op.Collection != membershipCollection {
+			continue
+		}
+		var joined bool
+		switch {
+		case op.Prev == nil && op.Value != nil:
+			joined = true
+		case op.Prev != nil && op.Value == nil:
+			joined = false
+		default:
+			continue
+		}
+		member, err := syntax.ParseDID(op.Rkey.String())
+		if err != nil {
+			slog.WarnContext(ctx, "bridge: membership key is not a DID",
+				"space", space, "rkey", op.Rkey)
+			continue
+		}
+		args := MemberChangedArgs{Group: group, Member: member, Joined: joined}
+		if _, err := o.queue.InsertTx(ctx, tx, args, nil); err != nil {
+			return fmt.Errorf("insert member job: %w", err)
 		}
 	}
 	return nil

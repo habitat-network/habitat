@@ -66,7 +66,11 @@ type Deps struct {
 	// cmd/pear/migrations, so bridge -> manager -> perms would be a cycle.
 	Members  func(tx *gorm.DB) MemberLists
 	Resolver Resolver
-	Blobs    spaces.BlobStore
+	// Links reads the group's identity links: the host tells the connectors
+	// watching a member's linked principals when the member joins or leaves.
+	// Nil tells them nothing on a membership change; a leave still revokes.
+	Links *LinkStore
+	Blobs spaces.BlobStore
 	// SecretKey encrypts connection credentials at rest with
 	// [encrypt.EncryptCBOR]: 32 bytes, pear's credential key.
 	SecretKey []byte

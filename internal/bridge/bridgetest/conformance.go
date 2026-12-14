@@ -117,11 +117,19 @@ func Subtests() []Subtest {
 		{"OrgModeEveryAccountReads", orgModeEveryAccountReads},
 		{"TeardownLeavesNothing", teardownLeavesNothing},
 		{"UnreadableScopeIsSkipped", unreadableScopeIsSkipped},
+		{"LinkGrantsWithoutSync", linkGrantsWithoutSync},
+		{"UnlinkRevokesWithoutSync", unlinkRevokesWithoutSync},
+		{"JoinGrantsWithoutSync", joinGrantsWithoutSync},
+		{"LeaveRevokesImmediately", leaveRevokesImmediately},
 	}
 }
 
 // maxSlices bounds how many slices a full crawl may take in the suite.
 const maxSlices = 100
+
+// maxDrainRounds bounds how many times [Suite.Drain] lists the queue, and
+// how many times it runs one job that asks to run again at once.
+const maxDrainRounds = 50
 
 // Suite is one subtest's world: an [Env], a host running the harness's
 // connector over it, a recorder of the kit's effects and a cutter of its
@@ -183,6 +191,67 @@ func (s *Suite) run(args bridge.JobArgs) error {
 
 // Access runs the connection's access sync.
 func (s *Suite) Access() error { return s.run(bridge.AccessArgs{Connection: s.Conn.ID}) }
+
+// drainable decodes the args of the job kinds [Suite.Drain] runs.
+var drainable = map[string]func(raw []byte) (bridge.JobArgs, error){ //nolint:gochecknoglobals // a constant table
+	bridge.LinkChangedArgs{}.Kind():   decodeArgs[bridge.LinkChangedArgs],
+	bridge.MemberChangedArgs{}.Kind(): decodeArgs[bridge.MemberChangedArgs],
+	bridge.IdentityArgs{}.Kind():      decodeArgs[bridge.IdentityArgs],
+	bridge.AccessArgs{}.Kind():        decodeArgs[bridge.AccessArgs],
+}
+
+func decodeArgs[T bridge.JobArgs](raw []byte) (bridge.JobArgs, error) {
+	var args T
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, err
+	}
+	return args, nil
+}
+
+// Drain runs every queued job of kinds, as River would, and deletes each one
+// once it has run, so a later job with the same args is not skipped as a
+// duplicate of it; then it runs the jobs those inserted, until none of kinds
+// is left. A job that asks to run again at once (a zero snooze) is run
+// again. Jobs of other kinds are left queued. Kinds are among those of
+// [bridge.LinkChangedArgs], [bridge.MemberChangedArgs], [bridge.IdentityArgs]
+// and [bridge.AccessArgs].
+func (s *Suite) Drain(kinds ...string) {
+	s.TB.Helper()
+	ctx := s.TB.Context()
+	for _, kind := range kinds {
+		require.Contains(s.TB, drainable, kind, "Drain does not run %s jobs", kind)
+	}
+	client := s.Host.Queue.Client()
+	for range maxDrainRounds {
+		res, err := client.JobList(ctx, river.NewJobListParams().Kinds(kinds...).First(1000))
+		require.NoError(s.TB, err)
+		if len(res.Jobs) == 0 {
+			return
+		}
+		for _, job := range res.Jobs {
+			args, err := drainable[job.Kind](job.EncodedArgs)
+			require.NoError(s.TB, err)
+			s.runToEnd(args)
+			_, err = client.JobDelete(ctx, job.ID)
+			require.NoError(s.TB, err)
+		}
+	}
+	require.FailNow(s.TB, "the queue did not drain", "after %d rounds", maxDrainRounds)
+}
+
+// runToEnd runs a job, again while it asks to run again at once.
+func (s *Suite) runToEnd(args bridge.JobArgs) {
+	s.TB.Helper()
+	for range maxDrainRounds {
+		err := s.run(args)
+		var snooze *river.JobSnoozeError
+		if !errors.As(err, &snooze) || snooze.Duration > 0 {
+			require.NoError(s.TB, err, "%s job %+v", args.Kind(), args)
+			return
+		}
+	}
+	require.FailNow(s.TB, "a job kept asking to run again", "%s %+v", args.Kind(), args)
+}
 
 // Full runs the connection's full crawl to its end: while a slice ends with
 // a zero snooze, it runs the next one.
@@ -850,4 +919,108 @@ func unreadableScopeIsSkipped(s *Suite) {
 		require.False(s.TB, e.Kind == EventRecordDelete && isContent(e.Collection),
 			"an unreadable scope is an outage, not a deletion: %s", e)
 	}
+}
+
+// requireWatcher skips the subtest for a connector that does not watch
+// identities: nothing tells it of a link or a membership but its next sync.
+func (s *Suite) requireWatcher() {
+	s.TB.Helper()
+	if _, ok := s.H.Connector().(bridge.IdentityWatcher); !ok {
+		s.TB.Skip("the connector is not a bridge.IdentityWatcher")
+	}
+}
+
+// identityKinds are the jobs that carry a link or membership change to a
+// connector, without an access sync or a crawl.
+func identityKinds() []string {
+	return []string{
+		bridge.LinkChangedArgs{}.Kind(),
+		bridge.MemberChangedArgs{}.Kind(),
+		bridge.IdentityArgs{}.Kind(),
+	}
+}
+
+// linkEve puts Eve, a member whose email nothing resolves, on a scope,
+// syncs, then has the group link her email to her, and drains the jobs that
+// carry the link to the connector.
+func linkEve(s *Suite) {
+	s.TB.Helper()
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Eve))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	s.Drain(identityKinds()...)
+	require.False(s.TB, s.Reads(env.Eve, "s"), "before her email is linked")
+
+	require.NoError(s.TB, env.Links.Put(s.TB.Context(), bridge.Link{
+		Group:     env.Group,
+		Principal: bridge.Principal{Kind: bridge.PrincipalEmail, Value: email(env.Eve)},
+		Subject:   env.Eve.DID,
+		Method:    bridge.MethodOIDC,
+		Issuer:    "https://accounts.google.com",
+		At:        time.Now(),
+	}))
+	s.Drain(identityKinds()...)
+}
+
+func linkGrantsWithoutSync(s *Suite) {
+	s.requireWatcher()
+	linkEve(s)
+	require.True(s.TB, s.Reads(s.Env.Eve, "s"),
+		"a link to a member grants without waiting for a sync")
+}
+
+func unlinkRevokesWithoutSync(s *Suite) {
+	s.requireWatcher()
+	env := s.Env
+	linkEve(s)
+	require.True(s.TB, s.Reads(env.Eve, "s"))
+
+	require.NoError(s.TB, env.Links.Delete(s.TB.Context(), env.Group,
+		bridge.Principal{Kind: bridge.PrincipalEmail, Value: email(env.Eve)}))
+	s.Drain(identityKinds()...)
+	require.False(s.TB, s.Reads(env.Eve, "s"),
+		"removing the link revokes without waiting for a sync")
+}
+
+func joinGrantsWithoutSync(s *Suite) {
+	s.requireWatcher()
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Dee))
+	s.H.AddItem("s", "i")
+	s.RequireSync()
+	// The sync linked Dee's email by its domain: that link's job runs now,
+	// so only her joining is left to tell the connector.
+	s.Drain(identityKinds()...)
+	require.False(s.TB, s.Reads(env.Dee, "s"), "before Dee joins")
+
+	env.AddMember(env.Dee.DID)
+	s.Drain(identityKinds()...)
+	require.True(s.TB, s.Reads(env.Dee, "s"),
+		"joining grants without waiting for a sync")
+}
+
+func leaveRevokesImmediately(s *Suite) {
+	s.requireWatcher()
+	env, ctx := s.Env, s.TB.Context()
+	memberChanged := bridge.MemberChangedArgs{}.Kind()
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana), email(env.Bo))
+	s.RequireSync()
+	require.True(s.TB, s.Reads(env.Ana, "s"))
+
+	require.NoError(s.TB, env.Groups.DeleteMembership(ctx, env.Group, env.Ana.DID))
+	s.Drain(memberChanged)
+	grants, err := env.Store.GrantsForMember(ctx, env.Group, env.Ana.DID)
+	require.NoError(s.TB, err)
+	require.Empty(s.TB, grants, "the leave revokes every grant at once")
+	require.False(s.TB, s.Reads(env.Ana, "s"), "after leaving")
+
+	env.AddMember(env.Ana.DID)
+	s.Drain(memberChanged)
+	require.False(s.TB, s.Reads(env.Ana, "s"),
+		"after rejoining, until the connector grants again")
+	require.True(s.TB, s.Reads(env.Bo, "s"))
 }

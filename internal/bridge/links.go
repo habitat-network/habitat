@@ -358,30 +358,41 @@ func (s *LinkStore) ForSubject(ctx context.Context, group, did syntax.DID) ([]Li
 
 // Rebuild replaces the group's index rows with those of its link records,
 // taking and skipping records as the [Observer] does, in one transaction. It
-// inserts no job.
+// inserts no job. The records are listed in that transaction, under the lock
+// every write to the group's identity repo holds, so a link written
+// concurrently either commits before the listing, and is in it, or after
+// the rebuild, and the [Observer] indexes it then: it is never listed out
+// and its row deleted. Whether the lock is held cannot be shown by a test
+// without a hook between the listing and the commit, which the store does
+// not have; on SQLite writers are serialized whatever the lock.
 func (s *LinkStore) Rebuild(ctx context.Context, group syntax.DID) error {
 	if err := s.requireGroup(ctx, group); err != nil {
 		return err
 	}
+	space := atgrp.IdentitySpace(group)
 	collection := habitat_syntax.IdentityLinkCollection
-	records, err := s.spaces.ListRecords(ctx, atgrp.IdentitySpace(group), group, &collection)
-	if err != nil {
-		return fmt.Errorf("list link records: %w", err)
-	}
-	rows := make([]LinkRow, 0, len(records))
-	for _, rec := range records {
-		value, err := json.Marshal(rec.Value)
-		if err != nil {
-			return fmt.Errorf("encode link record %s: %w", rec.Rkey, err)
-		}
-		row, err := parseLinkRecord(group, rec.Rkey, value)
-		if err != nil {
-			logSkippedLink(ctx, atgrp.IdentitySpace(group), rec.Rkey, err)
-			continue
-		}
-		rows = append(rows, row)
-	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		sp := s.spaces.WithTx(tx)
+		if err := sp.LockRepo(ctx, space, group); err != nil {
+			return err
+		}
+		records, err := sp.ListRecords(ctx, space, group, &collection)
+		if err != nil {
+			return fmt.Errorf("list link records: %w", err)
+		}
+		rows := make([]LinkRow, 0, len(records))
+		for _, rec := range records {
+			value, err := json.Marshal(rec.Value)
+			if err != nil {
+				return fmt.Errorf("encode link record %s: %w", rec.Rkey, err)
+			}
+			row, err := parseLinkRecord(group, rec.Rkey, value)
+			if err != nil {
+				logSkippedLink(ctx, space, rec.Rkey, err)
+				continue
+			}
+			rows = append(rows, row)
+		}
 		if err := tx.Where(`"group" = ?`, group).Delete(&LinkRow{}).Error; err != nil {
 			return fmt.Errorf("clear links: %w", err)
 		}

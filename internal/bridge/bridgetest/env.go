@@ -92,8 +92,10 @@ type Env struct {
 	Group syntax.DID
 	Admin syntax.DID
 	// Ana, Bo and Cy are members of the group. Dee has an account under the
-	// group's email domain but is not a member.
-	Ana, Bo, Cy, Dee Person
+	// group's email domain but is not a member. Eve is a member whose email
+	// is at another domain: no account was provisioned for it, and nothing
+	// links it until a test does.
+	Ana, Bo, Cy, Dee, Eve Person
 
 	// Conn is the environment's connection, SpaceTypes the space types its
 	// connector declares, and Fence its job's fence.
@@ -188,6 +190,7 @@ func NewEnv(t *testing.T) *Env {
 				return memberManager.WithTx(tx)
 			},
 			Resolver:  bridge.NewLinkResolver(links, emails, minter),
+			Links:     links,
 			Blobs:     spaces_testutil.NewTestBlobStore(t),
 			SecretKey: encrypt.TestKey,
 			Relations: permStore,
@@ -198,6 +201,7 @@ func NewEnv(t *testing.T) *Env {
 		Bo:            Person{DID: "did:plc:bo", Email: "bo@" + Domain},
 		Cy:            Person{DID: "did:plc:cy", Email: "cy@" + Domain},
 		Dee:           Person{DID: "did:plc:dee", Email: "dee@" + Domain},
+		Eve:           Person{DID: "did:plc:eve", Email: "eve@elsewhere.org"},
 		SpaceTypes:    []syntax.NSID{ChannelType, FolderType},
 		Fence:         &Fence{},
 	}
@@ -215,7 +219,7 @@ func NewEnv(t *testing.T) *Env {
 	for _, p := range []Person{e.Ana, e.Bo, e.Cy, e.Dee} {
 		require.NoError(t, emails.Provision(ctx, p.Email, e.Group, p.DID))
 	}
-	for _, p := range []Person{e.Ana, e.Bo, e.Cy} {
+	for _, p := range []Person{e.Ana, e.Bo, e.Cy, e.Eve} {
 		e.AddMember(p.DID)
 	}
 	e.Conn = e.NewConnection()
