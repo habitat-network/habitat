@@ -286,7 +286,7 @@ func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
 // running job's next kit write is fenced, and inserts its teardown, which
 // deletes everything the connection made once no job of it runs.
 func (h *Host) RemoveConnection(ctx context.Context, id ConnectionID) error {
-	return h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&Connection{}).Where("id = ?", id).Updates(map[string]any{
 			"enabled":        false,
 			"suspended":      true,
@@ -302,6 +302,13 @@ func (h *Host) RemoveConnection(ctx context.Context, id ConnectionID) error {
 		_, err := h.queue.InsertTx(ctx, tx, TeardownArgs{Connection: id}, nil)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	// Removed is suspended: nobody but the group reads the connection's
+	// spaces from now on, long before the teardown deletes them.
+	h.deps.readersChanged(ctx, id)
+	return nil
 }
 
 // IdentityChanged inserts, in tx, a bridge_identity job for every enabled

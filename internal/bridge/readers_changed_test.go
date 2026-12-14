@@ -74,6 +74,8 @@ func TestSuspendAndResumeTellSearchOfEverySpace(t *testing.T) {
 	require.ElementsMatch(t, []habitat_syntax.SpaceURI{r.a, r.b}, r.log.take())
 
 	require.NoError(t, r.host.RemoveConnection(ctx, id))
+	require.ElementsMatch(t, []habitat_syntax.SpaceURI{r.a, r.b}, r.log.take(),
+		"removing shuts the spaces before the teardown deletes them")
 	require.ErrorIs(t, r.host.Suspend(ctx, id, "paused"), bridge.ErrConnectionRemoved)
 	require.Empty(t, r.log.take(), "a suspension that did not happen changes nobody's access")
 }

@@ -124,9 +124,14 @@ func (h *Host) reconcileSpace(
 	if len(orphans) == 0 {
 		return 0, done, nil
 	}
-	var end func(context.Context, bool)
-	err = deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		end = deps.Spaces.DeferNotifications(tx)
+	// A Put racing this fails safe. Put commits a grant before it lists the
+	// member, so a grant committed since the read above is seen here and
+	// kept. If Put's grant commits only after this check, the entry removed
+	// below is the one Put's second step writes again; and if that step
+	// commits first and this removal after it, the member holds a grant with
+	// no entry or tuple: narrower than the ledger, never wider, until the
+	// connector's next Put lists them again.
+	err = deps.transact(ctx, func(tx *gorm.DB) error {
 		// A grant may have committed since the read above: keep it.
 		still, err := ungranted(tx, id, space, orphans, true)
 		if err != nil {
@@ -143,9 +148,6 @@ func (h *Host) reconcileSpace(
 		}
 		return err
 	})
-	if end != nil {
-		end(ctx, err == nil)
-	}
 	if err != nil {
 		return 0, false, fmt.Errorf("remove orphaned readers: %w", err)
 	}

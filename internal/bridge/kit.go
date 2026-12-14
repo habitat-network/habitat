@@ -189,21 +189,35 @@ func (k *Kit) write(ctx context.Context, fn func(tx *gorm.DB) error) error {
 func (k *Kit) writeReaders(
 	ctx context.Context, fn func(tx *gorm.DB, changed *readerChanges) error,
 ) error {
-	var end func(context.Context, bool)
 	changed := &readerChanges{}
-	err := k.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		end = k.deps.Spaces.DeferNotifications(tx)
+	err := k.deps.transact(ctx, func(tx *gorm.DB) error {
 		if err := k.fence.Check(ctx, tx); err != nil {
 			return err
 		}
 		return fn(tx, changed)
 	})
-	if end != nil {
-		end(ctx, err == nil)
-	}
 	if err == nil {
 		changed.tell(ctx, k.deps, k.conn.ID)
 	}
+	return err
+}
+
+// transact runs fn in a transaction whose space store notifications are held
+// back until it commits, and dropped if it does not: on an error and on a
+// panic alike, so the deferral never outlives the transaction.
+func (d Deps) transact(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	var end func(context.Context, bool)
+	committed := false
+	defer func() {
+		if end != nil {
+			end(ctx, committed)
+		}
+	}()
+	err := d.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		end = d.Spaces.DeferNotifications(tx)
+		return fn(tx)
+	})
+	committed = err == nil
 	return err
 }
 
