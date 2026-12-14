@@ -465,3 +465,30 @@ plan-level issues are below. Items marked **decision** need the user.
     seconds for two runs; on CI it timed out once on SQLite (River must
     win leadership before periodic jobs start). Tests of periodic jobs
     need a generous deadline or a way to force leadership.
+
+## Phase 1, task 13 fix round (leave and rejoin)
+
+128. **Each member grant now records the membership it was made
+    under**, and the gate refuses a grant from an earlier membership.
+    This closes finding 107 at read time. It needed membership records
+    to carry a creation time that is never reused, so the groups store
+    now stamps it from a strictly increasing clock (per process; two
+    pear processes could in theory collide).
+129. **Search still lists a rejoined member as a reader** of spaces
+    granted under their old membership until something else changes
+    those spaces' readers. The watchdog should revoke such grants and
+    tell search.
+130. **On a public bridged space a rejoined member is blocked by their
+    own stale grant** until the connector grants again: narrower than
+    intended, never wider.
+131. **A group session or the group's service token could hold writer,
+    manager or owner on a bridged space and set relations there.**
+    Management calls were refused already; role checks now allow only
+    "reader" on bridged spaces for every caller.
+132. **An account can still create a space of a bridge type under its
+    own DID.** Harmless (the gate blocks everyone but the owner) but it
+    should be refused.
+133. **Notification deferral depends on every store being built from
+    one root spaces store.** Building the groups store from a second
+    one silently turns deferral off; only the wiring order in pear
+    guarantees it.
