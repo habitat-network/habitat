@@ -221,3 +221,26 @@ are built as written below unless changed.
     while only the kit writes bridged spaces; it depends on host rule 6.
 59. **Kit state keys starting `cp/` and `kit/` are reserved**; connectors
     get an error for them.
+
+## Phase 1, task 10 (host and jobs)
+
+60. **A running job cannot re-insert itself under a unique key.** The
+    plan had `bridge_full` re-insert itself at the end of each slice;
+    River's uniqueness blocks that while the job runs. A slice that ends
+    snoozes with zero delay instead, which puts it behind jobs already
+    waiting. The fairness section should say "snoozes", and the test
+    entry point returns that snooze, so callers loop until done.
+61. **River's default unique states include `completed`**, which would
+    block the next job of the same kind and connection for about a day.
+    The states must be set explicitly.
+62. **River rescues a job after one hour by default**, shorter than the
+    plan's two-hour content deadline, so a long crawl would be run twice
+    at once. `internal/jobs` needed a `WithRescueStuckJobsAfter` option.
+63. **The lock value is also the fence token**, which is only safe if the
+    clock never goes backwards. A separate random token would be safer.
+64. **The kit reads the real clock**, so a test clock on the host does
+    not move kit deadlines.
+65. **"Removed" has no column**; it is stored as suspended with reason
+    `removed`.
+66. **Reconciling stale OpenFGA tuples in the watchdog is not built**
+    (finding 20 still open).
