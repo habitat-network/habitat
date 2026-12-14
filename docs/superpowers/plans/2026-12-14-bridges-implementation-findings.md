@@ -782,3 +782,25 @@ where it assumes something different. The plan-level issues:
     fragile rule for something that gates deletion; the design should
     consider a simpler one (any recorded failure in the attempt keeps
     that item's scope from being swept). **decision**
+
+## Phase 2, tasks 4 and 5 (fix rounds)
+
+208. **Resolving an identity is a write, so it must be fenced, and the
+    plan did not say so.** `Resolve` now checks the fence first on
+    every call. Consequences the plan should state: a connector that
+    resolves inside `Validate` always gets `ErrFenced`; each resolve
+    costs one extra short transaction (access syncs resolve per
+    principal); the fence check and the link write are not atomic.
+209. **A link the resolver writes must never replace an existing
+    one.** `LinkStore.PutIfAbsent` was added; when it loses the race
+    the account the resolver just minted is orphaned. The plan has no
+    clean-up for minted-but-unlinked accounts.
+210. **A membership write tells connectors only if the group has a
+    connection.** Without this, a user who creates a members-typed
+    space under their own DID makes the host enqueue jobs. The check
+    leaves a narrow race (a leave committing around a connection's
+    creation survives until the next periodic access sync).
+211. **Clearing the full-crawl checkpoints mid-slice would over-count
+    touches** (the unsafe direction for the partial rule). Not
+    reachable with the reference connector; another instance of
+    finding 207.
