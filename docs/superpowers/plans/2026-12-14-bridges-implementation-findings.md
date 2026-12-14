@@ -804,3 +804,7 @@ where it assumes something different. The plan-level issues:
     touches** (the unsafe direction for the partial rule). Not
     reachable with the reference connector; another instance of
     finding 207.
+212. **CI has a per-file coverage gate (60%), counted from each
+    package's own tests.** Test helpers in `bridgetest` that are only
+    used from other packages (the fake minter) fail it. Every plan
+    task that adds a helper there needs a test in the same package.
