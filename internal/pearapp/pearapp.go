@@ -14,6 +14,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/fedsearch"
@@ -113,6 +114,9 @@ type App struct {
 	RemoteSync *remotesync.Syncer
 	// Jobs holds pear's durable background jobs, in its database.
 	Jobs *jobs.Queue
+	// Bridge runs bridge connectors' connections and jobs. Its registry is
+	// empty until a connector is registered.
+	Bridge *bridge.Host
 }
 
 // New returns an App holding the given stores and services.

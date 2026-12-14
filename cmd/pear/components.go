@@ -13,6 +13,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/emaildomain"
@@ -45,6 +46,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"gocloud.dev/blob"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/remotesync"
@@ -231,7 +233,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 	// Durable background jobs, kept in pear's database. Each job's worker is
 	// registered with jobs.AddWorker, once what it uses is built.
-	jobQueue, err := jobs.New(database)
+	// The bridge's queues and periodic jobs ride on it. Its rescue delay
+	// (jobs.WithRescueStuckJobsAfter) applies to every job in pear, not only
+	// the bridge's: accepted, as bridge jobs run longer than River's default.
+	jobQueue, err := jobs.New(database, bridge.QueueOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("setup job queue: %w", err)
 	}
@@ -353,6 +358,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, err
 	}
+	// The bridge gate keeps bridged spaces members only and gives them a kill
+	// switch; it leaves every other space type alone.
+	bridgeStore := bridge.NewStore(database)
+	enforcer = enforcer.WithGate(bridge.NewGate(bridgeStore, groups))
 	authenticator := authn.NewAuthenticator(
 		authn.NewAccess(enforcer, permStore, groups),
 		oauthServer,
@@ -367,6 +376,28 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	spaceLifecycle := spacepolicy.NewLifecycle(
 		database, spacesStore, policyRegistry, perms.SpaceCleanup(permStore),
 	)
+
+	// No connector exists yet, so the registry is empty: the host creates no
+	// connection and runs no job beyond its idle schedule tick.
+	bridgeHost := bridge.NewHost(
+		bridge.Deps{
+			DB:        database,
+			Store:     bridgeStore,
+			Spaces:    spacesStore,
+			Lifecycle: spaceLifecycle,
+			Groups:    groups,
+			Members: func(tx *gorm.DB) bridge.MemberLists {
+				return memberManager.WithTx(tx)
+			},
+			Resolver:  bridge.NewEmailDomainResolver(emailDomainStore),
+			Blobs:     blobStore,
+			SecretKey: credKey,
+		},
+		bridge.NewRegistry(),
+		jobQueue,
+	)
+	// Workers must be registered before the queue runs.
+	bridgeHost.RegisterWorkers()
 
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token
@@ -506,6 +537,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		app.WebhookClient = outboundClient
 	}
 	app.ForwardClient = outboundClient
+	app.Bridge = bridgeHost
 	return app, nil
 }
 

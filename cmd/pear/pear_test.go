@@ -11,12 +11,19 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/stretchr/testify/require"
 	tc "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/urfave/cli/v3"
+
+	"github.com/habitat-network/habitat/internal/pearapp"
+	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 func TestStartup_Sqlite(t *testing.T) {
@@ -88,20 +95,7 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	// The secret flags are base64-decoded by encrypt.ParseKey, so pass the
-	// encoded form of the 32-byte test key rather than the raw bytes.
-	key := base64.StdEncoding.EncodeToString(encrypt.TestKey)
-	signingKey, err := atcrypto.GeneratePrivateKeyK256()
-	require.NoError(t, err)
-	flags := []string{
-		"--domain=localhost",
-		"--db=" + dbDSN,
-		"--port=" + port,
-		"--pds_cred_encrypt_key=" + key,
-		"--oauth_server_secret=" + key,
-		"--oauth_client_secret=" + key,
-		"--space_signing_key=" + signingKey.Multibase(),
-	}
+	flags := startupFlags(t, dbDSN, port)
 
 	// Deploys run pear migrate before pear serve, which doesn't migrate.
 	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
@@ -133,6 +127,25 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 	<-errCh
 }
 
+// startupFlags returns the flags pear needs to start on dbDSN and port.
+func startupFlags(t *testing.T, dbDSN, port string) []string {
+	t.Helper()
+	// The secret flags are base64-decoded by encrypt.ParseKey, so pass the
+	// encoded form of the 32-byte test key rather than the raw bytes.
+	key := base64.StdEncoding.EncodeToString(encrypt.TestKey)
+	signingKey, err := atcrypto.GeneratePrivateKeyK256()
+	require.NoError(t, err)
+	return []string{
+		"--domain=localhost",
+		"--db=" + dbDSN,
+		"--port=" + port,
+		"--pds_cred_encrypt_key=" + key,
+		"--oauth_server_secret=" + key,
+		"--oauth_client_secret=" + key,
+		"--space_signing_key=" + signingKey.Multibase(),
+	}
+}
+
 // freePort reserves an ephemeral port and returns it, so the test server binds
 // somewhere unused rather than a hardcoded port that could collide.
 func freePort(t *testing.T) string {
@@ -143,4 +156,53 @@ func freePort(t *testing.T) string {
 	_, port, err := net.SplitHostPort(l.Addr().String())
 	require.NoError(t, err)
 	return port
+}
+
+// Pear's components build with the bridge host wired in, with no connector:
+// ordinary spaces behave as before, and a bridge-typed space that is not in
+// the ledger is closed to everyone but its authority.
+func TestPearStartsWithBridgeHost(t *testing.T) {
+	ctx := t.Context()
+	flags := startupFlags(t, "sqlite://"+filepath.Join(t.TempDir(), "test.db"), freePort(t))
+
+	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, migrate.Run(ctx, append([]string{"pear", "migrate"}, flags...)))
+
+	var app *pearapp.App
+	build := &cli.Command{
+		Flags: getFlags(),
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			var err error
+			app, err = setupComponents(ctx, cmd)
+			return err
+		},
+	}
+	require.NoError(t, build.Run(ctx, append([]string{"pear"}, flags...)))
+	t.Cleanup(func() { _ = app.Close() })
+	require.NotNil(t, app.Bridge)
+
+	const member = syntax.DID("did:plc:member")
+	authority := syntax.DID("did:plc:authority")
+	policy := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	readable := func(space habitat_syntax.SpaceURI) spacepolicy.Decision {
+		decision, err := app.Enforcer.Authorize(ctx, spacepolicy.Request{
+			Space: space, Actor: spacepolicy.UserActor{DID: member}, Action: spacepolicy.ActionRead,
+		})
+		require.NoError(t, err)
+		return decision
+	}
+	newSpace := func(spaceType syntax.NSID) habitat_syntax.SpaceURI {
+		uri, err := app.SpaceLifecycle.Create(ctx, authority, spaceType, "room", policy)
+		require.NoError(t, err)
+		require.NoError(t, app.MemberManager.PutMembers(ctx, uri, []memberspace.Entry{
+			{DID: member, Member: memberspace.Member{Read: true}},
+		}))
+		return uri
+	}
+
+	require.True(t, readable(newSpace("com.example.space")).Allowed)
+
+	bridged := readable(newSpace("network.habitat.bridge.fake.room"))
+	require.False(t, bridged.Allowed)
+	require.Equal(t, spacepolicy.DenyGated, bridged.Reason)
 }
