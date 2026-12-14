@@ -214,7 +214,11 @@ func (h *Host) Suspend(ctx context.Context, id ConnectionID, reason string) erro
 }
 
 func (h *Host) suspend(ctx context.Context, id ConnectionID, reason, remedy string) error {
-	return h.setSuspended(ctx, h.deps.DB, id, true, reason, remedy)
+	if err := h.setSuspended(ctx, h.deps.DB, id, true, reason, remedy); err != nil {
+		return err
+	}
+	h.deps.readersChanged(ctx, id)
+	return nil
 }
 
 // setSuspended suspends or resumes the connection, unless it is being torn
@@ -248,7 +252,7 @@ func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
 	if err != nil {
 		return err
 	}
-	return h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := h.setSuspended(ctx, tx, id, false, "", ""); err != nil {
 			return err
 		}
@@ -265,6 +269,11 @@ func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
 		_, err := h.queue.InsertTx(ctx, tx, FullArgs{Connection: id}, nil)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	h.deps.readersChanged(ctx, id)
+	return nil
 }
 
 // RemoveConnection disables the connection and marks it removed, so every

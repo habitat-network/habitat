@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -68,6 +69,38 @@ type Deps struct {
 	// SecretKey encrypts connection credentials at rest with
 	// [encrypt.EncryptCBOR]: 32 bytes, pear's credential key.
 	SecretKey []byte
+	// ReadersChanged, when set, is told of every bridged space whose readers
+	// the host changed with no write to the space: suspending or resuming a
+	// connection, and revoking a former member's grants. pear's search
+	// indexer keeps its own copy of each space's readers and recomputes it
+	// only when told. Nil tells nobody.
+	ReadersChanged ReadersNotifier
+}
+
+// ReadersNotifier is told that who may read space changed.
+// search.Indexer implements it.
+type ReadersNotifier interface {
+	NotifyReadersChanged(ctx context.Context, space habitat_syntax.SpaceURI)
+}
+
+// readersChanged tells d.ReadersChanged that the readers of every space of
+// connection id changed. It runs after the change committed, so a failure to
+// list the spaces is logged rather than returned: the change stands.
+func (d Deps) readersChanged(ctx context.Context, id ConnectionID) {
+	if d.ReadersChanged == nil {
+		return
+	}
+	var uris []habitat_syntax.SpaceURI
+	err := d.DB.WithContext(ctx).Model(&Space{}).Where("connection = ?", id).
+		Order("space").Pluck("space", &uris).Error
+	if err != nil {
+		slog.WarnContext(ctx, "bridge: listing spaces whose readers changed",
+			"connection", id, "err", err)
+		return
+	}
+	for _, uri := range uris {
+		d.ReadersChanged.NotifyReadersChanged(ctx, uri)
+	}
 }
 
 // MemberLists is the part of memberspace's manager the kit uses.

@@ -374,7 +374,8 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 				return err
 			}
 			now := h.now().UTC()
-			return r.kit.write(ctx, func(tx *gorm.DB) error {
+			var lifted bool
+			err := r.kit.write(ctx, func(tx *gorm.DB) error {
 				err := tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
 					Updates(map[string]any{"access_synced_at": now, "last_access_at": now}).Error
 				if err != nil {
@@ -382,13 +383,22 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 				}
 				// A fresh access sync lifts a suspension for staleness, and
 				// only that one.
-				return tx.Model(&Connection{}).
+				res := tx.Model(&Connection{}).
 					Where("id = ? AND suspended AND suspend_reason = ?",
 						r.conn.ID, SuspendReasonStale).
 					Updates(map[string]any{
 						"suspended": false, "suspend_reason": "", "suspend_remedy": "",
-					}).Error
+					})
+				lifted = res.RowsAffected > 0
+				return res.Error
 			})
+			if err != nil {
+				return err
+			}
+			if lifted {
+				h.deps.readersChanged(ctx, r.conn.ID)
+			}
+			return nil
 		},
 	})
 }
@@ -807,13 +817,16 @@ func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Tim
 	}
 	// Conditional, so it never overrides a suspension or removal made since
 	// the connection was read.
-	err = h.deps.DB.WithContext(ctx).Model(&Connection{}).
+	res := h.deps.DB.WithContext(ctx).Model(&Connection{}).
 		Where("id = ? AND enabled AND NOT suspended", conn.ID).
 		Updates(map[string]any{
 			"suspended": true, "suspend_reason": SuspendReasonStale, "suspend_remedy": "",
-		}).Error
-	if err != nil {
-		return fmt.Errorf("suspend stale connection %s: %w", conn.ID, err)
+		})
+	if res.Error != nil {
+		return fmt.Errorf("suspend stale connection %s: %w", conn.ID, res.Error)
+	}
+	if res.RowsAffected > 0 {
+		h.deps.readersChanged(ctx, conn.ID)
 	}
 	return nil
 }

@@ -201,6 +201,21 @@ func (m *KitMembers) lockGrants(
 	return held, nil
 }
 
+// grantRevoked tells deps.ReadersChanged whose readers revoking g changed: a
+// member grant's space, or every space of the connection for a role grant
+// (the role may be granted on any of them).
+func (d Deps) grantRevoked(ctx context.Context, g Grant) {
+	if d.ReadersChanged == nil {
+		return
+	}
+	switch g.Kind {
+	case GrantKindMember:
+		d.ReadersChanged.NotifyReadersChanged(ctx, habitat_syntax.SpaceURI(g.Target))
+	case GrantKindRole:
+		d.readersChanged(ctx, g.Connection)
+	}
+}
+
 // currentMembers returns the distinct accounts of members that are members of
 // the group now, in order.
 func (k *Kit) currentMembers(
@@ -274,6 +289,7 @@ func (s *Store) RevokeMemberGrants(ctx context.Context, deps Deps, group, member
 		if err != nil {
 			return fmt.Errorf("revoke %s grant on %s: %w", g.Kind, g.Target, err)
 		}
+		deps.grantRevoked(ctx, g)
 	}
 	return nil
 }

@@ -377,25 +377,27 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		database, spacesStore, policyRegistry, perms.SpaceCleanup(permStore),
 	)
 
+	// The search index keeps its own copy of each space's readers: the host
+	// tells it when a suspension or a revocation changes them with no write.
+	bridgeDeps := bridge.Deps{
+		DB:        database,
+		Store:     bridgeStore,
+		Spaces:    spacesStore,
+		Lifecycle: spaceLifecycle,
+		Groups:    groups,
+		Members: func(tx *gorm.DB) bridge.MemberLists {
+			return memberManager.WithTx(tx)
+		},
+		Resolver:  bridge.NewEmailDomainResolver(emailDomainStore),
+		Blobs:     blobStore,
+		SecretKey: credKey,
+	}
+	if searchIndexer != nil {
+		bridgeDeps.ReadersChanged = searchIndexer
+	}
 	// No connector exists yet, so the registry is empty: the host creates no
 	// connection and runs no job beyond its idle schedule tick.
-	bridgeHost := bridge.NewHost(
-		bridge.Deps{
-			DB:        database,
-			Store:     bridgeStore,
-			Spaces:    spacesStore,
-			Lifecycle: spaceLifecycle,
-			Groups:    groups,
-			Members: func(tx *gorm.DB) bridge.MemberLists {
-				return memberManager.WithTx(tx)
-			},
-			Resolver:  bridge.NewEmailDomainResolver(emailDomainStore),
-			Blobs:     blobStore,
-			SecretKey: credKey,
-		},
-		bridge.NewRegistry(),
-		jobQueue,
-	)
+	bridgeHost := bridge.NewHost(bridgeDeps, bridge.NewRegistry(), jobQueue)
 	// Workers must be registered before the queue runs.
 	bridgeHost.RegisterWorkers()
 

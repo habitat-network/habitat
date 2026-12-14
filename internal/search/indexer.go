@@ -229,6 +229,14 @@ func (x *Indexer) NotifySpaceDeleted(ctx context.Context, space habitat_syntax.S
 	x.enqueue(ctx, job{kind: jobDeleteSpace, space: space})
 }
 
+// NotifyReadersChanged queues recomputing space's Access and rewriting its
+// documents with it, for a change in who may read space that no write to it
+// records, such as the bridge suspending a connection or revoking someone's
+// grants. Like the notifications, it never blocks.
+func (x *Indexer) NotifyReadersChanged(ctx context.Context, space habitat_syntax.SpaceURI) {
+	x.enqueue(ctx, job{kind: jobRefreshAccess, space: space})
+}
+
 // enqueue queues j, linking it to the span in ctx, which queued it.
 func (x *Indexer) enqueue(ctx context.Context, j job) {
 	sc := trace.SpanContextFromContext(ctx)
