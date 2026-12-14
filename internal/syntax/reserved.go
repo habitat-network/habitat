@@ -20,6 +20,20 @@ const (
 	MemberspaceMemberCollection syntax.NSID = "com.atproto.memberspace.member"
 )
 
+// IdentitySpaceType is the type of a group's identity space, which holds
+// the group's identity link records. Only host code writes into it.
+const IdentitySpaceType syntax.NSID = "network.habitat.identity"
+
+// IdentityLinkCollection is the collection identity link records are
+// written into. See ReservedCollections.
+const IdentityLinkCollection syntax.NSID = "network.habitat.identity.link"
+
+// IsHostReservedSpaceType reports whether only the host may create a
+// space of this type. Bridge space types are guarded separately.
+func IsHostReservedSpaceType(t syntax.NSID) bool {
+	return t == IdentitySpaceType
+}
+
 // IsAtgrpConfigurationSpaceType reports whether only group provisioning
 // may create a space of this type.
 func IsAtgrpConfigurationSpaceType(spaceType syntax.NSID) bool {
@@ -52,5 +66,6 @@ var (
 		AtgrpSpaceCollection:        struct{}{},
 		SpacePolicyCollection:       struct{}{},
 		MemberspaceMemberCollection: struct{}{},
+		IdentityLinkCollection:      struct{}{},
 	}
 )

@@ -1,0 +1,94 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.bridge.listSpaces",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List the bridged spaces of a group that the caller can read. Every returned space has been checked against the caller's read access in the same request. Callable by any group member.",
+      "parameters": {
+        "type": "params",
+        "required": ["group"],
+        "properties": {
+          "group": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the group."
+          },
+          "connection": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "Only spaces of this connection."
+          },
+          "spaceType": {
+            "type": "string",
+            "format": "nsid",
+            "description": "Only spaces of this type."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["spaces"],
+          "properties": {
+            "cursor": {
+              "type": "string"
+            },
+            "spaces": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#space"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "NotMember",
+          "description": "The caller is not a member of the group."
+        }
+      ]
+    },
+    "space": {
+      "type": "object",
+      "required": ["space", "spaceType", "connection", "source", "name"],
+      "properties": {
+        "space": {
+          "type": "string",
+          "description": "The space's at-space URI."
+        },
+        "spaceType": {
+          "type": "string",
+          "format": "nsid"
+        },
+        "connection": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    }
+  }
+}

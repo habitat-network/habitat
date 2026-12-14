@@ -1,0 +1,41 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.bridge.unlinkAccount",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Remove the caller's account link for a connection's source. Callable by any group member.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["group", "connection"],
+          "properties": {
+            "group": {
+              "type": "string",
+              "format": "did"
+            },
+            "connection": {
+              "type": "string",
+              "maxLength": 16
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [],
+          "properties": {}
+        }
+      },
+      "errors": [
+        {
+          "name": "NotLinked",
+          "description": "The caller has no account link for the connection's source."
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.bridge.startAccountLink",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Begin proving the caller owns an account in a connection's source by signing in to it. Returns the source's authorization URL, for the caller's browser to open. When the caller approves, the host asks the connector who signed in and records an account link. Callable by any group member.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["group", "connection"],
+          "properties": {
+            "group": {
+              "type": "string",
+              "format": "did"
+            },
+            "connection": {
+              "type": "string",
+              "maxLength": 16
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["authorizationUrl"],
+          "properties": {
+            "authorizationUrl": {
+              "type": "string",
+              "format": "uri",
+              "description": "Valid for 10 minutes and usable once."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "ConnectionNotFound",
+          "description": "The group has no such connection."
+        },
+        {
+          "name": "LinkingNotSupported",
+          "description": "The connection's connector cannot link accounts."
+        }
+      ]
+    }
+  }
+}

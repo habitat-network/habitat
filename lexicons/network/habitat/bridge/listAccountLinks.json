@@ -1,0 +1,58 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.bridge.listAccountLinks",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List the caller's account links in a group. Callable by any group member.",
+      "parameters": {
+        "type": "params",
+        "required": ["group"],
+        "properties": {
+          "group": {
+            "type": "string",
+            "format": "did"
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["links"],
+          "properties": {
+            "links": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#link"
+              }
+            }
+          }
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": ["source", "externalId", "at"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "externalId": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "connection": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "at": {
+          "type": "string",
+          "format": "datetime"
+        }
+      }
+    }
+  }
+}

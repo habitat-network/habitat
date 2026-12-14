@@ -1,0 +1,72 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.identity.link",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The group's attestation that an external identity (an email or an account in a source) belongs to a member. Written only by the host, into the group's own identity space (type 'network.habitat.identity', key 'self'); never by a member or group session. The key is the lowercase unpadded base32 of the sha256 of the identity, so there is one link per identity and a newer attestation replaces the older one.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["subject", "identity", "attestation"],
+        "properties": {
+          "subject": {
+            "type": "string",
+            "format": "did",
+            "description": "The member the identity belongs to."
+          },
+          "identity": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "knownValues": ["email", "account"]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 320,
+                "description": "The email address, when kind is email."
+              },
+              "source": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "The kind of source, such as 'slack', when kind is account."
+              },
+              "externalId": {
+                "type": "string",
+                "maxLength": 1024,
+                "description": "The account's id in the source, when kind is account."
+              }
+            }
+          },
+          "attestation": {
+            "type": "object",
+            "required": ["method", "at"],
+            "properties": {
+              "method": {
+                "type": "string",
+                "knownValues": ["oidc", "oauth", "domain", "admin"],
+                "description": "How the group came to believe the link."
+              },
+              "issuer": {
+                "type": "string",
+                "format": "uri",
+                "description": "The party that vouched for the identity, such as the OIDC issuer."
+              },
+              "attestedBy": {
+                "type": "string",
+                "format": "did",
+                "description": "The member or service that performed the attestation."
+              },
+              "at": {
+                "type": "string",
+                "format": "datetime"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
