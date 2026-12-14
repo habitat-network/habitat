@@ -1255,3 +1255,30 @@ func TestFullCrawlKeepsMarkOfSliceThatStops(t *testing.T) {
 		})
 	}
 }
+
+// A job whose lock another job has taken over, and whose source then
+// rejects its credentials (the new holder rotated the token), does not
+// suspend the connection: it is cancelled as fenced, and the new holder's
+// run decides.
+func TestCredentialsErrorOfFencedJobDoesNotSuspend(t *testing.T) {
+	for name, fail := range map[string]error{
+		"credentials": &bridge.CredentialsError{Err: errors.New("401")},
+		"config":      &bridge.ConfigError{Reason: "app-uninstalled", Remedy: "Reinstall"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, newAllStub)
+			id := h.env.Conn.ID
+			h.stub.onCrawl = func(context.Context, *bridge.Kit) error {
+				// Another job took the lock: the row holds its value now.
+				h.set(id, map[string]any{"locked_until": time.Now().Add(time.Hour).UTC()})
+				return fail
+			}
+			err := h.run(bridge.CrawlArgs{Connection: id})
+			requireCancelled(t, err)
+			require.ErrorIs(t, err, bridge.ErrFenced)
+			conn := h.conn(id)
+			require.False(t, conn.Suspended, "a fenced job changes nothing")
+			require.Empty(t, conn.SuspendReason)
+		})
+	}
+}

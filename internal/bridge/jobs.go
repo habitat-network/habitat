@@ -339,40 +339,58 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 	defer cancel()
 	k := NewKit(h.deps, conn, spaceTypes, fence, time.Now().Add(p.deadline))
 	err = p.run(runCtx, &run{h: h, conn: conn, connector: connector, kit: k})
-	return h.outcome(ctx, conn.ID, err)
+	return h.outcome(ctx, fence, err)
 }
 
 // outcome maps a pass's error to what River should do with its job.
-func (h *Host) outcome(ctx context.Context, id ConnectionID, err error) error {
+func (h *Host) outcome(ctx context.Context, fence *jobFence, err error) error {
 	var snooze *SnoozeError
 	var creds *CredentialsError
 	var config *ConfigError
 	switch {
 	case err == nil:
 		return nil
-	case errors.As(err, &snooze):
-		return river.JobSnooze(max(0, time.Until(snooze.Until)))
-	case errors.As(err, &creds):
-		return h.suspendAndCancel(ctx, id, SuspendReasonCredentials, "", err)
-	case errors.As(err, &config):
-		return h.suspendAndCancel(ctx, id, config.Reason, config.Remedy, err)
 	case errors.Is(err, ErrFenced):
 		// The run lost its connection: removed, or its lock taken over. A
 		// retry would be fenced too; the schedule inserts what is still due.
+		// Checked first: whatever else the run met, it no longer speaks for
+		// the connection.
 		return river.JobCancel(err)
+	case errors.As(err, &snooze):
+		return river.JobSnooze(max(0, time.Until(snooze.Until)))
+	case errors.As(err, &creds):
+		return h.suspendAndCancel(ctx, fence, SuspendReasonCredentials, "", err)
+	case errors.As(err, &config):
+		return h.suspendAndCancel(ctx, fence, config.Reason, config.Remedy, err)
 	default:
 		return err
 	}
 }
 
+// suspendAndCancel suspends the connection for cause and cancels the job,
+// if the job still holds the connection's lock. A job that lost it was
+// fenced: its credentials may have been rotated by the job that took over,
+// so its error says nothing about the connection, and it is cancelled
+// without suspending.
 func (h *Host) suspendAndCancel(
-	ctx context.Context, id ConnectionID, reason, remedy string, cause error,
+	ctx context.Context, fence *jobFence, reason, remedy string, cause error,
 ) error {
-	err := h.suspend(context.WithoutCancel(ctx), id, reason, remedy)
-	if err != nil && !errors.Is(err, ErrConnectionRemoved) &&
-		!errors.Is(err, ErrConnectionNotFound) {
+	ctx = context.WithoutCancel(ctx)
+	err := h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := fence.Check(ctx, tx); err != nil {
+			return err
+		}
+		return h.setSuspended(ctx, tx, fence.id, true, reason, remedy)
+	})
+	switch {
+	case errors.Is(err, ErrFenced):
+		return river.JobCancel(fmt.Errorf("%w after: %w", ErrFenced, cause))
+	case errors.Is(err, ErrConnectionRemoved), errors.Is(err, ErrConnectionNotFound):
+		return river.JobCancel(cause)
+	case err != nil:
 		return fmt.Errorf("suspend after %w: %w", cause, err)
 	}
+	h.deps.readersChanged(ctx, fence.id)
 	return river.JobCancel(cause)
 }
 
