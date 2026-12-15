@@ -330,15 +330,20 @@ func (h *Host) suspend(ctx context.Context, id ConnectionID, reason, remedy stri
 
 // setSuspended suspends or resumes the connection, unless it is being torn
 // down: the update is conditional, so a removal that commits after the
-// caller read the row is never overwritten.
+// caller read the row is never overwritten. Suspending moves the suspend
+// epoch on, so no access sync already running lifts what it marks.
 func (h *Host) setSuspended(
 	ctx context.Context, db *gorm.DB, id ConnectionID, suspended bool, reason, remedy string,
 ) error {
+	updates := map[string]any{
+		"suspended": suspended, "suspend_reason": reason, "suspend_remedy": remedy,
+	}
+	if suspended {
+		updates["suspend_epoch"] = gorm.Expr("suspend_epoch + 1")
+	}
 	res := db.WithContext(ctx).Model(&Connection{}).
 		Where("id = ? AND NOT (suspended AND suspend_reason = ?)", id, SuspendReasonRemoved).
-		Updates(map[string]any{
-			"suspended": suspended, "suspend_reason": reason, "suspend_remedy": remedy,
-		})
+		Updates(updates)
 	if res.Error != nil {
 		return fmt.Errorf("set suspended: %w", res.Error)
 	}
@@ -358,7 +363,10 @@ func (h *Host) setSuspended(
 // during the suspension did nothing) and lifts the suspension when it
 // completes. Until then, and for as long as that sync fails or ends
 // partial, nobody but the group reads the connection's spaces; the
-// watchdog's schedule keeps retrying it. A connection whose last content
+// watchdog's schedule keeps retrying it. An access sync already running
+// skips the inserted one as a duplicate, but it began before the stale mark
+// (whose new suspend epoch it did not read), so it does not lift it: it asks
+// River to run it again, and that fresh run does. A connection whose last content
 // pass is older than a week also gets a full crawl: its cursor may have aged
 // out. A disabled connection runs no access sync: its suspension is simply
 // cleared, as before. Search is told only when the gate opens: here for a

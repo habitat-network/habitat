@@ -419,12 +419,27 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 			// A partial sync ran, so the schedule waits for the next one, but
 			// it is not a fresh view of who may read: it neither resets the
 			// staleness clock nor lifts a suspension for staleness.
-			if r.kit.Partial() {
-				return r.stamp(ctx, map[string]any{"last_access_at": now})
-			}
-			var lifted bool
+			partial := r.kit.Partial()
+			var lifted, superseded bool
 			err := r.kit.write(ctx, func(tx *gorm.DB) error {
-				err := tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
+				// The fence holds a share lock on the row (SQLite: the one
+				// writer) until commit: what this reads stays true until then.
+				var row Connection
+				err := tx.Select("suspended", "suspend_reason", "suspend_epoch").
+					Where("id = ?", r.conn.ID).Take(&row).Error
+				if err != nil {
+					return err
+				}
+				// Marked stale after this run began (r.conn was read before
+				// the connector was called): what it read of who may read is
+				// from before the mark, so it is not fresh either.
+				superseded = row.Suspended && row.SuspendReason == SuspendReasonStale &&
+					row.SuspendEpoch != r.conn.SuspendEpoch
+				if partial || superseded {
+					return tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
+						Update("last_access_at", now).Error
+				}
+				err = tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
 					Updates(map[string]any{"access_synced_at": now, "last_access_at": now}).Error
 				if err != nil {
 					return err
@@ -440,10 +455,15 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 				lifted = res.RowsAffected > 0
 				return res.Error
 			})
-			if err != nil {
+			switch {
+			case err != nil:
 				return err
-			}
-			if lifted {
+			case superseded:
+				// The access sync Resume (or the watchdog's schedule)
+				// inserted for the mark was skipped as a duplicate of this
+				// one: River runs this job again, from the start, instead.
+				return river.JobSnooze(0)
+			case lifted:
 				h.deps.readersChanged(ctx, r.conn.ID)
 			}
 			return nil
@@ -1047,6 +1067,7 @@ func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Tim
 		Where("id = ? AND enabled AND NOT suspended", conn.ID).
 		Updates(map[string]any{
 			"suspended": true, "suspend_reason": SuspendReasonStale, "suspend_remedy": "",
+			"suspend_epoch": gorm.Expr("suspend_epoch + 1"),
 		})
 	if res.Error != nil {
 		return fmt.Errorf("suspend stale connection %s: %w", conn.ID, res.Error)

@@ -1057,6 +1057,146 @@ func TestResumeOpensOnlyAfterAccessSync(t *testing.T) {
 	require.False(t, h.conn(id).Suspended)
 }
 
+// TestAccessSyncFromBeforeASuspensionDoesNotLiftIt pins finding 272: an
+// access sync already running when the connection is suspended read who may
+// read before the suspension. Resume's own access sync is skipped by River as
+// a duplicate of it, so when it finishes it must not open the gate; a fresh
+// run must follow, and open it with what changed meanwhile (a link moved from
+// eve to bo).
+func TestAccessSyncFromBeforeASuspensionDoesNotLiftIt(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env, id := t.Context(), h.env, h.env.Conn.ID
+	h.set(id, map[string]any{"last_crawl_at": h.clock.Now()})
+	uri := createSpace(t, env.Kit(), "general", memberPolicy())
+	eve := emailPrincipal(string(env.Eve.Email))
+	require.NoError(t, env.Links.Put(ctx, newLink(env, eve, env.Eve.DID)))
+
+	// The access sync makes whoever eve's email resolves to the space's only
+	// member. It resolves first, then (once) lets the test interleave.
+	type start struct{ suspended bool }
+	var (
+		mu         sync.Mutex
+		starts     []start
+		interleave func(context.Context) error
+	)
+	h.stub.onAccess = func(ctx context.Context, k *bridge.Kit) error {
+		conn, err := env.Store.GetConnection(ctx, id)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		starts = append(starts, start{suspended: conn.Suspended})
+		f := interleave
+		interleave = nil
+		mu.Unlock()
+		m, ok, err := k.Identity().Resolve(ctx, eve)
+		if err != nil || !ok {
+			return fmt.Errorf("resolve eve: %v, %w", ok, err)
+		}
+		if f != nil {
+			if err := f(ctx); err != nil {
+				return err
+			}
+		}
+		listed, err := k.Members(uri).List(ctx)
+		if err != nil {
+			return err
+		}
+		var others []syntax.DID
+		for _, did := range listed {
+			if did != m.DID() {
+				others = append(others, did)
+			}
+		}
+		if err := k.Members(uri).RemoveDIDs(ctx, others); err != nil {
+			return err
+		}
+		return k.Members(uri).Put(ctx, []bridge.Member{m})
+	}
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.True(t, env.CanRead(env.Eve.DID, uri))
+
+	// Mid-sync, with eve resolved: suspend, move the link, resume.
+	interleave = func(ctx context.Context) error {
+		if err := h.host.Suspend(ctx, id, "maintenance"); err != nil {
+			return err
+		}
+		moved := newLink(env, eve, env.Bo.DID)
+		moved.At = linkAt.Add(time.Minute)
+		if err := env.Links.Put(ctx, moved); err != nil {
+			return err
+		}
+		return h.host.Resume(ctx, id)
+	}
+	events, cancel := h.queue.Client().Subscribe(
+		river.EventKindJobCompleted, river.EventKindJobSnoozed, river.EventKindJobFailed)
+	defer cancel()
+	_, err := h.queue.Insert(ctx, bridge.AccessArgs{Connection: id}, nil)
+	require.NoError(t, err)
+	h.runQueue()
+	var snoozed int
+	deadline := time.After(30 * time.Second)
+	for done := false; !done; {
+		select {
+		case ev := <-events:
+			if ev.Job.Kind != (bridge.AccessArgs{}).Kind() {
+				continue
+			}
+			switch ev.Kind {
+			case river.EventKindJobSnoozed:
+				snoozed++
+			case river.EventKindJobFailed:
+				t.Fatalf("access sync failed: %v", ev.Job.Errors)
+			default:
+				done = true
+			}
+		case <-deadline:
+			t.Fatal("the access sync did not complete")
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []start{{false}, {false}, {true}}, starts,
+		"the run in flight did not open the gate; a fresh run followed it")
+	require.Equal(t, 1, snoozed, "the run in flight asked for a fresh one")
+	require.False(t, h.conn(id).Suspended, "the fresh run opened the gate")
+	require.True(t, env.CanRead(env.Bo.DID, uri), "with the moved link honoured")
+	require.False(t, env.CanRead(env.Eve.DID, uri))
+}
+
+// TestAccessSyncMarkedStaleMidRunRunsAgain pins that a run during which the
+// connection was marked stale asks to run again at once, partial or not:
+// the access sync inserted for the mark was skipped as its duplicate. It
+// counts as neither fresh nor lifting.
+func TestAccessSyncMarkedStaleMidRunRunsAgain(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprint("partial=", partial), func(t *testing.T) {
+			h := newHarness(t, newAllStub)
+			id := h.env.Conn.ID
+			h.set(id, map[string]any{"last_crawl_at": h.clock.Now()})
+			h.stub.onAccess = func(ctx context.Context, k *bridge.Kit) error {
+				if err := h.host.Suspend(ctx, id, "maintenance"); err != nil {
+					return err
+				}
+				if partial {
+					k.MarkPartial()
+				}
+				return h.host.Resume(ctx, id)
+			}
+			require.Zero(t, snoozedFor(t, h.run(bridge.AccessArgs{Connection: id})))
+			conn := h.conn(id)
+			require.True(t, conn.Suspended)
+			require.Nil(t, conn.AccessSyncedAt)
+			require.NotNil(t, conn.LastAccessAt)
+
+			h.stub.onAccess = nil
+			require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+			require.False(t, h.conn(id).Suspended, "the run that began after the mark lifts it")
+		})
+	}
+}
+
 func TestLockSurvivesTransientExtendError(t *testing.T) {
 	h := newHarness(t, newAllStub, bridge.WithLockTiming(time.Minute, 10*time.Millisecond))
 	id := h.env.Conn.ID

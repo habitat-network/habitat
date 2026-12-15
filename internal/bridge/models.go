@@ -70,6 +70,11 @@ type Connection struct {
 	SuspendReason  string
 	// SuspendRemedy tells an admin how to lift the suspension.
 	SuspendRemedy string
+	// SuspendEpoch counts the writes that suspended the connection. An
+	// access sync lifts a suspension for staleness only if the epoch it read
+	// when it began is still the row's: one that began before the suspension
+	// read who may read from before it.
+	SuspendEpoch int64 `gorm:"not null;default:0"`
 	// AccessMode is one of the AccessMode* constants.
 	AccessMode     string `gorm:"not null;default:mirror"`
 	MirrorPublic   bool   `gorm:"not null;default:false"`
