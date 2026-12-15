@@ -1313,3 +1313,34 @@ not grant, reads a bridged record or the identity space.
     caller's group**; there is no layer that could. Whatever adds
     the admin endpoint must resolve the connection from the
     caller's group first (see 305).
+
+## Phase 3, Task 5 (policy kind change)
+
+311. **The plan's "validate as `CreateSpace` would" names checks
+    that do not exist**, and its "remove all listed DIDs" cannot
+    join the transaction. Built: role checks run inside the group
+    primitive under the group lock, before anything is revoked;
+    member revocation lists every member plus every ledger entry
+    and removes all but the authority.
+312. **Nothing exported could run only the old kind's discard
+    hook.** Added `Lifecycle.DiscardBridgeKind`.
+313. **A kind change is one database transaction, except for the
+    member-space authorization tuples**, which are deleted outside
+    it. On rollback the member list is restored but the tuples
+    stay deleted. Reads use the list, so access is never wider,
+    but list and tuples can drift apart with nothing to repair
+    them. The plan should name a repair (rewrite on next put, or
+    a reconcile step).
+314. **The "never widens midway" test the plan asks for cannot be
+    written as specified**: there is no hook inside the
+    transaction to probe from. The built test would only catch a
+    future non-atomic rewrite.
+315. **Relationspace and managedspace are refused as new policies
+    for bridged spaces**; a space already on relationspace cannot
+    move away (a separate error), one on managedspace can. Phase 6
+    (`k.Relations`, Drive) plans relation-based access and must be
+    reconciled with this refusal and with main's access-tables
+    work (finding 244). **decision**
+316. **A kind change will need to refresh main's planned access
+    tables** once they land (finding 241); nothing does today
+    because they do not exist yet.
