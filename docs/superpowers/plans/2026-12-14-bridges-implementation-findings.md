@@ -972,3 +972,19 @@ design it adds changes ground the bridges design stands on.
     boundary**; this one changed the store under the kit. The merge
     itself needed a design decision (how held notifications wake the
     event log), not just conflict resolution.
+
+## Phase 3, task 1 (requester)
+
+248. **The plan's Retry-After handling has no bounds.** A source can
+    send a value that overflows to a negative wait (retry at once) or
+    parks the job for decades. Clamp before converting, and cap.
+249. **A JSON helper that returns an empty value for an ignored
+    response is a trap**: a deleted item's 404 reads as an empty
+    page. Ignored responses need a sentinel error.
+250. **Request paths are secrets for some sources** (webhook paths,
+    bot tokens in the path). The plan only said "no tokens or
+    headers in logs"; errors and `suspended_reason` must not carry
+    paths or queries either.
+251. **The 60-second inline-wait threshold is per wait, not per job.**
+    Nested retries can block a worker for minutes. The plan should
+    give a per-job budget.
