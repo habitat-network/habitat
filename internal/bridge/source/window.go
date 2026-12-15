@@ -12,11 +12,24 @@ var (
 	// the year 1.
 	ErrNoStart = errors.New("source: window has no start and no cursor")
 	// ErrMoreSlices is returned by [RunWindow] when it did MaxSlices slices
-	// and more remain. Everything done is checkpointed: the connector ends
-	// its crawl slice and the host resumes it.
+	// and more remain. Everything done is checkpointed. The caller must
+	// return this error (the host retries the pass with backoff, resuming
+	// from the checkpoint) and must NEVER turn it into a nil return: in a
+	// full crawl that is "the whole crawl finished" and the host sweeps what
+	// it did not see. Returning nil is safe only after the kit's SliceDone
+	// has returned true (an immediate resume); at MaxSlices it usually has
+	// not, so return the error:
+	//
+	//	if err := source.RunWindow(...); err != nil { return err }
 	ErrMoreSlices = errors.New("source: more window slices remain")
 	// ErrStop is returned by a RunWindow callback, before it does any work
-	// for its slice, to end the run cleanly.
+	// for its slice, to end the run with nil. Return it only after the kit's
+	// SliceDone returned true: the host resumes the crawl because the slice
+	// was marked, and the connector then returns nil. Without that mark, a
+	// nil return from a full crawl means "finished" and the host sweeps.
+	// Prefer [Window].SliceDone, which does exactly this:
+	//
+	//	if k.SliceDone() { return source.ErrStop } // in fn, before the work
 	ErrStop = errors.New("source: stop window run")
 )
 
@@ -43,6 +56,11 @@ type Window struct {
 	// MaxSlices bounds the slices of one call; zero means
 	// [DefaultMaxSlices].
 	MaxSlices int
+	// SliceDone, when set, is the kit's SliceDone method (k.SliceDone). It
+	// is asked before each slice; when it returns true, RunWindow returns
+	// nil without running that slice: the kit has marked the slice, so the
+	// host resumes the crawl from the checkpoint. The connector returns nil.
+	SliceDone func() bool
 }
 
 // Slice is a half-open span [From, To).
@@ -126,9 +144,21 @@ type Checkpointer interface {
 // slice before it returns, because the checkpoint after it says the slice is
 // done. A connector that ends a crawl slice early returns from RunWindow's
 // caller after a checkpoint; the host resumes it and RunWindow continues from
-// the saved time. To end a crawl slice on the host's budget, return [ErrStop]
-// from fn before doing any work for a slice: RunWindow returns nil without
-// saving that slice. fn can be interrupted mid-slice only through ctx, which
+// the saved time.
+//
+// Ending a crawl slice early is safe only through the kit's SliceDone: in a
+// full crawl a nil return WITHOUT it means "the whole crawl finished" and the
+// host sweeps everything not seen. Set [Window].SliceDone to k.SliceDone, or
+// return [ErrStop] from fn only after k.SliceDone() returned true; RunWindow
+// then returns nil without saving that slice, and the connector returns nil
+// (the host resumes). Any other early end must be an error:
+//
+//	w.SliceDone = k.SliceDone
+//	if err := source.RunWindow(ctx, k.State(), bridge.FullCrawlPass, room, w, now, fn); err != nil {
+//	    return err // includes ErrMoreSlices: retried with backoff, never nil
+//	}
+//
+// ErrStop and the hook do not save the slice they stop before. fn can be interrupted mid-slice only through ctx, which
 // leaves the slice unsaved and returns the context's error. One call does at
 // most MaxSlices slices, then returns [ErrMoreSlices]. Incremental passes use their own pass name and keep the
 // checkpoint between runs.
@@ -146,6 +176,9 @@ func RunWindow(ctx context.Context, cp Checkpointer, pass, scope string, w Windo
 	for s := range w.all(cursor, now) {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if w.SliceDone != nil && w.SliceDone() {
+			return nil
 		}
 		if done >= w.maxSlices() {
 			return ErrMoreSlices

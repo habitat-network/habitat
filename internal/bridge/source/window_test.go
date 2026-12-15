@@ -293,3 +293,45 @@ func TestRunWindowClockWentBack(t *testing.T) {
 		require.False(t, v.Before(at(12, 0)))
 	}
 }
+
+func TestWindowSliceDoneHookEndsRunCleanly(t *testing.T) {
+	cp := &memCP{}
+	calls := 0
+	w := Window{
+		Start:     at(0, 0),
+		Step:      time.Hour,
+		SliceDone: func() bool { calls++; return calls == 3 },
+	}
+	n := 0
+	err := RunWindow(
+		t.Context(),
+		cp,
+		"full",
+		"",
+		w,
+		at(5, 0),
+		func(context.Context, Slice) error { n++; return nil },
+	)
+	require.NoError(t, err)
+	require.Equal(t, 2, n, "the hook is asked before each slice, and stops it before its work")
+	require.Equal(t, at(2, 0), cp.m["full/"])
+}
+
+func TestWindowMaxSlicesIsAnErrorEvenWithHook(t *testing.T) {
+	w := Window{
+		Start:     at(0, 0),
+		Step:      time.Hour,
+		MaxSlices: 2,
+		SliceDone: func() bool { return false },
+	}
+	err := RunWindow(
+		t.Context(),
+		&memCP{},
+		"full",
+		"",
+		w,
+		at(9, 0),
+		func(context.Context, Slice) error { return nil },
+	)
+	require.ErrorIs(t, err, ErrMoreSlices)
+}

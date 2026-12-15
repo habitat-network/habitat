@@ -17,7 +17,9 @@ var ErrRepeatedToken = errors.New("source: page token repeated by the source")
 
 // ErrTooManyPages is yielded when a list passes the page cap
 // ([DefaultMaxPages] or [WithMaxPages]), the backstop against a source that
-// never ends and never repeats a token.
+// never ends and never repeats a token. It is a failure: return it (the host
+// retries with backoff and eventually suspends); never return nil for it from
+// a full crawl, which would end the attempt as finished (see the package doc).
 var ErrTooManyPages = errors.New("source: page cap reached")
 
 const (
@@ -36,13 +38,17 @@ type Page[T any] struct {
 	Items []T
 	Next  string
 	Last  bool
+	// Pages is how many pages this list has yielded, this one included,
+	// counting from the crawl's start when [WithPagesSoFar] was given. Set
+	// by EachPage.
+	Pages int
 }
 
 // Cursor is the checkpoint to save once every item of the page is handled.
 // It is Done only if the source really ended ([Page.Last]); the zero page
 // that accompanies an error is never Done.
 func (p Page[T]) Cursor() PageCursor {
-	return PageCursor{Token: p.Next, Done: p.Last}
+	return PageCursor{Token: p.Next, Done: p.Last, Pages: p.Pages}
 }
 
 // PageCursor is what a connector saves to resume a list: the token of the
@@ -69,15 +75,29 @@ func (p Page[T]) Cursor() PageCursor {
 // only at the end of the list. If a source's tokens expire, the connector
 // must restart the list when the first fetch of a resumed cursor fails with
 // the source's "expired cursor" answer; this package cannot tell.
+//
+// Pages counts the pages of the whole crawl so far. Pass it back as
+// [WithPagesSoFar] on resume so the page cap is per crawl, not per slice: a
+// source looping through more pages than one slice reads still ends in
+// [ErrTooManyPages]. (The seen-set that catches loops is per call and is not
+// saved.)
+//
+// An early return from a full crawl is safe only if the connector marked its
+// slice with the kit's SliceDone (which returned true); see the package doc.
 type PageCursor struct {
 	Token string `json:"token"`
 	Done  bool   `json:"done"`
+	Pages int    `json:"pages,omitempty"`
 }
 
 // PageOption tunes [EachPage].
 type PageOption func(*pageOpts)
 
-type pageOpts struct{ maxPages int }
+type pageOpts struct{ maxPages, soFar int }
+
+// WithPagesSoFar continues the page count of a resumed list from a saved
+// [PageCursor].Pages, so the cap applies to the whole crawl.
+func WithPagesSoFar(n int) PageOption { return func(o *pageOpts) { o.soFar = n } }
 
 // WithMaxPages sets the page cap; n <= 0 keeps [DefaultMaxPages].
 func WithMaxPages(n int) PageOption { return func(o *pageOpts) { o.maxPages = n } }
@@ -87,6 +107,9 @@ func tokenKey(token string) [8]byte {
 	return [8]byte(h[:8])
 }
 
+// The page cap ([WithMaxPages]) counts per call unless the connector passes
+// [WithPagesSoFar]; the seen-set is always per call.
+//
 // EachPage fetches pages from the token first (empty for the first page) and
 // yields them one at a time, so the connector can save a [PageCursor] after
 // each. It stops on the first error, yielding it once with a zero page. A
@@ -114,7 +137,7 @@ func EachPage[T any](
 		if token != "" {
 			seen[tokenKey(token)] = struct{}{}
 		}
-		for n := 0; ; n++ {
+		for n := max(o.soFar, 0); ; n++ {
 			if err := ctx.Err(); err != nil {
 				yield(Page[T]{}, err)
 				return
@@ -139,6 +162,7 @@ func EachPage[T any](
 				}
 			}
 			page.Last = page.Next == ""
+			page.Pages = n + 1
 			if !yield(page, nil) || page.Last {
 				return
 			}

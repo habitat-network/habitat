@@ -284,7 +284,7 @@ func TestLastPageIsDone(t *testing.T) {
 	}
 	saved, err := saveLoop(t, f)
 	require.NoError(t, err)
-	require.Equal(t, []PageCursor{{Token: "b"}, {Done: true}}, saved)
+	require.Equal(t, []PageCursor{{Token: "b", Pages: 1}, {Done: true, Pages: 2}}, saved)
 }
 
 func TestSeenSetIsBounded(t *testing.T) {
@@ -306,4 +306,49 @@ func TestSeenSetIsBounded(t *testing.T) {
 		}
 	}
 	require.Error(t, gotErr)
+}
+
+func TestEmptyListYieldsOneLastPage(t *testing.T) {
+	f := &fakeFeed{pages: map[string]Page[int]{"": {}}}
+	var pages []Page[int]
+	for page, err := range EachPage(t.Context(), "", f.fetch) {
+		require.NoError(t, err)
+		pages = append(pages, page)
+	}
+	require.Len(t, pages, 1)
+	require.True(t, pages[0].Last)
+	require.True(t, pages[0].Cursor().Done)
+}
+
+// The page cap is per crawl: a connector that resumes from a saved cursor
+// continues the count, so a feed whose loop is longer than one slice's pages
+// still ends.
+func TestPageCapSpansResumes(t *testing.T) {
+	n := 0
+	fetch := func(context.Context, string) (Page[int], error) {
+		n++
+		tok, _ := EncodeToken(n)
+		return Page[int]{Next: tok}, nil
+	}
+	var cur PageCursor
+	var gotErr error
+	slices := 0
+	for gotErr == nil && slices < 100 {
+		slices++
+		seen := 0
+		for page, err := range EachPage(t.Context(), cur.Token, fetch, WithMaxPages(10), WithPagesSoFar(cur.Pages)) {
+			if err != nil {
+				gotErr = err
+				break
+			}
+			cur = page.Cursor()
+			seen++
+			if seen == 4 { // the slice ends after 4 pages
+				break
+			}
+		}
+	}
+	require.ErrorIs(t, gotErr, ErrTooManyPages)
+	require.Equal(t, 10, n)
+	require.Equal(t, 10, cur.Pages)
 }
