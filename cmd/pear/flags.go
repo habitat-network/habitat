@@ -13,7 +13,6 @@ var (
 	fServiceName           = "service_name"
 	fDB                    = "db"
 	fPort                  = "port"
-	fHttpsCerts            = "httpscerts"
 	fPdsCredEncryptKey     = "pds_cred_encrypt_key"
 	fSpaceSigningKey       = "space_signing_key"
 	fOauthServerSecret     = "oauth_server_secret"
@@ -82,11 +81,6 @@ func getFlags() []cli.Flag {
 			Usage:   "The port on which to run the server",
 			Value:   "8000",
 			Sources: getSources(fPort),
-		},
-		&cli.StringFlag{
-			Name:    fHttpsCerts,
-			Usage:   "The directory in which TLS certs can be found. Should contain fullchain.pem and privkey.pem",
-			Sources: getSources(fHttpsCerts),
 		},
 		&cli.StringFlag{
 			Name:     fPdsCredEncryptKey,
