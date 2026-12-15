@@ -911,3 +911,20 @@ where it assumes something different. The plan-level issues:
 234. **Two implementers in one working tree collide on tooling, not
     just files** (`git stash`, directory-wide formatters). The
     dispatch text now forbids both.
+
+## Phase 2, tasks 8b and 9 follow-up
+
+235. **A `NotMember` error on a group method tells a stranger the
+    group exists.** The plan's lexicon named one; the handler answers
+    a non-member exactly as it answers an unknown group.
+236. **A group session is the space's authority, so "deny everyone
+    but the authority" does not keep an admin's app out of the
+    identity space.** Group sessions are refused there explicitly
+    (read, delegated read, read limits). **decision**: confirm that
+    an app acting as the group must not read link records.
+237. **Healing existing identity spaces needs both a migration and an
+    enforcer rule**, because the self-heal only runs when a link is
+    next written.
+238. **Discovery is not live in pear until the wiring task**; until
+    then the method answers "not supported". Any phase that ships
+    handlers before wiring has this gap.
