@@ -265,7 +265,7 @@ func requireKitWritesAnnounceOnlyOnCommit(t *testing.T, app *pearapp.App) {
 	errRollback := errors.New("roll back")
 	for _, w := range writes {
 		for _, commit := range []bool{false, true} {
-			woken := app.SpaceEvents.Wait()
+			woken := app.SpacesStore.Events().Wait()
 			var end func(context.Context, bool)
 			err := app.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 				end = app.SpacesStore.DeferNotifications(tx)

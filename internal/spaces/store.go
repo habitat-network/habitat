@@ -120,8 +120,13 @@ type Store struct {
 	// [WriteObserver].
 	observer WriteObserver
 	// deferred holds the transactions whose notifications are held back.
-	// See [Store.DeferNotifications].
+	// Every WithTx copy shares it. See [Store.DeferNotifications].
 	deferred *deferredTxs
+	// held, set on a WithTx copy whose transaction's notifications are
+	// deferred, also holds back the copy's event-log wakes.
+	held *heldNotifier
+	// events is shared by every WithTx copy of the store.
+	events *EventLog
 }
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
@@ -157,11 +162,21 @@ func NewStore(
 		remoteSyncs: remoteSyncs,
 		deferred:    &deferredTxs{},
 	}
+	// Sequencing runs on the store's own database, never a transaction a
+	// WithTx copy is scoped to.
+	s.events = NewEventLog(s)
 	for _, opt := range opts {
 		opt(s)
 	}
 	return s
 }
+
+// Events returns the store's [EventLog], which wakes readers of the event
+// log after each change the store commits and shares their sequencing runs.
+// A caller that commits a transaction of its own around store calls wakes it
+// after that commit: the store's own wake came before the events were
+// visible, and readers would otherwise wait for their next poll.
+func (s *Store) Events() *EventLog { return s.events }
 
 // WithTx returns a copy of the store scoped to the given transaction, so its
 // DB writes participate in a caller-managed transaction. If tx's
@@ -169,7 +184,8 @@ func NewStore(
 // The copy has the store's [WriteObserver].
 func (s *Store) WithTx(tx *gorm.DB) *Store {
 	notifier := s.notifier
-	if held, ok := s.deferred.notifier(tx); ok {
+	held, ok := s.deferred.notifier(tx)
+	if ok {
 		notifier = held
 	}
 	return &Store{
@@ -181,6 +197,8 @@ func (s *Store) WithTx(tx *gorm.DB) *Store {
 		remoteSyncs: s.remoteSyncs,
 		observer:    s.observer,
 		deferred:    s.deferred,
+		held:        held,
+		events:      s.events,
 	}
 }
 
@@ -193,6 +211,11 @@ func (s *Store) WithTx(tx *gorm.DB) *Store {
 // A write inside a caller-managed transaction otherwise notifies before that
 // transaction commits: call end(ctx, true) only after it commits. end must be
 // called exactly once, whatever the outcome.
+//
+// The store's [EventLog] wakes are held back the same way: end(ctx, true)
+// wakes it once, after the held notifications, if a write on tx would have
+// woken it, which is the wake after commit [Store.Events] asks of a caller
+// with a transaction of its own. end(ctx, false) wakes nobody.
 func (s *Store) DeferNotifications(tx *gorm.DB) (end func(ctx context.Context, commit bool)) {
 	held := &heldNotifier{}
 	key := tx.Statement.ConnPool
@@ -203,10 +226,25 @@ func (s *Store) DeferNotifications(tx *gorm.DB) (end func(ctx context.Context, c
 		if !commit {
 			return
 		}
-		for _, n := range held.take() {
+		calls, wake := held.take()
+		for _, n := range calls {
 			n(ctx, to)
 		}
+		if wake {
+			s.events.Wake()
+		}
 	}
+}
+
+// wakeEvents wakes the store's [EventLog] after a change that adds an event,
+// or, when the store's transaction has its notifications deferred, holds the
+// wake until that transaction commits. See [Store.DeferNotifications].
+func (s *Store) wakeEvents() {
+	if s.held != nil {
+		s.held.holdWake()
+		return
+	}
+	s.events.Wake()
 }
 
 // deferredTxs maps each transaction whose notifications are held back, by its
@@ -242,10 +280,12 @@ func (d *deferredTxs) notifier(tx *gorm.DB) (*heldNotifier, bool) {
 	return h, ok
 }
 
-// heldNotifier is a [Notifier] that keeps what it is told, to replay later.
+// heldNotifier is a [Notifier] that keeps what it is told, to replay later,
+// and whether the event log was to be woken.
 type heldNotifier struct {
 	mu    sync.Mutex
 	calls []func(ctx context.Context, to Notifier)
+	wake  bool
 }
 
 func (h *heldNotifier) hold(call func(ctx context.Context, to Notifier)) {
@@ -254,12 +294,18 @@ func (h *heldNotifier) hold(call func(ctx context.Context, to Notifier)) {
 	h.calls = append(h.calls, call)
 }
 
-func (h *heldNotifier) take() []func(ctx context.Context, to Notifier) {
+func (h *heldNotifier) holdWake() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	calls := h.calls
-	h.calls = nil
-	return calls
+	h.wake = true
+}
+
+func (h *heldNotifier) take() (calls []func(ctx context.Context, to Notifier), wake bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	calls, wake = h.calls, h.wake
+	h.calls, h.wake = nil, false
+	return calls, wake
 }
 
 func (h *heldNotifier) NotifyWrite(

@@ -36,16 +36,29 @@ func TestStoreDeferNotificationsSendsOnlyOnCommit(t *testing.T) {
 	}
 	errRollback := errors.New("rollback")
 
+	// The event log's wake is held back with the notifications.
+	wait := s.Events().Wait()
 	err = db.Transaction(func(tx *gorm.DB) error {
 		end := s.DeferNotifications(tx)
 		defer end(t.Context(), false)
 		_, err := s.WithTx(tx).ApplyWrites(t.Context(), hosted, alice, write("k1"))
 		require.NoError(t, err)
 		require.Empty(t, notifier.Writes, "nothing is sent before the caller says so")
+		require.False(t, woken(wait), "no reader is woken before the commit")
 		return errRollback
 	})
 	require.ErrorIs(t, err, errRollback)
 	require.Empty(t, notifier.Writes, "a rolled back write is never announced")
+	require.False(t, woken(wait), "a rolled back write wakes no reader")
+
+	// A committed transaction with no write wakes nobody either.
+	var endIdle func(context.Context, bool)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		endIdle = s.DeferNotifications(tx)
+		return nil
+	}))
+	endIdle(t.Context(), true)
+	require.False(t, woken(wait))
 
 	var end func(context.Context, bool)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
@@ -62,12 +75,16 @@ func TestStoreDeferNotificationsSendsOnlyOnCommit(t *testing.T) {
 		})
 	}))
 	require.Empty(t, notifier.Writes)
+	require.False(t, woken(wait), "committed, but not yet ended")
 	end(t.Context(), true)
 	require.Len(t, notifier.Writes, 2)
 	require.Less(t, notifier.Writes[0].Rev, notifier.Writes[1].Rev, "in the order raised")
+	require.True(t, woken(wait), "ending a committed transaction wakes readers")
 
 	// Once ended, the transaction's connection notifies as usual again.
+	wait = s.Events().Wait()
 	_, err = s.ApplyWrites(t.Context(), hosted, alice, write("k4"))
 	require.NoError(t, err)
 	require.Len(t, notifier.Writes, 3)
+	require.True(t, woken(wait))
 }
