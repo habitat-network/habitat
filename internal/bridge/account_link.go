@@ -399,7 +399,10 @@ func (h *Host) groupConnection(
 
 // linkTarget checks that member may link an account through connection id
 // of group now, and returns the connection, its linker and what the linker
-// sees.
+// sees. The connection must be enabled, which one being removed never is
+// ([Host.RemoveConnection] disables it); it may be suspended: a link is the
+// group's evidence of who a member is, not a grant, and a suspended
+// connection's spaces are shut whatever links exist.
 func (h *Host) linkTarget(
 	ctx context.Context, group, member syntax.DID, id ConnectionID,
 ) (Connection, AccountLinker, LinkEnv, error) {

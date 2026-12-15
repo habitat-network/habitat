@@ -454,6 +454,9 @@ func (s *LinkStore) ForSubject(ctx context.Context, group, did syntax.DID) ([]Li
 // and its row deleted. Whether the lock is held cannot be shown by a test
 // without a hook between the listing and the commit, which the store does
 // not have; on SQLite writers are serialized whatever the lock.
+//
+// Nothing in pear calls it yet: it is an operator and test tool, for an
+// index that has drifted from the records, not wired to any job or command.
 func (s *LinkStore) Rebuild(ctx context.Context, group syntax.DID) error {
 	if err := s.requireGroup(ctx, group); err != nil {
 		return err
