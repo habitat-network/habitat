@@ -928,3 +928,47 @@ where it assumes something different. The plan-level issues:
 238. **Discovery is not live in pear until the wiring task**; until
     then the method answers "not supported". Any phase that ships
     handlers before wiring has this gap.
+
+## Merging main (#1842: event-log wake, design for access tables and search jobs)
+
+main reworked how the spaces store wakes readers and added a design
+for access tables and search jobs. The merge kept both sides; the
+design it adds changes ground the bridges design stands on.
+
+239. **The planned access tables do not know the gate.** The new
+    access queries are built only from each policy's grants.
+    Suspension, "removing", stale-membership grants and the
+    members-only rule for public bridged spaces would be ignored by
+    anything that moves onto those queries. Either the gate becomes
+    input to the grant rows or every consumer keeps re-checking
+    through the enforcer. **decision**
+240. **The planned search audience loses the gate.** The design
+    replaces `Enforcer.Readers` with `Queries.Audience`. Suspended or
+    public bridged spaces would become searchable by people the gate
+    denies (compare finding 152). **decision**
+241. **`NotifyReadersChanged` has no replacement in that design.**
+    Suspension, grant revocation and orphan clean-up change no grant
+    rows, so nothing would refresh a search audience. The bridge
+    would have to emit the access-changed event in its own
+    transaction.
+242. **The bridge's write observer is a second synchronous listener
+    the design does not list**, and the design's new store
+    constructor drops store options. Its records-written event must
+    carry the previous value for updates and deletes, which the
+    observer needs.
+243. **Deferred notifications become redundant** once events are
+    dispatch jobs inserted in the writer's transaction. The
+    wake-on-commit added in this merge goes away with it.
+244. **Phase 6 (`k.Relations`) targets an API the design deletes**
+    (`perms` reader/writer roles → access lists). Re-plan phase 6
+    against the new relations API. **decision**
+245. **`bridge.listSpaces`' maintained index duplicates the planned
+    `space_grants` / `role_assignees` tables.** Decide whether
+    candidates come from the new list query filtered by the gate.
+246. **Managers gain `updateSpace` / `removeWriter` in that design.**
+    Check what a bridged relationspace's `manager` grant would then
+    allow.
+247. **Long-running branches need a merge of main at every task
+    boundary**; this one changed the store under the kit. The merge
+    itself needed a design decision (how held notifications wake the
+    event log), not just conflict resolution.
