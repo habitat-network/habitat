@@ -12,6 +12,15 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
+// hostWrittenSpaceType reports whether only host code writes and manages
+// spaces of spaceType: a bridge space type, whose spaces the bridge host
+// mirrors, or a host-reserved one such as the identity space. A group
+// session never writes, creates, updates or deletes them.
+func hostWrittenSpaceType(spaceType syntax.NSID) bool {
+	return habitat_syntax.IsBridgeSpaceType(spaceType) ||
+		habitat_syntax.IsHostReservedSpaceType(spaceType)
+}
+
 // ApplyGroupWrites applies writes to the group's own repo in space on behalf
 // of authorizer, the member who authorized the group session whose token
 // is token. Every write is checked against the token and the member's
@@ -24,7 +33,7 @@ func (s *Store) ApplyGroupWrites(
 	token scope.Set,
 	writes []spaces.Write,
 ) (results []spaces.WriteResult, err error) {
-	if habitat_syntax.IsHostReservedSpaceType(space.SpaceType()) {
+	if hostWrittenSpaceType(space.SpaceType()) {
 		return nil, spaces.ErrReservedSpace
 	}
 	group := space.SpaceAuthority()
@@ -90,8 +99,7 @@ func (s *Store) UpdateSpacePolicyAs(
 	token scope.Set,
 	policy spaces.Policy,
 ) error {
-	if habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) ||
-		habitat_syntax.IsHostReservedSpaceType(uri.SpaceType()) {
+	if hostWrittenSpaceType(uri.SpaceType()) {
 		return spaces.ErrReservedSpace
 	}
 	group := uri.SpaceAuthority()
@@ -155,8 +163,7 @@ func (s *Store) CreateSpaceAs(
 	policy spaces.Policy,
 ) (uri habitat_syntax.SpaceURI, err error) {
 	if habitat_syntax.IsAtgrpConfigurationSpaceType(spaceType) ||
-		habitat_syntax.IsBridgeSpaceType(spaceType) ||
-		habitat_syntax.IsHostReservedSpaceType(spaceType) {
+		hostWrittenSpaceType(spaceType) {
 		return "", spaces.ErrReservedSpace
 	}
 	if policy.Type != spaces.PolicyAtgrp {
@@ -203,8 +210,7 @@ func (s *Store) DeleteSpaceAs(
 	token scope.Set,
 ) error {
 	if habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) ||
-		habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) ||
-		habitat_syntax.IsHostReservedSpaceType(uri.SpaceType()) {
+		hostWrittenSpaceType(uri.SpaceType()) {
 		return spaces.ErrReservedSpace
 	}
 	group := uri.SpaceAuthority()

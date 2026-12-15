@@ -94,6 +94,17 @@ func TestGroupSpaceWritesRejectBridgeType(t *testing.T) {
 		})
 		require.ErrorIs(t, err, spaces.ErrReservedSpace)
 	})
+	t.Run("group record writes", func(t *testing.T) {
+		_, err := s.ApplyGroupWrites(ctx, uri, creator, token, []spaces.Write{{
+			Action: spaces.WriteCreate, Collection: "org.example.post", Rkey: "two",
+			Value: spaces_testutil.MustMarshalRecord(t, map[string]any{"n": 2}),
+		}})
+		require.ErrorIs(t, err, spaces.ErrReservedSpace)
+		collection := syntax.NSID("org.example.post")
+		records, err := repo.ListRecords(ctx, uri, testGroup, &collection)
+		require.NoError(t, err)
+		require.Len(t, records, 1, "only the record the host wrote")
+	})
 	t.Run("delete", func(t *testing.T) {
 		require.ErrorIs(t, s.DeleteSpaceAs(ctx, uri, creator, token), spaces.ErrReservedSpace)
 		exists, err := repo.CheckSpaceExists(ctx, uri.AtSpace())
