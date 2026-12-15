@@ -1006,3 +1006,14 @@ design it adds changes ground the bridges design stands on.
     refusal when there is no start, a cap on slices per call, a
     clamp on negative lookback, and a clean way to stop on the
     host's slice budget.
+256. **"Return nil" from a full crawl means "the whole crawl is
+    finished, sweep now" unless the connector marked the slice.**
+    Every helper that can stop early (page cap, slice cap, clean
+    stop) hands the connector a moment where returning nil deletes
+    data. The helpers' docs must spell out the safe handling, and
+    the design should consider making "finished" the explicit call
+    and "not finished" the default (the opposite of today).
+    **decision**
+257. **Loop and work caps in helpers are per call, but a sliced crawl
+    spans many calls.** A cap that should bound a crawl has to be
+    carried in the checkpoint.
