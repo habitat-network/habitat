@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/bridge"
@@ -368,4 +371,52 @@ func TestRebuildMatchesIncremental(t *testing.T) {
 
 	require.ErrorIs(t, env.Links.Rebuild(ctx, env.Ana.DID), bridge.ErrInvalidLink,
 		"not a group")
+}
+
+// groupLocks counts, once armed, the statements that take a group's lock
+// (atgrp's WithGroupTx: an advisory lock on Postgres, the members space
+// row on SQLite) on db and every session made from it.
+func groupLocks(t *testing.T, db *gorm.DB) (arm func(), count func() int) {
+	t.Helper()
+	var armed atomic.Bool
+	var n atomic.Int64
+	name := "test:count-group-locks"
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register(name, func(tx *gorm.DB) {
+		sql := tx.Statement.SQL.String()
+		vars := fmt.Sprint(tx.Statement.Vars...)
+		if armed.Load() && (strings.Contains(vars, "habitat:atgrp:transactions") ||
+			strings.Contains(sql, "SET skey = skey")) {
+			n.Add(1)
+		}
+	}))
+	t.Cleanup(func() { _ = db.Callback().Raw().Remove(name) })
+	return func() { armed.Store(true) }, func() int { return int(n.Load()) }
+}
+
+// TestPutTakesGroupLockOnlyToCreateIdentitySpace pins that a link write
+// checks the group's identity space without the group's lock, and takes it
+// only to create the space or heal its policy.
+func TestPutTakesGroupLockOnlyToCreateIdentitySpace(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	ctx := t.Context()
+	arm, count := groupLocks(t, env.DB)
+	arm()
+	require.NoError(
+		t,
+		env.Links.Put(ctx, newLink(env, accountPrincipal("slack", "U1"), env.Ana.DID)),
+	)
+	require.Equal(t, 1, count(), "the first link creates the identity space")
+
+	require.NoError(
+		t,
+		env.Links.Put(ctx, newLink(env, accountPrincipal("slack", "U2"), env.Bo.DID)),
+	)
+	wrote, err := env.Links.PutIfAbsent(
+		ctx,
+		newLink(env, accountPrincipal("slack", "U3"), env.Cy.DID),
+	)
+	require.NoError(t, err)
+	require.True(t, wrote)
+	require.Equal(t, 1, count(), "later links take no group lock")
+	require.Len(t, linkRows(t, env), 3)
 }

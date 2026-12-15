@@ -36,26 +36,34 @@ func identitySpacePolicy() spaces.Policy {
 // the identity space type. The space is host-only and unlisted. A space
 // stored with another policy (the admin read grant it was first created
 // with) gets the host-only one back.
+//
+// A space that exists and is host-only already, as it is on every call but
+// the first, is answered without the group's lock: every link write calls
+// this, and the lock is taken only to create the space or heal its policy,
+// and released before the caller takes the identity repo's lock.
 func (s *Store) EnsureIdentitySpace(
 	ctx context.Context, group syntax.DID,
 ) (habitat_syntax.SpaceURI, error) {
 	uri := IdentitySpace(group)
 	policy := identitySpacePolicy()
-	err := s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
+	ready, err := s.identitySpaceReady(ctx, uri, policy)
+	if err != nil {
+		return "", fmt.Errorf("ensure identity space: %w", err)
+	}
+	if ready {
+		return uri, nil
+	}
+	err = s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
 		tx2 := s.WithTx(tx)
+		ready, err := tx2.identitySpaceReady(ctx, uri, policy)
+		if err != nil || ready {
+			return err
+		}
 		exists, err := tx2.spaces.CheckSpaceExists(ctx, uri.AtSpace())
 		if err != nil {
 			return err
 		}
 		if exists {
-			stored, err := tx2.spaces.GetSpacePolicy(ctx, uri)
-			if err != nil {
-				return err
-			}
-			if stored.Type == policy.Type && len(stored.Grants) == 0 &&
-				stored.Unlisted && !stored.PublicRead {
-				return nil
-			}
 			return tx2.applySpacePolicy(ctx, uri, policy)
 		}
 		_, err = tx2.createSpace(
@@ -67,4 +75,21 @@ func (s *Store) EnsureIdentitySpace(
 		return "", fmt.Errorf("ensure identity space: %w", err)
 	}
 	return uri, nil
+}
+
+// identitySpaceReady reports whether the identity space uri exists with the
+// host-only policy.
+func (s *Store) identitySpaceReady(
+	ctx context.Context, uri habitat_syntax.SpaceURI, policy spaces.Policy,
+) (bool, error) {
+	exists, err := s.spaces.CheckSpaceExists(ctx, uri.AtSpace())
+	if err != nil || !exists {
+		return false, err
+	}
+	stored, err := s.spaces.GetSpacePolicy(ctx, uri)
+	if err != nil {
+		return false, err
+	}
+	return stored.Type == policy.Type && len(stored.Grants) == 0 &&
+		stored.Unlisted && !stored.PublicRead, nil
 }
