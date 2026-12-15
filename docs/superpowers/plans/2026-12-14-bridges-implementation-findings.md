@@ -1073,3 +1073,23 @@ not grant, reads a bridged record or the identity space.
     repo lock); the repo lock the write takes anyway is the right
     one. The plan should carry the lock order as a global constraint
     for every later phase.
+
+## Phase 2, fix wave
+
+268. **Pear does not enforce account rpc scopes** (the switch is
+    off), so an OAuth token without the method's rpc scope can call
+    member methods, the bridge ones included. Pre-existing; the plan
+    assumed the scope was a control. **decision**
+269. **"Refuse host-reserved space types" and "refuse bridge space
+    types" are different helpers on purpose** (group sessions may
+    read bridged spaces but never write them); the plan used one
+    name for both. Before the fix a group session could write
+    records into a bridged space.
+270. **A unique index on (group, source) is not usable while a
+    removed connection's rows wait for teardown**; the limit is an
+    in-transaction check under a lock, and tests that reconnect a
+    source must tear the old connection down first.
+271. **Resuming a connection that is both suspended and disabled
+    just clears the suspension**, because the gate does not look at
+    "enabled". Whether a disabled connection's spaces should stay
+    readable at all is not stated in the design. **decision**
