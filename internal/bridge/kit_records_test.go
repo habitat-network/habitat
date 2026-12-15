@@ -459,3 +459,103 @@ func TestPutBlobReturnsTheMimeTypeTheRecordCarries(t *testing.T) {
 	require.Len(t, blob.MimeType, 255)
 	require.True(t, strings.HasPrefix(mimeType, blob.MimeType))
 }
+
+func putMsg(
+	t *testing.T, r *bridge.KitRecords, id, text, createdAt string,
+) bool {
+	t.Helper()
+	changed, err := r.PutMessage(t.Context(), id, habitat_api.NetworkHabitatBridgeMessage{
+		Text: text, CreatedAt: createdAt,
+	}, bridge.Origin{})
+	require.NoError(t, err)
+	return changed
+}
+
+func messageKeyOf(t *testing.T, k *bridge.Kit, id string) syntax.RecordKey {
+	t.Helper()
+	items, err := k.Items().Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	return items[0].Rkey
+}
+
+func messageText(
+	t *testing.T, env *bridgetest.Env, space habitat_syntax.SpaceURI, key syntax.RecordKey,
+) string {
+	t.Helper()
+	rec, err := getRecord(t, env, space, bridge.MessageCollection, key)
+	require.NoError(t, err)
+	text, ok := rec.Value["text"].(string)
+	require.True(t, ok)
+	return text
+}
+
+func TestPutMessageCollidingKeys(t *testing.T) {
+	t.Cleanup(bridge.ForceMessageClock(7))
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	r := k.Records(space)
+	const at = "2026-12-01T10:00:00Z"
+	require.True(t, putMsg(t, r, "a", "text a", at))
+	require.True(t, putMsg(t, r, "b", "text b", at))
+
+	keyA, keyB := messageKeyOf(t, k, "a"), messageKeyOf(t, k, "b")
+	require.NotEqual(t, keyA, keyB)
+	require.Equal(t, "text a", messageText(t, env, space, keyA))
+	require.Equal(t, "text b", messageText(t, env, space, keyB))
+	ta, err := syntax.ParseTID(string(keyA))
+	require.NoError(t, err)
+	tb, err := syntax.ParseTID(string(keyB))
+	require.NoError(t, err)
+	require.Less(t, tb.Time().Sub(ta.Time()), 10*time.Microsecond)
+
+	// Putting them again, unchanged or edited, keeps each at its key.
+	require.False(t, putMsg(t, r, "a", "text a", at))
+	require.False(t, putMsg(t, r, "b", "text b", at))
+	require.True(t, putMsg(t, r, "b", "text b edited", at))
+	require.Equal(t, keyA, messageKeyOf(t, k, "a"))
+	require.Equal(t, keyB, messageKeyOf(t, k, "b"))
+	require.Equal(t, "text b edited", messageText(t, env, space, keyB))
+	require.Equal(t, "text a", messageText(t, env, space, keyA))
+}
+
+func TestPutMessageKeyStableAcrossRuns(t *testing.T) {
+	t.Cleanup(bridge.ForceMessageClock(7))
+	env := bridgetest.NewEnv(t)
+	space := createSpace(t, env.Kit(), "s", memberPolicy())
+	const at = "2026-12-01T10:00:00Z"
+	putMsg(t, env.Kit().Records(space), "a", "text a", at)
+	putMsg(t, env.Kit().Records(space), "b", "text b", at)
+	keyA, keyB := messageKeyOf(t, env.Kit(), "a"), messageKeyOf(t, env.Kit(), "b")
+
+	// A later run, which meets b first, finds b where it was.
+	k := env.Kit()
+	r := k.Records(space)
+	require.False(t, putMsg(t, r, "b", "text b", at))
+	require.Equal(t, keyB, messageKeyOf(t, k, "b"))
+
+	// Deleting a frees its key and leaves b alone.
+	require.NoError(t, r.Delete(t.Context(), "a"))
+	require.Equal(t, "text b", messageText(t, env, space, keyB))
+	require.False(t, putMsg(t, r, "b", "text b", at))
+	require.Equal(t, keyB, messageKeyOf(t, k, "b"))
+	_, err := getRecord(t, env, space, bridge.MessageCollection, keyA)
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
+
+	// A new colliding message takes the freed key.
+	putMsg(t, r, "c", "text c", at)
+	require.Equal(t, keyA, messageKeyOf(t, k, "c"))
+	require.Equal(t, keyB, messageKeyOf(t, k, "b"))
+}
+
+func TestPutMessageKeyMovesWithCreatedAt(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	r := k.Records(space)
+	putMsg(t, r, "m", "x", "2026-12-01T10:00:00Z")
+	first := messageKeyOf(t, k, "m")
+	putMsg(t, r, "m", "x", "2026-12-01T10:00:05Z")
+	require.NotEqual(t, first, messageKeyOf(t, k, "m"))
+}

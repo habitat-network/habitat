@@ -57,3 +57,13 @@ func (s *Store) CandidateBranches(
 
 // EncodeCursor returns the cursor of the page after after.
 func EncodeCursor(after habitat_syntax.SpaceURI) string { return encodeCursor(after) }
+
+// ForceMessageClock makes every message key use the given clock id, so two
+// messages in the same microsecond collide; the returned func undoes it.
+func ForceMessageClock(clock uint) (restore func()) {
+	old := messageKeyAt
+	messageKeyAt = func(_ ConnectionID, _ string, at time.Time) syntax.RecordKey {
+		return syntax.RecordKey(syntax.NewTIDFromTime(at, clock).String())
+	}
+	return func() { messageKeyAt = old }
+}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
@@ -50,6 +51,9 @@ const (
 	maxThreadBytes       = 1024
 	maxAttachmentNameLen = 256
 	maxAttachments       = 10
+
+	// maxKeyTries is how many keys, a microsecond apart, a message may try.
+	maxKeyTries = 1024
 )
 
 // Origin says where an item came from. The kit fills the origin of the record
@@ -59,6 +63,9 @@ type Origin struct {
 	ExternalID, URL, AuthorExternalID, AuthorName string
 	AuthorDID                                     syntax.DID
 }
+
+// messageKeyAt is [MessageKey]; tests replace it to force collisions.
+var messageKeyAt = MessageKey
 
 // KitRecords writes the records of one space.
 type KitRecords struct {
@@ -86,11 +93,14 @@ func (r *KitRecords) PutDocument(
 		return false, err
 	}
 	return r.put(ctx, externalID, DocumentCollection,
-		DocumentKey(r.k.conn.ID, externalID), value)
+		1, func(int) syntax.RecordKey { return DocumentKey(r.k.conn.ID, externalID) }, value)
 }
 
 // PutMessage writes the message of externalID into the space, at its
-// [MessageKey]; see [KitRecords.PutDocument].
+// [MessageKey]; see [KitRecords.PutDocument]. A message keeps the key it has
+// while that is still one of the keys for its createdAt. When another
+// message holds the key, the message takes the next one, a microsecond later,
+// up to [maxKeyTries] of them, so both are stored and sort by time.
 func (r *KitRecords) PutMessage(
 	ctx context.Context, externalID string, msg habitat_api.NetworkHabitatBridgeMessage, o Origin,
 ) (changed bool, err error) {
@@ -114,8 +124,11 @@ func (r *KitRecords) PutMessage(
 	if err != nil {
 		return false, err
 	}
-	return r.put(ctx, externalID, MessageCollection,
-		MessageKey(r.k.conn.ID, externalID, createdAt.Time()), value)
+	at := createdAt.Time()
+	return r.put(ctx, externalID, MessageCollection, maxKeyTries,
+		func(i int) syntax.RecordKey {
+			return messageKeyAt(r.k.conn.ID, externalID, at.Add(time.Duration(i)*time.Microsecond))
+		}, value)
 }
 
 // stampOrigin builds the origin of a record from the kit and the caller's
@@ -217,11 +230,14 @@ func (k *Kit) removeItems(
 	return nil
 }
 
+// put writes value as the record of externalID in collection. key(i) is the
+// i-th key the item may take, for i below tries.
 func (r *KitRecords) put(
 	ctx context.Context,
 	externalID string,
 	collection syntax.NSID,
-	rkey syntax.RecordKey,
+	tries int,
+	key func(i int) syntax.RecordKey,
 	value spaces.MarshaledRecord,
 ) (bool, error) {
 	k := r.k
@@ -238,10 +254,23 @@ func (r *KitRecords) put(
 		if !found || row.State != SpaceStateActive {
 			return fmt.Errorf("%w: %s", ErrNotOwned, r.space)
 		}
+		// Taking the space's row serialises the writers that choose keys in it,
+		// on Postgres; SQLite has one writer. The unique index on (space,
+		// collection, rkey) stays the backstop: a violation fails the job, which
+		// is retried, and never overwrites the other item's row.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("connection = ? AND space = ?", k.conn.ID, r.space).
+			Take(&Space{}).Error; err != nil {
+			return fmt.Errorf("lock space: %w", err)
+		}
 		var rows []Item
 		if err := tx.Where("connection = ? AND external_id = ?", k.conn.ID, externalID).
 			Find(&rows).Error; err != nil {
 			return fmt.Errorf("list item rows: %w", err)
+		}
+		rkey, err := r.chooseKey(tx, externalID, collection, rows, tries, key)
+		if err != nil {
+			return err
 		}
 		gen, open, err := readGeneration(ctx, tx, k.conn.ID, genOpenKey)
 		if err != nil {
@@ -296,6 +325,36 @@ func (r *KitRecords) put(
 		return false, fmt.Errorf("put record: %w", err)
 	}
 	return changed, nil
+}
+
+// chooseKey picks the key of the item: the one it already has in this space
+// and collection if that is still among the first tries keys, else the first of
+// them no other item holds.
+func (r *KitRecords) chooseKey(
+	tx *gorm.DB, externalID string, collection syntax.NSID, rows []Item,
+	tries int, key func(i int) syntax.RecordKey,
+) (syntax.RecordKey, error) {
+	for i := range tries {
+		for _, it := range rows {
+			if it.Space == r.space && it.Collection == collection && it.Rkey == key(i) {
+				return it.Rkey, nil
+			}
+		}
+	}
+	for i := range tries {
+		var taken int64
+		err := tx.Model(&Item{}).
+			Where("space = ? AND collection = ? AND rkey = ? AND NOT (connection = ? AND external_id = ?)",
+				r.space, collection, key(i), r.k.conn.ID, externalID).
+			Count(&taken).Error
+		if err != nil {
+			return "", fmt.Errorf("check record key: %w", err)
+		}
+		if taken == 0 {
+			return key(i), nil
+		}
+	}
+	return "", fmt.Errorf("no free record key for %q in %d tries", externalID, tries)
 }
 
 // fit marshals value, whose text field is *text, cutting the text when the
