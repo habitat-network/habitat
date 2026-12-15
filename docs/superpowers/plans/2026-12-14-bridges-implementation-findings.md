@@ -1344,3 +1344,37 @@ not grant, reads a bridged record or the identity space.
 316. **A kind change will need to refresh main's planned access
     tables** once they land (finding 241); nothing does today
     because they do not exist yet.
+
+## Phase 3, P3-A (content passes slice; access preempts)
+
+317. **"Is an access job waiting" cannot look only at available
+    jobs.** An access job that finds the connection busy snoozes
+    30 s, so it is almost never "available" when a check runs.
+    Built: count scheduled or retryable access-class jobs due
+    within 40 s. The rule that decides whether a content pass may
+    *start* had the same blind spot (a slice that yielded would
+    retake the lock before the snoozed access job came due) and
+    now uses the same check.
+318. **The planned starvation test did not test preemption**: with
+    a 1 ns slice every slice ends on the deadline anyway. The
+    built test injects the access job mid-run.
+319. **Progress guarantee:** a slice ends early for waiting access
+    work only after the run has saved a checkpoint or state value,
+    so constant access work cannot stop content entirely. A
+    connector that never saves progress is never preempted (and
+    waits out the full slice).
+320. **Finding 256 stays open.** "Slice ended" versus "finished" is
+    still implicit: nil after `SliceDone` returned true means the
+    slice ended; `SliceDone` stays true once true. An explicit
+    signal was not added. **decision**
+321. **Incremental crawls keep no tally across slices, and a
+    partial prune is still stamped as done.** The plan gives the
+    host no rule for a partial prune or a partial incremental
+    crawl.
+322. **The reference connector is not an incremental crawler**, so
+    the conformance suite runs incremental-crawl cases only
+    against an internal variant. A connector author has no
+    full-suite reference for the incremental path.
+323. **`SliceDone` takes no context** and now does a database
+    check (at most 5 s, at most every 30 s). Preemption latency is
+    therefore up to 30 s plus one item, not "one item".
