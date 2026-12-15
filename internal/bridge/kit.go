@@ -148,6 +148,10 @@ type MemberLists interface {
 //     see. A full crawl stays partial for the rest of the attempt; one that
 //     ends partial sweeps nothing and ends its generation, and the next
 //     crawl starts from the beginning ([FullCrawlPass]).
+//   - [Kit.Fail] records an item that could not be synced; in an access sync,
+//     which touches no items, one failure makes the run partial. With an item
+//     generation open it also keeps the item's records in it, so the sweep
+//     spares them.
 //   - [KitItems.Generation] reads the open item generation without writing.
 //   - [KitItems.TouchScope] keeps every item of a scope that could not be
 //     read this crawl, in one statement, so the sweep spares them.
@@ -165,6 +169,9 @@ type Kit struct {
 	// limiter is the connection's request budget in this process; nil for
 	// a kit no host made.
 	limiter *Limiter
+	// access is set for an access sync's kit: it touches no items, so the
+	// failure fraction cannot judge it, and any failure makes it partial.
+	access bool
 }
 
 // NewKit returns the kit for one run of a job of conn. spaceTypes are the

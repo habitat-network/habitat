@@ -258,7 +258,9 @@ type pass struct {
 	waitFor []string
 	// teardown passes run on a removed connection, with no connector.
 	teardown bool
-	run      func(ctx context.Context, r *run) error
+	// access marks the kit of an access sync (see [Kit.Partial]).
+	access bool
+	run    func(ctx context.Context, r *run) error
 }
 
 // run is one job's run of a pass.
@@ -324,6 +326,7 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 	runCtx, cancel := context.WithTimeout(ctx, p.deadline)
 	defer cancel()
 	k := h.newKit(conn, connector, spaceTypes, fence, time.Now().Add(p.deadline))
+	k.access = p.access
 	err = p.run(runCtx, &run{h: h, conn: conn, connector: connector, kit: k})
 	return h.outcome(ctx, fence, err)
 }
@@ -406,6 +409,7 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: accessDeadline,
 		supports: func(c Connector) bool { _, ok := c.(AccessSyncer); return ok },
+		access:   true,
 		run: func(ctx context.Context, r *run) error {
 			syncer, _ := r.connector.(AccessSyncer)
 			if err := syncer.SyncAccess(ctx, r.kit); err != nil {
@@ -1014,8 +1018,8 @@ func (h *Host) reconcileAll(ctx context.Context, conns []Connection) error {
 }
 
 // suspendIfStale suspends conn, with reason stale, if its connector syncs
-// access and the last sync (or, before the first, the connection's
-// creation) is older than MaxAccessStaleness.
+// access and the later of its last sync and its enabling (or, with neither,
+// the connection's creation) is older than MaxAccessStaleness.
 func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Time) error {
 	if !conn.Enabled || conn.Suspended {
 		return nil
@@ -1027,9 +1031,12 @@ func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Tim
 	if _, ok := connector.(AccessSyncer); !ok {
 		return nil
 	}
+	// Before its first access sync, staleness counts from when the
+	// connection was enabled: one created long before is not stale yet. A
+	// connection enabled before enabled_at existed counts from creation.
 	synced := conn.CreatedAt
-	if conn.AccessSyncedAt != nil {
-		synced = *conn.AccessSyncedAt
+	if last := latest(conn.AccessSyncedAt, conn.EnabledAt); last != nil {
+		synced = *last
 	}
 	if now.Sub(synced) <= MaxAccessStaleness {
 		return nil

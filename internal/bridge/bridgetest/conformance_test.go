@@ -167,6 +167,8 @@ func TestConformanceCatchesBadConnectors(t *testing.T) {
 			"BrokenPermissionsDoNotWiden", "broken permissions must not widen"},
 		{"replaces a space in a partial pass", flawMoveWhenPartial,
 			"PartialRunNeverWidens", "a partial run deletes"},
+		{"counts an access sync with unreadable permissions as whole", flawAccessAlwaysWhole,
+			"AccessPartialNotFresh", "is not fresh"},
 		{"ignores identity changes", flawIgnoreIdentity,
 			"LinkGrantsWithoutSync", "grants without waiting for a sync"},
 		{"ignores identity changes, mixed case", flawIgnoreIdentity,

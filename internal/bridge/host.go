@@ -265,7 +265,9 @@ func lockGroupSource(tx *gorm.DB, group syntax.DID, source string) error {
 
 // Enable runs the connector's checks and enables the connection only if
 // every one is OK, inserting its first full crawl. It returns the checks
-// either way. The checks run with a kit whose every write is fenced.
+// either way. The checks run with a kit whose every write is fenced. A
+// connection it turns from disabled to enabled gets EnabledAt, from which
+// its staleness counts until its first access sync.
 func (h *Host) Enable(ctx context.Context, id ConnectionID) ([]Check, error) {
 	conn, err := h.deps.Store.GetConnection(ctx, id)
 	if err != nil {
@@ -286,10 +288,16 @@ func (h *Host) Enable(ctx context.Context, id ConnectionID) ([]Check, error) {
 			return checks, nil
 		}
 	}
+	// enabled_at changes only when the connection turns enabled: enabling
+	// again does not restart its staleness clock.
+	now := h.now().UTC()
 	err = h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&Connection{}).
 			Where("id = ? AND NOT (suspended AND suspend_reason = ?)", id, SuspendReasonRemoved).
-			Update("enabled", true)
+			Updates(map[string]any{
+				"enabled":    true,
+				"enabled_at": gorm.Expr("CASE WHEN enabled THEN enabled_at ELSE ? END", now),
+			})
 		if res.Error != nil {
 			return fmt.Errorf("enable connection: %w", res.Error)
 		}

@@ -1235,6 +1235,72 @@ func TestPartialAccessSyncIsNotStamped(t *testing.T) {
 	require.False(t, conn.Suspended)
 }
 
+// TestAccessSyncWithAFailureIsPartial pins that an access sync touches no
+// items, so the failure fraction can never judge it: one failure is enough
+// to make it partial, and it is not counted as fresh. Other passes keep the
+// fraction.
+func TestAccessSyncWithAFailureIsPartial(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	id := h.env.Conn.ID
+	stale := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	h.set(id, map[string]any{"access_synced_at": stale})
+	var accessPartial, crawlPartial bool
+	h.stub.onAccess = func(_ context.Context, k *bridge.Kit) error {
+		k.Fail(bridge.Failure{ExternalID: "scope:s", Reason: "permissions unreadable"})
+		accessPartial = k.Partial()
+		return nil
+	}
+	h.stub.onCrawl = func(_ context.Context, k *bridge.Kit) error {
+		k.Fail(bridge.Failure{ExternalID: "i", Reason: "unreadable"})
+		crawlPartial = k.Partial()
+		return nil
+	}
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.True(t, accessPartial)
+	conn := h.conn(id)
+	require.True(t, conn.AccessSyncedAt.Equal(stale), "an access sync with a failure is not fresh")
+	require.NotNil(t, conn.LastAccessAt)
+
+	h.set(id, map[string]any{"last_full_at": h.clock.Now()})
+	require.NoError(t, h.run(bridge.CrawlArgs{Connection: id}))
+	require.False(t, crawlPartial, "a crawl judges failures by their fraction of 20 touches")
+}
+
+// TestStalenessCountsFromEnable pins that a connection enabled long after
+// it was created is not stale before its first access sync could run.
+func TestStalenessCountsFromEnable(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx := t.Context()
+	enabledLate, neverEnabled := h.env.Conn.ID, h.env.NewConnection().ID
+	created := h.clock.Now()
+	for _, id := range []bridge.ConnectionID{enabledLate, neverEnabled} {
+		h.set(id, map[string]any{"enabled": false, "created_at": created})
+	}
+	h.stub.checks = []bridge.Check{{Name: "ok", OK: true}}
+	h.clock.Advance(23 * time.Hour)
+	_, err := h.host.Enable(ctx, enabledLate)
+	require.NoError(t, err)
+	require.NotNil(t, h.conn(enabledLate).EnabledAt)
+	// Enabled before this change: no enabled_at, so staleness counts from
+	// creation.
+	h.set(neverEnabled, map[string]any{"enabled": true})
+
+	h.clock.Advance(2 * time.Hour)
+	require.NoError(t, h.run(bridge.WatchdogArgs{}))
+	require.False(t, h.conn(enabledLate).Suspended, "enabled 2 hours ago")
+	require.True(t, h.conn(neverEnabled).Suspended, "created 25 hours ago")
+
+	// Enabling again an enabled connection does not restart its clock.
+	h.clock.Advance(23 * time.Hour)
+	_, err = h.host.Enable(ctx, enabledLate)
+	require.NoError(t, err)
+	h.clock.Advance(2 * time.Hour)
+	require.NoError(t, h.run(bridge.WatchdogArgs{}))
+	conn := h.conn(enabledLate)
+	require.True(t, conn.Suspended)
+	require.Equal(t, bridge.SuspendReasonStale, conn.SuspendReason)
+}
+
 // A slice that marks the attempt partial and then stops with an error, or
 // snoozes for a rate limit, keeps its mark: a later slice that finishes clean
 // does not end the attempt as complete and sweep what the marked slice

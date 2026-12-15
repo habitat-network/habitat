@@ -74,7 +74,11 @@ type Connection struct {
 	AccessMode     string `gorm:"not null;default:mirror"`
 	MirrorPublic   bool   `gorm:"not null;default:false"`
 	AccessSyncedAt *time.Time
-	LockedUntil    *time.Time
+	// EnabledAt is when [Host.Enable] last turned the connection from
+	// disabled to enabled: before its first access sync, staleness counts
+	// from it (from CreatedAt for a connection enabled before it existed).
+	EnabledAt   *time.Time
+	LockedUntil *time.Time
 
 	AccessEvery time.Duration
 	CrawlEvery  time.Duration

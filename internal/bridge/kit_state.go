@@ -202,8 +202,11 @@ func putState(tx *gorm.DB, conn ConnectionID, key string, raw []byte) error {
 
 // Fail records that the item could not be synced: in memory, for this run's
 // [Kit.Failures] and [Kit.Partial], and in bridge_failures, with one more
-// attempt, so a later run retries it. A fenced run records nothing in the
-// database.
+// attempt, so a later run retries it. While an item generation is open, the
+// same write marks the item's records as seen in it: the sweep keeps what
+// could not be read, without the connector touching it. A failure is not a
+// touch: it does not dilute the failure fraction. A fenced run records
+// nothing in the database.
 func (k *Kit) Fail(f Failure) {
 	k.run.mu.Lock()
 	replaced := false
@@ -220,7 +223,7 @@ func (k *Kit) Fail(f Failure) {
 	ctx, cancel := context.WithTimeout(context.Background(), failPersistWait)
 	defer cancel()
 	err := k.write(ctx, func(tx *gorm.DB) error {
-		return tx.Clauses(clause.OnConflict{
+		err := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "connection"}, {Name: "external_id"}},
 			DoUpdates: clause.Assignments(map[string]any{
 				"reason":        f.Reason,
@@ -231,6 +234,16 @@ func (k *Kit) Fail(f Failure) {
 			Connection: k.conn.ID, ExternalID: f.ExternalID, Reason: f.Reason,
 			Attempts: 1, LastTriedAt: time.Now(),
 		}).Error
+		if err != nil {
+			return err
+		}
+		gen, open, err := readGeneration(ctx, tx, k.conn.ID, genOpenKey)
+		if err != nil || !open {
+			return err
+		}
+		return tx.Model(&Item{}).
+			Where("connection = ? AND external_id = ?", k.conn.ID, f.ExternalID).
+			Update("generation", gen).Error
 	})
 	if err != nil && !errors.Is(err, ErrFenced) {
 		slog.WarnContext(ctx, "bridge: recording failure", "connection", k.conn.ID,
@@ -292,13 +305,17 @@ func (k *Kit) MarkPartial() {
 
 // Partial reports whether the run did not cover everything: its deadline has
 // passed, the connector called [Kit.MarkPartial], or more than a tenth of the
-// items it touched failed, once it has touched 20. In a full crawl the
-// marks, touches and failures of the attempt's earlier slices count too.
+// items it touched failed, once it has touched 20. An access sync touches no
+// items, so in one any failure makes it partial. In a full crawl the marks,
+// touches and failures of the attempt's earlier slices count too.
 func (k *Kit) Partial() bool {
 	if k.deadlinePassed() {
 		return true
 	}
 	t := k.tally()
+	if k.access && t.Failures > 0 {
+		return true
+	}
 	return t.Partial || failedTooMany(t.Touches, t.Failures)
 }
 

@@ -201,6 +201,37 @@ func TestFailureIsRecordedAndRetried(t *testing.T) {
 	require.Empty(t, retries)
 }
 
+// TestFailKeepsItemInOpenGeneration pins that a failed item counts as seen
+// in the open generation, so the sweep keeps its old records, without the
+// connector touching it; with no generation open, Fail leaves the item map
+// alone.
+func TestFailKeepsItemInOpenGeneration(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	ctx, k := t.Context(), env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	for _, id := range []string{"bad", "gone"} {
+		_, err := k.Records(space).PutDocument(ctx, id, doc(id, ""), bridge.Origin{})
+		require.NoError(t, err)
+	}
+	generationOf := func(id string) int64 {
+		items, err := k.Items().Get(ctx, id)
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		return items[0].Generation
+	}
+	before := generationOf("bad")
+
+	k.Fail(bridge.Failure{ExternalID: "bad", Reason: "unreadable"})
+	require.Equal(t, before, generationOf("bad"), "no generation open: nothing to keep it in")
+
+	gen, _, err := k.Items().BeginGeneration(ctx)
+	require.NoError(t, err)
+	k.Fail(bridge.Failure{ExternalID: "bad", Reason: "unreadable"})
+	require.Equal(t, gen, generationOf("bad"))
+	require.Equal(t, []string{"gone"}, staleIDs(t, k, gen), "the failed item is not swept")
+	require.False(t, k.Partial(), "a failure is not a touch: one of none is not partial")
+}
+
 func TestPartialOnFailureFraction(t *testing.T) {
 	tests := []struct {
 		name              string

@@ -105,6 +105,7 @@ func Subtests() []Subtest {
 		{"NarrowFirst", narrowFirst},
 		{"UnknownMeansNobody", unknownMeansNobody},
 		{"BrokenPermissionsDoNotWiden", brokenPermissionsDoNotWiden},
+		{"AccessPartialNotFresh", accessPartialNotFresh},
 		{"MoveIsDeleteThenCreate", moveIsDeleteThenCreate},
 		{"MissingScopeRevokedThenDeleted", missingScopeRevokedThenDeleted},
 		{"PartialRunNeverWidens", partialRunNeverWidens},
@@ -422,6 +423,11 @@ func failedItemDoesNotBlock(s *Suite) {
 	s.RequireSync()
 	require.True(s.TB, s.HasItem("s", "bad"), "the item is written once it reads")
 	require.True(s.TB, s.HasItem("s", "good"))
+
+	s.H.BreakItem("bad", true)
+	s.RequireSync()
+	require.True(s.TB, s.HasItem("s", "bad"),
+		"an item that cannot be read keeps its records: a failure is not a deletion")
 }
 
 func policyBeforeContent(s *Suite) {
@@ -532,6 +538,31 @@ func brokenPermissionsDoNotWiden(s *Suite) {
 	_, _ = s.Sync()
 	require.False(s.TB, s.Reads(env.Bo, "s"),
 		"broken permissions must not widen: bo was added while they could not be read")
+}
+
+// accessPartialNotFresh requires an access sync that could not read a
+// scope's permissions to say so ([bridge.Kit.Fail] or
+// [bridge.Kit.MarkPartial]): the host then does not count it as a fresh
+// view of who may read, which would reset the staleness clock.
+func accessPartialNotFresh(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	s.H.AddScope("s", false, email(env.Ana))
+	s.RequireSync()
+	synced := s.conn().AccessSyncedAt
+	require.NotNil(s.TB, synced, "a whole access sync is fresh")
+	s.Host.Clock.Advance(time.Hour)
+	s.H.BreakScopePermissions("s", true)
+	_ = s.Access()
+	after := s.conn().AccessSyncedAt
+	require.NotNil(s.TB, after)
+	require.True(
+		s.TB,
+		after.Equal(*synced),
+		"an access sync that could not read a scope's permissions is not fresh: synced at %s, then %s",
+		synced,
+		after,
+	)
 }
 
 func moveIsDeleteThenCreate(s *Suite) {

@@ -54,6 +54,9 @@ const (
 	// flawIgnoreIdentity watches principals but does nothing when told one
 	// changed: a link or a membership waits for the next sync.
 	flawIgnoreIdentity
+	// flawAccessAlwaysWhole does not mark an access sync partial when it
+	// could not read a room's permissions: the host counts it as fresh.
+	flawAccessAlwaysWhole
 )
 
 // fakeConnector is the reference connector over a [Source]. It uses only the
@@ -80,7 +83,8 @@ type fakeConnector struct {
 // signs members in through the source's [OAuthServer] ([Source.SetOAuth]).
 // Every pass that writes grants applies all removals before any addition,
 // and a pass that lost more than a tenth of its reads applies removals only
-// and marks its run partial ([bridge.Kit.MarkPartial]). A room whose
+// and marks its run partial ([bridge.Kit.MarkPartial]); an access sync that
+// could not read some room's permissions marks itself partial too. A room whose
 // permissions turn from org-wide to listed members, or back, needs a new
 // space: a whole pass deletes the old one and creates the new, a partial pass
 // only revokes everyone from the old one.
@@ -112,7 +116,10 @@ func (c *fakeConnector) SyncAccess(ctx context.Context, k *bridge.Kit) error {
 	if err != nil {
 		return err
 	}
-	plan.reads.markPartial(k)
+	if !plan.reads.markPartial(k) && plan.unread && c.flaw != flawAccessAlwaysWhole {
+		// Who may read the room is not known: the sync is not a fresh view.
+		k.MarkPartial()
+	}
 	return nil
 }
 
@@ -311,6 +318,8 @@ type accessPlan struct {
 	// accountsRead: accounts were read, so role holders can be changed.
 	accountsRead bool
 	reads        *readTally
+	// unread: some room's permissions could not be read.
+	unread bool
 }
 
 // plan reads the source's rooms, their permissions and its accounts.
@@ -359,6 +368,7 @@ func (c *fakeConnector) plan(ctx context.Context, k *bridge.Kit) (*accessPlan, e
 		if !ra.failed && ra.audience == audienceAccounts {
 			needAccounts = true
 		}
+		p.unread = p.unread || err != nil
 		p.rooms = append(p.rooms, ra)
 	}
 	if needAccounts {
@@ -700,10 +710,8 @@ func (c *fakeConnector) crawlRoom(
 			return cerr
 		}
 		if err != nil {
+			// Fail keeps its old records in the open generation.
 			k.Fail(bridge.Failure{ExternalID: id, Reason: err.Error()})
-			if err := k.Items().Touch(ctx, id, gen); err != nil {
-				return err
-			}
 			continue
 		}
 		_, err = k.Records(space).PutDocument(ctx, id, habitat_api.NetworkHabitatBridgeDocument{
