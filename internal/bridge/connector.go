@@ -100,8 +100,14 @@ type Registry struct {
 func NewRegistry() *Registry { return &Registry{factories: map[string]Factory{}} }
 
 // Register registers the factory of source's connector. Registering a source
-// twice panics: it is a wiring mistake.
+// twice panics: it is a wiring mistake. So does a source no account
+// principal can name (empty, too long, or with a ":"): linking an account
+// at it would fail only once the member's sign-in was spent.
 func (r *Registry) Register(source string, f Factory) {
+	_, err := NormalizePrincipal(Principal{Kind: PrincipalAccount, Source: source, Value: "x"})
+	if err != nil {
+		panic(fmt.Sprintf("bridge: source %q names no account: %v", source, err))
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, dup := r.factories[source]; dup {

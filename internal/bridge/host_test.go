@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1522,4 +1523,15 @@ func TestRevocationDelay(t *testing.T) {
 	// A connection with no cadence of its own is synced at the default.
 	require.Equal(t, bridge.DefaultAccessEvery+utils.BridgeSpaceCredentialTTL,
 		bridge.RevocationDelay(bridge.Connection{}))
+}
+
+// A source must be one an account principal can name: a source with a colon
+// would be refused only at link confirmation, after the member's token was
+// spent.
+func TestRegistryRefusesSourceNoPrincipalCanName(t *testing.T) {
+	factory := func(bridge.Connection) (bridge.Connector, error) { return nil, nil }
+	for _, source := range []string{"", "fake:tenant", strings.Repeat("s", 65)} {
+		require.Panics(t, func() { bridge.NewRegistry().Register(source, factory) }, "%q", source)
+	}
+	require.NotPanics(t, func() { bridge.NewRegistry().Register("fake", factory) })
 }
