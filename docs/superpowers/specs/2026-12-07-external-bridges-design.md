@@ -7,6 +7,11 @@ in `docs/superpowers/plans/2026-12-14-bridges-implementation-findings.md`.
 section and applied to the sections below. Items marked **(call)** are the
 designer's decisions and have not been confirmed by the owner.
 
+**Superseded 2026-12-15** by
+[the external connectors design](./2026-12-15-external-connectors-design.md):
+connectors run outside pear as OAuth apps. The host, kit and job sections
+below no longer apply; the source findings and worked examples still do.
+
 ## Simplified approach (revision of 2026-12-15)
 
 The test implementation worked, but most of its difficulty came from three
