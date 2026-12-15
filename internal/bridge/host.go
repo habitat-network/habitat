@@ -15,6 +15,7 @@ import (
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/keyval"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // Default cadences of a new connection.
@@ -33,6 +34,15 @@ const (
 	// out meanwhile.
 	longSuspension = 7 * 24 * time.Hour
 )
+
+// RevocationDelay is the longest a reader the source revoked may still read
+// one of c's bridged spaces: until the next access sync removes the grant,
+// plus the life of a credential minted just before it (a credential for a
+// bridge space type lives at most utils.BridgeSpaceCredentialTTL). For the
+// admin UI.
+func RevocationDelay(c Connection) time.Duration {
+	return cmpOr(c.AccessEvery, DefaultAccessEvery) + utils.BridgeSpaceCredentialTTL
+}
 
 // Suspend reasons the host sets itself.
 const (

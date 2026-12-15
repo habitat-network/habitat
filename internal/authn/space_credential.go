@@ -12,6 +12,7 @@ import (
 	"github.com/habitat-network/habitat/internal/httpsig"
 	"github.com/habitat-network/habitat/internal/keyval"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/utils"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -139,6 +140,11 @@ func (s *SpaceCredentialAuthMethod) verify(r *http.Request) (SpaceCredential, er
 	if err != nil {
 		return SpaceCredential{}, reject(rejectInvalidRequest, "invalid space in token", err)
 	}
+	if habitat_syntax.IsBridgeSpaceType(space.SpaceType()) {
+		if err := checkBridgeLifetime(claims); err != nil {
+			return SpaceCredential{}, reject(rejectInvalidRequest, "bridge space credential", err)
+		}
+	}
 	issuer, _ /* issuer must exist from verification */ := token.Claims.GetIssuer()
 
 	if issuer != string(space.SpaceAuthority()) {
@@ -178,6 +184,34 @@ func (s *SpaceCredentialAuthMethod) verify(r *http.Request) (SpaceCredential, er
 	// exp is required by the parse above.
 	exp, _ := token.Claims.GetExpirationTime()
 	return SpaceCredential{Space: space, Audience: audience, ExpiresAt: exp.Time}, nil
+}
+
+// bridgeLifetimeLeeway allows for clock rounding between iat and exp.
+const bridgeLifetimeLeeway = 5 * time.Second
+
+// checkBridgeLifetime holds a credential for a bridge space type to
+// utils.BridgeSpaceCredentialTTL, whoever signed it: a reader the source
+// revoked must lose access soon after the next access sync, so a longer
+// credential, from an older binary or another host, is refused. Without iat
+// its lifetime is unknown, so it is refused too.
+func checkBridgeLifetime(claims jwt.MapClaims) error {
+	iat, err := claims.GetIssuedAt()
+	if err != nil || iat == nil {
+		return errors.New("a credential for a bridged space must carry iat")
+	}
+	// exp is required by the parse.
+	exp, err := claims.GetExpirationTime()
+	if err != nil || exp == nil {
+		return errors.New("a credential for a bridged space must carry exp")
+	}
+	lifetime := exp.Sub(iat.Time)
+	if lifetime > utils.BridgeSpaceCredentialTTL+bridgeLifetimeLeeway {
+		return fmt.Errorf(
+			"lives %s, longer than the %s a bridged space allows",
+			lifetime, utils.BridgeSpaceCredentialTTL,
+		)
+	}
+	return nil
 }
 
 // verifyKeyBinding enforces the credential's cnf claim: a space credential is

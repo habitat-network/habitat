@@ -59,13 +59,44 @@ func WithConfirmationKey(didKey string) SpaceCredentialOpt {
 	}
 }
 
+// ttlClaim carries the lifetime WithTTL asked for from the options to
+// SpaceCredential, which removes it before signing.
+const ttlClaim = "habitat:ttl"
+
+// WithTTL asks for a credential that lives d. SpaceCredential clamps it with
+// SpaceCredentialTTL for the space's type, so no caller gets a credential
+// that outlives the rule for its space.
+func WithTTL(d time.Duration) SpaceCredentialOpt {
+	return func(claims jwt.MapClaims) {
+		claims[ttlClaim] = d
+	}
+}
+
 const (
 	// DefaultSpaceCredentialTTL is the lifetime of a minted space credential.
 	// Short expiry is the primary revocation mechanism for space credentials.
 	DefaultSpaceCredentialTTL = 10 * time.Minute
 	// MaxSpaceCredentialTTL is the longest a space credential may live.
 	MaxSpaceCredentialTTL = 60 * time.Minute
+	// BridgeSpaceCredentialTTL is the longest a credential for a bridge space
+	// type may live: a reader the source revoked must lose access soon after
+	// the next access sync, not when a long credential runs out.
+	BridgeSpaceCredentialTTL = DefaultSpaceCredentialTTL
 )
+
+// SpaceCredentialTTL is the lifetime of a credential for a space of
+// spaceType when requested was asked for: the default for requested <= 0,
+// otherwise requested capped at BridgeSpaceCredentialTTL for a bridge space
+// type and at MaxSpaceCredentialTTL for any other.
+func SpaceCredentialTTL(spaceType syntax.NSID, requested time.Duration) time.Duration {
+	if requested <= 0 {
+		return DefaultSpaceCredentialTTL
+	}
+	if habitat_syntax.IsBridgeSpaceType(spaceType) {
+		return min(requested, BridgeSpaceCredentialTTL)
+	}
+	return min(requested, MaxSpaceCredentialTTL)
+}
 
 // SpaceCredential mints a space credential issued by the space owner. Per the
 // spaces alpha, a space authority resolves like any other account, so the
@@ -79,14 +110,20 @@ func SpaceCredential(
 	claims := jwt.MapClaims{
 		"iss": space.SpaceAuthority(),
 		"sub": space.AtSpace(),
-		"iat": jwt.NewNumericDate(now),
-		"exp": jwt.NewNumericDate(now.Add(DefaultSpaceCredentialTTL)),
 		// Random unique identifier, used for revocation.
 		"jti": RandomNonce(16),
 	}
 	for _, opt := range opts {
 		opt(claims)
 	}
+	// iat and exp are set after the options run, so none can widen the
+	// lifetime past the rule for the space's type.
+	requested, _ := claims[ttlClaim].(time.Duration)
+	delete(claims, ttlClaim)
+	claims["iat"] = jwt.NewNumericDate(now)
+	claims["exp"] = jwt.NewNumericDate(
+		now.Add(SpaceCredentialTTL(space.SpaceType(), requested)),
+	)
 	return new(jwt.Token{
 		Method: signingMethod(privateKey),
 		Claims: claims,

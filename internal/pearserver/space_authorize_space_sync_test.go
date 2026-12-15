@@ -5,14 +5,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atclient"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // confirmingEndpoint serves confirmRegistration, echoing the challenge unless
@@ -159,4 +162,74 @@ func TestServerAuthorizeSpaceSyncRejectsBadNotify(t *testing.T) {
 			require.Equal(t, "InvalidRequest", apiErr.Name)
 		})
 	}
+}
+
+// A bridged space's credential and its webhook registration both end within
+// utils.BridgeSpaceCredentialTTL.
+func TestServerAuthorizeSpaceSyncBridgedSpaceEndsWithinBridgeTTL(t *testing.T) {
+	ts := pearserver_testutil.NewTestServer(t)
+	uri, err := ts.SpaceStore.CreateSpace(
+		t.Context(), owner, "network.habitat.bridge.fake.room", "room",
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	endpoint := confirmingEndpoint(t, func(c string) string { return c })
+
+	before := time.Now()
+	var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
+	code := httpx_testutil.NewTestXRPCClient(t).Procedure(
+		ts.Server.AuthorizeSpaceSync,
+		comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+			Space:           uri.String(),
+			CredentialKey:   credentialKid(t),
+			DelegationToken: delegationToken(t, ts, owner, uri),
+			Notify: &comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify{
+				Endpoint: endpoint.URL + "/", Token: "tok",
+			},
+		},
+		&out,
+	)
+	require.Equal(t, http.StatusOK, code)
+
+	claims := jwt.MapClaims{}
+	_, _, err = jwt.NewParser().ParseUnverified(out.Credential, claims)
+	require.NoError(t, err)
+	iat, err := claims.GetIssuedAt()
+	require.NoError(t, err)
+	exp, err := claims.GetExpirationTime()
+	require.NoError(t, err)
+	require.Equal(t, utils.BridgeSpaceCredentialTTL, exp.Sub(iat.Time))
+
+	hooks, err := ts.NotifyStore.ListWebhooks(t.Context(), uri)
+	require.NoError(t, err)
+	require.Len(t, hooks, 1)
+	require.WithinRange(t, hooks[0].ExpiresAt,
+		before, time.Now().Add(utils.BridgeSpaceCredentialTTL))
+}
+
+// Renewing a credential runs the enforcer and the bridge gate again: owner,
+// a member of the bridged space but not its authority, gets a credential, and
+// once the gate blocks them (the source revoked them, they left the group)
+// no new one.
+func TestServerAuthorizeSpaceSyncRenewalRechecksBridgeGate(t *testing.T) {
+	r := newGatedRelations(t)
+	renew := func(out any) int {
+		return httpx_testutil.NewTestXRPCClient(t).Procedure(
+			r.ts.Server.AuthorizeSpaceSync,
+			comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				Space:           r.bridged.String(),
+				CredentialKey:   credentialKid(t),
+				DelegationToken: delegationToken(t, r.ts, owner, r.bridged),
+			},
+			out,
+		)
+	}
+	var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
+	require.Equal(t, http.StatusOK, renew(&out))
+	require.NotEmpty(t, out.Credential)
+
+	r.leave(owner)
+	var apiErr atclient.ErrorBody
+	require.Equal(t, http.StatusBadRequest, renew(&apiErr))
+	require.Equal(t, "AccountNotAuthorized", apiErr.Name)
 }

@@ -69,8 +69,11 @@ func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) 
 			httpx.WriteServerError(ctx, w, fmt.Errorf("confirm registration: %w", err))
 			return
 		}
-		// The registration lives as long as the credential it came with.
-		expiresAt := time.Now().Add(utils.DefaultSpaceCredentialTTL)
+		// The registration lives as long as the credential it came with, which
+		// issueCredential minted with the default lifetime for the space's
+		// type: on a bridged space it ends with the credential, so a reader
+		// the source revoked stops being told about changes then too.
+		expiresAt := time.Now().Add(utils.SpaceCredentialTTL(spaceURI.SpaceType(), 0))
 		if err := p.notifyStore.RegisterWebhook(
 			ctx, spaceURI, endpoint, input.Notify.Token, expiresAt,
 		); err != nil {

@@ -289,3 +289,73 @@ func TestSpaceCredentialAuthMethod_KeyBinding(t *testing.T) {
 		require.ErrorIs(t, err, authn.ErrInvalidCredential)
 	})
 }
+
+// A credential for a bridge space type may live at most
+// utils.BridgeSpaceCredentialTTL, whoever signed it, so one minted by an
+// older binary or another host with a longer lifetime is refused on a bridged
+// space. Other space types keep the old rule.
+func TestVerifyRejectsLongBridgeCredential(t *testing.T) {
+	hostKey, err := atcrypto.GeneratePrivateKeyK256()
+	require.NoError(t, err)
+	hostPubKey, err := hostKey.PublicKey()
+	require.NoError(t, err)
+	dir := identity.NewMockDirectory()
+	dir.Insert(*did.Web("pear.com").AtprotoKey(hostPubKey.Multibase()).Build())
+	method := authn.NewSpaceCredentialAuthMethod(dir, newRevocations(t))
+	const (
+		bridged = "at:space/did:web:pear.com/network.habitat.bridge.fake.room/r"
+		docs    = "at:space/did:web:pear.com/network.habitat.docs/d"
+	)
+	// present hand-signs a credential for space that lives lifetime, with no
+	// iat when lifetime is zero (then it expires in a minute).
+	present := func(space string, lifetime time.Duration) error {
+		t.Helper()
+		key, kid := newBindingKey(t)
+		now := time.Now()
+		claims := jwt.MapClaims{
+			"iss": "did:web:pear.com",
+			"sub": space,
+			"exp": jwt.NewNumericDate(now.Add(time.Minute)),
+			"jti": utils.RandomNonce(16),
+			"cnf": map[string]any{"kid": kid},
+		}
+		if lifetime > 0 {
+			claims["iat"] = jwt.NewNumericDate(now)
+			claims["exp"] = jwt.NewNumericDate(now.Add(lifetime))
+		}
+		token, err := new(jwt.Token{
+			Method: jwt.GetSigningMethod("ES256K"),
+			Claims: claims,
+			Header: map[string]any{
+				"typ": "atproto-space-credential+jwt", "kid": "#atproto", "alg": "ES256K",
+			},
+		}).SignedString(hostKey)
+		require.NoError(t, err)
+		_, err = method.Authenticate(presentCredential(t, "/", token, key, "did:web:pear.com"))
+		return err
+	}
+
+	for _, tt := range []struct {
+		name     string
+		space    string
+		lifetime time.Duration
+		ok       bool
+	}{
+		{"bridge ten minutes", bridged, 10 * time.Minute, true},
+		{"bridge within leeway", bridged, 10*time.Minute + 4*time.Second, true},
+		{"bridge past leeway", bridged, 10*time.Minute + 6*time.Second, false},
+		{"bridge thirty minutes", bridged, 30 * time.Minute, false},
+		{"bridge without iat", bridged, 0, false},
+		{"docs thirty minutes", docs, 30 * time.Minute, true},
+		{"docs without iat", docs, 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := present(tt.space, tt.lifetime)
+			if tt.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, authn.ErrMalformedCredential)
+		})
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
 	"github.com/habitat-network/habitat/internal/jobs"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // stub is a connector whose passes record their calls and do what the test
@@ -1430,4 +1431,12 @@ func TestStoppedSliceKeepsTouchesUpToItsCheckpoint(t *testing.T) {
 	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
 	require.True(t, hasItem(t, h.env, "keep"), "20 touches and 15 failures is partial")
 	require.Nil(t, h.conn(id).LastFullAt)
+}
+
+func TestRevocationDelay(t *testing.T) {
+	require.Equal(t, 25*time.Minute,
+		bridge.RevocationDelay(bridge.Connection{AccessEvery: 15 * time.Minute}))
+	// A connection with no cadence of its own is synced at the default.
+	require.Equal(t, bridge.DefaultAccessEvery+utils.BridgeSpaceCredentialTTL,
+		bridge.RevocationDelay(bridge.Connection{}))
 }

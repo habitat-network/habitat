@@ -296,3 +296,33 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 		})
 	})
 }
+
+// The identity space is written only by host code, and its policy lets
+// admins read it. Today authorizeSpaceSync mints an admin a space credential
+// for it like for any other space the policy lets them read: the host-only
+// rule covers writes and creation, not credentials. This pins that behaviour
+// (reported in phase 2 task 9) so a change to it is deliberate.
+func TestServer_AuthorizeSpaceSyncIdentitySpace(t *testing.T) {
+	g := newGroupWrites(t)
+	uri, err := g.groups.EnsureIdentitySpace(t.Context(), g.group)
+	require.NoError(t, err)
+	request := func(user syntax.DID, out any) int {
+		return httpx_testutil.NewTestXRPCClient(t).Procedure(
+			g.ts.Server.AuthorizeSpaceSync,
+			comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
+				Space:           uri.String(),
+				CredentialKey:   credentialKid(t),
+				DelegationToken: delegationToken(t, g.ts, user, uri),
+			},
+			out,
+		)
+	}
+
+	var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
+	require.Equal(t, http.StatusOK, request(owner, &out), "admin")
+	require.NotEmpty(t, out.Credential)
+
+	var apiErr atclient.ErrorBody
+	require.Equal(t, http.StatusBadRequest, request(g.plain, &apiErr), "plain member")
+	require.Equal(t, "AccountNotAuthorized", apiErr.Name)
+}
