@@ -130,7 +130,7 @@ func (s *Store) RemoveWriter(
 	} else if !ok {
 		return ErrSpaceNotFound
 	}
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockRepo(tx, uri, repo); err != nil {
 			return err
 		}
@@ -154,10 +154,6 @@ func (s *Store) RemoveWriter(
 			Space: uri, Repo: repo, SpaceRev: spaceRev, PrevSpaceRev: prevSpaceRev,
 		})
 	})
-	if err != nil {
-		return err
-	}
-	return nil
 }
 
 // listRepos lists repos written after since, in ascending space revision.

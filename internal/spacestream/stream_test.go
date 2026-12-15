@@ -32,18 +32,18 @@ var (
 type fakeLog struct {
 	mu     sync.Mutex
 	events []spaces.Event
-	// sequenced counts the SequenceEvents calls.
+	// sequenced counts the sequencing runs.
 	sequenced int
 }
 
-func (l *fakeLog) SequenceEvents(context.Context) (spaces.EventSeq, error) {
+func (l *fakeLog) SequencePending(context.Context) (spaces.Sequenced, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sequenced++
 	if len(l.events) == 0 {
-		return 0, nil
+		return spaces.Sequenced{}, nil
 	}
-	return l.events[len(l.events)-1].EventSeq(), nil
+	return spaces.Sequenced{Head: l.events[len(l.events)-1].EventSeq()}, nil
 }
 
 func (l *fakeLog) ListEvents(

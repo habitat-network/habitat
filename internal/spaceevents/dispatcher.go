@@ -13,10 +13,11 @@
 // inside a caller's larger transaction is announced only when that commits,
 // and a committed change is announced even if pear stops first.
 //
-// A dispatch job is retried whole when a listener fails, and jobs run
-// concurrently, so an asynchronous listener must be idempotent and must not
-// depend on the order of events. It should do little: wake something, or
-// insert a job of its own.
+// A listener that fails is retried by itself, from a job of its own, so one
+// broken listener neither holds up the others nor makes them run twice. It
+// can still run more than once for an event, and jobs run concurrently, so an
+// asynchronous listener must be idempotent and must not depend on the order
+// of events. It should do little: wake something, or insert a job of its own.
 //
 // Listeners are registered while pear is built, before it serves; nothing
 // guards registration against concurrent emits.
@@ -41,7 +42,17 @@ var (
 	// ErrUnknownTopic is returned for a dispatch job whose topic this build
 	// of pear doesn't have, such as one a later release inserted.
 	ErrUnknownTopic = errors.New("spaceevents: unknown topic")
+	// ErrUnknownListener is returned for a job retrying a listener this
+	// build of pear doesn't have.
+	ErrUnknownListener = errors.New("spaceevents: unknown listener")
 )
+
+// asyncListener is an asynchronous listener and the name its retries are
+// stored under.
+type asyncListener[E any] struct {
+	name string
+	run  func(ctx context.Context, e E) error
+}
 
 // Topic is where events of type E are emitted and listened for. Topics are
 // the fields of a [Dispatcher].
@@ -49,7 +60,7 @@ type Topic[E any] struct {
 	name  string
 	queue *jobs.Queue
 	sync  []func(ctx context.Context, tx *gorm.DB, e E) error
-	async []func(ctx context.Context, e E) error
+	async []asyncListener[E]
 }
 
 // Sync registers l to run inside the transaction of each event's change,
@@ -58,9 +69,11 @@ func (t *Topic[E]) Sync(l func(ctx context.Context, tx *gorm.DB, e E) error) {
 	t.sync = append(t.sync, l)
 }
 
-// Async registers l to run after each event's change is committed.
-func (t *Topic[E]) Async(l func(ctx context.Context, e E) error) {
-	t.async = append(t.async, l)
+// Async registers l to run after each event's change is committed. name
+// identifies the listener among the topic's: it is stored in the job that
+// retries l when it fails, so it must never be renamed.
+func (t *Topic[E]) Async(name string, l func(ctx context.Context, e E) error) {
+	t.async = append(t.async, asyncListener[E]{name: name, run: l})
 }
 
 // Emit announces e. tx is the transaction of the change e reports. The
@@ -90,18 +103,38 @@ func (t *Topic[E]) Emit(ctx context.Context, tx *gorm.DB, e E) error {
 	return nil
 }
 
-// dispatch decodes a stored event and runs the asynchronous listeners. Every
-// listener runs even if one fails, so one that keeps failing doesn't starve
-// the others.
-func (t *Topic[E]) dispatch(ctx context.Context, raw json.RawMessage) error {
+// dispatch decodes a stored event and hands it to the asynchronous
+// listeners: to the one named listener when a job is retrying it, and
+// otherwise to all of them. In the second case a listener that fails doesn't
+// fail the job: it is handed a job of its own to be retried from, so the
+// others, which succeeded, are not run again. Only if that job can't be
+// inserted does the dispatch fail, and then every listener runs again.
+func (t *Topic[E]) dispatch(ctx context.Context, listener string, raw json.RawMessage) error {
 	var e E
 	if err := json.Unmarshal(raw, &e); err != nil {
 		return fmt.Errorf("decode %s event: %w", t.name, err)
 	}
+	if listener != "" {
+		for _, l := range t.async {
+			if l.name == listener {
+				return l.run(ctx, e)
+			}
+		}
+		return fmt.Errorf("%w: %q on %s", ErrUnknownListener, listener, t.name)
+	}
 	var errs []error
 	for _, l := range t.async {
-		if err := l(ctx, e); err != nil {
+		err := l.run(ctx, e)
+		if err == nil {
+			continue
+		}
+		if t.queue == nil {
 			errs = append(errs, err)
+			continue
+		}
+		retry := DispatchArgs{Topic: t.name, Listener: l.name, Event: raw}
+		if _, insertErr := t.queue.Insert(ctx, retry, nil); insertErr != nil {
+			errs = append(errs, err, fmt.Errorf("queue retry of %s: %w", l.name, insertErr))
 		}
 	}
 	return errors.Join(errs...)
@@ -119,7 +152,7 @@ type Dispatcher struct {
 	AccessChanged       Topic[AccessChanged]
 
 	// topics is each topic's dispatch, by the name stored in its jobs.
-	topics map[string]func(ctx context.Context, raw json.RawMessage) error
+	topics map[string]func(ctx context.Context, listener string, raw json.RawMessage) error
 }
 
 // New returns a Dispatcher whose dispatch jobs go on queue, and registers
@@ -127,7 +160,9 @@ type Dispatcher struct {
 // be nil where nothing listens asynchronously, as in tests: [Topic.Emit] on
 // a topic that has such a listener then fails with [ErrNoQueue].
 func New(queue *jobs.Queue) *Dispatcher {
-	d := &Dispatcher{topics: map[string]func(context.Context, json.RawMessage) error{}}
+	d := &Dispatcher{
+		topics: map[string]func(context.Context, string, json.RawMessage) error{},
+	}
 	// The names are stored in job rows: never rename one.
 	addTopic(d, &d.SpaceCreated, queue, "space_created")
 	addTopic(d, &d.PolicyChanged, queue, "policy_changed")
@@ -149,8 +184,9 @@ func addTopic[E any](d *Dispatcher, t *Topic[E], queue *jobs.Queue, name string)
 	d.topics[name] = t.dispatch
 }
 
-// Dispatch runs the asynchronous listeners of the topic args names with the
-// event args carries. It is what the dispatch job's worker does.
+// Dispatch hands the event args carries to the asynchronous listeners of the
+// topic it names, or to the one listener it names. It is what the dispatch
+// job's worker does.
 func (d *Dispatcher) Dispatch(ctx context.Context, args DispatchArgs) error {
 	dispatch, ok := d.topics[args.Topic]
 	if !ok {
@@ -158,14 +194,16 @@ func (d *Dispatcher) Dispatch(ctx context.Context, args DispatchArgs) error {
 		// topic can take it.
 		return fmt.Errorf("%w: %q", ErrUnknownTopic, args.Topic)
 	}
-	return dispatch(ctx, args.Event)
+	return dispatch(ctx, args.Listener, args.Event)
 }
 
 // DispatchArgs is the dispatch job: one event to hand to the asynchronous
-// listeners of its topic.
+// listeners of its topic, or to one of them that failed on it before.
 type DispatchArgs struct {
 	// Topic is the topic's fixed name, such as "records_written".
 	Topic string `json:"topic"`
+	// Listener, when set, names the one listener the job is retrying.
+	Listener string `json:"listener,omitempty"`
 	// Event is the event's JSON.
 	Event json.RawMessage `json:"event"`
 }

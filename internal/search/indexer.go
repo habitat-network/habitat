@@ -202,9 +202,9 @@ func NewIndexer(index Index, opts ...IndexerOption) *Indexer {
 // repo advancing queues the repo to be indexed, and a space's deletion queues
 // its documents to be deleted. Both run after the change is committed.
 func (x *Indexer) Listen(events *spaceevents.Dispatcher) {
-	events.RecordsWritten.Async(x.recordsWritten)
-	events.RemoteWriteReported.Async(x.remoteWriteReported)
-	events.SpaceDeleted.Async(x.spaceDeleted)
+	events.RecordsWritten.Async("search", x.recordsWritten)
+	events.RemoteWriteReported.Async("search", x.remoteWriteReported)
+	events.SpaceDeleted.Async("search", x.spaceDeleted)
 }
 
 func (x *Indexer) recordsWritten(ctx context.Context, e spaceevents.RecordsWritten) error {

@@ -129,9 +129,10 @@ func NewQueue(q *jobs.Queue) *Queue { return &Queue{jobs: q} }
 // committed, q queues a fetch of the writer's records. The event is in the
 // transaction that records the report, so a committed head is never left
 // unfetched. A report that moved nothing queues a fetch too, in case an
-// earlier one gave up; one that finds the writer caught up does nothing.
+// earlier one gave up; one that finds the writer caught up does nothing. The
+// listener's name is stored in jobs: never rename it.
 func (q *Queue) Listen(events *spaceevents.Dispatcher) {
-	events.RemoteWriteReported.Async(
+	events.RemoteWriteReported.Async("remotesync",
 		func(ctx context.Context, e spaceevents.RemoteWriteReported) error {
 			_, err := q.jobs.Insert(ctx, SyncArgs{Space: e.Space, Repo: e.Repo}, nil)
 			return err

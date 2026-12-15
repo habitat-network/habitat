@@ -77,17 +77,17 @@ func NewQueue(q *jobs.Queue) *Queue { return &Queue{jobs: q} }
 // Listen registers q for writes to repos kept here in spaces hosted
 // elsewhere: after each is committed, q queues telling the space's authority.
 // The event is in the write's transaction, so a committed write is never left
-// unannounced and a rolled back one is never announced. If the event is
-// dispatched twice the authority is told twice, which it ignores: the second
-// names a head it already has.
+// unannounced and a rolled back one is never announced. The listener's name
+// is stored in jobs: never rename it.
 func (q *Queue) Listen(events *spaceevents.Dispatcher) {
-	events.RecordsWritten.Async(func(ctx context.Context, e spaceevents.RecordsWritten) error {
-		if !e.AuthorityElsewhere {
-			return nil
-		}
-		_, err := q.jobs.Insert(ctx, Args{Space: e.Space, Repo: e.Repo, Rev: e.Rev}, nil)
-		return err
-	})
+	events.RecordsWritten.Async("repoupdate",
+		func(ctx context.Context, e spaceevents.RecordsWritten) error {
+			if !e.AuthorityElsewhere {
+				return nil
+			}
+			_, err := q.jobs.Insert(ctx, Args{Space: e.Space, Repo: e.Repo, Rev: e.Rev}, nil)
+			return err
+		})
 }
 
 // Heads reads a repo's current head. spaces.Store satisfies it.

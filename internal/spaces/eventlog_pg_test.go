@@ -29,13 +29,15 @@ func listening(t *testing.T, d *gorm.DB) int64 {
 }
 
 // runEventLog runs s's event log on a listen connection of its own, as one
-// pear instance does, until the test ends, and returns once it listens.
-func runEventLog(t *testing.T, d *gorm.DB, url string, s *spaces.Store) {
+// pear instance does, until the test ends. It returns once the log listens:
+// after the wake the log gives its readers on connecting, so that one can't
+// be mistaken for a wake the test is waiting for.
+func runEventLog(t *testing.T, url string, s *spaces.Store) {
 	t.Helper()
-	before := listening(t, d)
 	pool, err := db.ListenPool(t.Context(), url)
 	require.NoError(t, err)
 	ctx, stop := context.WithCancel(t.Context())
+	connected := s.Events().Wait()
 	done := make(chan error, 1)
 	go func() { done <- s.Events().Run(ctx, pool) }()
 	t.Cleanup(func() {
@@ -43,8 +45,7 @@ func runEventLog(t *testing.T, d *gorm.DB, url string, s *spaces.Store) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		pool.Close()
 	})
-	require.Eventually(t, func() bool { return listening(t, d) > before },
-		wakeTimeout, 20*time.Millisecond)
+	awaitWake(t, connected, "the event log never listened")
 }
 
 // twoInstances returns two stores on one Postgres database, each with its
@@ -55,8 +56,8 @@ func twoInstances(t *testing.T) (a, b *spaces.Store, d *gorm.DB) {
 	require.NoError(t, db.Migrate(t.Context(), d, nil, spaces.Models()))
 	a = spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
 	b = spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
-	runEventLog(t, d, url, a)
-	runEventLog(t, d, url, b)
+	runEventLog(t, url, a)
+	runEventLog(t, url, b)
 	return a, b, d
 }
 

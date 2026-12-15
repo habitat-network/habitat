@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -15,10 +16,30 @@ import (
 // EventSequencer numbers the event log's pending events. [Store] is the one
 // in pear.
 type EventSequencer interface {
-	// SequenceEvents numbers the events committed before the call and
-	// returns the log's head.
-	SequenceEvents(ctx context.Context) (EventSeq, error)
+	// SequencePending numbers the events committed before the call that it
+	// can, and says where that leaves the log.
+	SequencePending(ctx context.Context) (Sequenced, error)
 }
+
+// Sequenced is the state of the event log after a sequencing run.
+type Sequenced struct {
+	// Head is the highest seq assigned so far.
+	Head EventSeq
+	// Locked reports that the run left events pending because transactions
+	// in flight held their rows. One that commits leaves its event to be
+	// numbered by the run that follows it, but one that rolls back leaves an
+	// event nothing else will come back for, so whoever must see every
+	// event numbered runs again.
+	Locked bool
+}
+
+// errEventsLocked fails the log's listener when its run left events pending,
+// so that it is tried again.
+var errEventsLocked = errors.New("spaces: pending events are locked by writes in flight")
+
+// listenerName names the log among a topic's listeners. It is stored in
+// jobs: never rename it.
+const listenerName = "eventlog"
 
 // eventsChannel is the Postgres NOTIFY channel a sequencing run announces the
 // log's new head on, for every pear instance's [EventLog.Run] to hear.
@@ -51,9 +72,9 @@ type EventLog struct {
 
 	mu sync.Mutex
 	// started counts runs begun, and finished is the count as of the latest
-	// run that succeeded, whose head is kept for the callers it covers.
+	// run that succeeded, whose result is kept for the callers it covers.
 	started, finished uint64
-	head              EventSeq
+	last              Sequenced
 	// asking counts the Sequence calls in progress.
 	asking int
 }
@@ -78,22 +99,34 @@ func (l *EventLog) Wait() <-chan struct{} {
 // The listener runs from the event's dispatch job, so a change made inside a
 // caller's larger transaction is looked for only once that commits, and one
 // committed as pear stops is numbered when its job is worked.
+//
+// The listener fails, and so is tried again, while a run leaves events
+// pending behind the locks of writes in flight: nothing polls the log, so
+// that retry is what numbers an event whose second write rolled back.
 func (l *EventLog) Listen(events *spaceevents.Dispatcher) {
-	events.RecordsWritten.Async(func(ctx context.Context, _ spaceevents.RecordsWritten) error {
-		return l.sequence(ctx)
-	})
-	events.RemoteRecordsSynced.Async(
+	events.RecordsWritten.Async(listenerName,
+		func(ctx context.Context, _ spaceevents.RecordsWritten) error {
+			return l.sequence(ctx)
+		})
+	events.RemoteRecordsSynced.Async(listenerName,
 		func(ctx context.Context, _ spaceevents.RemoteRecordsSynced) error {
 			return l.sequence(ctx)
 		})
-	events.SpaceDeleted.Async(func(ctx context.Context, _ spaceevents.SpaceDeleted) error {
-		return l.sequence(ctx)
-	})
+	events.SpaceDeleted.Async(listenerName,
+		func(ctx context.Context, _ spaceevents.SpaceDeleted) error {
+			return l.sequence(ctx)
+		})
 }
 
 func (l *EventLog) sequence(ctx context.Context) error {
-	_, err := l.Sequence(ctx)
-	return err
+	run, err := l.run(ctx)
+	if err != nil {
+		return err
+	}
+	if run.Locked {
+		return errEventsLocked
+	}
+	return nil
 }
 
 // Run wakes the log's readers when any pear instance numbers events, until
@@ -157,6 +190,15 @@ func (l *EventLog) Wake() {
 // already in flight, which may have looked for pending events before the
 // caller's event committed.
 func (l *EventLog) Sequence(ctx context.Context) (EventSeq, error) {
+	run, err := l.run(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return run.Head, nil
+}
+
+// run is Sequence, with the whole result of the run that served the caller.
+func (l *EventLog) run(ctx context.Context) (Sequenced, error) {
 	l.mu.Lock()
 	asked := l.started
 	l.asking++
@@ -172,22 +214,22 @@ func (l *EventLog) Sequence(ctx context.Context) (EventSeq, error) {
 	l.mu.Lock()
 	if l.finished > asked {
 		// A run that began after this call asked has finished.
-		head := l.head
+		last := l.last
 		l.mu.Unlock()
-		return head, nil
+		return last, nil
 	}
 	l.started++
 	run := l.started
 	l.mu.Unlock()
 
-	head, err := l.source.SequenceEvents(ctx)
+	result, err := l.source.SequencePending(ctx)
 	if err != nil {
 		// Not shared: it may be this caller's own cancellation.
-		return 0, err
+		return Sequenced{}, err
 	}
 	l.mu.Lock()
-	moved := head != l.head
-	l.finished, l.head = run, head
+	moved := result.Head != l.last.Head
+	l.finished, l.last = run, result
 	l.mu.Unlock()
 	if moved {
 		// Readers here are woken without waiting for the announcement to
@@ -195,5 +237,5 @@ func (l *EventLog) Sequence(ctx context.Context) (EventSeq, error) {
 		// listen connection can't hear one.
 		l.Wake()
 	}
-	return head, nil
+	return result, nil
 }

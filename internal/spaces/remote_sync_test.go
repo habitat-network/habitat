@@ -39,8 +39,8 @@ func TestRegisterRemoteWriteQueuesRemoteSync(t *testing.T) {
 	require.Equal(t, rev2, remote.ReportedRev, "a stale rev doesn't roll the writer back")
 }
 
-// failingRemoteSyncs fails every report of an external writer's head, as
-// its listeners do when the fetch can't be queued.
+// failingRemoteSyncs fails every report of an external writer's head inside
+// the report's transaction, as happens when its event can't be dispatched.
 func failingRemoteSyncs(events *spaceevents.Dispatcher) {
 	events.RemoteWriteReported.Sync(
 		func(context.Context, *gorm.DB, spaceevents.RemoteWriteReported) error {

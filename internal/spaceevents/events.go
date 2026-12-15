@@ -6,8 +6,9 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// The events' JSON is stored in job rows, which a later release of pear may
-// work: add fields, never rename or repurpose one.
+// The events' JSON is stored in job rows, and a job may be worked by a later
+// release of pear than the one that inserted it: add fields, never rename or
+// repurpose one.
 
 // RecordRef names a record within the repo of the event that carries it.
 type RecordRef struct {

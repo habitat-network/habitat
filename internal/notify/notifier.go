@@ -32,6 +32,10 @@ type Deliverer struct {
 	now   func() time.Time
 }
 
+// listenerName names the Deliverer among a topic's listeners. It is stored in
+// jobs: never rename it.
+const listenerName = "notify"
+
 // deliveryTimeout bounds a single delivery attempt.
 const deliveryTimeout = 10 * time.Second
 
@@ -44,13 +48,13 @@ func NewNotifier(store Store, jobs Jobs) *Deliverer {
 // Listen registers d for the changes syncers follow in spaces hosted here:
 // a repo advancing, a writer's removal and a space's deletion. Each runs
 // after its change is committed and queues the deliveries. If queueing
-// fails the event is dispatched again, so an endpoint may be sent an update
+// fails part-way it is tried again, so an endpoint may be sent an update
 // twice; an update names its revisions, so a syncer recognises the repeat.
 func (d *Deliverer) Listen(events *spaceevents.Dispatcher) {
-	events.RecordsWritten.Async(d.recordsWritten)
-	events.RemoteWriteReported.Async(d.remoteWriteReported)
-	events.WriterRemoved.Async(d.writerRemoved)
-	events.SpaceDeleted.Async(d.spaceDeleted)
+	events.RecordsWritten.Async(listenerName, d.recordsWritten)
+	events.RemoteWriteReported.Async(listenerName, d.remoteWriteReported)
+	events.WriterRemoved.Async(listenerName, d.writerRemoved)
+	events.SpaceDeleted.Async(listenerName, d.spaceDeleted)
 }
 
 // recordsWritten tells the endpoints registered for the space that a repo

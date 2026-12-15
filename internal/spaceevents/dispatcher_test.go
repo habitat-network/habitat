@@ -99,7 +99,7 @@ func TestTopicSyncErrorStopsAndIsReturned(t *testing.T) {
 		order = append(order, "c")
 		return nil
 	})
-	d.SpaceDeleted.Async(func(_ context.Context, e spaceevents.SpaceDeleted) error {
+	d.SpaceDeleted.Async("test", func(_ context.Context, e spaceevents.SpaceDeleted) error {
 		async.add(e)
 		return nil
 	})
@@ -122,7 +122,7 @@ func TestTopicAsyncRunsAfterCommitOnly(t *testing.T) {
 	db, q := newQueue(t)
 	d := spaceevents.New(q)
 	async := &calls[spaceevents.SpaceDeleted]{}
-	d.SpaceDeleted.Async(func(_ context.Context, e spaceevents.SpaceDeleted) error {
+	d.SpaceDeleted.Async("test", func(_ context.Context, e spaceevents.SpaceDeleted) error {
 		async.add(e)
 		return nil
 	})
@@ -143,7 +143,7 @@ func TestTopicRollbackLeavesNoJob(t *testing.T) {
 	db, q := newQueue(t)
 	d := spaceevents.New(q)
 	async := &calls[spaceevents.SpaceDeleted]{}
-	d.SpaceDeleted.Async(func(_ context.Context, e spaceevents.SpaceDeleted) error {
+	d.SpaceDeleted.Async("test", func(_ context.Context, e spaceevents.SpaceDeleted) error {
 		async.add(e)
 		return nil
 	})
@@ -164,7 +164,7 @@ func TestTopicAsyncWaitsForOuterCommit(t *testing.T) {
 	db, q := newQueue(t)
 	d := spaceevents.New(q)
 	async := &calls[spaceevents.SpaceDeleted]{}
-	d.SpaceDeleted.Async(func(_ context.Context, e spaceevents.SpaceDeleted) error {
+	d.SpaceDeleted.Async("test", func(_ context.Context, e spaceevents.SpaceDeleted) error {
 		async.add(e)
 		return nil
 	})
@@ -199,25 +199,27 @@ func TestTopicNoAsyncListenersInsertsNoJob(t *testing.T) {
 func TestTopicAsyncWithoutQueueIsAnError(t *testing.T) {
 	db := testutil.NewDB(t)
 	d := spaceevents.New(nil)
-	d.SpaceDeleted.Async(func(context.Context, spaceevents.SpaceDeleted) error { return nil })
+	d.SpaceDeleted.Async("test", func(context.Context, spaceevents.SpaceDeleted) error {
+		return nil
+	})
 	err := db.Transaction(func(tx *gorm.DB) error {
 		return d.SpaceDeleted.Emit(t.Context(), tx, spaceevents.SpaceDeleted{Space: space})
 	})
 	require.ErrorIs(t, err, spaceevents.ErrNoQueue)
 }
 
-func TestTopicAsyncErrorRetriesAllListeners(t *testing.T) {
+func TestTopicAsyncErrorRetriesOnlyTheFailedListener(t *testing.T) {
 	db, q := newQueue(t)
 	d := spaceevents.New(q)
 	first := &calls[spaceevents.SpaceDeleted]{}
 	second := &calls[spaceevents.SpaceDeleted]{}
-	d.SpaceDeleted.Async(func(_ context.Context, e spaceevents.SpaceDeleted) error {
+	d.SpaceDeleted.Async("first", func(_ context.Context, e spaceevents.SpaceDeleted) error {
 		first.add(e)
 		return nil
 	})
-	d.SpaceDeleted.Async(func(_ context.Context, e spaceevents.SpaceDeleted) error {
+	d.SpaceDeleted.Async("second", func(_ context.Context, e spaceevents.SpaceDeleted) error {
 		second.add(e)
-		if len(second.all()) == 1 {
+		if len(second.all()) < 3 {
 			return errListener
 		}
 		return nil
@@ -226,8 +228,17 @@ func TestTopicAsyncErrorRetriesAllListeners(t *testing.T) {
 
 	emitCommitted(t, db, d)
 	jobstest.Drain(t, q)
-	require.Len(t, first.all(), 2, "a retry runs every listener again")
-	require.Len(t, second.all(), 2)
+	require.Len(t, first.all(), 1, "a listener that succeeded is not run again")
+	require.Len(t, second.all(), 3, "the one that failed is retried until it succeeds")
+	require.Equal(t, spaceevents.SpaceDeleted{Space: space}, second.all()[2])
+}
+
+func TestDispatchUnknownListenerFails(t *testing.T) {
+	d := spaceevents.New(nil)
+	err := d.Dispatch(t.Context(), spaceevents.DispatchArgs{
+		Topic: "space_deleted", Listener: "from_a_later_release", Event: []byte(`{}`),
+	})
+	require.ErrorIs(t, err, spaceevents.ErrUnknownListener)
 }
 
 func TestTopicRecordsNotSerialised(t *testing.T) {
@@ -252,7 +263,7 @@ func TestTopicRecordsNotSerialised(t *testing.T) {
 		inTx.add(e)
 		return nil
 	})
-	d.RecordsWritten.Async(func(_ context.Context, e spaceevents.RecordsWritten) error {
+	d.RecordsWritten.Async("test", func(_ context.Context, e spaceevents.RecordsWritten) error {
 		async.add(e)
 		return nil
 	})

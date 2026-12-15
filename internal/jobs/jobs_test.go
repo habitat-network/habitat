@@ -124,7 +124,7 @@ func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(listen.Close)
 
-	worker := &pingWorker{worked: make(chan string, 1)}
+	worker := &pingWorker{worked: make(chan string, 2)}
 	// A poll that would not come within the test.
 	q, err := New(gdb, WithPollInterval(time.Hour), WithListenPool(listen))
 	require.NoError(t, err)
@@ -136,8 +136,7 @@ func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
 		stop()
 		require.ErrorIs(t, <-done, context.Canceled)
 	})
-	// The queue's first fetch happens as it starts; insert once that has
-	// found nothing, so only a notification can start the job.
+	// Insert only once the queue listens.
 	require.Eventually(t, func() bool {
 		var listening int64
 		err := gdb.Raw(
@@ -147,14 +146,21 @@ func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
 		return err == nil && listening > 0
 	}, 10*time.Second, 20*time.Millisecond)
 
-	require.NoError(t, gdb.Transaction(func(tx *gorm.DB) error {
-		_, err := q.InsertTx(ctx, tx, pingArgs{Name: "listened"}, nil)
-		return err
-	}))
-	select {
-	case name := <-worker.worked:
-		require.Equal(t, "listened", name)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the job waited for a poll")
+	insert := func(name string) {
+		require.NoError(t, gdb.Transaction(func(tx *gorm.DB) error {
+			_, err := q.InsertTx(ctx, tx, pingArgs{Name: name}, nil)
+			return err
+		}))
+		select {
+		case worked := <-worker.worked:
+			require.Equal(t, name, worked)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("job %q waited for a poll", name)
+		}
 	}
+	// The first job may still be found by the fetch the queue makes as it
+	// starts. Once it has been worked that fetch is over, so the second can
+	// only be started by its notification.
+	insert("first")
+	insert("listened")
 }

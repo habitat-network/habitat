@@ -57,8 +57,8 @@ func TestStoreHostedWriteQueuesNoRepoUpdate(t *testing.T) {
 
 var errQueueDown = errors.New("queue down")
 
-// failingQueue fails every write's announcement, as its listeners do when
-// what follows the write can't be queued.
+// failingQueue fails every write's event inside the write's transaction, as
+// happens when the event can't be dispatched.
 func failingQueue(events *spaceevents.Dispatcher) {
 	events.RecordsWritten.Sync(
 		func(context.Context, *gorm.DB, spaceevents.RecordsWritten) error {

@@ -175,36 +175,52 @@ const (
 // own and only ever sees committed rows, which is what keeps seqs becoming
 // visible in order. Events are sequenced in the order of their revisions,
 // and those of one batch in the order it applied them.
-func (s *Store) SequenceEvents(ctx context.Context) (head EventSeq, err error) {
+func (s *Store) SequenceEvents(ctx context.Context) (EventSeq, error) {
+	run, err := s.SequencePending(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return run.Head, nil
+}
+
+// SequencePending is [Store.SequenceEvents] that also reports whether the
+// run had to leave events pending because writes in flight held their rows.
+func (s *Store) SequencePending(ctx context.Context) (run Sequenced, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.SequenceEvents")
 	defer func() { telemetry.End(span, err) }()
 	db := s.db.WithContext(ctx)
-	sequenced := 0
+	sequenced, locked := 0, false
 	for {
 		pending, err := hasPendingEvents(db)
 		if err != nil {
-			return 0, err
+			return Sequenced{}, err
 		}
 		if !pending {
 			break
 		}
 		n, err := sequenceBatch(db)
 		if err != nil {
-			return 0, err
+			return Sequenced{}, err
 		}
 		sequenced += n
 		if n == 0 {
-			// Everything pending is locked by in-flight writes, which leave
-			// it pending again when they commit.
+			// Everything pending is locked by in-flight writes. One that
+			// commits leaves its event pending again, for the run that
+			// follows it; one that rolls back leaves it for whoever acts on
+			// this report.
+			locked = true
 			break
 		}
 	}
-	span.SetAttributes(attribute.Int("habitat.events.sequenced", sequenced))
+	span.SetAttributes(
+		attribute.Int("habitat.events.sequenced", sequenced),
+		attribute.Bool("habitat.events.locked", locked),
+	)
 	var row spaceEventSeq
 	if err := db.Where("id = ?", eventSeqRow).Limit(1).Find(&row).Error; err != nil {
-		return 0, fmt.Errorf("read event log head: %w", err)
+		return Sequenced{}, fmt.Errorf("read event log head: %w", err)
 	}
-	return row.Seq, nil
+	return Sequenced{Head: row.Seq, Locked: locked}, nil
 }
 
 // hasPendingEvents reports whether any committed event is waiting for a seq.
