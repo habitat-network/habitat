@@ -123,15 +123,27 @@ func (s *KitState) SetCheckpoint(ctx context.Context, pass, scope string, value 
 }
 
 // ClearCheckpoints deletes every checkpoint of pass, in one statement however
-// many scopes there are.
+// many scopes there are. For [FullCrawlPass] the run then has no checkpoint
+// to resume past: a retry starts over and touches again what this run
+// touched, so none of those touches is kept if the slice stops.
 func (s *KitState) ClearCheckpoints(ctx context.Context, pass string) error {
 	key, err := checkpointKey(pass, "")
 	if err != nil {
 		return err
 	}
-	return s.k.write(ctx, func(tx *gorm.DB) error {
+	err = s.k.write(ctx, func(tx *gorm.DB) error {
 		return deleteCheckpoints(tx, s.k.conn.ID, key)
 	})
+	if err != nil {
+		return err
+	}
+	if pass == FullCrawlPass {
+		k := s.k
+		k.run.mu.Lock()
+		k.run.checkpointTouches = 0
+		k.run.mu.Unlock()
+	}
+	return nil
 }
 
 // deleteCheckpoints deletes the connection's state rows whose key starts with

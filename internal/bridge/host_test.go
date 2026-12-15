@@ -1466,6 +1466,56 @@ func TestStoppedSliceKeepsTouchesUpToItsCheckpoint(t *testing.T) {
 	require.Nil(t, h.conn(id).LastFullAt)
 }
 
+// A slice that checkpoints, then clears its checkpoints, is retried from
+// the beginning: the touches before the clear are made again by the retry,
+// so the slice that stops keeps none of them, and they cannot dilute its
+// failures.
+func TestStoppedSliceKeepsNoTouchesBeforeClearedCheckpoints(t *testing.T) {
+	h := newHarness(t, newAllStub, bridge.WithSliceLength(time.Hour))
+	ctx, id := t.Context(), h.env.Conn.ID
+	require.NoError(t, writeItem(ctx, h.env.Kit(), "s", "keep"))
+	touchAll := func(ctx context.Context, k *bridge.Kit, gen int64) error {
+		for i := range 200 {
+			if err := k.Items().Touch(ctx, fmt.Sprintf("a%03d", i), gen); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	slice := 0
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		gen, _, err := k.Items().BeginGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		slice++
+		if slice > 1 {
+			// Retried from the beginning: the same 200 items, clean.
+			return touchAll(ctx, k, gen)
+		}
+		if err := touchAll(ctx, k, gen); err != nil {
+			return err
+		}
+		if err := k.State().SetCheckpoint(ctx, bridge.FullCrawlPass, "", "a"); err != nil {
+			return err
+		}
+		// The listing changed under the crawl: it starts over.
+		if err := k.State().ClearCheckpoints(ctx, bridge.FullCrawlPass); err != nil {
+			return err
+		}
+		for i := range 21 {
+			k.Fail(bridge.Failure{ExternalID: fmt.Sprintf("b%02d", i), Reason: "unreadable"})
+		}
+		return &bridge.SnoozeError{Until: time.Now()}
+	}
+	err := h.run(bridge.FullArgs{Connection: id})
+	var snooze *river.JobSnoozeError
+	require.ErrorAs(t, err, &snooze)
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.True(t, hasItem(t, h.env, "keep"), "200 touches and 21 failures is partial")
+	require.Nil(t, h.conn(id).LastFullAt)
+}
+
 func TestRevocationDelay(t *testing.T) {
 	require.Equal(t, 25*time.Minute,
 		bridge.RevocationDelay(bridge.Connection{AccessEvery: 15 * time.Minute}))
