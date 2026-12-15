@@ -1,37 +1,45 @@
-# Bridges phase 3: push, source helpers, request budgets and policy-kind changes — Implementation Plan
+# Bridges phase 3: source helpers, limiter, settings, kind change and webhook push — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Use the repo's `go-tdd` skill for every Go task.
+Rewritten 2026-12-15 for the simplified design; the first version of this plan is in git history.
 
-**Goal:** Everything the first real connectors (Slack, GitHub) need beyond phase 1 and 2: helpers for calling a source's HTTP API safely, a per-connection request budget, push (webhooks, streams, subscriptions) through one durable inbox, targeted runs for event hints, moving a bridged space between `org.atgrp.policy` and other policy kinds, a coverage report, and connector settings declared as JSON Schema.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Use the repo's `go-tdd` skill for every Go task.
 
-**Architecture:** `internal/bridge/source` is a small optional package of pure helpers (classifier, backoff, requester, paginator, window cursor) that depends only on interfaces, so it is tested without a kit. `k.Limiter` lives in `internal/bridge` and is shared by every job of a connection in one process through a registry on `Host`. Push has three entrances — `POST /bridge/events/{source}/{connectionID}`, a held-open `Streamer`, and the subscriptions a `Subscriber` creates — that all end in the `bridge_events` table; one `bridge_event` job per connection drains it through `EventReceiver.HandleEvent` under the phase 1 lock and fence. Event hints call `k.Request`, which enqueues a `bridge_targeted` job that runs an optional scoped pass.
+**Goal:** Give connectors what phase 4 (Slack) needs beyond phases 1-2: the `internal/bridge/source` helpers reworked for `Progress`, `k.Limiter`, closed settings schemas, moving a bridged space between `RoleAudience` and `MemberAudience`, webhook push through one durable inbox, and the admin's close-after setting.
 
-**Tech Stack:** Go, GORM (Postgres and SQLite), River via `internal/jobs`, gorilla/mux (`internal/pearserver`), `golang.org/x/time/rate`, `github.com/google/jsonschema-go` (already in `go.sum`, promote to a direct dependency), testify.
+**Architecture:** `source` is a small helper package that now imports `internal/bridge` (for `Progress` and the host error types; `bridge` never imports `source`). The registry checks every connector once, when it registers: a closed settings schema and at least one rate policy. Push is one HTTP endpoint that verifies, dedupes and stores into `bridge_events`; a `bridge_event` job in the **access lane** drains the inbox through `EventReceiver.HandleEvent`, which may only do access-lane work and hands content work to the content lane with `k.RequestCrawl`. Kind change and close-after are one transaction each over phase 0's access tables.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-external-bridges-design.md`: "Push and poll" (the unheaded section after "Full and incremental"), "Connector helpers, after Airbyte", "Jobs", "What the host still enforces", "What each connector must do", "The kit" (`Lifecycle.SetPolicy` paragraph), "Findings from the connector assessments" (coverage, install steps). `docs/superpowers/specs/2026-12-11-bridge-connector-assessments.md`: "How Airbyte does it" items 1–4, 6, 9–11; Slack and GitHub "Push". Builds on phase 1 (`docs/superpowers/plans/2026-12-08-bridges-phase-1-host-and-kit.md`, with its ledger rulings) and phase 2 (`.superpowers/sdd/drafts/2026-12-14-bridges-phase-2-identity.md`).
+**Tech Stack:** Go, GORM (Postgres and SQLite), River via `internal/jobs`, gorilla/mux (`internal/pearserver`), `golang.org/x/time/rate`, `github.com/google/jsonschema-go` v0.4.3, testify.
+
+**Spec:** `docs/superpowers/specs/2026-12-07-external-bridges-design.md`: "Simplified approach" S1-S8 and "Names shared by the phase plans" (binding), revised "Phasing" item 3, "Connector contract", "The kit", "What the host still enforces" rule 4, the push section after "Full and incremental" ("How an event travels", "What push does not change"), "Connector helpers, after Airbyte", "Jobs". Findings: `docs/superpowers/plans/2026-12-14-bridges-implementation-findings.md` 60, 150, 169-189, 248-257, 277-289, 294, 302-304, 310-316, 320. Port reference: PR #1838 (the current working tree; never merged).
 
 ## Global Constraints
 
-- **Polling is what correctness rests on.** Nothing in this phase stamps `access_synced_at` except a completed, untargeted `SyncAccess`. Events, targeted runs and streams never do.
-- **Connector obligations apply to events unchanged** (spec "What each connector must do"): removals before additions, policy before content, unknown means nobody, partial never widens. An event handler that cannot be sure asks for a targeted run instead of guessing.
-- **Every event goes through the inbox.** No connector code runs on the HTTP request path except `VerifyEvent`, which has no kit and no database access.
-- **The event endpoint is unauthenticated except by the connector's signature check.** It answers 401 on a bad signature, 404 for an unknown or removed connection or a source that does not match, 413 over 1 MiB, and never says which.
-- **Kit writes stay fenced** (host rule 5). `bridge_event` and `bridge_targeted` take the phase 1 per-connection lock and fence. `bridge_stream` does not take the lock, so its kit is **read-only**: every kit write returns `ErrReadOnlyKit`.
-- **Kind changes revoke first** (spec "The kit"): moving a space between policy kinds removes everything the old kind granted before the new policy applies, in one fenced transaction. Grants stay read-only (host rule 3) and only for `Member`s (host rule 2).
-- **Secrets never go in records or logs.** Webhook secrets and settings marked `writeOnly` in a connector's schema are stored only in `bridge_connections.credentials_enc` / `webhook_secret_enc` (`encrypt.EncryptCBOR`).
-- **The limiter is per connection, per process.** Token budgets are in memory; pauses from `Retry-After` and exhausted-quota headers are also written to `bridge_state` so other processes honour them. No cross-process token accounting.
-- Defaults: event body limit 1 MiB; inbox drain batch 100 events or 5 minutes per job run; an event that fails 5 times is recorded in `bridge_failures` (`externalID = "event:" + dedupeKey`) and skipped; handled events are deleted after 7 days by the watchdog; stream slice 30 minutes; stream restart backoff 1 s doubling to 5 min; subscription renewal at `expires − min(24 h, lifetime / 4)`; push-healthy cadences 60 min access, 60 min crawl.
-- Both dialects. Tests that run River jobs need `HABITAT_TEST_PGURL` (only `keyvaltest` switches to Postgres; `testutil.NewDB` is SQLite only). Pure `source` tests need no database.
-- Commands (no `moon`; `.superpowers/sdd/ENV.md`): tests `go test -count=1 <pkgs>` with `HABITAT_TEST_PGURL` exported; migrations with `go run ./schema` + `atlas migrate diff` from `cmd/pear` and the migration-check loop; `golangci-lint fmt <changed dirs>` and `golangci-lint run <changed packages>` before each commit; never fmt from the repo root.
-- Commit messages: `bridge: ...`, `source: ...`, `spaces: ...`, `pearserver: ...`.
+- Fresh branch from main after phases 0-2. Port from PR #1838 as each task says; never merge that branch.
+- Lanes (S1): `bridge_event` runs in `LaneAccess`. An access-lane kit may change audiences, member lists, role assignments, identity watches, state and failures, and call `k.RequestCrawl`; `Spaces().Create`, `Records()` and `Items()` writes return `ErrWrongLane`. `SetAudience` from the content lane returns `ErrWrongLane`.
+- Passes return `(Progress, error)` (S2). A job that must run again snoozes with `river.JobSnooze(0)`; it never inserts itself (findings 60, 294). A helper never returns `Done` with an error, nor after any early end but the list or window truly ending (finding 253).
+- Only a `Done`, non-partial `SyncAccess` stamps `access_synced_at`. Events never do.
+- The event endpoint is unauthenticated internet input. Order: body limit → load → `VerifyEvent` → anything else. Never log a body, payload, header, signature or secret; never put one in an error, `pause_reason` or `last_error`.
+- Defaults (pin these values in code and tests): event body 1 MiB (`MaxEventBody = 1 << 20`); at most 100 events per delivery; event key 1-256 bytes; event kind 1-64 bytes of `[a-z0-9._-]`; challenge body at most 4 KiB; inbox at most 10,000 unhandled rows per connection (over → 503, `Retry-After: 60`, nothing stored); drain 100 events or 2 minutes per run, then `More`; poison after 5 attempts; handled rows kept 7 days (the dedupe window), watchdog deletes at most 1,000 per tick; webhook secret 16-256 bytes; `close_after_hours` 0 (off) or 1-720.
+- Source helpers: response body cap 32 MiB; default attempts 3; one inline wait at most 60 s and at most 2 min per `Requester` in total (finding 251), longer becomes a `*bridge.SnoozeError`; delays and pauses capped at 24 h (finding 248); page cap default 10,000 per list, carried across slices in `PageCursor.Pages` (finding 257); window `MaxSlices` default 10,000 per call.
+- Limiter: tokens per process, pauses shared through `bridge_state` key `kit/limiter/pause/<policy>`, re-read at most every 30 s; header-less 429 halves the rate, floor declared/64, one halving restored per 5 clean responses; idle eviction 1 h.
+- Secrets: webhook secrets in `bridge_credentials.webhook_secret_enc` (`encrypt.EncryptCBOR` with `Deps.SecretKey`); settings secrets are top-level `writeOnly` string properties stored only in credentials.
+- Host methods an admin endpoint will call take the caller's group and refuse a connection of another group with `ErrConnectionNotFound` (finding 310).
+- Tests run on SQLite and Postgres. Anything that takes a lock gets a Postgres test (finding 150). Plan-shape tests assert properties, never index names (finding 277).
+- Commands (no moon, no Docker; `.superpowers/sdd/ENV.md`):
+  - `pg_ctlcluster 16 main start`; `export HABITAT_TEST_PGURL='postgres://habitat:habitat@localhost:5432/habitat_test?sslmode=disable'`
+  - Both dialects: `go test -count=1 <pkgs>` then `env -u HABITAT_TEST_PGURL go test -count=1 <pkgs>`.
+  - Migrations, from `cmd/pear`: `export ATLAS_POSTGRES_DEV_URL='postgres://habitat:habitat@localhost:5432/atlas_dev?sslmode=disable&search_path=public'`; `mkdir -p .atlas && go run ./schema postgres > .atlas/postgres.sql && go run ./schema sqlite > .atlas/sqlite.sql`; `atlas migrate diff --env sqlite <name> && atlas migrate diff --env postgres <name>`; check with the ENV.md loop (`atlas migrate validate` + `atlas schema diff`, empty drift both dialects).
+  - Before each commit: `golangci-lint fmt <changed dirs>` and `golangci-lint run <changed packages>` (never from the repo root).
+  - `go mod tidy` fails on this tree (finding 284): promote `golang.org/x/time` and `github.com/google/jsonschema-go` to direct requirements by hand if they are `// indirect`.
+- Commit messages: `source: …`, `bridge: …`, `spaces: …`, `pearserver: …`.
 
 ## Review Focus
 
-1. **A revoking event followed by a stale poll.** The event removes bo; an access sync that started before the event and read the source before the change finishes after it. The sync must not re-grant bo: the per-connection lock serialises them, and the sync reads the source after taking the lock. Pinned in Task 10 (`EventRevokesBeforePoll`) and by the lock rule in Task 7.
-2. **Replayed, reordered and duplicate events.** Same dedupe key twice → one row. "bo removed" delivered after "bo added" for a change that happened in the other order → the end state matches the source, because permission events re-read the scope. Pinned in Task 7 and Task 10.
-3. **Kind change under a reader.** A space moves from a memberspace (ana, bo) to `org.atgrp.policy` granting the connection role held only by ana. At no committed point does bo read, and memberspace's FGA reader tuples are gone. Pinned in Task 5.
-4. **A connection removed while its stream runs.** The stream stops within a minute, stores nothing after the connection is gone, and teardown unsubscribes once. Pinned in Task 8 and Task 9.
-5. **Rate limit across jobs.** A 429 with `Retry-After: 30` seen by the access job pauses the crawl job of the same connection in the same process, and a job in another process after it reads `bridge_state`. Pinned in Task 3.
+1. **A forged or misaddressed delivery.** A bad signature for a real connection, and any delivery for an unknown id, a removed connection or the wrong source, get byte-identical responses and store nothing. Pinned in Task 6 `TestReceiveEventsUniformRefusal`.
+2. **An event stored while the drain is finishing.** Its wake-up insert is skipped as a duplicate of the running job; it must still be handled. Pinned in Task 7 `TestEventStoredWhileDrainFinishesIsHandled` (Postgres).
+3. **A crawl requested while a crawl runs.** The event asks for content after the crawl read past it; the request must not be lost. Pinned in Task 7 `TestRequestCrawlWhileCrawlRunning`.
+4. **A slice that ends early is never "finished".** A page error, a token loop or the page cap must leave the cursor not done and return `More` with the error, so no sweep follows. Pinned in Task 2 `TestRunPagesNeverDoneOnErrorOrCap`.
+5. **A kind change under readers.** Moving members (ana, bo) to a role held by ana, or a public role audience to a private list, leaves no committed state where a removed reader reads, and a rejected audience changes nothing. Pinned in Task 5 `TestSetAudienceRejectedKindChangeChangesNothing` and `TestSetAudiencePublicRoleToPrivateMembers`.
 
 ---
 
@@ -39,447 +47,458 @@
 
 | File | Responsibility |
 | --- | --- |
-| `internal/bridge/source/classify.go` | `Classifier`, `Rule`, `Outcome` |
-| `internal/bridge/source/backoff.go` | `Backoff` chain |
-| `internal/bridge/source/requester.go` | `Requester`: budget, classify, back off, retry; `DoJSON` |
-| `internal/bridge/source/pages.go` | Paginator, page tokens |
-| `internal/bridge/source/window.go` | Window cursor |
-| `internal/bridge/limiter.go` | `Limiter`, `LimitPolicy`, per-connection registry |
-| `internal/bridge/settings.go` | JSON Schema validation, secret split |
-| `internal/bridge/coverage.go` | `bridge_coverage`, `k.Unreachable` |
+| `internal/bridge/source/{doc,classify,backoff,requester}.go` | Classifier, backoff, requester returning host errors |
+| `internal/bridge/source/{pages,window}.go` | `EachPage`, `Pages`, `RunPages`, `RunWindow` with `Progress` |
+| `internal/bridge/source/signature.go` | HMAC helpers for `VerifyEvent` |
+| `internal/bridge/limiter.go` | `LimitPolicy`, `Limiter`, per-process registry |
+| `internal/bridge/settings.go` | Schema checks, `ValidateSettings` |
+| `internal/bridge/connector.go` (modify) | `CheckConnector`, `Registry.Register` refuses bad connectors, `EventReceiver` docs |
 | `internal/spaces/policy.go`, `internal/spacepolicy/lifecycle.go`, `internal/atgrp/spaces.go` (modify) | Trusted kind-change primitives for bridge space types |
-| `internal/bridge/kit_spaces.go` (modify) | Kind change across atgrp |
-| `internal/bridge/events.go` | `bridge_events` model, `Event`, `EventReceipt`, `EventReceiver`, inbox store |
-| `internal/bridge/event_jobs.go` | `bridge_event` worker |
-| `internal/bridge/targeted.go` | `Pass`, `k.Request`, `TargetedAccessSyncer`, `TargetedCrawler`, `bridge_targeted` worker |
-| `internal/bridge/stream.go` | `Streamer`, `bridge_stream` worker, read-only kit |
-| `internal/bridge/subscribe.go` | `Subscriber`, `bridge_subscribe` worker, push health |
-| `internal/pearserver/bridge_events.go` (create), `routes.go` (modify) | The events endpoint |
-| `internal/bridge/bridgetest/*` (modify) | Push harness, fake connector push, two conformance subtests |
-| `cmd/pear/components.go` (modify) | Wiring |
+| `internal/bridge/kit_spaces.go` (modify) | Kind change inside `SetAudience` |
+| `internal/bridge/events.go` | `Event`, `EventReceipt`, `EventRow`, `ReceiveEvents`, webhook secret |
+| `internal/bridge/event_jobs.go` | `EventArgs` worker, `k.RequestCrawl` |
+| `internal/bridge/close_after.go` | `SetCloseAfter`, watchdog close, reopen on a good sync |
+| `internal/pearserver/bridge_events.go`, `routes.go` (modify) | `POST /bridge/events/{source}/{connectionID}` |
+| `internal/bridge/bridgetest/*` (modify) | Reference connector push, `PushHarness`, push subtests |
+| `cmd/pear/components.go` (modify) | `bridge.WithPublicURL` |
 
 ---
 
-### Task 1: Response classifier, backoff chain and requester
+### Task 1: Classifier, backoff and requester
 
-**Files:** Create `internal/bridge/source/classify.go`, `backoff.go`, `requester.go`, tests alongside, `doc.go`.
+**Files:**
+- Port unchanged from PR #1838: `internal/bridge/source/classify.go`, `classify_test.go`, `backoff.go`, `backoff_test.go`.
+- Port and change: `internal/bridge/source/requester.go`, `requester_test.go`, `doc.go`.
+- Delete from the port: `source.ErrorMapper`, `bridge.SourceErrors`, `internal/bridge/source_errors_test.go`.
 
 **Interfaces:**
-- Consumes: nothing from `bridge` (the package must not import it). Error mapping to `bridge.SnoozeError` / `bridge.ConfigError` happens through the `ErrorMapper` the caller passes, so `source` stays independent.
+- Consumes (phase 1): `*bridge.SnoozeError{Until time.Time; Err error}`, `*bridge.ConfigError{Reason, Remedy string; Err error}`, `*bridge.CredentialsError{Err error}`.
 - Produces:
 
 ```go
-type Outcome int
-const (Success Outcome = iota; Retry; Ignore; Fail; RateLimited; ConfigFailure)
-
-// Rule matches a response. Every set field must match; Name is required.
-type Rule struct {
-    Name    string
-    Status  []int                       // empty matches any
-    Header  string                      // header present (and non-empty)
-    Body    func(body []byte) bool      // e.g. Slack's ok:false with error "ratelimited"
-    Outcome Outcome
-}
-type Classifier struct{ /* rules */ }
-func NewClassifier(rules ...Rule) (*Classifier, error)   // empty Name, or Ignore without Body or Status → error
-func DefaultRules() []Rule  // 2xx success, 429 rate-limited, 408/5xx retry, 401/403 config failure
-type Decision struct { Outcome Outcome; Rule string }
-func (c *Classifier) Classify(resp *http.Response, body []byte) Decision // first match wins; none → {Fail, "unmatched"}
-
-type Backoff struct {
-    ResetHeader string        // e.g. "X-RateLimit-Reset"
-    ResetUnix   bool          // header is a unix time (true) or seconds from now (false)
-    Floor, Ceiling time.Duration
-    Base        time.Duration // exponential: Base * 2^attempt, capped at Ceiling
-}
+type Outcome int // Success, Retry, Ignore, Fail, RateLimited, ConfigFailure, CredentialsFailure
+type Rule struct { Name string; Status []int; Header string; Body func([]byte) bool; Outcome Outcome }
+func NewClassifier(rules ...Rule) (*Classifier, error) // no rules, unnamed rule, or Ignore with neither Status nor Body → error
+func DefaultRules() []Rule // 2xx success, 429 rate-limited, 408/5xx retry, 401 credentials, 403 config ("forbidden")
+type Decision struct{ Outcome Outcome; Rule string }
+type Backoff struct { ResetHeader string; ResetUnix bool; Floor, Ceiling, Base time.Duration }
 func (b Backoff) Delay(resp *http.Response, attempt int, now time.Time) time.Duration
-
-// Budget is k.Limiter's surface (Task 3).
-type Budget interface {
-    Wait(ctx context.Context, method, path string) error
-    Observe(method, path string, resp *http.Response)
-}
-type ErrorMapper interface {
-    Transient(until time.Time, cause error) error // the connector returns bridge.SnoozeError
-    Config(reason string, cause error) error      // bridge.ConfigError
-}
+type Budget interface { Wait(ctx context.Context, method, path string) error; Observe(method, path string, resp *http.Response) }
 type Requester struct {
-    Client *http.Client; Classifier *Classifier; Backoff Backoff
-    Budget Budget; Errors ErrorMapper; MaxAttempts int; Log *slog.Logger; Now func() time.Time
+    Client *http.Client; Classifier *Classifier; Backoff Backoff; Budget Budget // nil: unlimited
+    MaxAttempts int                 // <= 0: 3
+    WaitBudget  time.Duration       // total inline sleep for this Requester; <= 0: 2 min
+    Log *slog.Logger; Now func() time.Time; Sleep func(ctx context.Context, d time.Duration) error
 }
-func (r *Requester) Do(ctx context.Context, build func(ctx context.Context) (*http.Request, error)) (*http.Response, []byte, Decision, error)
-func DoJSON[T any](ctx context.Context, r *Requester, build func(ctx context.Context) (*http.Request, error)) (T, Decision, error)
+func (r *Requester) Do(ctx context.Context, build func(context.Context) (*http.Request, error)) (*http.Response, []byte, Decision, error)
+func DoJSON[T any](ctx context.Context, r *Requester, build func(context.Context) (*http.Request, error)) (T, Decision, error)
+var ErrIgnored error // DoJSON on an Ignore decision (finding 249)
 ```
 
-Behaviour:
-- `Delay` order: `Retry-After` (seconds or HTTP date) → reset header clamped to `[Floor, Ceiling]` → `Base·2^attempt` capped at `Ceiling`. Applied only to `Retry` and `RateLimited`.
-- `Do`: `Budget.Wait` before each attempt; read the body (cap 32 MiB, over → `Fail`); `Budget.Observe`; classify. `Success` and `Ignore` return the response (`Ignore` is logged with the rule name at info). `Fail` returns an error naming the rule and status. `ConfigFailure` → `Errors.Config(rule, err)`. `Retry`/`RateLimited`: wait `Delay` and retry while attempts remain **and** the delay is ≤ 60 s; otherwise return `Errors.Transient(now + delay)`. Context cancellation wins over waiting.
-- `DoJSON`: a 2xx whose body does not decode as `T` is treated as `Retry` (spec: "A body that does not parse is retried, never read as an empty page"); after `MaxAttempts` it is a `Fail`, never a zero `T`.
+Behaviour changes from the port: `Retry`/`RateLimited` over 60 s, past `MaxAttempts`, or past what is left of `WaitBudget` → `*bridge.SnoozeError{Until: now+delay}`; `CredentialsFailure` → `*bridge.CredentialsError`; `ConfigFailure` → `*bridge.ConfigError{Reason: rule}`. No nil-mapper path remains (finding 187). The `Requester` keeps its spent wait under a mutex; a connector builds one per run.
 
-- [ ] **Step 1: Write failing tests** (pure, `httptest`):
-  - `TestClassifierFirstMatchWins`; `TestClassifierUnmatchedFails`; `TestClassifierBodyPredicate` (200 with `{"ok":false,"error":"ratelimited"}` → `RateLimited` under a Slack-style rule placed before `DefaultRules()`); `TestNewClassifierRejectsUnnamedAndBlanketIgnore`.
-  - `TestBackoffRetryAfterSeconds`; `TestBackoffRetryAfterDate`; `TestBackoffResetHeaderClamped` (reset 2 h away, Ceiling 15 min → 15 min; reset in the past → Floor); `TestBackoffExponential`.
-  - `TestRequesterRetriesThenSucceeds`; `TestRequesterLongRetryAfterSnoozes` (Retry-After 300 → `Transient` called with now+300 s, no sleep); `TestRequester401IsConfig`; `TestRequesterIgnoreIsLogged`; `TestDoJSONRetriesUnparseableBody` (first body truncated, second valid → value); `TestDoJSONNeverReturnsEmptyOnGarbage` (always truncated → error).
-- [ ] **Step 2:** `go test ./internal/bridge/source/`. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Commit `source: response classifier, backoff chain and requester`.
+- [ ] **Step 1: Write the failing tests** (pure, `httptest`, injected `Sleep` that records and returns at once):
+  - `TestRequesterRateLimitSnoozes`: 429 with `Retry-After: 300` → `errors.As(err, &snooze)` and `snooze.Until == now+300s`; no sleep recorded.
+  - `TestRequester401IsCredentialsError` / `TestRequester403IsConfigError`: `errors.As` `*bridge.CredentialsError`; `*bridge.ConfigError` with `Reason == "forbidden"`.
+  - `TestRequesterWaitBudget`: server always answers 503 `Retry-After: 50`, `MaxAttempts` 3: first `Do` sleeps 50 s twice then snoozes; second `Do` on the same `Requester` snoozes without sleeping; total recorded sleep `== 100*time.Second`.
+  - `TestRequesterNeverLeaksPath`: request `GET https://src.test/hooks/T0K3N?token=T0K3N`, server 500 then transport error; `err.Error()` and captured `slog` output contain `"GET"`, `"src.test"`, the rule name and `500`, and never `"T0K3N"` or `"/hooks"` (finding 250).
+  - `TestBackoffRetryAfterBounds`: `Retry-After` `"1e300"` → 24 h; `"-5"`, `"NaN"`, `"abc"` → ignored (exponential used) (finding 248).
+  - Port the remaining PR #1838 tests unchanged (`TestClassifier*`, `TestBackoff*`, `TestDoJSON*` including `TestDoJSONIgnoredIsErrIgnored`).
+- [ ] **Step 2: Run** `go test -count=1 ./internal/bridge/source/`. Expected: FAIL (`bridge.SnoozeError` not returned; `WaitBudget` undefined).
+- [ ] **Step 3: Implement** the changes above; rewrite `doc.go`: `source` imports `bridge`; `bridge` must never import `source`; no logging of headers, tokens, paths, queries or bodies.
+- [ ] **Step 4: Run** the same command. Expected: PASS.
+- [ ] **Step 5: Commit** `source: requester returns host errors and keeps a wait budget`.
 
-### Task 2: Paginator and window cursor
+### Task 2: Pages and windows that return `Progress`
 
-**Files:** Create `internal/bridge/source/pages.go`, `window.go`, tests alongside.
+**Files:**
+- Port and change: `internal/bridge/source/pages.go`, `pages_test.go`, `window.go`, `window_test.go`.
+- Port unchanged: `internal/bridge/source_checkpointer_test.go` (`var _ source.Checkpointer = (*bridge.KitState)(nil)`).
 
 **Interfaces:**
+- Consumes (phase 1): `bridge.Progress`, `bridge.Done`, `bridge.More`, `(*bridge.KitState).Checkpoint/SetCheckpoint`, `(*bridge.Kit).SliceDone() bool`, `bridge.FullCrawlPass`.
 - Produces:
 
 ```go
-type Page[T any] struct { Items []T; Next string } // Next == "" ends paging
-func Pages[T any](ctx context.Context, first string, fetch func(ctx context.Context, token string) (Page[T], error)) iter.Seq2[T, error]
-func EncodeToken(v any) (string, error)       // base64url(JSON); all paging state lives in the token
-func DecodeToken(token string, out any) error
-
-type Window struct {
-    Start, End time.Time      // End zero → now
-    Step, Lookback time.Duration
-}
-type Slice struct{ From, To time.Time }
-func (w Window) Slices(cursor time.Time, now time.Time) iter.Seq[Slice] // from max(Start, cursor-Lookback), oldest first, To exclusive
-// Checkpointer is KitState's checkpoint surface (phase 1 Task 9).
+// unchanged from the port
+type Page[T any] struct{ Items []T; Next string; Last bool; Pages int }
+type PageCursor struct{ Token string `json:"token"`; Done bool `json:"done"`; Pages int `json:"pages,omitempty"` }
+func EachPage[T any](ctx context.Context, first string, fetch func(context.Context, string) (Page[T], error), opts ...PageOption) iter.Seq2[Page[T], error]
+func Pages[T any](ctx context.Context, first string, fetch func(context.Context, string) (Page[T], error), opts ...PageOption) iter.Seq2[T, error] // not resumable: access syncs, Validate
+func WithMaxPages(n int) PageOption; func WithPagesSoFar(n int) PageOption
+var ErrRepeatedToken, ErrTooManyPages error
+func EncodeToken(v any) (string, error); func DecodeToken(token string, out any) error
 type Checkpointer interface {
     Checkpoint(ctx context.Context, pass, scope string, out any) (bool, error)
     SetCheckpoint(ctx context.Context, pass, scope string, value any) error
 }
-func RunWindow(ctx context.Context, cp Checkpointer, pass, scope string, w Window, now time.Time,
-    fn func(ctx context.Context, s Slice) error) error // saves s.To after each slice fn completed
-// Newest-first feeds (GitHub pulls): stop once an item is older than cursor − lookback.
+// new
+func RunPages[T any](ctx context.Context, cp Checkpointer, sliceDone func() bool, pass, scope string,
+    fetch func(ctx context.Context, token string) (Page[T], error),
+    handle func(ctx context.Context, items []T) error, opts ...PageOption) (bridge.Progress, error)
+// changed: returns Progress; Window.SliceDone, ErrMoreSlices and ErrStop are removed
+type Window struct{ Start, End time.Time; Step, Lookback time.Duration; MaxSlices int }
+type Slice struct{ From, To time.Time }
+func (w Window) Slices(cursor, now time.Time) iter.Seq[Slice]
+func RunWindow(ctx context.Context, cp Checkpointer, sliceDone func() bool, pass, scope string,
+    w Window, now time.Time, fn func(ctx context.Context, s Slice) error) (bridge.Progress, error)
+var ErrNoStart error
 func StopAt(cursor time.Time, lookback time.Duration) func(updated time.Time) bool
 ```
 
-Behaviour:
-- `Pages` stops on the first error, yielding it once. A token repeated by the source (same `Next` twice in a row) is an error, not a loop.
-- `RunWindow` reads the checkpoint, iterates `Slices`, calls `fn`, and saves the checkpoint only after `fn` returns nil; an error leaves the checkpoint at the last completed slice. It never moves the checkpoint backwards.
+Rules (doc on both functions, replacing the "nil means finished" text; findings 252-256, 320 closed by S2):
+- `RunPages` reads a `PageCursor` at (pass, scope). A saved `Done` cursor returns `(Done, nil)` without fetching. Otherwise it runs `EachPage` from `Token` with `WithPagesSoFar(Pages)`; for each page it calls `handle`, saves `page.Cursor()`, returns `(Done, nil)` on `page.Last`, and asks `sliceDone()` after saving: true → `(More, nil)`.
+- `RunWindow` returns `(More, nil)` when `sliceDone()` is true before a slice, or when `MaxSlices` slices ran and more remain; `(Done, nil)` once every slice up to `End` or `now` ran.
+- Any error returns `(More, err)`; `Done` never travels with an error. A nil `sliceDone` means never.
 
-- [ ] **Step 1: Write failing tests:** `TestPagesFollowsTokens`; `TestPagesStopsOnError`; `TestPagesDetectsRepeatedToken`; `TestTokenRoundTrip`; `TestWindowSlicesOldestFirstWithLookback` (cursor 10:00, lookback 30 min, step 1 h, now 12:10 → 09:30–10:30, 10:30–11:30, 11:30–12:10); `TestWindowEmptyWhenCursorIsNow`; `TestRunWindowCheckpointsEachSlice` (fn fails on slice 2 → checkpoint = end of slice 1; rerun resumes at slice 2 minus lookback); `TestRunWindowNeverMovesBack`; `TestStopAt`.
-- [ ] **Step 2:** Run. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Commit `source: paginator and window cursor`.
+- [ ] **Step 1: Write the failing tests** (pure, a map-backed `Checkpointer`):
+  - `TestRunPagesSavesCursorAfterEachPage`: 3 pages; after the run the saved cursor is `{Done: true, Pages: 3}`; `handle` saw items in order.
+  - `TestRunPagesMoreWhenSliceDone`: `sliceDone` true after page 2 → `(More, nil)`, saved `Token == "p3"`, `Done == false`; a second call fetches only `"p3"` and returns `(Done, nil)`.
+  - `TestRunPagesNeverDoneOnErrorOrCap`: fetch error on page 2 → `p == bridge.More`, error returned, saved cursor `Done == false`; tokens A→B→C→A → `ErrRepeatedToken`, `Done == false`; 5 pages with `WithMaxPages(3)` → `ErrTooManyPages`.
+  - `TestRunPagesCapSpansSlices`: 5 pages, `WithMaxPages(3)`; slice 1 reads 2 pages then `More`; slice 2 reads one page then `ErrTooManyPages` (finding 257).
+  - `TestRunPagesFinishedListIsDone`: saved `{Done: true}` → `(Done, nil)`, fetch never called.
+  - `TestRunWindowMoreWhenSliceDone`; `TestRunWindowMoreAtMaxSlices` (`MaxSlices` 2, 5 slices → `More`, checkpoint = end of slice 2; next call resumes); `TestRunWindowDoneWhenCaughtUp`; `TestRunWindowErrorIsNeverDone`.
+  - Port unchanged: `TestWindowSlicesOldestFirstWithLookback` (cursor 10:00, lookback 30 min, step 1 h, now 12:10 → 09:30-10:30, 10:30-11:30, 11:30-12:10), `TestRunWindowNoStart`, `TestRunWindowNegativeLookbackIsZero`, `TestRunWindowNeverMovesBack`, `TestPages*`, `TestToken*`, `TestStopAt`.
+- [ ] **Step 2: Run** `go test -count=1 ./internal/bridge/source/`. Expected: FAIL (`RunPages` undefined; `RunWindow` returns one value).
+- [ ] **Step 3: Implement**; delete `ErrMoreSlices`, `ErrStop`, `Window.SliceDone` and their tests.
+- [ ] **Step 4: Run** it, then `go test -count=1 ./internal/bridge/` (compile-time checkpointer assertion). Expected: PASS.
+- [ ] **Step 5: Commit** `source: pages and windows return Progress`.
 
-### Task 3: `k.Limiter`
+### Task 3: `k.Limiter` and required rate policies
 
-**Files:** Create `internal/bridge/limiter.go`, `limiter_test.go`; modify `internal/bridge/kit.go` (`Kit.Limiter()`), `internal/bridge/connector.go`, `internal/bridge/host.go`.
+**Files:**
+- Port and change: `internal/bridge/limiter.go`, `limiter_test.go`.
+- Modify: `internal/bridge/kit.go` (`Kit.Limiter`, unexported `limiter` field), `internal/bridge/host.go` (registry, one `newKit` helper for every lane), `internal/bridge/connector.go` (`CheckConnector`, `Registry.Register`), the reference connector in `bridgetest` and every test stub (declare a policy).
 
 **Interfaces:**
-- Consumes: `KitState` rows (phase 1) for persisted pauses; `golang.org/x/time/rate`.
+- Consumes (phase 1): `Connector.LimitPolicies() []LimitPolicy`; `Registry.Register(source string, f Factory)`; `putState`/`bridge_state`; the host's clock; `*SnoozeError`.
 - Produces:
 
 ```go
 type LimitPolicy struct {
-    Name    string            // "slack-tier3", "github-rest", "github-graphql"
-    Method  string            // "" any
-    PathPrefix string         // longest matching prefix wins; "" is the default policy
-    Rate    rate.Limit; Burst int
-    RemainingHeader, ResetHeader string // optional, e.g. "X-RateLimit-Remaining", "X-RateLimit-Reset"
-    ResetUnix bool
+    Name string          // ^[a-z0-9][a-z0-9-]{0,63}$, unique per connector
+    Method, PathPrefix string // "" any; longest prefix wins, a method-specific one before one without
+    Rate rate.Limit; Burst int // Rate > 0 and finite; Burst >= 1
+    RemainingHeader, ResetHeader string; ResetUnix bool
 }
-// Optional connector interface.
-type RateLimited interface { LimitPolicies(conn Connection) []LimitPolicy }
-
-type Limiter struct{ /* per policy: *rate.Limiter, pausedUntil */ }
-func (l *Limiter) Wait(ctx context.Context, method, path string) error   // implements source.Budget
+var ErrNoLimitPolicy, ErrBadLimitPolicy, ErrRateLimited error
+func ValidateLimitPolicies(ps []LimitPolicy) error
+func NewLimiter(policies []LimitPolicy, opts ...LimiterOption) *Limiter // no sharing; for connector tests
+func LimiterClock(now func() time.Time, sleep func(context.Context, time.Duration) error) LimiterOption
+func (l *Limiter) Wait(ctx context.Context, method, path string) error // implements source.Budget
 func (l *Limiter) Observe(method, path string, resp *http.Response)
 func (l *Limiter) Pause(policy string, until time.Time)
 func (k *Kit) Limiter() *Limiter
-
-type limiterRegistry struct{ /* ConnectionID → *Limiter, idle eviction after 1 h */ }
+func CheckConnector(c Connector) error // this task: ValidateLimitPolicies; Task 4 adds the schema check
 ```
 
-Behaviour:
-- One `Limiter` per connection per process, held by `Host` and handed to every kit for that connection (access, content, backfill, event, targeted and stream jobs), so all of a connection's jobs in a process draw from one budget.
-- `Wait` picks the policy by method and longest path prefix, waits for any pause, then for a token. A connector with no `RateLimited` gets one unlimited default policy (pauses still apply).
-- `Observe`: `Retry-After` → `Pause(policy, now + d)`; `Remaining == 0` with a reset header → pause until reset; a remaining count with reset time → `SetLimit` to `remaining / time-to-reset` (never above the declared rate). On first 429 with no headers, halve the rate; restore one step after 5 clean responses (Airbyte's Slack behaviour, assessments item 4).
-- **Across processes:** each pause is also written (upsert, no fence: it is host bookkeeping) to `bridge_state` key `limiter/pause/<policy>`; `Wait` re-reads pauses for its connection at most every 30 s. Token budgets are not shared. This is enough because the phase 1 per-connection lock lets only one locked job per connection run at a time anywhere; the only concurrent callers are that job and the connection's stream (Task 8).
+Changes from the port: `RateLimited` is removed (`LimitPolicies` is on `Connector` and takes no connection); a request no policy matches uses an internal unlimited policy named `_unmatched`, which no declared name can equal (fixes the default-name collision); a header-less 429 sets the rate to `min(current, stepRate())`, never raising a header-derived lower rate; `Pause` with `until <= now` changes nothing and writes nothing; the shared write is one statement, `INSERT … SELECT … WHERE EXISTS (the connection row) ON CONFLICT (connection, key) DO UPDATE SET value = excluded.value WHERE bridge_state.value < excluded.value`, with the value stored as fixed-width UTC text `2006-01-02T15:04:05.000000000Z` so byte order is time order (finding 282). `Register` builds a probe connector with `f(Connection{Source: source})` and panics with `CheckConnector`'s error (a wiring mistake). One limiter per connection per process, shared by both lanes; the source can see up to twice the declared rate when the lanes run in different processes; shared pauses bound the excess (finding 278).
 
-- [ ] **Step 1: Write failing tests:** `TestLimiterPolicyByLongestPrefix`; `TestLimiterSharedAcrossKits` (two kits of one connection from one `Host`; a pause set through one delays `Wait` on the other; another connection is not delayed); `TestLimiterRetryAfterPauses`; `TestLimiterRemainingZeroPausesUntilReset`; `TestLimiterSlowsOn429AndRecovers`; `TestLimiterPauseVisibleToOtherProcess` (two `Host`s on one database; a pause in one is honoured by the other within the re-read interval, with a fake clock); `TestLimiterWaitHonoursContext`.
-- [ ] **Step 2:** Run. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Commit `bridge: a request budget per connection`.
+- [ ] **Step 1: Write the failing tests:**
+  - `TestCheckConnectorRequiresLimitPolicy`: none → `ErrNoLimitPolicy`; `Register` with such a factory panics.
+  - `TestValidateLimitPolicies`: `""`, `"Default"`, `"_unmatched"`, duplicate names, `Rate` 0 or `rate.Inf`, `Burst` 0 → `ErrBadLimitPolicy`.
+  - `TestUnmatchedRequestUsesFallback`: policy `api` on `/api`; a 429 `Retry-After: 30` on `/other` pauses `/other` only; `/api` waits nothing.
+  - `TestHeaderless429NeverRaisesRate`: declared 10/s; remaining 5 with reset in 5 s sets 1/s; a header-less 429 → limit `<= 1`.
+  - `TestPauseInPastWritesNothing`: `Pause("api", now.Add(-time.Second))` → no `bridge_state` row.
+  - `TestSharedPauseKeepsLater` (Postgres): two host limiters of one connection write 10:05 and 10:02 concurrently, 50 rounds in both orders → stored value is always 10:05.
+  - `TestLimiterSharedAcrossLanes`: an access-lane kit and a content-lane kit of one connection from one `Host` return the same `*Limiter`; a pause through one delays `Wait` on the other; another connection is not delayed.
+  - Port unchanged: `TestLimiterPolicyByLongestPrefix`, `TestLimiterRetryAfterPauses`, `TestLimiterRemainingZeroPausesUntilReset`, `TestLimiterSlowsOn429AndRecovers`, `TestLimiterWaitSnoozesPastMinute`, `TestLimiterPauseVisibleToOtherProcess` (second host built with `bridge.NewHost` and no workers), `TestLimiterWaitHonoursContext`, `var _ source.Budget = (*bridge.Limiter)(nil)`.
+- [ ] **Step 2: Run** `go test -count=1 ./internal/bridge/ -run 'Limit|CheckConnector|Pause|Headerless|Unmatched'` in both dialects. Expected: FAIL.
+- [ ] **Step 3: Implement**; promote `golang.org/x/time` if indirect.
+- [ ] **Step 4: Run** `go test -count=1 ./internal/bridge/...` in both dialects. Expected: PASS.
+- [ ] **Step 5: Commit** `bridge: rate policies are required; limiter fixes`.
 
-### Task 4: Settings as JSON Schema, and the coverage report
+### Task 4: Closed settings schemas
 
-**Files:** Create `internal/bridge/settings.go`, `settings_test.go`, `internal/bridge/coverage.go`, `coverage_test.go`; modify `internal/bridge/connector.go` (`Connector` gains `SettingsSchema`), `internal/bridge/host.go` (`CreateConnection`), `internal/bridge/models.go`, `internal/bridge/bridgetest/connector.go` and every test stub connector; migration.
+**Files:**
+- Port and change: `internal/bridge/settings.go`, `settings_test.go`.
+- Modify: `internal/bridge/connector.go` (`CheckConnector`; `Factory` doc), `internal/bridge/host.go` (`validateSettings` before any write, `SettingsSchema`), reference connector and test stubs (closed schemas).
 
 **Interfaces:**
+- Consumes (phase 1): `Connector.SettingsSchema() json.RawMessage`; `Host.CreateConnection(ctx, group, source, name string, creds, config any, opts ConnectionOptions)`.
 - Produces:
 
 ```go
-// Connector gains:
-//     SettingsSchema() json.RawMessage
-// a JSON Schema (draft 2020-12) object for the connection's settings. A
-// property with "writeOnly": true is a secret.
-var ErrInvalidSettings error // wraps the validator's messages
-
-func ValidateSettings(schema json.RawMessage, config, secrets json.RawMessage) error
-
-type Unreachable struct { Kind, Name, Reason string; FirstSeen, LastSeen time.Time }
-type CoverageRow struct { Connection ConnectionID; Kind, Name, Reason string; FirstSeen, LastSeen time.Time; RunID string }
-    // bridge_coverage; unique (connection, kind, name)
-func (k *Kit) Unreachable(kind, name, reason string) // buffered; written with the run's completion
-func (h *Host) Coverage(ctx context.Context, id ConnectionID) ([]Unreachable, error)
+var ErrOpenSettingsSchema, ErrSecretSchema, ErrInvalidSettings error
+func CheckSettingsSchema(raw json.RawMessage) error // called by CheckConnector
+func ValidateSettings(schema json.RawMessage, config, secrets json.RawMessage) error // *ConfigError{Reason: "invalid-settings"} wrapping ErrInvalidSettings
+func (h *Host) SettingsSchema(source string) (json.RawMessage, error)
 ```
 
-Behaviour:
-- `CreateConnection` (phase 1 signature, `creds any, config any, opts`) marshals both, then `ValidateSettings`: compile the connector's schema once per source (cached); the object validated is `config ∪ secrets`; a `writeOnly` property present in `config`, or a non-`writeOnly` property present in `secrets`, is `ErrInvalidSettings` (a secret must never be stored in plain config). Invalid → no row written.
-- The fake connector's schema has one optional non-secret `orgWideRoles` string array and one secret `token`.
-- `k.Unreachable` validates `kind` against `^[a-z-]{1,32}$`, clamps `name` to 256 and `reason` to 1024 bytes, and keeps entries in memory. When a run of `SyncAccess` or `CrawlAll` **completes** and `!k.Partial()`, the worker upserts its entries with `LastSeen = now`, `RunID = job id`, then deletes the connection's rows not in this run (what became reachable). A partial or failed run only upserts (never clears). Other passes only upsert.
-- Teardown deletes the rows (`DeleteConnectionRows` gains the table).
+Schema rules, checked at registration (S8; findings 302, 303):
+- The root is `"type": "object"` with `"additionalProperties": false`. So is every subschema that has `properties` or `"type": "object"`. A connector with no settings declares `{"type":"object","additionalProperties":false}`.
+- `$ref`, `$dynamicRef`, `$defs` and `definitions` are refused anywhere → `ErrOpenSettingsSchema`.
+- `"writeOnly": true` is allowed only on `properties.<name>` of the root, and that property must be `"type": "string"`. Anywhere else, inside `allOf`/`anyOf`/`oneOf`/`if`/`then`/`else`/`not`/`items`/nested `properties` included → `ErrSecretSchema`.
+- The walk tells keywords from property names: the keys of `properties`, `patternProperties` and `dependentSchemas` are names (a property called `"$ref"` is allowed).
+- Factories must not touch the database or connection state: `Register` and `SettingsSchema` build a probe with only `Source` set (finding 304; say so on `Factory`).
+- `CreateConnection` validates before opening its transaction. A failure writes no `bridge_connections` and no `bridge_credentials` row. Error text never contains a secret value: redact every secret string as `[redacted]`.
 
-- [ ] **Step 1: Write failing tests:** `TestCreateConnectionValidatesSettings` (missing required field → `ErrInvalidSettings`, no row); `TestCreateConnectionRejectsSecretInConfig`; `TestCreateConnectionRejectsPlainFieldInSecrets`; `TestValidSettingsStored`; `TestUnreachableRecordedOnCompletedRun`; `TestUnreachableClearedWhenReachable` (second completed access sync without the entry → row gone); `TestPartialRunKeepsCoverage`; `TestUnreachableRejectsBadKind`; `TestTeardownRemovesCoverage`.
-- [ ] **Step 2:** Run with `HABITAT_TEST_PGURL`. Expected: FAIL.
-- [ ] **Step 3:** Implement; promote `github.com/google/jsonschema-go` in `go.mod` (`go mod tidy`); migration `bridge_coverage`.
-- [ ] **Step 4:** Run `go test ./internal/bridge/...`; migration check. Expected: PASS (phase 1 and 2 conformance included).
-- [ ] **Step 5:** Commit `bridge: connector settings schema and coverage report`.
+- [ ] **Step 1: Write the failing tests:**
+  - `TestCheckSettingsSchemaRefusesOpen`: no `additionalProperties`; `additionalProperties: true`; a nested open object → `ErrOpenSettingsSchema`.
+  - `TestCheckSettingsSchemaRefusesRef`: `$ref` at root, under a property, and a `$ref` to a `$defs` entry with `writeOnly` → `ErrOpenSettingsSchema`.
+  - `TestCheckSettingsSchemaRefusesNestedSecret`: `writeOnly` under `properties.a.properties.b` and under `allOf[0].properties.c` → `ErrSecretSchema`; top-level `writeOnly` with `"type":"integer"` → `ErrSecretSchema`.
+  - `TestCheckSettingsSchemaAllowsPropertyNamedRef`: `{"properties":{"$ref":{"type":"string"}}, …closed}` → nil.
+  - `TestRegisterRefusesOpenSchema`: `Register` panics; the message names the source.
+  - `TestRegisterProbeGetsOnlySource`: the factory records the `Connection` it got: only `Source` set.
+  - `TestCreateConnectionValidatesBeforeWrite`: missing required, unknown key, secret in config, plain field in credentials → `errors.Is(err, ErrInvalidSettings)`; `bridge_connections` and `bridge_credentials` row counts are 0.
+  - `TestSettingsErrorNeverEchoesSecret`: secret `"hunter2-very-secret"` failing its `pattern` → `err.Error()` lacks it and contains `[redacted]`.
+- [ ] **Step 2: Run** `go test -count=1 ./internal/bridge/ -run 'Settings|Register|CreateConnection'`. Expected: FAIL.
+- [ ] **Step 3: Implement**; promote `github.com/google/jsonschema-go` if indirect. Validation keeps the port's compiled cache per source.
+- [ ] **Step 4: Run** `go test -count=1 ./internal/bridge/...` in both dialects. Expected: PASS.
+- [ ] **Step 5: Commit** `bridge: settings schemas are closed and checked at registration`.
 
-### Task 5: Moving a bridged space between `org.atgrp.policy` and other kinds
+### Task 5: Kind change inside `SetAudience`
 
-**Files:** Modify `internal/spaces/policy.go` (+ test), `internal/spacepolicy/lifecycle.go` (+ test), `internal/atgrp/spaces.go` (+ test), `internal/bridge/kit_spaces.go` (+ test). Remove `ErrPolicyKindChange`.
+**Files:**
+- Port unchanged: `spaces.ReplaceBridgeSpacePolicy` (`internal/spaces/policy.go`, tests `TestReplaceBridgeSpacePolicyRefusesOtherTypes`, `TestReplaceBridgeSpacePolicyToAtgrpPublishes`); `Lifecycle.ReplaceBridgeKind`, `Lifecycle.DiscardBridgeKind` (`internal/spacepolicy/lifecycle.go`, `TestLifecycleReplaceBridgeKind`, `TestLifecycleDiscardBridgeKind`); `atgrp.Store.MoveBridgeSpaceToGroupPolicy` (`internal/atgrp/spaces.go` + test).
+- Port and change: `changeKind`, `lockMemberGrants`, `removeListed` in `internal/bridge/kit_spaces.go`; `internal/bridge/kit_kind_change_test.go`; the kind-change case of `lock_order_test.go`.
+- Remove: phase 1's kind-change refusal error and its test.
 
 **Interfaces:**
-- Consumes: phase 1 `Lifecycle.WithTx`, `KitMembers.RemoveDIDs`, `bridge_grants`; phase 2 `bridge_space_roles` maintenance.
+- Consumes (phase 0): `access.Queries.Check(ctx, user, read, space)`, the projector re-projecting a space on every policy save in the saving transaction. (Phase 1): `KitSpaces.SetAudience(ctx, space SpaceURI, a Audience) error`, `RoleAudience`, `MemberAudience`, `UnknownAudience`, `bridge_grants`, `bridge_spaces.policy_kind`, `ErrWrongLane`, `ErrFenced`.
 - Produces:
 
 ```go
-// package spaces — trusted, bridge space types only; anything else ErrUnsupportedPolicy.
+// package spaces: trusted, bridge space types only; else ErrUnsupportedPolicy. An atgrp target is forced Unlisted.
 func ReplaceBridgeSpacePolicy(ctx context.Context, store *Store, uri habitat_syntax.SpaceURI, policy Policy) error
 // package spacepolicy
-func (l *Lifecycle) ReplaceBridgeKind(ctx context.Context, uri habitat_syntax.SpaceURI, policy spaces.Policy) error
-// package atgrp — trusted, inside WithGroupTx
-func (s *Store) MoveBridgeSpaceToGroupPolicy(ctx context.Context, uri habitat_syntax.SpaceURI,
-    policy spaces.Policy, discard func(tx *gorm.DB) error) error
+func (l *Lifecycle) ReplaceBridgeKind(ctx context.Context, uri habitat_syntax.SpaceURI, policy spaces.Policy) error // non-atgrp targets
+func (l *Lifecycle) DiscardBridgeKind(ctx context.Context, uri habitat_syntax.SpaceURI) error            // runs the old kind's Discard hook only
+// package atgrp: inside the group's lock; validates roles before calling discard
+func (s *Store) MoveBridgeSpaceToGroupPolicy(ctx context.Context, uri habitat_syntax.SpaceURI, policy spaces.Policy, discard func(tx *gorm.DB) error) error
+// package bridge
+var ErrUnsupportedKindChange error // the space's current kind is not atgrp, memberspace or personalspace
 ```
 
-Behaviour (spec "The kit": "revoking everything the old kind granted (member list, published member records, FGA reader tuples) before applying the new policy"; host rules 2, 3, 5):
-- `ReplaceBridgeSpacePolicy`: refuses a non-bridge type. For an atgrp target it forces `Unlisted: true` and publishes the `com.atproto.space.policy/self` record as `setGroupSpacePolicy` does; for a non-atgrp target it saves the policy, leaving publishing to the policy's `Apply` hook.
-- `Lifecycle.ReplaceBridgeKind` (atgrp → non-atgrp): in one transaction, `ReplaceBridgeSpacePolicy`, then the new kind's `Apply` (which unpublishes the old policy record when the new one does not publish).
-- `atgrp.Store.MoveBridgeSpaceToGroupPolicy` (non-atgrp → atgrp): in `WithGroupTx`, validate the policy as `CreateSpace` would (roles exist, at most 100 grants, no write grant), run `discard(tx)` (the old kind's `Discard` hook), then `ReplaceBridgeSpacePolicy`. No index entry is written (unlisted); writer reconciliation is skipped because bridged spaces have no member writers.
-- `KitSpaces.SetPolicy`, kind change involving atgrp, in the kit's fenced transaction:
-  1. Revoke: old memberspace → `Members(space).RemoveDIDs(all listed)` so the manager deletes the FGA reader tuples, delete the space's `bridge_grants`; old atgrp → delete `bridge_space_roles` rows (role assignments are connection-wide and stay); old relationspace → `ErrUnsupportedKindChange` until phase 6; old managedspace or personalspace → nothing to revoke.
-  2. Apply through the primitive above for the direction.
-  3. Update `bridge_spaces.policy_kind`, `bridge_space_roles`, `public_read`.
-  The new policy's grants must already be narrow-first: the kit does not add members to the new kind in this call; the connector grants afterwards (`Members.Put`, `Roles.Assign`).
-- A rejected new policy (validation error) leaves the old policy and its grants intact (whole transaction rolls back).
+`SetAudience` when the stored kind differs from the audience's (`RoleAudience` → `org.atgrp.policy`, `MemberAudience` → `memberspace`), all in the kit's fenced access-lane transaction:
+1. **Validate**: build the new policy; `spaces.ParsePolicy` on it (at most 100 role grants, read only); for a role audience, each role exists in the group, checked under the group lock inside `MoveBridgeSpaceToGroupPolicy` before `discard` runs (finding 311). Public follows phase 1's `MirrorPublic` rule.
+2. **Drop what the old kind granted**: lock the space's member `bridge_grants` rows first (finding 150); remove every listed member but the authority (the list plus the ledger); delete those grant rows; run the old kind's discard hook (memberspace removes published member records); leaving atgrp deletes `com.atproto.space.policy/self` before the new kind applies.
+3. **Apply**: the new policy, then, for a member audience, its members exactly as the same-kind path adds them; update `bridge_spaces.policy_kind`.
 
-- [ ] **Step 1: Write failing tests.**
-  - `spaces`: `TestReplaceBridgeSpacePolicyRefusesOtherTypes`; `TestReplaceBridgeSpacePolicyToAtgrpPublishes`.
-  - `bridge`: `TestKindChangeMemberspaceToAtgrp` (ana, bo listed; move to atgrp granting the connection role assigned to ana: bo cannot read, ana reads, no FGA reader tuple remains for bo or ana, no `bridge_grants` row for the space); `TestKindChangeAtgrpToMemberspace` (org-wide space → memberspace with nobody: no member reads, `bridge_space_roles` empty, policy record matches memberspace's publish flags); `TestKindChangeNeverWidensMidway` (a recording `spaces.Notifier` and a reader probe inside the transaction hook: bo never reads at any committed revision); `TestKindChangeInvalidPolicyRollsBack` (atgrp policy with 101 grants → error; old members still read); `TestKindChangeFenced` (closed fence → `ErrFenced`, nothing changed); `TestKindChangeFromRelationspaceUnsupported`.
-- [ ] **Step 2:** `go test ./internal/spaces/ ./internal/spacepolicy/ ./internal/atgrp/ ./internal/bridge/...`. Expected: FAIL.
-- [ ] **Step 3:** Implement; delete `ErrPolicyKindChange` and its phase 1 test, replacing it with the tests above.
-- [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Commit `bridge: move a bridged space between group and other policies`.
+One transaction: phase 0 removed the tuples, so a failure anywhere leaves list, grants, policy and `space_grants` as they were (closes findings 313, 316). The first `SetAudience` of a new space whose initial kind differs takes this path.
 
-### Task 6: The event inbox, the endpoint and `bridge_event`
+- [ ] **Step 1: Write the failing tests** (`internal/bridge/kit_kind_change_test.go`, asserting through `access.Queries.Check`):
+  - `TestSetAudienceMembersToRole`: memberspace {ana, bo} → `RoleAudience{Roles: [conn role held by ana]}`: ana reads, bo does not; no member `bridge_grants` row for the space; member list holds only the authority; `policy_kind == "org.atgrp.policy"`.
+  - `TestSetAudienceRoleToMembers`: role audience → `MemberAudience{bo}`: bo reads, ana does not; no `com.atproto.space.policy/self` record left from atgrp unless memberspace publishes one.
+  - `TestSetAudiencePublicRoleToPrivateMembers`: a non-member DID reads before, not after; `TestSetAudiencePrivateMembersToPublicRole` (connection with `MirrorPublic`): not before, reads after.
+  - `TestSetAudienceRejectedKindChangeChangesNothing`: role audience naming a missing role, and one with 101 roles → error; ana and bo still read; list, grants and stored policy unchanged.
+  - `TestSetAudienceKindChangeOneTransaction`: an `export_test.go` hook fails after the drop → ana and bo still read; list and grants unchanged.
+  - `TestSetAudienceFirstAudienceIsRole`: `Create` then `SetAudience(RoleAudience)` → kind atgrp, ana reads.
+  - `TestSetAudienceKindChangeWrongLane` (content-lane kit → `ErrWrongLane`, nothing changed); `TestSetAudienceKindChangeFenced` (lease lost → `ErrFenced`, nothing changed); `TestSetAudienceFromUnsupportedKind` (a space stored as relationspace → `ErrUnsupportedKindChange`).
+  - Postgres, `lock_order_test.go`: `TestKindChangeAndMemberLeaveDoNotDeadlock`: 20 rounds of a kind change racing the host's member-left revocation for the same space; both finish, no deadlock error.
+- [ ] **Step 2: Run** `go test -count=1 ./internal/spaces/ ./internal/spacepolicy/ ./internal/atgrp/ ./internal/bridge/...` in both dialects. Expected: FAIL.
+- [ ] **Step 3: Implement** (port the primitives, then the kit path above).
+- [ ] **Step 4: Run** the same in both dialects. Expected: PASS.
+- [ ] **Step 5: Commit** `bridge: move a bridged space between role and member audiences`.
 
-**Files:** Create `internal/bridge/events.go`, `events_test.go`, `internal/bridge/event_jobs.go`, `event_jobs_test.go`, `internal/pearserver/bridge_events.go`, `bridge_events_test.go`; modify `internal/bridge/models.go` (`Connection` gains `WebhookSecretEnc []byte`, `LastEventAt *time.Time`), `internal/bridge/host.go`, `internal/bridge/jobs.go` (watchdog cleanup), `internal/pearserver/routes.go`; migration.
+### Task 6: The event inbox and `Host.ReceiveEvents`
+
+**Files:**
+- Create: `internal/bridge/events.go`, `events_test.go`, `internal/bridge/source/signature.go`, `signature_test.go`.
+- Modify: `internal/bridge/models.go` (`EventRow`; `bridge_credentials` gains `webhook_secret_enc`), `internal/bridge/host.go` (`WithPublicURL`), `internal/bridge/connector.go` (`EventReceiver` docs), teardown's `DeleteConnectionRows` and `Models()` (add `EventRow`); migration `bridge_events`.
 
 **Interfaces:**
+- Consumes (phase 1): `Registry`, `Connection` (`Enabled`, `Paused`, removed state), `bridge_credentials`, `Deps.SecretKey`, `Queue.InsertTx`, `connectionJob(QueueAccess)`.
 - Produces:
 
 ```go
+type EventKey string
 type Event struct {
-    DedupeKey string            // the source's event id; required, ≤256
-    Kind      string            // connector-defined, ≤64
-    Scope     string            // optional scope key the event concerns, ≤1024
-    Payload   json.RawMessage   // the event body as the connector wants it later; ≤1 MiB
-    OccurredAt time.Time        // zero if unknown
+    Key        EventKey        // the source's event id; 1-256 bytes
+    Kind       string          // 1-64 bytes of [a-z0-9._-]
+    Payload    json.RawMessage // what HandleEvent needs
+    OccurredAt time.Time       // zero if unknown
+    ReceivedAt time.Time       // set by the host when stored; ignored from VerifyEvent
 }
-type Challenge struct { Status int; ContentType string; Body []byte }
-type EventReceipt struct { Challenge *Challenge; Events []Event }
+type Challenge struct{ Status int; ContentType string; Body []byte } // 2xx, body <= 4 KiB
+type EventReceipt struct{ Challenge *Challenge; Events []Event }      // a challenge carries no events
 var ErrBadSignature error
-type EventReceiver interface {
-    VerifyEvent(r *http.Request, body []byte, secret []byte) (EventReceipt, error)
-    HandleEvent(ctx context.Context, k *Kit, e StoredEvent) error
-}
-type StoredEvent struct { Event; ID int64; ReceivedAt time.Time; Attempts int }
-type EventRow struct { // bridge_events; unique (connection, dedupe_key); index (connection, handled_at, id)
-    ID int64; Connection ConnectionID; DedupeKey, Kind, Scope string; Payload []byte
+type EventRow struct { // bridge_events; unique (connection, key); index (connection, handled_at, id)
+    ID int64; Connection ConnectionID; Key EventKey; Kind string; Payload []byte
     OccurredAt *time.Time; ReceivedAt time.Time; HandledAt *time.Time; Attempts int; LastError string
 }
-func (s *Store) StoreEvents(ctx context.Context, tx *gorm.DB, conn ConnectionID, events []Event) (stored int, err error) // duplicates dropped
-func (h *Host) WebhookSecret(ctx context.Context, id ConnectionID) ([]byte, error)      // generated (32 random bytes) on first call
-func (h *Host) SetWebhookSecret(ctx context.Context, id ConnectionID, secret []byte) error // for sources that dictate it (Slack signing secret, Notion token)
-func (h *Host) CallbackURL(c Connection) string  // https://<domain>/bridge/events/<source>/<id>
-func (h *Host) ReceiveEvents(ctx context.Context, source string, id ConnectionID, r *http.Request, body []byte) (EventReceipt, error)
-type EventArgs struct{ Connection ConnectionID } // kind "bridge_event", queue bridge_access, unique by connection
+type EventArgs struct{ Connection ConnectionID } // kind "bridge_event", queue bridge_access, lane access, unique per connection
+type EventResponse struct{ Status int; ContentType string; Body []byte; RetryAfter time.Duration }
+const MaxEventBody = 1 << 20
+func WithPublicURL(base string) HostOption
+func (h *Host) CallbackURL(c Connection) (string, error) // <base>/bridge/events/<source>/<id>; error when no base is set
+func (h *Host) SetWebhookSecret(ctx context.Context, group syntax.DID, id ConnectionID, secret []byte) error
+func (h *Host) ReceiveEvents(ctx context.Context, source string, id ConnectionID, r *http.Request, body []byte) EventResponse
+// package source
+func HMACSHA256Hex(secret []byte, parts ...[]byte) string
+func SignatureEqual(got, want string) bool // hmac.Equal on the bytes
 ```
 
-Behaviour:
-- `ReceiveEvents`: load the connection (`ErrConnectionNotFound` if absent, removed, disabled, or `Source != source`); decrypt the webhook secret (none set → `ErrBadSignature`); build the connector through the `Registry`; not an `EventReceiver` → `ErrConnectionNotFound`; `VerifyEvent`; a `Challenge` is returned with **no** storage; otherwise validate each event (empty dedupe key, oversize fields → the whole delivery is rejected, `ErrBadEvent`), then in one transaction `StoreEvents`, set `LastEventAt`, and `InsertTx` `EventArgs`. Events are stored for a suspended connection (they are handled when it resumes).
-- Handler `POST /bridge/events/{source}/{connectionID}` (not under `/xrpc`): `http.MaxBytesReader` 1 MiB (→ 413); `ErrConnectionNotFound` → 404; `ErrBadSignature` → 401; `ErrBadEvent` → 400; challenge → its status, content type and body; success → 200 empty body. No authentication middleware; no body or secret in logs.
-- `bridge_event` worker, under the phase 1 lock and fence, deadline 5 min: loop over unhandled rows ordered by `id` in batches of 100; for each, `HandleEvent(kit, event)`; success → `HandledAt = now` (in its own short transaction after the handler's kit writes committed: at-least-once, so handlers must be idempotent); `SnoozeError` → stop and snooze the job; `ConfigError`/`CredentialsError` → phase 1 handling (suspend, cancel); other error → `Attempts++`, `LastError`; at 5 attempts → `k.Fail(Failure{ExternalID: "event:" + key})`, mark handled, continue. If rows remain at the deadline, re-insert `EventArgs` and complete. A connector that is no longer an `EventReceiver` → mark all handled.
-- Watchdog (phase 1) also deletes handled rows older than 7 days. The dedupe window is therefore 7 days.
+`ReceiveEvents`, in this order; nothing before step 2 depends on the body:
+1. Load the connection and its webhook secret in one read.
+2. **Refusal** = `{401, "text/plain", "unauthorized\n"}` for: unknown source, unknown id, removed connection, `conn.Source != source`, no secret set, connector not an `EventReceiver`, and `VerifyEvent` returning any error. When there is no connection or no secret, the source's probe connector (if it is a receiver) still runs `VerifyEvent` with a random 32-byte secret made once per process, and the result is discarded, so timing does not say which case it was.
+3. A `Challenge` is answered as given, for an enabled or not-yet-enabled connection (owner decision: sources send the handshake while the admin sets the connection up). Nothing is stored and nothing runs. A bad challenge (status outside 2xx, body over 4 KiB) → `{500}`.
+4. Not enabled → `{200}`, nothing stored.
+5. Validate events: 1-100 per delivery; key, kind and size limits → `{400, "text/plain", "bad event\n"}`, nothing stored.
+6. One transaction: count unhandled rows (`LIMIT 10001`); at 10,000 → `{503, RetryAfter: 60s}`, nothing stored. Otherwise insert with `ON CONFLICT (connection, key) DO NOTHING` and `InsertTx(EventArgs)` → `{200}`. A paused connection stores (it drains on resume, Task 7).
+7. A database error → `{503, RetryAfter: 60s}`. Logs carry the connection id and the outcome only.
 
-- [ ] **Step 1: Write failing tests.**
-  - `bridge`: `TestStoreEventsDropsDuplicates`; `TestReceiveEventsBadSignature` (nothing stored); `TestReceiveEventsChallengeStoresNothing`; `TestReceiveEventsWrongSource` → not found; `TestReceiveEventsEnqueuesInTx` (forced failure after insert → neither row nor job); `TestEventJobDrainsInOrder` (three events, handler records ids → 1, 2, 3); `TestEventJobPoisonEventSkippedAfterFive` (failure row recorded, later events handled); `TestEventJobSnoozes`; `TestEventJobConfigErrorSuspends`; `TestEventNeverStampsAccessSynced`; `TestEventJobFencedWhenConnectionRemoved`; `TestWatchdogDeletesOldHandledEvents`.
-  - `pearserver`: `TestBridgeEventsEndpoint` (fake connector with an HMAC signature: good → 200 and a row; bad → 401; unknown connection → 404; 2 MiB body → 413; `url_verification`-style challenge → echoed body).
-- [ ] **Step 2:** Run with `HABITAT_TEST_PGURL`. Expected: FAIL.
-- [ ] **Step 3:** Implement; migration `bridge_events`.
-- [ ] **Step 4:** Run `go test ./internal/bridge/... ./internal/pearserver/`; migration check. Expected: PASS.
-- [ ] **Step 5:** Commit `bridge: an event inbox, its endpoint and job`.
+`SetWebhookSecret` refuses a connection outside `group` (`ErrConnectionNotFound`) and a secret outside 16-256 bytes; it writes `webhook_secret_enc` only, so the compare-and-swap on `credentials_enc` is untouched. Jobs never write it.
 
-### Task 7: Targeted runs (`k.Request`)
+- [ ] **Step 1: Write the failing tests** (a stub receiver: HMAC over the body in header `X-Test-Signature`; body `{"challenge":"x"}` → challenge `x`):
+  - `TestReceiveEventsStores`: good delivery of 2 events → `200`, 2 rows, one `bridge_event` job.
+  - `TestReceiveEventsUniformRefusal`: bad signature on a real connection, unknown id, removed connection, wrong source, no secret → every response equal (`reflect.DeepEqual`) to the first; 0 rows; 0 jobs.
+  - `TestReceiveEventsChallengeBeforeEnable`: not-enabled connection, challenge → body `x`, 0 rows; a signed event to it → `200`, 0 rows.
+  - `TestDuplicateEventKeyStoredOnce`: same key twice → 1 row, both `200`.
+  - `TestReceiveEventsRejectsBadEvents`: empty key, 257-byte key, kind `"Bad Kind"`, 101 events → `400`, 0 rows.
+  - `TestInboxLimit`: limit lowered to 3 through `export_test.go`; the fourth → `503` with `RetryAfter == 60s`, row count stays 3.
+  - `TestReceiveEventsPausedStores`: paused connection → `200`, row stored.
+  - `TestReceiveEventsLogsNoSecrets`: captured `slog` output after good, bad and challenge deliveries contains neither the payload marker `"PAYLOAD-MARK"`, the secret nor the signature.
+  - `TestSetWebhookSecret`: other group → `ErrConnectionNotFound`; 15 bytes → error; after setting, `credentials_enc` is byte-identical.
+  - `TestCallbackURL`: `WithPublicURL("https://pear.example")` → `https://pear.example/bridge/events/fake/<id>`; none set → error.
+  - `TestTeardownDeletesEvents`.
+  - `source`: `TestHMACSHA256Hex` (RFC 4231 case 2 vector), `TestSignatureEqual` (equal, differing, different lengths).
+- [ ] **Step 2: Run** `go test -count=1 ./internal/bridge/... -run 'Receive|Event|Inbox|Webhook|Callback|Teardown|HMAC|Signature'`. Expected: FAIL.
+- [ ] **Step 3: Implement**; migration `bridge_events` (table + column) per Global Constraints.
+- [ ] **Step 4: Run** `go test -count=1 ./internal/bridge/...` in both dialects; migration check. Expected: PASS, no drift.
+- [ ] **Step 5: Commit** `bridge: event inbox and receive path`.
 
-**Files:** Create `internal/bridge/targeted.go`, `targeted_test.go`; modify `internal/bridge/kit.go` (`Deps.Queue *jobs.Queue`), `internal/bridge/jobs.go`, `internal/bridge/host.go`.
+### Task 7: The `bridge_event` job and `k.RequestCrawl`
+
+**Files:**
+- Create: `internal/bridge/event_jobs.go`, `event_jobs_test.go`.
+- Modify: `internal/bridge/jobs.go` (register `EventArgs`; schedule backstops; watchdog event GC; crawl reruns on request), `internal/bridge/kit.go` (`RequestCrawl`), `internal/bridge/kit_state.go` (`Retries` skips `event:`), `internal/bridge/host.go` (`Resume` inserts `EventArgs`), `internal/bridge/models.go` (`bridge_runs.requested_at`); migration `bridge_runs_requested_at`.
 
 **Interfaces:**
+- Consumes: Task 6 `EventArgs`, `EventRow`; phase 1 lane worker (`runPass` with `Progress`), `bridge_runs`, `FailureRow`, `Kit.Retries`, `ScheduleArgs`, `WatchdogArgs`, `Host.Resume`, `CrawlArgs`, `IncrementalCrawler`.
 - Produces:
 
 ```go
-type Pass string
-const (PassAccess Pass = "access"; PassCrawl Pass = "crawl")
-// Optional. Phase 1 connectors keep their signatures.
-type TargetedAccessSyncer interface { SyncAccessScope(ctx context.Context, k *Kit, scope string) error }
-type TargetedCrawler interface { CrawlScope(ctx context.Context, k *Kit, scope string) error }
-func (k *Kit) Request(ctx context.Context, pass Pass, scope string) error
-func (k *Kit) Target() (scope string, ok bool)   // set only inside a targeted run
-type TargetedArgs struct { Connection ConnectionID; Pass Pass; Scope string }
-    // kind "bridge_targeted"; queue bridge_access for PassAccess, bridge_content for PassCrawl; unique by all three args while available or scheduled
-```
-
-Behaviour:
-- `k.Request` inserts `TargetedArgs` with `InsertTx` inside the kit's fenced transaction (so a fenced-out job requests nothing). `scope` ≤1024 bytes. An empty scope requests the whole pass: it inserts the ordinary phase 1 `bridge_access`/`bridge_crawl` job (unique, so it coalesces with a due one).
-- `bridge_targeted` worker, under the per-connection lock and fence, deadline as its pass: if the connector implements the targeted interface for the pass, call it; otherwise insert the ordinary whole-pass job and complete (a superset is safe; it is just slower).
-- A targeted access run **never** stamps `access_synced_at`, `LastAccessAt`, or resumes a staleness suspension; a targeted crawl does not set `LastCrawlAt`. A targeted access run must not treat scopes it did not read as missing: it is the connector's obligation, and the worker passes a kit whose `Target()` is set so shared code can tell.
-- "Access first" (phase 1) applies: a targeted crawl snoozes while an access or targeted access job for the connection is available or running.
-
-- [ ] **Step 1: Write failing tests:** `TestRequestCoalesces` (three `Request(access, "c1")` in one run → one job); `TestRequestFencedInsertsNothing`; `TestTargetedRunsScopedMethod` (connector records `SyncAccessScope("c1")`, never `SyncAccess`); `TestTargetedFallsBackToWholePass` (connector without the interface → a `bridge_access` job exists); `TestTargetedDoesNotStampAccessSynced`; `TestTargetedRunUnderLock` (targeted job waits for a running crawl's lock); `TestEmptyScopeRequestsWholePass`.
-- [ ] **Step 2:** Run. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Commit `bridge: targeted runs for one scope`.
-
-### Task 8: `Streamer` and `bridge_stream`
-
-**Files:** Create `internal/bridge/stream.go`, `stream_test.go`; modify `internal/bridge/kit.go` (read-only kits), `internal/bridge/jobs.go` (schedule inserts streams), `internal/bridge/host.go`.
-
-**Interfaces:**
-- Produces:
-
-```go
-type Streamer interface {
-    // Returns when ctx ends or the connection is lost. emit returns only once
-    // the event is stored, so the connector acknowledges to the source after it is durable.
-    Stream(ctx context.Context, k *Kit, emit func(Event) error) error
+type EventReceiver interface { // shared name; docs added here
+    VerifyEvent(r *http.Request, body, secret []byte) (EventReceipt, error)
+    HandleEvent(ctx context.Context, k *Kit, e Event) error
 }
-var ErrReadOnlyKit error
-type StreamArgs struct{ Connection ConnectionID } // kind "bridge_stream", queue bridge_access, unique by connection across available/running/scheduled/retryable
+func (k *Kit) RequestCrawl(ctx context.Context) error // access lane only
+var ErrNoIncrementalCrawl error
+const eventFailurePrefix = "event:"
 ```
 
-Behaviour:
-- The schedule tick (phase 1) inserts `StreamArgs` for every enabled connection whose connector implements `Streamer`; uniqueness keeps one per connection across processes.
-- The worker does **not** take the per-connection lock, so its kit is built with a fence that always fails: every kit write returns `ErrReadOnlyKit` (`Credentials().Get`, `Config()`, `Limiter()`, `State().Get` are allowed; `Credentials().Set` for a token refresh is also refused — streams use credentials that do not refresh, such as Slack's app-level token; see open questions).
-- `emit(e)` validates as Task 6 does, then in one transaction `StoreEvents`, `LastEventAt = now`, `InsertTx(EventArgs)`. A duplicate returns nil.
-- Run for a 30-minute slice on a child context; every minute re-read the connection and cancel if it is removed, disabled or no longer a `Streamer`. The worker's `Timeout()` is 35 minutes (River's default 1-minute job timeout must not apply). When the slice ends cleanly, re-insert `StreamArgs` and complete. When `Stream` returns an error, re-insert with `ScheduledAt = now + backoff` (1 s doubling to 5 min; the failure count lives in `bridge_state` key `stream/failures`, reset after a slice that ran 5 minutes) and complete. A suspended connection keeps streaming (events wait in the inbox).
+**The main design point.** `HandleEvent` runs in the access lane, so it never waits for a crawl and a crawl never waits for it. It may change audiences, members, roles, watches, state and failures. It cannot create spaces or write records (`ErrWrongLane`). For content it calls `k.RequestCrawl`, which in the kit's fenced write sets `bridge_runs(connection, "crawl").requested_at = now` and `InsertTx(CrawlArgs)`; a connector without `IncrementalCrawler` gets `ErrNoIncrementalCrawl`. Content the incremental crawl cannot see by itself (Slack deletes and edits) is handed over through `k.State()` under a connector key that `CrawlChanges` reads and clears. Put this in the `EventReceiver` doc.
 
-- [ ] **Step 1: Write failing tests:** `TestStreamEmitStoresAndEnqueues`; `TestStreamEmitDuplicateIsNil`; `TestStreamKitIsReadOnly` (a `Records().PutDocument` from inside `Stream` → `ErrReadOnlyKit`); `TestStreamRestartsWithBackoff` (Stream fails twice → next scheduled 1 s, then 2 s; succeeds for 5 min → counter reset); `TestStreamStopsWhenConnectionRemoved` (within one re-read interval, fake clock; no event stored after removal); `TestOneStreamPerConnection` (two schedule ticks, two queue clients → one running stream); `TestStreamSliceReinserts`.
-- [ ] **Step 2:** Run with `HABITAT_TEST_PGURL`. Expected: FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run. Expected: PASS.
-- [ ] **Step 5:** Commit `bridge: held-open streams into the inbox`.
+Drain (one pass; the host's loop, not a connector's):
+- Paused or not runnable → `Done` without reading; events wait.
+- Read up to 100 unhandled rows by `id`. None → `Done`. For each, `HandleEvent`:
+  - nil → set `handled_at` (fenced write).
+  - `*SnoozeError`, `*ConfigError`, `*CredentialsError`, a context error → return it (phase 1's outcome handling).
+  - Any other error → `attempts+1`, `last_error` = the error text cut to 1,024 bytes (fenced). Under 5 attempts → return the error; River retries the job and order holds. At 5 → upsert `FailureRow{ExternalID: "event:"+key}`, set `handled_at`, continue.
+- After 100 handled or 2 minutes → `More`.
 
-### Task 9: `Subscriber`, `bridge_subscribe` and push-aware cadence
+Lost wake-up (findings 60, 294, 171): a delivery's `InsertTx(EventArgs)` is skipped while a drain runs. The drain's last read ends a run only when it returns no rows. For the window between that read and River completing the job, `ScheduleArgs` inserts `EventArgs` for every runnable connection with an unhandled row; unique args coalesce. `Resume` inserts `EventArgs` too. The same rule holds for crawls: `CrawlArgs.work`, about to return `Done`, returns `More` instead when `requested_at` is later than this run's start, and the schedule inserts `CrawlArgs` when `requested_at` is later than the last crawl's start. `Retries` never returns an `event:` row. The watchdog deletes handled rows older than 7 days, at most 1,000 per tick.
 
-**Files:** Create `internal/bridge/subscribe.go`, `subscribe_test.go`; modify `internal/bridge/models.go` (`Connection` gains `SubscribedAt`, `SubscriptionExpiresAt *time.Time`), `internal/bridge/jobs.go` (schedule, teardown), `internal/bridge/connector.go`; migration.
+- [ ] **Step 1: Write the failing tests:**
+  - `TestEventDrainInOrder`: keys k1, k2, k3 → `HandleEvent` order k1, k2, k3; all handled.
+  - `TestEventStoredMidDrainHandledSameRun`: a hook stores k2 while k1 is handled → both handled in one job (via `More`).
+  - `TestEventStoredWhileDrainFinishesIsHandled` (Postgres): an `export_test.go` hook after the empty read calls `ReceiveEvents` for k9; the insert result is a skipped duplicate; the job completes with k9 unhandled; one `ScheduleArgs` run, then a drain → k9 handled.
+  - `TestPausedConnectionKeepsEventsAndDrainsOnResume`: pause; deliver 3; drain → `HandleEvent` not called; `Resume` → a `bridge_event` job exists; drain → 3 handled in order.
+  - `TestPoisonEventBecomesFailure`: `HandleEvent` fails k1 always → after the fifth run a `bridge_failures` row `event:k1` exists, k1 handled, k2 handled; `k.Retries()` does not contain it.
+  - `TestHandleEventCannotWriteRecords`: `Records().PutDocument` inside `HandleEvent` → `ErrWrongLane`; `Spaces().Create` → `ErrWrongLane`.
+  - `TestRequestCrawlInsertsCrawl`: `HandleEvent` calls `RequestCrawl` → one `bridge_crawl` job; from a content-lane kit → `ErrWrongLane`; without `IncrementalCrawler` → `ErrNoIncrementalCrawl`.
+  - `TestRequestCrawlWhileCrawlRunning`: `CrawlChanges` blocks on a channel; meanwhile an event calls `RequestCrawl`; release; that run returns `Done` but the job snoozes; `CrawlChanges` runs a second time; `last_crawl_at` is stamped by the second run only.
+  - `TestEventNeverStampsAccessSynced`; `TestEventDrainFenced` (lease lost before marking → `handled_at` stays NULL); `TestWatchdogDeletesOldHandledEvents` (handled 8 days ago deleted; 6 days kept; unhandled 30 days kept; 1,500 old → 1,000 deleted per tick).
+- [ ] **Step 2: Run** `go test -count=1 ./internal/bridge/ -run 'Event|RequestCrawl|Poison|Watchdog|Paused'` in both dialects. Expected: FAIL.
+- [ ] **Step 3: Implement**; migration `bridge_runs_requested_at`.
+- [ ] **Step 4: Run** `go test -count=1 ./internal/bridge/...` in both dialects; migration check. Expected: PASS.
+- [ ] **Step 5: Commit** `bridge: drain events in the access lane; request crawls`.
+
+### Task 8: The events endpoint and wiring
+
+**Files:**
+- Create: `internal/pearserver/bridge_events.go`, `bridge_events_test.go`.
+- Modify: `internal/pearserver/routes.go`, `cmd/pear/components.go`, `cmd/pear/pear_test.go`.
 
 **Interfaces:**
+- Consumes: Task 6 `Host.ReceiveEvents`, `MaxEventBody`, `WithPublicURL`; phase 2's `PearServer.bridge` field and the pearserver testutil `WithBridge` option.
+- Produces: `const BridgeEventsPath = "/bridge/events/{source}/{connectionID}"`; `func (p *PearServer) BridgeEvents(w http.ResponseWriter, r *http.Request)`.
+
+The handler is outside `/xrpc` and has no auth middleware. It accepts `POST` only. It returns `404` when `p.bridge` is nil. Over `MaxEventBody` (via `http.MaxBytesReader`) it returns `413`. Otherwise it writes `EventResponse` as given, setting `Retry-After` in whole seconds when `RetryAfter > 0`. It never logs the body or headers. Wiring: `bridge.WithPublicURL("https://"+domain)` where pear builds the host.
+
+- [ ] **Step 1: Write the failing tests:** `TestBridgeEventsEndpoint` (testutil server with the reference connector): good signature → `200` and a row; bad → `401`; unknown id → `401` with a body byte-identical to the bad-signature one; 2 MiB body → `413`; challenge → `200` with its content type and body; `GET` → `405`; captured logs lack `"PAYLOAD-MARK"`. `TestPearRoutesBridgeEvents` (SQLite startup path, as `pear_test.go` does for other routes): `POST /bridge/events/fake/<random id>` → `401`.
+- [ ] **Step 2: Run** `go test -count=1 ./internal/pearserver/ -run BridgeEvents` and `go test -count=1 ./cmd/pear/ -run TestPearRoutesBridgeEvents`. Expected: FAIL (404).
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** both. Expected: PASS.
+- [ ] **Step 5: Commit** `pearserver: bridge events endpoint`.
+
+### Task 9: Close after N hours without an access sync (S5)
+
+**Files:**
+- Create: `internal/bridge/close_after.go`, `close_after_test.go`.
+- Modify: `internal/bridge/jobs.go` (watchdog; access stamp), `internal/bridge/models.go` (`bridge_runs.stale_closed_at`); migration `bridge_runs_stale_closed_at`.
+
+**Interfaces:**
+- Consumes (phase 1): `bridge_connections.close_after_hours`; the access `bridge_runs` row with `access_synced_at` stamped at the **start** of a `Done`, non-partial run; `EnabledAt`; the one host function that recomputes every space's closed flag from connection and space state through `access.SetClosed` (called `syncClosed(ctx, tx, id)` here); `WatchdogArgs`.
 - Produces:
 
 ```go
-type Subscriber interface {
-    Subscribe(ctx context.Context, k *Kit, callbackURL string) (expires time.Time, err error)
-    Unsubscribe(ctx context.Context, k *Kit) error
-}
-// Optional: how push changes cadence. Without it, push never slows polling.
-type PushCadence interface {
-    PushWindow() time.Duration           // an event or heartbeat within this window means push is healthy
-    PushCadences() (access, crawl time.Duration) // used while healthy; spec default 60 min, 60 min
-}
-type SubscribeArgs struct{ Connection ConnectionID } // kind "bridge_subscribe", queue bridge_access, unique by connection
-func PushHealthy(c Connection, conn Connector, now time.Time) bool
+func (h *Host) SetCloseAfter(ctx context.Context, group syntax.DID, id ConnectionID, hours int) error // 0 off; 1..720; other group → ErrConnectionNotFound
+var ErrBadCloseAfter error
 ```
 
-Behaviour:
-- `Enable` (phase 1) inserts `SubscribeArgs` for a `Subscriber`. The schedule tick inserts it when `SubscriptionExpiresAt` is nil or `now ≥ expires − min(24 h, (expires − SubscribedAt)/4)`.
-- The worker runs under the lock and fence; calls `Subscribe(ctx, k, h.CallbackURL(conn))`; stores `SubscribedAt`, `SubscriptionExpiresAt` in the kit's fenced transaction. An `expires` in the past or more than 30 days ahead is treated as an error (system class).
-- Teardown (phase 1 `bridge_teardown`) calls `Unsubscribe` first for a `Subscriber`, best effort: an error is logged and teardown continues (the source's own expiry ends it).
-- `PushHealthy`: the connector implements `PushCadence`, the connection is not suspended, any subscription is unexpired, and `LastEventAt` is within `PushWindow()`. The schedule tick uses `PushCadences()` while healthy and the connection's own `AccessEvery`/`CrawlEvery` otherwise. **Prune cadence never changes.** Staleness suspension (24 h) is unaffected: only a completed untargeted `SyncAccess` stamps `access_synced_at`.
+Rules:
+- A connection is stale-closed while `stale_closed_at` is set; `syncClosed` treats it like paused: every space projects only its authority.
+- **Close**: the watchdog, for each enabled, unpaused connection with `close_after_hours > 0`, locks the access `bridge_runs` row `FOR UPDATE`. It re-checks that `coalesce(access_synced_at, EnabledAt)` is older than `now - hours`, sets `stale_closed_at`, and calls `syncClosed`, all in one transaction.
+- **Reopen**: the access stamp, in its transaction, takes the same row lock. When the run started after `now - hours`, it clears `stale_closed_at` and calls `syncClosed`. A run that started before the threshold stamps but does not reopen. A space that never had an audience stays closed (phase 1's new-space rule).
+- `SetCloseAfter(…, 0)` clears `stale_closed_at` and calls `syncClosed` in its transaction. A shorter time takes effect at the next watchdog tick.
 
-- [ ] **Step 1: Write failing tests:** `TestEnableSubscribes`; `TestRenewalBeforeExpiry` (7-day subscription → renewed after 5.25 days, not before); `TestSubscribeStoresExpiry`; `TestSubscribeRejectsAbsurdExpiry`; `TestTeardownUnsubscribesOnce`; `TestTeardownContinuesWhenUnsubscribeFails`; `TestPushHealthySlowsPolling` (healthy → no access job at 11 min, one at 61 min); `TestPushLapsedRestoresFastCadence` (no event within window → access job at 11 min); `TestPushNeverDelaysStalenessSuspension` (events flowing, access failing for 25 h → suspended).
-- [ ] **Step 2:** Run with `HABITAT_TEST_PGURL`. Expected: FAIL.
-- [ ] **Step 3:** Implement; migration `bridge_subscriptions`.
-- [ ] **Step 4:** Run; migration check. Expected: PASS.
-- [ ] **Step 5:** Commit `bridge: push subscriptions and push-aware cadence`.
+- [ ] **Step 1: Write the failing tests** (assert through `access.Queries.Check`; ana is a reader, the group DID is the authority):
+  - `TestCloseAfterOffByDefault`: last sync 30 days ago; watchdog → ana reads.
+  - `TestCloseAfterClosesStaleConnection`: hours 2, last sync 3 h ago → ana does not read, the authority does.
+  - `TestCloseAfterReopensAfterGoodSync`: then a `Done` sync → ana reads.
+  - `TestCloseAfterPartialSyncDoesNotReopen`; `TestCloseAfterOldRunDoesNotReopen` (run started 3 h ago, finishes after the close → still closed).
+  - `TestCloseAfterKeepsNewSpaceClosed`: a space created but never given an audience stays closed after reopening.
+  - `TestCloseAfterNeverSyncedUsesEnabledAt`: enabled 1 h ago, hours 2 → open.
+  - `TestSetCloseAfter`: other group → `ErrConnectionNotFound`; 721 and -1 → `ErrBadCloseAfter`; 0 on a closed connection → ana reads.
+  - `TestCloseAfterWatchdogRacesSync` (Postgres): 20 rounds of a watchdog tick racing a fresh sync's stamp → ana reads at the end of every round.
+- [ ] **Step 2: Run** `go test -count=1 ./internal/bridge/ -run CloseAfter` in both dialects. Expected: FAIL.
+- [ ] **Step 3: Implement**; migration `bridge_runs_stale_closed_at`.
+- [ ] **Step 4: Run** `go test -count=1 ./internal/bridge/...` in both dialects; migration check. Expected: PASS.
+- [ ] **Step 5: Commit** `bridge: close a connection's spaces after N hours without a sync`.
 
-### Task 10: Push in the conformance suite, and wiring
+### Task 10: Push in the conformance suite
 
-**Files:** Modify `internal/bridge/bridgetest/source.go`, `connector.go`, `conformance.go`, `conformance_test.go`; modify `cmd/pear/components.go` (+ `cmd/pear/pear_test.go`).
+**Files:**
+- Modify: `internal/bridge/bridgetest/source.go` (event log), `connector.go` (reference connector push), `conformance.go`, `conformance_test.go`.
 
 **Interfaces:**
+- Consumes: phase 1 `Harness`, `Suite`, `Suite.Drain(kinds ...string)`, `RunConformance`, `Subtests()`, the reference connector with full and incremental paths; Tasks 6-7.
 - Produces:
 
 ```go
-// Optional harness surface for a connector that receives push.
 type PushHarness interface {
     Harness
-    // DeliverEvents makes subsequent source changes produce events, delivered
-    // through the real path (endpoint for an EventReceiver, emit for a Streamer).
-    DeliverEvents(on bool)
-    // PendingEvents returns events produced but not yet delivered, for replay tests.
-    PendingEvents() []bridge.Event
-    Deliver(events ...bridge.Event)
+    DeliverEvents(on bool)                  // while on, source changes queue deliveries
+    PendingDeliveries() [][]byte            // queued request bodies, oldest first; taking them empties the queue
+    Sign(body, secret []byte) http.Header   // headers that make VerifyEvent accept body
 }
+func (s *Suite) Deliver(bodies ...[]byte)  // SetWebhookSecret once, then Host.ReceiveEvents with httptest.NewRequest
 ```
 
-- Fake source: every change appends an event `{DedupeKey: seq, Kind: "room.members" | "item", Scope: room}`.
-- Fake connector: implements `EventReceiver` (HMAC-SHA256 over the body with the webhook secret; a body `{"challenge": x}` is answered with `x`) and `TargetedAccessSyncer`. `HandleEvent` for `room.members` re-reads that room's current members from the source and applies them with the same function as `SyncAccess` (removals first); for `item` it calls `k.Request(PassCrawl, room)`.
+Reference connector: `VerifyEvent` checks `X-Fake-Signature: sha256=<HMACSHA256Hex(secret, body)>` with `SignatureEqual` and answers `{"challenge":x}`; each delivery carries one event `{key: seq, kind: "room.members" | "item", room}`. `HandleEvent` for `room.members` re-reads that room's members from the fake source and calls `SetAudience` through the same per-room function `SyncAccess` uses. For `item` it records the room under a state key and calls `k.RequestCrawl`; `CrawlChanges` reads and clears that key. The source appends a delivery on `AddScope`, `SetScopeMembers`, `RemoveScope`, `AddItem`, `MoveItem`, `RemoveItem` while delivery is on (finding 182, D53).
 
-New `RunConformance` subtests (run only for a `PushHarness`):
+`RunConformance` with a `PushHarness` runs every subtest a second time with delivery on, where `Suite.Sync` first delivers pending bodies and drains `bridge_event` and `bridge_crawl`. It also adds:
 
 | Subtest | Script | Assert |
 | --- | --- | --- |
-| `EventRevokesBeforePoll` | Scope with ana, bo; sync; `DeliverEvents(true)`; drop bo; drain only `bridge_event` (and any `bridge_targeted` access jobs it requests); no `bridge_access` runs. | bo cannot read; ana still reads; `access_synced_at` unchanged. |
-| `ReplayedAndReorderedEventsAreHarmless` | Scope with ana; sync; capture events for: add bo, remove bo, add cy (not delivered); deliver them twice, in reverse order, then drain; then sync. | After the drain and after the sync: ana and cy read, bo does not; one inbox row per dedupe key; the second sync makes no grant change. |
+| `EventRevokesBeforePoll` | ana, bo on a scope; sync; delivery on; drop bo; deliver; drain `bridge_event` only | bo cannot read; ana reads; `access_synced_at` unchanged |
+| `DroppedEventsConverge` | ana, bo; sync; delivery off; drop bo; drain `bridge_event` | bo still reads; after `Sync` bo cannot |
+| `ReplayedAndReorderedEventsAreHarmless` | ana; sync; queue add bo, remove bo, add cy; deliver all twice in reverse order; drain; sync | after drain and after sync: ana and cy read, bo does not; one inbox row per key; the second sync changes no grant |
+| `EventItemReachesContent` | sync; delivery on; add item i1; deliver; drain `bridge_event`, `bridge_crawl` | i1 is stored in its scope's space |
 
-Wiring in `components.go`: `Deps.Queue = jobQueue`; route `/bridge/events/{source}/{connectionID}` through `app.Bridge`; `Host` gets the public base URL `https://<domain>` for `CallbackURL`.
-
-- [ ] **Step 1:** Write the harness additions and the two subtests; run `TestFakeConnectorConforms`. Expected: FAIL (fake has no push).
-- [ ] **Step 2:** Implement the fake connector's push.
-- [ ] **Step 3:** Run `go test ./internal/bridge/...` with `HABITAT_TEST_PGURL`. Expected: all subtests PASS.
-- [ ] **Step 4: Prove the suite bites.** Extend `TestConformanceCatchesBadConnectors` with two variants: one whose `HandleEvent` ignores `room.members` (fails `EventRevokesBeforePoll`), and one that applies the event's own member delta instead of re-reading (fails `ReplayedAndReorderedEventsAreHarmless`).
-- [ ] **Step 5:** Wire; `TestPearRoutesBridgeEvents`: an unknown connection id answers 404 through pear's router. Run `go test ./internal/... ./cmd/pear/` (known Docker-only tests excluded), migration check. Expected: PASS.
-- [ ] **Step 6:** Commit `bridge: push conformance and wiring`.
+- [ ] **Step 1: Write** the harness surface and the four subtests; run `go test -count=1 ./internal/bridge/bridgetest/`. Expected: FAIL (the reference connector has no push).
+- [ ] **Step 2: Implement** the reference connector's push and the source's delivery log.
+- [ ] **Step 3: Run** in both dialects. Expected: every subtest PASS, both passes.
+- [ ] **Step 4: Prove the suite bites:** extend `TestConformanceCatchesBadConnectors` with one variant whose `HandleEvent` ignores `room.members` (must fail `EventRevokesBeforePoll`), one that applies the event's member delta without re-reading (must fail `ReplayedAndReorderedEventsAreHarmless`), and one whose `item` handling skips `RequestCrawl` (must fail `EventItemReachesContent`).
+- [ ] **Step 5: Run** `go test -count=1 ./internal/... ./cmd/pear/` in both dialects (Docker-only tests excluded per ENV.md), `golangci-lint run ./internal/bridge/... ./internal/pearserver/... ./cmd/pear/...`. Expected: PASS, 0 issues.
+- [ ] **Step 6: Commit** `bridge: push conformance`.
 
 ---
 
 ## Carried to later phases
 
-- **Phase 4 (Slack):** Socket Mode `Streamer`, Slack rules for the classifier (HTTP 200 `ok:false`), Slack tiers as `LimitPolicy`s, connector-declared install steps, admin UI for coverage, settings form from `SettingsSchema`, webhook secret display.
-- **Phase 5 (GitHub):** `EventReceiver` with `X-Hub-Signature-256`, the failed-delivery redelivery poll (a connector-owned periodic step inside `SyncAccess`), separate REST and GraphQL `LimitPolicy`s, `StopAt` for pulls and discussions.
-- **Phase 6:** kind changes from and to relationspace; Drive `Subscriber` (`changes.watch`, 7-day renewal).
-- **Phase 7:** Notion's pasted-back webhook token (`SetWebhookSecret` from a handshake).
-- The conformance suite's third push scenario from the spec, **dropped events converge on the next poll**, is not in this phase's list; it is a two-line addition to Task 10 if the controller wants it now.
-
-## Open questions / assumptions
-
-1. **Targeted-run shape.** Chosen: optional `TargetedAccessSyncer` / `TargetedCrawler` interfaces plus `k.Target()`; phase 1 `SyncAccess(ctx, k)` and `CrawlChanges(ctx, k)` are unchanged and a connector without them gets a whole-pass run. The alternative (`k.Target()` only, same methods) lets an unaware connector run a whole pass while the host believes it was scoped; rejected.
-2. **`SettingsSchema` is added to the `Connector` interface** (as asked), which breaks phase 1's fake connector and test stubs; they are updated in Task 4. The alternative is an optional interface with "no schema means `{}` only".
-3. **Secrets are marked with standard `writeOnly: true`**, not a custom keyword. `github.com/google/jsonschema-go` is assumed to validate draft 2020-12 including `writeOnly` as an annotation; if it cannot, the split is done by walking `properties` ourselves.
-4. **Streams cannot refresh credentials** (read-only kit). Slack Socket Mode's app-level token does not expire, so this holds for phase 4; a future stream that needs refresh would request a targeted access run to refresh, or the rule changes.
-5. **`HandledAt` is written after the handler commits**, not in the handler's transaction (the handler may make several kit transactions). Events are therefore at-least-once, and `HandleEvent` must be idempotent. The conformance replay subtest enforces this.
-6. **Poison events are skipped after 5 attempts.** The spec says the inbox drains "in order"; skipping one breaks strict order for that connection. Polling repairs whatever it missed.
-7. **Dedupe window is 7 days** (handled rows deleted then). Slack retries within minutes and GitHub does not retry, so this is assumed ample.
-8. **Limiter pauses are shared across processes through `bridge_state`, tokens are not.** Relies on the phase 1 per-connection lock (one locked job per connection globally). If phase 1 loosens that lock, budgets would need a shared store.
-9. **The event endpoint answers 404 for both "unknown connection" and "connector has no push"**, and 401 when no webhook secret is set. Assumed acceptable to reveal nothing more.
-10. **Push health needs `PushCadence`.** A connector without it never slows its polling, which is the safe default; the spec's "connector declares two sets of cadences" is implemented as this optional interface.
-11. **Kind change from relationspace is refused** until phase 6, because relationspace grants (`k.Relations`) do not exist yet.
-12. **Coverage clears only on completed full passes** (`SyncAccess`, `CrawlAll`). An incremental crawl reports but never clears, so an entry can linger up to one full-crawl cadence after the scope becomes reachable.
+- **Phase 4 (Slack):** Slack classifier rules (HTTP 200 `ok:false`), tiers as `LimitPolicy`s, the signing secret through `SetWebhookSecret` with a 5-minute timestamp window in its `VerifyEvent`, deletes and edits handed to `CrawlChanges` through `k.State` (Task 7), admin endpoints for webhook secret, close-after, settings form and health (resolve the connection from the caller's group, finding 310).
+- **Phase 5 (GitHub):** `X-Hub-Signature-256` via `SignatureEqual`; payloads over 1 MiB are refused with 413 and left to polling; REST and GraphQL policies.
+- **Phase 6:** `Subscriber`; push-aware cadence. **Phase 7:** `Streamer` (stream kits persist rotated tokens only through `Credentials.Refresh`, finding 286). Targeted runs stay deferred.
