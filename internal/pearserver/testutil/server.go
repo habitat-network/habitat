@@ -114,6 +114,12 @@ type TestServer struct {
 	BridgeQueue *jobs.Queue
 	// BridgeLinks writes and reads the groups' identity links.
 	BridgeLinks *bridge.LinkStore
+	// BridgeDiscovery answers listSpaces, with the server's enforcer and its
+	// bridge gate.
+	BridgeDiscovery *bridge.Discovery
+	// BridgeDeps are the dependencies Bridge runs with, for tests that build
+	// a kit to write bridged spaces.
+	BridgeDeps bridge.Deps
 }
 
 // WithBridge gives the server a bridge host running registry's connectors,
@@ -309,6 +315,10 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		org,
 	)
 	require.NoError(t, err)
+	if ts.gate == nil && ts.bridgeRegistry != nil {
+		// As pear installs it: bridged spaces are read only by current members.
+		ts.gate = bridge.NewGate(bridge.NewStore(ts.DB), groups)
+	}
 	if ts.gate != nil {
 		enforcer = enforcer.WithGate(ts.gate)
 	}
@@ -396,7 +406,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	)
 	if ts.bridgeRegistry != nil {
 		ts.BridgeLinks = bridge.NewLinkStore(ts.DB, ts.SpaceStore, groups)
-		ts.Bridge = bridge.NewHost(bridge.Deps{
+		ts.BridgeDeps = bridge.Deps{
 			DB:        ts.DB,
 			Store:     bridge.NewStore(ts.DB),
 			Spaces:    ts.SpaceStore,
@@ -412,7 +422,11 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 			Blobs:     blobStore,
 			SecretKey: encrypt.TestKey,
 			Relations: ps,
-		}, ts.bridgeRegistry, ts.BridgeQueue).WithAccountLinking(bridge.LinkFlowOptions{
+		}
+		ts.BridgeDiscovery = bridge.NewDiscovery(ts.BridgeDeps.Store, groups, enforcer)
+		ts.Bridge = bridge.NewHost(
+			ts.BridgeDeps, ts.bridgeRegistry, ts.BridgeQueue,
+		).WithAccountLinking(bridge.LinkFlowOptions{
 			Flows:       encKV,
 			CallbackURL: BridgeLinkCallbackURL,
 		})
@@ -451,6 +465,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		FedSearch:        fedSearch,
 		SpaceEvents:      ts.SpaceEvents,
 		Bridge:           ts.Bridge,
+		BridgeDiscovery:  ts.BridgeDiscovery,
 	})
 	ts.PermStore = ps
 	return &ts

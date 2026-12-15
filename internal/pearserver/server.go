@@ -116,6 +116,10 @@ type PearServer struct {
 	// bridge runs bridge connections; members link their source accounts
 	// through it. Nil serves no bridge method.
 	bridge *bridge.Host
+
+	// bridgeDiscovery answers network.habitat.bridge.listSpaces. Nil serves
+	// no such method.
+	bridgeDiscovery *bridge.Discovery
 }
 
 // New creates a PearServer with the given dependencies and prepares
@@ -156,6 +160,7 @@ func New(app *pearapp.App) *PearServer {
 		searchConfig:          app.SearchConfig,
 		bskyAppView:           app.BskyAppView,
 		bridge:                app.Bridge,
+		bridgeDiscovery:       app.BridgeDiscovery,
 	}
 	spaceEvents := app.SpaceEvents
 	if spaceEvents == nil {

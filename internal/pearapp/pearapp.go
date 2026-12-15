@@ -117,6 +117,9 @@ type App struct {
 	// Bridge runs bridge connectors' connections and jobs. Its registry is
 	// empty until a connector is registered.
 	Bridge *bridge.Host
+	// BridgeDiscovery lists the bridged spaces a member can read. Nil
+	// serves no network.habitat.bridge.listSpaces.
+	BridgeDiscovery *bridge.Discovery
 }
 
 // New returns an App holding the given stores and services.

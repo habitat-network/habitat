@@ -40,9 +40,13 @@ var (
 		"network.habitat.bridge.startAccountLink",
 		"network.habitat.bridge.unlinkAccount",
 	}
+	// BridgeDiscoveryMethods find the bridged spaces a member can read.
+	BridgeDiscoveryMethods = []string{
+		"network.habitat.bridge.listSpaces",
+	}
 	// MemberMethods use what a group has configured: its MCP servers, LLM
 	// connections, search and bridge connections.
-	MemberMethods = append(slices.Clone(BridgeLinkMethods),
+	MemberMethods = append(slices.Concat(BridgeLinkMethods, BridgeDiscoveryMethods),
 		"network.habitat.llm.listConnections",
 		"network.habitat.mcp.debug",
 		"network.habitat.mcp.disconnectServer",

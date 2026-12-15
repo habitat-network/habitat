@@ -43,6 +43,7 @@ func (p *PearServer) registerRoutes() {
 	p.router.HandleFunc("/xrpc/network.habitat.bridge.startAccountLink", p.StartAccountLink)
 	p.router.HandleFunc("/xrpc/network.habitat.bridge.unlinkAccount", p.UnlinkAccount)
 	p.router.HandleFunc("/xrpc/network.habitat.bridge.listAccountLinks", p.ListAccountLinks)
+	p.router.HandleFunc("/xrpc/network.habitat.bridge.listSpaces", p.ListBridgeSpaces)
 	p.router.HandleFunc(BridgeLinkCallbackPath, p.BridgeLinkCallback).Methods(http.MethodGet)
 	p.router.HandleFunc(BridgeLinkConfirmPath, p.BridgeLinkConfirm).Methods(http.MethodPost)
 

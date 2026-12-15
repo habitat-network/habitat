@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "query",
-      "description": "List the bridged spaces of a group that the caller can read. Every returned space has been checked against the caller's read access in the same request. Callable by any group member.",
+      "description": "List the bridged spaces of a group that the caller can read. Every returned space has been checked against the caller's read access in the same request. Callable by any group member, for the caller's own access only. A page may hold fewer spaces than the limit, or none, while a cursor is still returned, because the host checks a bounded number of candidates a page: keep paging until no cursor is returned.",
       "parameters": {
         "type": "params",
         "required": ["group"],
@@ -56,8 +56,12 @@
       },
       "errors": [
         {
-          "name": "NotMember",
-          "description": "The caller is not a member of the group."
+          "name": "InvalidCursor",
+          "description": "The cursor is not one this method returned."
+        },
+        {
+          "name": "TooManyRoles",
+          "description": "The caller holds more roles than listing can walk."
         }
       ]
     },
