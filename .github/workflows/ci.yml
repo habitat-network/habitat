@@ -57,3 +57,45 @@ jobs:
         if: success() || failure()
         with:
           access-token: ${{ secrets.GITHUB_TOKEN }}
+
+  # moon ci runs the Go tests on SQLite only. This runs the packages whose
+  # locking and query plans differ on Postgres (bridge, spaces, jobs) against
+  # a real Postgres 16.
+  go-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: habitat
+          POSTGRES_PASSWORD: habitat
+          POSTGRES_DB: habitat_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U habitat -d habitat_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      HABITAT_TEST_PGURL: postgres://habitat:habitat@localhost:5432/habitat_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup moon
+        uses: moonrepo/setup-toolchain@v0.6.5
+        with:
+          auto-install: true
+
+      - name: Cache Go modules + build cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-mod-${{ runner.os }}-${{ hashFiles('**/go.sum', '.prototools', '.moon/toolchains.yml', 'go.work.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+
+      - name: Go tests on Postgres
+        run: go test ./internal/bridge/... ./internal/spaces/... ./internal/jobs/...
