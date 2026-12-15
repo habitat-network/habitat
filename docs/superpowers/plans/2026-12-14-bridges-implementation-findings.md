@@ -841,3 +841,25 @@ where it assumes something different. The plan-level issues:
 218. **The plan's four link errors were not enough**: "not a member"
     and "connection disabled" are distinct outcomes the handlers must
     map.
+
+## Phase 2, task 7 (account-link handlers)
+
+219. **Granting new member methods to existing groups by re-running
+    the builtin grant gives back methods an admin removed.** The
+    builtin grant is one combined permission string, so "does the
+    role hold it" is false after any change to the list, and the
+    whole list is appended again. Every later phase that adds a
+    member method hits this. Migrations must append only the new
+    methods, per method.
+220. **A consent page is only as good as what it can name.** Members
+    whose handle does not resolve were shown as a raw DID. The page
+    needs the hive-first directory, the group's name, and explicit
+    wording when no name is available.
+221. **`bridge.Store` has no "connections of a group" read**, so the
+    handler read the table directly. Add it to the store.
+222. **Pearserver tests run on SQLite only**, so handler queries that
+    touch bridge tables are never exercised on Postgres.
+223. **CI's integration run fails when two pushes land seconds
+    apart** (the pear container is "not running" in the later run;
+    docs-only commits fail while their neighbours pass). Space out
+    pushes or expect noise.
