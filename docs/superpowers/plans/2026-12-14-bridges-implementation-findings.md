@@ -1248,3 +1248,22 @@ not grant, reads a bridged record or the identity space.
     crawl after a long suspension depends on it). The design does
     not say whether a stale connection should keep writing records
     nobody can read. **decision**
+
+## Phase 3, P3-H (findings 273–275 closed)
+
+299. **The lock order omits a step.** Before a link write, the link
+    store ensures the identity space exists, which can take the
+    group lock in an earlier, separate transaction. Read literally,
+    the plan's order makes a guarded link write look like "group
+    lock after connection row". The plan should state that the
+    ensure step is its own transaction.
+300. **The link store owns its transaction**, so the host cannot
+    wrap a link write in its own. Built: an optional guard that
+    runs inside the link store's transaction (`PutGuarded`,
+    `DeleteGuarded`). The guard reads bridge tables, so the link
+    store and the bridge must share one database; if they ever
+    did not, confirm and teardown fail closed.
+301. **Connector contract addition:** a connector must skip
+    principals that do not normalize (a malformed email in the
+    source) rather than pass them to `Watch`. The conformance
+    suite now checks it.
