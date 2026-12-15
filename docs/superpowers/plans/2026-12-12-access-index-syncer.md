@@ -4,7 +4,7 @@
 
 **Goal:** Replace OpenFGA with grant tables in pear's database that are written in the same transaction as the change that causes them, cover every known space policy in the vocabulary of space scopes, and feed search from River jobs inserted in the transaction of the change.
 
-**Architecture:** `internal/access` holds three tables, a `Projector` that runs inside write transactions as a listener, and `Queries` that answer checks and lists with one SQL statement each. `internal/spaceevents` is a typed dispatcher: the stores and the projector emit events, and the projector, the job queues and the webhook deliverer listen, either inside the transaction of the change or after its commit. `spaces.Store` owns an `EventLog` (one wake, one shared sequencing run); the event log's contents do not change. Search is three River job kinds (`IndexRepo`, `RefreshAccess`, `PurgeSpace`) queued by in-transaction listeners, with workers that converge when they run concurrently. Relation records are written by `relationspace` alone. `internal/perms`, `internal/fgastore` and OpenFGA are deleted.
+**Architecture:** `internal/access` holds three tables, a `Projector` that runs inside write transactions as a listener, and `Queries` that answer checks and lists with one SQL statement each. `internal/spaceevents` is a typed dispatcher: the stores and the projector emit events inside their transactions. Synchronous listeners (the access projector only) run in that transaction; for asynchronous listeners the emitter inserts one River dispatch job, whose worker runs them after commit. `spaces.EventLog` is one such listener: it runs the sequencer and announces the new head with Postgres `NOTIFY`, so streams on every instance wake without polling. The event log's contents do not change. Search is three River job kinds (`IndexRepo`, `RefreshAccess`, `PurgeSpace`) queued by asynchronous listeners, with workers that converge when they run concurrently. Relation records are written by `relationspace` alone. `internal/perms`, `internal/fgastore` and OpenFGA are deleted.
 
 **Tech Stack:** Go 1.26, gorm (Postgres and SQLite), goose + Atlas migrations, River v0.51 (`internal/jobs`), Meilisearch, testify. TypeScript app (`typescript/apps/app`) for the relationship callers.
 
@@ -18,22 +18,25 @@
 - `Access` values, exactly: `read`, `create`, `update`, `delete`, `manage:update`, `manage:delete`. The authority's row uses `*`.
 - Every `access.Queries` method is one SQL statement that passes on SQLite and Postgres. Recursive ones use `WITH RECURSIVE … UNION` and stop at depth 25.
 - The subscribe stream and `getSnapshot` output must not change.
-- Whatever must not be lost is done by an in-transaction listener (`Topic.InTx`), through the `tx` it is given. After-commit listeners are best-effort only. Listeners are registered in `cmd/pear` before pear serves, never later.
-- Search jobs are inserted with `jobs.Queue.InsertTx` in the transaction of their cause, never after it. No `river.UniqueOpts`: River requires a running job to count as a duplicate, which would drop a write that lands mid-run.
+- `Topic.Emit` is always called inside the transaction of the change. A synchronous listener (`Topic.Sync`) works through the `tx` it is given; the access projector is the only one. An asynchronous listener (`Topic.Async`) only wakes something or inserts a job of its own with `jobs.Queue.Insert`, is idempotent, and does not depend on event order. Listeners are registered in `cmd/pear` before pear serves, never later.
+- Topic names and event JSON fields are stored in job rows: add fields, never rename.
+- No timers for sequencing or streams.
+- No `river.UniqueOpts` on any job: River requires a running job to count as a duplicate, which would drop a write that lands mid-run.
 - Search workers may run concurrently and out of order. Each one re-reads its source after its last write and repeats if it moved (spec section 5).
 - Schema changes: edit the GORM model, then `moon run pear:migration-diff -- <name>` (both dialects). Data changes: `moon run pear:migration-create -- <name> go`; a Go migration must not change schema. See `cmd/pear/migrations/README.md`.
 - Go tests: `go test ./internal/<pkg>/...` from the repo root. Tests that must run on Postgres follow the existing dual-dialect helpers in `cmd/pear/testutil`. Lint: `golangci-lint run ./internal/<pkg>/`.
 - Commit after each task. Commit messages follow the repo's `area: sentence` form (`git log --oneline`).
-- `typescript/apps/app` is mid-refactor (`docs/superpowers/plans/2026-12-03-app-server-refactor.md`). Task 9 touches four of its server files; rebase onto `main` first and keep the edits to the relation values only.
+- `typescript/apps/app` is mid-refactor (`docs/superpowers/plans/2026-12-03-app-server-refactor.md`). Task 10 touches four of its server files; rebase onto `main` first and keep the edits to the relation values only.
 
 ## Review Focus
 
-1. **A revoke followed at once by a request.** A relation is deleted and the same user reads or writes on the next call. Expected: denied. Pinned in Task 7 (`TestRevoke_DeniedOnNextCheck`).
-2. **A write that rolls back.** A relation record write fails after the projector ran. Expected: no grant rows and no search job. Pinned in Task 4 (`TestProjector_RollbackLeavesNothing`).
-3. **A relation record in a repo that is not the authority's.** Expected: it grants nothing. Pinned in Task 4.
-4. **Space deleted and recreated at the same URI while search is behind.** Expected: the old grants are gone at once, and whichever order the purge and the new space's index jobs run in, search ends with the new space's documents only. Pinned in Tasks 4 and 6.
-5. **Two search workers interleaved.** One worker puts a record's old version after another deleted it; an audience changes between a worker's read and its write. Expected: the index ends at current state. Pinned in Task 6.
-6. **Two spaces that grant to each other, or a chain deeper than 25.** Expected: checks and lists return, with no error and no runaway query. Pinned in Task 5.
+1. **A revoke followed at once by a request.** A relation is deleted and the same user reads or writes on the next call. Expected: denied. Pinned in Task 8 (`TestRevoke_DeniedOnNextCheck`).
+2. **A write that rolls back.** A relation record write fails after the projector ran. Expected: no grant rows, no dispatch job, and so no search job. Pinned in Task 5 (`TestProjector_RollbackLeavesNothing`).
+3. **A relation record in a repo that is not the authority's.** Expected: it grants nothing. Pinned in Task 5.
+4. **Space deleted and recreated at the same URI while search is behind.** Expected: the old grants are gone at once, and whichever order the purge and the new space's index jobs run in, search ends with the new space's documents only. Pinned in Tasks 5 and 7.
+5. **A write inside a caller-owned transaction.** A space is created through `spacepolicy.Lifecycle`, which owns the transaction. Expected: no asynchronous listener runs, and the sequencer does not look, until that transaction commits. Pinned in Tasks 2 and 3.
+6. **Two search workers interleaved.** One worker puts a record's old version after another deleted it; an audience changes between a worker's read and its write. Expected: the index ends at current state. Pinned in Task 7.
+7. **Two spaces that grant to each other, or a chain deeper than 25.** Expected: checks and lists return, with no error and no runaway query. Pinned in Task 6.
 
 ---
 
@@ -98,12 +101,12 @@ func TestStore_WakesAfterApplyRemoteSync(t *testing.T)
 
 ### Task 2: Event dispatcher
 
-Separable from the access work, like Task 1: it changes how the store tells others about a change, not what happens.
+Separable from the access work: it changes how the store tells others about a change. One behaviour changes on purpose: webhook, repo-update and remote-sync work is now queued durably and strictly after the outermost commit.
 
 **Files:**
 - Create: `internal/spaceevents/events.go`, `dispatcher.go`, `dispatcher_test.go`
 - Modify: `internal/spaces/store.go` (`NewStore`; delete `Notifier`, `Notifiers`), `repo_update.go` (delete `RepoUpdateQueue`, `RemoteSyncQueue` and their no-op types), `writes.go`, `writers.go`, `spaces.go`, `policy.go`, `remote.go`, `testutil/store.go`
-- Modify: `internal/notify` (the `Deliverer` and `testutil.TestNotifier` become listeners), `internal/repoupdate/sender.go`, `internal/remotesync/remotesync.go` (their `Queue` types become listeners), `internal/search/indexer.go` (the three `Notify*` methods become listener functions; nothing else changes until Task 6)
+- Modify: `internal/notify` (the `Deliverer` and `testutil.TestNotifier` become listeners), `internal/repoupdate/sender.go`, `internal/remotesync/remotesync.go` (their `Queue` types become listeners), `internal/search/indexer.go` (the three `Notify*` methods become listener functions; nothing else changes until Task 7)
 - Modify: `cmd/pear/components.go`, `internal/pearserver/testutil/server.go`, every other `spaces.NewStore` caller
 
 **Interfaces:**
@@ -122,8 +125,8 @@ type RecordsWritten struct {
 	Rev                    syntax.TID
 	Hash                   []byte
 	SpaceRev, PrevSpaceRev syntax.TID
-	Records                []RecordRef
-	AuthorityElsewhere     bool // the space's authority is hosted on another server
+	AuthorityElsewhere     bool        // the space's authority is hosted on another server
+	Records                []RecordRef `json:"-"` // synchronous listeners only
 }
 type RemoteWriteReported struct {
 	Space                  habitat_syntax.SpaceURI
@@ -134,13 +137,14 @@ type RemoteWriteReported struct {
 }
 type RemoteRecordsSynced struct{ Space habitat_syntax.SpaceURI; Repo syntax.DID; Rev syntax.TID }
 type WriterRemoved struct{ Space habitat_syntax.SpaceURI; Repo syntax.DID; SpaceRev, PrevSpaceRev syntax.TID }
-type AccessChanged struct{ Space habitat_syntax.SpaceURI } // emitted from Task 4 on
+type AccessChanged struct{ Space habitat_syntax.SpaceURI } // emitted from Task 5 on
 
-type Topic[E any] struct{ /* unexported */ }
-func (t *Topic[E]) InTx(l func(ctx context.Context, tx *gorm.DB, e E) error)
-func (t *Topic[E]) AfterCommit(l func(ctx context.Context, e E))
-func (t *Topic[E]) Emit(ctx context.Context, tx *gorm.DB, e E) error // in-tx listeners, registration order, stops at the first error
-func (t *Topic[E]) Committed(ctx context.Context, e E)               // after-commit listeners
+type Topic[E any] struct{ /* unexported: name, listeners, the dispatcher's queue */ }
+func (t *Topic[E]) Sync(l func(ctx context.Context, tx *gorm.DB, e E) error)
+func (t *Topic[E]) Async(l func(ctx context.Context, e E) error)
+// Emit runs the sync listeners in order (first error stops and is returned), then inserts one
+// dispatch job in tx if the topic has async listeners.
+func (t *Topic[E]) Emit(ctx context.Context, tx *gorm.DB, e E) error
 
 type Dispatcher struct {
 	SpaceCreated        Topic[SpaceCreated]
@@ -152,66 +156,136 @@ type Dispatcher struct {
 	WriterRemoved       Topic[WriterRemoved]
 	AccessChanged       Topic[AccessChanged]
 }
-func New() *Dispatcher
+// New registers the dispatch worker on queue. A nil queue is for tests of code that
+// registers no async listener: Emit with an async listener and no queue is an error.
+func New(queue *jobs.Queue) *Dispatcher
+
+// The dispatch job. Topic is the topic's fixed name ("records_written", ...).
+type DispatchArgs struct{ Topic string; Event json.RawMessage } // Kind "space_event"
 
 // internal/spaces
-func NewStore(db *gorm.DB, local LocalIdentities, events *spaceevents.Dispatcher) *Store // nil dispatcher = an empty one
+func NewStore(db *gorm.DB, local LocalIdentities, events *spaceevents.Dispatcher) *Store // nil = spaceevents.New(nil)
 
 // listeners, each registering itself on the topics it needs
 func (d *notify.Deliverer) Listen(events *spaceevents.Dispatcher)
 func (q *repoupdate.Queue) Listen(events *spaceevents.Dispatcher)
 func (q *remotesync.Queue) Listen(events *spaceevents.Dispatcher) // the type that holds QueueRemoteSync today
-func (x *search.Indexer) Listen(events *spaceevents.Dispatcher)   // until Task 6
+func (x *search.Indexer) Listen(events *spaceevents.Dispatcher)   // until Task 7
 ```
-- Where the store emits (spec section 1, first table). Each `Emit` replaces a call that exists today, at the same place in the transaction, and each `Committed` replaces a `s.notifier.Notify*` call:
+- The worker looks the topic up by name and calls a decode-and-run closure the topic registered when it was built; no reflection and no type assertion. An unknown topic name fails the job (it is retried, so an instance of the next release can take it).
+- Topic names and JSON field names are stored data: never rename one; add fields only.
+- Where the store emits (spec section 1, first table). Every `Emit` is inside the transaction of the change:
 
 | Today | Becomes |
 | --- | --- |
-| `repoUpdates.QueueRepoUpdate` in `applyWrites` (space hosted elsewhere) | `RecordsWritten.Emit` for **every** local write, with `AuthorityElsewhere` set; `repoupdate.Queue` acts only when it is true |
-| `notifier.NotifyWrite` after `applyWrites` | `RecordsWritten.Committed`; the deliverer and the indexer skip `AuthorityElsewhere` |
-| `remoteSyncs.QueueRemoteSync` (two sites in `writers.go`) | `RemoteWriteReported.Emit` |
-| `notifier.NotifyWrite` after `RegisterRemoteWrite` | `RemoteWriteReported.Committed` |
-| `notifier.NotifyWriterRemoved` | `WriterRemoved.Committed` |
-| `notifier.NotifySpaceDeleted` | `SpaceDeleted.Emit` in the delete transaction, then `Committed` |
-| (nothing) | `SpaceCreated.Emit` in `CreateSpace`; `PolicyChanged.Emit` in `saveSpacePolicy`; `RemoteRecordsSynced.Emit` in `ApplyRemoteSync`. No listeners until Tasks 4 and 6 |
+| `repoUpdates.QueueRepoUpdate` in `applyWrites` (space hosted elsewhere) and `notifier.NotifyWrite` after it | one `RecordsWritten.Emit` for every local write, with `AuthorityElsewhere` set. `repoupdate.Queue` acts only when it is true; the deliverer and the indexer only when it is false |
+| `remoteSyncs.QueueRemoteSync` (two sites in `writers.go`) and `notifier.NotifyWrite` after `RegisterRemoteWrite` | `RemoteWriteReported.Emit` |
+| `notifier.NotifyWriterRemoved` | `WriterRemoved.Emit`, in the removal's transaction |
+| `notifier.NotifySpaceDeleted` | `SpaceDeleted.Emit`, in the delete transaction |
+| (nothing) | `SpaceCreated.Emit` in `CreateSpace`; `PolicyChanged.Emit` in `saveSpacePolicy`; `RemoteRecordsSynced.Emit` in `ApplyRemoteSync`. No listeners until Tasks 3, 5 and 7 |
 
-- The store keeps waking its own `EventLog` directly (Task 1); that is not a listener.
+- All four consumers register **async** listeners. Each does what its old method did, which is already "insert a job": `repoupdate.Queue` and the remote-sync queue insert their job with `jobs.Queue.Insert` (no longer `InsertTx`); the deliverer's `notifyWebhooks` already uses `Insert`.
+- The store keeps its direct `EventLog.Wake()` calls from Task 1 until Task 3 replaces them.
 - A `WithTx` copy of the store shares the dispatcher.
 
-- [ ] **Step 1: Write failing dispatcher tests.**
+- [ ] **Step 1: Write failing dispatcher tests** (real `jobs.Queue` on SQLite, as `internal/remotesync` tests build one):
 
 ```go
-func TestTopic_InTxRunsInOrder(t *testing.T)
-func TestTopic_InTxErrorStopsAndIsReturned(t *testing.T)  // second of three fails → third not called, Emit returns that error
-func TestTopic_CommittedRunsAfterCommitListenersOnly(t *testing.T)
-func TestTopic_NoListeners(t *testing.T)                 // Emit returns nil, Committed does nothing
+func TestTopic_SyncRunsInOrder(t *testing.T)
+func TestTopic_SyncErrorStopsAndIsReturned(t *testing.T)   // second of three fails → third not called, no dispatch job inserted
+func TestTopic_AsyncRunsAfterCommitOnly(t *testing.T)      // Emit inside an open tx, run the queue: listener not called; commit: called once with the event
+func TestTopic_RollbackLeavesNoJob(t *testing.T)
+func TestTopic_AsyncWaitsForOuterCommit(t *testing.T)      // Emit inside a nested gorm Transaction of a caller's tx → not called until the caller commits
+func TestTopic_NoAsyncListenersInsertsNoJob(t *testing.T)
+func TestTopic_AsyncErrorRetriesAllListeners(t *testing.T) // two listeners, second fails once → first called twice, second twice, job completes
+func TestTopic_RecordsNotSerialised(t *testing.T)          // RecordsWritten: sync listener sees Records; async listener sees none; other fields equal
+func TestDispatch_UnknownTopicFails(t *testing.T)
 ```
 
 - [ ] **Step 2: Run** `go test ./internal/spaceevents/`. Expected: FAIL, package does not exist.
-- [ ] **Step 3: Implement** the package. `Topic` is two slices; no locking (registration happens before pear serves).
-- [ ] **Step 4: Write failing store tests** in `internal/spaces` with a recording dispatcher:
+- [ ] **Step 3: Implement** the package. No locking on the listener slices (registration happens before pear serves).
+- [ ] **Step 4: Write failing store tests** in `internal/spaces` with sync listeners that record:
 
 ```go
-func TestStore_EmitsRecordsWritten(t *testing.T)          // PutRecord → one event in tx with Records = [{collection, rkey}], Rev = head; then Committed
-func TestStore_InTxListenerErrorFailsTheWrite(t *testing.T) // listener returns an error → PutRecord fails, record absent, Committed not called
-func TestStore_EmitsSpaceLifecycle(t *testing.T)          // CreateSpace → SpaceCreated; SetSpacePolicy → PolicyChanged; DeleteSpace → SpaceDeleted
-func TestStore_EmitsRemoteEvents(t *testing.T)            // RegisterRemoteWrite → RemoteWriteReported; ApplyRemoteSync → RemoteRecordsSynced
+func TestStore_EmitsRecordsWritten(t *testing.T)            // PutRecord → one event with Records = [{collection, rkey}], Rev = head
+func TestStore_SyncListenerErrorFailsTheWrite(t *testing.T) // listener returns an error → PutRecord fails, record absent
+func TestStore_EmitsSpaceLifecycle(t *testing.T)            // CreateSpace → SpaceCreated; SetSpacePolicy → PolicyChanged; DeleteSpace → SpaceDeleted
+func TestStore_EmitsRemoteEvents(t *testing.T)              // RegisterRemoteWrite → RemoteWriteReported; ApplyRemoteSync → RemoteRecordsSynced
 func TestStore_EmitsWriterRemoved(t *testing.T)
-func TestStore_NoEventForAnEmptyWrite(t *testing.T)       // deleting a missing record emits nothing, as it notifies nothing today
+func TestStore_NoEventForAnEmptyWrite(t *testing.T)         // deleting a missing record emits nothing, as it notifies nothing today
 ```
 
 - [ ] **Step 5: Run** `go test ./internal/spaces/`. Expected: FAIL.
 - [ ] **Step 6: Emit from the store** per the table, and delete `Notifier`, `Notifiers`, `RepoUpdateQueue`, `RemoteSyncQueue`.
-- [ ] **Step 7: Move the consumers.** Add the four `Listen` methods; each registers closures that call the code the old interface methods ran. `components.go` creates the dispatcher first, passes it to `spaces.NewStore`, and calls each `Listen` before the server starts. Test helpers (`TestNotifier`, `RepoUpdateLog`, the spaces test store's options) register listeners in place of implementing the interfaces.
-- [ ] **Step 8: Run** `go test ./...` in both modules. Expected: PASS with the existing webhook, repo-update, remote-sync and search assertions unchanged. `grep -rn "spaces.Notifier\|RepoUpdateQueue\|RemoteSyncQueue" --include=*.go .` prints nothing.
+- [ ] **Step 7: Move the consumers.** Add the four `Listen` methods. `components.go` creates the job queue, then the dispatcher, passes it to `spaces.NewStore`, and calls each `Listen` before the server starts. Test helpers (`TestNotifier`, `RepoUpdateLog`, the spaces test store's options) register listeners in place of implementing the interfaces; tests that assert on them run the queue first (add `jobs`' test helper `Drain(t, q)` if none exists: work until no job is available, running, retryable or scheduled).
+- [ ] **Step 8: Run** `go test ./...` in both modules. Expected: PASS. Existing webhook, repo-update, remote-sync and search assertions keep their values; the only edits to those tests are a `Drain` before asserting. `grep -rn "spaces.Notifier\|RepoUpdateQueue\|RemoteSyncQueue" --include=*.go .` prints nothing.
 - [ ] **Step 9: Commit** `spaces: dispatch typed events to listeners`.
 
 ---
 
-### Task 3: `Access`, `Grant`, and what each policy grants
+### Task 3: The sequencer as a listener, and waking streams across instances
 
 **Files:**
-- Modify: `internal/syntax/relationship.go` (add `Access`; `SpaceRole` stays until Task 7)
+- Modify: `internal/jobs/jobs.go` (`newDriver`), `internal/db/db.go` (a `pgx` pool for `LISTEN`)
+- Modify: `internal/spaces/eventlog.go`, `events.go` (`SequenceEvents`), `store.go`, `writes.go`, `writers.go`, `spaces.go`, `remote.go` (remove the direct `Wake` calls)
+- Modify: `internal/spacestream/stream.go` (no `Sequence` in the loop, no poll timer; delete `WithPollInterval`, `DefaultPollInterval`), `cmd/pear/components.go`, `main.go`
+- Tests: `internal/jobs/jobs_test.go`, `internal/spaces/eventlog_test.go`, `eventlog_pg_test.go`, `internal/spacestream/stream_test.go`
+
+**Interfaces:**
+- Consumes: Task 2 `spaceevents`.
+- Produces:
+```go
+// internal/db
+// ListenPool returns a small pgx pool on gdb's database for LISTEN connections; nil on SQLite.
+func ListenPool(ctx context.Context, dsn string) (*pgxpool.Pool, error)
+
+// internal/jobs
+func New(gdb *gorm.DB, listen *pgxpool.Pool, opts ...Option) (*Queue, error) // Postgres: riverdatabasesql.NewWithPgxListener; nil pool = poll only, as today
+
+// internal/spaces
+const eventsChannel = "space_events"
+// Listen registers the log as an async listener of RecordsWritten, RemoteWriteReported,
+// RemoteRecordsSynced, WriterRemoved and SpaceDeleted: each runs Sequence.
+func (l *EventLog) Listen(events *spaceevents.Dispatcher)
+// Run holds a LISTEN on eventsChannel and wakes waiters on each notification, and once after
+// every reconnect. With a nil pool (SQLite) it only waits for ctx.
+func (l *EventLog) Run(ctx context.Context, listen *pgxpool.Pool) error
+// Wake stays, unexported use only: Sequence calls it on SQLite when it numbered an event.
+```
+- `SequenceEvents` on Postgres runs `SELECT pg_notify('space_events', <head>)` inside its transaction when it numbered at least one event. On SQLite the `EventLog` wakes its waiters itself after such a run.
+- The stream loop becomes: take `Wait()`, scan the log to its end, wait for the wake or ctx. It calls `Sequence` once when it starts (for the head a new subscriber begins at) and never again. `Snapshot` keeps its `Sequence` call.
+- `main.go` runs `EventLog.Run` in the errgroup.
+
+- [ ] **Step 1: Write failing tests.**
+
+```go
+// internal/jobs (Postgres)
+func TestQueuePostgres_TxInsertStartsWithoutPoll(t *testing.T) // poll interval 1h, InsertTx + commit → worked within 2s
+// internal/spaces
+func TestEventLog_ListenerSequencesAfterCommit(t *testing.T)   // PutRecord, drain jobs → the event has a seq and Wait() was closed
+func TestEventLog_CallerOwnedTransaction(t *testing.T)         // PutRecord through store.WithTx(tx): no seq before the caller commits; after commit and drain, numbered
+func TestEventLog_NoWakeWhenNothingNumbered(t *testing.T)
+// internal/spaces (Postgres)
+func TestEventLogPostgres_WakesAnotherInstance(t *testing.T)   // two stores, two EventLogs, one database: a write through A closes B's Wait()
+func TestEventLogPostgres_WakesAfterReconnect(t *testing.T)    // close B's listen connection → B's waiters are woken once it reconnects
+// internal/spacestream
+func TestStream_DeliversWithoutPolling(t *testing.T)           // no timer in the server: an event sequenced after the stream is at the head is delivered on wake
+func TestStream_DoesNotSequenceInLoop(t *testing.T)            // fake log counts Sequence calls: 1 for a stream that then receives 3 wakes
+```
+
+- [ ] **Step 2: Run** those packages. Expected: FAIL.
+- [ ] **Step 3: River's listener.** `ListenPool`, `jobs.New`, and `components.go` passing the pool. Confirm `riverdatabasesql.NewWithPgxListener`'s signature in v0.51.2 before writing.
+- [ ] **Step 4: `EventLog`** `Listen` and `Run`; `pg_notify` in `SequenceEvents`; remove the store's direct `Wake` calls and the Task 1 tests that pinned them (`TestStoreWakesAfter*` become the listener tests above).
+- [ ] **Step 5: Streams** drop the poll timer and the in-loop `Sequence`. Update the synctest stream tests: `notify` now sequences through the `EventLog` and wakes.
+- [ ] **Step 6: Run** `go test ./... -race` in both modules. Expected: PASS. The Postgres tests need Docker; run them in CI if not available locally.
+- [ ] **Step 7: Commit** `spaces: sequence on events and wake streams on every instance`.
+
+---
+
+### Task 4: `Access`, `Grant`, and what each policy grants
+
+**Files:**
+- Modify: `internal/syntax/relationship.go` (add `Access`; `SpaceRole` stays until Task 8)
 - Create: `internal/spacepolicy/grant.go`, `internal/spacepolicy/relationspace/records.go` + tests
 - Modify: `internal/spacepolicy/policy.go` (`Policy` gains `WithTx`, `Config` gains `Grants`), `registry.go` (`WithTx`), and `personalspace`, `memberspace`, `managedspace`, `atgrp`, `relationspace`
 - Modify: `internal/spacepolicy/policies/policies.go`, `cmd/pear/components.go` (relationspace needs the spaces store)
@@ -240,7 +314,7 @@ type Grant struct{ Subject Subject; Access []habitat_syntax.Access }
 WithTx(tx *gorm.DB) Policy // reads through tx; a policy with no state returns itself
 // Registry gains:
 func (r *Registry) WithTx(tx *gorm.DB) *Registry
-// Config gains (Readers stays until Task 6):
+// Config gains (Readers stays until Task 7):
 Grants(ctx context.Context, space habitat_syntax.SpaceURI) ([]Grant, error)
 // memberspace only (for space_write_blocks):
 func (c Config) WriteBlocked(ctx context.Context, space habitat_syntax.SpaceURI) ([]syntax.DID, error)
@@ -251,7 +325,7 @@ func LegacyRoleGrants(role string) ([]habitat_syntax.Access, bool) // reader/wri
 func LegacyRoleCheck(role string) (habitat_syntax.Access, bool)    // reader→read, writer→create, manager→manage:update, owner→manage:delete
 func New(roles RoleChecker, records *spaces.Store) Policy
 ```
-- `ParseRelation` accepts the new shape (`access: [...]`, `subjectAccess`) and, until Task 8 removes it, the old one (`relation`, `subjectRole`) through the two `Legacy*` functions.
+- `ParseRelation` accepts the new shape (`access: [...]`, `subjectAccess`) and, until Task 9 removes it, the old one (`relation`, `subjectRole`) through the two `Legacy*` functions.
 - relationspace's `Grants` lists both relation collections in the **authority's** repo of the space only.
 
 - [ ] **Step 1: Write failing tests.** Table tests, one per policy, named `TestConfig_Grants`:
@@ -277,7 +351,7 @@ func New(roles RoleChecker, records *spaces.Store) Policy
 
 ---
 
-### Task 4: Access tables and the projector
+### Task 5: Access tables and the projector
 
 **Files:**
 - Create: `internal/access/models.go`, `projector.go`, `projector_test.go`
@@ -286,7 +360,7 @@ func New(roles RoleChecker, records *spaces.Store) Policy
 - Create: generated SQL migration `access_tables`; Go migration `<ts>_backfill_space_grants.go` + test
 
 **Interfaces:**
-- Consumes: Task 3 `Registry.WithTx`, `Grants`, `WriteBlocked`.
+- Consumes: Task 4 `Registry.WithTx`, `Grants`, `WriteBlocked`.
 - Produces:
 ```go
 // internal/spacepolicy/memberspace
@@ -300,14 +374,14 @@ type GroupRoles interface { // tx-bound: built from atgrp.Store.WithTx(tx)
 }
 func NewProjector(spaces *spaces.Store, registry *spacepolicy.Registry,
 	groups func(tx *gorm.DB) GroupRoles, events *spaceevents.Dispatcher) *Projector
-// Listen registers the projector's in-transaction listeners on SpaceCreated,
+// Listen registers the projector's synchronous listeners on SpaceCreated,
 // PolicyChanged, SpaceDeleted and RecordsWritten.
 func (p *Projector) Listen(events *spaceevents.Dispatcher)
 func (p *Projector) ProjectAll(ctx context.Context, tx *gorm.DB) error
 ```
 - Consumes: Task 2 `spaceevents`. The projector filters `RecordsWritten` itself: it acts only when `Repo == Space.SpaceAuthority()` and a record's collection is `UserRelationCollection`, `SpaceRelationCollection`, `atgrp.MembershipCollection` or `atgrp.RoleCollection`.
 - The memberspace store's member writes must run in a transaction so the projection is atomic with them; wrap them in one where the store's handle is not already a transaction.
-- Row rules: spec section 4. The authority row is `(space, "*", user, authority)`. `Public` with read → one `public` row with access `read`; with writes → three `public` rows. `AccessChanged` is emitted (in the same transaction) only when the diff for the space is non-empty, and on `SpaceDeleted`. A change to `role_assignees` alone emits nothing.
+- Row rules: spec section 4. The authority row is `(space, "*", user, authority)`. `Public` with read → one `public` row with access `read`; with writes → three `public` rows. `AccessChanged.Emit` is called (in the same transaction) only when the diff for the space is non-empty, and on `SpaceDeleted`. A change to `role_assignees` alone emits nothing.
 - A policy that fails to parse (`ErrInvalidPolicy`, `ErrUnsupportedPolicy`) projects the authority row only.
 
 - [ ] **Step 1: Write failing tests** (real spaces store on both dialects, real registry):
@@ -324,7 +398,7 @@ func TestProjector_MembershipAndRoleRecords(t *testing.T)        // roles [a] �
 func TestProjector_DeleteSpaceKeepsDownstreamRows(t *testing.T)  // B grants to A#read; delete A → A's rows gone, B's row naming A remains
 func TestProjector_DeleteThenRecreate(t *testing.T)              // old grants gone at delete; new authority row at create
 func TestProjector_BadDataGrantsNothing(t *testing.T)            // malformed relation record, unparseable policy → write succeeds, authority row only
-func TestProjector_RollbackLeavesNothing(t *testing.T)           // PutRecord of a userRelation inside a tx that is rolled back → no grant row (the search job queued on AccessChanged rolls back with it; pinned in Task 6)
+func TestProjector_RollbackLeavesNothing(t *testing.T)           // PutRecord of a userRelation inside a tx that is rolled back → no grant row (nor a dispatch job for AccessChanged)
 func TestProjector_ProjectAllRebuilds(t *testing.T)              // snapshot the three tables, truncate, ProjectAll → identical rows
 func TestBackfillSpaceGrants(t *testing.T)                       // migration: two existing spaces → authority rows for both
 ```
@@ -337,7 +411,7 @@ func TestBackfillSpaceGrants(t *testing.T)                       // migration: t
 
 ---
 
-### Task 5: `access.Queries`
+### Task 6: `access.Queries`
 
 **Files:**
 - Create: `internal/access/queries.go`, `queries_test.go`
@@ -396,7 +470,7 @@ func TestQueries_Parity(t *testing.T)
 
 ---
 
-### Task 6: Search on River jobs
+### Task 7: Search on River jobs
 
 **Files:**
 - Create: `internal/search/jobs.go`, `jobs_test.go`
@@ -406,7 +480,7 @@ func TestQueries_Parity(t *testing.T)
 - Tests: `internal/search/indexer_test.go`, `reindexer_test.go`
 
 **Interfaces:**
-- Consumes: Task 2 `spaceevents` (`RecordsWritten`, `RemoteRecordsSynced`, `SpaceDeleted`); Task 4 `AccessChanged`; Task 5 `Queries.Audience`, `Queries.Downstream`; `jobs.Queue.InsertTx`, `jobs.AddWorker`.
+- Consumes: Task 2 `spaceevents` (`RecordsWritten`, `RemoteRecordsSynced`, `SpaceDeleted`); Task 5 `AccessChanged`; Task 6 `Queries.Audience`, `Queries.Downstream`; `jobs.Queue.Insert`, `jobs.AddWorker`.
 - Produces:
 ```go
 // internal/search
@@ -416,8 +490,8 @@ type PurgeSpaceArgs struct{ Space habitat_syntax.SpaceURI }                     
 
 type Queue struct{ /* *jobs.Queue */ }
 func NewQueue(q *jobs.Queue) *Queue
-// Listen registers in-transaction listeners that insert the jobs: IndexRepo on RecordsWritten and
-// RemoteRecordsSynced, PurgeSpace on SpaceDeleted, RefreshAccess on AccessChanged.
+// Listen registers async listeners that insert the jobs with jobs.Queue.Insert: IndexRepo on
+// RecordsWritten and RemoteRecordsSynced, PurgeSpace on SpaceDeleted, RefreshAccess on AccessChanged.
 func (q *Queue) Listen(events *spaceevents.Dispatcher)
 
 type RepoSource interface { // *spaces.Store
@@ -438,7 +512,7 @@ func (x *Indexer) CatchUp(ctx context.Context) error // every repo from its curs
 func AddWorkers(q *jobs.Queue, x *Indexer) // one river.Worker per job kind, each calling the method above
 
 // internal/pearserver/testutil
-func (s *TestServer) WaitForSearch(t *testing.T) // returns when no search job is available, running, retryable or scheduled
+func (s *TestServer) WaitForSearch(t *testing.T) // Task 2's jobs Drain: returns when no job, dispatch or search, is available, running, retryable or scheduled
 ```
 - One `IndexRepo` job per `RecordsWritten` and per `RemoteRecordsSynced`, with the event's `Rev`. That includes writes to spaces hosted elsewhere (`AuthorityElsewhere`): today the notifier skips them and the sweep indexes them later, and with the sweep gone the job is the only path.
 - Worker rules (spec section 5, "Jobs may run at the same time"):
@@ -450,14 +524,14 @@ func (s *TestServer) WaitForSearch(t *testing.T) // returns when no search job i
   - Reserved collections are skipped, as today. A record that cannot become a document is skipped, not an error.
 - Jobs use River's default attempts and backoff. No `UniqueOpts`.
 - `pear` builds `search.NewQueue(jobQueue)` when Meilisearch is configured, calls its `Listen(events)` and `search.AddWorkers`, and no longer calls `Indexer.Listen` (deleted with the `Notify*` code). `main.go` no longer runs `SearchIndexer.Run`.
-- `WaitForSearch` polls `Queue.Client().JobList` for the three kinds. Confirm the `JobList` parameters against River v0.51 before writing it.
+- `WaitForSearch` is the `Drain` helper from Task 2 on the server's queue; a dispatch job can insert a search job, so it waits for all kinds.
 
 - [ ] **Step 1: Write failing tests.** Indexer tests use a fake `Index` and fake sources whose hooks let a test run code between a worker's read and its write.
 
 ```go
 // internal/search
 func TestQueue_ListensAndInsertsJobs(t *testing.T)        // real jobs.Queue and dispatcher: each of the four events → its job kind, with the event's space, repo and rev
-func TestQueue_InsertsRollBackWithTx(t *testing.T)        // AccessChanged emitted in a rolled-back tx → no job row
+func TestQueue_NothingQueuedForARolledBackChange(t *testing.T) // AccessChanged emitted in a rolled-back tx, drain → no search job
 func TestIndexRepo_PutsAndDeletesDocuments(t *testing.T)
 func TestIndexRepo_SkipsReservedCollections(t *testing.T)
 func TestIndexRepo_ReturnsEarlyWhenCursorPastRev(t *testing.T) // no ListRepoOps call
@@ -486,7 +560,7 @@ func TestReindexer_CatchesUpAfterSwap(t *testing.T)       // a write and an acce
 
 ---
 
-### Task 7: Cut over and delete `perms` and OpenFGA
+### Task 8: Cut over and delete `perms` and OpenFGA
 
 This is one change because every reader has to leave `perms` before it can be deleted.
 
@@ -499,7 +573,7 @@ This is one change because every reader has to leave `perms` before it can be de
 - Delete: `internal/perms/`, `internal/fgastore/`, `internal/syntax` `SpaceRole`
 
 **Interfaces:**
-- Consumes: Task 5 `Queries`.
+- Consumes: Task 6 `Queries`.
 - Produces:
 ```go
 // relationspace: records only, deterministic rkeys kept (move perms/rkey.go here)
@@ -556,7 +630,7 @@ func TestCompleteMemberLists(t *testing.T)
 
 ---
 
-### Task 8: Scope vocabulary in records and lexicons
+### Task 9: Scope vocabulary in records and lexicons
 
 **Files:**
 - Modify: `lexicons/network/habitat/relationship/*.json` (all eleven), regenerate `api/habitat/relationship_*.go` (`go run ./cmd/lexgen`, per `lexgen.json`) and the TypeScript API (see `typescript/api/moon.yml` for the task)
@@ -590,14 +664,14 @@ func TestRewriteRelationRecords(t *testing.T)
 ```
 
 - [ ] **Step 2: Run** `go test ./cmd/pear/migrations/...`. Expected: FAIL.
-- [ ] **Step 3: Implement the two migrations**, in that order by timestamp, both after Task 7's `complete_member_lists`. All record writes go through `spaces.Store` from `GetPearMigrationContext`, so the hook keeps the grant rows in step.
+- [ ] **Step 3: Implement the two migrations**, in that order by timestamp, both after Task 8's `complete_member_lists`. All record writes go through `spaces.Store` from `GetPearMigrationContext`, so the hook keeps the grant rows in step.
 - [ ] **Step 4: Change the lexicons, regenerate, and update the handlers** to parse with `ParseAccess` and answer `InvalidRequest` for an unknown or duplicate value. Update handler tests to the new fields.
 - [ ] **Step 5: Run** `go test ./...`. Expected: PASS. `grep -rn "Legacy\|subjectRole" --include=*.go internal` prints nothing.
 - [ ] **Step 6: Commit** `relationship: relations are space scopes`.
 
 ---
 
-### Task 9: TypeScript callers
+### Task 10: TypeScript callers
 
 **Files:**
 - Modify: `typescript/apps/app/src/server/fns/docs.ts`, `src/server/docs/comments.server.ts`, `src/server/docs/sink.ts`, `src/server/docs/docs.server.ts`, `src/db/docs.ts`, `src/db/schema.ts`
@@ -625,7 +699,7 @@ export const holds = { read: "read", write: "create", manage: "manage:update", o
 
 ---
 
-### Task 10: Clean up and verify end to end
+### Task 11: Clean up and verify end to end
 
 **Files:**
 - Modify: `cmd/pear/tasks.go` (task `drop-legacy-fga`), `internal/access/doc.go`, `cmd/pear/migrations/README.md`
@@ -645,9 +719,9 @@ export const holds = { read: "read", write: "create", manage: "manage:update", o
 
 | Spec section | Task |
 | --- | --- |
-| 1 Events inside pear: dispatcher, one wake | 1, 2 |
-| 2 Relations as scopes | 3, 7, 8, 9 |
-| 3 What each policy grants | 3 |
-| 4 Access tables, projection, queries, removals | 4, 5, 7 |
-| 5 Search on River jobs | 6 |
-| Migrations 1–6 | 4, 7, 8, 10 |
+| 1 Events inside pear: dispatcher, dispatch job, sequencing and waking streams, River's listener | 1, 2, 3 |
+| 2 Relations as scopes | 4, 8, 9, 10 |
+| 3 What each policy grants | 4 |
+| 4 Access tables, projection, queries, removals | 5, 6, 8 |
+| 5 Search on River jobs | 7 |
+| Migrations 1–6 | 5, 8, 9, 11 |

@@ -2,7 +2,8 @@
 
 Status: draft for approval. Date: 2026-12-09, reworked 2026-12-14 (grant
 tables; search on River jobs in place of a log-tailing syncer; an event
-dispatcher in place of per-consumer hooks on the spaces store).
+dispatcher in place of per-consumer hooks on the spaces store, with
+asynchronous listeners run from a River job; 2026-12-15).
 
 Items marked **(call)** are the designer's decisions, not something the owner
 stated. Everything else under "Decided" came from the owner.
@@ -40,7 +41,16 @@ in place of today's in-memory queue and sweep.
   notifier, the repo-update and remote-sync queues) and the hooks this
   design would otherwise add for access and search. Built in pear, not taken
   from a framework (see "Approaches").
-- **One in-process wake** for everything that reads the log (review 4.2).
+- **Two kinds of listener.** A synchronous listener gets the transaction and
+  its changes are part of it; the access tables are the only one. Every
+  other listener is asynchronous: the emitter inserts one River job in the
+  transaction, and that job runs the listeners after commit. A listener
+  with real work queues a job of its own.
+- **The sequencer is woken by an asynchronous listener.** It has no job and
+  no timer of its own, and streams no longer run it or poll.
+- **More than one pear instance must work.** River gets a `LISTEN`
+  connection, and the sequencer announces a new head with Postgres `NOTIFY`
+  so every instance wakes its streams.
 - **All known policies are modelled**, so list queries cover them.
 - **Relations are the space scopes.** User relations say what access a user
   has on a space in scope terms; space relations are defined with the same
@@ -70,8 +80,8 @@ in place of today's in-memory queue and sweep.
 ## Non-goals
 
 - The review's River outbox for webhooks and the stream (4.2). Only its
-  single in-process wake is taken. Webhook delivery becomes an after-commit
-  listener and stays best-effort at the moment of the write, as today.
+  single in-process wake is taken. (Webhook notification does become
+  durable as a side effect: it is an asynchronous listener.)
 - A general event bus: events over the network, listeners added at run
   time, or delivery to other processes. External consumers have the event
   log and the subscribe stream.
@@ -155,9 +165,9 @@ in place of today's in-memory queue and sweep.
    (`Notifier`, `RepoUpdateQueue`, `RemoteSyncQueue`), which this design
    would have grown by three (`AccessHook`, `IndexQueue`, `ChangeSink`).
    Each new consumer changes the store's constructor.
-2. **A typed dispatcher in pear.** Chosen. About sixty lines, no reflection,
-   and it knows the one thing a library does not: which listeners must run
-   inside the write's transaction.
+2. **A typed dispatcher in pear.** Chosen. Small, no reflection, and it
+   knows the one thing a library does not: which listeners must run inside
+   the write's transaction.
 3. **A framework's events** (Laravel for Go, which the owner pointed to).
    The same two phases, listeners inside the transaction and listeners
    after commit, but its queued listeners are pushed after commit from
@@ -166,6 +176,19 @@ in place of today's in-memory queue and sweep.
    transaction are stronger.
 4. **Watermill.** A message-broker library with an SQL outbox; it would
    duplicate River.
+
+**How asynchronous listeners are run**
+
+1. **Called in-process after the store's own commit.** The first version of
+   this design. Not durable, and wrong when a caller owns the transaction:
+   the store cannot know when the caller commits, so listeners ran early.
+2. **Each listener inserts its own job in the transaction.** Durable, but
+   listener code runs inside every write, and each new listener adds a row
+   to the write's transaction.
+3. **One dispatch job per event, inserted in the transaction; listeners run
+   in its worker.** Chosen by the owner. Durable, strictly after the
+   outermost commit, and the write inserts one row however many listeners
+   exist. Costs one extra job and one extra hop per event.
 
 ## Design
 
@@ -179,19 +202,19 @@ space emits through it; everything that reacts listens.
 // Topic is the listeners of one event type.
 type Topic[E any] struct{ /* unexported */ }
 
-// InTx registers a listener that runs inside the transaction of the change.
+// Sync registers a listener that runs inside the transaction of the change.
 // Its error fails the change. It must do its database work through tx.
-func (t *Topic[E]) InTx(l func(ctx context.Context, tx *gorm.DB, e E) error)
-// AfterCommit registers a listener that runs once the change has committed.
-// It cannot fail the change.
-func (t *Topic[E]) AfterCommit(l func(ctx context.Context, e E))
+func (t *Topic[E]) Sync(l func(ctx context.Context, tx *gorm.DB, e E) error)
+// Async registers a listener that runs after the change has committed, in a
+// River job. It may run more than once and in any order relative to other
+// events, so it must be idempotent and read current state.
+func (t *Topic[E]) Async(l func(ctx context.Context, e E) error)
 
-// Emit runs the in-transaction listeners, in the order registered, and
-// stops at the first error. The emitter calls it inside its transaction.
+// Emit is called by the emitter inside its transaction. It runs the
+// synchronous listeners in the order registered, stopping at the first
+// error, then, if the topic has asynchronous listeners, inserts one
+// dispatch job in tx.
 func (t *Topic[E]) Emit(ctx context.Context, tx *gorm.DB, e E) error
-// Committed runs the after-commit listeners. The emitter calls it after
-// its transaction commits.
-func (t *Topic[E]) Committed(ctx context.Context, e E)
 
 type Dispatcher struct {
 	SpaceCreated        Topic[SpaceCreated]
@@ -203,6 +226,7 @@ type Dispatcher struct {
 	WriterRemoved       Topic[WriterRemoved]
 	AccessChanged       Topic[AccessChanged]
 }
+func New(queue *jobs.Queue) *Dispatcher
 ```
 
 | Event | Emitted by | Means |
@@ -210,7 +234,7 @@ type Dispatcher struct {
 | `SpaceCreated{Space}` | `spaces.Store.CreateSpace` | a space exists |
 | `PolicyChanged{Space}` | the store on a policy save; `memberspace.Store` on a member-list write | the policy object, or state it reads, changed |
 | `SpaceDeleted{Space}` | `spaces.Store.DeleteSpace` | the space is gone |
-| `RecordsWritten{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev, Records, AuthorityElsewhere}` | the store's local write path | a repo here advanced; `Records` names each record written |
+| `RecordsWritten{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev, AuthorityElsewhere, Records}` | the store's local write path | a repo here advanced |
 | `RemoteWriteReported{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev}` | the store, when an external writer's host reports a write or a writer is first seen | records are held elsewhere and not yet here |
 | `RemoteRecordsSynced{Space, Repo, Rev}` | `spaces.Store.ApplyRemoteSync` | an external writer's records were stored |
 | `WriterRemoved{Space, Repo, SpaceRev, PrevSpaceRev}` | `spaces.Store.RemoveWriter` | a repo left the writer set |
@@ -218,41 +242,87 @@ type Dispatcher struct {
 
 Who listens:
 
-| Listener | In the transaction | After commit |
-| -------- | ------------------ | ------------ |
+| Listener | Synchronous | Asynchronous |
+| -------- | ----------- | ------------ |
 | `access.Projector` (section 4) | `SpaceCreated`, `PolicyChanged`, `SpaceDeleted`, `RecordsWritten` | |
-| `search.Queue` (section 5) | `RecordsWritten` (including `AuthorityElsewhere`), `RemoteRecordsSynced`, `SpaceDeleted`, `AccessChanged` | |
-| `repoupdate.Queue` | `RecordsWritten` where `AuthorityElsewhere` | |
-| `remotesync` queue | `RemoteWriteReported` | |
+| `spaces.EventLog` (below) | | every event that adds to the event log: `RecordsWritten`, `RemoteWriteReported`, `RemoteRecordsSynced`, `WriterRemoved`, `SpaceDeleted` |
+| `search.Queue` (section 5) | | `RecordsWritten`, `RemoteRecordsSynced`, `SpaceDeleted`, `AccessChanged` |
+| `repoupdate.Queue` | | `RecordsWritten` where `AuthorityElsewhere` |
+| `remotesync` queue | | `RemoteWriteReported` |
 | `notify.Deliverer` (webhooks) | | `RecordsWritten` unless `AuthorityElsewhere`, `RemoteWriteReported`, `WriterRemoved`, `SpaceDeleted` |
+
+The dispatch job:
+
+- One job kind, `space_event`, whose arguments are the topic's name and the
+  event as JSON. Its worker decodes the event and calls the topic's
+  asynchronous listeners in order. A listener's error fails the job and
+  River retries it, which runs **all** of that event's listeners again.
+- So an asynchronous listener does only cheap, repeatable things: wake the
+  sequencer, or insert a job of its own with `jobs.Queue.Insert`. Slow or
+  fallible work (indexing, webhook delivery, fetching a remote repo) lives
+  in that second job, with its own retries. A retry can insert the second
+  job twice; its worker is idempotent.
+- The job row is visible to workers only when the outermost transaction
+  commits. This removes the earlier design's flaw for callers that own the
+  transaction around store calls.
+- Events are stored data. The payload is identifiers only: `Records` on
+  `RecordsWritten` is for synchronous listeners and is not serialised
+  (a repo import can write thousands). An event's JSON shape must stay
+  readable by the previous release, because old and new instances work the
+  same queue during a deploy; add fields, do not rename them.
+- Jobs can run out of order and concurrently. No asynchronous listener may
+  depend on the order of events.
 
 Rules:
 
-- The dispatcher is created first and empty, passed to the stores and the
-  projector, and listeners are registered in `cmd/pear` before pear serves.
-  Registration is not safe once requests run. This late registration is
-  what breaks the construction cycle between the stores, the policy
-  registry and the projector.
-- A job that must not be lost is an in-transaction listener that inserts a
-  River job with `jobs.Queue.InsertTx`. Nothing durable is ever done from an
-  after-commit listener.
-- In-transaction listeners run in registration order. No listener depends
-  on another having run first: workers read state after commit.
-- **A known limit, unchanged from today (call).** When a caller owns the
-  transaction around store calls, the store calls `Committed` when its own
-  part returns, which is before the caller's commit. After-commit listeners
-  therefore fire slightly early for those writes, as the notifier does now.
-  Fixing it needs the transaction to carry its pending events, which the
-  repo's rule against values in `context` rules out for now.
+- The dispatcher is created first, with the job queue, and passed to the
+  stores and the projector. Listeners are registered in `cmd/pear` before
+  pear serves; registration is not safe once requests run. This late
+  registration is what breaks the construction cycle between the stores,
+  the policy registry and the projector.
+- Synchronous listeners run in registration order. Only the access
+  projector is one, and it stays that way unless a listener's result must
+  be true at commit.
 - `spaces.Notifier`, `Notifiers`, `RepoUpdateQueue` and `RemoteSyncQueue`
   are deleted. `spaces.NewStore` takes the database, the local identities
   and the dispatcher.
 
-**One wake on the event log (done, PR #1842).** The event log's contents
-and the subscribe stream's output do not change. The store owns a
-`spaces.EventLog`: `Wake()`, `Wait()` and `Sequence(ctx)`. The store wakes
-it itself after each commit that adds an event; it is the store's own log,
-so this is not a listener. Streams wait on it and share its sequencing run.
+**Sequencing and waking streams.** The event log's contents and the
+subscribe stream's output do not change. What changes is who runs the
+sequencer and how streams learn the head moved.
+
+- `spaces.EventLog` is an asynchronous listener. On an event it runs the
+  sequencer (`Sequence`, one shared run for callers that ask together).
+  Because the dispatch job exists only after commit, the sequencer never
+  looks before the event is visible. The store no longer wakes the log
+  itself (this replaces the direct wake in PR #1842).
+- When a sequencing run numbers at least one event, it announces the new
+  head **(call)**:
+  - On Postgres, with `pg_notify('space_events', head)` inside the
+    sequencing transaction, so it is delivered at commit to every pear
+    instance. Each instance's `EventLog.Run(ctx)` holds a `LISTEN`
+    connection and wakes its waiting streams.
+  - On SQLite there is one process: the run wakes streams directly.
+- Streams wait on `EventLog.Wait()` and read the log. They no longer call
+  `Sequence` in their loop and have no poll timer. Sequencing load is one
+  run per burst of events, whatever the number of subscribers.
+- No timer anywhere. What a timer used to cover:
+  - a crash between commit and sequencing: the dispatch job is durable;
+  - a caller-owned transaction: the job waits for the caller's commit;
+  - another instance's writes: `NOTIFY` reaches every instance.
+- If the `LISTEN` connection drops, `EventLog.Run` reconnects and wakes
+  every stream once, since a notification may have been missed. A stream
+  also reads the log when it connects.
+- `getSnapshot` still calls `Sequence` before pinning its tip, so a write
+  committed a moment earlier is in the snapshot.
+
+**River gets a `LISTEN` connection.** pear builds River's Postgres driver
+without one today, so a job inserted in a transaction waits for the fetch
+poll (one second by default). `jobs.New` builds it with
+`riverdatabasesql.NewWithPgxListener` and a small `pgx` pool on the same
+database, so dispatch jobs start at commit. The SQLite driver already
+reports listener support. The `EventLog`'s own `LISTEN` uses a connection
+from the same pool.
 
 ### 2. Relations as scopes
 
@@ -368,8 +438,8 @@ existing `WithTx`; a policy with no state returns itself.
 Every space has one authority row: `(space, *, user, <authority>)`. It
 replaces the owner contextual tuple and is all a personalspace has.
 
-**Projection.** `access.Projector` keeps the tables in step. It is an
-in-transaction listener (section 1), so it runs inside the transaction of
+**Projection.** `access.Projector` keeps the tables in step. It is a
+synchronous listener (section 1), so it runs inside the transaction of
 every change that can alter access:
 
 - `SpaceCreated`, `PolicyChanged`, or a `RecordsWritten` holding a relation
@@ -447,7 +517,8 @@ members space's policy grants, for any access.
 ### 5. Search on River jobs
 
 `search.Indexer` stops being a `spaces.Notifier` with a queue of its own.
-Three job kinds replace it, each inserted in the transaction of its cause:
+Three job kinds replace it, each queued by a listener on the event that
+causes it:
 
 | Job                    | Inserted                                                 | Work |
 | ---------------------- | -------------------------------------------------------- | ---- |
@@ -455,8 +526,9 @@ Three job kinds replace it, each inserted in the transaction of its cause:
 | `RefreshAccess{space}` | on `AccessChanged` | rewrite the audience of the space's documents, and of every space in `Queries.Downstream(space)` |
 | `PurgeSpace{space}`    | on `SpaceDeleted` | delete the space's documents and cursors |
 
-`search.Queue` inserts them from in-transaction listeners (section 1). It
-is not registered when Meilisearch is not configured.
+`search.Queue` inserts them from asynchronous listeners (section 1), with
+`jobs.Queue.Insert`. It is not registered when Meilisearch is not
+configured.
 
 - Each document keeps its space's audience, and a query filters on it, as
   today. The audience is `access.Queries.Audience(space)`: public, users,
@@ -491,8 +563,8 @@ and repeats if the source moved.*
   exists again by then (deleted and recreated at the same URI), it then
   indexes every repo of the space from the beginning, ignoring stored
   cursors, so documents of the new space that it removed come back.
-- Grant rows commit with the job that reports them, so a worker always reads
-  an audience at least as new as the change it was queued for.
+- Grant rows commit with the dispatch job that reports them, so a worker
+  always reads an audience at least as new as the change it was queued for.
 
 **Failures.** Bad data is not an error: a record that cannot be turned into
 a document is skipped, as today. A worker returns an error only when it
@@ -517,13 +589,15 @@ changes whose jobs ran against the old index while the new one was built.
 
 - Access is exact at commit. No waiting in the app, in tests or at deploy.
 - Permission changes do slightly more work in their transaction: a
-  re-projection of one space, or of one member's roles, and one job insert
-  when rows change.
-- Every write batch inserts one more job row. On SQLite, where River is used
+  re-projection of one space, or of one member's roles.
+- Every event inserts one dispatch job in its transaction, and most then
+  cause one more job (search) after commit. On SQLite, where River is used
   for development and tests, each insert and completion is a write on a
   single-writer database.
-- Search lags by the job queue's poll interval and the work itself, as it
-  lags by its own queue today.
+- Stream delivery now goes through one job: commit, dispatch job, sequence,
+  notify. With River's `LISTEN` connection that is a few round trips, not a
+  poll interval. Search goes through two jobs.
+- pear holds a small `pgx` pool beside its `database/sql` pool on Postgres.
 - Go tests and e2e tests that write or change access and then **search**
   must wait for the search jobs to finish, or poll.
 
@@ -552,15 +626,18 @@ changes whose jobs ran against the old index while the new one was built.
 
 Each step leaves pear working.
 
-1. One wake on the spaces store (done).
-2. The dispatcher; webhooks, repo updates and remote sync move onto it.
-3. `Access`, `Grants` and `WithTx` on every policy.
-4. Access tables and the projector as a listener; backfill.
-5. `access.Queries`.
-6. Search onto River jobs, queued by listeners.
-7. Cut over: relationspace writes records only; every reader of `perms`
+1. One wake on the spaces store (done, PR #1842).
+2. The dispatcher and its dispatch job; webhooks, repo updates and remote
+   sync move onto it.
+3. River's `LISTEN` connection; the event log as a listener with `NOTIFY`;
+   streams only listen.
+4. `Access`, `Grants` and `WithTx` on every policy.
+5. Access tables and the projector as a synchronous listener; backfill.
+6. `access.Queries`.
+7. Search onto River jobs, queued by listeners.
+8. Cut over: relationspace writes records only; every reader of `perms`
    moves to `Queries`; delete `perms`, `fgastore`, the mirror.
-8. Scope vocabulary: lexicons, records migration, handlers, TypeScript.
+9. Scope vocabulary: lexicons, records migration, handlers, TypeScript.
 
 ## Testing
 
@@ -577,9 +654,13 @@ Each step leaves pear working.
 - Search workers converge when interleaved: a stale put followed by a
   delete, an audience that changes during a write, a purge that lands after
   the space was recreated. Each is a test that drives two workers by hand.
-- Dispatcher: listeners run in order; an in-transaction listener's error
-  fails the write and stops the rest; after-commit listeners do not run for
-  a write that failed.
+- Dispatcher: synchronous listeners run in order and an error fails the
+  write; a rolled-back write leaves no dispatch job; an asynchronous
+  listener does not run before the outermost commit, including when a
+  caller owns the transaction; a failed listener is retried.
+- Streams: a write is delivered with no poll timer configured; on Postgres,
+  a write made through one `EventLog` wakes a stream waiting on another
+  (two instances in one test).
 - Webhook, repo-update and remote-sync behaviour is unchanged by the move:
   their existing tests pass with listeners in place of the interfaces.
 - Stream output is byte-for-byte unchanged.
