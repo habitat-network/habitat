@@ -1168,3 +1168,32 @@ not grant, reads a bridged record or the identity space.
 284. **`go mod tidy` fails on this tree** for reasons unrelated to
     the bridge, so dependencies are promoted by hand. Worth fixing
     on main.
+
+## Phase 3, P3-D (credentials refresh)
+
+285. **The planned fix for the credentials deadlock was wrong.**
+    Dropping the row re-lock is not enough: any update of the
+    connection row conflicts with another transaction's fence
+    share lock, so two concurrent `Set`s of one run still deadlock
+    on Postgres. Built: a per-run mutex. It is sufficient only
+    because one job lock admits one run per connection at a time.
+286. **New rule for push (events, streams):** nothing that holds a
+    passing fence may update the connection row while another
+    process can hold a passing fence on it. Two fenced `Set`s from
+    different runs deadlock (reproduced). Streams must store
+    rotated tokens through `Refresh` (compare-and-swap, no fence),
+    never `Set`. The phase 3 stream and event tasks must be read
+    against this.
+287. **`Refresh` stores for a connection that is not enabled** (so
+    `Validate` can persist a rotated token before enable) and
+    refuses only a removed or deleted one. The plan said nothing
+    either way.
+288. **The test kit's fence takes no row lock**, so the shared test
+    harness cannot reproduce row-lock deadlocks; each such test
+    builds its own locking fence. The harness fence should lock
+    like the real one on Postgres.
+289. **Encrypted credentials can reach logs** through the database
+    layer's default logger (slow or failed statements print
+    parameters). Ciphertext only, and already true before this
+    work, but the credentials statements should be parameterised
+    in logs.
