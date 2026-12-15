@@ -101,6 +101,8 @@ func TestStore_WakesAfterApplyRemoteSync(t *testing.T)
 
 ### Task 2: Event dispatcher (done)
 
+As built, where it differs from the text below: `RemoteWriteReported` carries `Advanced` (false for a stale or imported report, which webhooks skip and the fetch queue doesn't); a failed asynchronous listener is retried alone from a job naming it (`DispatchArgs.Listener`) instead of the whole dispatch job being retried; the `Deliverer` inserts its delivery jobs directly and returns errors; test recorders in `spaces/testutil` are synchronous listeners added with `WithListener`; queue-backed tests use `internal/jobs/jobstest`.
+
 Separable from the access work: it changes how the store tells others about a change. One behaviour changes on purpose: webhook, repo-update and remote-sync work is now queued durably and strictly after the outermost commit.
 
 **Files:**
@@ -141,7 +143,8 @@ type AccessChanged struct{ Space habitat_syntax.SpaceURI } // emitted from Task 
 
 type Topic[E any] struct{ /* unexported: name, listeners, the dispatcher's queue */ }
 func (t *Topic[E]) Sync(l func(ctx context.Context, tx *gorm.DB, e E) error)
-func (t *Topic[E]) Async(l func(ctx context.Context, e E) error)
+// name is stored in the job that retries l alone when it fails: never rename it.
+func (t *Topic[E]) Async(name string, l func(ctx context.Context, e E) error)
 // Emit runs the sync listeners in order (first error stops and is returned), then inserts one
 // dispatch job in tx if the topic has async listeners.
 func (t *Topic[E]) Emit(ctx context.Context, tx *gorm.DB, e E) error
@@ -224,6 +227,8 @@ func TestStore_NoEventForAnEmptyWrite(t *testing.T)         // deleting a missin
 ---
 
 ### Task 3: The sequencer as a listener, and waking streams across instances (done)
+
+As built, where it differs from the text below: the listen pool reaches River through `jobs.WithListenPool` and comes from `db.ListenPool`; `--db_listen` names a direct connection for it behind a transaction-mode pooler; the log listens on `RecordsWritten`, `RemoteRecordsSynced` and `SpaceDeleted`; `Sequence` wakes local readers itself when the head moves and `Wake` stays exported; `Store.SequencePending` reports events left locked and the log's listener fails on that so it is retried.
 
 **Files:**
 - Modify: `internal/jobs/jobs.go` (`newDriver`), `internal/db/db.go` (a `pgx` pool for `LISTEN`)

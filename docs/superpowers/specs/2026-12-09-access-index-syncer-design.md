@@ -255,13 +255,18 @@ The dispatch job:
 
 - One job kind, `space_event`, whose arguments are the topic's name and the
   event as JSON. Its worker decodes the event and calls the topic's
-  asynchronous listeners in order. A listener's error fails the job and
-  River retries it, which runs **all** of that event's listeners again.
-- So an asynchronous listener does only cheap, repeatable things: wake the
+  asynchronous listeners in order. A listener that fails does not fail the
+  job: it is given a `space_event` job of its own, carrying its name, and
+  River retries that. The listeners that succeeded are not run again, so
+  one broken listener can't make the others queue their work twice. Only
+  if that retry job can't be inserted does the dispatch job fail whole.
+- Listeners are registered under a name (`Async(name, fn)`). The name is
+  stored in retry jobs, so like a topic's name it is never renamed.
+- An asynchronous listener does only cheap, repeatable things: wake the
   sequencer, or insert a job of its own with `jobs.Queue.Insert`. Slow or
   fallible work (indexing, webhook delivery, fetching a remote repo) lives
-  in that second job, with its own retries. A retry can insert the second
-  job twice; its worker is idempotent.
+  in that second job, with its own retries. A retried listener can insert
+  the second job twice; its worker is idempotent.
 - The job row is visible to workers only when the outermost transaction
   commits. This removes the earlier design's flaw for callers that own the
   transaction around store calls.
@@ -291,8 +296,9 @@ Rules:
 subscribe stream's output do not change. What changes is who runs the
 sequencer and how streams learn the head moved.
 
-- `spaces.EventLog` is an asynchronous listener. On an event it runs the
-  sequencer (`Sequence`, one shared run for callers that ask together).
+- `spaces.EventLog` is an asynchronous listener of the three events that
+  add to the log (`RecordsWritten`, `RemoteRecordsSynced`, `SpaceDeleted`).
+  On an event it runs the sequencer (`Sequence`, one shared run for callers that ask together).
   Because the dispatch job exists only after commit, the sequencer never
   looks before the event is visible. The store no longer wakes the log
   itself (this replaces the direct wake in PR #1842).
@@ -300,16 +306,22 @@ sequencer and how streams learn the head moved.
   head **(call)**:
   - On Postgres, with `pg_notify('space_events', head)` inside the
     sequencing transaction, so it is delivered at commit to every pear
-    instance. Each instance's `EventLog.Run(ctx)` holds a `LISTEN`
+    instance. Each instance's `EventLog.Run(ctx, pool)` holds a `LISTEN`
     connection and wakes its waiting streams.
-  - On SQLite there is one process: the run wakes streams directly.
+  - The run also wakes the streams of its own process directly. That is
+    all there is on SQLite, and on Postgres it covers an instance whose
+    `LISTEN` connection hears nothing.
 - Streams wait on `EventLog.Wait()` and read the log. They no longer call
   `Sequence` in their loop and have no poll timer. Sequencing load is one
   run per burst of events, whatever the number of subscribers.
 - No timer anywhere. What a timer used to cover:
   - a crash between commit and sequencing: the dispatch job is durable;
   - a caller-owned transaction: the job waits for the caller's commit;
-  - another instance's writes: `NOTIFY` reaches every instance.
+  - another instance's writes: `NOTIFY` reaches every instance;
+  - an event left pending because another write to the same record held
+    its row (the sequencer skips locked rows): the run reports it and the
+    log's listener fails, so River retries that listener until a run
+    leaves nothing locked. This matters when the holding write rolls back.
 - If the `LISTEN` connection drops, `EventLog.Run` reconnects and wakes
   every stream once, since a notification may have been missed. A stream
   also reads the log when it connects.
@@ -320,9 +332,19 @@ sequencer and how streams learn the head moved.
 without one today, so a job inserted in a transaction waits for the fetch
 poll (one second by default). `jobs.New` builds it with
 `riverdatabasesql.NewWithPgxListener` and a small `pgx` pool on the same
-database, so dispatch jobs start at commit. The SQLite driver already
-reports listener support. The `EventLog`'s own `LISTEN` uses a connection
-from the same pool.
+database (`db.ListenPool`, passed with `jobs.WithListenPool`), so dispatch
+jobs start at commit. The SQLite driver already reports listener support.
+The `EventLog`'s own `LISTEN` uses a connection from the same pool.
+
+`LISTEN` needs a session, so it hears nothing through a transaction-mode
+pooler such as PgBouncer. `--db_listen` names a direct connection for it
+when `--db` goes through one. Without it, jobs start on River's poll and
+other instances' streams are **not** woken by this instance's writes: an
+open limitation for a pooled multi-instance deployment.
+
+**Deploying.** A release that adds a topic or listener is worked by old
+instances too during a rolling deploy; they fail jobs they don't know and
+River retries them, with backoff, until a new instance takes them.
 
 ### 2. Relations as scopes
 
