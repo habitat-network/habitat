@@ -157,6 +157,7 @@ func (s *Store) RemoveWriter(
 	if removed {
 		// Best-effort: tell registered syncers, as a write does.
 		s.notifier.NotifyWriterRemoved(ctx, uri, repo, spaceRev, prevSpaceRev)
+		s.events.Wake()
 	}
 	return nil
 }
@@ -279,6 +280,7 @@ func (s *Store) RegisterRemoteWrite(
 
 	// Best-effort: forward to registered syncers, same as a local write.
 	s.notifier.NotifyWrite(ctx, uri, repo, rev, hash, spaceRev, prevSpaceRev)
+	s.events.Wake()
 	return nil
 }
 

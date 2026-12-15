@@ -140,12 +140,11 @@ func (q *Queue) QueueRemoteSync(
 type Syncer struct {
 	river.WorkerDefaults[SyncArgs]
 
-	store    Store
-	dir      identity.Directory
-	keys     OwnerKeys
-	hostKey  atcrypto.PrivateKey
-	httpc    *http.Client
-	notifier spaces.Notifier
+	store   Store
+	dir     identity.Directory
+	keys    OwnerKeys
+	hostKey atcrypto.PrivateKey
+	httpc   *http.Client
 	// bindKey is the P-256 key the syncer's space credentials are bound to
 	// (cnf.kid): every request presenting one is signed with it.
 	bindKey *atcrypto.PrivateKeyP256
@@ -195,15 +194,14 @@ func (k *keyedMutex) lock(key writerKey) func() {
 
 // New returns a Syncer storing into store. It resolves writers' PDSes and
 // keys with dir, signs space credentials with the owner's key from keys, or
-// with hostKey for spaces the host itself owns (as authorizeSpaceSync does),
-// and tells notifier of every write it stores, so subscribe streams wake.
+// with hostKey for spaces the host itself owns (as authorizeSpaceSync does).
+// The store wakes subscribe streams itself when it stores a sync's records.
 func New(
 	store Store,
 	dir identity.Directory,
 	keys OwnerKeys,
 	hostKey atcrypto.PrivateKey,
 	httpc *http.Client,
-	notifier spaces.Notifier,
 ) (*Syncer, error) {
 	bindKey, err := atcrypto.GeneratePrivateKeyP256()
 	if err != nil {
@@ -221,7 +219,6 @@ func New(
 		keys:     keys,
 		hostKey:  hostKey,
 		httpc:    &client,
-		notifier: notifier,
 		bindKey:  bindKey,
 		fetching: &keyedMutex{locks: map[writerKey]*keyedLock{}},
 	}, nil
@@ -288,11 +285,7 @@ func (s *Syncer) Sync(
 		return nil
 	}
 	span.SetAttributes(attribute.Int("habitat.ops", len(result.Ops)))
-	if err := s.store.ApplyRemoteSync(ctx, space, repo, result); err != nil {
-		return err
-	}
-	s.notifier.NotifyWrite(ctx, space, repo, result.Rev, result.State.Sum(), "", "")
-	return nil
+	return s.store.ApplyRemoteSync(ctx, space, repo, result)
 }
 
 // reader prepares the requests for repo's ops in space: its PDS, its KEM

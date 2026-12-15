@@ -246,6 +246,7 @@ func (s *Store) applyWrites(
 			s.notifier.NotifyWrite(
 				ctx, spaceURI, repo, headRev, headHash, spaceRev, prevSpaceRev)
 		}
+		s.events.Wake()
 	}
 	return results, nil
 }

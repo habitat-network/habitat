@@ -357,5 +357,6 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 	}
 	// Tell registered syncers the space is gone; see notify.Deliverer.
 	s.notifier.NotifySpaceDeleted(ctx, uri)
+	s.events.Wake()
 	return nil
 }
