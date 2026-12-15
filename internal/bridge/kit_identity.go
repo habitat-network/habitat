@@ -3,13 +3,10 @@ package bridge
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-
-	"github.com/habitat-network/habitat/internal/emaildomain"
 )
 
 // Principal kinds.
@@ -50,32 +47,6 @@ type Member struct{ did syntax.DID }
 
 // DID returns the member's account.
 func (m Member) DID() syntax.DID { return m.did }
-
-type emailDomainResolver struct{ emails *emaildomain.Store }
-
-// NewEmailDomainResolver returns the phase 1 [Resolver]: an email resolves
-// to the account provisioned for it in the email-domain store, and an account
-// in a source never resolves.
-//
-// Deprecated: use [NewLinkResolver]. Kept only until pear's wiring moves.
-func NewEmailDomainResolver(emails *emaildomain.Store) Resolver {
-	return &emailDomainResolver{emails: emails}
-}
-
-// Resolve implements [Resolver].
-func (r *emailDomainResolver) Resolve(
-	ctx context.Context, _ syntax.DID, p Principal,
-) (syntax.DID, bool, error) {
-	if p.Kind != PrincipalEmail {
-		return "", false, nil
-	}
-	email := emaildomain.Email(strings.ToLower(strings.TrimSpace(p.Value)))
-	did, ok, err := r.emails.GetDID(ctx, email)
-	if err != nil {
-		return "", false, fmt.Errorf("resolve %s: %w", p, err)
-	}
-	return did, ok, nil
-}
 
 // KitIdentity maps a source's principals to the group's members.
 type KitIdentity struct{ k *Kit }

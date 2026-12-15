@@ -77,7 +77,16 @@ func searchIndexOptions(cmd *cli.Command) []search.MeilisearchOption {
 
 // setupComponents builds pear's App from the command's flags. It
 // doesn't start anything: the server, migrations and tasks decide what to run.
+// No bridge connector exists yet, so its bridge host runs none.
 func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error) {
+	return buildComponents(ctx, cmd, bridge.NewRegistry())
+}
+
+// buildComponents is setupComponents with the bridge host running the
+// connectors of registry.
+func buildComponents(
+	ctx context.Context, cmd *cli.Command, registry *bridge.Registry,
+) (*pearapp.App, error) {
 	meter := otel.Meter("habitat-meter")
 
 	// One client for outbound calls to hosts that callers and org admins
@@ -240,6 +249,16 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, fmt.Errorf("setup job queue: %w", err)
 	}
+	// The bridge's workers are registered before anything can write: the
+	// observer below inserts bridge jobs in the space writes it watches, and
+	// River refuses a job of a kind with no worker. Their host is built
+	// further down, once its dependencies exist; a job worked before then
+	// fails and is retried.
+	var bridgeHost *bridge.Host
+	bridge.RegisterWorkers(jobQueue, func() *bridge.Host { return bridgeHost })
+	// The bridge's observer keeps groups' identity links indexed and tells
+	// the bridge of link and membership changes, in each write's transaction.
+	bridgeObserver := bridge.NewObserver(jobQueue)
 
 	// Syncers registered through authorizeSpaceSync are sent notifySpaceUpdate
 	// as queued jobs. Their endpoints are reached like any other public host
@@ -288,6 +307,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	spacesStore := spaces.NewStore(
 		database.WithContext(ctx), notifiers, hive,
 		repoupdate.NewQueue(jobQueue), remotesync.NewQueue(jobQueue),
+		spaces.WithWriteObserver(bridgeObserver),
 	)
 
 	emailResolver := habitat_identity.NewEmailResolver(
@@ -307,6 +327,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	mcpOrigin := "https://" + domain
 	groups := atgrp.NewStore(database, spacesStore)
 	loginRouter.Groups = groups
+	// Group links are written through the observed spaces store, which keeps
+	// their index. A Google sign-in to an org attests the member's email.
+	identityLinks := bridge.NewLinkStore(database, spacesStore, groups)
+	loginRouter.Links = identityLinks
 
 	oauthServer, err := oauthserver.NewOAuthServer(
 		oauthSecret,
@@ -393,7 +417,11 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		Members: func(tx *gorm.DB) bridge.MemberLists {
 			return memberManager.WithTx(tx)
 		},
-		Resolver:  bridge.NewEmailDomainResolver(emailDomainStore),
+		// An email at the group's own domain is minted an identity, as a
+		// sign-in through the domain would; anything else resolves only
+		// through the group's links.
+		Resolver:  bridge.NewLinkResolver(identityLinks, emailDomainStore, emailResolver),
+		Links:     identityLinks,
 		Blobs:     blobStore,
 		SecretKey: credKey,
 		Relations: permStore,
@@ -401,11 +429,17 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if searchIndexer != nil {
 		bridgeDeps.ReadersChanged = searchIndexer
 	}
-	// No connector exists yet, so the registry is empty: the host creates no
-	// connection and runs no job beyond its idle schedule tick.
-	bridgeHost := bridge.NewHost(bridgeDeps, bridge.NewRegistry(), jobQueue)
-	// Workers must be registered before the queue runs.
-	bridgeHost.RegisterWorkers()
+	// With the empty registry setupComponents passes, the host creates no
+	// connection and runs no job beyond its idle schedule tick. Its workers
+	// were registered with the queue above. Members link source accounts by signing in at the source,
+	// which sends them back to pear's callback; flows in progress are kept
+	// encrypted. Sources are reached like any other caller-chosen host.
+	bridgeHost = bridge.NewHost(bridgeDeps, registry, jobQueue).
+		WithAccountLinking(bridge.LinkFlowOptions{
+			Flows:       encryptedKV,
+			CallbackURL: "https://" + domain + pearserver.BridgeLinkCallbackPath,
+			HTTPClient:  outboundClient,
+		})
 
 	// Store for org-configured MCP servers and members' OAuth tokens for them.
 	// Org admins choose the servers' URLs, so OAuth discovery and token
@@ -546,6 +580,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 	app.ForwardClient = outboundClient
 	app.Bridge = bridgeHost
+	// Discovery re-checks every space it lists with the gated enforcer every
+	// read goes through.
+	app.BridgeDiscovery = bridge.NewDiscovery(bridgeStore, groups, enforcer)
+	app.LoginRouter = loginRouter
 	return app, nil
 }
 

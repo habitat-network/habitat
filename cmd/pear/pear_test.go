@@ -15,6 +15,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/stretchr/testify/require"
 	tc "github.com/testcontainers/testcontainers-go"
@@ -150,6 +151,32 @@ func startupFlags(t *testing.T, dbDSN, port string) []string {
 	}
 }
 
+// newSQLiteApp migrates a fresh SQLite database and builds pear's components
+// on it with extra flags and the bridge connectors of registry, as pear serve
+// does, without serving.
+func newSQLiteApp(t *testing.T, registry *bridge.Registry, extra ...string) *pearapp.App {
+	t.Helper()
+	ctx := t.Context()
+	flags := startupFlags(t, "sqlite://"+filepath.Join(t.TempDir(), "test.db"), freePort(t))
+	flags = append(flags, extra...)
+
+	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, migrate.Run(ctx, append([]string{"pear", "migrate"}, flags...)))
+
+	var app *pearapp.App
+	build := &cli.Command{
+		Flags: getFlags(),
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			var err error
+			app, err = buildComponents(ctx, cmd, registry)
+			return err
+		},
+	}
+	require.NoError(t, build.Run(ctx, append([]string{"pear"}, flags...)))
+	t.Cleanup(func() { _ = app.Close() })
+	return app
+}
+
 // freePort reserves an ephemeral port and returns it, so the test server binds
 // somewhere unused rather than a hardcoded port that could collide.
 func freePort(t *testing.T) string {
@@ -167,22 +194,7 @@ func freePort(t *testing.T) string {
 // the ledger is closed to everyone but its authority.
 func TestPearStartsWithBridgeHost(t *testing.T) {
 	ctx := t.Context()
-	flags := startupFlags(t, "sqlite://"+filepath.Join(t.TempDir(), "test.db"), freePort(t))
-
-	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
-	require.NoError(t, migrate.Run(ctx, append([]string{"pear", "migrate"}, flags...)))
-
-	var app *pearapp.App
-	build := &cli.Command{
-		Flags: getFlags(),
-		Action: func(ctx context.Context, cmd *cli.Command) error {
-			var err error
-			app, err = setupComponents(ctx, cmd)
-			return err
-		},
-	}
-	require.NoError(t, build.Run(ctx, append([]string{"pear"}, flags...)))
-	t.Cleanup(func() { _ = app.Close() })
+	app := newSQLiteApp(t, bridge.NewRegistry())
 	require.NotNil(t, app.Bridge)
 
 	const member = syntax.DID("did:plc:member")

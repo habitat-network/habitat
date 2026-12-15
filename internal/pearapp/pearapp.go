@@ -24,6 +24,7 @@ import (
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
+	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
@@ -117,6 +118,9 @@ type App struct {
 	// Bridge runs bridge connectors' connections and jobs. Its registry is
 	// empty until a connector is registered.
 	Bridge *bridge.Host
+	// LoginRouter routes sign-ins by the signing-in account's login method;
+	// OAuthServer signs users in through it.
+	LoginRouter *login.Router
 	// BridgeDiscovery lists the bridged spaces a member can read. Nil
 	// serves no network.habitat.bridge.listSpaces.
 	BridgeDiscovery *bridge.Discovery
