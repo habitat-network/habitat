@@ -98,6 +98,9 @@ type TestServer struct {
 	Enforcer *spacepolicy.Enforcer
 	// gate, when set, is installed on Enforcer. See WithGate.
 	gate spacepolicy.Gate
+	// accessOpts configure the authenticator's access. See
+	// WithEnforcedAccountScopes.
+	accessOpts []utils.Opt[authn.Access]
 
 	// bridgeRegistry, when set, gives the server a bridge host running its
 	// connectors. See WithBridge.
@@ -126,6 +129,15 @@ type TestServer struct {
 // WithSpaceStore.
 func WithBridge(registry *bridge.Registry) utils.Opt[TestServer] {
 	return func(o *TestServer) { o.bridgeRegistry = registry }
+}
+
+// WithEnforcedAccountScopes makes a personal OAuth session's token scopes
+// limit what it may do, as [authn.EnforceAccountScopes] does. It is off by
+// default, as it is in pear.
+func WithEnforcedAccountScopes() utils.Opt[TestServer] {
+	return func(o *TestServer) {
+		o.accessOpts = append(o.accessOpts, authn.EnforceAccountScopes())
+	}
 }
 
 // WithGate installs g on the server's enforcer, as pear installs the bridge
@@ -393,7 +405,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		kv.Namespace("space_credential_revoked"),
 	)
 	authenticator := authn.NewAuthenticator(
-		authn.NewAccess(enforcer, ps, groups),
+		authn.NewAccess(enforcer, ps, groups, ts.accessOpts...),
 		ts.verifiers[authn.ValidatorMethodOAuth],
 		ts.verifiers[authn.ValidatorMethodServiceAuth],
 		ts.verifiers[authn.ValidatorMethodSpaceCredential],
