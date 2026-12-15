@@ -1,7 +1,149 @@
 # Bridges: external systems into group spaces with mirrored permissions — design
 
-Status: approach and open questions settled in conversation 2026-12-08.
-Nothing is built.
+Status: approach settled 2026-12-08. A test implementation of phases 1-2
+and most of phase 3 followed (PR #1838, not for merge); its 326 findings are
+in `docs/superpowers/plans/2026-12-14-bridges-implementation-findings.md`.
+**Revised 2026-12-15 with a simplified approach**, described in the next
+section and applied to the sections below. Items marked **(call)** are the
+designer's decisions and have not been confirmed by the owner.
+
+## Simplified approach (revision of 2026-12-15)
+
+The test implementation worked, but most of its difficulty came from three
+choices in the first design. This revision changes those three, cuts what
+depended on them, and defers features that are not needed for a first
+connector.
+
+### What made the first design hard
+
+1. **One lock per connection for every job.** A long crawl delayed the
+   access sync, so crawls were sliced and made to yield to waiting access
+   work; that could starve crawls instead, so the yielding was bounded.
+   Each step added state and races (findings 153, 272, 285, 286, 295, 317,
+   324).
+2. **"Who can read" was kept in many places**: the policy, the member list,
+   authorization tuples, a grant ledger, two discovery tables, a per-space
+   kill switch and a staleness state. Each feature had to keep several in
+   step (findings 239-244, 273, 313).
+3. **A pass said "more to do" and "finished" the same way** (returning
+   nil), so the host inferred which from other state (findings 256, 320).
+
+A wide connector contract stated in prose, and a strict fail-closed rule
+for stale permissions, added to each of these.
+
+### Changes
+
+**S1. Two lanes per connection, each with its own lock.**
+- The **access lane** runs access syncs, identity changes and push events.
+  The **content lane** runs incremental crawls, full crawls, prunes and
+  teardown. One job per lane per connection at a time; the two lanes run
+  side by side.
+- Only the access lane changes who can read. The content lane creates
+  spaces **closed** (authority only) and writes records; when it creates a
+  space it queues an access sync, which opens it. A new scope is therefore
+  unreadable until that sync runs, normally within seconds **(call)**.
+- This removes: slicing for the sake of access, "is access work waiting"
+  checks, the gate on content starts, and the marks that bounded it.
+  Slices remain only as a time budget for fairness between groups.
+
+**S2. A pass returns an explicit result.** Every pass method returns
+`(Progress, error)`, where `Progress` is `More` or `Done`. `More` means
+"I saved my place; run me again"; the host snoozes the job with no delay.
+`Done` means the pass covered everything; only then does the host stamp
+the run, and only a `Done` full crawl that was not partial sweeps.
+`k.SliceDone()` stays as a hint that the time budget is used up. It does
+no database work.
+
+**S3. One store of who can read: main's access tables.** The bridge builds
+on the "Access tables and search jobs" design
+(`docs/superpowers/specs/2026-12-09-access-index-syncer-design.md`), which
+derives `space_grants` from each space's policy in the transaction that
+changes it and removes the authorization tuples.
+- Listing the bridged spaces a member can read is a query on
+  `space_grants`. The bridge keeps no discovery tables.
+- Search audiences follow `space_grants`, so they need no bridge code.
+- That design needs one addition: a **closed** flag per space that the
+  projector reads. A closed space projects only its authority row. The
+  bridge sets it for a new space (S1), a paused connection and a removed
+  connection. This replaces the kill switch in the enforcer and the
+  special case in search.
+- The bridge must not ship before that design's steps 4-6 (grants on every
+  policy, the tables, the queries) **(call)**.
+
+**S4. Two policy kinds for bridged spaces.** `org.atgrp.policy` when the
+audience is a role ("everyone in the workspace"), `memberspace` when it is
+a list of people. Not personalspace, relationspace or managedspace.
+Nested sharing (a Drive file shared beyond its folder) becomes its own
+memberspace with the expanded list. `k.Relations` is dropped. Moving a
+space between the two kinds stays; with the tuples gone it is one
+transaction.
+
+**S5. Permissions are as fresh as the last access sync; changes made in
+Habitat apply at once.** We learn of a change at the source only from a
+push event or the next access sync. The first design also shut every
+space of a connection whose access sync had not succeeded for 24 hours.
+This revision does not **(call)**:
+- A member leaving the group, an identity link moving, an admin pausing
+  or removing a connection: applied in the same transaction, as before.
+- Failing credentials or a stale access sync: jobs stop or keep retrying,
+  the connection shows as unhealthy to admins with the time of the last
+  good sync, and readers keep the last known permissions.
+- An admin can set "close after N hours without a sync" per connection.
+  It is off by default and is implemented with the same closed flag.
+- This removes the watchdog's automatic suspension, the "stale" state,
+  and the counter that kept an old sync from reopening a connection.
+
+**S6. Mutable run state leaves the connection row.** Leases move to
+`bridge_leases` (one row per connection and lane), credentials to
+`bridge_credentials`, run stamps to `bridge_runs`. A kit write checks its
+lane's lease row in its own transaction; nothing a job writes is a row
+another job's check has locked. Credentials are changed only by
+compare-and-swap (`k.Credentials.Refresh`); `Set` is removed.
+
+**S7. One rule for a partial pass.** A pass is partial if it called
+`k.Fail` or `k.MarkPartial`, or if recording a failure itself failed. A
+partial pass never sweeps and never counts as a fresh access sync. The
+touch-count and ratio thresholds are removed.
+
+**S8. A narrower connector contract, enforced by types where possible.**
+- `k.Identity.Watch` ignores a principal that does not normalize; it does
+  not fail the sync.
+- An audience a connector could not read is passed as `Unknown`: the kit
+  keeps the space's current audience and marks the pass partial.
+- A connector declares its rate policies and a closed settings schema when
+  it registers; the registry refuses one that does not.
+- The conformance suite runs the incremental path against the reference
+  connector, not an internal variant.
+
+### Deferred, not dropped **(call)**
+
+| Feature | Until |
+| --- | --- |
+| Account links made by signing in to a source. Identity in the first release is verified email only (sign-in and domain attestations). Source accounts with no matching email are listed for admins. | A connector needs it (Slack guests, personal emails) |
+| `Streamer` (held-open connections) and `Subscriber` (renewed subscriptions). Push in the first release is webhooks behind polling. | Slack Socket Mode; Drive |
+| The coverage report | With the first real connector and its admin UI |
+| Targeted runs | With push |
+
+### What stays
+
+The kit as the only way a connector writes; connection namespacing; only
+members can be granted; no write grants; fenced writes; teardown from the
+host's own records; ten-minute credentials for bridged space types; the
+item map and generation sweep; the `source` helpers (requester, pages,
+windows); `k.Limiter`; the settings schema; identity links in a host-only
+space; one connection per group and source.
+
+### Cost of the simplification
+
+- A person removed at the source keeps access until the next event or
+  access sync, and for as long as syncs keep failing unless the admin has
+  set a close-after time. The first design bounded the second case at 24
+  hours.
+- A new scope is unreadable until its first access sync.
+- Members whose source account has no verified email cannot be matched in
+  the first release.
+- Drive's nested sharing costs more spaces and longer member lists than
+  relations would.
 
 ## Intent
 
@@ -38,8 +180,11 @@ To do that, Habitat has to know which group member an external identity
 
 These make the system a failure even if it otherwise works:
 
-- A member can read something through Habitat that they cannot read in the
-  source. **Every uncertain case must fail closed.**
+- A member can read something through Habitat that they could not read in
+  the source as of the last successful access sync. A scope or audience the
+  connector could not read must never widen access (S5, S8). Revised: the
+  first design said every uncertain case fails closed, including a stale
+  sync; see S5.
 - A person who is not a member of the group gains access because their email
   is on a source ACL.
 - Bridge spaces and roles flood the group's own role list and space index.
@@ -212,6 +357,10 @@ type Subscriber interface {
 }
 ```
 
+Revised (S2): `CrawlAll`, `CrawlChanges`, `SyncAccess` and `Prune` return
+`(Progress, error)`, with `Progress` either `More` or `Done`. `Streamer`
+and `Subscriber` are deferred.
+
 Each method is one job run (see Jobs). A method may return a "snooze until"
 error for a source rate limit, and reports per-item failures through
 `k.Fail(...)` so one bad item does not stop a run (Onyx's
@@ -223,25 +372,22 @@ One `*Kit` per job run, bound to one connection and one group.
 
 | Part | What it gives the connector |
 | --- | --- |
-| `k.Spaces` | `Create(type, key, policy)`, `SetPolicy(space, policy)`, `Delete(space)`, `Get(key)`, `List()`. `policy` is any `spaces.Policy`: personalspace, memberspace, relationspace, `org.atgrp.policy` or managedspace. |
+| `k.Spaces` | `Create(type, key)` (content lane; the space starts closed), `SetPolicy(space, policy)` (access lane only), `Delete(space)`, `Get(key)`, `List()`. `policy` is `org.atgrp.policy` or memberspace (S4), or `Unknown` to keep the current audience and mark the pass partial (S8). |
 | `k.Members(space)` | memberspace list: `Put(members, read)`, `Remove(members)`, `List()`. Wraps `memberspace/manager`. |
-| `k.Relations` | relationspace grants: user relations and space-to-space relations. Wraps `perms.Store`. |
 | `k.Roles` | Group roles the connection owns: `Ensure(name)`, `Assign(member, role)`, `Unassign`, `Delete`. Role ids are namespaced `bridge-<connection>-<name>`, letters and hyphens only. Existing group roles can be read and granted, not changed. |
 | `k.Records(space)` | `Put`, `Delete`, `PutBlob` in the group's repo. Stamps `origin`, derives deterministic rkeys, clamps field sizes. |
 | `k.Identity` | `Resolve(principal) (Member, bool)`, `Watch(principal, tag)`, `Unwatch`. |
 | `k.Items` | Durable map external id ↔ (space, collection, rkey, content hash, generation), for idempotent re-crawls, moves and pruning. |
 | `k.State` | A small key/value store per connection, and checkpoints keyed by pass and scope: one row per channel, repository or drive, saved after each slice of work once its writes have landed. |
-| `k.Credentials` | The connection's credentials, refreshed under a lock and persisted (Onyx's credentials provider). |
-| `k.Limiter` | A request budget shared by all of the connection's jobs: policies keyed by method and path (Slack's tiers, GitHub's separate REST and GraphQL pools), corrected from the source's remaining and reset headers, pausing on `Retry-After`. |
+| `k.Credentials` | The connection's credentials. `Get`, and `Refresh`, which stores a rotated token by compare-and-swap and works from any job (S6). |
+| `k.Limiter` | A request budget shared by the connection's jobs in one process (pauses are shared across processes; token counts are not): policies keyed by method and path (Slack's tiers, GitHub's separate REST and GraphQL pools), corrected from the source's remaining and reset headers, pausing on `Retry-After`. |
 | `k.Config`, `k.Log`, `k.Metrics`, `k.Fail` | Connection settings, including `accessMode`, `mirrorPublic` and the admin's role map. |
 
 `Lifecycle.SetPolicy` must support moving a group-owned space between policy
-kinds from trusted code; today it rejects atgrp. `k.Spaces.SetPolicy` makes a
-kind change safe by **revoking everything the old kind granted** (member
-list, published member records, FGA reader tuples) before applying the new
-policy. Today memberspace's `Discard` leaves the reader tuples its manager
-wrote (`memberspace/publisher.go:66-86`), so replacing the policy alone
-would keep old readers.
+kinds from trusted code; today it rejects atgrp. `k.Spaces.SetPolicy` validates the new policy, then drops what the old kind
+granted (member list, published member records), then applies the new one,
+in one transaction. With the access tables (S3) there are no tuples outside
+that transaction to drift.
 
 ### What the host still enforces
 
@@ -259,16 +405,17 @@ connector picks.
    connector.
 3. **No write grants.** The kit grants read only. Members cannot write in
    bridged spaces.
-4. **Kill switch.** The host keeps a row per bridged space with a
-   `suspended` flag, and a flag per connection. When either is set, the
-   space-policy enforcer denies every reader but the authority, before the
-   policy is consulted, and search treats the audience as empty. The host
-   suspends a connection when its credentials fail, when its access sync
-   has not succeeded within `maxAccessStaleness` (default 24 h), or when an
-   admin pauses it. Lifting the flag restores access with no data change.
-5. **Fenced writes.** Every kit write checks the job's lease in the same
-   transaction, so a worker that lost its job cannot write stale
-   permissions.
+4. **Closed spaces.** A bridged space has a `closed` flag that the access
+   projector reads (S3): a closed space grants only its authority, so
+   reads, listings and search all follow. The host closes a new space
+   until its first access sync, every space of a connection an admin has
+   paused or removed, and, only if the admin set a close-after time, every
+   space of a connection whose access sync is older than that (S5).
+   Opening a space restores access with no data change.
+5. **Fenced writes.** Every kit write checks its lane's lease row in the
+   same transaction, so a worker that lost its job cannot write stale
+   permissions. Only the access lane may change a policy, a member list or
+   a role assignment (S1).
 6. **Admin is not a reader.** The atgrp spec separates two kinds of grant
    (`external/atgrp-spec/spec.md` L60-63, L103-112). A space's policy gives
    each role `read` and `write` for members acting as themselves. Role
@@ -336,7 +483,7 @@ Not a rule; the starting point each connector adapts.
 | An explicit set of people (private channel, DM, a file shared with named people) | `memberspace` | No caps on list size. External groups are expanded to members by the connector. |
 | Everyone with an account in the source (public channel, "anyone at acme.com") | `org.atgrp.policy` granting a connection role | The group's default `member` role includes people with no account in the source, so do not grant it. Create one role with `k.Roles` and assign it to members with an active, non-guest account. One role covers every such space with no per-space fan-out. |
 | An external group an admin has mapped to an existing group role | `org.atgrp.policy` granting that role | From the connection's role map. |
-| Same audience as a parent container, plus extras (file in a shared folder) | `relationspace` with a space-to-space relation to the parent | The parent must also be a relationspace. Relations cannot express group roles, and relationspace `Readers()` omits members reached through the members-space relation (`perms/store.go:482-506`), which hides them from search. So express a relationspace's audience as direct user relations. |
+| Same audience as a parent container, plus extras (file in a shared folder) | `memberspace` of its own | The parent's expanded list plus the extras (S4). Relations are not used for bridged spaces. |
 | Nobody (unshared, unknown, quarantined) | `personalspace` | Authority only. |
 
 Limits to design around: an atgrp space takes at most 100 role grants, a
@@ -453,8 +600,11 @@ the kit.
 
 | Table | Purpose |
 | --- | --- |
-| `bridge_connections` | Connection id, group, source, encrypted credentials, status, `suspended`, schedule, last runs, `access_synced_at`. |
-| `bridge_spaces` | Connection, key, space URI, policy kind, `suspended`, name. Every space the kit created. Drives teardown, the kill switch and discovery. |
+| `bridge_connections` | Connection id, group, source, settings, enabled, paused, schedule, close-after. Not written by jobs (S6). |
+| `bridge_leases` | Connection, lane, holder, until. The per-lane lock and the fence. |
+| `bridge_credentials` | Connection, encrypted credentials. Changed by compare-and-swap only. |
+| `bridge_runs` | Connection, pass, last started, last done, `access_synced_at`, health. |
+| `bridge_spaces` | Connection, key, space URI, policy kind, `closed`, name. Every space the kit created. Drives teardown and the closed flag. Listing for members comes from `space_grants` (S3). |
 | `bridge_grants` | Space or role, member DID, how granted. Every grant the kit made. Drives "member left the group" and teardown. |
 | `bridge_roles` | Roles the connection created. |
 | `bridge_watches` | Connection, principal, tag. Indexed by principal. |
@@ -468,8 +618,11 @@ Connectors that need to remember source groups or accounts between runs
 (group id → members, Slack user id → email) keep them in `k.State` or in
 tables of their own.
 
-**Stated limit.** Revocation reaches a member's apps within one access-sync
-interval plus the space credential lifetime. Habitat can revoke a credential
+**Stated limit.** A revocation at the source reaches a member's apps within
+one access-sync interval (or the push event's delay) plus the space
+credential lifetime, provided syncs are succeeding. While they are failing,
+readers keep the last known permissions unless the admin set a close-after
+time (S5). Habitat can revoke a credential
 only by `(space, jti)` and keeps no map from a reader to their issued
 credentials, so there is no per-reader revocation; building one is out of
 scope. Instead, credentials for `network.habitat.bridge.*` space types are
@@ -651,7 +804,8 @@ What push does not change:
 
 - **Staleness.** Only a completed `SyncAccess` stamps `access_synced_at`.
   Events never do, so a connection whose webhooks keep flowing but whose
-  full permission sync keeps failing is still suspended after 24 h.
+  full permission sync keeps failing still shows as unhealthy, and is
+  closed if the admin set a close-after time (S5).
 - **Polling continues**, at a slower cadence while push is healthy. A
   connector declares two sets of cadences: without push (10 min access,
   15 min crawl) and with push (60 min access, 60 min crawl). Push counts as
@@ -691,7 +845,7 @@ the job runner does:
 
 | Class | Examples | Runner |
 | --- | --- | --- |
-| Config | Credentials rejected, scope revoked, app uninstalled, a declared root gone. | Suspend the connection with the remedy shown to admins. No retry. |
+| Config | Credentials rejected, scope revoked, app uninstalled, a declared root gone. | Pause the connection's jobs and show the remedy to admins. No retry. Readers keep the last known permissions unless a close-after time is set (S5). |
 | Transient | Rate limit, source outage. | Snooze until the time given. Does not consume a retry. |
 | System | Anything else. | Retry, then record in `bridge_failures`. |
 
@@ -736,10 +890,12 @@ What River gives us that the design needs:
 - Queues with their own concurrency, so access jobs are not starved by a
   backfill.
 
-What we add on top: per-connection serialisation (one access or content job
-per connection at a time, access first), which River does not do natively.
-The job worker takes a Postgres advisory lock on the connection id before
-calling the connector, and snoozes if it is held.
+What we add on top (revised, S1): two lanes per connection, access and
+content, each with its own lease row in `bridge_leases`. A job takes its
+lane's lease before calling the connector and snoozes if it is held. The
+lanes do not wait for each other. A job that needs to run again snoozes;
+it never inserts itself, because a running job cannot be inserted again
+under its unique key.
 
 **Fairness between groups.** Workers are shared by every group on the
 host, so the queues are what keeps one group's work from delaying
@@ -754,10 +910,10 @@ another's:
   checkpoint and re-enqueues itself at the back of `bridge_backfill`, so
   waiting backfills take turns and one large group does not hold a worker
   for hours.
-- A full crawl and an incremental crawl of the same connection still do
-  not run together (the per-connection lock). Between slices the
-  incremental crawl gets its turn, so a connection that is backfilling
-  keeps receiving new changes.
+- A full crawl and an incremental crawl of the same connection do not run
+  together (both are in the content lane). A content pass returns `More`
+  after about ten minutes, so between slices the other content job gets
+  its turn. Access work is in its own lane and never waits for either.
 - Rate limits are per connection, so a group that exhausts its source
   quota slows only itself.
 
@@ -794,9 +950,8 @@ similar (a service to operate).
 | `bridge.full` | `FullCrawler.CrawlAll`, one slice at a time; re-enqueues itself until done. Reports progress. Sweeps untouched items when it completes. | `bridge_backfill` | on install, and on the triggers in "Full and incremental"; every 24 h for a connector with no incremental pass |
 | `bridge.prune` | `Pruner.Prune`. | `bridge_content` | 24 h |
 | `bridge.event` | `EventReceiver.HandleEvent` for each stored event of one connection, in order. | `bridge_access` | on event |
-| `bridge.stream` | `Streamer.Stream`, held open; restarted with backoff. | `bridge_access` | always, one per connection |
-| `bridge.subscribe` | `Subscriber.Subscribe`, on creation and before expiry. | `bridge_access` | before expiry |
-| `bridge.watchdog` | Host only: suspend connections whose access sync is stale or whose credentials fail. | `bridge_access` | 5 min |
+| `bridge.stream`, `bridge.subscribe` | Deferred (see "Deferred, not dropped"). | | |
+| `bridge.watchdog` | Host only: mark connections unhealthy when their access sync is stale or their credentials fail; close their spaces only where the admin set a close-after time (S5). | `bridge_access` | 5 min |
 | `bridge.teardown` | Host only: delete all spaces, roles and state for a removed connection. | `bridge_content` | on event |
 
 Cadences are per connector defaults, overridable per connection.
@@ -808,21 +963,19 @@ Cadences are per connector defaults, overridable per connection.
   stream already authorizes each event per subscriber.
 - **Discovery.** New query `network.habitat.bridge.listSpaces` returns the
   bridged spaces the caller can read, filterable by connection and space
-  type, with name and URL. It is answered from `bridge_spaces` and
-  `bridge_grants` for the caller and their group roles, whatever policy each
-  space uses. This closes the gap that `listSpaces` only shows spaces the
-  caller has written to. A `managedspace` space is listed only if the
-  managing app says yes when asked.
+  type, with name and URL. It is answered from `space_grants` (S3) for the caller
+  and their group roles, joined to `bridge_spaces` for the name and URL.
+  This closes the gap that `listSpaces` only shows spaces the caller has
+  written to.
 - **Scopes.** An app asks for
   `space:network.habitat.bridge.slack.channel?authority=<group>&action=read`.
 - **Search.** Writes go through `spaces.Store`, so the search indexer sees
-  them through `Notifier`. `memberspace`, `relationspace` and atgrp all
-  report `Readers()`, so results are filtered correctly; a suspended space
-  reports none. The bridge collections are added to the default indexed set
+  them through `Notifier`. Audiences come from `space_grants`, so results are
+  filtered correctly and a closed space has none (S3). The bridge collections are added to the default indexed set
   in `searchconfig`.
 - **Admin UI.** Install a connector, see connection health, last runs,
   failures, watched principals (source identities that match no member), and
-  suspended spaces.
+  closed spaces.
 
 ### Worked examples
 
@@ -846,9 +999,9 @@ parent.
 
 | Drive | Policy | How |
 | --- | --- | --- |
-| Shared drive, or a folder with its own sharing | `relationspace` | Direct user relations for each resolved user and each expanded Google Group member. |
+| Shared drive, or a folder with its own sharing | `memberspace` | Each resolved user and each expanded Google Group member (S4). |
 | File or folder with no sharing of its own | none | Its records go in the container's space. |
-| File with extra people beyond its folder | `relationspace` | A space-to-space relation to the folder's space, plus user relations for the extras. |
+| File with extra people beyond its folder | `memberspace` | Its own space: the folder's expanded list plus the extras. |
 | Unshared file in someone's My Drive | `memberspace` | The owner only. |
 | "Anyone at acme.com" | `org.atgrp.policy` | The connection's members role. |
 | "Anyone with the link" | no effect | — |
@@ -863,7 +1016,37 @@ parent.
 
 ## Phasing
 
-Each phase is its own plan.
+Revised for the simplified approach. The first list is the new order; the
+second is the original, kept for reference to the test implementation's
+plans.
+
+0. Main's access tables, steps 4-6, with the per-space closed flag (S3).
+1. Jobs with two lanes and `bridge_leases`; host state as revised; the kit
+   (`Spaces`, `Members`, `Roles`, `Records`, `Items`, `State`,
+   `Credentials.Refresh`); explicit pass results; the closed flag; the
+   conformance suite and a reference connector with full and incremental
+   paths.
+2. Identity from verified email: link records, the derived index,
+   `k.Identity` with `Watch`; `bridge.listSpaces` on `space_grants`; short
+   credentials.
+3. The `source` helpers, `k.Limiter`, the settings schema, policy-kind
+   change, and webhook push (`bridge_events`, the events endpoint,
+   `EventReceiver`).
+4. Slack connector by polling and webhooks; admin endpoints and UI,
+   including health and the coverage report.
+5. GitHub connector.
+6. Google Drive connector with memberspace per container; `Subscriber`.
+7. Notion and the `declared` access mode; account links by source sign-in;
+   `Streamer`.
+
+Much of the test implementation carries over: the kit, item map, sweep,
+identity links, `source` helpers, limiter, settings schema, kind change
+and the conformance suite. The parts to rebuild are the job runner (lanes,
+leases, pass results), the suspension and staleness code (replaced by the
+closed flag), discovery (replaced by `space_grants`) and credentials
+storage.
+
+Original phasing:
 
 1. The `internal/jobs` additions, host state, the kit (`Spaces`, `Members`,
    `Roles`, `Records`, `Items`, `State`), host rules 1-7 including the kill
@@ -887,7 +1070,7 @@ Each phase is its own plan.
 - Exact Go type names and package split under `internal/bridge`.
 - The shape of the named-queue and periodic-job options on `jobs.New`.
 - How `Lifecycle.SetPolicy` is opened up for policy-kind changes.
-- Whether group-owned `memberspace` and `relationspace` spaces are created
+- Whether group-owned `memberspace` spaces are created
   through `spacepolicy.Lifecycle` directly or through a new trusted method on
   `atgrp.Store` (today `atgrp.Store.CreateSpace` accepts only atgrp policy).
   Either way they must stay out of the `org.atgrp.space` index.
