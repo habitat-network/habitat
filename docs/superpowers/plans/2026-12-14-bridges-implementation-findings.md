@@ -1378,3 +1378,18 @@ not grant, reads a bridged record or the identity space.
 323. **`SliceDone` takes no context** and now does a database
     check (at most 5 s, at most every 30 s). Preemption latency is
     therefore up to 30 s plus one item, not "one item".
+324. **Letting access work preempt content opens the opposite
+    starvation.** The gate that stops a content pass from starting
+    while access work waits has no bound: identity jobs are one
+    per principal, and push events will join the same class, so a
+    steady stream stops content from ever starting a slice. The
+    plan must bound the gate (content is guaranteed a slice after
+    N deferrals). Found in review; the planned test deleted the
+    waiting jobs between slices and so could not see it.
+325. **A job left "running" by a crashed process counts as waiting
+    access work** until the queue rescues it (about 35 minutes),
+    slowing every content pass of that connection. The waiting
+    check must ignore running rows older than the job timeout.
+326. **The waiting check filters jobs by a JSON field the queue's
+    index cannot serve** as written; it must use containment on
+    Postgres. It runs every 30 s per running content job.
