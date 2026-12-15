@@ -1017,3 +1017,45 @@ design it adds changes ground the bridges design stands on.
 257. **Loop and work caps in helpers are per call, but a sliced crawl
     spans many calls.** A cap that should bound a crawl has to be
     carried in the checkpoint.
+
+## Phase 2, whole-branch review
+
+No path was found by which a non-member, or a member the ledger does
+not grant, reads a bridged record or the identity space.
+
+258. **The plan never says watch keys are normalized principals.**
+    Watches were stored as the connector wrote them, while link and
+    membership changes are matched on the normalized form. A watch on
+    `email:Ana@acme.test` never fired; every change for that person
+    waited for the next periodic access sync. Sources return
+    mixed-case emails routinely. The kit contract must say watch keys
+    and `IdentityChange.Principal` are normalized.
+259. **The design's "resume inserts an access sync, which picks up
+    what changed" opens access first.** Identity jobs for a suspended
+    connection are dropped, not deferred, so unlinks and removals
+    made during a suspension were unmirrored from resume until the
+    sync finished. Resume must keep the gate closed (as "stale")
+    until a fresh access sync completes. The design needs a
+    "resuming" state.
+260. **Account links are keyed by (group, source), not by connection,
+    and nothing limited a group to one connection per source.** Two
+    connections to different tenants of one source would share links.
+    The test implementation enforces one connection per (group,
+    source) and deletes the source's account links at teardown.
+    **decision**: keep that limit, or put the tenant in the
+    principal.
+261. **CI never ran the bridge on Postgres.** The test environment
+    switches dialect on an environment variable no workflow sets, so
+    row locks, advisory locks, lock-order tests and query-plan
+    assertions only ran on SQLite, where writers are serialized. Each
+    phase's exit criteria should name a Postgres CI job.
+262. **The link-index rebuild has no trigger** (open tail of finding
+    88): nothing calls it in production.
+263. **A connector source name containing ':' registered fine and
+    failed only at link confirm**, after the sign-in token was
+    consumed. Refuse at registration.
+264. **Every link write took the group's advisory lock** (through
+    "ensure the identity space"), so a first access sync of a large
+    workspace contends with membership writes.
+265. **Discovery costs up to three enforcer checks per requested
+    row per page.** Bounded, but heavy; wants a batch gate call.
