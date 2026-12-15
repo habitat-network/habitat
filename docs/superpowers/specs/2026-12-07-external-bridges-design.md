@@ -41,7 +41,8 @@ for stale permissions, added to each of these.
 - Only the access lane changes who can read. The content lane creates
   spaces **closed** (authority only) and writes records; when it creates a
   space it queues an access sync, which opens it. A new scope is therefore
-  unreadable until that sync runs, normally within seconds **(call)**.
+  unreadable until that sync runs, normally within seconds. Confirmed by
+  the owner 2026-12-15.
 - This removes: slicing for the sake of access, "is access work waiting"
   checks, the gate on content starts, and the marks that bounded it.
   Slices remain only as a time budget for fairness between groups.
@@ -114,6 +115,96 @@ touch-count and ratio thresholds are removed.
   it registers; the registry refuses one that does not.
 - The conformance suite runs the incremental path against the reference
   connector, not an internal variant.
+
+### Names shared by the phase plans
+
+The phase plans are written separately. These names are fixed here so they
+agree. Where the test implementation (PR #1838) already has a type under
+the same name, the plan ports it and changes only what this section says.
+
+```go
+// internal/bridge
+
+type Lane string
+const (
+    LaneAccess  Lane = "access"  // SyncAccess, IdentityChanged, HandleEvent
+    LaneContent Lane = "content" // CrawlChanges, CrawlAll, Prune, teardown
+)
+
+// Progress is what a pass returns when it returns no error.
+type Progress int
+const (
+    Done Progress = iota // the pass covered everything it set out to
+    More                 // place saved; run again with no delay
+)
+
+type FullCrawler interface        { CrawlAll(ctx context.Context, k *Kit) (Progress, error) }
+type IncrementalCrawler interface { CrawlChanges(ctx context.Context, k *Kit) (Progress, error) }
+type AccessSyncer interface       { SyncAccess(ctx context.Context, k *Kit) (Progress, error) }
+type Pruner interface             { Prune(ctx context.Context, k *Kit) (Progress, error) }
+type IdentityWatcher interface    { IdentityChanged(ctx context.Context, k *Kit, c IdentityChange) error }
+type EventReceiver interface {
+    VerifyEvent(r *http.Request, body, secret []byte) (EventReceipt, error)
+    HandleEvent(ctx context.Context, k *Kit, e Event) error
+}
+
+// Registered with the connector; the registry refuses a connector whose
+// schema is open or that declares no rate policy.
+type Connector interface {
+    Source() string
+    SpaceTypes() []syntax.NSID
+    SettingsSchema() json.RawMessage // closed: additionalProperties false
+    LimitPolicies() []LimitPolicy    // at least one
+    Validate(ctx context.Context, k *Kit) []Check
+}
+
+// Audience is what the access lane sets on a space.
+type Audience interface{ isAudience() }
+type RoleAudience struct{ Roles []RoleID; Public bool }   // org.atgrp.policy
+type MemberAudience struct{ Members []Member; Public bool } // memberspace
+type UnknownAudience struct{ Reason string }               // keep current, mark partial
+
+// k.Spaces()
+Create(ctx, spaceType syntax.NSID, key, name string) (SpaceURI, error) // content lane; closed; queues an access sync
+SetAudience(ctx, space SpaceURI, a Audience) error                     // access lane only; opens the space
+Delete(ctx, space SpaceURI) error
+Get(ctx, key string) (BridgedSpace, bool, error)
+List(ctx) ([]BridgedSpace, error)
+
+// k.Credentials()
+Get(ctx, out any) error
+Refresh(ctx, out any, refresh func(ctx context.Context, current []byte) (next any, err error)) error
+
+// Kit, unchanged in meaning: Records, Items, State (incl. checkpoints),
+// Roles, Identity (Resolve, Watch, Unwatch), Limiter, Config, Fail,
+// MarkPartial, Partial, Retries, SliceDone (time budget only), Deadline.
+
+// Sentinel errors a lane-restricted call returns.
+var ErrWrongLane = errors.New("bridge: not allowed in this lane")
+```
+
+Tables: `bridge_connections` (id, group, source, settings, enabled,
+paused, pause_reason, cadences, close_after_hours), `bridge_leases`
+(connection, lane, holder, until; primary key connection+lane),
+`bridge_credentials` (connection, credentials_enc), `bridge_runs`
+(connection, pass, started_at, done_at, health, detail; plus
+`access_synced_at` on the access row), `bridge_spaces` (connection, key,
+space, policy_kind, closed, name), `bridge_grants`, `bridge_roles`,
+`bridge_watches`, `bridge_items`, `bridge_state`, `bridge_failures`,
+`bridge_events`, `identity_links`. No `bridge_space_roles`, no
+`public_read`, no `suspended`, no `suspend_epoch`, no `locked_until`.
+
+From main's access design, with the phase 0 addition: package
+`internal/access`; `access.Projector`; `access.Queries`; table
+`space_grants`; and `access.SetClosed(ctx, tx, space, closed bool) error`,
+which re-projects the space in that transaction. A closed space projects
+only its authority row.
+
+Job kinds and queues: `bridge_access`, `bridge_identity`, `bridge_event`
+on queue `bridge_access` (lane access); `bridge_crawl`, `bridge_prune`,
+`bridge_teardown` on `bridge_content` and `bridge_full` on
+`bridge_backfill` (lane content); `bridge_schedule` and `bridge_watchdog`
+are host jobs with no lane.
 
 ### Deferred, not dropped **(call)**
 
