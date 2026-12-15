@@ -82,3 +82,19 @@ func ForceMessageKeyTries(n int) (restore func()) {
 	messageKeyTries = n
 	return func() { messageKeyTries = old }
 }
+
+// WithConfirmHooks sets what [Host.ConfirmAccountLink] calls between its
+// checks and its write's transaction (checked), and in that transaction
+// once the connection's row is held (held). Either may be nil.
+func WithConfirmHooks(checked, held func()) HostOption {
+	return func(h *Host) {
+		h.confirmChecked = checked
+		h.confirmHeld = held
+	}
+}
+
+// WithTeardownListedHook sets what a teardown calls between listing the
+// group's account links of its source and deleting them.
+func WithTeardownListedHook(listed func()) HostOption {
+	return func(h *Host) { h.teardownListed = listed }
+}

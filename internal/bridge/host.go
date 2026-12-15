@@ -104,6 +104,13 @@ type Host struct {
 	// limiterSleep is how its limiters wait.
 	limiters     *limiterRegistry
 	limiterSleep func(ctx context.Context, d time.Duration) error
+
+	// Test hooks, nil outside tests (see export_test.go). confirmChecked
+	// runs between [Host.ConfirmAccountLink]'s checks and its write;
+	// confirmHeld in the write's transaction, once the connection's row is
+	// held; teardownListed between the teardown's listing of account links
+	// and their deletion.
+	confirmChecked, confirmHeld, teardownListed func()
 }
 
 // HostOption configures a [Host].

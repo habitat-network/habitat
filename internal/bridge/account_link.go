@@ -11,6 +11,8 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"golang.org/x/oauth2"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/keyval"
@@ -281,14 +283,19 @@ func (h *Host) ConfirmAccountLink(ctx context.Context, token string) (LinkRow, e
 	); err != nil {
 		return LinkRow{}, err
 	}
+	if h.confirmChecked != nil {
+		h.confirmChecked()
+	}
 	p := Principal{Kind: PrincipalAccount, Source: pending.Source, Value: pending.Account}
-	err := h.deps.Links.Put(ctx, Link{
+	err := h.deps.Links.PutGuarded(ctx, Link{
 		Group:     pending.Group,
 		Principal: p,
 		Subject:   pending.Member,
 		Method:    MethodOAuth,
 		Issuer:    stored.Issuer,
 		At:        h.now(),
+	}, func(ctx context.Context, tx *gorm.DB) error {
+		return h.holdLinkTarget(ctx, tx, pending.Group, pending.Connection)
 	})
 	if err != nil {
 		return LinkRow{}, err
@@ -438,6 +445,37 @@ func (h *Host) linkTarget(
 		secretKey:      h.deps.SecretKey,
 	}
 	return conn, linker, env, nil
+}
+
+// holdLinkTarget checks again, in tx, that connection id of group exists and
+// is enabled, and holds its row to tx's commit: FOR SHARE on Postgres, so
+// [Host.RemoveConnection] waits for the link write and its teardown then
+// finds the link; on SQLite tx is the one writer already. The checks of
+// [Host.linkTarget] ran outside the write's transaction, so a removal and
+// teardown between them and the write would otherwise leave a link that the
+// group's next connection to the source inherits.
+func (h *Host) holdLinkTarget(
+	ctx context.Context, tx *gorm.DB, group syntax.DID, id ConnectionID,
+) error {
+	var conn Connection
+	err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("group", "enabled", "suspended", "suspend_reason").
+		Where("id = ?", id).Take(&conn).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrConnectionNotFound
+	} else if err != nil {
+		return fmt.Errorf("hold connection: %w", err)
+	}
+	if conn.Group != group {
+		return ErrConnectionNotFound
+	}
+	if !conn.Enabled || removed(conn) {
+		return ErrConnectionDisabled
+	}
+	if h.confirmHeld != nil {
+		h.confirmHeld()
+	}
+	return nil
 }
 
 // linkConfig returns linker's OAuth client, redirecting to the host.

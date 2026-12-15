@@ -271,6 +271,30 @@ func (s *LinkStore) Put(ctx context.Context, l Link) error {
 	return nil
 }
 
+// PutGuarded is [LinkStore.Put] with guard run first, in the write's
+// transaction, before the identity repo's lock is taken: if guard fails, it
+// writes nothing and returns guard's error. A guard that locks a row of the
+// bridge (a connection's, FOR SHARE) holds it to the commit, so whatever it
+// checked still holds when the link is written; it takes the row before the
+// repo lock, in the lock order every bridge path follows.
+func (s *LinkStore) PutGuarded(
+	ctx context.Context, l Link, guard func(ctx context.Context, tx *gorm.DB) error,
+) error {
+	space, rkey, rec, err := s.prepare(ctx, l)
+	if err != nil {
+		return err
+	}
+	return s.inIdentityRepo(ctx, space, l.Group, guard,
+		func(_ *gorm.DB, sp *spaces.Store) error {
+			_, _, err := sp.PutRecord(ctx, space, l.Group,
+				habitat_syntax.IdentityLinkCollection, rkey, rec)
+			if err != nil {
+				return fmt.Errorf("put link: %w", err)
+			}
+			return nil
+		})
+}
+
 // PutIfAbsent is [LinkStore.Put] for a principal the group has no link for:
 // it writes l only if no link of l's principal exists, and reports whether it
 // wrote. The check and the write hold the identity repo's lock in one
@@ -281,7 +305,7 @@ func (s *LinkStore) PutIfAbsent(ctx context.Context, l Link) (bool, error) {
 		return false, err
 	}
 	written := false
-	err = s.inIdentityRepo(ctx, space, l.Group, func(_ *gorm.DB, sp *spaces.Store) error {
+	err = s.inIdentityRepo(ctx, space, l.Group, nil, func(_ *gorm.DB, sp *spaces.Store) error {
 		_, err := sp.GetRecord(ctx, space, l.Group, habitat_syntax.IdentityLinkCollection, rkey)
 		if err == nil {
 			return nil
@@ -370,6 +394,32 @@ func (s *LinkStore) Delete(ctx context.Context, group syntax.DID, p Principal) e
 	return nil
 }
 
+// DeleteGuarded is [LinkStore.Delete] with guard run first, in the delete's
+// transaction, before the identity repo's lock is taken, as
+// [LinkStore.PutGuarded] runs it: if guard fails, it deletes nothing and
+// returns guard's error.
+func (s *LinkStore) DeleteGuarded(
+	ctx context.Context,
+	group syntax.DID,
+	p Principal,
+	guard func(ctx context.Context, tx *gorm.DB) error,
+) error {
+	p, err := NormalizePrincipal(p)
+	if err != nil {
+		return err
+	}
+	space := atgrp.IdentitySpace(group)
+	return s.inIdentityRepo(ctx, space, group, guard,
+		func(_ *gorm.DB, sp *spaces.Store) error {
+			err := sp.DeleteRecord(ctx, space, group,
+				habitat_syntax.IdentityLinkCollection, LinkKey(p).String())
+			if err != nil {
+				return fmt.Errorf("delete link: %w", err)
+			}
+			return nil
+		})
+}
+
 // DeleteIfSubject deletes the group's link for p only if it links p to
 // subject, and reports whether it deleted. The check and the delete hold the
 // identity repo's lock in one transaction, so a link another member wrote
@@ -384,7 +434,7 @@ func (s *LinkStore) DeleteIfSubject(
 	space, rkey := atgrp.IdentitySpace(group), LinkKey(p)
 	collection := habitat_syntax.IdentityLinkCollection
 	deleted := false
-	err = s.inIdentityRepo(ctx, space, group, func(_ *gorm.DB, sp *spaces.Store) error {
+	err = s.inIdentityRepo(ctx, space, group, nil, func(_ *gorm.DB, sp *spaces.Store) error {
 		rec, err := sp.GetRecord(ctx, space, group, collection, rkey)
 		if errors.Is(err, spaces.ErrRecordNotFound) {
 			return nil
@@ -463,7 +513,7 @@ func (s *LinkStore) Rebuild(ctx context.Context, group syntax.DID) error {
 	}
 	space := atgrp.IdentitySpace(group)
 	collection := habitat_syntax.IdentityLinkCollection
-	return s.inIdentityRepo(ctx, space, group, func(tx *gorm.DB, sp *spaces.Store) error {
+	return s.inIdentityRepo(ctx, space, group, nil, func(tx *gorm.DB, sp *spaces.Store) error {
 		records, err := sp.ListRecords(ctx, space, group, &collection)
 		if err != nil {
 			return fmt.Errorf("list link records: %w", err)
@@ -498,11 +548,13 @@ func (s *LinkStore) Rebuild(ctx context.Context, group syntax.DID) error {
 // of its identity space, with a spaces store on that transaction whose
 // notifications are held back until it commits and dropped if it does not.
 // Every link write that reads before it writes goes through it, so all take
-// the lock the same way.
+// the lock the same way. guard, if not nil, runs first in the transaction,
+// before the repo lock.
 func (s *LinkStore) inIdentityRepo(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	group syntax.DID,
+	guard func(ctx context.Context, tx *gorm.DB) error,
 	fn func(tx *gorm.DB, sp *spaces.Store) error,
 ) error {
 	var end func(context.Context, bool)
@@ -514,6 +566,11 @@ func (s *LinkStore) inIdentityRepo(
 	}()
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		end = s.spaces.DeferNotifications(tx)
+		if guard != nil {
+			if err := guard(ctx, tx); err != nil {
+				return err
+			}
+		}
 		sp := s.spaces.WithTx(tx)
 		if err := sp.LockRepo(ctx, space, group); err != nil {
 			return err

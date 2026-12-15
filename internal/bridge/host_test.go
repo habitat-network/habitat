@@ -1877,6 +1877,45 @@ func TestCreateConnectionRefusesSecondOfSource(t *testing.T) {
 	require.ErrorIs(t, create(), bridge.ErrConnectionExists)
 }
 
+// A teardown that lost its lock deletes no account link. By the time the
+// stalled run resumes, the run that took over has torn the connection down,
+// a new connection to the source exists and the member has linked the same
+// account again: the stale run's delete is fenced, so the new link stays.
+func TestStaleTeardownKeepsNewConnectionsLinks(t *testing.T) {
+	var h *harness
+	fake := accountPrincipal(bridgetest.SourceName, "U1")
+	var took bool
+	var again bridge.Connection
+	h = newHarness(t, newAllStub, bridge.WithLockTiming(time.Minute, time.Hour),
+		bridge.WithTeardownListedHook(func() {
+			if took {
+				return
+			}
+			took = true
+			ctx, env := t.Context(), h.env
+			// The stalled run's lock runs out; another run takes over.
+			h.clock.Advance(2 * time.Minute)
+			require.NoError(t, h.run(bridge.TeardownArgs{Connection: env.Conn.ID}))
+			var err error
+			again, err = h.host.CreateConnection(ctx, env.Group, bridgetest.SourceName,
+				"Again", nil, nil, bridge.ConnectionOptions{})
+			require.NoError(t, err)
+			require.NoError(t, env.Links.Put(ctx, newLink(env, fake, env.Ana.DID)))
+		}))
+	ctx, env := t.Context(), h.env
+	require.NoError(t, env.Links.Put(ctx, newLink(env, fake, env.Ana.DID)))
+	require.NoError(t, h.host.RemoveConnection(ctx, env.Conn.ID))
+
+	err := h.run(bridge.TeardownArgs{Connection: env.Conn.ID})
+	requireCancelled(t, err)
+	require.ErrorIs(t, err, bridge.ErrFenced)
+	require.NotEmpty(t, again.ID)
+	row, found, err := env.Links.Lookup(ctx, env.Group, fake)
+	require.NoError(t, err)
+	require.True(t, found, "the new connection's link is kept")
+	require.Equal(t, env.Ana.DID, row.DID)
+}
+
 // Tearing down a group's connection to a source deletes the group's links
 // of that source's accounts, through the link store: no connection of the
 // source remains to use them, and a later one starts with none.

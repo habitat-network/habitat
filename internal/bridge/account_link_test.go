@@ -55,25 +55,27 @@ func linkOptions(t *testing.T, env *bridgetest.Env) bridge.LinkFlowOptions {
 // newLinking returns an environment whose host runs connector, built over
 // the environment's fake OAuth server.
 func newLinking(
-	t *testing.T, connector func(*bridgetest.OAuthServer) bridge.Connector,
+	t *testing.T,
+	connector func(*bridgetest.OAuthServer) bridge.Connector,
+	opts ...bridge.HostOption,
 ) *linking {
 	t.Helper()
 	env := bridgetest.NewEnv(t)
 	srv := bridgetest.NewOAuthServer(t)
-	h := bridgetest.NewHost(t, env, env.Deps, connector(srv))
+	h := bridgetest.NewHost(t, env, env.Deps, connector(srv), opts...)
 	h.WithAccountLinking(linkOptions(t, env))
 	return &linking{t: t, env: env, host: h, oauth: srv}
 }
 
 // newFakeLinking runs the fake connector, whose source signs in through the
 // fake OAuth server.
-func newFakeLinking(t *testing.T) *linking {
+func newFakeLinking(t *testing.T, opts ...bridge.HostOption) *linking {
 	t.Helper()
 	return newLinking(t, func(srv *bridgetest.OAuthServer) bridge.Connector {
 		src := bridgetest.NewSource()
 		src.SetOAuth(srv)
 		return bridgetest.NewFakeConnector(src)
-	})
+	}, opts...)
 }
 
 // start starts member's link on the environment's connection.
@@ -261,6 +263,50 @@ func TestAccountLinkDisabledConnection(t *testing.T) {
 	setEnabled(false)
 	_, err = l.host.ConfirmAccountLink(t.Context(), pending.Token)
 	require.ErrorIs(t, err, bridge.ErrConnectionDisabled)
+	l.requireUnlinked("7")
+}
+
+// A connection removed and torn down between a confirmation's checks and
+// its write leaves no link behind: the write's transaction holds the
+// connection's row and checks it again, so the group's next connection to
+// the source (perhaps another tenant's) inherits nothing.
+func TestAccountLinkConfirmRacingTeardownWritesNothing(t *testing.T) {
+	t.Parallel()
+	var l *linking
+	l = newFakeLinking(t, bridge.WithConfirmHooks(func() {
+		ctx, id := t.Context(), l.env.Conn.ID
+		require.NoError(t, l.host.RemoveConnection(ctx, id))
+		require.NoError(t, l.host.RunNow(ctx, bridge.TeardownArgs{Connection: id}))
+	}, nil))
+	pending := l.complete(l.env.Ana.DID, "7")
+	_, err := l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.ErrorIs(t, err, bridge.ErrConnectionNotFound)
+	l.requireUnlinked("7")
+}
+
+// A connection removed while a confirmation writes its link waits for the
+// write: the write holds the connection's row FOR SHARE to its commit, so
+// the teardown that follows the removal finds the link and deletes it.
+// Postgres only: SQLite serializes whole transactions.
+func TestAccountLinkConfirmHoldsConnectionAgainstRemoval(t *testing.T) {
+	t.Parallel()
+	var l *linking
+	removed := make(chan error, 1)
+	l = newFakeLinking(t, bridge.WithConfirmHooks(nil, func() {
+		go func() { removed <- l.host.RemoveConnection(t.Context(), l.env.Conn.ID) }()
+		waitingBackend(t, l.env.DB)
+	}))
+	if l.env.DB.Name() != "postgres" {
+		t.Skip("row locks are observable on Postgres only")
+	}
+	ctx, id := t.Context(), l.env.Conn.ID
+	pending := l.complete(l.env.Ana.DID, "7")
+	_, err := l.host.ConfirmAccountLink(ctx, pending.Token)
+	require.NoError(t, err, "the removal waited for the write")
+	require.NoError(t, <-removed)
+	_, ok := l.lookup("7")
+	require.True(t, ok)
+	require.NoError(t, l.host.RunNow(ctx, bridge.TeardownArgs{Connection: id}))
 	l.requireUnlinked("7")
 }
 

@@ -104,6 +104,7 @@ func Subtests() []Subtest {
 		{"RemovalRevokes", removalRevokes},
 		{"NarrowFirst", narrowFirst},
 		{"UnknownMeansNobody", unknownMeansNobody},
+		{"MalformedPrincipalMeansNobody", malformedPrincipalMeansNobody},
 		{"BrokenPermissionsDoNotWiden", brokenPermissionsDoNotWiden},
 		{"AccessPartialNotFresh", accessPartialNotFresh},
 		{"MoveIsDeleteThenCreate", moveIsDeleteThenCreate},
@@ -524,6 +525,25 @@ func unknownMeansNobody(s *Suite) {
 	_, _ = s.Sync()
 	s.RequireSpace("s")
 	s.requireReaders("s", map[Person]bool{env.Ana: false, env.Bo: false, env.Cy: false})
+}
+
+// A principal that does not normalize (here an email the source holds
+// malformed) names nobody, as [bridge.KitIdentity.Resolve] says: the
+// connector skips it rather than watching it, which
+// [bridge.KitIdentity.Watch] refuses, so the access sync completes and
+// everyone else is granted.
+func malformedPrincipalMeansNobody(s *Suite) {
+	env := s.Env
+	s.Connect(bridge.ConnectionOptions{})
+	const malformed = "not an email"
+	s.H.AddScope("s", false, email(env.Ana), malformed, email(env.Bo))
+	s.H.AddScope("o", true)
+	s.H.AddItem("s", "i")
+	s.H.AddItem("o", "j")
+	s.RequireSync()
+	want := map[Person]bool{env.Ana: true, env.Bo: true, env.Cy: false, env.Dee: false}
+	s.requireReaders("s", want)
+	s.requireReaders("o", want)
 }
 
 func brokenPermissionsDoNotWiden(s *Suite) {

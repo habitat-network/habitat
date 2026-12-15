@@ -110,7 +110,10 @@ func (i *KitIdentity) ResolveAny(
 // ([NormalizePrincipal]): watching an email in any case watches the one
 // email, and [IdentityChange.Principal] is always the normalized form, not
 // the spelling watched. It refuses, writing nothing, a principal that does
-// not normalize ([ErrInvalidPrincipal]).
+// not normalize ([ErrInvalidPrincipal]). [KitIdentity.Resolve] reports such
+// a principal as nobody, without an error, so a connector watching the
+// principals it could not resolve must first skip those that do not
+// normalize (see [AccessSyncer]): a malformed one would fail its sync.
 func (i *KitIdentity) Watch(ctx context.Context, p Principal, tag string) error {
 	k := i.k
 	p, err := NormalizePrincipal(p)

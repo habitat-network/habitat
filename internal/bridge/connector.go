@@ -72,6 +72,12 @@ type IncrementalCrawler interface {
 
 // AccessSyncer reads the source's permissions and updates the policies of
 // the connection's spaces.
+//
+// A principal the source names that does not normalize ([NormalizePrincipal]
+// fails: a malformed email, say) names nobody: [KitIdentity.Resolve] reports
+// it as no member and [KitIdentity.Watch] refuses it. The connector must
+// skip it, granting and watching nothing for it, not fail its sync: one bad
+// entry at the source must not keep everyone else's access from syncing.
 type AccessSyncer interface {
 	SyncAccess(ctx context.Context, k *Kit) error
 }

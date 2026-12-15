@@ -812,7 +812,7 @@ func (a TeardownArgs) work(ctx context.Context, h *Host) error {
 					return err
 				}
 			}
-			if err := h.deleteAccountLinks(ctx, r.conn); err != nil {
+			if err := h.deleteAccountLinks(ctx, r); err != nil {
 				return err
 			}
 			return k.write(ctx, func(tx *gorm.DB) error {
@@ -822,16 +822,24 @@ func (a TeardownArgs) work(ctx context.Context, h *Host) error {
 	})
 }
 
-// deleteAccountLinks deletes the group's links of accounts at conn's source,
-// through the link store, so its index and observers follow. A group has
-// one connection per source ([Host.CreateConnection]), so none of conn's
-// source remains to use them once conn is torn down, and a later one starts
-// with none. A link is deleted only if it still names the member it named
-// when listed.
-func (h *Host) deleteAccountLinks(ctx context.Context, conn Connection) error {
+// deleteAccountLinks deletes the group's links of accounts at the torn-down
+// connection's source, through the link store, so its index and observers
+// follow. A group has one connection per source ([Host.CreateConnection]),
+// so none of the source remains to use them once the connection is torn
+// down, and a later one starts with none. Each link is deleted whoever it
+// names now, so one re-pointed since the listing goes too.
+//
+// Each delete is fenced as the teardown's other writes are: its transaction
+// first checks, holding the connection's row FOR SHARE, that the row still
+// exists and this run still holds its lock. While that row exists the group
+// can have no other connection to the source, and the row is deleted only by
+// the run holding the lock, so a delete that passes the fence cannot delete
+// a link of a later connection, and a stale run's is [ErrFenced].
+func (h *Host) deleteAccountLinks(ctx context.Context, r *run) error {
 	if h.deps.Links == nil {
 		return nil
 	}
+	conn := r.conn
 	var rows []LinkRow
 	err := h.deps.DB.WithContext(ctx).
 		Where(`"group" = ? AND kind = ? AND source = ?`, conn.Group, PrincipalAccount, conn.Source).
@@ -839,12 +847,12 @@ func (h *Host) deleteAccountLinks(ctx context.Context, conn Connection) error {
 	if err != nil {
 		return fmt.Errorf("list account links: %w", err)
 	}
+	if h.teardownListed != nil {
+		h.teardownListed()
+	}
 	for _, row := range rows {
-		if _, err := h.deps.Links.DeleteIfSubject(
-			ctx,
-			conn.Group,
-			row.Principal(),
-			row.DID,
+		if err := h.deps.Links.DeleteGuarded(
+			ctx, conn.Group, row.Principal(), r.kit.fence.Check,
 		); err != nil {
 			return err
 		}

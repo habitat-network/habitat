@@ -659,7 +659,8 @@ func (a *applier) grantMembers(
 }
 
 // resolve maps emails to the group's members, and returns the principals of
-// those that are not members.
+// those that are not members. An email that does not normalize names
+// nobody and cannot be watched: it is skipped, in neither list.
 func (a *applier) resolve(
 	ctx context.Context, emails []string,
 ) ([]bridge.Member, []bridge.Principal, error) {
@@ -667,6 +668,9 @@ func (a *applier) resolve(
 	var unresolved []bridge.Principal
 	for _, e := range emails {
 		p := bridge.Principal{Kind: bridge.PrincipalEmail, Value: e}
+		if _, err := bridge.NormalizePrincipal(p); err != nil {
+			continue
+		}
 		m, ok, err := a.k.Identity().Resolve(ctx, p)
 		if err != nil {
 			return nil, nil, err
