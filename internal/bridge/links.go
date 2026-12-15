@@ -281,13 +281,7 @@ func (s *LinkStore) PutIfAbsent(ctx context.Context, l Link) (bool, error) {
 		return false, err
 	}
 	written := false
-	var end func(context.Context, bool)
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		end = s.spaces.DeferNotifications(tx)
-		sp := s.spaces.WithTx(tx)
-		if err := sp.LockRepo(ctx, space, l.Group); err != nil {
-			return err
-		}
+	err = s.inIdentityRepo(ctx, space, l.Group, func(_ *gorm.DB, sp *spaces.Store) error {
 		_, err := sp.GetRecord(ctx, space, l.Group, habitat_syntax.IdentityLinkCollection, rkey)
 		if err == nil {
 			return nil
@@ -303,9 +297,6 @@ func (s *LinkStore) PutIfAbsent(ctx context.Context, l Link) (bool, error) {
 		written = true
 		return nil
 	})
-	if end != nil {
-		end(ctx, err == nil)
-	}
 	if err != nil {
 		return false, err
 	}
@@ -393,13 +384,7 @@ func (s *LinkStore) DeleteIfSubject(
 	space, rkey := atgrp.IdentitySpace(group), LinkKey(p)
 	collection := habitat_syntax.IdentityLinkCollection
 	deleted := false
-	var end func(context.Context, bool)
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		end = s.spaces.DeferNotifications(tx)
-		sp := s.spaces.WithTx(tx)
-		if err := sp.LockRepo(ctx, space, group); err != nil {
-			return err
-		}
+	err = s.inIdentityRepo(ctx, space, group, func(_ *gorm.DB, sp *spaces.Store) error {
 		rec, err := sp.GetRecord(ctx, space, group, collection, rkey)
 		if errors.Is(err, spaces.ErrRecordNotFound) {
 			return nil
@@ -423,9 +408,6 @@ func (s *LinkStore) DeleteIfSubject(
 		deleted = true
 		return nil
 	})
-	if end != nil {
-		end(ctx, err == nil)
-	}
 	if err != nil {
 		return false, err
 	}
@@ -478,11 +460,7 @@ func (s *LinkStore) Rebuild(ctx context.Context, group syntax.DID) error {
 	}
 	space := atgrp.IdentitySpace(group)
 	collection := habitat_syntax.IdentityLinkCollection
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		sp := s.spaces.WithTx(tx)
-		if err := sp.LockRepo(ctx, space, group); err != nil {
-			return err
-		}
+	return s.inIdentityRepo(ctx, space, group, func(tx *gorm.DB, sp *spaces.Store) error {
 		records, err := sp.ListRecords(ctx, space, group, &collection)
 		if err != nil {
 			return fmt.Errorf("list link records: %w", err)
@@ -511,6 +489,36 @@ func (s *LinkStore) Rebuild(ctx context.Context, group syntax.DID) error {
 		}
 		return nil
 	})
+}
+
+// inIdentityRepo runs fn in one transaction holding the lock on group's repo
+// of its identity space, with a spaces store on that transaction whose
+// notifications are held back until it commits and dropped if it does not.
+// Every link write that reads before it writes goes through it, so all take
+// the lock the same way.
+func (s *LinkStore) inIdentityRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	group syntax.DID,
+	fn func(tx *gorm.DB, sp *spaces.Store) error,
+) error {
+	var end func(context.Context, bool)
+	committed := false
+	defer func() {
+		if end != nil {
+			end(ctx, committed)
+		}
+	}()
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		end = s.spaces.DeferNotifications(tx)
+		sp := s.spaces.WithTx(tx)
+		if err := sp.LockRepo(ctx, space, group); err != nil {
+			return err
+		}
+		return fn(tx, sp)
+	})
+	committed = err == nil
+	return err
 }
 
 func (s *LinkStore) requireGroup(ctx context.Context, did syntax.DID) error {

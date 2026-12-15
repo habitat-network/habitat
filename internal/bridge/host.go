@@ -14,6 +14,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/keyval"
 )
 
 // Default cadences of a new connection.
@@ -77,8 +78,11 @@ type Host struct {
 	reconcileFrom   ConnectionID
 
 	// linking is how members link their source accounts: see
-	// [Host.WithAccountLinking]. Its Flows is nil until then.
-	linking LinkFlowOptions
+	// [Host.WithAccountLinking]. linkStates holds flows by OAuth state,
+	// linkPending finished sign-ins by confirmation token; both are nil
+	// until then.
+	linking                 LinkFlowOptions
+	linkStates, linkPending keyval.EncryptedStore
 }
 
 // HostOption configures a [Host].

@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,11 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
 	habitat_db "github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/keyval"
+	"github.com/habitat-network/habitat/internal/spaces"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 const linkCallback = "https://pear.example.com/bridge/link/callback"
@@ -87,13 +91,36 @@ func (l *linking) signIn(member syntax.DID, account string) (state, code string)
 	return l.oauth.SignIn(l.t, l.start(member), account)
 }
 
-// link links account to member, start to finish.
-func (l *linking) link(member syntax.DID, account string) bridge.LinkRow {
+// complete starts member's link and signs in as account, returning the
+// pending link.
+func (l *linking) complete(member syntax.DID, account string) *bridge.PendingLink {
 	l.t.Helper()
 	state, code := l.signIn(member, account)
-	row, err := l.host.CompleteAccountLink(l.t.Context(), state, code)
+	pending, err := l.host.CompleteAccountLink(l.t.Context(), state, code)
+	require.NoError(l.t, err)
+	return pending
+}
+
+// link links account to member, start to confirmation.
+func (l *linking) link(member syntax.DID, account string) bridge.LinkRow {
+	l.t.Helper()
+	row, err := l.host.ConfirmAccountLink(l.t.Context(), l.complete(member, account).Token)
 	require.NoError(l.t, err)
 	return row
+}
+
+// requireUnlinked requires that the group has neither a link record nor an
+// index row for account.
+func (l *linking) requireUnlinked(account string) {
+	l.t.Helper()
+	_, ok := l.lookup(account)
+	require.False(l.t, ok, "an index row for %s", account)
+	p := accountPrincipal(bridgetest.SourceName, account)
+	_, err := l.env.Spaces.GetRecord(l.t.Context(), atgrp.IdentitySpace(l.env.Group),
+		l.env.Group, habitat_syntax.IdentityLinkCollection, bridge.LinkKey(p))
+	require.True(l.t,
+		errors.Is(err, spaces.ErrRecordNotFound) || errors.Is(err, spaces.ErrSpaceNotFound),
+		"a link record for %s: %v", account, err)
 }
 
 func (l *linking) lookup(account string) (bridge.LinkRow, bool) {
@@ -125,7 +152,18 @@ func TestAccountLinkRoundTrip(t *testing.T) {
 	require.Equal(t, "S256", u.Query().Get("code_challenge_method"))
 
 	state, code := l.oauth.SignIn(t, authURL, "7")
-	row, err := l.host.CompleteAccountLink(t.Context(), state, code)
+	pending, err := l.host.CompleteAccountLink(t.Context(), state, code)
+	require.NoError(t, err)
+	require.NotEmpty(t, pending.Token)
+	require.Equal(t, bridge.PendingLink{
+		Token: pending.Token, Group: env.Group, Member: env.Ana.DID, Connection: env.Conn.ID,
+		Source: bridgetest.SourceName, Account: "7", AccountName: "Fake 7",
+		Expires: l.host.Clock.Now().Add(10 * time.Minute),
+	}, *pending)
+	l.requireUnlinked("7")
+	require.Empty(t, jobArgs[bridge.LinkChangedArgs](t, env, bridge.LinkChangedArgs{}.Kind()))
+
+	row, err := l.host.ConfirmAccountLink(t.Context(), pending.Token)
 	require.NoError(t, err)
 	require.Equal(t, accountPrincipal(bridgetest.SourceName, "7"), row.Principal())
 	require.Equal(t, env.Ana.DID, row.DID)
@@ -188,8 +226,14 @@ func TestAccountLinkNonMember(t *testing.T) {
 	env.RemoveMember(env.Ana.DID)
 	_, err = l.host.CompleteAccountLink(t.Context(), state, code)
 	require.ErrorIs(t, err, bridge.ErrNotMember)
-	_, ok := l.lookup("7")
-	require.False(t, ok, "a member who left meanwhile links nothing")
+	l.requireUnlinked("7")
+	env.AddMember(env.Ana.DID)
+
+	pending := l.complete(env.Ana.DID, "7")
+	env.RemoveMember(env.Ana.DID)
+	_, err = l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.ErrorIs(t, err, bridge.ErrNotMember)
+	l.requireUnlinked("7")
 }
 
 func TestAccountLinkDisabledConnection(t *testing.T) {
@@ -210,8 +254,14 @@ func TestAccountLinkDisabledConnection(t *testing.T) {
 	setEnabled(false)
 	_, err = l.host.CompleteAccountLink(t.Context(), state, code)
 	require.ErrorIs(t, err, bridge.ErrConnectionDisabled)
-	_, ok := l.lookup("7")
-	require.False(t, ok)
+	l.requireUnlinked("7")
+
+	setEnabled(true)
+	pending := l.complete(env.Ana.DID, "7")
+	setEnabled(false)
+	_, err = l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.ErrorIs(t, err, bridge.ErrConnectionDisabled)
+	l.requireUnlinked("7")
 }
 
 func TestAccountLinkOtherGroupsConnection(t *testing.T) {
@@ -236,6 +286,115 @@ func TestAccountLinkUnsupported(t *testing.T) {
 	h.host.WithAccountLinking(linkOptions(t, env))
 	_, err = h.host.StartAccountLink(t.Context(), env.Group, env.Ana.DID, env.Conn.ID)
 	require.ErrorIs(t, err, bridge.ErrLinkingNotSupported, "a connector with no AccountLinker")
+}
+
+// TestAccountLinkRefusesUnusableHost pins that a host that could only fail
+// after the member signed in refuses to start.
+func TestAccountLinkRefusesUnusableHost(t *testing.T) {
+	t.Parallel()
+	env := bridgetest.NewEnv(t)
+	srv := bridgetest.NewOAuthServer(t)
+	src := bridgetest.NewSource()
+	src.SetOAuth(srv)
+	deps := env.Deps
+	deps.Links = nil
+	h := bridgetest.NewHost(t, env, deps, bridgetest.NewFakeConnector(src))
+
+	h.WithAccountLinking(linkOptions(t, env))
+	_, err := h.StartAccountLink(t.Context(), env.Group, env.Ana.DID, env.Conn.ID)
+	require.ErrorIs(t, err, bridge.ErrLinkingNotSupported, "no link store")
+
+	opts := linkOptions(t, env)
+	opts.CallbackURL = ""
+	h.WithAccountLinking(opts)
+	_, err = h.StartAccountLink(t.Context(), env.Group, env.Ana.DID, env.Conn.ID)
+	require.ErrorIs(t, err, bridge.ErrLinkingNotSupported, "no callback URL")
+}
+
+// nilClientLinker is a linker whose connector gives no OAuth client.
+type nilClientLinker struct {
+	allStub
+	*bridgetest.OAuthServer
+}
+
+func (nilClientLinker) LinkOAuth(context.Context, bridge.LinkEnv) (*oauth2.Config, error) {
+	return nil, nil //nolint:nilnil // the connector bug under test
+}
+
+func TestAccountLinkNoOAuthClient(t *testing.T) {
+	t.Parallel()
+	l := newLinking(t, func(srv *bridgetest.OAuthServer) bridge.Connector {
+		return nilClientLinker{stubOf(&stub{}), srv}
+	})
+	_, err := l.host.StartAccountLink(t.Context(), l.env.Group, l.env.Ana.DID, l.env.Conn.ID)
+	require.ErrorIs(t, err, bridge.ErrLinkFailed)
+}
+
+// TestAccountLinkCompleteWritesNothing pins the fix for linking CSRF: a
+// finished sign-in links nothing until the person at the browser confirms.
+func TestAccountLinkCompleteWritesNothing(t *testing.T) {
+	t.Parallel()
+	l := newFakeLinking(t)
+	before := l.env.Snapshot()
+	l.complete(l.env.Ana.DID, "7")
+	after := l.env.Snapshot()
+	delete(before, "key_values")
+	delete(after, "key_values")
+	require.Equal(t, before, after, "completing changes nothing but the flow store")
+	l.requireUnlinked("7")
+}
+
+func TestAccountLinkConfirmOnce(t *testing.T) {
+	t.Parallel()
+	l := newFakeLinking(t)
+	pending := l.complete(l.env.Ana.DID, "7")
+	_, err := l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.NoError(t, err)
+	_, err = l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.ErrorIs(t, err, bridge.ErrLinkFlowNotFound)
+	_, err = l.host.ConfirmAccountLink(t.Context(), "made-up")
+	require.ErrorIs(t, err, bridge.ErrLinkFlowNotFound)
+}
+
+func TestAccountLinkConfirmExpired(t *testing.T) {
+	t.Parallel()
+	l := newFakeLinking(t)
+	pending := l.complete(l.env.Ana.DID, "7")
+	l.host.Clock.Advance(10*time.Minute + time.Second)
+	_, err := l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.ErrorIs(t, err, bridge.ErrLinkFlowNotFound)
+	l.requireUnlinked("7")
+}
+
+func TestAccountLinkCancel(t *testing.T) {
+	t.Parallel()
+	l := newFakeLinking(t)
+	pending := l.complete(l.env.Ana.DID, "7")
+	require.NoError(t, l.host.CancelAccountLink(t.Context(), pending.Token))
+	_, err := l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.ErrorIs(t, err, bridge.ErrLinkFlowNotFound)
+	l.requireUnlinked("7")
+	require.NoError(t, l.host.CancelAccountLink(t.Context(), pending.Token),
+		"cancelling an unknown token is not an error")
+}
+
+// TestAccountLinkStatesAreNotTokens pins that the two keys live apart: a
+// state confirms nothing, and a confirmation token completes nothing.
+func TestAccountLinkStatesAreNotTokens(t *testing.T) {
+	t.Parallel()
+	l := newFakeLinking(t)
+	env := l.env
+	state, code := l.signIn(env.Ana.DID, "7")
+	_, err := l.host.ConfirmAccountLink(t.Context(), state)
+	require.ErrorIs(t, err, bridge.ErrLinkFlowNotFound, "a state is no token")
+	pending, err := l.host.CompleteAccountLink(t.Context(), state, code)
+	require.NoError(t, err, "trying the state as a token did not burn it")
+
+	_, err = l.host.CompleteAccountLink(t.Context(), pending.Token, code)
+	require.ErrorIs(t, err, bridge.ErrLinkFlowNotFound, "a token is no state")
+	_, err = l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.NoError(t, err, "trying the token as a state did not burn it")
+	l.requireUnlinked("8")
 }
 
 func TestAccountLinkEmptyExternalID(t *testing.T) {
@@ -339,19 +498,23 @@ func TestUnlinkMemberWhoLeft(t *testing.T) {
 func TestAccountLinkTokenNotStored(t *testing.T) {
 	t.Parallel()
 	l := newFakeLinking(t)
-	countFlows := func() int64 {
+	countFlows := func(ns string) int64 {
 		var n int64
 		require.NoError(t, l.env.DB.Table("key_values").
-			Where("namespace = ?", bridge.LinkFlowsNamespace).Count(&n).Error)
+			Where("namespace = ?", ns).Count(&n).Error)
 		return n
 	}
 	state, code := l.signIn(l.env.Ana.DID, "7")
-	require.EqualValues(t, 1, countFlows(), "the flow is in its namespace")
-	_, err := l.host.CompleteAccountLink(t.Context(), state, code)
+	require.EqualValues(t, 1, countFlows(bridge.LinkFlowsNamespace), "the flow is in its namespace")
+	pending, err := l.host.CompleteAccountLink(t.Context(), state, code)
 	require.NoError(t, err)
+	require.Zero(t, countFlows(bridge.LinkFlowsNamespace), "the flow was consumed")
+	require.EqualValues(t, 1, countFlows(bridge.LinkPendingNamespace))
+	_, err = l.host.ConfirmAccountLink(t.Context(), pending.Token)
+	require.NoError(t, err)
+	require.Zero(t, countFlows(bridge.LinkPendingNamespace), "the pending link was consumed")
 	tokens := l.oauth.IssuedTokens()
 	require.Len(t, tokens, 1)
-	require.Zero(t, countFlows(), "the flow was consumed")
 	for table, rows := range l.env.Snapshot() {
 		for _, row := range rows {
 			for col, v := range row {
