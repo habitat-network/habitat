@@ -11,6 +11,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/fedsearch"
@@ -107,6 +108,10 @@ type PearServer struct {
 
 	// spaceStream serves network.habitat.space.subscribe.
 	spaceStream *spacestream.Server
+
+	// bridge runs bridge connections; members link their source accounts
+	// through it. Nil serves no bridge method.
+	bridge *bridge.Host
 }
 
 // New creates a PearServer with the given dependencies and prepares
@@ -145,6 +150,7 @@ func New(app *pearapp.App) *PearServer {
 		searcher:              app.Searcher,
 		searchConfig:          app.SearchConfig,
 		bskyAppView:           app.BskyAppView,
+		bridge:                app.Bridge,
 	}
 	spaceEvents := app.SpaceEvents
 	if spaceEvents == nil {

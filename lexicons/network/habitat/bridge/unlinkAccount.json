@@ -32,6 +32,10 @@
       },
       "errors": [
         {
+          "name": "ConnectionNotFound",
+          "description": "The group has no such connection."
+        },
+        {
           "name": "NotLinked",
           "description": "The caller has no account link for the connection's source."
         }

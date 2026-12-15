@@ -42,8 +42,16 @@
           "description": "The group has no such connection."
         },
         {
+          "name": "ConnectionDisabled",
+          "description": "The connection is turned off."
+        },
+        {
           "name": "LinkingNotSupported",
           "description": "The connection's connector cannot link accounts."
+        },
+        {
+          "name": "LinkFailed",
+          "description": "The connection cannot start a sign-in: its settings or credentials are wrong."
         }
       ]
     }

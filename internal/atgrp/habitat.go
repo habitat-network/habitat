@@ -34,8 +34,11 @@ var (
 		"network.habitat.search.removeCollection",
 	}
 	// MemberMethods use what a group has configured: its MCP servers, LLM
-	// connections and search.
+	// connections, search and bridge connections.
 	MemberMethods = []string{
+		"network.habitat.bridge.listAccountLinks",
+		"network.habitat.bridge.startAccountLink",
+		"network.habitat.bridge.unlinkAccount",
 		"network.habitat.llm.listConnections",
 		"network.habitat.mcp.debug",
 		"network.habitat.mcp.disconnectServer",

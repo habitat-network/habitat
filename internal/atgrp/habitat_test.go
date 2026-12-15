@@ -94,3 +94,44 @@ func TestStoreGrantBuiltinMethods(t *testing.T) {
 		admin.Permissions,
 	)
 }
+
+// A group made before members could link source accounts is given the bridge
+// account-link methods for every member.
+func TestGrantBuiltinMethodsAddsBridgeMethods(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	const plain = syntax.DID("did:plc:plain")
+	admit(t, s, plain, MemberRole)
+	// The member role as it was before the bridge methods existed.
+	putTestRole(t, repo, MemberRole, atgrp_api.OrgAtgrpRole{
+		DisplayName: "Members", Default: true,
+		Permissions: []string{RPCPermission(
+			"network.habitat.llm.listConnections",
+			"network.habitat.mcp.debug",
+			"network.habitat.mcp.disconnectServer",
+			"network.habitat.mcp.listServers",
+			"network.habitat.mcp.search",
+			"network.habitat.mcp.startAuthorization",
+		)},
+	})
+	methods := []syntax.NSID{
+		"network.habitat.bridge.startAccountLink",
+		"network.habitat.bridge.unlinkAccount",
+		"network.habitat.bridge.listAccountLinks",
+	}
+	for _, method := range methods {
+		allowed, err := s.AllowsMethod(ctx, testGroup, plain, method)
+		require.NoError(t, err)
+		require.False(t, allowed, method)
+	}
+
+	require.NoError(t, s.GrantBuiltinMethods(ctx, testGroup))
+	for _, method := range methods {
+		allowed, err := s.AllowsMethod(ctx, testGroup, plain, method)
+		require.NoError(t, err)
+		require.True(t, allowed, method)
+		allowed, err = s.AllowsMethod(ctx, testGroup, creator, method)
+		require.NoError(t, err)
+		require.True(t, allowed, method)
+	}
+}

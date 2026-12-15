@@ -17,6 +17,8 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
+	"github.com/habitat-network/habitat/internal/bridge"
+	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -26,6 +28,7 @@ import (
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
+	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
@@ -99,6 +102,28 @@ type TestServer struct {
 	Enforcer *spacepolicy.Enforcer
 	// gate, when set, is installed on Enforcer. See WithGate.
 	gate spacepolicy.Gate
+
+	// bridgeRegistry, when set, gives the server a bridge host running its
+	// connectors. See WithBridge.
+	bridgeRegistry *bridge.Registry
+	// Bridge is the server's bridge host, with account linking, when
+	// WithBridge was given; nil otherwise.
+	Bridge *bridge.Host
+	// BridgeQueue is the River queue Bridge's jobs and the link observer's
+	// go to. Nothing runs it: tests run jobs with Bridge.RunNow.
+	BridgeQueue *jobs.Queue
+	// BridgeLinks writes and reads the groups' identity links.
+	BridgeLinks *bridge.LinkStore
+}
+
+// WithBridge gives the server a bridge host running registry's connectors,
+// as pear's: a job queue on the server's database, the identity-link
+// observer on its space store, a link store, and account linking whose flows
+// live in the server's keyval store and return to BridgeLinkCallbackURL. It
+// builds the space store itself, so it cannot be combined with
+// WithSpaceStore.
+func WithBridge(registry *bridge.Registry) utils.Opt[TestServer] {
+	return func(o *TestServer) { o.bridgeRegistry = registry }
 }
 
 // WithGate installs g on the server's enforcer, as pear installs the bridge
@@ -238,15 +263,28 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		ts.Hive = hiveRep
 	}
 	ts.SpaceEvents = spacestream.NewBroadcaster()
+	var storeOpts []spaces_testutil.Option
+	if ts.bridgeRegistry != nil {
+		require.Nil(t, ts.SpaceStore, "WithBridge builds the space store")
+		// The queue and its workers exist before the first write: the link
+		// observer inserts jobs, and River refuses a kind with no worker.
+		queue, err := jobs.New(ts.DB, bridge.QueueOptions()...)
+		require.NoError(t, err)
+		bridge.RegisterWorkers(queue, func() *bridge.Host { return ts.Bridge })
+		ts.BridgeQueue = queue
+		storeOpts = append(storeOpts, spaces_testutil.WithWriteObserver(bridge.NewObserver(queue)))
+	}
 	if ts.SpaceStore == nil {
 		ts.RepoUpdates = &spaces_testutil.RepoUpdateLog{}
 		ts.SpaceStore = spaces_testutil.NewTestStore(
 			t,
-			spaces_testutil.WithRepoUpdates(ts.RepoUpdates),
-			spaces_testutil.WithDB(ts.DB),
-			spaces_testutil.WithFGA(ts.FGA),
-			spaces_testutil.WithNotifier(ts.SpaceEvents),
-			spaces_testutil.WithLocalIdentities(ts.Hive),
+			append([]spaces_testutil.Option{
+				spaces_testutil.WithRepoUpdates(ts.RepoUpdates),
+				spaces_testutil.WithDB(ts.DB),
+				spaces_testutil.WithFGA(ts.FGA),
+				spaces_testutil.WithNotifier(ts.SpaceEvents),
+				spaces_testutil.WithLocalIdentities(ts.Hive),
+			}, storeOpts...)...,
 		)
 	}
 	if ts.NotifyStore == nil {
@@ -356,6 +394,30 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		ts.verifiers[authn.ValidatorMethodServiceAuth],
 		ts.verifiers[authn.ValidatorMethodSpaceCredential],
 	)
+	if ts.bridgeRegistry != nil {
+		ts.BridgeLinks = bridge.NewLinkStore(ts.DB, ts.SpaceStore, groups)
+		ts.Bridge = bridge.NewHost(bridge.Deps{
+			DB:        ts.DB,
+			Store:     bridge.NewStore(ts.DB),
+			Spaces:    ts.SpaceStore,
+			Lifecycle: lifecycle,
+			Groups:    groups,
+			Members: func(tx *gorm.DB) bridge.MemberLists {
+				return ss.WithTx(tx)
+			},
+			Resolver: bridge.NewLinkResolver(
+				ts.BridgeLinks, emailDomainStore, bridgetest.NewFakeMinter(emailDomainStore),
+			),
+			Links:     ts.BridgeLinks,
+			Blobs:     blobStore,
+			SecretKey: encrypt.TestKey,
+			Relations: ps,
+		}, ts.bridgeRegistry, ts.BridgeQueue).WithAccountLinking(bridge.LinkFlowOptions{
+			Flows:       encKV,
+			CallbackURL: BridgeLinkCallbackURL,
+		})
+	}
+
 	// Only the fields PearServer reads; the rest of pear's App isn't needed here.
 	ts.Server = pearserver.New(&pearapp.App{
 		Domain:                "pear.example.com",
@@ -388,6 +450,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		SearchConfig:     ts.SearchConfig,
 		FedSearch:        fedSearch,
 		SpaceEvents:      ts.SpaceEvents,
+		Bridge:           ts.Bridge,
 	})
 	ts.PermStore = ps
 	return &ts
@@ -396,6 +459,10 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 // MCPOAuthCallbackURL is the OAuth redirect URI the test server's MCP gateway
 // registers with MCP servers' authorization servers.
 const MCPOAuthCallbackURL = "https://pear.example.com" + pearserver.MCPOAuthCallbackPath
+
+// BridgeLinkCallbackURL is where the test server's bridge host sends members
+// back from signing in to a source.
+const BridgeLinkCallbackURL = "https://pear.example.com" + pearserver.BridgeLinkCallbackPath
 
 var (
 	org   = syntax.DID("did:plc:org")

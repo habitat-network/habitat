@@ -38,6 +38,14 @@ func (p *PearServer) registerRoutes() {
 	p.router.HandleFunc("/xrpc/network.habitat.mcp.debug", p.McpDebug)
 	p.router.HandleFunc(MCPOAuthCallbackPath, p.McpOAuthCallback).Methods(http.MethodGet)
 
+	// Bridges: members link their source accounts. The callback and the
+	// confirmation are browser pages, reached without a session.
+	p.router.HandleFunc("/xrpc/network.habitat.bridge.startAccountLink", p.StartAccountLink)
+	p.router.HandleFunc("/xrpc/network.habitat.bridge.unlinkAccount", p.UnlinkAccount)
+	p.router.HandleFunc("/xrpc/network.habitat.bridge.listAccountLinks", p.ListAccountLinks)
+	p.router.HandleFunc(BridgeLinkCallbackPath, p.BridgeLinkCallback).Methods(http.MethodGet)
+	p.router.HandleFunc(BridgeLinkConfirmPath, p.BridgeLinkConfirm).Methods(http.MethodPost)
+
 	// LLM connections
 	p.router.HandleFunc("/xrpc/network.habitat.llm.addConnection", p.AddLlmConnection)
 	p.router.HandleFunc("/xrpc/network.habitat.llm.updateConnection", p.UpdateLlmConnection)
