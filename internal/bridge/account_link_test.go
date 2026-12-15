@@ -598,6 +598,7 @@ func TestLinkEnvShowsConnection(t *testing.T) {
 	l.start(env.Ana.DID)
 	require.ErrorIs(t, linker.err, bridge.ErrNoCredentials)
 
+	env.DropConn()
 	conn, err := l.host.CreateConnection(ctx, env.Group, bridgetest.SourceName, "Linked",
 		map[string]string{"token": "s3cret"}, map[string]string{"team": "T1"},
 		bridge.ConnectionOptions{MirrorPublic: true})

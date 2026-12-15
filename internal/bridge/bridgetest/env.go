@@ -227,7 +227,9 @@ func NewEnv(t *testing.T) *Env {
 }
 
 // NewConnection creates another connection of the group, from the same
-// source.
+// source, through the store: [bridge.Host.CreateConnection] would refuse
+// it, as a group has one connection per source, but the kit and the jobs
+// do not depend on that.
 func (e *Env) NewConnection() bridge.Connection {
 	e.t.Helper()
 	conn := bridge.Connection{
@@ -241,6 +243,15 @@ func (e *Env) NewConnection() bridge.Connection {
 	}
 	require.NoError(e.t, e.Store.CreateConnection(e.t.Context(), conn))
 	return conn
+}
+
+// DropConn deletes the environment's own connection, which nothing has
+// used yet, for a test that connects the source itself through the host: a
+// group has one connection per source ([bridge.Host.CreateConnection]).
+func (e *Env) DropConn() {
+	e.t.Helper()
+	require.NoError(e.t, e.DB.Delete(&bridge.Connection{}, "id = ?", e.Conn.ID).Error)
+	e.Conn = bridge.Connection{}
 }
 
 // Kit returns a kit for the environment's connection, fenced by e.Fence.

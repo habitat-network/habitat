@@ -103,9 +103,7 @@ func (p *PearServer) ListAccountLinks(w http.ResponseWriter, r *http.Request) {
 			ExternalId: row.Value,
 			At:         row.At.UTC().Format(syntax.AtprotoDatetimeLayout),
 		}
-		if conns := bySource[row.Source]; len(conns) == 1 {
-			link.Connection = string(conns[0])
-		}
+		link.Connection = string(bySource[row.Source])
 		links[i] = link
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatBridgeListAccountLinksOutput{
@@ -113,19 +111,21 @@ func (p *PearServer) ListAccountLinks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// connectionsBySource returns the ids of group's connections, by source. A
-// group has a handful of connections, and the query uses the group index.
+// connectionsBySource returns the id of group's connection to each source
+// it has one to: a group has at most one per source
+// ([bridge.Host.CreateConnection]). A group has a handful of connections,
+// and the query uses the group index.
 func (p *PearServer) connectionsBySource(
 	ctx context.Context, group syntax.DID,
-) (map[string][]bridge.ConnectionID, error) {
+) (map[string]bridge.ConnectionID, error) {
 	var conns []bridge.Connection
 	if err := p.db.WithContext(ctx).Select("id", "source").
 		Where(`"group" = ?`, group).Find(&conns).Error; err != nil {
 		return nil, fmt.Errorf("list connections of %s: %w", group, err)
 	}
-	bySource := make(map[string][]bridge.ConnectionID)
+	bySource := make(map[string]bridge.ConnectionID, len(conns))
 	for _, c := range conns {
-		bySource[c.Source] = append(bySource[c.Source], c.ID)
+		bySource[c.Source] = c.ID
 	}
 	return bySource, nil
 }

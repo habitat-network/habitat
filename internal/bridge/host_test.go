@@ -16,9 +16,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/bridge"
 	"github.com/habitat-network/habitat/internal/bridge/bridgetest"
 	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/utils"
 )
@@ -549,6 +551,7 @@ func TestOtherErrorsAreRetried(t *testing.T) {
 func TestEnableRequiresPassingChecks(t *testing.T) {
 	h := newHarness(t, newAllStub)
 	ctx := t.Context()
+	h.env.DropConn()
 	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.SourceName, "Fake",
 		map[string]string{"token": "secret"}, map[string]string{"team": "t1"},
 		bridge.ConnectionOptions{AccessMode: bridge.AccessModeAdmins})
@@ -597,6 +600,7 @@ func TestCreateConnectionRefusesUnknownSourceAndMode(t *testing.T) {
 func TestValidateCannotWrite(t *testing.T) {
 	h := newHarness(t, func(s *stub) bridge.Connector { return writingValidator{newAllStub(s)} })
 	ctx := t.Context()
+	h.env.DropConn()
 	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.SourceName, "", nil, nil,
 		bridge.ConnectionOptions{})
 	require.NoError(t, err)
@@ -718,7 +722,7 @@ func TestSnoozeErrorSnoozes(t *testing.T) {
 func TestRiverRunsEnabledConnection(t *testing.T) {
 	h := newHarness(t, newBackfillStub)
 	ctx := t.Context()
-	h.set(h.env.Conn.ID, map[string]any{"enabled": false})
+	h.env.DropConn()
 	conn, err := h.host.CreateConnection(ctx, h.env.Group, bridgetest.SourceName, "", nil, nil,
 		bridge.ConnectionOptions{})
 	require.NoError(t, err)
@@ -1534,4 +1538,53 @@ func TestRegistryRefusesSourceNoPrincipalCanName(t *testing.T) {
 		require.Panics(t, func() { bridge.NewRegistry().Register(source, factory) }, "%q", source)
 	}
 	require.NotPanics(t, func() { bridge.NewRegistry().Register("fake", factory) })
+}
+
+// A group has one connection per source: a second is refused while the
+// first exists, removed but not yet torn down included, and allowed once
+// the teardown has deleted it.
+func TestCreateConnectionRefusesSecondOfSource(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env := t.Context(), h.env
+	create := func() error {
+		_, err := h.host.CreateConnection(ctx, env.Group, bridgetest.SourceName, "Again",
+			nil, nil, bridge.ConnectionOptions{})
+		return err
+	}
+	require.ErrorIs(t, create(), bridge.ErrConnectionExists)
+	require.NoError(t, h.host.RemoveConnection(ctx, env.Conn.ID))
+	require.ErrorIs(t, create(), bridge.ErrConnectionExists, "removed, not torn down")
+	require.NoError(t, h.run(bridge.TeardownArgs{Connection: env.Conn.ID}))
+	require.NoError(t, create(), "torn down")
+	require.ErrorIs(t, create(), bridge.ErrConnectionExists)
+}
+
+// Tearing down a group's connection to a source deletes the group's links
+// of that source's accounts, through the link store: no connection of the
+// source remains to use them, and a later one starts with none.
+func TestTeardownDeletesTheSourcesAccountLinks(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env := t.Context(), h.env
+	fake := accountPrincipal(bridgetest.SourceName, "U1")
+	other := accountPrincipal("slack", "U2")
+	email := emailPrincipal(string(env.Cy.Email))
+	for p, did := range map[bridge.Principal]syntax.DID{
+		fake: env.Ana.DID, other: env.Bo.DID, email: env.Cy.DID,
+	} {
+		require.NoError(t, env.Links.Put(ctx, newLink(env, p, did)))
+	}
+	require.NoError(t, h.host.RemoveConnection(ctx, env.Conn.ID))
+	require.NoError(t, h.run(bridge.TeardownArgs{Connection: env.Conn.ID}))
+
+	_, found, err := env.Links.Lookup(ctx, env.Group, fake)
+	require.NoError(t, err)
+	require.False(t, found, "the source's account link is deleted")
+	for _, p := range []bridge.Principal{other, email} {
+		_, found, err := env.Links.Lookup(ctx, env.Group, p)
+		require.NoError(t, err)
+		require.True(t, found, "%s is kept", p)
+	}
+	_, err = env.Spaces.GetRecord(ctx, atgrp.IdentitySpace(env.Group), env.Group,
+		habitat_syntax.IdentityLinkCollection, bridge.LinkKey(fake))
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound, "the record goes, not only its row")
 }

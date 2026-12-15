@@ -154,6 +154,8 @@ type Suite struct {
 func NewSuite(t *testing.T, tb testing.TB, h Harness) *Suite {
 	t.Helper()
 	env := NewEnv(t)
+	// The suite's connection is the one Connect makes.
+	env.DropConn()
 	rec := NewRecorder(t, env)
 	db, cut := NewCutter(t, env)
 	deps := env.Deps
@@ -178,6 +180,15 @@ func (s *Suite) Connect(opts bridge.ConnectionOptions) {
 	}
 	s.Conn = conn
 	s.Conn = s.conn()
+}
+
+// Disconnect removes the connection under test and runs its teardown to
+// its end, so that the group can connect the source again.
+func (s *Suite) Disconnect() {
+	s.TB.Helper()
+	require.NoError(s.TB, s.Host.RemoveConnection(s.TB.Context(), s.Conn.ID))
+	require.NoError(s.TB, s.run(bridge.TeardownArgs{Connection: s.Conn.ID}))
+	s.Conn = bridge.Connection{}
 }
 
 func (s *Suite) conn() bridge.Connection {
@@ -751,6 +762,8 @@ func resumesFromAnyStop(s *Suite) {
 		step = max(1, (writes+maxCuts-1)/maxCuts)
 	}
 	for n := 1; n < writes; n += step {
+		// A group has one connection per source: the last run's goes first.
+		s.Disconnect()
 		mark := s.Rec.Mark()
 		s.Connect(bridge.ConnectionOptions{})
 		refused := s.Cut.Refused()

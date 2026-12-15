@@ -223,9 +223,10 @@ func TestStartAccountLinkErrors(t *testing.T) {
 	foreign, err := b.ts.Bridge.CreateConnection(t.Context(), syntax.DID(other),
 		bridgetest.SourceName, "Fake", nil, nil, bridge.ConnectionOptions{})
 	require.NoError(t, err)
-	disabled, err := b.ts.Bridge.CreateConnection(t.Context(), syntax.DID(b.group),
-		bridgetest.SourceName, "Fake", nil, nil, bridge.ConnectionOptions{})
-	require.NoError(t, err)
+	// A group has one connection per source: the bed's own, disabled.
+	disabled := b.conn
+	require.NoError(t, b.ts.DB.Model(&bridge.Connection{}).Where("id = ?", disabled.ID).
+		Update("enabled", false).Error)
 
 	for _, tc := range []struct {
 		name string
@@ -491,12 +492,25 @@ func TestListAccountLinksOwnOnly(t *testing.T) {
 	_, err := syntax.ParseDatetime(link.At)
 	require.NoError(t, err)
 
-	// With two connections of the source, which one is not said.
-	b.newConnection(bridgetest.SourceName)
+	// A group has one connection per source; a link of a source it has no
+	// connection to names none.
+	_, err = b.ts.Bridge.CreateConnection(ctx, syntax.DID(b.group), bridgetest.SourceName,
+		"Again", nil, nil, bridge.ConnectionOptions{})
+	require.ErrorIs(t, err, bridge.ErrConnectionExists)
+	require.NoError(t, b.ts.BridgeLinks.Put(ctx, bridge.Link{
+		Group: syntax.DID(b.group), Subject: alice, Method: bridge.MethodOAuth, At: time.Now(),
+		Principal: bridge.Principal{Kind: bridge.PrincipalAccount, Source: "slack", Value: "U9"},
+	}))
 	code, out = b.list()
 	require.Equal(t, http.StatusOK, code)
-	require.Len(t, out.Links, 1)
-	require.Empty(t, out.Links[0].Connection)
+	require.Len(t, out.Links, 2)
+	for _, l := range out.Links {
+		if l.Source == "slack" {
+			require.Empty(t, l.Connection)
+		} else {
+			require.Equal(t, string(b.conn.ID), l.Connection)
+		}
+	}
 }
 
 // A server without a bridge host serves none of the methods.

@@ -785,11 +785,44 @@ func (a TeardownArgs) work(ctx context.Context, h *Host) error {
 					return err
 				}
 			}
+			if err := h.deleteAccountLinks(ctx, r.conn); err != nil {
+				return err
+			}
 			return k.write(ctx, func(tx *gorm.DB) error {
 				return h.deps.Store.WithTx(tx).DeleteConnectionRows(ctx, r.conn.ID)
 			})
 		},
 	})
+}
+
+// deleteAccountLinks deletes the group's links of accounts at conn's source,
+// through the link store, so its index and observers follow. A group has
+// one connection per source ([Host.CreateConnection]), so none of conn's
+// source remains to use them once conn is torn down, and a later one starts
+// with none. A link is deleted only if it still names the member it named
+// when listed.
+func (h *Host) deleteAccountLinks(ctx context.Context, conn Connection) error {
+	if h.deps.Links == nil {
+		return nil
+	}
+	var rows []LinkRow
+	err := h.deps.DB.WithContext(ctx).
+		Where(`"group" = ? AND kind = ? AND source = ?`, conn.Group, PrincipalAccount, conn.Source).
+		Order("rkey").Find(&rows).Error
+	if err != nil {
+		return fmt.Errorf("list account links: %w", err)
+	}
+	for _, row := range rows {
+		if _, err := h.deps.Links.DeleteIfSubject(
+			ctx,
+			conn.Group,
+			row.Principal(),
+			row.DID,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // work inserts every pass that is due, for every connection whose jobs run,

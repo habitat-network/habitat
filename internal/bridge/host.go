@@ -65,6 +65,10 @@ var (
 	// ErrInvalidAccessMode is returned for an access mode that is not one of
 	// the AccessMode* constants.
 	ErrInvalidAccessMode = errors.New("invalid bridge access mode")
+	// ErrConnectionExists is returned for creating a connection of a group
+	// to a source it already has a connection to, one being removed
+	// included: a group has one connection per source.
+	ErrConnectionExists = errors.New("the group already has a connection to this source")
 )
 
 // Host runs connectors: it creates, enables, suspends and removes
@@ -145,7 +149,13 @@ type ConnectionOptions struct {
 
 // CreateConnection creates a disabled connection of group to source, with
 // creds encrypted at rest and config stored as JSON. [Host.Enable] enables
-// it once its checks pass.
+// it once its checks pass. A group has one connection per source: its
+// account links are the group's, by source, not the connection's. While an
+// earlier connection of group to source exists, one being removed until
+// its teardown has run included, it returns [ErrConnectionExists]. The
+// check and the insert are one transaction holding a lock on (group,
+// source). No unique index backs it: [Store.CreateConnection] is not bound
+// by it.
 func (h *Host) CreateConnection(
 	ctx context.Context,
 	group syntax.DID,
@@ -193,10 +203,44 @@ func (h *Host) CreateConnection(
 		}
 		conn.Config = datatypes.JSON(raw)
 	}
-	if err := h.deps.Store.CreateConnection(ctx, conn); err != nil {
+	err := h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockGroupSource(tx, group, source); err != nil {
+			return err
+		}
+		var ids []ConnectionID
+		err := tx.Model(&Connection{}).Where(`"group" = ? AND source = ?`, group, source).
+			Limit(1).Pluck("id", &ids).Error
+		if err != nil {
+			return fmt.Errorf("check connections: %w", err)
+		}
+		if len(ids) > 0 {
+			return fmt.Errorf("%w: %s", ErrConnectionExists, ids[0])
+		}
+		return h.deps.Store.WithTx(tx).CreateConnection(ctx, conn)
+	})
+	if err != nil {
 		return Connection{}, err
 	}
 	return conn, nil
+}
+
+// lockGroupSource serializes, until tx ends, the creation of group's
+// connections to source, so that two at once cannot both find none: an
+// advisory lock on Postgres; on SQLite, a write that reserves the one
+// writer before the check reads.
+func lockGroupSource(tx *gorm.DB, group syntax.DID, source string) error {
+	var err error
+	if tx.Name() == "postgres" {
+		err = tx.Exec(`SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))`,
+			"habitat:bridge:connection", group.String()+" "+source).Error
+	} else {
+		err = tx.Exec(`UPDATE bridge_connections SET source = source
+			WHERE "group" = ? AND source = ?`, group, source).Error
+	}
+	if err != nil {
+		return fmt.Errorf("lock connections of %s to %s: %w", group, source, err)
+	}
+	return nil
 }
 
 // Enable runs the connector's checks and enables the connection only if
