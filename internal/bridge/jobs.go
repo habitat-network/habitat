@@ -46,9 +46,13 @@ const (
 	hostDeadline    = 5 * time.Minute
 	timeoutGrace    = 5 * time.Minute
 
-	// sliceLength is how long one slice of a full crawl runs before the job
-	// goes to the back of bridge_backfill.
+	// sliceLength is how long one slice of a content pass (a full crawl, an
+	// incremental crawl, a prune) runs before the job goes to the back of its
+	// queue.
 	sliceLength = 10 * time.Minute
+	// accessCheckEvery is how often, at most, a content pass asks whether
+	// access work of its connection waits for its lock ([Kit.SliceDone]).
+	accessCheckEvery = 30 * time.Second
 	// lockFor is how far ahead the per-connection lock runs out; a running
 	// job pushes it out again every lockExtendEvery.
 	lockFor         = 5 * time.Minute
@@ -56,6 +60,10 @@ const (
 	// busySnooze is how long a job waits for its connection's lock, or for
 	// an access job of its connection to run first.
 	busySnooze = 30 * time.Second
+	// waitingWithin is how soon a job snoozed or retried must be due to count
+	// as waiting: a job that found the lock busy is scheduled busySnooze
+	// ahead, and the margin covers clocks that differ between processes.
+	waitingWithin = busySnooze + 10*time.Second
 	// fullRetryAfter is how long the schedule waits after a full crawl that
 	// ran to the end but was partial before it inserts another.
 	fullRetryAfter = time.Hour
@@ -63,7 +71,17 @@ const (
 
 	fullAttemptKey = kitStatePrefix + "full/attempted"
 	fullTallyKey   = kitStatePrefix + "full/tally"
+	pruneTallyKey  = kitStatePrefix + "prune/tally"
 )
+
+// accessKinds are the job kinds of a connection's access work: while one
+// waits for the connection's lock, a content pass ends its slice early
+// ([Kit.SliceDone]) and does not start a new one. Every kind that closes or
+// opens access (push events, targeted access syncs) belongs here.
+var accessKinds = []string{ //nolint:gochecknoglobals // a constant list
+	AccessArgs{}.Kind(),
+	IdentityArgs{}.Kind(),
+}
 
 // uniqueStates are the states in which a job blocks inserting another with
 // its key. completed is left out, unlike River's default: a pass that
@@ -252,10 +270,13 @@ type pass struct {
 	// supports reports whether the connector has the pass; a job of a
 	// connector without it completes as a no-op.
 	supports func(Connector) bool
-	// waitFor are job kinds that, while available or running for the same
-	// connection, make this job wait: access first, and a full crawl yields
-	// to an incremental one between slices.
+	// waitFor are job kinds that, while waiting or running for the same
+	// connection ([Host.jobWaiting]), make this job wait: access first, and
+	// a full crawl yields to an incremental one between slices.
 	waitFor []string
+	// sliced marks a content pass: its kit has a slice deadline, and its
+	// SliceDone turns true early when access work waits ([Kit.SliceDone]).
+	sliced bool
 	// teardown passes run on a removed connection, with no connector.
 	teardown bool
 	// access marks the kit of an access sync (see [Kit.Partial]).
@@ -305,12 +326,12 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 		}
 		spaceTypes = connector.SpaceTypes()
 	}
-	for _, kind := range p.waitFor {
-		pending, err := h.jobPending(ctx, kind, id)
+	if len(p.waitFor) > 0 {
+		waiting, err := h.jobWaiting(ctx, p.waitFor, id)
 		if err != nil {
 			return err
 		}
-		if pending {
+		if waiting {
 			return river.JobSnooze(busySnooze)
 		}
 	}
@@ -329,6 +350,12 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 	k.access = p.access
 	if p.access {
 		k.run.setCoverageRun(coveragePassAccess, newRunID())
+	}
+	if p.sliced {
+		k = k.WithSliceDeadline(time.Now().Add(h.sliceLength))
+		k.preemptWhen(func(ctx context.Context) (bool, error) {
+			return h.jobWaiting(ctx, accessKinds, id)
+		}, h.accessCheckEvery)
 	}
 	err = p.run(runCtx, &run{h: h, conn: conn, connector: connector, kit: k})
 	return h.outcome(ctx, fence, err)
@@ -386,19 +413,33 @@ func (h *Host) suspendAndCancel(
 	return river.JobCancel(cause)
 }
 
-// jobPending reports whether a job of kind for connection id is available or
-// running in River.
-func (h *Host) jobPending(ctx context.Context, kind string, id ConnectionID) (bool, error) {
+// jobWaiting reports whether a job of one of kinds for connection id waits to
+// run in River: it is available or running, or it is scheduled or retryable
+// and due within waitingWithin. A job that found the connection's lock busy
+// is scheduled busySnooze ahead, so a test of "due now" would almost never
+// see it. It reads one row, the earliest due, on SQLite and Postgres alike.
+func (h *Host) jobWaiting(ctx context.Context, kinds []string, id ConnectionID) (bool, error) {
 	params := river.NewJobListParams().
-		Kinds(kind).
-		States(rivertype.JobStateAvailable, rivertype.JobStateRunning).
+		Kinds(kinds...).
+		States(rivertype.JobStateAvailable, rivertype.JobStateRunning,
+			rivertype.JobStateScheduled, rivertype.JobStateRetryable).
 		Where("args ->> 'connection' = @connection", river.NamedArgs{"connection": string(id)}).
+		OrderBy(river.JobListOrderByScheduledAt, river.SortOrderAsc).
 		First(1)
 	res, err := h.queue.Client().JobList(ctx, params)
 	if err != nil {
-		return false, fmt.Errorf("list %s jobs: %w", kind, err)
+		return false, fmt.Errorf("list %v jobs: %w", kinds, err)
 	}
-	return len(res.Jobs) > 0, nil
+	if len(res.Jobs) == 0 {
+		return false, nil
+	}
+	job := res.Jobs[0]
+	switch job.State {
+	case rivertype.JobStateAvailable, rivertype.JobStateRunning:
+		return true, nil
+	default:
+		return job.ScheduledAt.Before(time.Now().Add(waitingWithin)), nil
+	}
 }
 
 // stamp updates the connection's row in a fenced transaction.
@@ -532,17 +573,29 @@ func (a IdentityArgs) work(ctx context.Context, h *Host) error {
 	})
 }
 
+// work runs one slice of the incremental crawl. The connector returned nil
+// after [Kit.SliceDone] told it the slice was over (the kit records that it
+// reported true): the slice ended, and the job snoozes for zero seconds to
+// run the next, which resumes from the cursor the connector saved. It
+// returned nil and was never told: the crawl finished, and last_crawl_at is
+// stamped.
 func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: contentDeadline,
 		supports: func(c Connector) bool { _, ok := c.(IncrementalCrawler); return ok },
-		waitFor:  []string{AccessArgs{}.Kind()},
+		waitFor:  accessKinds,
+		sliced:   true,
 		run: func(ctx context.Context, r *run) error {
 			crawler, _ := r.connector.(IncrementalCrawler)
 			err := crawler.CrawlChanges(ctx, r.kit)
 			expired := errors.Is(err, ErrCursorExpired)
 			if err != nil && !expired {
 				return err
+			}
+			if !expired && r.kit.sliceEnded() {
+				// The slice ended: the next resumes from the cursor the
+				// connector saved. Only the crawl's real end is stamped.
+				return river.JobSnooze(0)
 			}
 			// A crawl whose cursor expired hands over to a full crawl; it is
 			// stamped too, so the schedule does not run it again every tick.
@@ -576,6 +629,9 @@ func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 //     checkpoints are cleared, so the next attempt lists the source from the
 //     start in a new generation.
 //
+// SliceDone also turns true early when access work of the connection waits
+// ([Kit.SliceDone]); such a slice ends like one whose time is up.
+//
 // The invariant: a generation that sweeps was covered end to end by one
 // attempt that was not partial. Resuming happens only between the slices of
 // one attempt; a partial attempt is never resumed, since an item it skipped
@@ -594,10 +650,11 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: contentDeadline,
 		supports: func(c Connector) bool { _, ok := c.(FullCrawler); return ok },
-		waitFor:  []string{AccessArgs{}.Kind(), CrawlArgs{}.Kind()},
+		waitFor:  append(slices.Clone(accessKinds), CrawlArgs{}.Kind()),
+		sliced:   true,
 		run: func(ctx context.Context, r *run) (err error) {
 			crawler, _ := r.connector.(FullCrawler)
-			k := r.kit.WithSliceDeadline(time.Now().Add(h.sliceLength))
+			k := r.kit
 			gen, _, err := k.Items().BeginGeneration(ctx)
 			if err != nil {
 				return err
@@ -605,11 +662,11 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			// Every slice of the attempt reports under the generation's id, so
 			// the entries of earlier slices are the attempt's own at its end.
 			k.run.setCoverageRun(coveragePassFull, fullRunID(gen))
-			carried, err := r.readTally(ctx, gen)
+			carried, err := r.readTally(ctx, fullTallyKey, gen)
 			if err != nil {
 				return err
 			}
-			k.carry(carried)
+			k.carry(FullCrawlPass, carried)
 			// Until the slice has saved its tally or ended the attempt,
 			// every way out of it saves the tally: an error, a snooze or a
 			// panic would otherwise lose a MarkPartial, and a later clean
@@ -621,30 +678,15 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			// passed as whole.
 			tallied := false
 			defer func() {
-				if tallied {
-					return
-				}
-				saveErr := r.keepTally(ctx, k.stoppedTally())
-				switch {
-				case saveErr == nil:
-				case err == nil:
-					err = saveErr
-				case isSnooze(err):
-					// A tally that could not be saved replaces a snooze
-					// with an error, so River retries rather than running
-					// the next slice at once.
-					err = fmt.Errorf("%w; the slice snoozed with: %v", saveErr, err)
-				default:
-					// Wrapped, so outcome still sees a credentials or
-					// config error and suspends.
-					err = fmt.Errorf("%w; the slice stopped with: %w", saveErr, err)
+				if !tallied {
+					err = r.keepStoppedTally(ctx, fullTallyKey, err)
 				}
 			}()
 			if err := crawler.CrawlAll(ctx, k); err != nil {
 				return err
 			}
 			if k.sliceEnded() {
-				if err := r.saveTally(ctx, k.tally()); err != nil {
+				if err := r.saveTally(ctx, fullTallyKey, k.tally()); err != nil {
 					return err
 				}
 				tallied = true
@@ -724,30 +766,33 @@ func (r *run) endFullAttempt(ctx context.Context, at time.Time, whole bool) erro
 	})
 }
 
-// fullTally is what the ended slices of a full crawl touched and failed, and
-// whether the connector marked any of them partial.
-type fullTally struct {
+// sliceTally is what the ended slices of a sliced pass (a full crawl's
+// attempt, a prune) touched and failed, and whether the connector marked any
+// of them partial.
+type sliceTally struct {
+	// Generation is the item generation of a full crawl's attempt; zero for
+	// a prune.
 	Generation        int64
 	Touches, Failures int
 	Partial           bool `json:",omitempty"`
 }
 
-// readTally returns the tally of the crawl in generation gen; a tally of
-// another generation is a leftover, and counts nothing.
-func (r *run) readTally(ctx context.Context, gen int64) (fullTally, error) {
+// readTally returns the tally kept under key of the pass in generation gen;
+// a tally of another generation is a leftover, and counts nothing.
+func (r *run) readTally(ctx context.Context, key string, gen int64) (sliceTally, error) {
 	var rows []State
 	err := r.h.deps.DB.WithContext(ctx).
-		Where("connection = ? AND key = ?", r.conn.ID, fullTallyKey).Limit(1).Find(&rows).Error
+		Where("connection = ? AND key = ?", r.conn.ID, key).Limit(1).Find(&rows).Error
 	if err != nil {
-		return fullTally{}, fmt.Errorf("read full crawl tally: %w", err)
+		return sliceTally{}, fmt.Errorf("read tally %q: %w", key, err)
 	}
-	t := fullTally{Generation: gen}
+	t := sliceTally{Generation: gen}
 	if len(rows) == 0 {
 		return t, nil
 	}
-	var stored fullTally
+	var stored sliceTally
 	if err := json.Unmarshal(rows[0].Value, &stored); err != nil {
-		return fullTally{}, fmt.Errorf("decode full crawl tally: %w", err)
+		return sliceTally{}, fmt.Errorf("decode tally %q: %w", key, err)
 	}
 	if stored.Generation != gen {
 		return t, nil
@@ -762,40 +807,120 @@ func isSnooze(err error) bool {
 	return errors.As(err, &riverSnooze) || errors.As(err, &snooze)
 }
 
-// keepTally saves t when a slice stops, however it stops: by then the run's
-// context may be done, so it writes outside it, still fenced. A fenced write
-// is not an error here: the connection's new holder keeps its own tally.
-func (r *run) keepTally(ctx context.Context, t fullTally) error {
+// keepStoppedTally saves, under key, the tally of a slice that stopped short
+// ([Kit.stoppedTally]) without saving its tally or ending its pass, and
+// returns what the slice returns: err, or the save's failure with it. Until
+// the slice has saved its tally or ended the pass, every way out of it saves
+// the tally: an error, a snooze or a panic would otherwise lose a
+// MarkPartial, and a later clean slice would end the pass as whole.
+func (r *run) keepStoppedTally(ctx context.Context, key string, err error) error {
+	saveErr := r.keepTally(ctx, key, r.kit.stoppedTally())
+	switch {
+	case saveErr == nil:
+		return err
+	case err == nil:
+		return saveErr
+	case isSnooze(err):
+		// A tally that could not be saved replaces a snooze with an error,
+		// so River retries rather than running the next slice at once.
+		return fmt.Errorf("%w; the slice snoozed with: %v", saveErr, err)
+	default:
+		// Wrapped, so outcome still sees a credentials or config error and
+		// suspends.
+		return fmt.Errorf("%w; the slice stopped with: %w", saveErr, err)
+	}
+}
+
+// keepTally saves t under key when a slice stops, however it stops: by then
+// the run's context may be done, so it writes outside it, still fenced. A
+// fenced write is not an error here: the connection's new holder keeps its
+// own tally.
+func (r *run) keepTally(ctx context.Context, key string, t sliceTally) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := r.saveTally(ctx, t); err != nil && !errors.Is(err, ErrFenced) {
-		return fmt.Errorf("save full crawl tally: %w", err)
+	if err := r.saveTally(ctx, key, t); err != nil && !errors.Is(err, ErrFenced) {
+		return fmt.Errorf("save tally %q: %w", key, err)
 	}
 	return nil
 }
 
-func (r *run) saveTally(ctx context.Context, t fullTally) error {
+func (r *run) saveTally(ctx context.Context, key string, t sliceTally) error {
 	raw, err := json.Marshal(t)
 	if err != nil {
 		return err
 	}
 	return r.kit.write(ctx, func(tx *gorm.DB) error {
-		return putState(tx, r.conn.ID, fullTallyKey, raw)
+		return putState(tx, r.conn.ID, key, raw)
 	})
 }
 
+// work runs one slice of the prune. The ends of a run are told apart as for
+// [CrawlArgs]: nil after [Kit.SliceDone] reported true ends the slice, and
+// the job snoozes for zero seconds to run the next, which resumes from the
+// connector's [PrunePass] checkpoints; nil otherwise ends the prune, which
+// clears those checkpoints and stamps last_prune_at in one fenced write.
+//
+// A prune deletes only what it observed gone, so it is safe to resume. Like
+// a full crawl's attempt, it keeps a tally across its slices in
+// bridge_state, so [Kit.Partial] answers for the whole prune: each slice
+// that stops adds its failures and mark, and its touches up to its last
+// [PrunePass] checkpoint.
 func (a PruneArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
 		deadline: contentDeadline,
 		supports: func(c Connector) bool { _, ok := c.(Pruner); return ok },
-		waitFor:  []string{AccessArgs{}.Kind()},
-		run: func(ctx context.Context, r *run) error {
+		waitFor:  accessKinds,
+		sliced:   true,
+		run: func(ctx context.Context, r *run) (err error) {
 			pruner, _ := r.connector.(Pruner)
-			if err := pruner.Prune(ctx, r.kit); err != nil {
+			k := r.kit
+			carried, err := r.readTally(ctx, pruneTallyKey, 0)
+			if err != nil {
 				return err
 			}
-			return r.stamp(ctx, map[string]any{"last_prune_at": h.now().UTC()})
+			k.carry(PrunePass, carried)
+			tallied := false
+			defer func() {
+				if !tallied {
+					err = r.keepStoppedTally(ctx, pruneTallyKey, err)
+				}
+			}()
+			if err := pruner.Prune(ctx, k); err != nil {
+				return err
+			}
+			if k.sliceEnded() {
+				if err := r.saveTally(ctx, pruneTallyKey, k.tally()); err != nil {
+					return err
+				}
+				tallied = true
+				return river.JobSnooze(0)
+			}
+			err = r.endPrune(ctx, h.now().UTC())
+			tallied = err == nil
+			return err
 		},
+	})
+}
+
+// endPrune ends a prune that ran to its end: it drops the prune's tally and
+// its [PrunePass] checkpoints, so the next prune starts from the beginning
+// and counts afresh, and stamps last_prune_at, in one fenced transaction.
+func (r *run) endPrune(ctx context.Context, at time.Time) error {
+	cp, err := checkpointKey(PrunePass, "")
+	if err != nil {
+		return err
+	}
+	return r.kit.write(ctx, func(tx *gorm.DB) error {
+		if err := deleteCheckpoints(tx, r.conn.ID, cp); err != nil {
+			return err
+		}
+		err := tx.Where("connection = ? AND key = ?", r.conn.ID, pruneTallyKey).
+			Delete(&State{}).Error
+		if err != nil {
+			return err
+		}
+		return tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
+			Update("last_prune_at", at).Error
 	})
 }
 

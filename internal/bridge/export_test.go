@@ -18,6 +18,12 @@ func WithLockTiming(lockFor, extendEvery time.Duration) HostOption {
 	}
 }
 
+// WithAccessCheckEvery sets how often, at most, a content pass's run asks
+// whether access work of its connection waits for its lock.
+func WithAccessCheckEvery(d time.Duration) HostOption {
+	return func(h *Host) { h.accessCheckEvery = d }
+}
+
 // WithLimiterSleep sets how the host's limiters wait, so tests can wait on
 // the host's clock.
 func WithLimiterSleep(sleep func(ctx context.Context, d time.Duration) error) HostOption {
@@ -97,4 +103,10 @@ func WithConfirmHooks(checked, held func()) HostOption {
 // group's account links of its source and deleting them.
 func WithTeardownListedHook(listed func()) HostOption {
 	return func(h *Host) { h.teardownListed = listed }
+}
+
+// PreemptWhen makes the run's SliceDone ask waiting, at most every every,
+// whether access work waits, as the host does for a content pass.
+func (k *Kit) PreemptWhen(waiting func(ctx context.Context) (bool, error), every time.Duration) {
+	k.preemptWhen(waiting, every)
 }

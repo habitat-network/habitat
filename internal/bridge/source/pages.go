@@ -71,11 +71,14 @@ func (p Page[T]) Cursor() PageCursor {
 // Token is also empty. It is true only when the source answered a page
 // without a next token; a loop, the page cap or a failed fetch never produce
 // it, because a list wrongly marked complete is what the sweep deletes. A
-// full crawl slice that ends mid-list saves the cursor of the page it stopped
-// before and returns; the host resumes it, and the connector starts EachPage
-// from the saved Token. The host counts touches up to the last
-// [bridge.FullCrawlPass] checkpoint, so save one after each page rather than
-// only at the end of the list. If a source's tokens expire, the connector
+// slice of a content pass (a full crawl, an incremental crawl, a prune) that
+// ends mid-list, because the kit's SliceDone returned true, saves the cursor
+// of the page it stopped before and returns nil; the host runs the next
+// slice, and the connector starts EachPage from the saved Token. Save the
+// cursor after each page rather than only at the end of the list: the host
+// counts a full crawl's touches up to the last [bridge.FullCrawlPass]
+// checkpoint, and SliceDone ends a slice early for waiting access work only
+// once the run has saved one. Ask SliceDone after saving, between pages. If a source's tokens expire, the connector
 // must restart the list when the first fetch of a resumed cursor fails with
 // the source's "expired cursor" answer; this package cannot tell.
 //
@@ -85,8 +88,8 @@ func (p Page[T]) Cursor() PageCursor {
 // [ErrTooManyPages]. (The seen-set that catches loops is per call and is not
 // saved.)
 //
-// An early return from a full crawl is safe only if the connector marked its
-// slice with the kit's SliceDone (which returned true); see the package doc.
+// An early nil return from a content pass is safe only if the kit's
+// SliceDone returned true; see the package doc.
 type PageCursor struct {
 	Token string `json:"token"`
 	Done  bool   `json:"done"`
@@ -175,10 +178,12 @@ func EachPage[T any](
 }
 
 // Pages yields every item of a list, page after page. It stops on the first
-// error, yielding it once. It is for lists that fit in one slice, or passes
-// that tolerate re-reading from the start: it cannot be resumed. A sliced
-// full crawl must use [EachPage] and save the cursor after each page. Loops
-// and runaway lists end as for [EachPage].
+// error, yielding it once. It cannot be resumed, so it is for lists read
+// outside content passes (an access sync, Validate) or small enough to read
+// again from the start in every slice. Content passes run in slices that may
+// end at any page once the run has saved progress, so a long list in one
+// must use [EachPage] and save the cursor after each page. Loops and runaway
+// lists end as for [EachPage].
 func Pages[T any](
 	ctx context.Context,
 	first string,

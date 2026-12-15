@@ -264,6 +264,7 @@ type Cutter struct {
 	left    int
 	begun   int
 	refused int
+	onBegin func()
 }
 
 // NewCutter returns a database handle for a host's Deps over env's database,
@@ -281,6 +282,11 @@ func NewCutter(t *testing.T, env *Env) (*gorm.DB, *Cutter) {
 // BeginTx implements gorm.TxBeginner.
 func (c *Cutter) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
 	c.mu.Lock()
+	if hook := c.onBegin; hook != nil {
+		c.mu.Unlock()
+		hook()
+		c.mu.Lock()
+	}
 	c.begun++
 	if c.armed {
 		if c.left == 0 {
@@ -292,6 +298,15 @@ func (c *Cutter) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, err
 	}
 	c.mu.Unlock()
 	return c.DB.BeginTx(ctx, opts)
+}
+
+// OnBegin sets what runs before each transaction begins, as when other
+// work arrives while a run writes; nil sets nothing. It must not write
+// through the cutter's handle.
+func (c *Cutter) OnBegin(hook func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onBegin = hook
 }
 
 // Arm lets n more transactions begin, and fails every one after.

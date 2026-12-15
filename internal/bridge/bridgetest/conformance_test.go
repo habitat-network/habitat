@@ -27,6 +27,12 @@ func newFlawedHarness(f flaw) *fakeHarness {
 	return &fakeHarness{src: src, connector: &fakeConnector{src: src, flaw: f}}
 }
 
+// newIncrementalHarness drives the fake connector with an incremental crawl.
+func newIncrementalHarness() *fakeHarness {
+	src := NewSource()
+	return &fakeHarness{src: src, connector: incrementalConnector{&fakeConnector{src: src}}}
+}
+
 func (h *fakeHarness) Connector() bridge.Connector  { return h.connector }
 func (h *fakeHarness) SpaceFor(scope string) string { return scope }
 func (h *fakeHarness) ItemFor(item string) string   { return item }
@@ -66,6 +72,21 @@ func (h *fakeHarness) CutRunsShort(short bool) {
 
 func TestFakeConnectorConforms(t *testing.T) {
 	RunConformance(t, newFakeHarness)
+}
+
+// TestIncrementalFakeConnectorSlices runs the subtests about content passes
+// that stop and resume against the fake connector with an incremental crawl,
+// which the reference fake lacks: ResumesFromAnyStop then cuts the
+// incremental crawl too.
+func TestIncrementalFakeConnectorSlices(t *testing.T) {
+	for _, st := range Subtests() {
+		if st.Name != "ResumesFromAnyStop" && st.Name != "AccessNotStarvedByContent" {
+			continue
+		}
+		t.Run(st.Name, func(t *testing.T) {
+			st.Run(NewSuite(t, t, newIncrementalHarness()))
+		})
+	}
 }
 
 // recordingTB is a testing.TB whose failures are recorded instead of
@@ -173,6 +194,8 @@ func TestConformanceCatchesBadConnectors(t *testing.T) {
 			"LinkGrantsWithoutSync", "grants without waiting for a sync"},
 		{"ignores identity changes, mixed case", flawIgnoreIdentity,
 			"MixedCaseLinkGrantsWithoutSync", "whatever the case"},
+		{"prunes to the end while access waits", flawPruneIgnoresSliceDone,
+			"AccessNotStarvedByContent", "ran to its end while an access sync waited"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := slices.IndexFunc(

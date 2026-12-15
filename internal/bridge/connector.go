@@ -65,14 +65,51 @@ type Connector interface {
 	SettingsSchema() json.RawMessage
 }
 
-// FullCrawler writes everything the connection can see. A crawl runs in
-// slices: when [Kit.SliceDone] reports true it saves its checkpoint and
-// returns nil, and the next slice resumes from there.
+// Content passes ([FullCrawler.CrawlAll], [IncrementalCrawler.CrawlChanges]
+// and [Pruner.Prune]) run in slices, each one job run, so that access work
+// of the same connection, which waits for the same lock, never waits more
+// than one slice behind them. A content pass must:
+//
+//   - Save its place after each unit of work (an item, a page, a window
+//     slice, a scope) with [KitState.SetCheckpoint], or [KitState.Set] for
+//     a cursor, and start from the saved place.
+//   - Ask [Kit.SliceDone] between units, after saving, and when it reports
+//     true return nil at once, doing nothing more. The next slice resumes
+//     from the saved place.
+//   - Return an error for any other early end (a page cap, a slice cap, a
+//     loop, a failed fetch): never nil.
+//
+// How the host tells the ends of a run apart: nil from a run in which
+// SliceDone reported true (the kit records it, and it stays true for the
+// rest of the run) means the slice ended; the host runs the next slice at
+// once and stamps nothing. Nil from a run in which it never did means the
+// pass finished: a full crawl sweeps what its attempt did not touch, an
+// incremental crawl stamps last_crawl_at, and a prune clears its
+// [PrunePass] checkpoints and stamps last_prune_at. So a pass that ignores a
+// true SliceDone and finishes anyway is taken as stopped and runs again,
+// and one that stops early without being told and returns nil is taken as
+// finished: in a full crawl, everything it did not reach is swept.
+//
+// SliceDone reports true when the slice's time is up (ten minutes), or
+// early, when an access sync or identity job of the connection waits, once
+// the run has saved a checkpoint or state value: each slice keeps some
+// progress, however often access work arrives.
+//
+// Checkpoint passes: a full crawl keeps its place in [FullCrawlPass], which
+// the host clears when an attempt ends; a prune in [PrunePass], which the
+// host clears when the prune ends; an incremental crawl in a pass of its own
+// (or a state key), which the host never clears: it is the connector's
+// cursor between crawls too.
+//
+// FullCrawler is the content pass that writes everything the connection can
+// see. It keeps its place in [FullCrawlPass].
 type FullCrawler interface {
 	CrawlAll(ctx context.Context, k *Kit) error
 }
 
 // IncrementalCrawler writes what changed since the connector's own cursor.
+// It is a content pass, run in slices (see [FullCrawler]): it saves its
+// cursor as it goes, so a slice that ends resumes where it stopped.
 type IncrementalCrawler interface {
 	CrawlChanges(ctx context.Context, k *Kit) error
 }
@@ -89,7 +126,11 @@ type AccessSyncer interface {
 	SyncAccess(ctx context.Context, k *Kit) error
 }
 
-// Pruner deletes what is gone from the source and moves what moved.
+// Pruner deletes what is gone from the source and moves what moved. It is a
+// content pass, run in slices (see [FullCrawler]): it keeps its place in
+// [PrunePass], and deletes only what it observed gone, so a resumed prune
+// never deletes what an earlier slice could not see. [Kit.Partial] answers
+// for the whole prune, its earlier slices included.
 type Pruner interface {
 	Prune(ctx context.Context, k *Kit) error
 }

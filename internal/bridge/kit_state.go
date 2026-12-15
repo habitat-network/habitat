@@ -24,12 +24,19 @@ const (
 	// partial: more than a tenth of the items touched, of at least 20.
 	partialMinTouches = 20
 	failPersistWait   = 10 * time.Second
+	// waitCheckWait bounds how long [Kit.SliceDone] waits for the job queue
+	// to say whether access work is waiting.
+	waitCheckWait = 5 * time.Second
 
 	checkpointPrefix = "cp/"
 	// FullCrawlPass is the checkpoint pass in which a full crawl keeps its
 	// place between slices. The host clears it whenever a crawl ends, whole
 	// or partial, so the next crawl begins from the start.
 	FullCrawlPass = "full"
+	// PrunePass is the checkpoint pass in which a prune keeps its place
+	// between slices. The host clears it when a prune ends, so the next
+	// prune begins from the start.
+	PrunePass = "prune"
 	// kitStatePrefix is for the kit's own keys in bridge_state.
 	kitStatePrefix = "kit/"
 )
@@ -55,17 +62,29 @@ type runState struct {
 	credMu   sync.Mutex
 	touches  int
 	failures []Failure
-	// checkpointTouches is touches when the run last saved a
-	// [FullCrawlPass] checkpoint: a retry resumes past them.
+	// tallyPass is the checkpoint pass of a sliced pass that keeps a tally
+	// across slices ([FullCrawlPass] in a full crawl, [PrunePass] in a
+	// prune), and checkpointTouches is touches when the run last saved a
+	// checkpoint of it: a retry resumes past them.
+	tallyPass         string
 	checkpointTouches int
 	// sliceEnded is set once SliceDone has reported true: the connector was
 	// told its slice is over, so a nil return means "stopped", not "done".
 	sliceEnded bool
+	// saved is set once the run has stored a state value or a checkpoint:
+	// it has progress a later slice resumes from (see [Kit.SliceDone]).
+	saved bool
+	// waiting, when set, reports whether access work of the connection is
+	// waiting for its lock; SliceDone asks it at most every waitCheckEvery,
+	// the last time at waitCheckedAt.
+	waiting        func(ctx context.Context) (bool, error)
+	waitCheckEvery time.Duration
+	waitCheckedAt  time.Time
 	// marked is set by MarkPartial.
 	marked bool
-	// carried is what the earlier slices of a full crawl's generation
-	// counted: the worker sets it from the tally it keeps in bridge_state.
-	carried fullTally
+	// carried is what the earlier slices of a sliced pass counted: the
+	// worker sets it from the tally it keeps in bridge_state.
+	carried sliceTally
 	// coveragePass and coverageID say who the run's [Kit.Unreachable] entries
 	// are reported by; see [runState.coverageRun].
 	coveragePass, coverageID string
@@ -120,19 +139,20 @@ func (s *KitState) SetCheckpoint(ctx context.Context, pass, scope string, value 
 	if err := s.set(ctx, key, value); err != nil {
 		return err
 	}
-	if pass == FullCrawlPass {
-		k := s.k
-		k.run.mu.Lock()
+	k := s.k
+	k.run.mu.Lock()
+	if pass == k.run.tallyPass {
 		k.run.checkpointTouches = k.run.touches
-		k.run.mu.Unlock()
 	}
+	k.run.mu.Unlock()
 	return nil
 }
 
 // ClearCheckpoints deletes every checkpoint of pass, in one statement however
-// many scopes there are. For [FullCrawlPass] the run then has no checkpoint
-// to resume past: a retry starts over and touches again what this run
-// touched, so none of those touches is kept if the slice stops.
+// many scopes there are. For [FullCrawlPass] in a full crawl, and
+// [PrunePass] in a prune, the run then has no checkpoint to resume past: a
+// retry starts over and touches again what this run touched, so none of
+// those touches is kept if the slice stops.
 func (s *KitState) ClearCheckpoints(ctx context.Context, pass string) error {
 	key, err := checkpointKey(pass, "")
 	if err != nil {
@@ -144,12 +164,12 @@ func (s *KitState) ClearCheckpoints(ctx context.Context, pass string) error {
 	if err != nil {
 		return err
 	}
-	if pass == FullCrawlPass {
-		k := s.k
-		k.run.mu.Lock()
+	k := s.k
+	k.run.mu.Lock()
+	if pass == k.run.tallyPass {
 		k.run.checkpointTouches = 0
-		k.run.mu.Unlock()
 	}
+	k.run.mu.Unlock()
 	return nil
 }
 
@@ -189,7 +209,14 @@ func (s *KitState) set(ctx context.Context, key string, value any) error {
 	if err != nil {
 		return fmt.Errorf("encode state %q: %w", key, err)
 	}
-	return s.k.write(ctx, func(tx *gorm.DB) error { return putState(tx, s.k.conn.ID, key, raw) })
+	err = s.k.write(ctx, func(tx *gorm.DB) error { return putState(tx, s.k.conn.ID, key, raw) })
+	if err != nil {
+		return err
+	}
+	s.k.run.mu.Lock()
+	s.k.run.saved = true
+	s.k.run.mu.Unlock()
+	return nil
 }
 
 func putState(tx *gorm.DB, conn ConnectionID, key string, raw []byte) error {
@@ -304,8 +331,9 @@ func (k *Kit) Failures() []Failure {
 // [FullCrawlPass] checkpoints, so the next crawl lists the source again from
 // the start in a new generation: a generation sweeps only after one attempt
 // covered it end to end, and resuming happens only between the slices of
-// one attempt. MarkPartial writes nothing itself; a full crawl's worker
-// keeps the mark with the attempt's tally when the slice stops, whether it
+// one attempt. In a prune it holds for the prune's later slices too.
+// MarkPartial writes nothing itself; the worker of a full crawl or a prune
+// keeps the mark with the pass's tally when the slice stops, whether it
 // ends, fails or snoozes.
 func (k *Kit) MarkPartial() {
 	k.run.mu.Lock()
@@ -317,7 +345,8 @@ func (k *Kit) MarkPartial() {
 // passed, the connector called [Kit.MarkPartial], or more than a tenth of the
 // items it touched failed, once it has touched 20. An access sync touches no
 // items, so in one any failure makes it partial. In a full crawl the marks,
-// touches and failures of the attempt's earlier slices count too.
+// touches and failures of the attempt's earlier slices count too, and in a
+// prune those of the prune's earlier slices.
 func (k *Kit) Partial() bool {
 	if k.deadlinePassed() {
 		return true
@@ -335,8 +364,8 @@ func (k *Kit) deadlinePassed() bool {
 }
 
 // tally returns what this run counted, added to what it carried over from
-// the earlier slices of its generation.
-func (k *Kit) tally() fullTally {
+// the earlier slices of its pass.
+func (k *Kit) tally() sliceTally {
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()
 	t := k.run.carried
@@ -346,14 +375,15 @@ func (k *Kit) tally() fullTally {
 	return t
 }
 
-// stoppedTally returns what a full crawl's slice that stopped short keeps:
-// its touches up to the last [FullCrawlPass] checkpoint it saved, which no
-// retry touches again, and not those after it, which the retry, resuming
-// from that checkpoint, touches again: counted on every try they would
-// dilute the failures. It keeps every failure and its mark. A failure after
-// the checkpoint is met again by the retry and counted twice, which only
-// makes the attempt more partial, never less.
-func (k *Kit) stoppedTally() fullTally {
+// stoppedTally returns what a sliced pass's slice that stopped short keeps:
+// its touches up to the last checkpoint of the run's tally pass it saved
+// ([FullCrawlPass] or [PrunePass]), which no retry touches again, and not
+// those after it, which the retry, resuming from that checkpoint, touches
+// again: counted on every try they would dilute the failures. It keeps every
+// failure and its mark. A failure after the checkpoint is met again by the
+// retry and counted twice, which only makes the pass more partial, never
+// less.
+func (k *Kit) stoppedTally() sliceTally {
 	t := k.tally()
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()
@@ -361,10 +391,13 @@ func (k *Kit) stoppedTally() fullTally {
 	return t
 }
 
-// carry sets what the earlier slices of a full crawl's generation counted.
-func (k *Kit) carry(t fullTally) {
+// carry sets what the earlier slices of a sliced pass counted, and the
+// checkpoint pass whose saves say how far the run's touches count if its
+// slice stops short.
+func (k *Kit) carry(tallyPass string, t sliceTally) {
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()
+	k.run.tallyPass = tallyPass
 	k.run.carried = t
 }
 
@@ -374,23 +407,73 @@ func failedTooMany(touches, failures int) bool {
 }
 
 // WithSliceDeadline returns a kit for the same run whose [Kit.SliceDone] turns
-// true at t: a full crawl runs in slices over several jobs.
+// true at t: content passes run in slices over several jobs.
 func (k *Kit) WithSliceDeadline(t time.Time) *Kit {
 	c := *k
 	c.sliceDeadline = t
 	return &c
 }
 
-// SliceDone reports that a full crawl's slice time is up: the connector saves
-// its checkpoint and returns nil. A slice that ends is not a partial run.
+// preemptWhen makes the run's [Kit.SliceDone] ask waiting, at most every
+// every, whether access work of the connection waits for its lock.
+func (k *Kit) preemptWhen(waiting func(ctx context.Context) (bool, error), every time.Duration) {
+	k.run.mu.Lock()
+	defer k.run.mu.Unlock()
+	k.run.waiting = waiting
+	k.run.waitCheckEvery = every
+}
+
+// SliceDone reports that the slice of a content pass (a full crawl, an
+// incremental crawl or a prune) is over: the connector saves its checkpoint
+// or cursor and returns nil, and the host runs the next slice, which resumes
+// from there. A slice that ends is not a partial run. A kit with no slice
+// deadline (an access sync's, an identity job's) never reports it.
+//
+// It turns true when the slice's time is up ([WithSliceLength], ten minutes
+// by default), or early, when an access sync or identity job of the same
+// connection waits for the lock the pass holds, so access never waits more
+// than one slice, or one item, behind content. It turns true early only once
+// the run has saved a checkpoint or a state value: a slice that yields keeps
+// some progress, so content still moves while access work keeps arriving.
+// The host asks the job queue at most every 30 seconds of a run; a failed
+// question counts as nobody waiting. Once true, it stays true for the run.
 func (k *Kit) SliceDone() bool {
-	done := !k.sliceDeadline.IsZero() && !time.Now().Before(k.sliceDeadline)
-	if done {
-		k.run.mu.Lock()
-		k.run.sliceEnded = true
-		k.run.mu.Unlock()
+	if k.sliceDeadline.IsZero() {
+		return false
 	}
-	return done
+	run := k.run
+	run.mu.Lock()
+	if run.sliceEnded || !time.Now().Before(k.sliceDeadline) {
+		run.sliceEnded = true
+		run.mu.Unlock()
+		return true
+	}
+	now := time.Now()
+	ask := run.waiting != nil && run.saved &&
+		(run.waitCheckedAt.IsZero() || now.Sub(run.waitCheckedAt) >= run.waitCheckEvery)
+	if !ask {
+		run.mu.Unlock()
+		return false
+	}
+	run.waitCheckedAt = now
+	waiting := run.waiting
+	run.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitCheckWait)
+	defer cancel()
+	yes, err := waiting(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "bridge: checking for waiting access jobs", "connection",
+			k.conn.ID, "err", err)
+		return false
+	}
+	if !yes {
+		return false
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.sliceEnded = true
+	return true
 }
 
 // sliceEnded reports whether SliceDone has told the connector its slice is

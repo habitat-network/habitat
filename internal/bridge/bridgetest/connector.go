@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -28,6 +29,12 @@ const (
 	// fullPass names the full crawl's checkpoint: the host's, which it
 	// clears whenever a crawl ends, so a partial crawl is never resumed.
 	fullPass = bridge.FullCrawlPass
+	// prunePass names the prune's checkpoint: the host's, which it clears
+	// when a prune ends.
+	prunePass = bridge.PrunePass
+	// changesPass names the incremental crawl's checkpoint, which the crawl
+	// clears itself when it ends.
+	changesPass = "changes"
 	// State keys of the fake connector.
 	roleKey = "role"
 	// retryAfter is how long a run that lost too many reads waits.
@@ -58,6 +65,9 @@ const (
 	// flawAccessAlwaysWhole does not mark an access sync partial when it
 	// could not read a room's permissions: the host counts it as fresh.
 	flawAccessAlwaysWhole
+	// flawPruneIgnoresSliceDone prunes to the end however often
+	// [bridge.Kit.SliceDone] reports true: access work waits behind it.
+	flawPruneIgnoresSliceDone
 )
 
 // fakeConnector is the reference connector over a [Source]. It uses only the
@@ -80,7 +90,8 @@ type fakeConnector struct {
 // readable by nobody. The declared mode has no behaviour yet and mirrors.
 //
 // It has an access sync, a full crawl (and no incremental one: every sync is
-// a full crawl), a prune, an identity watcher and an account linker, which
+// a full crawl), a prune that runs in slices, an identity watcher and an
+// account linker, which
 // signs members in through the source's [OAuthServer] ([Source.SetOAuth]).
 // Every pass that writes grants applies all removals before any addition,
 // and a pass that lost more than a tenth of its reads applies removals only
@@ -224,7 +235,11 @@ func (c *fakeConnector) CrawlAll(ctx context.Context, k *bridge.Kit) error {
 }
 
 // Prune implements [bridge.Pruner]: it deletes the space of every room the
-// source no longer has. Rooms it cannot read are left alone.
+// source no longer has, in key order, saving the key of each space it
+// deleted as its checkpoint and returning when [bridge.Kit.SliceDone] says
+// its slice is over; the next slice resumes after the checkpoint. Rooms it
+// cannot read are left alone. The host clears the checkpoint when the prune
+// ends.
 func (c *fakeConnector) Prune(ctx context.Context, k *bridge.Kit) error {
 	reads := &readTally{}
 	rooms, err := c.src.Rooms()
@@ -242,14 +257,74 @@ func (c *fakeConnector) Prune(ctx context.Context, k *bridge.Kit) error {
 	if err != nil {
 		return err
 	}
+	slices.SortFunc(ledger, func(a, b bridge.Space) int { return strings.Compare(a.Key, b.Key) })
+	var after string
+	if _, err := k.State().Checkpoint(ctx, prunePass, "", &after); err != nil {
+		return err
+	}
 	for _, sp := range ledger {
-		if listed[sp.Key] {
+		if listed[sp.Key] || (after != "" && sp.Key <= after) {
 			continue
 		}
 		if err := k.Spaces().Delete(ctx, sp.Space); err != nil {
 			return err
 		}
+		if err := k.State().SetCheckpoint(ctx, prunePass, "", sp.Key); err != nil {
+			return err
+		}
+		if k.SliceDone() && c.flaw != flawPruneIgnoresSliceDone {
+			return nil
+		}
 	}
+	return nil
+}
+
+// incrementalConnector is the fake connector with an incremental crawl.
+type incrementalConnector struct{ *fakeConnector }
+
+// CrawlChanges implements [bridge.IncrementalCrawler]. The fake source keeps
+// no change log, so it reads every room that has a space again, writing
+// what it finds and deleting nothing, one room per checkpoint, and returns
+// when [bridge.Kit.SliceDone] says its slice is over; the next slice
+// resumes after the checkpoint. It clears its checkpoint when it ends.
+func (c incrementalConnector) CrawlChanges(ctx context.Context, k *bridge.Kit) error {
+	reads := &readTally{}
+	rooms, err := c.src.Rooms()
+	if cerr := reads.count(err); cerr != nil {
+		return cerr
+	}
+	if err != nil {
+		return reads.outcome()
+	}
+	slices.SortFunc(rooms, func(a, b Room) int { return strings.Compare(a.ID, b.ID) })
+	var after string
+	if _, err := k.State().Checkpoint(ctx, changesPass, "", &after); err != nil {
+		return err
+	}
+	for _, room := range rooms {
+		if after != "" && room.ID <= after {
+			continue
+		}
+		space, ok, err := k.Spaces().Get(ctx, room.ID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			if err := c.crawlRoom(ctx, k, space, room.ID, 0, reads); err != nil {
+				return err
+			}
+		}
+		if err := k.State().SetCheckpoint(ctx, changesPass, "", room.ID); err != nil {
+			return err
+		}
+		if k.SliceDone() {
+			return nil
+		}
+	}
+	if err := k.State().ClearCheckpoints(ctx, changesPass); err != nil {
+		return err
+	}
+	reads.markPartial(k)
 	return nil
 }
 

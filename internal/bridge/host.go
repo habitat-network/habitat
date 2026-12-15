@@ -81,8 +81,11 @@ type Host struct {
 
 	now         func() time.Time
 	sliceLength time.Duration
-	lockFor     time.Duration
-	extendEvery time.Duration
+	// accessCheckEvery is how often, at most, a content pass's run asks
+	// whether access work waits for its lock (see [Kit.SliceDone]).
+	accessCheckEvery time.Duration
+	lockFor          time.Duration
+	extendEvery      time.Duration
 	// reconcileSpaces and reconcileRemovals bound one watchdog tick's tuple
 	// reconciliation per connection: see [Host.reconcileTuples].
 	reconcileSpaces, reconcileRemovals int
@@ -124,8 +127,8 @@ func WithClock(now func() time.Time) HostOption {
 	return func(h *Host) { h.now = now }
 }
 
-// WithSliceLength sets how long one slice of a full crawl runs. The default
-// is ten minutes.
+// WithSliceLength sets how long one slice of a content pass (a full crawl, an
+// incremental crawl, a prune) runs. The default is ten minutes.
 func WithSliceLength(d time.Duration) HostOption {
 	return func(h *Host) { h.sliceLength = d }
 }
@@ -135,13 +138,14 @@ func WithSliceLength(d time.Duration) HostOption {
 // queue with [QueueOptions].
 func NewHost(deps Deps, registry *Registry, queue *jobs.Queue, opts ...HostOption) *Host {
 	h := &Host{
-		deps:        deps,
-		registry:    registry,
-		queue:       queue,
-		now:         time.Now,
-		sliceLength: sliceLength,
-		lockFor:     lockFor,
-		extendEvery: lockExtendEvery,
+		deps:             deps,
+		registry:         registry,
+		queue:            queue,
+		now:              time.Now,
+		sliceLength:      sliceLength,
+		accessCheckEvery: accessCheckEvery,
+		lockFor:          lockFor,
+		extendEvery:      lockExtendEvery,
 
 		reconcileSpaces:   reconcileSpaces,
 		reconcileRemovals: reconcileRemovals,
