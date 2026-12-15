@@ -299,6 +299,41 @@ func (s *Store) setGroupSpacePolicy(
 	})
 }
 
+// ReplaceBridgeSpacePolicy replaces the policy of a bridged space (a type
+// under [habitat_syntax.BridgeSpaceTypePrefix]) with policy, whatever kind
+// either is; any other space is [ErrUnsupportedPolicy]. A group policy is
+// stored unlisted, since bridged spaces stay off the group's space index, and
+// published as [SetGroupSpacePolicy] does. Any other policy is only saved:
+// publishing it, and unpublishing the policy it replaces, is the policy
+// hooks' work (spacepolicy.Lifecycle.ReplaceBridgeKind).
+//
+// It is a trusted primitive for the bridge host, which has already revoked
+// what the old kind granted; it neither revokes nor runs hooks. Pass a
+// transaction-bound store to include it in a larger operation.
+func ReplaceBridgeSpacePolicy(
+	ctx context.Context,
+	store *Store,
+	uri habitat_syntax.SpaceURI,
+	policy Policy,
+) error {
+	if !habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) {
+		return fmt.Errorf("%w: %s is not a bridged space", ErrUnsupportedPolicy, uri)
+	}
+	if policy.Type == PolicyAtgrp {
+		policy.Unlisted = true
+		return store.setGroupSpacePolicy(ctx, uri, policy)
+	}
+	raw, err := encodeSpacePolicy(policy)
+	if err != nil {
+		return err
+	}
+	canonical, err := ParsePolicy(raw)
+	if err != nil {
+		return err
+	}
+	return store.saveSpacePolicy(ctx, uri, canonical)
+}
+
 // encodeSpacePolicy validates a non-group policy for a new space and returns
 // its canonical encoding.
 func encodeSpacePolicy(policy Policy) ([]byte, error) {

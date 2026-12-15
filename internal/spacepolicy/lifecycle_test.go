@@ -215,3 +215,85 @@ func TestLifecycleWithTxJoinsTheCallersTransaction(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, exists, "the space is rolled back with the caller's transaction")
 }
+
+func TestLifecycleReplaceBridgeKind(t *testing.T) {
+	var calls []string
+	lifecycle, store := newLifecycle(t, &calls)
+	ctx := t.Context()
+	const bridged = syntax.NSID("network.habitat.bridge.fake.channel")
+	uri, err := lifecycle.Create(ctx, authority, bridged, "s", policy(spaces.PolicyPersonalSpace))
+	require.NoError(t, err)
+	group := spaces.Policy{
+		Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{{Role: "member", Read: true}},
+	}
+	require.NoError(t, spaces.ReplaceBridgeSpacePolicy(ctx, store, uri, group))
+	published := func() bool {
+		t.Helper()
+		_, err := store.GetRecord(ctx, uri, authority, habitat_syntax.SpacePolicyCollection, "self")
+		if errors.Is(err, spaces.ErrRecordNotFound) {
+			return false
+		}
+		require.NoError(t, err)
+		return true
+	}
+	require.True(t, published())
+	stored := func() spaces.Policy {
+		t.Helper()
+		p, err := store.GetSpacePolicy(ctx, uri)
+		require.NoError(t, err)
+		return p
+	}
+
+	// Refused: a group policy (the group store moves a space there), an
+	// unregistered kind, and a space that is not bridged. Nothing changes.
+	calls = nil
+	require.ErrorIs(t, lifecycle.ReplaceBridgeKind(ctx, uri, group), spaces.ErrUnsupportedPolicy)
+	require.ErrorIs(t, lifecycle.ReplaceBridgeKind(ctx, uri, policy(spaces.PolicyMemberSpace)),
+		spaces.ErrUnsupportedPolicy)
+	other, err := lifecycle.Create(
+		ctx, authority, "com.example.space", "o", policy(spaces.PolicyPersonalSpace))
+	require.NoError(t, err)
+	calls = nil
+	require.ErrorIs(t, lifecycle.ReplaceBridgeKind(ctx, other, policy(spaces.PolicyRelationSpace)),
+		spaces.ErrUnsupportedPolicy)
+	require.Empty(t, calls)
+	require.Equal(t, spaces.PolicyAtgrp, stored().Type)
+	require.True(t, published())
+
+	// A group policy has no hooks, so its published record would outlive it:
+	// the move deletes it before the new kind applies.
+	require.NoError(t, lifecycle.ReplaceBridgeKind(ctx, uri, policy(spaces.PolicyPersonalSpace)))
+	require.Equal(t, policy(spaces.PolicyPersonalSpace), stored())
+	require.False(t, published())
+	require.Equal(t, []string{"apply " + spaces.PolicyPersonalSpace}, calls)
+
+	// Between two other kinds, the old one discards first.
+	calls = nil
+	require.NoError(t, lifecycle.ReplaceBridgeKind(ctx, uri, policy(spaces.PolicyRelationSpace)))
+	require.Equal(t, []string{"discard", "apply " + spaces.PolicyRelationSpace}, calls)
+	require.Equal(t, policy(spaces.PolicyRelationSpace), stored())
+}
+
+func TestLifecycleDiscardBridgeKind(t *testing.T) {
+	var calls []string
+	lifecycle, store := newLifecycle(t, &calls)
+	ctx := t.Context()
+	uri, err := lifecycle.Create(ctx, authority, "network.habitat.bridge.fake.channel", "s",
+		policy(spaces.PolicyRelationSpace))
+	require.NoError(t, err)
+	other, err := lifecycle.Create(
+		ctx, authority, "com.example.space", "o", policy(spaces.PolicyRelationSpace))
+	require.NoError(t, err)
+	calls = nil
+
+	require.ErrorIs(t, lifecycle.DiscardBridgeKind(ctx, other), spaces.ErrUnsupportedPolicy)
+	require.Empty(t, calls)
+	require.NoError(t, lifecycle.DiscardBridgeKind(ctx, uri))
+	require.Equal(t, []string{"discard"}, calls)
+	p, err := store.GetSpacePolicy(ctx, uri)
+	require.NoError(t, err)
+	require.Equal(t, policy(spaces.PolicyRelationSpace), p, "the policy itself stays")
+	missing := habitat_syntax.ConstructSpaceURI(
+		authority, "network.habitat.bridge.fake.channel", "missing")
+	require.ErrorIs(t, lifecycle.DiscardBridgeKind(ctx, missing), spaces.ErrSpaceNotFound)
+}

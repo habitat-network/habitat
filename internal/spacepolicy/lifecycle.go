@@ -133,6 +133,73 @@ func (l *Lifecycle) SetPolicy(
 	})
 }
 
+// ReplaceBridgeKind moves a bridged space to policy, a kind other than
+// org.atgrp.policy, whatever its current kind: a group policy, which
+// [Lifecycle.SetPolicy] refuses, included. In one transaction, the old kind
+// discards its state if the $type changes, the published
+// com.atproto.space.policy/self record is deleted (a group policy has no
+// hooks to unpublish it), the policy is replaced, and the new kind applies,
+// publishing again if it says to.
+//
+// It is a trusted primitive for the bridge host, which revokes what the old
+// kind granted first. A space that is not bridged, and a group policy (see
+// atgrp.Store.MoveBridgeSpaceToGroupPolicy), are spaces.ErrUnsupportedPolicy.
+func (l *Lifecycle) ReplaceBridgeKind(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	policy spaces.Policy,
+) error {
+	if !habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) {
+		return fmt.Errorf("%w: %s is not a bridged space", spaces.ErrUnsupportedPolicy, uri)
+	}
+	if policy.Type == spaces.PolicyAtgrp {
+		return fmt.Errorf("%w: group policy requires group space management",
+			spaces.ErrUnsupportedPolicy)
+	}
+	cfg, err := l.parse(policy)
+	if err != nil {
+		return err
+	}
+	return l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		store := l.spaces.WithTx(tx)
+		old, err := store.GetSpacePolicy(ctx, uri)
+		if err != nil {
+			return err
+		}
+		if old.Type != policy.Type {
+			if err := l.discard(ctx, tx, uri, old.Type); err != nil {
+				return err
+			}
+		}
+		if err := DeleteRecord(ctx, store, uri, uri.SpaceAuthority(),
+			habitat_syntax.SpacePolicyCollection, "self"); err != nil {
+			return fmt.Errorf("unpublish policy: %w", err)
+		}
+		if err := spaces.ReplaceBridgeSpacePolicy(ctx, store, uri, policy); err != nil {
+			return err
+		}
+		return l.hooks(cfg).Apply(ctx, tx, uri, cfg)
+	})
+}
+
+// DiscardBridgeKind runs the Discard hook of a bridged space's current
+// policy, leaving the policy itself in place: the bridge host runs it in the
+// transaction that moves the space to org.atgrp.policy, whose store does not
+// know the old kind's hooks. A space that is not bridged is
+// spaces.ErrUnsupportedPolicy.
+func (l *Lifecycle) DiscardBridgeKind(ctx context.Context, uri habitat_syntax.SpaceURI) error {
+	if !habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) {
+		return fmt.Errorf("%w: %s is not a bridged space", spaces.ErrUnsupportedPolicy, uri)
+	}
+	return l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		old, err := l.spaces.WithTx(tx).GetSpacePolicy(ctx, uri)
+		if err != nil {
+			return err
+		}
+		return l.discard(ctx, tx, uri, old.Type)
+	})
+}
+
 // Delete deletes the space, after its policy discards its state.
 func (l *Lifecycle) Delete(ctx context.Context, uri habitat_syntax.SpaceURI) error {
 	return l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

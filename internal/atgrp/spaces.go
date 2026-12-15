@@ -2,6 +2,7 @@ package atgrp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -130,6 +131,82 @@ func (s *Store) applySpacePolicy(
 		}
 	}
 	return s.reconcileSpaceWriters(ctx, uri)
+}
+
+// MoveBridgeSpaceToGroupPolicy moves a bridged space (a type under
+// habitat_syntax.BridgeSpaceTypePrefix) from another policy kind to policy, an
+// org.atgrp.policy, in the group's transaction. It validates policy first: a
+// well-formed group policy (at most 100 grants) whose granted roles all exist
+// in the group, granting no write, since bridged spaces are read only for
+// members. Only then does it run discard on the transaction, for the caller
+// to revoke what the old kind granted and run its Discard hook, and replace
+// and publish the policy, unlisted ([spaces.ReplaceBridgeSpacePolicy]). A
+// rejected policy discards nothing; any error rolls the whole move back.
+//
+// No index entry is written (the space is unlisted), and writers are not
+// reconciled: bridged spaces have no member writers. It is a trusted
+// primitive for the bridge host. A space that is not bridged, or a policy of
+// another kind, is [spaces.ErrUnsupportedPolicy]; an invalid policy is
+// [spaces.ErrInvalidPolicy].
+func (s *Store) MoveBridgeSpaceToGroupPolicy(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+	policy spaces.Policy,
+	discard func(tx *gorm.DB) error,
+) error {
+	if !habitat_syntax.IsBridgeSpaceType(uri.SpaceType()) {
+		return fmt.Errorf("%w: %s is not a bridged space", spaces.ErrUnsupportedPolicy, uri)
+	}
+	if policy.Type != spaces.PolicyAtgrp {
+		return fmt.Errorf("%w: expected a group policy", spaces.ErrUnsupportedPolicy)
+	}
+	group := uri.SpaceAuthority()
+	err := s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
+		store := s.WithTx(tx)
+		if err := store.validateBridgePolicy(ctx, group, policy); err != nil {
+			return err
+		}
+		if discard != nil {
+			if err := discard(tx); err != nil {
+				return err
+			}
+		}
+		return spaces.ReplaceBridgeSpacePolicy(ctx, store.spaces, uri, policy)
+	})
+	if err != nil {
+		return fmt.Errorf("move bridged space to group policy: %w", err)
+	}
+	return nil
+}
+
+// validateBridgePolicy checks policy is a well-formed read-only group policy
+// whose roles exist in group. Run it inside WithGroupTx, so no role is
+// deleted between the check and the write.
+func (s *Store) validateBridgePolicy(
+	ctx context.Context, group syntax.DID, policy spaces.Policy,
+) error {
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		return fmt.Errorf("%w: %w", spaces.ErrInvalidPolicy, err)
+	}
+	policy, err = spaces.ParsePolicy(raw)
+	if err != nil {
+		return err
+	}
+	for _, grant := range policy.Grants {
+		if grant.Write {
+			return fmt.Errorf("%w: role %q may not write in a bridged space",
+				spaces.ErrInvalidPolicy, grant.Role)
+		}
+		_, err := s.getRole(ctx, group, grant.Role)
+		if errors.Is(err, spaces.ErrRecordNotFound) {
+			return fmt.Errorf("%w: role %q does not exist", spaces.ErrInvalidPolicy, grant.Role)
+		}
+		if err != nil {
+			return fmt.Errorf("read role %q: %w", grant.Role, err)
+		}
+	}
+	return nil
 }
 
 // DeleteSpace deletes a group's modality space and removes its index entry.

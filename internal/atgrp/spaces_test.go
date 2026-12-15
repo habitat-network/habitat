@@ -1,7 +1,10 @@
 package atgrp
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -157,4 +160,88 @@ func TestMembersSpacePolicyStaysFixed(t *testing.T) {
 			{Role: AdminRole, Read: true, Write: true},
 		},
 	}))
+}
+
+func TestMoveBridgeSpaceToGroupPolicy(t *testing.T) {
+	p, store, repo := newProvisioner(t)
+	ctx := t.Context()
+	group, err := p.CreateGroup(ctx, CreateGroupInput{
+		Handle:  "gardeners",
+		Creator: creator,
+		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+	})
+	require.NoError(t, err)
+	old := spaces.Policy{Type: spaces.PolicyMemberSpace, PublishPolicy: true}
+	uri, err := repo.CreateSpace(ctx, group, bridgedType, "room", old)
+	require.NoError(t, err)
+	modality, err := repo.CreateSpace(ctx, group, docsType, "docs", old)
+	require.NoError(t, err)
+	stored := func(uri habitat_syntax.SpaceURI) spaces.Policy {
+		t.Helper()
+		policy, err := repo.GetSpacePolicy(ctx, uri)
+		require.NoError(t, err)
+		return policy
+	}
+
+	var discarded []spaces.Policy
+	discard := func(tx *gorm.DB) error {
+		// The old kind discards inside the move's transaction, before the
+		// new policy replaces it.
+		policy, err := repo.WithTx(tx).GetSpacePolicy(ctx, uri)
+		if err != nil {
+			return err
+		}
+		discarded = append(discarded, policy)
+		return nil
+	}
+	read := spaces.Policy{
+		Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{{Role: MemberRole, Read: true}},
+	}
+
+	// Refused before anything is discarded.
+	tooMany := spaces.Policy{Type: spaces.PolicyAtgrp}
+	for i := range 101 {
+		tooMany.Grants = append(tooMany.Grants,
+			spaces.AtgrpGrant{Role: fmt.Sprintf("role-%d", i), Read: true})
+	}
+	unknown := spaces.Policy{
+		Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{{Role: "nobody-has", Read: true}},
+	}
+	writes := spaces.Policy{
+		Type:   spaces.PolicyAtgrp,
+		Grants: []spaces.AtgrpGrant{{Role: MemberRole, Read: true, Write: true}},
+	}
+	for name, policy := range map[string]spaces.Policy{
+		"over 100 grants": tooMany, "an unknown role": unknown, "a write grant": writes,
+	} {
+		require.ErrorIs(t, store.MoveBridgeSpaceToGroupPolicy(ctx, uri, policy, discard),
+			spaces.ErrInvalidPolicy, name)
+	}
+	require.ErrorIs(t, store.MoveBridgeSpaceToGroupPolicy(ctx, uri, old, discard),
+		spaces.ErrUnsupportedPolicy, "not a group policy")
+	require.ErrorIs(t, store.MoveBridgeSpaceToGroupPolicy(ctx, modality, read, discard),
+		spaces.ErrUnsupportedPolicy, "not a bridged space")
+	require.Empty(t, discarded)
+	require.Equal(t, old, stored(uri))
+	require.Equal(t, old, stored(modality))
+
+	// A failing discard rolls the move back.
+	boom := errors.New("boom")
+	require.ErrorIs(t, store.MoveBridgeSpaceToGroupPolicy(ctx, uri, read,
+		func(*gorm.DB) error { return boom }), boom)
+	require.Equal(t, old, stored(uri))
+
+	require.NoError(t, store.MoveBridgeSpaceToGroupPolicy(ctx, uri, read, discard))
+	require.Equal(t, []spaces.Policy{old}, discarded)
+	want := read
+	want.Unlisted = true
+	require.Equal(t, want, stored(uri))
+	require.Empty(t, indexed(t, repo, group), "bridged spaces stay off the index")
+	record, err := repo.GetRecord(ctx, uri, group, habitat_syntax.SpacePolicyCollection, "self")
+	require.NoError(t, err)
+	raw, err := json.Marshal(record.Value["policy"])
+	require.NoError(t, err)
+	published, err := spaces.ParsePolicy(raw)
+	require.NoError(t, err)
+	require.Equal(t, want, published)
 }

@@ -3,6 +3,7 @@ package spaces_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -291,4 +292,94 @@ func TestCreateSpaceRequiresPolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, spaces.Policy{Type: spaces.PolicyMemberSpace, PublicRead: true}, got,
 		"the policy is stored in its canonical form")
+}
+
+func TestReplaceBridgeSpacePolicyRefusesOtherTypes(t *testing.T) {
+	ctx := t.Context()
+	db := db_testutil.NewDB(t, spaces.Models())
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	member := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	modality, err := s.CreateSpace(ctx, orgID, "com.example.modality", "self", member)
+	require.NoError(t, err)
+	meta, err := s.CreateSpace(ctx, orgID, habitat_syntax.AtgrpMetaSpaceType, "self", member)
+	require.NoError(t, err)
+
+	group := spaces.Policy{
+		Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{{Role: "member", Read: true}},
+	}
+	for _, space := range []habitat_syntax.SpaceURI{modality, meta} {
+		for _, policy := range []spaces.Policy{group, {Type: spaces.PolicyPersonalSpace}} {
+			require.ErrorIs(t, spaces.ReplaceBridgeSpacePolicy(ctx, s, space, policy),
+				spaces.ErrUnsupportedPolicy, "%s to %s", space, policy.Type)
+			stored, err := s.GetSpacePolicy(ctx, space)
+			require.NoError(t, err)
+			require.Equal(t, member, stored)
+		}
+	}
+}
+
+func TestReplaceBridgeSpacePolicyToAtgrpPublishes(t *testing.T) {
+	ctx := t.Context()
+	db := db_testutil.NewDB(t, spaces.Models())
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	bridged, err := s.CreateSpace(ctx, orgID, "network.habitat.bridge.fake.channel", "c1",
+		spaces.Policy{Type: spaces.PolicyMemberSpace, PublishMembers: true})
+	require.NoError(t, err)
+	published := func() (spaces.Policy, bool) {
+		t.Helper()
+		record, err := s.GetRecord(
+			ctx, bridged, orgID, habitat_syntax.SpacePolicyCollection, "self")
+		if errors.Is(err, spaces.ErrRecordNotFound) {
+			return spaces.Policy{}, false
+		}
+		require.NoError(t, err)
+		raw, err := json.Marshal(record.Value["policy"])
+		require.NoError(t, err)
+		policy, err := spaces.ParsePolicy(raw)
+		require.NoError(t, err)
+		return policy, true
+	}
+
+	// A group policy is stored unlisted, whatever it says, and published in
+	// the same transaction.
+	group := spaces.Policy{
+		Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{{Role: "member", Read: true}},
+	}
+	require.NoError(t, spaces.ReplaceBridgeSpacePolicy(ctx, s, bridged, group))
+	stored, err := s.GetSpacePolicy(ctx, bridged)
+	require.NoError(t, err)
+	want := group
+	want.Unlisted = true
+	require.Equal(t, want, stored)
+	record, ok := published()
+	require.True(t, ok)
+	require.Equal(t, want, record)
+
+	// An invalid policy changes nothing.
+	tooMany := spaces.Policy{Type: spaces.PolicyAtgrp}
+	for i := range 101 {
+		tooMany.Grants = append(tooMany.Grants,
+			spaces.AtgrpGrant{Role: fmt.Sprintf("role-%d", i), Read: true})
+	}
+	require.ErrorIs(t, spaces.ReplaceBridgeSpacePolicy(ctx, s, bridged, tooMany),
+		spaces.ErrInvalidPolicy)
+	require.ErrorIs(t, spaces.ReplaceBridgeSpacePolicy(ctx, s, bridged, spaces.Policy{}),
+		spaces.ErrInvalidPolicy)
+	stored, err = s.GetSpacePolicy(ctx, bridged)
+	require.NoError(t, err)
+	require.Equal(t, want, stored)
+
+	// Back to another kind: the policy is saved (canonically), and the
+	// published record is left to that kind's Apply hook.
+	require.NoError(t, spaces.ReplaceBridgeSpacePolicy(ctx, s, bridged,
+		spaces.Policy{Type: spaces.PolicyPersonalSpace, PublicRead: true}))
+	stored, err = s.GetSpacePolicy(ctx, bridged)
+	require.NoError(t, err)
+	require.Equal(t, spaces.Policy{Type: spaces.PolicyPersonalSpace}, stored)
+	_, ok = published()
+	require.True(t, ok, "not this primitive's to unpublish")
+
+	missing := habitat_syntax.ConstructSpaceURI(orgID, "network.habitat.bridge.fake.channel", "c2")
+	require.ErrorIs(t, spaces.ReplaceBridgeSpacePolicy(ctx, s, missing, group),
+		spaces.ErrSpaceNotFound)
 }
