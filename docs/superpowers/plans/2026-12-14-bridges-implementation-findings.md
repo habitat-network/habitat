@@ -1197,3 +1197,34 @@ not grant, reads a bridged record or the identity space.
     parameters). Ciphertext only, and already true before this
     work, but the credentials statements should be parameterised
     in logs.
+
+## Phase 3, P3-C (`Roles().Holders`) and P3-F (failed items, access partial, staleness, finding 272)
+
+290. **`Holders` needed a batched membership read that did not
+    exist.** Built `atgrp.Store.RoleHoldersAmong` (one read per
+    500 members, no locks). A role id the connection never made
+    returns an empty list, not an error.
+291. **Setting "enabled at" on every enable would let a repeated
+    enable restart the staleness clock forever** without any
+    access sync. Built: set only on the disabled-to-enabled
+    transition, and not on resume (the gate now stays shut until a
+    sync, so it would never be read).
+292. **The reference connector treated unreadable permissions as
+    "nobody"**, neither failed nor partial, so an access sync with
+    a broken source counted as fresh. The connector contract must
+    say: permissions you could not read are a partial sync, not an
+    empty reader list. Scope-level failures use `MarkPartial`, not
+    `Fail`, because failure rows are item ids handed back by
+    `Retries`.
+293. **No conformance case covered "written once, then unreadable,
+    is kept by the sweep"**; removing the fake's own touch proved
+    nothing until one was added.
+294. **Finding 272 is fixed with a suspension counter**: every write
+    that suspends bumps it; an access run lifts a stale suspension
+    only if the counter it read at its start is still current,
+    otherwise it snoozes for zero and the rerun lifts. The plan
+    should name the pattern for all jobs: a running job that
+    learns its result is out of date snoozes; it never re-inserts.
+    Cost: a run in flight when the watchdog marks the connection
+    stale runs once more; if the old run errors, the fresh sync
+    waits for retry backoff or the schedule (fails closed).
