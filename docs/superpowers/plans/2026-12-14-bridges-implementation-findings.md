@@ -1288,3 +1288,28 @@ not grant, reads a bridged record or the identity space.
     (create, list, settings schema, coverage). Each task adds a
     host method "for the admin UI"; no plan phase builds the
     endpoints. **decision**
+
+## Phase 3, Task 4b (coverage report)
+
+306. **The coverage table needs to know which pass reported a
+    row.** Without it an access sync clears what a full crawl
+    reported and the reverse. Built: a `pass` column; access
+    clears access rows, a completed full crawl clears the rest.
+307. **Coverage rows are tied to the full crawl's generation**, not
+    a job id (none exists) and not memory (lost between slices).
+    A failed coverage write marks the run partial so nothing is
+    cleared on that attempt.
+308. **The plan sets no limits on coverage.** Built: 500 rows per
+    connection, name 256 bytes, reason 1024 bytes, URLs stripped
+    of credentials, query and fragment. Entries over the cap are
+    dropped with only a log line, so the report can then imply
+    something was covered when it was not; the report needs a
+    "truncated" marker.
+309. **A completed full crawl clears unreachable rows that an
+    incremental crawl reported while it was running.** The clear
+    needs a time bound (only rows last seen before the attempt
+    began).
+310. **`Host.Coverage` and `Host.SettingsSchema` do not check the
+    caller's group**; there is no layer that could. Whatever adds
+    the admin endpoint must resolve the connection from the
+    caller's group first (see 305).
