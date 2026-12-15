@@ -135,3 +135,50 @@ func TestGrantBuiltinMethodsAddsBridgeMethods(t *testing.T) {
 		require.True(t, allowed, method)
 	}
 }
+
+// GrantMethods gives a role only the methods it lacks, one permission for
+// them, and never gives back what an admin took away.
+func TestStoreGrantMethods(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	const plain = syntax.DID("did:plc:plain")
+	admit(t, s, plain, MemberRole)
+	stripped := RPCPermission(RelationshipMethods...)
+	// An admin took the MCP methods away from members, and members already
+	// hold one of the methods granted.
+	putTestRole(t, repo, MemberRole, atgrp_api.OrgAtgrpRole{
+		DisplayName: "Members", Default: true,
+		Permissions: []string{stripped, RPCPermission("network.habitat.bridge.listAccountLinks")},
+	})
+	putTestRole(t, repo, AdminRole, atgrp_api.OrgAtgrpRole{
+		DisplayName: "Admin", CanAssign: []string{wildcard},
+		Permissions: []string{adminSpacePermissions},
+	})
+
+	for range 2 {
+		require.NoError(t, s.GrantMethods(ctx, testGroup, BridgeLinkMethods))
+	}
+	member, err := s.getRole(ctx, testGroup, MemberRole)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		stripped,
+		RPCPermission("network.habitat.bridge.listAccountLinks"),
+		RPCPermission(
+			"network.habitat.bridge.startAccountLink", "network.habitat.bridge.unlinkAccount",
+		),
+	}, member.Permissions)
+	admin, err := s.getRole(ctx, testGroup, AdminRole)
+	require.NoError(t, err)
+	require.Equal(t,
+		[]string{adminSpacePermissions, RPCPermission(BridgeLinkMethods...)}, admin.Permissions)
+	for _, actor := range []syntax.DID{plain, creator} {
+		for _, method := range BridgeLinkMethods {
+			allowed, err := s.AllowsMethod(ctx, testGroup, actor, syntax.NSID(method))
+			require.NoError(t, err)
+			require.True(t, allowed, method)
+		}
+	}
+	allowed, err := s.AllowsMethod(ctx, testGroup, plain, "network.habitat.mcp.listServers")
+	require.NoError(t, err)
+	require.False(t, allowed)
+}

@@ -120,7 +120,7 @@ func (p *PearServer) connectionsBySource(
 ) (map[string][]bridge.ConnectionID, error) {
 	var conns []bridge.Connection
 	if err := p.db.WithContext(ctx).Select("id", "source").
-		Where(&bridge.Connection{Group: group}).Find(&conns).Error; err != nil {
+		Where(`"group" = ?`, group).Find(&conns).Error; err != nil {
 		return nil, fmt.Errorf("list connections of %s: %w", group, err)
 	}
 	bySource := make(map[string][]bridge.ConnectionID)

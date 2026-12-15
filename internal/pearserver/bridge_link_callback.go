@@ -63,21 +63,35 @@ func (p *PearServer) BridgeLinkCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	member := p.memberLabel(ctx, pending.Member)
 	account := pending.Account
 	if pending.AccountName != "" && pending.AccountName != pending.Account {
 		account = pending.AccountName + " (" + pending.Account + ")"
 	}
+	group := p.groupLabel(ctx, pending.Group)
+	consequence := " will be able to read in Habitat what this " + pending.Source +
+		" account can read."
+	paragraphs := []string{"You signed in to " + pending.Source + " as " + account + "."}
+	if handle, ok := p.handleOf(ctx, pending.Member); ok {
+		member := "@" + handle.String()
+		paragraphs = append(paragraphs,
+			"Confirming links this "+pending.Source+" account to the Habitat member "+member+
+				" in the organization "+group+". "+member+consequence,
+			"Only continue if you are "+member+". If someone sent you this link, cancel.",
+		)
+	} else {
+		// A DID names nobody a person would recognize: say so, rather than
+		// ask them whether they are it.
+		paragraphs = append(paragraphs,
+			"Confirming links this "+pending.Source+" account to a Habitat member whose name "+
+				"could not be shown ("+pending.Member.String()+") in the organization "+group+
+				". That member"+consequence,
+			"If you did not start this from Habitat yourself, cancel.",
+		)
+	}
 	writeCallbackPage(ctx, w, http.StatusOK, callbackPage{
-		Heading: "Link your " + pending.Source + " account?",
-		Paragraphs: []string{
-			"You signed in to " + pending.Source + " as " + account + ".",
-			"Confirming links this " + pending.Source + " account to the Habitat member " +
-				member + ". " + member + " will be able to read in Habitat what this " +
-				pending.Source + " account can read.",
-			"Only continue if you are " + member + ". If someone sent you this link, cancel.",
-		},
-		Confirm: &callbackConfirm{Action: BridgeLinkConfirmPath, Token: pending.Token},
+		Heading:    "Link your " + pending.Source + " account?",
+		Paragraphs: paragraphs,
+		Confirm:    &callbackConfirm{Action: BridgeLinkConfirmPath, Token: pending.Token},
 	})
 }
 
@@ -167,14 +181,34 @@ func linkFailure(ctx context.Context, err error) (int, string) {
 	}
 }
 
-// memberLabel names member for the person at the browser: their handle if
-// it resolves, their DID otherwise.
-func (p *PearServer) memberLabel(ctx context.Context, member syntax.DID) string {
+// handleOf returns did's handle, resolving identities this host manages
+// first, or false if it has none that resolves.
+func (p *PearServer) handleOf(ctx context.Context, did syntax.DID) (syntax.Handle, bool) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
-	ident, err := p.dir.LookupDID(ctx, member)
+	ident, err := p.hiveDir.LookupDID(ctx, did)
 	if err != nil || ident.Handle == "" || ident.Handle == syntax.HandleInvalid {
-		return member.String()
+		return "", false
 	}
-	return "@" + ident.Handle.String()
+	return ident.Handle, true
+}
+
+// groupLabel names group for the person at the browser: its display name
+// and handle, whichever it has, or its DID.
+func (p *PearServer) groupLabel(ctx context.Context, group syntax.DID) string {
+	name := ""
+	if about, err := p.groups.About(ctx, group); err == nil {
+		name = about.DisplayName
+	}
+	handle, ok := p.handleOf(ctx, group)
+	switch {
+	case name != "" && ok:
+		return name + " (@" + handle.String() + ")"
+	case name != "":
+		return name + " (" + group.String() + ")"
+	case ok:
+		return "@" + handle.String()
+	default:
+		return group.String()
+	}
 }

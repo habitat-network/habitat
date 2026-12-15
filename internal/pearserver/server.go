@@ -1,6 +1,7 @@
 package pearserver
 
 import (
+	"cmp"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -56,6 +57,9 @@ type PearServer struct {
 
 	// dir resolves members' identities, e.g. their handles for getProfiles.
 	dir identity.Directory
+	// hiveDir resolves identities this host manages first, then as dir does:
+	// it names members and groups on the bridge account-link page.
+	hiveDir identity.Directory
 
 	hive    hive.Hive
 	hostKey atcrypto.PrivateKey
@@ -129,6 +133,7 @@ func New(app *pearapp.App) *PearServer {
 		enforcer:              app.Enforcer,
 		credentialRevocations: app.CredentialRevocations,
 		dir:                   app.DefaultDir,
+		hiveDir:               cmp.Or[identity.Directory](app.HiveDir, app.DefaultDir),
 		hive:                  app.Hive,
 		hostKey:               app.HostKey,
 		kemKeys:               spacecommit.NewKEMKeys(app.HostKEMKey, app.Hive),

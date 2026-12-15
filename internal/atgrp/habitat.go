@@ -33,19 +33,23 @@ var (
 		"network.habitat.search.addCollection",
 		"network.habitat.search.removeCollection",
 	}
-	// MemberMethods use what a group has configured: its MCP servers, LLM
-	// connections, search and bridge connections.
-	MemberMethods = []string{
+	// BridgeLinkMethods link a member's accounts at a group's bridge
+	// connections' sources.
+	BridgeLinkMethods = []string{
 		"network.habitat.bridge.listAccountLinks",
 		"network.habitat.bridge.startAccountLink",
 		"network.habitat.bridge.unlinkAccount",
+	}
+	// MemberMethods use what a group has configured: its MCP servers, LLM
+	// connections, search and bridge connections.
+	MemberMethods = append(slices.Clone(BridgeLinkMethods),
 		"network.habitat.llm.listConnections",
 		"network.habitat.mcp.debug",
 		"network.habitat.mcp.disconnectServer",
 		"network.habitat.mcp.listServers",
 		"network.habitat.mcp.search",
 		"network.habitat.mcp.startAuthorization",
-	}
+	)
 	// RelationshipMethods are the relationship methods, which a group's
 	// session calls as the group, to share the group's docs for one.
 	RelationshipMethods = []string{
@@ -100,6 +104,44 @@ func (s *Store) GrantBuiltinMethods(ctx context.Context, group syntax.DID) error
 				continue
 			}
 			role.Permissions = append(role.Permissions, missing...)
+			value, err := spaces.MarshalRecord(role)
+			if err != nil {
+				return err
+			}
+			if _, _, err := store.spaces.PutRecord(
+				ctx, MembersSpace(group), group, RoleCollection, syntax.RecordKey(id), value,
+			); err != nil {
+				return fmt.Errorf("grant methods to the %s role of %s: %w", id, group, err)
+			}
+		}
+		return nil
+	})
+}
+
+// GrantMethods adds to group's admin and member roles, where a role still
+// exists, one rpc: permission for those of methods the role does not allow
+// already. Methods are checked one by one, so a permission an admin took
+// away from a role is never given back with a new method, and a second call
+// changes nothing.
+func (s *Store) GrantMethods(ctx context.Context, group syntax.DID, methods []string) error {
+	return s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
+		store := s.WithTx(tx)
+		for _, id := range []string{AdminRole, MemberRole} {
+			role, err := store.getRole(ctx, group, id)
+			if errors.Is(err, spaces.ErrRecordNotFound) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("get %s role of %s: %w", id, group, err)
+			}
+			held := groupPermissions(group, role.Permissions)
+			missing := slices.DeleteFunc(slices.Clone(methods), func(method string) bool {
+				return held.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any})
+			})
+			if len(missing) == 0 {
+				continue
+			}
+			role.Permissions = append(role.Permissions, RPCPermission(missing...))
 			value, err := spaces.MarshalRecord(role)
 			if err != nil {
 				return err

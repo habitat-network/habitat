@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/habitat-network/habitat/internal/pearserver"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // xrpcError is an XRPC error body.
@@ -58,7 +60,7 @@ type linkBed struct {
 	plain  bridge.Connection
 }
 
-func newLinkBed(t *testing.T) *linkBed {
+func newLinkBed(t *testing.T, opts ...utils.Opt[pearserver_testutil.TestServer]) *linkBed {
 	t.Helper()
 	oauth := bridgetest.NewOAuthServer(t)
 	src := bridgetest.NewSource()
@@ -70,13 +72,13 @@ func newLinkBed(t *testing.T) *linkBed {
 	registry.Register(plainSource, func(bridge.Connection) (bridge.Connector, error) {
 		return plainConnector{}, nil
 	})
-	ts := pearserver_testutil.NewTestServer(t,
+	ts := pearserver_testutil.NewTestServer(t, append([]utils.Opt[pearserver_testutil.TestServer]{
 		pearserver_testutil.WithVerifier(
 			authn.ValidatorMethodServiceAuth,
 			&authntest.Verifier{Caller: authn.Service{DID: alice}},
 		),
 		pearserver_testutil.WithBridge(registry),
-	)
+	}, opts...)...)
 	b := &linkBed{
 		t: t, ts: ts, client: httpx_testutil.NewTestXRPCClient(t), oauth: oauth,
 		group: newTestGroup(t, ts, "acme", admin),
@@ -292,7 +294,9 @@ func TestLinkCallbackCompletes(t *testing.T) {
 	requirePageHeaders(t, rec)
 	page := rec.Body.String()
 	require.Contains(t, page, "Fake 7 (7)")
-	require.Contains(t, page, "Only continue if you are "+alice.String())
+	require.Contains(t, page, "a Habitat member whose name could not be shown ("+alice.String()+")")
+	require.Contains(t, page, "If you did not start this from Habitat yourself, cancel.")
+	require.NotContains(t, page, "Only continue if you are "+alice.String())
 	require.Contains(t, page, `action="`+pearserver.BridgeLinkConfirmPath+`"`)
 	_, ok := b.lookup("7")
 	require.False(t, ok, "the callback linked before confirmation")
@@ -329,6 +333,22 @@ func TestLinkConfirmCancel(t *testing.T) {
 
 	rec = b.answer(b.pendingToken(b.signIn("7")), "maybe")
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// The page names the member by handle, through the hive-first directory,
+// and the organization the account is linked into.
+func TestLinkCallbackNamesMemberAndGroup(t *testing.T) {
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{DID: alice, Handle: "alice.test"})
+	b := newLinkBed(t, pearserver_testutil.WithDirectory(dir))
+	group, err := b.ts.Hive.LookupDID(t.Context(), syntax.DID(b.group))
+	require.NoError(t, err)
+
+	page := b.signIn("7").Body.String()
+	require.Contains(t, page, "the Habitat member @alice.test")
+	require.Contains(t, page, "Only continue if you are @alice.test.")
+	require.Contains(t, page, "the organization acme (@"+group.Handle.String()+")")
+	require.NotContains(t, page, "could not be shown")
 }
 
 // The account's name comes from the source, so it is shown as text.
