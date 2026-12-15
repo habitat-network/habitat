@@ -169,6 +169,8 @@ func TestConformanceCatchesBadConnectors(t *testing.T) {
 			"PartialRunNeverWidens", "a partial run deletes"},
 		{"ignores identity changes", flawIgnoreIdentity,
 			"LinkGrantsWithoutSync", "grants without waiting for a sync"},
+		{"ignores identity changes, mixed case", flawIgnoreIdentity,
+			"MixedCaseLinkGrantsWithoutSync", "whatever the case"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := slices.IndexFunc(

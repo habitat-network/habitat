@@ -453,9 +453,15 @@ func (a IdentityArgs) work(ctx context.Context, h *Host) error {
 		supports: func(c Connector) bool { _, ok := c.(IdentityWatcher); return ok },
 		run: func(ctx context.Context, r *run) error {
 			watcher, _ := r.connector.(IdentityWatcher)
+			// Watches are keyed by the normalized principal; the observer and
+			// the membership jobs insert it normalized already.
+			p, err := NormalizePrincipal(a.Principal)
+			if err != nil {
+				return nil //nolint:nilerr // no watch can name it
+			}
 			var tags []string
-			err := h.deps.DB.WithContext(ctx).Model(&Watch{}).
-				Where("connection = ? AND principal = ?", r.conn.ID, a.Principal.String()).
+			err = h.deps.DB.WithContext(ctx).Model(&Watch{}).
+				Where("connection = ? AND principal = ?", r.conn.ID, p.String()).
 				Order("tag").Pluck("tag", &tags).Error
 			if err != nil {
 				return fmt.Errorf("list watch tags: %w", err)
@@ -463,12 +469,12 @@ func (a IdentityArgs) work(ctx context.Context, h *Host) error {
 			if len(tags) == 0 {
 				return nil // unwatched since the job was inserted
 			}
-			before, err := r.identityView(ctx, a.Principal)
+			before, err := r.identityView(ctx, p)
 			if err != nil {
 				return err
 			}
 			err = watcher.IdentityChanged(ctx, r.kit, IdentityChange{
-				Principal: a.Principal,
+				Principal: p,
 				Tags:      tags,
 				Member:    before.member,
 				Resolved:  before.resolved,
@@ -479,7 +485,7 @@ func (a IdentityArgs) work(ctx context.Context, h *Host) error {
 			// A change that committed while this job ran found it running,
 			// and River's unique key skipped its job as a duplicate: run
 			// again for it.
-			after, err := r.identityView(ctx, a.Principal)
+			after, err := r.identityView(ctx, p)
 			if err != nil {
 				return err
 			}

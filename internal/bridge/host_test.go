@@ -1012,11 +1012,44 @@ func TestResumeInsertsAccess(t *testing.T) {
 	require.NoError(t, h.host.Suspend(ctx, id, "maintenance"))
 	require.NoError(t, h.host.Resume(ctx, id))
 	require.Len(t, h.jobsFor(bridge.AccessArgs{}.Kind(), id), 1)
+	conn := h.conn(id)
+	require.True(t, conn.Suspended, "the gate stays shut until the access sync")
+	require.Equal(t, bridge.SuspendReasonStale, conn.SuspendReason)
 	require.Empty(
 		t,
 		h.jobsFor(bridge.FullArgs{}.Kind(), id),
 		"a short suspension needs no full crawl",
 	)
+}
+
+// TestResumeOpensOnlyAfterAccessSync pins that resuming keeps every reader
+// out until the access sync it inserts completes, and that a sync that ends
+// partial or fails keeps them out.
+func TestResumeOpensOnlyAfterAccessSync(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env, id := t.Context(), h.env, h.env.Conn.ID
+	k := env.Kit()
+	uri := createSpace(t, k, "general", memberPolicy())
+	require.NoError(t, k.Members(uri).Put(ctx, []bridge.Member{resolve(t, k, env.Ana)}))
+	require.True(t, env.CanRead(env.Ana.DID, uri))
+	require.NoError(t, h.host.Suspend(ctx, id, "maintenance"))
+	require.NoError(t, h.host.Resume(ctx, id))
+	require.False(t, env.CanRead(env.Ana.DID, uri), "resumed, before the access sync")
+
+	h.stub.onAccess = func(context.Context, *bridge.Kit) error { return errors.New("source down") }
+	require.Error(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.False(t, env.CanRead(env.Ana.DID, uri), "after a failed access sync")
+	h.stub.onAccess = func(_ context.Context, k *bridge.Kit) error {
+		k.MarkPartial()
+		return nil
+	}
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.False(t, env.CanRead(env.Ana.DID, uri), "after a partial access sync")
+
+	h.stub.onAccess = nil
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.True(t, env.CanRead(env.Ana.DID, uri), "after the access sync")
+	require.False(t, h.conn(id).Suspended)
 }
 
 func TestLockSurvivesTransientExtendError(t *testing.T) {

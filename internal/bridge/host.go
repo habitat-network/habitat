@@ -279,20 +279,35 @@ func (h *Host) setSuspended(
 	return ErrConnectionRemoved
 }
 
-// Resume lifts a suspension and inserts an access sync, which picks up what
-// changed meanwhile. A connection whose last content pass is older than a
-// week also gets a full crawl: its cursor may have aged out.
+// Resume ends a suspension, opening the gate only once a fresh view of who
+// may read is in: it marks an enabled, suspended connection suspended for
+// staleness and inserts an access sync, which runs because a stale
+// connection's jobs run, picks up what changed meanwhile (identity jobs
+// during the suspension did nothing) and lifts the suspension when it
+// completes. Until then, and for as long as that sync fails or ends
+// partial, nobody but the group reads the connection's spaces; the
+// watchdog's schedule keeps retrying it. A connection whose last content
+// pass is older than a week also gets a full crawl: its cursor may have aged
+// out. A disabled connection runs no access sync: its suspension is simply
+// cleared, as before. Search is told only when the gate opens: here for a
+// disabled connection, by the access sync otherwise.
 func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
 	conn, err := h.deps.Store.GetConnection(ctx, id)
 	if err != nil {
 		return err
 	}
-	err = h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := h.setSuspended(ctx, tx, id, false, "", ""); err != nil {
+	if !conn.Enabled || !conn.Suspended {
+		if err := h.setSuspended(ctx, h.deps.DB, id, false, "", ""); err != nil {
 			return err
 		}
-		if !conn.Enabled || !conn.Suspended {
-			return nil
+		if conn.Suspended {
+			h.deps.readersChanged(ctx, id)
+		}
+		return nil
+	}
+	return h.deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := h.setSuspended(ctx, tx, id, true, SuspendReasonStale, ""); err != nil {
+			return err
 		}
 		if _, err := h.queue.InsertTx(ctx, tx, AccessArgs{Connection: id}, nil); err != nil {
 			return err
@@ -304,11 +319,6 @@ func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
 		_, err := h.queue.InsertTx(ctx, tx, FullArgs{Connection: id}, nil)
 		return err
 	})
-	if err != nil {
-		return err
-	}
-	h.deps.readersChanged(ctx, id)
-	return nil
 }
 
 // RemoveConnection disables the connection and marks it removed, so every
@@ -341,12 +351,17 @@ func (h *Host) RemoveConnection(ctx context.Context, id ConnectionID) error {
 }
 
 // IdentityChanged inserts, in tx, a bridge_identity job for every enabled
-// connection of group that watches p.
+// connection of group that watches p, normalized as watches are. A principal
+// that does not normalize is watched by nobody.
 func (h *Host) IdentityChanged(
 	ctx context.Context, tx *gorm.DB, group syntax.DID, p Principal,
 ) error {
+	p, err := NormalizePrincipal(p)
+	if err != nil {
+		return nil //nolint:nilerr // no watch can name it
+	}
 	var ids []ConnectionID
-	err := tx.WithContext(ctx).Model(&Watch{}).
+	err = tx.WithContext(ctx).Model(&Watch{}).
 		Distinct("bridge_watches.connection").
 		Joins("JOIN bridge_connections ON bridge_connections.id = bridge_watches.connection").
 		Where(`bridge_watches.principal = ? AND bridge_connections."group" = ?

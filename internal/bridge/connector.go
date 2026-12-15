@@ -22,6 +22,9 @@ var ErrUnknownSource = errors.New("bridge: no connector registered for source")
 // IdentityChange is what [IdentityWatcher.IdentityChanged] is told about a
 // principal the connector watches.
 type IdentityChange struct {
+	// Principal is the watched principal in its normalized form
+	// ([NormalizePrincipal]), which may differ in case from the spelling
+	// the connector passed to [KitIdentity.Watch].
 	Principal Principal
 	// Tags are the tags the connector watches the principal under.
 	Tags []string

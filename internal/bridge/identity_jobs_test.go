@@ -504,3 +504,35 @@ func TestMemberLeftJobRunsAgainForAChangeWhileItRan(t *testing.T) {
 		})
 	}
 }
+
+// TestMixedCaseWatchIsTold pins that a watch is keyed by the normalized
+// principal: a connector that watches an email as the source spells it is
+// still told when the group's link of that email changes, under the
+// normalized principal.
+func TestMixedCaseWatchIsTold(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, env := t.Context(), h.env
+	mixed := bridge.Principal{Kind: bridge.PrincipalEmail, Value: "Ana@ACME.test"}
+	require.NoError(t, env.Kit().Identity().Watch(ctx, mixed, "room"))
+	clearJobs(t, env, bridge.IdentityArgs{}.Kind())
+
+	require.NoError(t, env.DB.Transaction(func(tx *gorm.DB) error {
+		return h.host.IdentityChanged(ctx, tx, env.Group, emailOf(env.Ana))
+	}))
+	tellsConnector(t, h, emailOf(env.Ana), bridge.IdentityChange{
+		Principal: emailOf(env.Ana), Tags: []string{"room"}, Member: env.Ana.DID, Resolved: true,
+	})
+
+	require.NoError(t, env.Kit().Identity().Unwatch(ctx, mixed, "room"))
+	var n int64
+	require.NoError(t, env.DB.Model(&bridge.Watch{}).Count(&n).Error)
+	require.Zero(t, n, "unwatching the mixed-case spelling removes the watch")
+}
+
+func TestWatchRefusesInvalidPrincipal(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	bad := bridge.Principal{Kind: bridge.PrincipalEmail, Value: "not an email"}
+	require.ErrorIs(t, k.Identity().Watch(t.Context(), bad, "t"), bridge.ErrInvalidPrincipal)
+	require.ErrorIs(t, k.Identity().Unwatch(t.Context(), bad, "t"), bridge.ErrInvalidPrincipal)
+}

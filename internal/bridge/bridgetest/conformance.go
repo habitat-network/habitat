@@ -112,12 +112,14 @@ func Subtests() []Subtest {
 		{"OrgWideExcludesNonAccounts", orgWideExcludesNonAccounts},
 		{"IdempotentResync", idempotentResync},
 		{"SuspendedBlocksEveryone", suspendedBlocksEveryone},
+		{"LinkMovedWhileSuspended", linkMovedWhileSuspended},
 		{"MemberLeavesGroup", memberLeavesGroup},
 		{"AdminsModeNobodyReads", adminsModeNobodyReads},
 		{"OrgModeEveryAccountReads", orgModeEveryAccountReads},
 		{"TeardownLeavesNothing", teardownLeavesNothing},
 		{"UnreadableScopeIsSkipped", unreadableScopeIsSkipped},
 		{"LinkGrantsWithoutSync", linkGrantsWithoutSync},
+		{"MixedCaseLinkGrantsWithoutSync", mixedCaseLinkGrantsWithoutSync},
 		{"UnlinkRevokesWithoutSync", unlinkRevokesWithoutSync},
 		{"JoinGrantsWithoutSync", joinGrantsWithoutSync},
 		{"LeaveRevokesImmediately", leaveRevokesImmediately},
@@ -812,7 +814,40 @@ func suspendedBlocksEveryone(s *Suite) {
 	require.False(s.TB, s.Reads(env.Ana, "s"), "a suspended connection's spaces are read by nobody")
 	require.True(s.TB, env.CanRead(env.Group, space), "the group still reads")
 	require.NoError(s.TB, s.Host.Resume(ctx, s.Conn.ID))
-	require.True(s.TB, s.ReadsItem(env.Ana, "s", "i"), "resuming restores access")
+	require.False(s.TB, s.Reads(env.Ana, "s"),
+		"resuming keeps the spaces shut until a fresh access sync")
+	s.Drain(bridge.AccessArgs{}.Kind())
+	require.True(
+		s.TB,
+		s.ReadsItem(env.Ana, "s", "i"),
+		"the access sync after resuming restores access",
+	)
+}
+
+// linkMovedWhileSuspended moves the link of Eve's email to Bo while the
+// connection is suspended, when the identity jobs that would tell the
+// connector do nothing: Eve never reads again, after resuming either, and
+// Bo reads once the access sync after resuming has run.
+func linkMovedWhileSuspended(s *Suite) {
+	env, ctx := s.Env, s.TB.Context()
+	linkEve(s, email(env.Eve))
+	require.True(s.TB, s.Reads(env.Eve, "s"))
+
+	require.NoError(s.TB, s.Host.Suspend(ctx, s.Conn.ID, "paused"))
+	require.NoError(s.TB, env.Links.Put(ctx, bridge.Link{
+		Group:     env.Group,
+		Principal: bridge.Principal{Kind: bridge.PrincipalEmail, Value: email(env.Eve)},
+		Subject:   env.Bo.DID,
+		Method:    bridge.MethodOIDC,
+		Issuer:    "https://accounts.google.com",
+		At:        time.Now(),
+	}))
+	s.Drain(identityKinds()...)
+	require.NoError(s.TB, s.Host.Resume(ctx, s.Conn.ID))
+	require.False(s.TB, s.Reads(env.Eve, "s"), "after resuming, before the access sync")
+	s.Drain(bridge.AccessArgs{}.Kind())
+	require.False(s.TB, s.Reads(env.Eve, "s"), "after the access sync")
+	require.True(s.TB, s.Reads(env.Bo, "s"), "the link's new member reads after the sync")
 }
 
 func memberLeavesGroup(s *Suite) {
@@ -942,12 +977,13 @@ func identityKinds() []string {
 
 // linkEve puts Eve, a member whose email nothing resolves, on a scope,
 // syncs, then has the group link her email to her, and drains the jobs that
-// carry the link to the connector.
-func linkEve(s *Suite) {
+// carry the link to the connector. The source spells her email as spelled
+// does, the group's link in its normalized form.
+func linkEve(s *Suite, spelled string) {
 	s.TB.Helper()
 	env := s.Env
 	s.Connect(bridge.ConnectionOptions{})
-	s.H.AddScope("s", false, email(env.Eve))
+	s.H.AddScope("s", false, spelled)
 	s.H.AddItem("s", "i")
 	s.RequireSync()
 	s.Drain(identityKinds()...)
@@ -966,15 +1002,25 @@ func linkEve(s *Suite) {
 
 func linkGrantsWithoutSync(s *Suite) {
 	s.requireWatcher()
-	linkEve(s)
+	linkEve(s, email(s.Env.Eve))
 	require.True(s.TB, s.Reads(s.Env.Eve, "s"),
 		"a link to a member grants without waiting for a sync")
+}
+
+// mixedCaseLinkGrantsWithoutSync is linkGrantsWithoutSync for a source that
+// spells the email in another case than the group's link: a watch is keyed
+// by the normalized principal, so the connector is still told.
+func mixedCaseLinkGrantsWithoutSync(s *Suite) {
+	s.requireWatcher()
+	linkEve(s, strings.ToUpper(email(s.Env.Eve)))
+	require.True(s.TB, s.Reads(s.Env.Eve, "s"),
+		"a link to a member grants without waiting for a sync, whatever the case")
 }
 
 func unlinkRevokesWithoutSync(s *Suite) {
 	s.requireWatcher()
 	env := s.Env
-	linkEve(s)
+	linkEve(s, email(env.Eve))
 	require.True(s.TB, s.Reads(env.Eve, "s"))
 
 	require.NoError(s.TB, env.Links.Delete(s.TB.Context(), env.Group,

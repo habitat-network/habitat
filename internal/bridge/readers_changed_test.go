@@ -71,7 +71,10 @@ func TestSuspendAndResumeTellSearchOfEverySpace(t *testing.T) {
 	require.ElementsMatch(t, []habitat_syntax.SpaceURI{r.a, r.b}, r.log.take())
 
 	require.NoError(t, r.host.Resume(ctx, id))
-	require.ElementsMatch(t, []habitat_syntax.SpaceURI{r.a, r.b}, r.log.take())
+	require.Empty(t, r.log.take(), "resuming keeps the spaces shut until the access sync")
+	require.NoError(t, r.run(bridge.AccessArgs{Connection: id}))
+	require.ElementsMatch(t, []habitat_syntax.SpaceURI{r.a, r.b}, r.log.take(),
+		"the access sync after resuming opens them")
 
 	require.NoError(t, r.host.RemoveConnection(ctx, id))
 	require.ElementsMatch(t, []habitat_syntax.SpaceURI{r.a, r.b}, r.log.take(),

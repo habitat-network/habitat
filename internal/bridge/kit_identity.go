@@ -106,18 +106,32 @@ func (i *KitIdentity) ResolveAny(
 }
 
 // Watch records that the connection wants to hear about changes to p, under
-// tag. Watching twice is a no-op.
+// tag. Watching twice is a no-op. A watch is keyed by p's normalized form
+// ([NormalizePrincipal]): watching an email in any case watches the one
+// email, and [IdentityChange.Principal] is always the normalized form, not
+// the spelling watched. It refuses, writing nothing, a principal that does
+// not normalize ([ErrInvalidPrincipal]).
 func (i *KitIdentity) Watch(ctx context.Context, p Principal, tag string) error {
 	k := i.k
+	p, err := NormalizePrincipal(p)
+	if err != nil {
+		return err
+	}
 	return k.write(ctx, func(tx *gorm.DB) error {
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).
 			Create(&Watch{Connection: k.conn.ID, Principal: p.String(), Tag: tag}).Error
 	})
 }
 
-// Unwatch undoes [KitIdentity.Watch]. Not watching is a no-op.
+// Unwatch undoes [KitIdentity.Watch], for p in any spelling that normalizes
+// to the one watched. Not watching is a no-op; a principal that does not
+// normalize is refused ([ErrInvalidPrincipal]).
 func (i *KitIdentity) Unwatch(ctx context.Context, p Principal, tag string) error {
 	k := i.k
+	p, err := NormalizePrincipal(p)
+	if err != nil {
+		return err
+	}
 	return k.write(ctx, func(tx *gorm.DB) error {
 		return tx.Where("connection = ? AND principal = ? AND tag = ?",
 			k.conn.ID, p.String(), tag).Delete(&Watch{}).Error
