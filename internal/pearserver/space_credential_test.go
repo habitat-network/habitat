@@ -9,8 +9,10 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	clientmetadata_testutil "github.com/habitat-network/habitat/internal/clientmetadata/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	pearserver_testutil "github.com/habitat-network/habitat/internal/pearserver/testutil"
@@ -297,32 +299,37 @@ func TestServer_AuthorizeSpaceSyncCredential(t *testing.T) {
 	})
 }
 
-// The identity space is written only by host code, and its policy lets
-// admins read it. Today authorizeSpaceSync mints an admin a space credential
-// for it like for any other space the policy lets them read: the host-only
-// rule covers writes and creation, not credentials. This pins that behaviour
-// (reported in phase 2 task 9) so a change to it is deliberate.
+// The identity space is the host's alone: authorizeSpaceSync mints no
+// credential for it to anyone, admin or plain member, even while it still
+// carries the admin read grant it was first created with.
 func TestServer_AuthorizeSpaceSyncIdentitySpace(t *testing.T) {
 	g := newGroupWrites(t)
-	uri, err := g.groups.EnsureIdentitySpace(t.Context(), g.group)
+	ctx := t.Context()
+	uri, err := g.groups.EnsureIdentitySpace(ctx, g.group)
 	require.NoError(t, err)
-	request := func(user syntax.DID, out any) int {
-		return httpx_testutil.NewTestXRPCClient(t).Procedure(
+	refused := func(user syntax.DID) {
+		t.Helper()
+		var apiErr atclient.ErrorBody
+		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			g.ts.Server.AuthorizeSpaceSync,
 			comatproto.ComAtprotoSpaceAuthorizeSpaceSyncInput{
 				Space:           uri.String(),
 				CredentialKey:   credentialKid(t),
 				DelegationToken: delegationToken(t, g.ts, user, uri),
 			},
-			out,
+			&apiErr,
 		)
+		require.Equal(t, http.StatusBadRequest, code, user)
+		require.Equal(t, "AccountNotAuthorized", apiErr.Name, user)
 	}
+	refused(owner)
+	refused(g.plain)
 
-	var out comatproto.ComAtprotoSpaceAuthorizeSpaceSyncOutput
-	require.Equal(t, http.StatusOK, request(owner, &out), "admin")
-	require.NotEmpty(t, out.Credential)
-
-	var apiErr atclient.ErrorBody
-	require.Equal(t, http.StatusBadRequest, request(g.plain, &apiErr), "plain member")
-	require.Equal(t, "AccountNotAuthorized", apiErr.Name)
+	require.NoError(t, g.groups.WithGroupTx(ctx, g.group, func(tx *gorm.DB) error {
+		return spaces.SetGroupSpacePolicy(ctx, g.ts.SpaceStore.WithTx(tx), uri, spaces.Policy{
+			Type: spaces.PolicyAtgrp, Unlisted: true,
+			Grants: []spaces.AtgrpGrant{{Role: atgrp.AdminRole, Read: true}},
+		})
+	}))
+	refused(owner)
 }

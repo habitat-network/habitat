@@ -8,11 +8,12 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/spaces"
-	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // maxNotifyTokenLen bounds the opaque token a syncer registers, which is
@@ -69,11 +70,15 @@ func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) 
 			httpx.WriteServerError(ctx, w, fmt.Errorf("confirm registration: %w", err))
 			return
 		}
-		// The registration lives as long as the credential it came with, which
-		// issueCredential minted with the default lifetime for the space's
-		// type: on a bridged space it ends with the credential, so a reader
-		// the source revoked stops being told about changes then too.
-		expiresAt := time.Now().Add(utils.SpaceCredentialTTL(spaceURI.SpaceType(), 0))
+		// The registration lives exactly as long as the credential it came
+		// with, read from the credential itself: on a bridged space it ends
+		// within ten minutes, so a reader the source revoked stops being told
+		// about changes then too.
+		expiresAt, err := credentialExpiry(token)
+		if err != nil {
+			httpx.WriteServerError(ctx, w, err)
+			return
+		}
 		if err := p.notifyStore.RegisterWebhook(
 			ctx, spaceURI, endpoint, input.Notify.Token, expiresAt,
 		); err != nil {
@@ -91,6 +96,21 @@ func (p *PearServer) AuthorizeSpaceSync(w http.ResponseWriter, r *http.Request) 
 	}
 	out.SpaceRev = rev.String()
 	httpx.WriteJSON(ctx, w, http.StatusOK, out)
+}
+
+// credentialExpiry is when a credential this host just minted expires.
+func credentialExpiry(token string) (time.Time, error) {
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
+		return time.Time{}, fmt.Errorf("read minted credential: %w", err)
+	}
+	exp, err := claims.GetExpirationTime()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read minted credential exp: %w", err)
+	} else if exp == nil {
+		return time.Time{}, errors.New("minted credential has no exp")
+	}
+	return exp.Time, nil
 }
 
 // validateNotify checks the webhook a caller asked to register.

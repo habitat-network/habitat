@@ -3,10 +3,12 @@ package authn_test
 import (
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -190,4 +192,34 @@ func TestIdentitySpaceRelationRolesAreHostOnly(t *testing.T) {
 	require.NoError(
 		t, h.access.Service(h.group).HoldRole(ctx, identity, habitat_syntax.SpaceRoleReader),
 	)
+}
+
+// The identity space is read only by the host: an admin's group session, the
+// admin's own account and a plain member are all refused, by every read path,
+// while the same session still reads a bridged space its roles grant.
+func TestIdentitySpaceIsNotReadByCallers(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	identity, err := h.groups.EnsureIdentitySpace(ctx, h.group)
+	require.NoError(t, err)
+	room := bridgedRoom(t, h)
+	session := h.access.GroupSession(h.group, admin, fullScopes(h.group))
+
+	require.ErrorIs(t, session.ReadSpace(ctx, identity), authn.ErrDenied)
+	require.ErrorIs(t, session.DelegateRead(ctx, identity), authn.ErrDenied)
+	grant, err := session.Reads(ctx)
+	require.NoError(t, err)
+	got, err := grant.Limit.ReadAccess(ctx, identity)
+	require.NoError(t, err)
+	require.Equal(t, scope.ReadNone, got)
+
+	require.NoError(t, session.ReadSpace(ctx, room), "a bridged space is still read")
+	got, err = grant.Limit.ReadAccess(ctx, room)
+	require.NoError(t, err)
+	require.Equal(t, scope.ReadAll, got)
+
+	for _, did := range []syntax.DID{admin, member} {
+		require.ErrorIs(t, h.access.Account(did, fullScopes(did)).ReadSpace(ctx, identity),
+			authn.ErrDenied, did)
+	}
 }

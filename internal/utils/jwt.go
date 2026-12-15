@@ -85,12 +85,12 @@ const (
 )
 
 // SpaceCredentialTTL is the lifetime of a credential for a space of
-// spaceType when requested was asked for: the default for requested <= 0,
-// otherwise requested capped at BridgeSpaceCredentialTTL for a bridge space
-// type and at MaxSpaceCredentialTTL for any other.
+// spaceType when requested was asked for (the default for requested <= 0),
+// capped at BridgeSpaceCredentialTTL for a bridge space type and at
+// MaxSpaceCredentialTTL for any other.
 func SpaceCredentialTTL(spaceType syntax.NSID, requested time.Duration) time.Duration {
 	if requested <= 0 {
-		return DefaultSpaceCredentialTTL
+		requested = DefaultSpaceCredentialTTL
 	}
 	if habitat_syntax.IsBridgeSpaceType(spaceType) {
 		return min(requested, BridgeSpaceCredentialTTL)

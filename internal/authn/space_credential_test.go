@@ -306,12 +306,13 @@ func TestVerifyRejectsLongBridgeCredential(t *testing.T) {
 		bridged = "at:space/did:web:pear.com/network.habitat.bridge.fake.room/r"
 		docs    = "at:space/did:web:pear.com/network.habitat.docs/d"
 	)
-	// present hand-signs a credential for space that lives lifetime, with no
-	// iat when lifetime is zero (then it expires in a minute).
-	present := func(space string, lifetime time.Duration) error {
+	// present hand-signs a credential for space issued at now+issued that
+	// lives lifetime, with no iat when lifetime is zero (then it expires in a
+	// minute).
+	present := func(space string, issued, lifetime time.Duration) error {
 		t.Helper()
 		key, kid := newBindingKey(t)
-		now := time.Now()
+		now := time.Now().Add(issued)
 		claims := jwt.MapClaims{
 			"iss": "did:web:pear.com",
 			"sub": space,
@@ -338,19 +339,22 @@ func TestVerifyRejectsLongBridgeCredential(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		space    string
+		issued   time.Duration
 		lifetime time.Duration
 		ok       bool
 	}{
-		{"bridge ten minutes", bridged, 10 * time.Minute, true},
-		{"bridge within leeway", bridged, 10*time.Minute + 4*time.Second, true},
-		{"bridge past leeway", bridged, 10*time.Minute + 6*time.Second, false},
-		{"bridge thirty minutes", bridged, 30 * time.Minute, false},
-		{"bridge without iat", bridged, 0, false},
-		{"docs thirty minutes", docs, 30 * time.Minute, true},
-		{"docs without iat", docs, 0, true},
+		{"bridge ten minutes", bridged, 0, 10 * time.Minute, true},
+		{"bridge within leeway", bridged, 0, 10*time.Minute + 4*time.Second, true},
+		{"bridge past leeway", bridged, 0, 10*time.Minute + 6*time.Second, false},
+		{"bridge thirty minutes", bridged, 0, 30 * time.Minute, false},
+		{"bridge without iat", bridged, 0, 0, false},
+		// Issued an hour ahead, it would be usable for an hour and ten.
+		{"bridge issued in the future", bridged, time.Hour, 10 * time.Minute, false},
+		{"docs thirty minutes", docs, 0, 30 * time.Minute, true},
+		{"docs without iat", docs, 0, 0, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := present(tt.space, tt.lifetime)
+			err := present(tt.space, tt.issued, tt.lifetime)
 			if tt.ok {
 				require.NoError(t, err)
 				return

@@ -43,6 +43,18 @@ const bridgedSpaceWrite = "bridged spaces are written only by their connection"
 // attestations are made by the host alone.
 const hostWrittenSpaceWrite = "identity links are written only by the host"
 
+// hostOnlyRead is the denial of a group session that reads the identity
+// space. The session acts as the group, the space's authority, which the
+// enforcer admits; but a session is a member's app, and only host code reads
+// the group's identity links.
+const hostOnlyRead = "identity links are read only by the host"
+
+// readByHostOnly reports whether space is read only by host code, so never
+// through a group session.
+func readByHostOnly(space habitat_syntax.SpaceURI) bool {
+	return space.SpaceType() == habitat_syntax.IdentitySpaceType
+}
+
 // Subject implements [Caller].
 func (c GroupSession) Subject() (syntax.DID, bool) { return c.Group, c.Group != "" }
 
@@ -91,6 +103,9 @@ func (c GroupSession) ReadSpace(ctx context.Context, space habitat_syntax.SpaceU
 	if err != nil {
 		return err
 	}
+	if readByHostOnly(space) {
+		return denied(hostOnlyRead)
+	}
 	held, err := c.permissions(ctx, access, space)
 	if err != nil {
 		return err
@@ -107,6 +122,9 @@ func (c GroupSession) DelegateRead(ctx context.Context, space habitat_syntax.Spa
 	access, err := c.access.ready()
 	if err != nil {
 		return err
+	}
+	if readByHostOnly(space) {
+		return denied(hostOnlyRead)
 	}
 	held, err := c.permissions(ctx, access, space)
 	if err != nil {
@@ -146,6 +164,9 @@ type groupSessionLimit struct {
 func (l groupSessionLimit) ReadAccess(
 	ctx context.Context, space habitat_syntax.SpaceURI,
 ) (scope.Read, error) {
+	if readByHostOnly(space) {
+		return scope.ReadNone, nil
+	}
 	held, err := l.session.permissions(ctx, l.access, space)
 	if err != nil {
 		return scope.ReadNone, err

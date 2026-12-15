@@ -164,8 +164,8 @@ func TestServerAuthorizeSpaceSyncRejectsBadNotify(t *testing.T) {
 	}
 }
 
-// A bridged space's credential and its webhook registration both end within
-// utils.BridgeSpaceCredentialTTL.
+// A bridged space's credential lives utils.BridgeSpaceCredentialTTL, and its
+// webhook registration ends when the credential does.
 func TestServerAuthorizeSpaceSyncBridgedSpaceEndsWithinBridgeTTL(t *testing.T) {
 	ts := pearserver_testutil.NewTestServer(t)
 	uri, err := ts.SpaceStore.CreateSpace(
@@ -205,6 +205,9 @@ func TestServerAuthorizeSpaceSyncBridgedSpaceEndsWithinBridgeTTL(t *testing.T) {
 	require.Len(t, hooks, 1)
 	require.WithinRange(t, hooks[0].ExpiresAt,
 		before, time.Now().Add(utils.BridgeSpaceCredentialTTL))
+	// The registration cannot outlive the credential it came with.
+	require.WithinDuration(t, exp.Time, hooks[0].ExpiresAt, time.Millisecond)
+	require.False(t, hooks[0].ExpiresAt.After(exp.Time))
 }
 
 // Renewing a credential runs the enforcer and the bridge gate again: owner,

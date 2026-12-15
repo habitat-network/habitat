@@ -35,11 +35,13 @@ const (
 	longSuspension = 7 * 24 * time.Hour
 )
 
-// RevocationDelay is the longest a reader the source revoked may still read
-// one of c's bridged spaces: until the next access sync removes the grant,
-// plus the life of a credential minted just before it (a credential for a
-// bridge space type lives at most utils.BridgeSpaceCredentialTTL). For the
-// admin UI.
+// RevocationDelay is about how long a reader the source revoked may still
+// read one of c's bridged spaces: until the next access sync removes the
+// grant, plus the life of a credential minted just before it (a credential
+// for a bridge space type lives at most utils.BridgeSpaceCredentialTTL). It
+// is a lower bound on the worst case: it leaves out job queue latency, how
+// long the access sync itself runs and the 10 s leeway credential
+// verification allows. For the admin UI.
 func RevocationDelay(c Connection) time.Duration {
 	return cmpOr(c.AccessEvery, DefaultAccessEvery) + utils.BridgeSpaceCredentialTTL
 }

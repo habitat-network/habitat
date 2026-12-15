@@ -476,3 +476,89 @@ func TestReadersNarrowsThePublicToTheRolesTheGateAdmits(t *testing.T) {
 		Readers(t.Context(), space)
 	require.Error(t, err, "a gate error fails closed")
 }
+
+// identitySpace is a group's identity space whose stored policy lets anyone
+// do anything, as one stored with the old admin read grant would let admins
+// read.
+var identitySpace = habitat_syntax.ConstructSpaceURI(
+	authority, habitat_syntax.IdentitySpaceType, "self",
+)
+
+// bridgedSpace is a bridge space type with the same open policy.
+var bridgedSpace = habitat_syntax.ConstructSpaceURI(
+	authority, "network.habitat.bridge.fake.room", "room",
+)
+
+func openSource() fakeSource {
+	open := json.RawMessage(`{"$type":"com.example.test.policy","allow":[0,1,2],"public":true}`)
+	return fakeSource{raw: map[habitat_syntax.SpaceURI]json.RawMessage{
+		identitySpace: open, bridgedSpace: open,
+	}}
+}
+
+// Only the host, as the space's authority, reads or writes an identity
+// space: whatever its stored policy grants, every other actor is denied.
+func TestAuthorizeIdentitySpaceIsHostOnly(t *testing.T) {
+	e := newEnforcer(t, openSource())
+	actors := []spacepolicy.Actor{
+		spacepolicy.UserActor{DID: alice}, spacepolicy.AnonymousActor{},
+	}
+	for _, action := range []spacepolicy.Action{
+		spacepolicy.ActionRead, spacepolicy.ActionWrite, spacepolicy.ActionManage,
+	} {
+		for _, actor := range actors {
+			d, err := e.Authorize(t.Context(), spacepolicy.Request{
+				Space: identitySpace, Actor: actor, Action: action,
+			})
+			require.NoError(t, err)
+			require.False(t, d.Allowed, "%v %s", actor, action)
+			require.Equal(t, spacepolicy.DenyHostOnly, d.Reason)
+		}
+		d, err := e.Authorize(t.Context(), spacepolicy.Request{
+			Space: identitySpace, Actor: spacepolicy.UserActor{DID: authority}, Action: action,
+		})
+		require.NoError(t, err)
+		require.True(t, d.Allowed, "the authority %s", action)
+
+		// A bridge space type is decided by its policy as before.
+		d, err = e.Authorize(t.Context(), spacepolicy.Request{
+			Space: bridgedSpace, Actor: spacepolicy.UserActor{DID: alice}, Action: action,
+		})
+		require.NoError(t, err)
+		require.True(t, d.Allowed, "bridged %s", action)
+	}
+}
+
+// Read paths that answer without Authorize see the same rule: the identity
+// space's only reader is its authority, and everyone else is gated, gate or
+// no gate.
+func TestIdentitySpaceReadersAndGatedAreHostOnly(t *testing.T) {
+	ctx := t.Context()
+	for name, e := range map[string]*spacepolicy.Enforcer{
+		"no gate":   newEnforcer(t, openSource()),
+		"open gate": newEnforcer(t, openSource()).WithGate(&fakeGate{}),
+	} {
+		a, err := e.Readers(ctx, identitySpace)
+		require.NoError(t, err, name)
+		require.Equal(t, spacepolicy.Audience{Users: []syntax.DID{authority}}, a, name)
+
+		blocked, err := e.Gated(ctx, identitySpace, alice)
+		require.NoError(t, err, name)
+		require.True(t, blocked, name)
+		blocked, err = e.Gated(ctx, identitySpace, authority)
+		require.NoError(t, err, name)
+		require.False(t, blocked, name)
+		kept, err := e.Ungated(ctx, identitySpace, []syntax.DID{alice, authority})
+		require.NoError(t, err, name)
+		require.Equal(t, []syntax.DID{authority}, kept, name)
+
+		// A bridged space keeps its audience.
+		a, err = e.Readers(ctx, bridgedSpace)
+		require.NoError(t, err, name)
+		require.True(t, a.Public, name)
+		require.Contains(t, a.Users, syntax.DID("did:plc:reader"), name)
+		blocked, err = e.Gated(ctx, bridgedSpace, alice)
+		require.NoError(t, err, name)
+		require.False(t, blocked, name)
+	}
+}

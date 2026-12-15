@@ -40,6 +40,14 @@ func (SpaceOwnerAuthority) IsAuthority(
 	return did == space.SpaceAuthority(), nil
 }
 
+// hostOnly reports whether only space's authority may read, write or manage
+// it, whatever its stored policy says: a group's identity space, whose
+// links only host code reads and writes. A bridge space type is not host
+// only: its granted readers read it.
+func hostOnly(space habitat_syntax.SpaceURI) bool {
+	return space.SpaceType() == habitat_syntax.IdentitySpaceType
+}
+
 // Enforcer makes every access decision for spaces on this host.
 type Enforcer struct {
 	source      PolicySource
@@ -82,9 +90,11 @@ func (e *Enforcer) Config(ctx context.Context, uri habitat_syntax.SpaceURI) (Con
 //  1. a deleted space returns [ErrSpaceDeleted] and a missing one
 //     spaces.ErrSpaceNotFound;
 //  2. the space's authority may read, write and manage;
-//  3. if a [Gate] is set and blocks the actor, the request is denied with
+//  3. on a host-only space (a group's identity space) everyone else is
+//     denied with [DenyHostOnly], for every action;
+//  4. if a [Gate] is set and blocks the actor, the request is denied with
 //     [DenyGated]; a gate error is returned, so the decision fails closed;
-//  4. everyone else is decided by the space's policy.
+//  5. everyone else is decided by the space's policy.
 func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error) {
 	if req.Actor == nil {
 		return Decision{}, errors.New("authorize: request has no actor")
@@ -102,6 +112,9 @@ func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error)
 			return Allow(), nil
 		}
 	}
+	if hostOnly(req.Space) {
+		return Deny(DenyHostOnly), nil
+	}
 	if e.gate != nil {
 		blocked, err := e.gate.Blocked(ctx, req.Space, req.Actor)
 		if err != nil {
@@ -115,14 +128,20 @@ func (e *Enforcer) Authorize(ctx context.Context, req Request) (Decision, error)
 }
 
 // Gated reports whether the gate blocks did from reading space whatever the
-// space's policy says. The authority is never gated, and with no gate nobody
-// is. Read paths that answer from relationship tuples rather than through
+// space's policy says. The authority is never gated; on a host-only space
+// everyone else is; otherwise with no gate nobody is. Read paths that answer from relationship tuples rather than through
 // [Enforcer.Authorize] (relationship methods, role checks) must ask it too.
 // A gate error is returned, so callers fail closed.
 func (e *Enforcer) Gated(
 	ctx context.Context, space habitat_syntax.SpaceURI, did syntax.DID,
 ) (bool, error) {
-	if e.gate == nil || did == space.SpaceAuthority() {
+	if did == space.SpaceAuthority() {
+		return false, nil
+	}
+	if hostOnly(space) {
+		return true, nil
+	}
+	if e.gate == nil {
 		return false, nil
 	}
 	blocked, err := e.gate.Blocked(ctx, space, UserActor{DID: did})
@@ -134,10 +153,18 @@ func (e *Enforcer) Gated(
 
 // Ungated returns those of users the gate does not block from reading space,
 // in order, asking the gate once for all of them. The authority is never
-// gated, and with no gate users is returned as is.
+// gated; on a host-only space only the authority is kept; otherwise with no
+// gate users is returned as is.
 func (e *Enforcer) Ungated(
 	ctx context.Context, space habitat_syntax.SpaceURI, users []syntax.DID,
 ) ([]syntax.DID, error) {
+	if hostOnly(space) {
+		kept := []syntax.DID{}
+		if slices.Contains(users, space.SpaceAuthority()) {
+			kept = append(kept, space.SpaceAuthority())
+		}
+		return kept, nil
+	}
 	if e.gate == nil {
 		return users, nil
 	}
@@ -165,8 +192,9 @@ func (e *Enforcer) Ungated(
 }
 
 // Readers returns who may read space: its policy's audience plus the
-// authority, which 0016 always admits. When a [Gate] reports the space closed,
-// only the authority is returned. When the gate narrows public read
+// authority, which 0016 always admits. A host-only space's only reader is
+// its authority. When a [Gate] reports the space closed, only the authority
+// is returned. When the gate narrows public read
 // ([Gate.PublicReaders]), a public audience is reported as the roles the gate
 // admits in its place: the readers search indexes must never be wider than
 // those [Enforcer.Authorize] admits.
@@ -174,6 +202,9 @@ func (e *Enforcer) Readers(ctx context.Context, space habitat_syntax.SpaceURI) (
 	cfg, err := e.Config(ctx, space)
 	if err != nil {
 		return Audience{}, err
+	}
+	if hostOnly(space) {
+		return Audience{Users: []syntax.DID{space.SpaceAuthority()}}, nil
 	}
 	if e.gate != nil {
 		closed, err := e.gate.Closed(ctx, space)

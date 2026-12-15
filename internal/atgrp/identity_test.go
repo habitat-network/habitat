@@ -1,6 +1,7 @@
 package atgrp
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -49,10 +50,45 @@ func TestEnsureIdentitySpaceCreatesOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, spaces.PolicyAtgrp, policy.Type)
 	require.True(t, policy.Unlisted)
-	require.Equal(t, []spaces.AtgrpGrant{{Role: AdminRole, Read: true}}, policy.Grants)
+	require.Empty(t, policy.Grants, "host only: no role is granted anything")
 }
 
-func TestIdentitySpaceReadableByAdminsOnly(t *testing.T) {
+// An identity space stored with the old admin read grant is rewritten to the
+// host-only policy the next time host code ensures it, record included.
+func TestEnsureIdentitySpaceDropsOldAdminGrant(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	uri, err := s.EnsureIdentitySpace(ctx, testGroup)
+	require.NoError(t, err)
+	old := spaces.Policy{
+		Type: spaces.PolicyAtgrp, Unlisted: true,
+		Grants: []spaces.AtgrpGrant{{Role: AdminRole, Read: true}},
+	}
+	require.NoError(t, s.WithGroupTx(ctx, testGroup, func(tx *gorm.DB) error {
+		return spaces.SetGroupSpacePolicy(ctx, repo.WithTx(tx), uri, old)
+	}))
+	stored, err := repo.GetSpacePolicy(ctx, uri)
+	require.NoError(t, err)
+	require.Equal(t, old.Grants, stored.Grants, "the old grant is in place")
+
+	again, err := s.EnsureIdentitySpace(ctx, testGroup)
+	require.NoError(t, err)
+	require.Equal(t, uri, again)
+	stored, err = repo.GetSpacePolicy(ctx, uri)
+	require.NoError(t, err)
+	require.Empty(t, stored.Grants)
+	require.True(t, stored.Unlisted)
+	record, err := repo.GetRecord(
+		ctx, uri, testGroup, habitat_syntax.SpacePolicyCollection, "self",
+	)
+	require.NoError(t, err)
+	published, err := json.Marshal(record.Value)
+	require.NoError(t, err)
+	require.NotContains(t, string(published), AdminRole, "the published policy too")
+	require.NotContains(t, indexed(t, repo, testGroup), string(uri), "still unlisted")
+}
+
+func TestIdentitySpaceReadableByTheGroupOnly(t *testing.T) {
 	db := db_testutil.NewDB(t, spaces.Models(), hive.Models(), memberspace.Models())
 	repo := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
 	hve, err := hive.NewHive("example.com", "pear.example.com", db)
@@ -104,11 +140,26 @@ func TestIdentitySpaceReadableByAdminsOnly(t *testing.T) {
 		require.NoError(t, err)
 		return decision.Allowed
 	}
-	require.True(t, can(creator, spacepolicy.ActionRead), "an admin reads")
 	require.True(t, can(group, spacepolicy.ActionRead), "the group reads its own space")
+	require.False(t, can(creator, spacepolicy.ActionRead), "an admin does not")
 	require.False(t, can(member, spacepolicy.ActionRead), "a plain member does not")
-	require.False(t, can(creator, spacepolicy.ActionWrite), "an admin's role grants no write")
+	require.False(t, can(creator, spacepolicy.ActionWrite))
 	require.False(t, can(member, spacepolicy.ActionWrite))
+
+	// A space still carrying the admin read grant it was first created with
+	// is host-only all the same.
+	require.NoError(t, store.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
+		return spaces.SetGroupSpacePolicy(ctx, repo.WithTx(tx), identity, spaces.Policy{
+			Type: spaces.PolicyAtgrp, Unlisted: true,
+			Grants: []spaces.AtgrpGrant{{Role: AdminRole, Read: true, Write: true}},
+		})
+	}))
+	stored, err := repo.GetSpacePolicy(ctx, identity)
+	require.NoError(t, err)
+	require.NotEmpty(t, stored.Grants)
+	require.False(t, can(creator, spacepolicy.ActionRead), "the stale grant admits no admin")
+	require.False(t, can(creator, spacepolicy.ActionWrite))
+	require.True(t, can(group, spacepolicy.ActionRead))
 }
 
 func TestApplyGroupWritesRefusesIdentitySpace(t *testing.T) {

@@ -102,6 +102,9 @@ const (
 	// DenyAppNotAuthorized means the policy limits which apps may read and the
 	// request's client is not one of them, or attested no client.
 	DenyAppNotAuthorized DenyReason = "AppNotAuthorized"
+	// DenyHostOnly means the space is the host's alone (a group's identity
+	// space): only its authority may use it, whatever its policy says.
+	DenyHostOnly DenyReason = "HostOnly"
 )
 
 // Decision is the outcome of a [Request].
