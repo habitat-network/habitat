@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,6 +104,7 @@ type Host struct {
 	// limiters holds each connection's request budget in this process;
 	// limiterSleep is how its limiters wait.
 	limiters     *limiterRegistry
+	settings     settingsCache
 	limiterSleep func(ctx context.Context, d time.Duration) error
 
 	// Test hooks, nil outside tests (see export_test.go). confirmChecked
@@ -215,6 +217,9 @@ func (h *Host) CreateConnection(
 		PruneEvery:   DefaultPruneEvery,
 		FullEvery:    DefaultFullEvery,
 		CreatedAt:    h.now().UTC(),
+	}
+	if err := h.validateSettings(conn, creds, config); err != nil {
+		return Connection{}, err
 	}
 	if creds != nil {
 		enc, err := encrypt.EncryptCBOR(creds, h.deps.SecretKey)
@@ -497,3 +502,43 @@ func latest(a, b *time.Time) *time.Time {
 type readOnlyFence struct{}
 
 func (readOnlyFence) Check(context.Context, *gorm.DB) error { return ErrFenced }
+
+// SettingsSchema returns source's connector's settings schema for the admin
+// UI: a JSON Schema (draft 2020-12) object, or nil when the connector
+// declares none. A property marked "writeOnly" is a secret: it belongs in the
+// connection's credentials, never its config.
+func (h *Host) SettingsSchema(source string) (json.RawMessage, error) {
+	c, err := h.registry.connector(Connection{Source: source})
+	if err != nil {
+		return nil, err
+	}
+	return c.SettingsSchema(), nil
+}
+
+// validateSettings checks creds and config, as [Host.CreateConnection] will
+// store them, against the connector's settings schema. Credentials rotated
+// later through [KitCredentials.Set] are not checked, and config is never
+// changed after creation, so this is the one place settings are validated.
+func (h *Host) validateSettings(conn Connection, creds, config any) error {
+	c, err := h.registry.connector(conn)
+	if err != nil {
+		return err
+	}
+	raw := c.SettingsSchema()
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	compiled, err := h.settings.get(conn.Source, raw)
+	if err != nil {
+		return fmt.Errorf("%s connector: %w", conn.Source, err)
+	}
+	secrets, err := json.Marshal(creds)
+	if err != nil {
+		return fmt.Errorf("encode credentials: %w", err)
+	}
+	cfg, err := json.Marshal(config)
+	if err != nil {
+		return fmt.Errorf("encode config: %w", err)
+	}
+	return compiled.validate(cfg, secrets)
+}

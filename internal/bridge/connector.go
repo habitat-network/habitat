@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -56,6 +57,12 @@ type Connector interface {
 	// Validate checks credentials, reach and settings, writing nothing. A
 	// connection is enabled only if every check is OK.
 	Validate(ctx context.Context, k *Kit) []Check
+	// SettingsSchema is a JSON Schema (draft 2020-12) object for the
+	// connection's settings, or nil for a connector with none. A property
+	// with "writeOnly": true is a secret: it is given in the connection's
+	// credentials, never its config, and any other property is config.
+	// [Host.CreateConnection] validates both against it.
+	SettingsSchema() json.RawMessage
 }
 
 // FullCrawler writes everything the connection can see. A crawl runs in

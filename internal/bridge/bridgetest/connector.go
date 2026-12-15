@@ -2,6 +2,7 @@ package bridgetest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -98,6 +99,18 @@ func (c *fakeConnector) SpaceTypes() []syntax.NSID { return []syntax.NSID{RoomTy
 
 // MappingVersion implements [bridge.Connector].
 func (c *fakeConnector) MappingVersion() int { return 1 }
+
+// SettingsSchema implements [bridge.Connector]: an optional non-secret
+// orgWideRoles string array and a secret token.
+func (c *fakeConnector) SettingsSchema() json.RawMessage {
+	return json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"orgWideRoles": {"type": "array", "items": {"type": "string"}},
+			"token": {"type": "string", "writeOnly": true}
+		}
+	}`)
+}
 
 // Validate implements [bridge.Connector].
 func (c *fakeConnector) Validate(context.Context, *bridge.Kit) []bridge.Check {

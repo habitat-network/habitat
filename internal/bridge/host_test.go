@@ -85,6 +85,8 @@ func (b baseStub) MappingVersion() int {
 	return b.s.mapping
 }
 
+func (b baseStub) SettingsSchema() json.RawMessage { return nil }
+
 func (b baseStub) Validate(context.Context, *bridge.Kit) []bridge.Check {
 	b.s.record("validate")
 	return b.s.checks

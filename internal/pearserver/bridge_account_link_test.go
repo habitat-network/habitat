@@ -2,6 +2,7 @@ package pearserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -39,9 +40,10 @@ const plainSource = "plain"
 // plainConnector is a connector that is not a [bridge.AccountLinker].
 type plainConnector struct{}
 
-func (plainConnector) Source() string            { return plainSource }
-func (plainConnector) SpaceTypes() []syntax.NSID { return nil }
-func (plainConnector) MappingVersion() int       { return 1 }
+func (plainConnector) Source() string                  { return plainSource }
+func (plainConnector) SpaceTypes() []syntax.NSID       { return nil }
+func (plainConnector) MappingVersion() int             { return 1 }
+func (plainConnector) SettingsSchema() json.RawMessage { return nil }
 func (plainConnector) Validate(context.Context, *bridge.Kit) []bridge.Check {
 	return []bridge.Check{{Name: "ok", OK: true}}
 }
