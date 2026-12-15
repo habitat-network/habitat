@@ -65,7 +65,21 @@ func TestGrantRowsLockedBeforeGroupOrRepo(t *testing.T) {
 				where: "target = ?", args: []any{string(space)},
 				run: func(ctx context.Context) error {
 					return k.Spaces().SetPolicy(ctx, space,
-						spaces.Policy{Type: spaces.PolicyRelationSpace})
+						spaces.Policy{Type: spaces.PolicyPersonalSpace})
+				},
+			}
+		},
+		"Spaces.SetPolicy memberspace to atgrp": func(t *testing.T, env *bridgetest.Env) setup {
+			k := env.Kit()
+			space := grantedSpace(t, env)
+			role := assignedRole(t, env)
+			return setup{
+				where: "target = ?", args: []any{string(space)},
+				run: func(ctx context.Context) error {
+					return k.Spaces().SetPolicy(ctx, space, spaces.Policy{
+						Type:   spaces.PolicyAtgrp,
+						Grants: []spaces.AtgrpGrant{{Role: role, Read: true}},
+					})
 				},
 			}
 		},

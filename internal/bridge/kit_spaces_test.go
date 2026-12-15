@@ -263,23 +263,6 @@ func TestSetPolicyNotOwned(t *testing.T) {
 	)
 }
 
-func TestSetPolicyKindChangeAcrossAtgrp(t *testing.T) {
-	env := bridgetest.NewEnv(t)
-	k := env.Kit()
-	members := createSpace(t, k, "general", memberPolicy())
-	org := createSpace(t, k, "random", atgrpPolicy())
-
-	require.ErrorIs(t, k.Spaces().SetPolicy(t.Context(), members, atgrpPolicy()),
-		bridge.ErrPolicyKindChange)
-	require.Equal(t, spaces.PolicyMemberSpace, storedPolicy(t, env, members).Type)
-	require.ErrorIs(t, k.Spaces().SetPolicy(t.Context(), org, memberPolicy()),
-		bridge.ErrPolicyKindChange)
-	require.Equal(t, spaces.PolicyAtgrp, storedPolicy(t, env, org).Type)
-	_, err := k.Spaces().
-		Create(t.Context(), bridgetest.ChannelType, "general", atgrpPolicy(), info("g"))
-	require.ErrorIs(t, err, bridge.ErrPolicyKindChange, "Create re-applying a policy too")
-}
-
 func TestSetPolicyWithinAtgrp(t *testing.T) {
 	env := bridgetest.NewEnv(t)
 	k := env.Kit()
@@ -301,12 +284,12 @@ func TestSetPolicyKindChangeRevokesGrants(t *testing.T) {
 	require.True(t, env.CanRead(env.Ana.DID, uri))
 
 	require.NoError(t, k.Spaces().SetPolicy(t.Context(), uri,
-		spaces.Policy{Type: spaces.PolicyRelationSpace}))
+		spaces.Policy{Type: spaces.PolicyPersonalSpace}))
 	require.False(t, env.CanRead(env.Ana.DID, uri), "the old kind's grants are gone")
 	var grants int64
 	require.NoError(t, env.DB.Model(&bridge.Grant{}).Count(&grants).Error)
 	require.Zero(t, grants)
-	require.Equal(t, spaces.PolicyRelationSpace, ledger(t, env, env.Conn.ID)[0].PolicyKind)
+	require.Equal(t, spaces.PolicyPersonalSpace, ledger(t, env, env.Conn.ID)[0].PolicyKind)
 
 	require.NoError(t, k.Spaces().SetPolicy(t.Context(), uri, memberPolicy()))
 	require.False(t, env.CanRead(env.Ana.DID, uri), "moving back grants nothing")
@@ -380,7 +363,7 @@ func TestFencedWriteChangesNothing(t *testing.T) {
 	_, err = k.Spaces().Create(ctx, bridgetest.ChannelType, "general", memberPolicy(), info("g"))
 	require.ErrorIs(t, err, bridge.ErrFenced)
 	require.ErrorIs(t, k.Spaces().SetPolicy(ctx, uri,
-		spaces.Policy{Type: spaces.PolicyRelationSpace}), bridge.ErrFenced)
+		spaces.Policy{Type: spaces.PolicyPersonalSpace}), bridge.ErrFenced)
 	require.ErrorIs(t, k.Spaces().Delete(ctx, uri), bridge.ErrFenced)
 	require.ErrorIs(t, k.Credentials().Set(ctx, "token"), bridge.ErrFenced)
 

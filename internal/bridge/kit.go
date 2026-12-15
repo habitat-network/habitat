@@ -33,11 +33,14 @@ var (
 	// ErrSpaceTypeNotDeclared is returned for creating a space of a type the
 	// connector did not declare, or that is not a bridge space type.
 	ErrSpaceTypeNotDeclared = errors.New("space type not declared by the connector")
-	// ErrPolicyKindChange is returned for moving a space between
-	// org.atgrp.policy and any other policy kind.
-	ErrPolicyKindChange = errors.New(
-		"cannot change a bridged space between atgrp and another policy kind",
-	)
+	// ErrUnsupportedPolicyKind is returned for a policy of a kind the kit
+	// keeps no ledger for: a bridged space is org.atgrp.policy, memberspace
+	// or personalspace. Relation-based and managed policies wait for phase 6.
+	ErrUnsupportedPolicyKind = errors.New("policy kind not supported for bridged spaces")
+	// ErrUnsupportedKindChange is returned for moving a space away from a
+	// kind whose grants the kit cannot revoke: a relationspace, made before
+	// the kit refused that kind.
+	ErrUnsupportedKindChange = errors.New("cannot move a bridged space away from its policy kind")
 	// ErrWriteGrant is returned for a policy that would let anyone but the
 	// group write: the kit grants read only.
 	ErrWriteGrant = errors.New("bridged spaces grant read only")

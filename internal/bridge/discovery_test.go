@@ -418,8 +418,8 @@ func TestKitMaintainsSpaceRoles(t *testing.T) {
 	require.False(t, ledger(t, env, env.Conn.ID)[0].PublicRead)
 
 	// A refused kind change changes nothing.
-	err = k.Spaces().SetPolicy(ctx, uri, memberPolicy())
-	require.ErrorIs(t, err, bridge.ErrPolicyKindChange)
+	err = k.Spaces().SetPolicy(ctx, uri, spaces.Policy{Type: spaces.PolicyRelationSpace})
+	require.ErrorIs(t, err, bridge.ErrUnsupportedPolicyKind)
 	require.Equal(t, []bridge.SpaceRole{{Space: uri, RoleID: roleA, Group: env.Group}},
 		spaceRoles(t, env))
 

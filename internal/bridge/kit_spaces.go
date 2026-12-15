@@ -149,9 +149,12 @@ func (s *KitSpaces) Create(
 }
 
 // SetPolicy replaces the policy of a space the connection created. A change
-// between two policy kinds other than org.atgrp.policy first revokes every
-// grant the old kind holds; a change to or from org.atgrp.policy is
-// [ErrPolicyKindChange].
+// of kind validates the new policy, then revokes everything the old kind
+// granted (a memberspace's member list and its relationship tuples, the
+// connection's member grants, a group policy's role grants) before the new
+// policy applies, all in the kit's fenced transaction. It adds nobody to the
+// new kind: the connector grants afterwards, narrow first. Moving away from
+// a relationspace is [ErrUnsupportedKindChange].
 func (s *KitSpaces) SetPolicy(
 	ctx context.Context, space habitat_syntax.SpaceURI, policy spaces.Policy,
 ) error {
@@ -259,9 +262,13 @@ func ownedSpace(ctx context.Context, db *gorm.DB, query string, args ...any) (Sp
 	return row, true, nil
 }
 
-// readOnly checks policy grants nobody but the group write, and marks a group
-// policy unlisted: bridged spaces stay off the group's space index.
+// readOnly checks policy is of a kind the kit keeps a ledger for and grants
+// nobody but the group write, and marks a group policy unlisted: bridged
+// spaces stay off the group's space index.
 func readOnly(policy spaces.Policy) (spaces.Policy, error) {
+	if !slices.Contains(bridgeKinds, policy.Type) {
+		return spaces.Policy{}, fmt.Errorf("%w: %q", ErrUnsupportedPolicyKind, policy.Type)
+	}
 	if policy.PublicWrite {
 		return spaces.Policy{}, fmt.Errorf("%w: public write", ErrWriteGrant)
 	}
@@ -276,6 +283,11 @@ func readOnly(policy spaces.Policy) (spaces.Policy, error) {
 	policy.Grants = slices.Clone(policy.Grants)
 	policy.Unlisted = true
 	return policy, nil
+}
+
+// bridgeKinds are the policy kinds a bridged space may have.
+var bridgeKinds = []string{
+	spaces.PolicyAtgrp, spaces.PolicyMemberSpace, spaces.PolicyPersonalSpace,
 }
 
 // createSpace creates the space under policy: a group policy through the
@@ -296,7 +308,8 @@ func (s *KitSpaces) createSpace(
 }
 
 // applyPolicy replaces the policy of an existing space, unless it is the
-// policy already stored, and reports whether it replaced it.
+// policy already stored, and reports whether it replaced it. A change of
+// kind goes through [KitSpaces.changeKind].
 func (s *KitSpaces) applyPolicy(
 	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI, policy spaces.Policy,
 ) (bool, error) {
@@ -305,21 +318,85 @@ func (s *KitSpaces) applyPolicy(
 	if err != nil {
 		return false, err
 	}
-	if (old.Type == spaces.PolicyAtgrp) != (policy.Type == spaces.PolicyAtgrp) {
-		return false, fmt.Errorf("%w: %s to %s", ErrPolicyKindChange, old.Type, policy.Type)
-	}
 	if samePolicy(old, policy) {
 		return false, nil
 	}
-	if policy.Type == spaces.PolicyAtgrp {
-		return true, deps.Groups.WithTx(tx).SetSpacePolicy(ctx, uri, policy)
+	switch {
+	case old.Type != policy.Type:
+		err = s.changeKind(ctx, tx, uri, old, policy)
+	case policy.Type == spaces.PolicyAtgrp:
+		err = deps.Groups.WithTx(tx).SetSpacePolicy(ctx, uri, policy)
+	default:
+		err = deps.Lifecycle.WithTx(tx).SetPolicy(ctx, uri, policy)
 	}
-	if old.Type != policy.Type {
-		if err := s.revokeMemberGrants(ctx, tx, uri); err != nil {
-			return false, err
+	return err == nil, err
+}
+
+// changeKind moves uri from old's kind to policy's, in the kit's fenced
+// transaction tx: it validates policy, then revokes everything the old kind
+// granted, then applies policy. Readers change only when tx commits, from
+// the old kind's to the new one's, with one exception: memberspace's
+// relationship tuples are written outside any transaction, so a failure
+// after the revoke leaves those revoked (narrower, never wider).
+//
+// Validation comes first so that a rejected policy revokes nothing: the
+// kit checked the policy is read only, and here it must parse; a group
+// policy's roles are checked under the group's lock by
+// [atgrp.Store.MoveBridgeSpaceToGroupPolicy] before its discard step runs.
+//
+// The locks follow the global order: the member grant rows of uri first,
+// then (for a group policy) the group's lock, then the repo locks the
+// revoke and the new policy's records take.
+func (s *KitSpaces) changeKind(
+	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI, old, policy spaces.Policy,
+) error {
+	deps := s.k.deps
+	if !slices.Contains(revocableKinds, old.Type) {
+		return fmt.Errorf("%w: %s", ErrUnsupportedKindChange, old.Type)
+	}
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		return fmt.Errorf("%w: %w", spaces.ErrInvalidPolicy, err)
+	}
+	if _, err := spaces.ParsePolicy(raw); err != nil {
+		return err
+	}
+	granted, err := s.lockMemberGrants(ctx, tx, uri)
+	if err != nil {
+		return err
+	}
+	revoke := func(tx *gorm.DB) error {
+		if old.Type == spaces.PolicyMemberSpace {
+			if err := s.removeListed(ctx, tx, uri, granted); err != nil {
+				return err
+			}
 		}
+		// A group policy's role rows are rewritten by the caller, with the
+		// row's kind and public read, once the new policy applied.
+		return tx.Where("connection = ? AND target = ? AND kind = ?",
+			s.k.conn.ID, string(uri), GrantKindMember).Delete(&Grant{}).Error
 	}
-	return true, deps.Lifecycle.WithTx(tx).SetPolicy(ctx, uri, policy)
+	if policy.Type == spaces.PolicyAtgrp {
+		return deps.Groups.WithTx(tx).MoveBridgeSpaceToGroupPolicy(ctx, uri, policy,
+			func(tx *gorm.DB) error {
+				if err := revoke(tx); err != nil {
+					return err
+				}
+				return deps.Lifecycle.WithTx(tx).DiscardBridgeKind(ctx, uri)
+			})
+	}
+	if err := revoke(tx); err != nil {
+		return err
+	}
+	return deps.Lifecycle.WithTx(tx).ReplaceBridgeKind(ctx, uri, policy)
+}
+
+// revocableKinds are the kinds a bridged space can move away from: the
+// kinds the kit grants with (its ledger says what to revoke) and managed
+// spaces, whose readers the policy itself decides, so they go with it.
+var revocableKinds = []string{
+	spaces.PolicyAtgrp, spaces.PolicyMemberSpace, spaces.PolicyPersonalSpace,
+	spaces.PolicyManagedSpace,
 }
 
 // samePolicy reports whether a and b encode to the same policy object.
@@ -329,30 +406,48 @@ func samePolicy(a, b spaces.Policy) bool {
 	return errA == nil && errB == nil && bytes.Equal(ja, jb)
 }
 
-// revokeMemberGrants takes every member the connection granted uri out of its
-// member list, with the relationship roles the list keeps, and drops their
-// grant rows.
-func (s *KitSpaces) revokeMemberGrants(
+// lockMemberGrants locks the member grant rows of uri and returns their
+// members. Grant rows come first: see the lock order at
+// [Store.RevokeMemberGrants].
+func (s *KitSpaces) lockMemberGrants(
 	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI,
-) error {
-	k := s.k
-	// Grant rows first: see the lock order at [Store.RevokeMemberGrants].
+) ([]syntax.DID, error) {
 	var dids []syntax.DID
-	err := tx.Model(&Grant{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+	err := tx.WithContext(ctx).Model(&Grant{}).Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("connection = ? AND target = ? AND kind = ?",
-			k.conn.ID, string(uri), GrantKindMember).
+			s.k.conn.ID, string(uri), GrantKindMember).
 		Pluck("member", &dids).Error
 	if err != nil {
-		return fmt.Errorf("list grants: %w", err)
+		return nil, fmt.Errorf("list grants: %w", err)
 	}
+	return dids, nil
+}
+
+// removeListed takes everyone out of uri's member list, the members granted
+// in the ledger and anyone else listed, with the relationship tuples the
+// list keeps.
+func (s *KitSpaces) removeListed(
+	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI, granted []syntax.DID,
+) error {
+	lists := s.k.deps.Members(tx)
+	listed, err := lists.ListMembers(ctx, uri)
+	if err != nil {
+		return fmt.Errorf("list members: %w", err)
+	}
+	dids := slices.Clone(granted)
+	for _, entry := range listed {
+		if !slices.Contains(dids, entry.DID) {
+			dids = append(dids, entry.DID)
+		}
+	}
+	dids = slices.DeleteFunc(dids, func(did syntax.DID) bool { return did == uri.SpaceAuthority() })
 	if len(dids) == 0 {
 		return nil
 	}
-	if err := k.deps.Members(tx).RemoveMembers(ctx, uri, dids); err != nil {
+	if err := lists.RemoveMembers(ctx, uri, dids); err != nil {
 		return fmt.Errorf("revoke member grants: %w", err)
 	}
-	return tx.Where("connection = ? AND target = ? AND kind = ?",
-		k.conn.ID, string(uri), GrantKindMember).Delete(&Grant{}).Error
+	return nil
 }
 
 // removeSpace deletes the space, if it exists, and the grant, discovery and
