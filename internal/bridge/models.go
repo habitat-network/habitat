@@ -118,9 +118,9 @@ type Grant struct {
 	Connection ConnectionID `gorm:"primaryKey"`
 	// Target is a space URI or a role id.
 	Target string `gorm:"primaryKey;index:bridge_grants_member_target,priority:2"`
-	// bridge_grants_member_target lets discovery walk a member's grants in
-	// target order.
-	Member syntax.DID `gorm:"primaryKey;index;index:bridge_grants_member_target,priority:1"`
+	// bridge_grants_member_target finds a member's grants, and lets
+	// discovery walk them in target order.
+	Member syntax.DID `gorm:"primaryKey;index:bridge_grants_member_target,priority:1"`
 	// Kind is GrantKindMember or GrantKindRole.
 	Kind string `gorm:"not null"`
 	// Membership is the stamp of the group membership the member held when

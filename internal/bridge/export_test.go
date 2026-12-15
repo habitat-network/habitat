@@ -1,6 +1,13 @@
 package bridge
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
+)
 
 // WithLockTiming sets how far ahead the per-connection lock runs out and how
 // often a running job extends it, so tests need not wait minutes.
@@ -25,3 +32,28 @@ func WithReconcileBatch(spaces, removals int) HostOption {
 func WithReconcileBudget(d time.Duration) HostOption {
 	return func(h *Host) { h.reconcileBudget = d }
 }
+
+// CandidateBranches returns the sub-selects [Store.ReadableCandidates] would
+// run, each with its arguments, so tests can ask the database for their plans.
+func (s *Store) CandidateBranches(
+	ctx context.Context,
+	group, member syntax.DID,
+	roles []string,
+	f ListFilter,
+	after habitat_syntax.SpaceURI,
+	limit int,
+) ([]string, [][]any, error) {
+	branches, _, err := s.candidateBranches(ctx, group, member, roles, f, after, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	sqls := make([]string, len(branches))
+	args := make([][]any, len(branches))
+	for i, b := range branches {
+		sqls[i], args[i] = b.sql, b.args
+	}
+	return sqls, args, nil
+}
+
+// EncodeCursor returns the cursor of the page after after.
+func EncodeCursor(after habitat_syntax.SpaceURI) string { return encodeCursor(after) }

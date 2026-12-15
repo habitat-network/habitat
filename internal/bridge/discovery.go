@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -41,6 +42,17 @@ type RoleSource interface {
 	IsMember(ctx context.Context, group, actor syntax.DID) (bool, error)
 }
 
+// maxCandidateRoles bounds how many roles [Store.ReadableCandidates] walks,
+// one UNION branch each: atgrp lets a member hold at most 100, and the
+// connection roles granted to them are normally among those.
+const maxCandidateRoles = 200
+
+// ErrTooManyRoles is returned by [Store.ReadableCandidates] for a member
+// holding more than 200 roles, which atgrp never allows. Listing would need
+// more UNION branches than one statement should carry; refusing is fail
+// closed.
+var ErrTooManyRoles = errors.New("bridge: member holds too many roles to list spaces")
+
 // ReadableCandidates returns, in space order after after, at most limit
 // active bridged spaces of group's unsuspended connections that the ledger
 // says member may read: through a member grant, through a role of roles or
@@ -50,9 +62,11 @@ type RoleSource interface {
 // membership, a role member no longer holds, or a member who left are all
 // listed. Only the enforcer decides; [Discovery.List] asks it.
 //
-// It runs two statements: one for group's connections, then a UNION of
-// sub-selects, each walking an index in space order and stopping at limit
-// rows, so none reads every space of the group.
+// It runs three statements: group's connections, the connection roles
+// granted to member, then a UNION of sub-selects. Each sub-select walks one
+// index in space order from the cursor, bounded on the walked column, and
+// stops at limit rows, so none reads every space of the group, and a deep
+// page reads no more than the first.
 func (s *Store) ReadableCandidates(
 	ctx context.Context,
 	group, member syntax.DID,
@@ -61,8 +75,53 @@ func (s *Store) ReadableCandidates(
 	after habitat_syntax.SpaceURI,
 	limit int,
 ) ([]ReadableSpace, error) {
+	branches, sources, err := s.candidateBranches(ctx, group, member, roles, f, after, limit)
+	if err != nil || len(branches) == 0 {
+		return nil, err
+	}
+	var (
+		parts []string
+		args  []any
+	)
+	for i, b := range branches {
+		// SQLite takes ORDER BY and LIMIT in a compound select's parts only
+		// inside a subquery.
+		parts = append(parts, fmt.Sprintf("SELECT * FROM (%s) AS b%d", b.sql, i))
+		args = append(args, b.args...)
+	}
+	query := strings.Join(parts, " UNION ") + " ORDER BY space LIMIT ?"
+	args = append(args, limit)
+	var rows []Space
+	if err := s.db.WithContext(ctx).Raw(query, args...).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list readable candidates: %w", err)
+	}
+	out := make([]ReadableSpace, len(rows))
+	for i, row := range rows {
+		out[i] = ReadableSpace{Space: row, Source: sources[row.Connection]}
+	}
+	return out, nil
+}
+
+// candidateBranch is one sub-select of [Store.ReadableCandidates].
+type candidateBranch struct {
+	sql  string
+	args []any
+}
+
+// candidateBranches reads group's connections and the connection roles
+// granted to member, and returns the sub-selects of
+// [Store.ReadableCandidates], with the source of each connection. It
+// returns no branches when no connection matches.
+func (s *Store) candidateBranches(
+	ctx context.Context,
+	group, member syntax.DID,
+	roles []string,
+	f ListFilter,
+	after habitat_syntax.SpaceURI,
+	limit int,
+) ([]candidateBranch, map[ConnectionID]string, error) {
 	if limit <= 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	db := s.db.WithContext(ctx)
 	conns := db.Model(&Connection{}).
@@ -72,10 +131,10 @@ func (s *Store) ReadableCandidates(
 	}
 	var cs []Connection
 	if err := conns.Order("id").Find(&cs).Error; err != nil {
-		return nil, fmt.Errorf("list connections: %w", err)
+		return nil, nil, fmt.Errorf("list connections: %w", err)
 	}
 	if len(cs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ids := make([]ConnectionID, len(cs))
 	sources := make(map[ConnectionID]string, len(cs))
@@ -83,44 +142,58 @@ func (s *Store) ReadableCandidates(
 		ids[i] = c.ID
 		sources[c.ID] = c.Source
 	}
+	// Connection roles granted to member, by any connection of the group:
+	// MemberRoles should already hold them, but the ledger is asked too.
+	var granted []string
+	err := db.Model(&Grant{}).Distinct("bridge_grants.target").
+		Joins("JOIN bridge_connections ON bridge_connections.id = bridge_grants.connection").
+		Where(`bridge_connections."group" = ? AND bridge_grants.member = ? AND bridge_grants.kind = ?`,
+			group, member, GrantKindRole).
+		Order("bridge_grants.target").
+		Pluck("bridge_grants.target", &granted).Error
+	if err != nil {
+		return nil, nil, fmt.Errorf("list role grants: %w", err)
+	}
+	walked := slices.Clone(roles)
+	for _, role := range granted {
+		if !slices.Contains(walked, role) {
+			walked = append(walked, role)
+		}
+	}
+	if len(walked) > maxCandidateRoles {
+		return nil, nil, fmt.Errorf("%w: %d", ErrTooManyRoles, len(walked))
+	}
 
 	// Every branch keeps only the active, unsuspended spaces of those
-	// connections after the cursor, matching the filter.
-	keep := `s.connection IN ? AND s.state = ? AND s.suspended = ? AND s.space > ?`
-	keepArgs := []any{ids, SpaceStateActive, false, string(after)}
+	// connections, matching the filter.
+	keep := `s.connection IN ? AND s.state = ? AND s.suspended = ?`
+	keepArgs := []any{ids, SpaceStateActive, false}
 	if f.SpaceType != "" {
 		prefix := string(habitat_syntax.ConstructSpaceURI(group, f.SpaceType, "x"))
 		prefix = strings.TrimSuffix(prefix, "x")
 		keep += ` AND substr(s.space, 1, ?) = ?`
 		keepArgs = append(keepArgs, len(prefix), prefix)
 	}
-	var (
-		branches []string
-		args     []any
-	)
-	branch := func(from, where, order string, whereArgs ...any) {
-		// SQLite takes ORDER BY and LIMIT in a compound select's parts only
-		// inside a subquery.
-		branches = append(branches, fmt.Sprintf(
-			"SELECT * FROM (SELECT s.* FROM %s WHERE %s AND %s ORDER BY %s LIMIT ?) AS b%d",
-			from, where, keep, order, len(branches)))
-		args = append(args, whereArgs...)
-		args = append(args, keepArgs...)
-		args = append(args, limit)
+	var branches []candidateBranch
+	// branch walks the index whose last column is walk, from the cursor.
+	branch := func(from, where, walk string, whereArgs ...any) {
+		b := candidateBranch{sql: fmt.Sprintf(
+			"SELECT s.* FROM %s WHERE %s AND %s > ? AND %s ORDER BY %s LIMIT ?",
+			from, where, walk, keep, walk)}
+		b.args = append(b.args, whereArgs...)
+		b.args = append(b.args, string(after))
+		b.args = append(b.args, keepArgs...)
+		b.args = append(b.args, limit)
+		branches = append(branches, b)
 	}
 	// 1. Member grants, on bridge_grants_member_target.
 	branch(`bridge_grants g JOIN bridge_spaces s ON s.space = g.target`,
 		`g.member = ? AND g.kind = ?`, `g.target`, member, GrantKindMember)
-	// 2. Roles, each on bridge_space_roles_role: those member holds, then the
-	// connection roles granted to member.
-	for _, role := range roles {
+	// 2. Each role, on bridge_space_roles_role.
+	for _, role := range walked {
 		branch(`bridge_space_roles r JOIN bridge_spaces s ON s.space = r.space`,
 			`r."group" = ? AND r.role_id = ?`, `r.space`, group, role)
 	}
-	branch(`bridge_space_roles r JOIN bridge_spaces s ON s.space = r.space`,
-		`r."group" = ? AND r.role_id IN (SELECT target FROM bridge_grants
-			WHERE member = ? AND kind = ? AND connection IN ?)`,
-		`r.space`, group, member, GrantKindRole, ids)
 	// 3 and 4. Each connection's public spaces, on bridge_spaces_public, and
 	// its managed spaces, on bridge_spaces_policy.
 	for _, id := range ids {
@@ -129,17 +202,7 @@ func (s *Store) ReadableCandidates(
 		branch(`bridge_spaces s`, `s.connection = ? AND s.policy_kind = ?`,
 			`s.space`, id, spaces.PolicyManagedSpace)
 	}
-	query := strings.Join(branches, " UNION ") + " ORDER BY space LIMIT ?"
-	args = append(args, limit)
-	var rows []Space
-	if err := db.Raw(query, args...).Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list readable candidates: %w", err)
-	}
-	out := make([]ReadableSpace, len(rows))
-	for i, row := range rows {
-		out[i] = ReadableSpace{Space: row, Source: sources[row.Connection]}
-	}
-	return out, nil
+	return branches, sources, nil
 }
 
 // Discovery lists the bridged spaces a member can read.

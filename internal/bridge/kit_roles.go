@@ -120,6 +120,12 @@ func (r *KitRoles) Delete(ctx context.Context, roleID string) error {
 		if err := k.deps.Groups.WithTx(tx).DeleteRole(ctx, k.conn.Group, roleID); err != nil {
 			return err
 		}
+		// Discovery walks a role's spaces; a deleted role has none.
+		err = tx.Where(`"group" = ? AND role_id = ?`, k.conn.Group, roleID).
+			Delete(&SpaceRole{}).Error
+		if err != nil {
+			return fmt.Errorf("delete space roles: %w", err)
+		}
 		return tx.Where("connection = ? AND role_id = ?", k.conn.ID, roleID).
 			Delete(&Role{}).Error
 	})

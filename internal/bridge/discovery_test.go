@@ -544,37 +544,151 @@ func TestListSpacesBoundedQueries(t *testing.T) {
 		createSpace(t, k, "real-2", atgrpPolicy()),
 	)
 	bulk := env.NewConnection()
+	// A connection role granted to Ana in the ledger, which her membership
+	// does not name: discovery walks it on its own.
+	connRole := bridge.RoleID(bulk.ID, "bulk")
+	require.NoError(t, env.DB.Create(&bridge.Grant{
+		Connection: bulk.ID, Target: connRole, Member: env.Ana.DID, Kind: bridge.GrantKindRole,
+	}).Error)
 	insertSpaces(t, env, bulk.ID, "role", 5000, atgrp.MemberRole)
+	insertSpaces(t, env, bulk.ID, "conn", 5000, connRole)
 	insertSpaces(t, env, bulk.ID, "other", 5000, "")
 	counter := &statementCounter{}
 	counter.install(t, env.DB)
 
 	const limit = 100
-	page := func() ([]bridge.ReadableSpace, string) {
+	// The cursor of a deep page: halfway through the candidates.
+	var middle []habitat_syntax.SpaceURI
+	require.NoError(t, env.DB.Model(&bridge.SpaceRole{}).
+		Where("role_id IN ?", []string{atgrp.MemberRole, connRole}).
+		Order("space").Offset(5000).Limit(1).Pluck("space", &middle).Error)
+	require.Len(t, middle, 1)
+	deep := middle[0]
+	page := func(after habitat_syntax.SpaceURI) ([]bridge.ReadableSpace, string) {
+		cursor := ""
+		if after != "" {
+			cursor = bridge.EncodeCursor(after)
+		}
 		got, next, err := discovery(env).
-			List(ctx, env.Group, env.Ana.DID, bridge.ListFilter{}, allowAll, "", limit)
+			List(ctx, env.Group, env.Ana.DID, bridge.ListFilter{}, allowAll, cursor, limit)
 		require.NoError(t, err)
 		return got, next
 	}
-	var small []bridge.ReadableSpace
-	smallCount, smallRows := counter.measure(func() { small, _ = page() })
-
-	insertSpaces(t, env, bulk.ID, "more", 40000, "")
-	var large []bridge.ReadableSpace
-	var next string
-	largeCount, largeRows := counter.measure(func() { large, next = page() })
-
-	require.Equal(t, smallCount, largeCount, "a page's statements do not grow with the group")
-	require.LessOrEqual(t, smallRows, int64(limit))
-	require.LessOrEqual(t, largeRows, int64(limit))
-	require.NotEmpty(t, next, "300 candidates were checked, more remain")
-	require.Equal(t, small, large)
-	for _, sp := range large {
-		require.Contains(t, readable, sp.Space.Space)
+	type result struct {
+		statements int
+		rows       int64
+		page       []bridge.ReadableSpace
+		next       string
 	}
-	// Every candidate statement returned at most limit rows, by construction.
-	got, err := env.Store.ReadableCandidates(ctx, env.Group, env.Ana.DID,
-		[]string{atgrp.MemberRole}, bridge.ListFilter{}, "", limit)
+	measure := func() (first, deeper result) {
+		first.statements, first.rows = counter.measure(func() { first.page, first.next = page("") })
+		deeper.statements, deeper.rows = counter.measure(
+			func() { deeper.page, deeper.next = page(deep) },
+		)
+		return first, deeper
+	}
+	smallFirst, smallDeep := measure()
+	insertSpaces(t, env, bulk.ID, "more", 35000, "")
+	largeFirst, largeDeep := measure()
+
+	require.Equal(t, smallFirst, largeFirst, "a page's statements do not grow with the group")
+	require.Equal(t, smallDeep, largeDeep, "nor does a deep page's")
+	for _, r := range []result{largeFirst, largeDeep} {
+		require.LessOrEqual(t, r.rows, int64(limit))
+		require.NotEmpty(t, r.next, "300 candidates were checked, more remain")
+		for _, sp := range r.page {
+			require.Contains(t, readable, sp.Space.Space)
+		}
+	}
+
+	// Each branch walks its index from the cursor, in order, with no sort.
+	sqls, args, err := env.Store.CandidateBranches(ctx, env.Group, env.Ana.DID,
+		[]string{atgrp.MemberRole}, bridge.ListFilter{}, deep, limit)
 	require.NoError(t, err)
-	require.Len(t, got, limit)
+	walks := []string{"bridge_grants_member_target", "bridge_space_roles_role",
+		"bridge_space_roles_role", "bridge_spaces_public", "bridge_spaces_policy",
+		"bridge_spaces_public", "bridge_spaces_policy"}
+	require.Len(t, sqls, len(walks), "member, member role, connection role, 2 per connection")
+	for i, sql := range sqls {
+		plan := explain(t, env, sql, args[i])
+		require.Contains(t, plan, walks[i], "branch %d:\n%s", i, plan)
+		requireCursorBoundWalk(t, env, plan, walks[i], i)
+	}
+}
+
+// explain returns the database's plan for sql. On Postgres sequential scans
+// are switched off for the statement, so the planner shows the index walk it
+// would use on tables larger than a test's.
+func explain(t *testing.T, env *bridgetest.Env, sql string, args []any) string {
+	t.Helper()
+	var lines []string
+	err := env.DB.Transaction(func(tx *gorm.DB) error {
+		if env.DB.Name() != "postgres" {
+			var rows []struct{ Detail string }
+			if err := tx.Raw("EXPLAIN QUERY PLAN "+sql, args...).Scan(&rows).Error; err != nil {
+				return err
+			}
+			for _, r := range rows {
+				lines = append(lines, r.Detail)
+			}
+			return nil
+		}
+		if err := tx.Exec("SET LOCAL enable_seqscan = off").Error; err != nil {
+			return err
+		}
+		return tx.Raw("EXPLAIN "+sql, args...).Scan(&lines).Error
+	})
+	require.NoError(t, err)
+	return strings.Join(lines, "\n")
+}
+
+// requireCursorBoundWalk checks plan walks index from the cursor: the index's
+// search is bounded on its last column, and nothing is sorted.
+func requireCursorBoundWalk(t *testing.T, env *bridgetest.Env, plan, index string, branch int) {
+	t.Helper()
+	bound := map[string]string{
+		"bridge_grants_member_target": "target",
+		"bridge_space_roles_role":     "space",
+		"bridge_spaces_public":        "space",
+		"bridge_spaces_policy":        "space",
+	}[index]
+	if env.DB.Name() == "postgres" {
+		require.NotContains(t, plan, "Sort", "branch %d:\n%s", branch, plan)
+		require.Regexp(t, `Index (Only )?Scan using `+index, plan, "branch %d:\n%s", branch, plan)
+		require.Regexp(t, `Index Cond: .*\b`+bound+` > `, plan, "branch %d:\n%s", branch, plan)
+		return
+	}
+	require.NotContains(t, plan, "TEMP B-TREE", "branch %d:\n%s", branch, plan)
+	require.Regexp(t, `SEARCH \w+ USING (COVERING )?INDEX `+index+` \(.*\b`+bound+`>\?\)`, plan,
+		"branch %d:\n%s", branch, plan)
+}
+
+func TestRolesDeleteDropsSpaceRoles(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	ctx := t.Context()
+	role, err := k.Roles().Ensure(ctx, "team")
+	require.NoError(t, err)
+	p := atgrpPolicyFor(role)
+	p.Grants = append(p.Grants, spaces.AtgrpGrant{Role: atgrp.MemberRole, Read: true})
+	uri := createSpace(t, k, "s", p)
+	require.Len(t, spaceRoles(t, env), 2)
+
+	require.NoError(t, k.Roles().Delete(ctx, role))
+	require.Equal(t, []bridge.SpaceRole{{Space: uri, RoleID: atgrp.MemberRole, Group: env.Group}},
+		spaceRoles(t, env))
+}
+
+func TestReadableCandidatesBoundsRoles(t *testing.T) {
+	env := bridgetest.NewEnv(t)
+	roles := make([]string, 201)
+	for i := range roles {
+		roles[i] = fmt.Sprintf("role-%d", i)
+	}
+	_, err := env.Store.ReadableCandidates(t.Context(), env.Group, env.Ana.DID, roles,
+		bridge.ListFilter{}, "", 10)
+	require.ErrorIs(t, err, bridge.ErrTooManyRoles)
+	_, err = env.Store.ReadableCandidates(t.Context(), env.Group, env.Ana.DID, roles[:200],
+		bridge.ListFilter{}, "", 10)
+	require.NoError(t, err)
 }

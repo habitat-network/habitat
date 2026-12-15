@@ -1,4 +1,4 @@
-h1:vJnXUJkTSgfWzzU7H9i5s4t/r7HxpOAk2dAjxfacuuw=
+h1:BcBlVfgusD53RpPDZm4l4vZp8pLDPjS6eBns0Fm2w6Q=
 20260522005939_init.sql h1:KUJYrNB1nXExOKZnn9/cDQw4vjS53DzmQZCuhaZYmNw=
 20260925150000_baseline.sql h1:RGgjF3jiIujGjOvwEajH4/GIDqcmsgCZ+bVO2BQRtrw=
 20261005235000_space_revisions.sql h1:yeI4Eqsb4IdEWLjXk8MPuv6b1dVx2lGMMZmR3lX/GiM=
@@ -39,3 +39,4 @@ h1:vJnXUJkTSgfWzzU7H9i5s4t/r7HxpOAk2dAjxfacuuw=
 20261214213844_bridge_grant_membership.sql h1:j2IMoAgCqvY7C+1OFtrjQV1/oLGUxLb+1IkpbYqwWCA=
 20261214225101_bridge_identity_links.sql h1:QlOjCLuDT5vUXOYI4r+HCffBjup2IbjsJ5mT+gy2AQA=
 20261215001655_bridge_discovery.sql h1:iVjrEO4Le7lPLLp3U0O1rWK3RxeyO9i7Zr4PddPAmyY=
+20261215002535_bridge_discovery_member_index.sql h1:MaE3rGylZbskZNUWENKZ4jZ0f/hW5+9/bHl0Ddusqn8=
