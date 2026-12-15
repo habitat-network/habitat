@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -318,6 +319,8 @@ func encodeSpacePolicy(policy Policy) ([]byte, error) {
 	return json.Marshal(policy)
 }
 
+// saveSpacePolicy replaces the space's stored policy and announces the
+// change. s must be scoped to the transaction of the change.
 func (s *Store) saveSpacePolicy(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
@@ -334,7 +337,7 @@ func (s *Store) saveSpacePolicy(
 	if res.RowsAffected == 0 {
 		return ErrSpaceNotFound
 	}
-	return nil
+	return s.dispatch.PolicyChanged.Emit(ctx, s.db, spaceevents.PolicyChanged{Space: uri})
 }
 
 func (s *Store) spacePolicyRow(ctx context.Context, uri habitat_syntax.SpaceURI) *gorm.DB {

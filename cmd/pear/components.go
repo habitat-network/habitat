@@ -51,6 +51,7 @@ import (
 	"github.com/habitat-network/habitat/internal/remotesync"
 	"github.com/habitat-network/habitat/internal/repoupdate"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
@@ -236,21 +237,29 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		return nil, fmt.Errorf("setup job queue: %w", err)
 	}
 
+	// What changes a space announces it on spaceEvents, in the transaction of
+	// the change; everything that follows from a change listens there. Every
+	// listener below is asynchronous: it runs from a job once the change is
+	// committed. All of them are registered here, before pear serves.
+	spaceEvents := spaceevents.New(jobQueue)
+
 	// Syncers registered through authorizeSpaceSync are sent notifySpaceUpdate
 	// as queued jobs. Their endpoints are reached like any other public host
 	// unless a test bed's syncers are on its private network.
 	notifier := notify.NewNotifier(notifyStore, jobQueue)
+	notifier.Listen(spaceEvents)
 	jobs.AddWorker(
 		jobQueue,
 		notify.NewSender(notifyStore, notify.WithWebhookClient(outboundClient)),
 	)
+	// A write to a space hosted elsewhere is announced to the space's
+	// authority, and a notifyRepoUpdate from an external writer is followed
+	// by a fetch of its records.
+	repoupdate.NewQueue(jobQueue).Listen(spaceEvents)
+	remotesync.NewQueue(jobQueue).Listen(spaceEvents)
 
-	// With Meilisearch configured, the search indexer follows space writes
-	// like any other syncer, so the spaces store notifies it alongside the
-	// registered ones.
 	// Subscribe streams (network.habitat.space.subscribe) are woken by the
-	// store's own event log, not a notifier.
-	notifiers := spaces.Notifiers{notifier}
+	// store's own event log.
 	blobBucket, err := blob.OpenBucket(ctx, cmd.String(fBlobBucket))
 	if err != nil {
 		return nil, fmt.Errorf("open blob bucket: %w", err)
@@ -272,17 +281,13 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		if err != nil {
 			return nil, fmt.Errorf("setup search index: %w", err)
 		}
+		// With Meilisearch configured, the search indexer follows space
+		// writes like any other listener.
 		searchIndexer = search.NewIndexer(searchIndex, search.WithBlobs(blobStore))
-		notifiers = append(notifiers, searchIndexer)
+		searchIndexer.Listen(spaceEvents)
 	}
 
-	// A write to a space hosted elsewhere queues a notifyRepoUpdate job for
-	// the space's authority in the write's transaction, and a notifyRepoUpdate
-	// from an external writer queues a fetch of its records in its own.
-	spacesStore := spaces.NewStore(
-		database.WithContext(ctx), notifiers, hive,
-		repoupdate.NewQueue(jobQueue), remotesync.NewQueue(jobQueue),
-	)
+	spacesStore := spaces.NewStore(database.WithContext(ctx), hive, spaceEvents)
 
 	emailResolver := habitat_identity.NewEmailResolver(
 		database.WithContext(ctx), emailDomainStore, hive,

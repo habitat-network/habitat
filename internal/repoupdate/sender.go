@@ -21,11 +21,11 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/riverqueue/river"
-	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/utils"
 )
@@ -64,8 +64,8 @@ func (Args) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{MaxAttempts: maxAttempts}
 }
 
-// Queue queues repo updates as jobs on a [jobs.Queue]. It implements
-// spaces.RepoUpdateQueue.
+// Queue queues repo updates as jobs on a [jobs.Queue]. It hears of writes as
+// a listener of space events; see [Queue.Listen].
 type Queue struct {
 	jobs *jobs.Queue
 }
@@ -74,16 +74,20 @@ type Queue struct {
 // registered with jobs.AddWorker before anything is queued.
 func NewQueue(q *jobs.Queue) *Queue { return &Queue{jobs: q} }
 
-// QueueRepoUpdate inserts the update's job in tx.
-func (q *Queue) QueueRepoUpdate(
-	ctx context.Context,
-	tx *gorm.DB,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	rev syntax.TID,
-) error {
-	_, err := q.jobs.InsertTx(ctx, tx, Args{Space: space, Repo: repo, Rev: rev}, nil)
-	return err
+// Listen registers q for writes to repos kept here in spaces hosted
+// elsewhere: after each is committed, q queues telling the space's authority.
+// The event is in the write's transaction, so a committed write is never left
+// unannounced and a rolled back one is never announced. If the event is
+// dispatched twice the authority is told twice, which it ignores: the second
+// names a head it already has.
+func (q *Queue) Listen(events *spaceevents.Dispatcher) {
+	events.RecordsWritten.Async(func(ctx context.Context, e spaceevents.RecordsWritten) error {
+		if !e.AuthorityElsewhere {
+			return nil
+		}
+		_, err := q.jobs.Insert(ctx, Args{Space: e.Space, Repo: e.Repo, Rev: e.Rev}, nil)
+		return err
+	})
 }
 
 // Heads reads a repo's current head. spaces.Store satisfies it.

@@ -31,6 +31,7 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	"github.com/habitat-network/habitat/internal/star"
@@ -350,9 +351,11 @@ func setupSyncerWith(
 	require.NoError(t, jobs.Migrate(t.Context(), db))
 	queue, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
 	require.NoError(t, err)
+	events := spaceevents.New(queue)
+	NewQueue(queue).Listen(events)
 	store := spaces_testutil.NewTestStore(t,
 		spaces_testutil.WithDB(db),
-		spaces_testutil.WithRemoteSyncs(NewQueue(queue)),
+		spaces_testutil.WithEvents(events),
 	)
 	space, err := store.CreateSpace(
 		t.Context(),

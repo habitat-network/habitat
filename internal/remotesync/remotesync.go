@@ -41,12 +41,12 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpsig"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -114,8 +114,9 @@ type SyncArgs struct {
 // Kind implements [river.JobArgs].
 func (SyncArgs) Kind() string { return "remote_sync" }
 
-// Queue queues fetches as [SyncArgs] jobs on a [jobs.Queue]. It implements
-// spaces.RemoteSyncQueue.
+// Queue queues fetches as [SyncArgs] jobs on a [jobs.Queue]. It hears of
+// external writers' reports as a listener of space events; see
+// [Queue.Listen].
 type Queue struct {
 	jobs *jobs.Queue
 }
@@ -124,15 +125,17 @@ type Queue struct {
 // registered with jobs.AddWorker before anything is queued.
 func NewQueue(q *jobs.Queue) *Queue { return &Queue{jobs: q} }
 
-// QueueRemoteSync inserts the fetch's job in tx.
-func (q *Queue) QueueRemoteSync(
-	ctx context.Context,
-	tx *gorm.DB,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-) error {
-	_, err := q.jobs.InsertTx(ctx, tx, SyncArgs{Space: space, Repo: repo}, nil)
-	return err
+// Listen registers q for reports of external writers' heads: after each is
+// committed, q queues a fetch of the writer's records. The event is in the
+// transaction that records the report, so a committed head is never left
+// unfetched. A report that moved nothing queues a fetch too, in case an
+// earlier one gave up; one that finds the writer caught up does nothing.
+func (q *Queue) Listen(events *spaceevents.Dispatcher) {
+	events.RemoteWriteReported.Async(
+		func(ctx context.Context, e spaceevents.RemoteWriteReported) error {
+			_, err := q.jobs.Insert(ctx, SyncArgs{Space: e.Space, Repo: e.Repo}, nil)
+			return err
+		})
 }
 
 // Syncer fetches external writers' records. It is the River worker for

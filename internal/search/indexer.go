@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -96,8 +97,8 @@ var accessCollections = map[syntax.NSID]bool{
 }
 
 // Indexer keeps an [Index] in step with the records in the spaces store, as
-// another consumer of the spaces sync path: it is a [spaces.Notifier], and
-// on each notification pulls the repo's ops it hasn't indexed yet with
+// another consumer of the spaces sync path: it listens for space events, and
+// on each one pulls the repo's ops it hasn't indexed yet with
 // ListRepoOps. A periodic sweep catches up on repos whose notifications were
 // missed, such as writes made while pear was down, so it also builds the
 // index from scratch.
@@ -129,8 +130,6 @@ type Indexer struct {
 	running int
 	wake    chan struct{}
 }
-
-var _ spaces.Notifier = (*Indexer)(nil)
 
 // jobKind is what a [job] does to its space.
 type jobKind int
@@ -199,34 +198,38 @@ func NewIndexer(index Index, opts ...IndexerOption) *Indexer {
 	return x
 }
 
-// NotifyWrite implements [spaces.Notifier] by queueing repo to be indexed.
-func (x *Indexer) NotifyWrite(
+// Listen registers x for the changes it indexes in spaces hosted here: a
+// repo advancing queues the repo to be indexed, and a space's deletion queues
+// its documents to be deleted. Both run after the change is committed.
+func (x *Indexer) Listen(events *spaceevents.Dispatcher) {
+	events.RecordsWritten.Async(x.recordsWritten)
+	events.RemoteWriteReported.Async(x.remoteWriteReported)
+	events.SpaceDeleted.Async(x.spaceDeleted)
+}
+
+func (x *Indexer) recordsWritten(ctx context.Context, e spaceevents.RecordsWritten) error {
+	if e.AuthorityElsewhere {
+		// Only spaces hosted here are indexed.
+		return nil
+	}
+	x.enqueue(ctx, job{kind: jobIndexRepo, space: e.Space, repo: e.Repo})
+	return nil
+}
+
+func (x *Indexer) remoteWriteReported(
 	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	_ syntax.TID,
-	_ []byte,
-	_ syntax.TID,
-	_ syntax.TID,
-) {
-	x.enqueue(ctx, job{kind: jobIndexRepo, space: space, repo: repo})
+	e spaceevents.RemoteWriteReported,
+) error {
+	if !e.Advanced {
+		return nil
+	}
+	x.enqueue(ctx, job{kind: jobIndexRepo, space: e.Space, repo: e.Repo})
+	return nil
 }
 
-// NotifyWriterRemoved implements [spaces.Notifier]. Removing a writer does not
-// change any indexed document, so it does nothing.
-func (x *Indexer) NotifyWriterRemoved(
-	context.Context,
-	habitat_syntax.SpaceURI,
-	syntax.DID,
-	syntax.TID,
-	syntax.TID,
-) {
-}
-
-// NotifySpaceDeleted implements [spaces.Notifier] by queueing space's
-// documents to be deleted.
-func (x *Indexer) NotifySpaceDeleted(ctx context.Context, space habitat_syntax.SpaceURI) {
-	x.enqueue(ctx, job{kind: jobDeleteSpace, space: space})
+func (x *Indexer) spaceDeleted(ctx context.Context, e spaceevents.SpaceDeleted) error {
+	x.enqueue(ctx, job{kind: jobDeleteSpace, space: e.Space})
+	return nil
 }
 
 // enqueue queues j, linking it to the span in ctx, which queued it.

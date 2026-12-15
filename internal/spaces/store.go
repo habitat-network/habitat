@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -21,73 +22,6 @@ var tracer = otel.Tracer("spaces/store")
 // that isn't one of its own.
 type LocalIdentities interface {
 	LookupDID(ctx context.Context, did syntax.DID) (*identity.Identity, error)
-}
-
-// Notifier is notified when a space changes so it can deliver events to
-// registered syncers. Implementations must be non-blocking and best-effort.
-type Notifier interface {
-	// NotifyWrite reports that a repo advanced to a new revision within a space.
-	// spaceRev is the space's revision after the write and prevSpaceRev its
-	// revision before it, so a receiver can detect a gap in the sequence.
-	NotifyWrite(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		rev syntax.TID,
-		hash []byte,
-		spaceRev syntax.TID,
-		prevSpaceRev syntax.TID,
-	)
-	// NotifyWriterRemoved reports that a repo was removed from a space's writer
-	// set, at spaceRev (after prevSpaceRev).
-	NotifyWriterRemoved(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		repo syntax.DID,
-		spaceRev syntax.TID,
-		prevSpaceRev syntax.TID,
-	)
-	// NotifySpaceDeleted reports that a space was deleted.
-	NotifySpaceDeleted(ctx context.Context, space habitat_syntax.SpaceURI)
-}
-
-// Notifiers is a [Notifier] that passes each notification to every notifier in
-// it, in order.
-type Notifiers []Notifier
-
-// NotifyWrite implements [Notifier].
-func (n Notifiers) NotifyWrite(
-	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	rev syntax.TID,
-	hash []byte,
-	spaceRev syntax.TID,
-	prevSpaceRev syntax.TID,
-) {
-	for _, notifier := range n {
-		notifier.NotifyWrite(ctx, space, repo, rev, hash, spaceRev, prevSpaceRev)
-	}
-}
-
-// NotifyWriterRemoved implements [Notifier].
-func (n Notifiers) NotifyWriterRemoved(
-	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	spaceRev syntax.TID,
-	prevSpaceRev syntax.TID,
-) {
-	for _, notifier := range n {
-		notifier.NotifyWriterRemoved(ctx, space, repo, spaceRev, prevSpaceRev)
-	}
-}
-
-// NotifySpaceDeleted implements [Notifier].
-func (n Notifiers) NotifySpaceDeleted(ctx context.Context, space habitat_syntax.SpaceURI) {
-	for _, notifier := range n {
-		notifier.NotifySpaceDeleted(ctx, space)
-	}
 }
 
 var (
@@ -108,46 +42,31 @@ var (
 // Store persists spaces, their repos and records, and the event log over
 // them. Consumers depend on the few methods they call through interfaces
 // they declare themselves.
+//
+// The store announces each change it makes on a [spaceevents.Dispatcher],
+// inside the transaction of the change, and knows nothing of who listens.
 type Store struct {
-	db          *gorm.DB
-	clock       *syntax.TIDClock
-	notifier    Notifier
-	local       LocalIdentities
-	repoUpdates RepoUpdateQueue
-	remoteSyncs RemoteSyncQueue
-	// events is shared by every WithTx copy of the store.
-	events *EventLog
+	db    *gorm.DB
+	clock *syntax.TIDClock
+	local LocalIdentities
+	// dispatch and events are shared by every WithTx copy of the store.
+	dispatch *spaceevents.Dispatcher
+	events   *EventLog
 }
 
-// NewStore creates a spaces store. notifier may be nil to disable notifyWrite
-// delivery. local says which accounts this server hosts: a write to a space
-// this store holds no row for is kept here only when the space's authority is
-// hosted elsewhere, and repoUpdates then announces it to the authority. It may
-// be nil to announce nothing. remoteSyncs fetches the records of external
-// writers whose PDS reports a write; nil fetches nothing.
-func NewStore(
-	db *gorm.DB,
-	notifier Notifier,
-	local LocalIdentities,
-	repoUpdates RepoUpdateQueue,
-	remoteSyncs RemoteSyncQueue,
-) *Store {
-	if notifier == nil {
-		notifier = Notifiers(nil)
-	}
-	if repoUpdates == nil {
-		repoUpdates = noRepoUpdates{}
-	}
-	if remoteSyncs == nil {
-		remoteSyncs = noRemoteSyncs{}
+// NewStore creates a spaces store. local says which accounts this server
+// hosts: a write to a space this store holds no row for is kept here only
+// when the space's authority is hosted elsewhere. dispatch is where the store
+// announces its changes; nil announces them to no one.
+func NewStore(db *gorm.DB, local LocalIdentities, dispatch *spaceevents.Dispatcher) *Store {
+	if dispatch == nil {
+		dispatch = spaceevents.New(nil)
 	}
 	s := &Store{
-		db:          db,
-		clock:       syntax.NewTIDClock(0),
-		notifier:    notifier,
-		local:       local,
-		repoUpdates: repoUpdates,
-		remoteSyncs: remoteSyncs,
+		db:       db,
+		clock:    syntax.NewTIDClock(0),
+		local:    local,
+		dispatch: dispatch,
 	}
 	// Sequencing runs on the store's own database, never a transaction a
 	// WithTx copy is scoped to.
@@ -166,13 +85,11 @@ func (s *Store) Events() *EventLog { return s.events }
 // DB writes participate in a caller-managed transaction.
 func (s *Store) WithTx(tx *gorm.DB) *Store {
 	return &Store{
-		db:          tx,
-		clock:       s.clock,
-		notifier:    s.notifier,
-		local:       s.local,
-		repoUpdates: s.repoUpdates,
-		remoteSyncs: s.remoteSyncs,
-		events:      s.events,
+		db:       tx,
+		clock:    s.clock,
+		local:    s.local,
+		dispatch: s.dispatch,
+		events:   s.events,
 	}
 }
 

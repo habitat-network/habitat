@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
 )
@@ -130,10 +131,10 @@ func batch(writes ...Write) planWrites {
 // and in one transaction, as one revision of the repo and of its space.
 //
 // A batch for a space this store holds no row for, whose authority is another
-// host, is remote: it neither advances the space's revision nor tells local
-// syncers, which only exist for spaces hosted here; its authority is told
-// through the repo-update outbox instead. spanName names the trace span after
-// the store method called.
+// host, is remote: it doesn't advance the space's revision, which is its
+// authority's to keep. Either way the batch is announced as one
+// [spaceevents.RecordsWritten], in its transaction. spanName names the trace
+// span after the store method called.
 func (s *Store) applyWrites(
 	ctx context.Context,
 	spanName string,
@@ -162,8 +163,6 @@ func (s *Store) applyWrites(
 
 	var results []WriteResult
 	var headRev syntax.TID
-	var headHash []byte
-	var prevSpaceRev, spaceRev syntax.TID
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockRepo(tx, spaceURI, repo); err != nil {
 			return err
@@ -182,6 +181,7 @@ func (s *Store) applyWrites(
 		// the order they apply.
 		rev := revAfter(s.clock, head)
 		results = make([]WriteResult, len(writes))
+		var changed []spaceevents.RecordRef
 		ops := 0
 		for i, w := range writes {
 			var op *spaceOp
@@ -200,23 +200,18 @@ func (s *Store) applyWrites(
 			if err := putEvent(tx, commitEventOf(*op)); err != nil {
 				return err
 			}
+			changed = append(changed,
+				spaceevents.RecordRef{Collection: op.Collection, Rkey: op.Rkey})
 		}
 		if ops == 0 {
 			// Nothing changed, so the repo takes no revision.
 			return nil
 		}
 		headRev = rev
-		headHash = h.Sum()
-		// The batch is one revision of the space, however many records it wrote.
-		if remote {
-			// The authority learns of the write from this repo's host, so the
-			// announcement commits with the write.
-			if err := s.repoUpdates.QueueRepoUpdate(
-				ctx, tx, spaceURI, repo, headRev,
-			); err != nil {
-				return fmt.Errorf("queue repo update: %w", err)
-			}
-		} else {
+		// The batch is one revision of the space, however many records it
+		// wrote. A space hosted elsewhere has its revision kept there.
+		var prevSpaceRev, spaceRev syntax.TID
+		if !remote {
 			prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, spaceURI)
 			if err != nil {
 				return err
@@ -224,7 +219,22 @@ func (s *Store) applyWrites(
 		}
 		// The row is kept when the last record goes: an empty repo stays in
 		// the writer set and answers with the empty digest at its new rev.
-		return saveRepoHash(tx, spaceURI, repo, h, headRev, spaceRev)
+		if err := saveRepoHash(tx, spaceURI, repo, h, headRev, spaceRev); err != nil {
+			return err
+		}
+		// Announced in the write's transaction, so what follows from it,
+		// such as telling the authority of a space hosted elsewhere, is
+		// never lost for a committed write nor done for one rolled back.
+		return s.dispatch.RecordsWritten.Emit(ctx, tx, spaceevents.RecordsWritten{
+			Space:              spaceURI,
+			Repo:               repo,
+			Rev:                headRev,
+			Hash:               h.Sum(),
+			SpaceRev:           spaceRev,
+			PrevSpaceRev:       prevSpaceRev,
+			AuthorityElsewhere: remote,
+			Records:            changed,
+		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("apply writes: %w", err)
@@ -241,11 +251,6 @@ func (s *Store) applyWrites(
 	}
 	if headRev != "" {
 		span.SetAttributes(telemetry.Rev(headRev.String()))
-		if !remote {
-			// Best-effort: notify registered syncers that this repo advanced.
-			s.notifier.NotifyWrite(
-				ctx, spaceURI, repo, headRev, headHash, spaceRev, prevSpaceRev)
-		}
 		s.events.Wake()
 	}
 	return results, nil

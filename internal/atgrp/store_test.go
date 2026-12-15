@@ -38,7 +38,7 @@ func testGroupStoreWithNotifications(
 	repo := spaces_testutil.NewTestStore(
 		t,
 		spaces_testutil.WithDB(db),
-		spaces_testutil.WithNotifier(notifications),
+		spaces_testutil.WithListener(notifications.Listen),
 	)
 	_, err := repo.CreateSpace(
 		t.Context(),

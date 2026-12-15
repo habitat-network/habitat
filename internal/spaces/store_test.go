@@ -85,7 +85,7 @@ func TestCreateSpace_Duplicate(t *testing.T) {
 // TestStoreNilNotifier pins NewStore's contract that a nil notifier disables
 // delivery: every write path that notifies still succeeds.
 func TestStoreNilNotifier(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(nil))
+	s := spaces_testutil.NewTestStore(t)
 	uri, err := s.CreateSpace(
 		t.Context(), orgID, groupType, "quiet", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
@@ -1582,7 +1582,7 @@ func TestListRepoOps(t *testing.T) {
 
 func TestPutRecordTriggersNotify(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -1612,7 +1612,7 @@ func TestPutRecordTriggersNotify(t *testing.T) {
 
 func TestPutRecordSkipsNotifyWhenCidUnchanged(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -1662,7 +1662,7 @@ func TestPutRecordSkipsNotifyWhenCidUnchanged(t *testing.T) {
 
 func TestDeleteSpaceTriggersNotify(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -1679,7 +1679,7 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 
 func TestDeleteRecordTriggersNotify(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -1714,9 +1714,10 @@ func TestDeleteRecordTriggersNotify(t *testing.T) {
 	require.Len(t, notifier.Writes, 4)
 }
 
-func TestNotifiersNotifiesEach(t *testing.T) {
+func TestStoreAnnouncesToEveryListener(t *testing.T) {
 	a, b := &notify_testutil.TestNotifier{}, &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(spaces.Notifiers{a, b}))
+	s := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithListener(a.Listen), spaces_testutil.WithListener(b.Listen))
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -1739,7 +1740,7 @@ func TestNotifiersNotifiesEach(t *testing.T) {
 
 func TestListRepoHeadsCountsDeletions(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 
 	heads, err := s.ListRepoHeads(t.Context())
 	require.NoError(t, err)
@@ -1877,7 +1878,7 @@ func TestListRepoOpsPrevCreateIsEmpty(t *testing.T) {
 // a different hash (i.e. a write we missed).
 func TestPutRecordNotifiesRepoHash(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -2194,7 +2195,7 @@ func TestBackfillBlobRefs(t *testing.T) {
 
 func TestSpaceRevSequencesWrites(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 	uri, err := s.CreateSpace(
 		t.Context(),
 		orgID,
@@ -2238,7 +2239,7 @@ func TestSpaceRevSequencesWrites(t *testing.T) {
 
 func TestListReposSince(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 	uri, err := s.CreateSpace(
 		t.Context(),
 		orgID,
@@ -2378,7 +2379,7 @@ func TestDeleteSpace_ClearsBlobReferences(t *testing.T) {
 
 func TestStoreRemoveWriterNotifiesWithAdvancedSpaceRev(t *testing.T) {
 	n := &notify_testutil.TestNotifier{}
-	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(n))
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(n.Listen))
 	uri, err := store.CreateSpace(
 		t.Context(),
 		orgID,

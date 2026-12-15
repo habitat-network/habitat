@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 func remoteWrite(t *testing.T, s *spaces.Store, rkey syntax.RecordKey, x int) error {
@@ -27,7 +27,7 @@ func remoteWrite(t *testing.T, s *spaces.Store, rkey syntax.RecordKey, x int) er
 
 func TestStoreRemoteWriteQueuesRepoUpdate(t *testing.T) {
 	log := &spaces_testutil.RepoUpdateLog{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRepoUpdates(log))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(log.Listen))
 	require.NoError(t, remoteWrite(t, s, "k1", 1))
 	first, err := s.RepoHeadCommit(t.Context(), remoteSpace, alice)
 	require.NoError(t, err)
@@ -43,7 +43,7 @@ func TestStoreRemoteWriteQueuesRepoUpdate(t *testing.T) {
 
 func TestStoreHostedWriteQueuesNoRepoUpdate(t *testing.T) {
 	log := &spaces_testutil.RepoUpdateLog{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRepoUpdates(log))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(log.Listen))
 	uri, err := s.CreateSpace(
 		t.Context(), orgID, groupType, "test", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
@@ -55,19 +55,19 @@ func TestStoreHostedWriteQueuesNoRepoUpdate(t *testing.T) {
 	require.Empty(t, log.Updates(), "the space's own host needs no notification")
 }
 
-// failingQueue refuses every update.
-type failingQueue struct{}
-
 var errQueueDown = errors.New("queue down")
 
-func (failingQueue) QueueRepoUpdate(
-	context.Context, *gorm.DB, habitat_syntax.SpaceURI, syntax.DID, syntax.TID,
-) error {
-	return errQueueDown
+// failingQueue fails every write's announcement, as its listeners do when
+// what follows the write can't be queued.
+func failingQueue(events *spaceevents.Dispatcher) {
+	events.RecordsWritten.Sync(
+		func(context.Context, *gorm.DB, spaceevents.RecordsWritten) error {
+			return errQueueDown
+		})
 }
 
 func TestStoreRemoteWriteFailsWithoutItsRepoUpdate(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRepoUpdates(failingQueue{}))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(failingQueue))
 	require.ErrorIs(t, remoteWrite(t, s, "k1", 1), errQueueDown)
 
 	_, err := s.GetRecord(t.Context(), remoteSpace, alice, "network.habitat.note", "k1")

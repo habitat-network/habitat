@@ -20,7 +20,10 @@ import (
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/fgastore"
+	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/jobs/jobstest"
 	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -184,6 +187,8 @@ func (f *fakeIndex) access(t *testing.T, uri habitat_syntax.SpaceRecordURI) Acce
 // indexerTest is an indexer over a fake index, fed by a spaces store that
 // notifies it, with a perms store over the same data.
 type indexerTest struct {
+	t      *testing.T
+	queue  *jobs.Queue
 	x      *Indexer
 	idx    *fakeIndex
 	store  *spaces.Store
@@ -202,11 +207,21 @@ func setupIndexer(t *testing.T) *indexerTest {
 	t.Cleanup(func() { _ = fga.Close() })
 	idx := newFakeIndex()
 	x := NewIndexer(idx)
+	// The indexer hears of writes as pear runs it: from the dispatch jobs of
+	// the store's events.
+	queue, err := jobs.New(gdb, jobs.WithPollInterval(100*time.Millisecond))
+	require.NoError(t, err)
+	events := spaceevents.New(queue)
+	x.Listen(events)
+	jobstest.Run(t, queue)
 	store := spaces_testutil.NewTestStore(t,
-		spaces_testutil.WithDB(gdb), spaces_testutil.WithFGA(fga), spaces_testutil.WithNotifier(x))
+		spaces_testutil.WithDB(gdb), spaces_testutil.WithFGA(fga),
+		spaces_testutil.WithEvents(events))
 	permStore := perms.NewStore(gdb, store, fga, atgrp.NewStore(gdb, store))
 	enforcer := testEnforcer(t, store, gdb, permStore)
 	return &indexerTest{
+		t:      t,
+		queue:  queue,
 		x:      x,
 		idx:    idx,
 		store:  store,
@@ -247,6 +262,8 @@ func groupSpace(
 }
 
 func (it *indexerTest) drain(ctx context.Context) {
+	// Events reach the indexer once their dispatch jobs have run.
+	jobstest.Drain(it.t, it.queue)
 	it.x.drain(ctx, it.store, it.access)
 }
 

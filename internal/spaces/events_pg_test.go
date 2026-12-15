@@ -28,7 +28,7 @@ func TestEventsPostgresTailMissesNothing(t *testing.T) {
 	require.NoError(t, db.Migrate(t.Context(), d, nil, spaces.Models()))
 	// The default test notifier isn't safe for concurrent writers.
 	s := spaces_testutil.NewTestStore(t,
-		spaces_testutil.WithDB(d), spaces_testutil.WithNotifier(spaces.Notifiers{}))
+		spaces_testutil.WithDB(d))
 	ctx := t.Context()
 
 	const writers, writesEach = 4, 25

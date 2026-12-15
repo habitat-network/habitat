@@ -229,7 +229,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		ts.RepoUpdates = &spaces_testutil.RepoUpdateLog{}
 		ts.SpaceStore = spaces_testutil.NewTestStore(
 			t,
-			spaces_testutil.WithRepoUpdates(ts.RepoUpdates),
+			spaces_testutil.WithListener(ts.RepoUpdates.Listen),
 			spaces_testutil.WithDB(ts.DB),
 			spaces_testutil.WithFGA(ts.FGA),
 			spaces_testutil.WithLocalIdentities(ts.Hive),

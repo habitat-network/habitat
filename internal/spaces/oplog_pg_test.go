@@ -23,7 +23,7 @@ func TestOplogPostgresPagesThroughABatch(t *testing.T) {
 	d := keyvaltest.NewDB(t)
 	require.NoError(t, db.Migrate(t.Context(), d, nil, spaces.Models()))
 	s := spaces_testutil.NewTestStore(t,
-		spaces_testutil.WithDB(d), spaces_testutil.WithNotifier(spaces.Notifiers{}))
+		spaces_testutil.WithDB(d))
 	ctx := t.Context()
 	space, err := s.CreateSpace(
 		ctx, orgID, groupType, "oplog", spaces.Policy{Type: spaces.PolicyMemberSpace})
