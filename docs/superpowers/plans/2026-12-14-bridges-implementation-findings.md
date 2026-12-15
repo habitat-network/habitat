@@ -888,3 +888,26 @@ where it assumes something different. The plan-level issues:
 229. **Listing uses the enforcer without a client app**, so a space
     whose policy names allowed apps is left out of discovery even for
     a reader. Narrower than read time, never wider.
+
+## Phase 2, task 9 (short credentials)
+
+230. **The plan gives group admins `read` on the identity space, which
+    contradicts "host-only".** With that grant an admin's own token
+    can read, list, stream and get a sync credential for every
+    member's link records (emails, external account ids). Overruled
+    in the test implementation: no grant, and the enforcer refuses
+    everyone but the authority on the identity space type. The
+    phase 7 admin-link screens must go through host handlers.
+231. **The plan's lifetime option could be widened by a later
+    option.** Lifetimes are now computed after all options run, and
+    the verifier refuses a bridge credential with no `iat` or a
+    lifetime over the limit.
+232. **The webhook registration's expiry was computed after the
+    confirmation round-trip**, so it could outlive the credential by
+    up to ten seconds. Compute both from one instant.
+233. **`RevocationDelay` is a lower bound, not "the longest".** It
+    leaves out queue latency (finding 153), the sync's own run time
+    and verifier leeway. The admin UI copy should say "about".
+234. **Two implementers in one working tree collide on tooling, not
+    just files** (`git stash`, directory-wide formatters). The
+    dispatch text now forbids both.
