@@ -863,3 +863,28 @@ where it assumes something different. The plan-level issues:
     apart** (the pear container is "not running" in the later run;
     docs-only commits fail while their neighbours pass). Space out
     pushes or expect noise.
+
+## Phase 2, task 8a (readable index)
+
+224. **The space-role index needs the group in its key.** Role ids
+    such as `member` are the same in every group.
+225. **`MemberRoles` cannot tell a non-member from a member with no
+    roles**; the role source needs `IsMember` too.
+226. **The plan's single "candidates" query does not walk its indexes
+    in order.** A role reached through a subquery forces a sort over
+    every role row of the group, and on Postgres a cursor bound on
+    the joined table is not pushed down to the walked index, so deep
+    pages re-read everything before the cursor. The query has to be
+    one ordered branch per role with the cursor on each walked
+    column, and the test has to assert on query plans, not on rows
+    returned.
+227. **Filtering candidates through the enforcer after the query
+    means pages can be short or empty while more remain.** The cursor
+    must be the last candidate checked, and clients must keep paging
+    while a cursor is returned. State this in the lexicon.
+228. **There is no backfill of the index for spaces bridged before
+    the migration.** Such spaces are not listed until their next
+    policy write. Fine before first deploy; needs a backfill after.
+229. **Listing uses the enforcer without a client app**, so a space
+    whose policy names allowed apps is left out of discovery even for
+    a reader. Narrower than read time, never wider.
