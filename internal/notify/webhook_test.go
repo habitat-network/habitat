@@ -57,6 +57,8 @@ type setup struct {
 	store Store
 	queue *jobs.Queue
 	d     *Deliverer
+	// events is the dispatcher d listens on.
+	events *spaceevents.Dispatcher
 }
 
 // newSetup returns a Deliverer whose deliveries a running queue works with a
@@ -70,6 +72,10 @@ func newSetup(t *testing.T, srv *httptest.Server) *setup {
 	q, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
 	require.NoError(t, err)
 	jobs.AddWorker(q, NewSender(s, WithWebhookClient(srv.Client())))
+	// The Deliverer listens as it does in pear, for the tests that emit.
+	d := NewNotifier(s, q)
+	events := spaceevents.New(q)
+	d.Listen(events)
 
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -78,7 +84,7 @@ func newSetup(t *testing.T, srv *httptest.Server) *setup {
 		stop()
 		require.ErrorIs(t, <-done, context.Canceled)
 	})
-	return &setup{db: db, store: s, queue: q, d: NewNotifier(s, q)}
+	return &setup{db: db, store: s, queue: q, d: d, events: events}
 }
 
 func receive(t *testing.T, got <-chan webhookDelivery) webhookDelivery {
@@ -125,6 +131,48 @@ func TestNotifierDeliversWriteAndRemovalToWebhooks(t *testing.T) {
 	for _, job := range listed.Jobs {
 		require.NotContains(t, string(job.EncodedArgs), `"tok"`)
 	}
+}
+
+// The Deliverer hears of changes as a listener: an event emitted in a
+// committed transaction reaches the registered endpoints, and only the
+// events a syncer follows do.
+func TestNotifierListensForSpaceEvents(t *testing.T) {
+	srv, got := webhookReceiver(t)
+	s := newSetup(t, srv)
+	require.NoError(t, s.store.RegisterWebhook(
+		t.Context(), space, srv.URL, "tok", time.Now().Add(time.Hour),
+	))
+	clock := syntax.NewTIDClock(0)
+	rev, spaceRev, prevSpaceRev := clock.Next(), clock.Next(), clock.Next()
+
+	require.NoError(t, s.db.Transaction(func(tx *gorm.DB) error {
+		// Neither a write to a space hosted elsewhere nor a report that
+		// moved nothing is a syncer's to follow.
+		if err := s.events.RecordsWritten.Emit(t.Context(), tx, spaceevents.RecordsWritten{
+			Space: space, Repo: repo, Rev: rev, AuthorityElsewhere: true,
+		}); err != nil {
+			return err
+		}
+		if err := s.events.RemoteWriteReported.Emit(
+			t.Context(), tx, spaceevents.RemoteWriteReported{Space: space, Repo: repo, Rev: rev},
+		); err != nil {
+			return err
+		}
+		return s.events.RemoteWriteReported.Emit(t.Context(), tx, spaceevents.RemoteWriteReported{
+			Space: space, Repo: repo, Rev: rev, Hash: []byte{1}, Advanced: true,
+			SpaceRev: spaceRev, PrevSpaceRev: prevSpaceRev,
+		})
+	}))
+	w := receive(t, got)
+	require.Equal(t, "com.atproto.space.defs#repoWrite", w.Update["$type"])
+	require.Equal(t, spaceRev.String(), w.Update["spaceRev"])
+
+	require.NoError(t, s.db.Transaction(func(tx *gorm.DB) error {
+		return s.events.SpaceDeleted.Emit(t.Context(), tx, spaceevents.SpaceDeleted{Space: space})
+	}))
+	require.Equal(t,
+		"com.atproto.space.notifySpaceUpdate#spaceDeleted", receive(t, got).Update["$type"],
+		"the deletion is the next thing delivered: the other two events delivered nothing")
 }
 
 func TestNotifierRetriesAFailedDelivery(t *testing.T) {

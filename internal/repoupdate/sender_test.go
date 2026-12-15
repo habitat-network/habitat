@@ -117,7 +117,8 @@ func newSetup(t *testing.T, status int, hosted bool, opts ...spaces_testutil.Opt
 	}
 	queued := &spaces_testutil.RepoUpdateLog{}
 	store := spaces_testutil.NewTestStore(
-		t, append([]spaces_testutil.Option{spaces_testutil.WithListener(queued.Listen)}, opts...)...,
+		t,
+		append([]spaces_testutil.Option{spaces_testutil.WithListener(queued.Listen)}, opts...)...,
 	)
 	return &setup{
 		store:  store,
