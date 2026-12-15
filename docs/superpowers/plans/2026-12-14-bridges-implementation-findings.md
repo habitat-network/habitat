@@ -808,3 +808,36 @@ where it assumes something different. The plan-level issues:
     package's own tests.** Test helpers in `bridgetest` that are only
     used from other packages (the fake minter) fail it. Every plan
     task that adds a helper there needs a test in the same package.
+
+## Phase 2, task 6 (account linking)
+
+213. **The plan's account-link completion is a linking CSRF.** The
+    flow binds the member who started it, but whoever's browser lands
+    on the callback supplies the source account. A member can start a
+    flow, send the sign-in URL to a colleague who is signed in to the
+    source, and get the colleague's account linked to themselves —
+    and with it everything that account can read. Pear has no browser
+    session at the callback to compare against. The test
+    implementation splits completion (sign-in → pending → explicit
+    confirm page naming the member and the account → link). Consent
+    is weaker than authentication. **decision**: require a pear
+    sign-in at the callback, or drop this flow for the design's
+    `mcpgateway` route (which has the same state-only shape today and
+    needs the same fix).
+214. **`mcpgatewaytest` cannot stand in for a source's sign-in** (no
+    userinfo endpoint, insists on `resource`, cannot choose the
+    account). A fake OAuth server was written in `bridgetest`.
+215. **The plan does not say where a connector's OAuth client id and
+    secret for the link flow come from**, and each connector needs its
+    own client. A member who also uses `mcpgateway` signs in twice.
+216. **Unlinking needs "delete only if still mine".** Without it a
+    member's unlink could delete a link another member had just taken
+    over. One unlink removes all of the member's accounts at that
+    source; the plan's API cannot name a single account.
+217. **Re-linking an account moves it to the new member** (the plan's
+    test says so). With finding 213 this is the dangerous direction;
+    once admins can link (phase 7) the precedence between `oauth`,
+    `admin` and `oidc` links needs to be stated.
+218. **The plan's four link errors were not enough**: "not a member"
+    and "connection disabled" are distinct outcomes the handlers must
+    map.
