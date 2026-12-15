@@ -1126,3 +1126,45 @@ not grant, reads a bridged record or the identity space.
     in the as-built host, so finding 271 is not reachable today.
     If a disable action is added, its resume path must go through
     "stale, then access sync" like the enabled one.
+277. **The first CI run of the bridge tests on Postgres failed on a
+    query-plan assertion.** `TestListSpacesBoundedQueries` requires
+    the planner to pick one named index; on CI's fresh statistics
+    it picked another bounded index (`bridge_spaces_public`) and
+    sorted one row. Plan-shape tests must assert the property
+    (no sequential scan, bounded rows) or pin statistics
+    (`ANALYZE` after seeding), not an index name. Not a schema
+    defect: on empty-table statistics the planner used the
+    public-read index for the policy branch and sorted. Fixed in
+    the test (`b0935ef`): it analyzes, then requires no sort, no
+    sequential scan, and a cursor-bounded index condition.
+
+## Phase 3, Task 3 (`k.Limiter`, `SourceErrors`)
+
+278. **The rate budget is per process, not per connection.** With N
+    pear processes working one connection (or a stream in another
+    process), the source sees up to N times the declared rate. Only
+    pauses are shared, through a state row, within about 30 s. The
+    plan should either state this or move tokens to the database.
+    **decision**
+279. **The plan names no blocking limit for a limiter wait.** Built:
+    60 s in total (the requester's bound); anything longer becomes
+    a snooze.
+280. **"Halve the rate on a 429 with no headers" is underspecified.**
+    Built: each such 429 halves, floor declared/64; a 429 with
+    Retry-After or reset pauses instead; an unlimited policy (the
+    default when the connector declares none) cannot be halved, and
+    remaining/reset headers set no rate without a declared one.
+    Connectors that want pacing must declare a rate.
+281. **A long pause interacts with the staleness watchdog.** Pauses
+    are capped at 24 h; a source that keeps a connection paused
+    that long gets it suspended as stale. Probably right, but the
+    plan never connects the two.
+282. **Limiter pause rows are host bookkeeping written outside the
+    fence**, so one can outlive teardown as an orphan row, and two
+    processes can shorten each other's pause. The plan's "everything
+    is fenced" rule needs a stated exception or a fenced write.
+283. **Rate policies are read once per limiter**; a config change
+    waits for the 1 h idle eviction or a restart.
+284. **`go mod tidy` fails on this tree** for reasons unrelated to
+    the bridge, so dependencies are promoted by hand. Worth fixing
+    on main.
