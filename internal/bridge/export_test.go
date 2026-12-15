@@ -59,11 +59,20 @@ func (s *Store) CandidateBranches(
 func EncodeCursor(after habitat_syntax.SpaceURI) string { return encodeCursor(after) }
 
 // ForceMessageClock makes every message key use the given clock id, so two
-// messages in the same microsecond collide; the returned func undoes it.
+// messages in the same microsecond collide; the returned func undoes it. Tests
+// using it must not be parallel: it is a package global.
 func ForceMessageClock(clock uint) (restore func()) {
 	old := messageKeyAt
 	messageKeyAt = func(_ ConnectionID, _ string, at time.Time) syntax.RecordKey {
 		return syntax.RecordKey(syntax.NewTIDFromTime(at, clock).String())
 	}
 	return func() { messageKeyAt = old }
+}
+
+// ForceMessageKeyTries sets how many keys a message may try; the returned
+// func undoes it. Tests using it or ForceMessageClock must not be parallel.
+func ForceMessageKeyTries(n int) (restore func()) {
+	old := messageKeyTries
+	messageKeyTries = n
+	return func() { messageKeyTries = old }
 }

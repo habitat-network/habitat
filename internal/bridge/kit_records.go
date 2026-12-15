@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,8 +53,8 @@ const (
 	maxAttachmentNameLen = 256
 	maxAttachments       = 10
 
-	// maxKeyTries is how many keys, a microsecond apart, a message may try.
-	maxKeyTries = 1024
+	// defaultKeyTries is how many keys, a microsecond apart, a message may try.
+	defaultKeyTries = 1024
 )
 
 // Origin says where an item came from. The kit fills the origin of the record
@@ -66,6 +67,9 @@ type Origin struct {
 
 // messageKeyAt is [MessageKey]; tests replace it to force collisions.
 var messageKeyAt = MessageKey
+
+// messageKeyTries is how many keys a message may try; tests shrink it.
+var messageKeyTries = defaultKeyTries
 
 // KitRecords writes the records of one space.
 type KitRecords struct {
@@ -100,7 +104,7 @@ func (r *KitRecords) PutDocument(
 // [MessageKey]; see [KitRecords.PutDocument]. A message keeps the key it has
 // while that is still one of the keys for its createdAt. When another
 // message holds the key, the message takes the next one, a microsecond later,
-// up to [maxKeyTries] of them, so both are stored and sort by time.
+// up to [defaultKeyTries] of them, so both are stored and sort by time.
 func (r *KitRecords) PutMessage(
 	ctx context.Context, externalID string, msg habitat_api.NetworkHabitatBridgeMessage, o Origin,
 ) (changed bool, err error) {
@@ -125,7 +129,7 @@ func (r *KitRecords) PutMessage(
 		return false, err
 	}
 	at := createdAt.Time()
-	return r.put(ctx, externalID, MessageCollection, maxKeyTries,
+	return r.put(ctx, externalID, MessageCollection, messageKeyTries,
 		func(i int) syntax.RecordKey {
 			return messageKeyAt(r.k.conn.ID, externalID, at.Add(time.Duration(i)*time.Microsecond))
 		}, value)
@@ -254,14 +258,15 @@ func (r *KitRecords) put(
 		if !found || row.State != SpaceStateActive {
 			return fmt.Errorf("%w: %s", ErrNotOwned, r.space)
 		}
-		// Taking the space's row serialises the writers that choose keys in it,
-		// on Postgres; SQLite has one writer. The unique index on (space,
-		// collection, rkey) stays the backstop: a violation fails the job, which
-		// is retried, and never overwrites the other item's row.
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("connection = ? AND space = ?", k.conn.ID, r.space).
-			Take(&Space{}).Error; err != nil {
-			return fmt.Errorf("lock space: %w", err)
+		// The repo lock serialises the writers that choose keys in this repo;
+		// ApplyWrites takes it anyway, and it is re-entrant in the transaction.
+		// Lock order, matching the documented one: the fence's share lock on the
+		// connection row (above), then the repo lock, which is last. No grant or
+		// bridge_spaces row is locked after it. The unique index on (space,
+		// collection, rkey) stays the backstop: a violation fails the job with a
+		// plain error, which is retried, and overwrites nothing.
+		if err := store.LockRepo(ctx, r.space, k.conn.Group); err != nil {
+			return fmt.Errorf("lock repo: %w", err)
 		}
 		var rows []Item
 		if err := tx.Where("connection = ? AND external_id = ?", k.conn.ID, externalID).
@@ -341,17 +346,21 @@ func (r *KitRecords) chooseKey(
 			}
 		}
 	}
-	for i := range tries {
-		var taken int64
-		err := tx.Model(&Item{}).
-			Where("space = ? AND collection = ? AND rkey = ? AND NOT (connection = ? AND external_id = ?)",
-				r.space, collection, key(i), r.k.conn.ID, externalID).
-			Count(&taken).Error
-		if err != nil {
-			return "", fmt.Errorf("check record key: %w", err)
-		}
-		if taken == 0 {
-			return key(i), nil
+	keys := make([]syntax.RecordKey, tries)
+	for i := range keys {
+		keys[i] = key(i)
+	}
+	var held []syntax.RecordKey
+	err := tx.Model(&Item{}).
+		Where("space = ? AND collection = ? AND rkey IN ? AND NOT (connection = ? AND external_id = ?)",
+			r.space, collection, keys, r.k.conn.ID, externalID).
+		Pluck("rkey", &held).Error
+	if err != nil {
+		return "", fmt.Errorf("check record keys: %w", err)
+	}
+	for _, c := range keys {
+		if !slices.Contains(held, c) {
+			return c, nil
 		}
 	}
 	return "", fmt.Errorf("no free record key for %q in %d tries", externalID, tries)

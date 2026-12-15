@@ -2,6 +2,8 @@ package bridge_test
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -558,4 +560,76 @@ func TestPutMessageKeyMovesWithCreatedAt(t *testing.T) {
 	first := messageKeyOf(t, k, "m")
 	putMsg(t, r, "m", "x", "2026-12-01T10:00:05Z")
 	require.NotEqual(t, first, messageKeyOf(t, k, "m"))
+	_, err := getRecord(t, env, space, bridge.MessageCollection, first)
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
+	items, err := k.Items().Get(t.Context(), "m")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+}
+
+func TestPutMessageWindowFull(t *testing.T) {
+	t.Cleanup(bridge.ForceMessageClock(7))
+	t.Cleanup(bridge.ForceMessageKeyTries(2))
+	env := bridgetest.NewEnv(t)
+	k := env.Kit()
+	space := createSpace(t, k, "s", memberPolicy())
+	r := k.Records(space)
+	const at = "2026-12-01T10:00:00Z"
+	putMsg(t, r, "a", "text a", at)
+	putMsg(t, r, "b", "text b", at)
+	_, err := r.PutMessage(t.Context(), "c", habitat_api.NetworkHabitatBridgeMessage{
+		Text: "text c", CreatedAt: at,
+	}, bridge.Origin{})
+	require.Error(t, err)
+	require.False(t, errors.Is(err, bridge.ErrFenced) || errors.Is(err, bridge.ErrNotOwned))
+	items, err := k.Items().Get(t.Context(), "c")
+	require.NoError(t, err)
+	require.Empty(t, items)
+	require.Equal(t, "text a", messageText(t, env, space, messageKeyOf(t, k, "a")))
+	require.Equal(t, "text b", messageText(t, env, space, messageKeyOf(t, k, "b")))
+}
+
+// Two jobs of one connection put colliding messages at once; on Postgres the
+// repo lock makes them choose different keys. SQLite has one writer, so there
+// is nothing to race.
+func TestPutMessageConcurrentCollidingKeys(t *testing.T) {
+	t.Cleanup(bridge.ForceMessageClock(7))
+	env := bridgetest.NewEnv(t)
+	if env.Deps.DB.Name() != "postgres" {
+		t.Skip("concurrent key choice is observable on Postgres only")
+	}
+	k1 := env.KitFor(env.Conn, &bridgetest.Fence{})
+	k2 := env.KitFor(env.Conn, &bridgetest.Fence{})
+	space := createSpace(t, k1, "s", memberPolicy())
+	r1, r2 := k1.Records(space), k2.Records(space)
+	for round := range 50 {
+		at := time.Date(2026, 12, 1, 10, 0, round, 0, time.UTC).Format(time.RFC3339)
+		a, b := fmt.Sprintf("a%d", round), fmt.Sprintf("b%d", round)
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		for _, c := range []struct {
+			r  *bridge.KitRecords
+			id string
+		}{{r1, a}, {r2, b}} {
+			go func() {
+				<-start
+				_, err := c.r.PutMessage(t.Context(), c.id, habitat_api.NetworkHabitatBridgeMessage{
+					Text: "text " + c.id, CreatedAt: at,
+				}, bridge.Origin{})
+				errs <- err
+			}()
+		}
+		close(start)
+		require.NoError(t, <-errs)
+		require.NoError(t, <-errs)
+		keyA, keyB := messageKeyOf(t, k1, a), messageKeyOf(t, k1, b)
+		require.NotEqual(t, keyA, keyB)
+		ta, err := syntax.ParseTID(string(keyA))
+		require.NoError(t, err)
+		tb, err := syntax.ParseTID(string(keyB))
+		require.NoError(t, err)
+		require.Less(t, (ta.Time().Sub(tb.Time())).Abs(), 10*time.Microsecond)
+		require.Equal(t, "text "+a, messageText(t, env, space, keyA))
+		require.Equal(t, "text "+b, messageText(t, env, space, keyB))
+	}
 }
