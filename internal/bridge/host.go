@@ -99,6 +99,11 @@ type Host struct {
 	// until then.
 	linking                 LinkFlowOptions
 	linkStates, linkPending keyval.EncryptedStore
+
+	// limiters holds each connection's request budget in this process;
+	// limiterSleep is how its limiters wait.
+	limiters     *limiterRegistry
+	limiterSleep func(ctx context.Context, d time.Duration) error
 }
 
 // HostOption configures a [Host].
@@ -132,11 +137,26 @@ func NewHost(deps Deps, registry *Registry, queue *jobs.Queue, opts ...HostOptio
 		reconcileSpaces:   reconcileSpaces,
 		reconcileRemovals: reconcileRemovals,
 		reconcileBudget:   reconcileBudget,
+		limiterSleep:      sleepCtx,
 	}
 	for _, opt := range opts {
 		opt(h)
 	}
+	h.limiters = newLimiterRegistry(deps.DB, h.now, h.limiterSleep)
 	return h
+}
+
+// newKit is [NewKit] with the connection's limiter, for a run of connector
+// (nil for a teardown, which calls no source).
+func (h *Host) newKit(
+	conn Connection, connector Connector, spaceTypes []syntax.NSID, fence Fence,
+	deadline time.Time,
+) *Kit {
+	k := NewKit(h.deps, conn, spaceTypes, fence, deadline)
+	if connector != nil {
+		k.limiter = h.limiters.get(conn, connector)
+	}
+	return k
 }
 
 // ConnectionOptions are a new connection's access settings. The zero value
@@ -258,7 +278,7 @@ func (h *Host) Enable(ctx context.Context, id ConnectionID) ([]Check, error) {
 	if err != nil {
 		return nil, err
 	}
-	k := NewKit(h.deps, conn, connector.SpaceTypes(), readOnlyFence{},
+	k := h.newKit(conn, connector, connector.SpaceTypes(), readOnlyFence{},
 		time.Now().Add(accessDeadline))
 	checks := connector.Validate(ctx, k)
 	for _, c := range checks {

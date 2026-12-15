@@ -22,6 +22,11 @@ const (
 // Base*2^attempt. Every result is clamped to [Floor, Ceiling]; a zero Floor
 // means one second and a zero Ceiling means 24 hours. Header values that are
 // negative, not finite or not numbers are ignored.
+//
+// Ceiling caps Retry-After and the reset header too: a Ceiling below the
+// source's real rate-limit windows retries before the source allows it, and
+// each early retry is another rate-limited response. Leave it zero, or set it
+// no lower than the longest window the source declares.
 type Backoff struct {
 	ResetHeader    string // e.g. "X-RateLimit-Reset"
 	ResetUnix      bool   // header is a unix time (true) or seconds from now (false)

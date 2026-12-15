@@ -18,6 +18,12 @@ func WithLockTiming(lockFor, extendEvery time.Duration) HostOption {
 	}
 }
 
+// WithLimiterSleep sets how the host's limiters wait, so tests can wait on
+// the host's clock.
+func WithLimiterSleep(sleep func(ctx context.Context, d time.Duration) error) HostOption {
+	return func(h *Host) { h.limiterSleep = sleep }
+}
+
 // WithReconcileBatch sets how many spaces of a connection one watchdog tick
 // reconciles, and how many orphaned grants it removes at most.
 func WithReconcileBatch(spaces, removals int) HostOption {

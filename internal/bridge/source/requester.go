@@ -39,11 +39,15 @@ type ErrorMapper interface {
 
 // Requester sends requests: budget, classify, back off, retry.
 type Requester struct {
-	Client      *http.Client
-	Classifier  *Classifier
-	Backoff     Backoff
-	Budget      Budget           // nil: unlimited
-	Errors      ErrorMapper      // nil: plain errors
+	Client     *http.Client
+	Classifier *Classifier
+	Backoff    Backoff
+	Budget     Budget // nil: unlimited
+	// Errors maps verdicts onto the host's errors. Production callers must
+	// set it, to bridge.SourceErrors{}: with nil every failure is a plain
+	// error, so a rate limit is retried as a failure instead of snoozed and
+	// a rejected credential never suspends the connection.
+	Errors      ErrorMapper
 	MaxAttempts int              // <= 0: 3
 	Log         *slog.Logger     // nil: slog.Default()
 	Now         func() time.Time // nil: time.Now

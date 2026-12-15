@@ -161,6 +161,9 @@ type Kit struct {
 	sliceDeadline time.Time
 	// run is what the run has seen so far, shared by copies of the kit.
 	run *runState
+	// limiter is the connection's request budget in this process; nil for
+	// a kit no host made.
+	limiter *Limiter
 }
 
 // NewKit returns the kit for one run of a job of conn. spaceTypes are the
@@ -177,6 +180,16 @@ func NewKit(
 
 // Deadline is when the run must end.
 func (k *Kit) Deadline() time.Time { return k.deadline }
+
+// Limiter is the connection's request budget, shared by every job of the
+// connection in this process: pass it as the source requester's Budget. A
+// kit no host made (NewKit) gets a fresh unlimited limiter each call.
+func (k *Kit) Limiter() *Limiter {
+	if k.limiter == nil {
+		return NewLimiter(nil)
+	}
+	return k.limiter
+}
 
 // Group is the group the kit's connection belongs to: the authority of every
 // space the kit creates.

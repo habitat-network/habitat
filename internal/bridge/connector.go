@@ -182,3 +182,23 @@ func (e *CredentialsError) Error() string {
 }
 
 func (e *CredentialsError) Unwrap() error { return e.Err }
+
+// SourceErrors maps the internal/bridge/source requester's verdicts onto the
+// host's errors (it implements source.ErrorMapper): a transient failure is a
+// [SnoozeError], a rejected credential a [CredentialsError], and anything
+// else someone must fix a [ConfigError] whose reason is the classifier
+// rule's name.
+type SourceErrors struct{}
+
+// Transient returns a [SnoozeError] until until.
+func (SourceErrors) Transient(until time.Time, cause error) error {
+	return &SnoozeError{Until: until, Err: cause}
+}
+
+// Config returns a [ConfigError] with reason.
+func (SourceErrors) Config(reason string, cause error) error {
+	return &ConfigError{Reason: reason, Err: cause}
+}
+
+// Credentials returns a [CredentialsError].
+func (SourceErrors) Credentials(cause error) error { return &CredentialsError{Err: cause} }

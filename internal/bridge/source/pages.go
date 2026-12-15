@@ -17,9 +17,12 @@ var ErrRepeatedToken = errors.New("source: page token repeated by the source")
 
 // ErrTooManyPages is yielded when a list passes the page cap
 // ([DefaultMaxPages] or [WithMaxPages]), the backstop against a source that
-// never ends and never repeats a token. It is a failure: return it (the host
-// retries with backoff and eventually suspends); never return nil for it from
-// a full crawl, which would end the attempt as finished (see the package doc).
+// never ends and never repeats a token. It is a failure: return it. The host
+// hands a plain error to River, which retries the job with backoff until its
+// attempts run out and then discards it; the connection is not suspended, and
+// the pass runs again when the schedule next finds it due. Never return nil
+// for it from a full crawl, which would end the attempt as finished (see the
+// package doc).
 var ErrTooManyPages = errors.New("source: page cap reached")
 
 const (

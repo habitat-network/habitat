@@ -323,7 +323,7 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 	// The kit's deadline is wall-clock time, whatever the host's clock.
 	runCtx, cancel := context.WithTimeout(ctx, p.deadline)
 	defer cancel()
-	k := NewKit(h.deps, conn, spaceTypes, fence, time.Now().Add(p.deadline))
+	k := h.newKit(conn, connector, spaceTypes, fence, time.Now().Add(p.deadline))
 	err = p.run(runCtx, &run{h: h, conn: conn, connector: connector, kit: k})
 	return h.outcome(ctx, fence, err)
 }
