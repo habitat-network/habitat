@@ -1228,3 +1228,23 @@ not grant, reads a bridged record or the identity space.
     Cost: a run in flight when the watchdog marks the connection
     stale runs once more; if the old run errors, the fresh sync
     waits for retry backoff or the schedule (fails closed).
+295. **Snoozing alone does not guarantee the follow-up sync after
+    resume.** A resume that lands after the old run's final write
+    but before the job is marked complete is still deduplicated
+    against it, and the old run has just stamped "last access", so
+    the gate stays shut for a full access interval. The plan needs
+    a schedule-side backstop: resume makes the access sync due at
+    once.
+296. **A failed item is kept only if recording the failure
+    succeeds.** If that write fails (timeout, busy database), the
+    sweep can delete the item. The plan must say: a failure that
+    cannot be recorded makes the whole attempt partial.
+297. **"Any `Fail` makes an access sync partial" conflicts with
+    `Retries`**, which hands every failure row back to the crawl as
+    an item to retry. Scope-level access failures must not be
+    recorded as item failures.
+298. **Content jobs run while a connection is suspended as stale.**
+    Only the gate is shut; crawls continue (resume's own catch-up
+    crawl after a long suspension depends on it). The design does
+    not say whether a stale connection should keep writing records
+    nobody can read. **decision**
