@@ -146,9 +146,9 @@ func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
 		return err == nil && listening > 0
 	}, 10*time.Second, 20*time.Millisecond)
 
-	insert := func(name string) {
+	insert := func(from *Queue, name string) {
 		require.NoError(t, gdb.Transaction(func(tx *gorm.DB) error {
-			_, err := q.InsertTx(ctx, tx, pingArgs{Name: name}, nil)
+			_, err := from.InsertTx(ctx, tx, pingArgs{Name: name}, nil)
 			return err
 		}))
 		select {
@@ -161,6 +161,12 @@ func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
 	// The first job may still be found by the fetch the queue makes as it
 	// starts. Once it has been worked that fetch is over, so the second can
 	// only be started by its notification.
-	insert("first")
-	insert("listened")
+	insert(q, "first")
+	// A queue announces at most one insert per River's fetch cooldown
+	// (100ms), so the second comes from another queue, as from another pear
+	// instance, whose first announcement is not held back.
+	other, err := New(gdb, WithPollInterval(time.Hour), WithListenPool(listen))
+	require.NoError(t, err)
+	AddWorker(other, &pingWorker{})
+	insert(other, "listened")
 }

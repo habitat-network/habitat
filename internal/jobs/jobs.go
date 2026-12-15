@@ -88,6 +88,9 @@ func WithPollInterval(d time.Duration) Option {
 // WithListenPool gives the queue, on Postgres, connections to LISTEN on, as
 // db.ListenPool returns, so a job starts as soon as its insert commits, on
 // whichever pear instance has a free worker, rather than at the next poll.
+// River announces at most one insert per queue every 100ms (its fetch
+// cooldown), so a job inserted just after another can still wait for the
+// poll.
 // A nil pool is ignored, as is any pool on SQLite.
 func WithListenPool(pool *pgxpool.Pool) Option {
 	return func(c *config) { c.listenPool = pool }

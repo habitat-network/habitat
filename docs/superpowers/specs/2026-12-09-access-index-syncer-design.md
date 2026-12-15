@@ -336,6 +336,12 @@ database (`db.ListenPool`, passed with `jobs.WithListenPool`), so dispatch
 jobs start at commit. The SQLite driver already reports listener support.
 The `EventLog`'s own `LISTEN` uses a connection from the same pool.
 
+"At commit" has a limit: a River client announces at most one insert per
+queue per fetch cooldown (100ms). A job inserted within that window of an
+earlier one, and committed after the fetch the earlier one caused, waits
+for the next poll (one second by default). So writes in a burst can reach
+streams up to a poll interval late; they are never lost.
+
 `LISTEN` needs a session, so it hears nothing through a transaction-mode
 pooler such as PgBouncer. `--db_listen` names a direct connection for it
 when `--db` goes through one. Without it, jobs start on River's poll and
