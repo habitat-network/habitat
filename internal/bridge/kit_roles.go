@@ -135,20 +135,25 @@ func (r *KitRoles) Delete(ctx context.Context, roleID string) error {
 	return nil
 }
 
-// Holders returns the accounts holding the connection's role called name,
-// by DID in order, as the connection's ledger has them: someone who left the
-// group is listed until their grant is revoked. A role never made has none.
-// It reads, so is not fenced.
-func (r *KitRoles) Holders(ctx context.Context, name string) ([]syntax.DID, error) {
-	if !roleNamePattern.MatchString(name) {
-		return nil, fmt.Errorf("invalid role name %q: want %s", name, roleNamePattern)
-	}
+// Holders returns the accounts that hold roleID, one of the connection's
+// roles, by DID in order: those the connection's ledger has granted it who
+// still hold it in the group. Someone who left the group and rejoined has lost
+// the role, so is not listed, and the connector assigns it again. A role the
+// connection never made has none. It reads, so is not fenced.
+func (r *KitRoles) Holders(ctx context.Context, roleID string) ([]syntax.DID, error) {
 	k := r.k
-	holders := []syntax.DID{}
+	ledger := []syntax.DID{}
 	err := k.deps.DB.WithContext(ctx).Model(&Grant{}).
 		Where("connection = ? AND target = ? AND kind = ?",
-			k.conn.ID, RoleID(k.conn.ID, name), GrantKindRole).
-		Order("member").Pluck("member", &holders).Error
+			k.conn.ID, roleID, GrantKindRole).
+		Order("member").Pluck("member", &ledger).Error
+	if err != nil {
+		return nil, fmt.Errorf("list role holders: %w", err)
+	}
+	if len(ledger) == 0 {
+		return ledger, nil
+	}
+	holders, err := k.deps.Groups.RoleHoldersAmong(ctx, k.conn.Group, roleID, ledger)
 	if err != nil {
 		return nil, fmt.Errorf("list role holders: %w", err)
 	}

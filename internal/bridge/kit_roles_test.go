@@ -185,7 +185,7 @@ func TestRolesHolders(t *testing.T) {
 	ctx := t.Context()
 	id, err := k.Roles().Ensure(ctx, "team")
 	require.NoError(t, err)
-	holders, err := k.Roles().Holders(ctx, "team")
+	holders, err := k.Roles().Holders(ctx, id)
 	require.NoError(t, err)
 	require.Empty(t, holders)
 
@@ -196,25 +196,36 @@ func TestRolesHolders(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, other.Roles().Assign(ctx, resolve(t, other, env.Cy), theirs))
 
-	// A read is not fenced. Holders are listed by DID, in order: someone
-	// who has left the group is still listed until unassigned.
+	// A read is not fenced. Holders are listed by DID, in order.
 	env.CloseFence()
-	env.RemoveMember(env.Bo.DID)
-	holders, err = k.Roles().Holders(ctx, "team")
+	holders, err = k.Roles().Holders(ctx, id)
 	require.NoError(t, err)
 	want := []syntax.DID{env.Ana.DID, env.Bo.DID}
 	slices.Sort(want)
 	require.Equal(t, want, holders)
 	env.Fence.Open()
 
-	require.NoError(t, k.Roles().Unassign(ctx, env.Bo.DID, id))
-	holders, err = k.Roles().Holders(ctx, "team")
+	// Someone who left the group no longer holds the role, though the
+	// ledger still has them; one who rejoined has lost it.
+	env.RemoveMember(env.Bo.DID)
+	holders, err = k.Roles().Holders(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, []syntax.DID{env.Ana.DID}, holders)
+	env.AddMember(env.Bo.DID)
+	holders, err = k.Roles().Holders(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{env.Ana.DID}, holders, "the rejoined member lost the role")
 
-	holders, err = k.Roles().Holders(ctx, "never-made")
+	require.NoError(t, k.Roles().Unassign(ctx, env.Ana.DID, id))
+	holders, err = k.Roles().Holders(ctx, id)
 	require.NoError(t, err)
 	require.Empty(t, holders)
-	_, err = k.Roles().Holders(ctx, "Bad Name")
-	require.Error(t, err)
+
+	// Another connection's role, or one never made, has no holders here.
+	holders, err = k.Roles().Holders(ctx, theirs)
+	require.NoError(t, err)
+	require.Empty(t, holders)
+	holders, err = k.Roles().Holders(ctx, bridge.RoleID(env.Conn.ID, "never-made"))
+	require.NoError(t, err)
+	require.Empty(t, holders)
 }

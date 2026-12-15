@@ -199,3 +199,57 @@ func (s *Store) putMembershipRoles(
 	}})
 	return err
 }
+
+// roleHoldersChunk bounds the membership records one query asks for.
+const roleHoldersChunk = 500
+
+// RoleHoldersAmong returns those of dids who are in group and hold the bridge
+// role roleID right now, in the order given, without repeats. Someone who has
+// left the group, or never held the role, is left out. It reads the
+// memberships a chunk at a time, in one query each, and takes no lock.
+func (s *Store) RoleHoldersAmong(
+	ctx context.Context, group syntax.DID, roleID string, dids []syntax.DID,
+) ([]syntax.DID, error) {
+	if err := checkBridgeRole(roleID); err != nil {
+		return nil, err
+	}
+	space := MembersSpace(group)
+	held := []syntax.DID{}
+	seen := make(map[syntax.DID]bool, len(dids))
+	for chunk := range slices.Chunk(dids, roleHoldersChunk) {
+		uris := make([]habitat_syntax.SpaceRecordURI, 0, len(chunk))
+		byURI := make(map[habitat_syntax.SpaceRecordURI]syntax.DID, len(chunk))
+		for _, did := range chunk {
+			key, err := memberKey(group, did)
+			if err != nil || seen[did] {
+				continue // the group itself and malformed ids hold nothing
+			}
+			seen[did] = true
+			uri := habitat_syntax.ConstructSpaceRecordURI(
+				space, space.SpaceAuthority(), MembershipCollection, key)
+			uris = append(uris, uri)
+			byURI[uri] = did
+		}
+		records, err := s.spaces.GetRecords(ctx, uris)
+		if err != nil {
+			return nil, fmt.Errorf("get memberships: %w", err)
+		}
+		holding := make(map[syntax.DID]bool, len(records))
+		for _, record := range records {
+			membership, err := readMembership(space, &record)
+			if err != nil || !slices.Contains(membership.Roles, roleID) {
+				continue
+			}
+			uri := habitat_syntax.ConstructSpaceRecordURI(
+				space, space.SpaceAuthority(), record.Collection, record.Rkey)
+			holding[byURI[uri]] = true
+		}
+		for _, did := range chunk {
+			if holding[did] {
+				held = append(held, did)
+				holding[did] = false
+			}
+		}
+	}
+	return held, nil
+}

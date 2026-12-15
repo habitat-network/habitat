@@ -155,3 +155,32 @@ func TestDeleteRoleDropsFromMemberships(t *testing.T) {
 func letters(i int) string {
 	return string(rune('a'+i/26)) + string(rune('a'+i%26))
 }
+
+func TestRoleHoldersAmong(t *testing.T) {
+	s := roleStore(t)
+	ctx := t.Context()
+	other := syntax.DID("did:plc:otherrolemember")
+	left := syntax.DID("did:plc:leftrolemember")
+	require.NoError(t, s.Admit(ctx, testGroup, other))
+	require.NoError(t, s.Admit(ctx, testGroup, left))
+	require.NoError(t, s.PutRole(ctx, testGroup, testBridgeRole, atgrp_api.OrgAtgrpRole{}))
+	require.NoError(t, s.AddMemberRole(ctx, testGroup, testMember, testBridgeRole))
+	require.NoError(t, s.AddMemberRole(ctx, testGroup, left, testBridgeRole))
+
+	// Leaving and rejoining drops the role.
+	require.NoError(t, s.Leave(ctx, testGroup, left))
+	require.NoError(t, s.Admit(ctx, testGroup, left))
+
+	stranger := syntax.DID("did:plc:stranger")
+	got, err := s.RoleHoldersAmong(ctx, testGroup, testBridgeRole,
+		[]syntax.DID{stranger, other, left, testMember, testMember})
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{testMember}, got)
+
+	got, err = s.RoleHoldersAmong(ctx, testGroup, testBridgeRole, nil)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	_, err = s.RoleHoldersAmong(ctx, testGroup, AdminRole, []syntax.DID{testMember})
+	require.Error(t, err, "only bridge roles")
+}

@@ -416,7 +416,7 @@ type applier struct {
 	// spaces are the connection's active spaces, by key.
 	spaces map[string]bridge.Space
 	// role is the id of the accounts role, if it was ever created, and
-	// holders who holds it, as the kit's ledger has it.
+	// holders who holds it now.
 	role    string
 	holders []syntax.DID
 }
@@ -435,7 +435,10 @@ func (a *applier) load(ctx context.Context) error {
 	if _, err := a.k.State().Get(ctx, roleKey, &a.role); err != nil {
 		return err
 	}
-	a.holders, err = a.k.Roles().Holders(ctx, accountsRole)
+	if a.role == "" {
+		return nil
+	}
+	a.holders, err = a.k.Roles().Holders(ctx, a.role)
 	return err
 }
 
