@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver"
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
@@ -59,6 +60,7 @@ type Queue struct {
 
 type config struct {
 	pollInterval   time.Duration
+	listenPool     *pgxpool.Pool
 	logger         *slog.Logger
 	tracerProvider trace.TracerProvider
 	meterProvider  metric.MeterProvider
@@ -76,11 +78,19 @@ func AddWorker[T river.JobArgs](q *Queue, w river.Worker[T]) {
 	q.workerCount++
 }
 
-// WithPollInterval sets how often the queue looks for new jobs. Neither
-// driver pear uses gets Postgres LISTEN, so this bounds how long an inserted
-// job waits to start.
+// WithPollInterval sets how often the queue looks for new jobs. It bounds
+// how long a job inserted in a transaction waits to start where nothing
+// announces it: on SQLite, and on Postgres without [WithListenPool].
 func WithPollInterval(d time.Duration) Option {
 	return func(c *config) { c.pollInterval = d }
+}
+
+// WithListenPool gives the queue, on Postgres, connections to LISTEN on, as
+// db.ListenPool returns, so a job starts as soon as its insert commits, on
+// whichever pear instance has a free worker, rather than at the next poll.
+// A nil pool is ignored, as is any pool on SQLite.
+func WithListenPool(pool *pgxpool.Pool) Option {
+	return func(c *config) { c.listenPool = pool }
 }
 
 // WithLogger sets the logger River reports to. The default is slog.Default
@@ -107,7 +117,7 @@ func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	driver, err := newDriver(gdb)
+	driver, err := newDriver(gdb, cfg.listenPool)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +203,7 @@ func (q *Queue) Run(ctx context.Context) error {
 // pear is built with. River versions its schema itself, in its own
 // river_migration table, apart from pear's goose migrations.
 func Migrate(ctx context.Context, gdb *gorm.DB) error {
-	driver, err := newDriver(gdb)
+	driver, err := newDriver(gdb, nil)
 	if err != nil {
 		return err
 	}
@@ -217,14 +227,18 @@ func SQLTx(tx *gorm.DB) (*sql.Tx, error) {
 	return sqlTx, nil
 }
 
-// newDriver returns the River driver for gdb's dialect, on gdb's pool.
-func newDriver(gdb *gorm.DB) (riverdriver.Driver[*sql.Tx], error) {
+// newDriver returns the River driver for gdb's dialect, on gdb's pool. On
+// Postgres it listens for inserted jobs on listen, when that isn't nil.
+func newDriver(gdb *gorm.DB, listen *pgxpool.Pool) (riverdriver.Driver[*sql.Tx], error) {
 	sqlDB, err := gdb.DB()
 	if err != nil {
 		return nil, fmt.Errorf("jobs: database handle: %w", err)
 	}
 	switch db.DialectOf(gdb) {
 	case db.Postgres:
+		if listen != nil {
+			return riverdatabasesql.NewWithPgxListener(sqlDB, listen), nil
+		}
 		return riverdatabasesql.New(sqlDB), nil
 	case db.Sqlite:
 		return riversqlite.New(sqlDB), nil

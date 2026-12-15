@@ -74,11 +74,9 @@ func NewStore(db *gorm.DB, local LocalIdentities, dispatch *spaceevents.Dispatch
 	return s
 }
 
-// Events returns the store's [EventLog], which wakes readers of the event
-// log after each change the store commits and shares their sequencing runs.
-// A caller that commits a transaction of its own around store calls wakes it
-// after that commit: the store's own wake came before the events were
-// visible, and readers would otherwise wait for their next poll.
+// Events returns the store's [EventLog], which numbers the log's events and
+// wakes its readers. It does so by itself once [EventLog.Listen] has
+// registered it on the store's dispatcher, which pear does at startup.
 func (s *Store) Events() *EventLog { return s.events }
 
 // WithTx returns a copy of the store scoped to the given transaction, so its

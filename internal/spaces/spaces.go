@@ -362,6 +362,5 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 	if err != nil {
 		return err
 	}
-	s.events.Wake()
 	return nil
 }

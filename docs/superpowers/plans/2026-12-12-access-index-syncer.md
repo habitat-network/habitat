@@ -99,7 +99,7 @@ func TestStore_WakesAfterApplyRemoteSync(t *testing.T)
 
 ---
 
-### Task 2: Event dispatcher
+### Task 2: Event dispatcher (done)
 
 Separable from the access work: it changes how the store tells others about a change. One behaviour changes on purpose: webhook, repo-update and remote-sync work is now queued durably and strictly after the outermost commit.
 
@@ -188,7 +188,7 @@ func (x *search.Indexer) Listen(events *spaceevents.Dispatcher)   // until Task 
 - The store keeps its direct `EventLog.Wake()` calls from Task 1 until Task 3 replaces them.
 - A `WithTx` copy of the store shares the dispatcher.
 
-- [ ] **Step 1: Write failing dispatcher tests** (real `jobs.Queue` on SQLite, as `internal/remotesync` tests build one):
+- [x] **Step 1: Write failing dispatcher tests** (real `jobs.Queue` on SQLite, as `internal/remotesync` tests build one):
 
 ```go
 func TestTopic_SyncRunsInOrder(t *testing.T)
@@ -202,9 +202,9 @@ func TestTopic_RecordsNotSerialised(t *testing.T)          // RecordsWritten: sy
 func TestDispatch_UnknownTopicFails(t *testing.T)
 ```
 
-- [ ] **Step 2: Run** `go test ./internal/spaceevents/`. Expected: FAIL, package does not exist.
-- [ ] **Step 3: Implement** the package. No locking on the listener slices (registration happens before pear serves).
-- [ ] **Step 4: Write failing store tests** in `internal/spaces` with sync listeners that record:
+- [x] **Step 2: Run** `go test ./internal/spaceevents/`. Expected: FAIL, package does not exist.
+- [x] **Step 3: Implement** the package. No locking on the listener slices (registration happens before pear serves).
+- [x] **Step 4: Write failing store tests** in `internal/spaces` with sync listeners that record:
 
 ```go
 func TestStore_EmitsRecordsWritten(t *testing.T)            // PutRecord → one event with Records = [{collection, rkey}], Rev = head
@@ -215,15 +215,15 @@ func TestStore_EmitsWriterRemoved(t *testing.T)
 func TestStore_NoEventForAnEmptyWrite(t *testing.T)         // deleting a missing record emits nothing, as it notifies nothing today
 ```
 
-- [ ] **Step 5: Run** `go test ./internal/spaces/`. Expected: FAIL.
-- [ ] **Step 6: Emit from the store** per the table, and delete `Notifier`, `Notifiers`, `RepoUpdateQueue`, `RemoteSyncQueue`.
-- [ ] **Step 7: Move the consumers.** Add the four `Listen` methods. `components.go` creates the job queue, then the dispatcher, passes it to `spaces.NewStore`, and calls each `Listen` before the server starts. Test helpers (`TestNotifier`, `RepoUpdateLog`, the spaces test store's options) register listeners in place of implementing the interfaces; tests that assert on them run the queue first (add `jobs`' test helper `Drain(t, q)` if none exists: work until no job is available, running, retryable or scheduled).
-- [ ] **Step 8: Run** `go test ./...` in both modules. Expected: PASS. Existing webhook, repo-update, remote-sync and search assertions keep their values; the only edits to those tests are a `Drain` before asserting. `grep -rn "spaces.Notifier\|RepoUpdateQueue\|RemoteSyncQueue" --include=*.go .` prints nothing.
-- [ ] **Step 9: Commit** `spaces: dispatch typed events to listeners`.
+- [x] **Step 5: Run** `go test ./internal/spaces/`. Expected: FAIL.
+- [x] **Step 6: Emit from the store** per the table, and delete `Notifier`, `Notifiers`, `RepoUpdateQueue`, `RemoteSyncQueue`.
+- [x] **Step 7: Move the consumers.** Add the four `Listen` methods. `components.go` creates the job queue, then the dispatcher, passes it to `spaces.NewStore`, and calls each `Listen` before the server starts. Test helpers (`TestNotifier`, `RepoUpdateLog`, the spaces test store's options) register listeners in place of implementing the interfaces; tests that assert on them run the queue first (add `jobs`' test helper `Drain(t, q)` if none exists: work until no job is available, running, retryable or scheduled).
+- [x] **Step 8: Run** `go test ./...` in both modules. Expected: PASS. Existing webhook, repo-update, remote-sync and search assertions keep their values; the only edits to those tests are a `Drain` before asserting. `grep -rn "spaces.Notifier\|RepoUpdateQueue\|RemoteSyncQueue" --include=*.go .` prints nothing.
+- [x] **Step 9: Commit** `spaces: dispatch typed events to listeners`.
 
 ---
 
-### Task 3: The sequencer as a listener, and waking streams across instances
+### Task 3: The sequencer as a listener, and waking streams across instances (done)
 
 **Files:**
 - Modify: `internal/jobs/jobs.go` (`newDriver`), `internal/db/db.go` (a `pgx` pool for `LISTEN`)
@@ -256,7 +256,7 @@ func (l *EventLog) Run(ctx context.Context, listen *pgxpool.Pool) error
 - The stream loop becomes: take `Wait()`, scan the log to its end, wait for the wake or ctx. It calls `Sequence` once when it starts (for the head a new subscriber begins at) and never again. `Snapshot` keeps its `Sequence` call.
 - `main.go` runs `EventLog.Run` in the errgroup.
 
-- [ ] **Step 1: Write failing tests.**
+- [x] **Step 1: Write failing tests.**
 
 ```go
 // internal/jobs (Postgres)
@@ -273,12 +273,12 @@ func TestStream_DeliversWithoutPolling(t *testing.T)           // no timer in th
 func TestStream_DoesNotSequenceInLoop(t *testing.T)            // fake log counts Sequence calls: 1 for a stream that then receives 3 wakes
 ```
 
-- [ ] **Step 2: Run** those packages. Expected: FAIL.
-- [ ] **Step 3: River's listener.** `ListenPool`, `jobs.New`, and `components.go` passing the pool. Confirm `riverdatabasesql.NewWithPgxListener`'s signature in v0.51.2 before writing.
-- [ ] **Step 4: `EventLog`** `Listen` and `Run`; `pg_notify` in `SequenceEvents`; remove the store's direct `Wake` calls and the Task 1 tests that pinned them (`TestStoreWakesAfter*` become the listener tests above).
-- [ ] **Step 5: Streams** drop the poll timer and the in-loop `Sequence`. Update the synctest stream tests: `notify` now sequences through the `EventLog` and wakes.
-- [ ] **Step 6: Run** `go test ./... -race` in both modules. Expected: PASS. The Postgres tests need Docker; run them in CI if not available locally.
-- [ ] **Step 7: Commit** `spaces: sequence on events and wake streams on every instance`.
+- [x] **Step 2: Run** those packages. Expected: FAIL.
+- [x] **Step 3: River's listener.** `ListenPool`, `jobs.New`, and `components.go` passing the pool. Confirm `riverdatabasesql.NewWithPgxListener`'s signature in v0.51.2 before writing.
+- [x] **Step 4: `EventLog`** `Listen` and `Run`; `pg_notify` in `SequenceEvents`; remove the store's direct `Wake` calls and the Task 1 tests that pinned them (`TestStoreWakesAfter*` become the listener tests above).
+- [x] **Step 5: Streams** drop the poll timer and the in-loop `Sequence`. Update the synctest stream tests: `notify` now sequences through the `EventLog` and wakes.
+- [x] **Step 6: Run** `go test ./... -race` in both modules. Expected: PASS. The Postgres tests need Docker; run them in CI if not available locally.
+- [x] **Step 7: Commit** `spaces: sequence on events and wake streams on every instance`.
 
 ---
 

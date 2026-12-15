@@ -251,7 +251,6 @@ func (s *Store) applyWrites(
 	}
 	if headRev != "" {
 		span.SetAttributes(telemetry.Rev(headRev.String()))
-		s.events.Wake()
 	}
 	return results, nil
 }

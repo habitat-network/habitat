@@ -261,8 +261,17 @@ func sequenceBatch(db *gorm.DB) (int, error) {
 		if n == 0 {
 			return nil
 		}
-		return tx.Model(&spaceEventSeq{}).Where("id = ?", eventSeqRow).
-			Update("seq", head).Error
+		if err := tx.Model(&spaceEventSeq{}).Where("id = ?", eventSeqRow).
+			Update("seq", head).Error; err != nil {
+			return err
+		}
+		if tx.Name() != "postgres" {
+			return nil
+		}
+		// Delivered when this commits, to every pear instance's
+		// [EventLog.Run], so their readers see the new events without
+		// polling for them.
+		return tx.Exec(`SELECT pg_notify(?, ?)`, eventsChannel, fmt.Sprint(head)).Error
 	})
 	if err != nil {
 		return 0, fmt.Errorf("sequence events: %w", err)

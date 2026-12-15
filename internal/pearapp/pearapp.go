@@ -9,6 +9,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"gocloud.dev/blob"
 	"gorm.io/gorm"
 
@@ -109,6 +110,9 @@ type App struct {
 	RemoteSync *remotesync.Syncer
 	// Jobs holds pear's durable background jobs, in its database.
 	Jobs *jobs.Queue
+	// ListenPool holds the Postgres connections that LISTEN: the job queue's,
+	// and the one SpacesStore's event log is run with. It is nil on SQLite.
+	ListenPool *pgxpool.Pool
 }
 
 // New returns an App holding the given stores and services.
@@ -197,4 +201,9 @@ func New(
 }
 
 // Close releases the resources the App holds.
-func (a *App) Close() error { return a.BlobBucket.Close() }
+func (a *App) Close() error {
+	if a.ListenPool != nil {
+		a.ListenPool.Close()
+	}
+	return a.BlobBucket.Close()
+}

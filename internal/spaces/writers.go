@@ -130,7 +130,6 @@ func (s *Store) RemoveWriter(
 	} else if !ok {
 		return ErrSpaceNotFound
 	}
-	removed := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockRepo(tx, uri, repo); err != nil {
 			return err
@@ -146,7 +145,6 @@ func (s *Store) RemoveWriter(
 		if err != nil {
 			return err
 		}
-		removed = true
 		if err := tx.Model(&spaceRepo{}).
 			Scopes(habitat_syntax.InSpace(uri)).Where("repo = ?", repo).
 			Updates(map[string]any{"removed": true, "space_rev": spaceRev}).Error; err != nil {
@@ -158,9 +156,6 @@ func (s *Store) RemoveWriter(
 	})
 	if err != nil {
 		return err
-	}
-	if removed {
-		s.events.Wake()
 	}
 	return nil
 }
@@ -245,7 +240,6 @@ func (s *Store) RegisterRemoteWrite(
 		return ErrSpaceNotFound
 	}
 
-	stale := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockRepo(tx, uri, repo); err != nil {
 			return err
@@ -256,11 +250,9 @@ func (s *Store) RegisterRemoteWrite(
 		report := spaceevents.RemoteWriteReported{Space: uri, Repo: repo, Rev: rev, Hash: hash}
 		var current spaceRepo
 		err := tx.Scopes(habitat_syntax.InSpace(uri)).Where("repo = ?", repo).First(&current).Error
-		if err == nil && current.Rev >= rev {
-			stale = true
-		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("load repo: %w", err)
-		} else {
+		} else if err != nil || current.Rev < rev {
 			report.Advanced = true
 			report.PrevSpaceRev, report.SpaceRev, err = s.advanceSpaceRev(tx, uri)
 			if err != nil {
@@ -276,9 +268,6 @@ func (s *Store) RegisterRemoteWrite(
 	})
 	if err != nil {
 		return fmt.Errorf("register remote write: %w", err)
-	}
-	if !stale {
-		s.events.Wake()
 	}
 	return nil
 }

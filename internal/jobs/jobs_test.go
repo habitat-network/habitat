@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/keyval/keyvaltest"
 )
@@ -111,4 +112,49 @@ func TestRunWithoutWorkersWaits(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, q.Run(ctx), context.Canceled)
+}
+
+// With connections to LISTEN on, a job inserted in a transaction starts when
+// the transaction commits, not at the queue's next poll.
+func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
+	gdb, url := keyvaltest.NewDBWithURL(t)
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+	listen, err := db.ListenPool(ctx, url)
+	require.NoError(t, err)
+	t.Cleanup(listen.Close)
+
+	worker := &pingWorker{worked: make(chan string, 1)}
+	// A poll that would not come within the test.
+	q, err := New(gdb, WithPollInterval(time.Hour), WithListenPool(listen))
+	require.NoError(t, err)
+	AddWorker(q, worker)
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- q.Run(runCtx) }()
+	t.Cleanup(func() {
+		stop()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+	// The queue's first fetch happens as it starts; insert once that has
+	// found nothing, so only a notification can start the job.
+	require.Eventually(t, func() bool {
+		var listening int64
+		err := gdb.Raw(
+			`SELECT count(*) FROM pg_stat_activity
+			 WHERE datname = current_database() AND query ILIKE 'LISTEN%'`,
+		).Scan(&listening).Error
+		return err == nil && listening > 0
+	}, 10*time.Second, 20*time.Millisecond)
+
+	require.NoError(t, gdb.Transaction(func(tx *gorm.DB) error {
+		_, err := q.InsertTx(ctx, tx, pingArgs{Name: "listened"}, nil)
+		return err
+	}))
+	select {
+	case name := <-worker.worked:
+		require.Equal(t, "listened", name)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the job waited for a poll")
+	}
 }

@@ -2,13 +2,18 @@ package spaces_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/jobs/jobstest"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -477,37 +482,109 @@ func woken(wait <-chan struct{}) bool {
 	}
 }
 
-func TestStoreWakesAfterWrite(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	space := createSpace(t, s, "wake-write")
-	wait := s.Events().Wait()
-	putNote(t, s, space, alice, noteCollection, "a", "one")
-	require.True(t, woken(wait))
-	// A WithTx copy shares the log.
-	require.Same(t, s.Events(), s.WithTx(nil).Events())
+// newListeningStore returns a store whose event log sequences on the store's
+// own events, as pear runs it, with the queue those are dispatched on. The
+// queue is running.
+func newListeningStore(t *testing.T) (*spaces.Store, *gorm.DB, *jobs.Queue) {
+	t.Helper()
+	db := db_testutil.NewDB(t, spaces.Models())
+	require.NoError(t, jobs.Migrate(t.Context(), db))
+	q, err := jobs.New(db, jobs.WithPollInterval(100*time.Millisecond))
+	require.NoError(t, err)
+	events := spaceevents.New(q)
+	s := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithDB(db), spaces_testutil.WithEvents(events))
+	s.Events().Listen(events)
+	jobstest.Run(t, q)
+	return s, db, q
 }
 
-func TestStoreWakesAfterDeleteSpace(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	space := createSpace(t, s, "wake-delete")
-	wait := s.Events().Wait()
-	require.NoError(t, s.DeleteSpace(t.Context(), space))
-	require.True(t, woken(wait))
+// sequencedEvents lists the events in the log without sequencing it first.
+func sequencedEvents(t *testing.T, s *spaces.Store) []spaces.Event {
+	t.Helper()
+	events, err := s.ListEvents(t.Context(), spaces.EventFilter{}, 0, 1000)
+	require.NoError(t, err)
+	return events
 }
 
-func TestStoreWakesAfterApplyRemoteSync(t *testing.T) {
-	s := spaces_testutil.NewTestStore(t)
-	space := createSpace(t, s, "wake-remote")
+func TestEventLogListenerSequencesAfterCommit(t *testing.T) {
+	s, _, q := newListeningStore(t)
+	space := createSpace(t, s, "listen")
 	external := syntax.DID("did:plc:external")
 	rev := syntax.NewTIDClock(0).Next()
-	require.NoError(t, s.RegisterRemoteWrite(t.Context(), space, external, rev, []byte("digest")))
+
+	// Each change that adds an event is numbered, and readers woken, with
+	// nobody asking for it.
 	wait := s.Events().Wait()
+	putNote(t, s, space, alice, noteCollection, "a", "one")
+	jobstest.Drain(t, q)
+	require.True(t, woken(wait))
+	require.Len(t, sequencedEvents(t, s), 1)
+
+	require.NoError(t, s.RegisterRemoteWrite(t.Context(), space, external, rev, []byte("digest")))
+	jobstest.Drain(t, q)
+	wait = s.Events().Wait()
 	require.NoError(t, s.ApplyRemoteSync(t.Context(), space, external, spaces.RemoteSync{
 		Ops:     []spaces.RemoteOp{remoteNote(t, rev, "x", "one")},
 		Rev:     rev,
 		Rebuild: true,
 	}))
+	jobstest.Drain(t, q)
 	require.True(t, woken(wait))
+	require.Len(t, sequencedEvents(t, s), 2)
+
+	wait = s.Events().Wait()
+	require.NoError(t, s.DeleteSpace(t.Context(), space))
+	jobstest.Drain(t, q)
+	require.True(t, woken(wait))
+	require.Equal(t, []string{"deleted " + string(space)}, commitKeys(t, sequencedEvents(t, s)))
+
+	// A WithTx copy shares the log.
+	require.Same(t, s.Events(), s.WithTx(nil).Events())
+}
+
+// A write inside a transaction its caller owns, as a space's creation
+// through spacepolicy.Lifecycle is, is not looked for until that commits.
+func TestEventLogCallerOwnedTransaction(t *testing.T) {
+	s, db, q := newListeningStore(t)
+	space := createSpace(t, s, "owned")
+	jobstest.Drain(t, q)
+
+	wait := s.Events().Wait()
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	_, _, err := s.WithTx(tx).PutRecord(t.Context(), space, alice, noteCollection, "a",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "one"}))
+	require.NoError(t, err)
+	var visible int64
+	require.NoError(t, db.Table("river_job").
+		Where("state NOT IN ?", []string{"completed"}).Count(&visible).Error)
+	require.Zero(t, visible, "nothing is dispatched before the caller commits")
+	require.False(t, woken(wait))
+
+	require.NoError(t, tx.Commit().Error)
+	jobstest.Drain(t, q)
+	require.True(t, woken(wait))
+	require.Equal(t,
+		[]string{string(alice) + " " + string(noteCollection) + "/a create"},
+		commitKeys(t, sequencedEvents(t, s)))
+}
+
+func TestEventLogNoWakeWhenNothingNumbered(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	space := createSpace(t, s, "quiet")
+	putNote(t, s, space, alice, noteCollection, "a", "one")
+
+	wait := s.Events().Wait()
+	head, err := s.Events().Sequence(t.Context())
+	require.NoError(t, err)
+	require.True(t, woken(wait), "numbering an event wakes readers")
+
+	wait = s.Events().Wait()
+	again, err := s.Events().Sequence(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, head, again)
+	require.False(t, woken(wait))
 }
 
 func createSpace(t *testing.T, s *spaces.Store, skey syntax.RecordKey) habitat_syntax.SpaceURI {

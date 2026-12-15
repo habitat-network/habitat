@@ -232,7 +232,18 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 	// Durable background jobs, kept in pear's database. Each job's worker is
 	// registered with jobs.AddWorker, once what it uses is built.
-	jobQueue, err := jobs.New(database)
+	// On Postgres, a few connections LISTEN, so a job starts when its insert
+	// commits and subscribe streams wake when events are numbered, on every
+	// pear instance and with no polling.
+	listenDSN := cmd.String(fDBListen)
+	if listenDSN == "" {
+		listenDSN = cmd.String(fDB)
+	}
+	listenPool, err := db.ListenPool(ctx, listenDSN)
+	if err != nil {
+		return nil, fmt.Errorf("setup listen connections: %w", err)
+	}
+	jobQueue, err := jobs.New(database, jobs.WithListenPool(listenPool))
 	if err != nil {
 		return nil, fmt.Errorf("setup job queue: %w", err)
 	}
@@ -258,8 +269,6 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	repoupdate.NewQueue(jobQueue).Listen(spaceEvents)
 	remotesync.NewQueue(jobQueue).Listen(spaceEvents)
 
-	// Subscribe streams (network.habitat.space.subscribe) are woken by the
-	// store's own event log.
 	blobBucket, err := blob.OpenBucket(ctx, cmd.String(fBlobBucket))
 	if err != nil {
 		return nil, fmt.Errorf("open blob bucket: %w", err)
@@ -288,6 +297,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 
 	spacesStore := spaces.NewStore(database.WithContext(ctx), hive, spaceEvents)
+	// The event log numbers its events after each change that adds one,
+	// which wakes subscribe streams (network.habitat.space.subscribe).
+	spacesStore.Events().Listen(spaceEvents)
 
 	emailResolver := habitat_identity.NewEmailResolver(
 		database.WithContext(ctx), emailDomainStore, hive,
@@ -512,6 +524,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		app.WebhookClient = outboundClient
 	}
 	app.ForwardClient = outboundClient
+	app.ListenPool = listenPool
 	return app, nil
 }
 

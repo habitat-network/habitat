@@ -12,6 +12,7 @@ var (
 	fDomain                = "domain"
 	fServiceName           = "service_name"
 	fDB                    = "db"
+	fDBListen              = "db_listen"
 	fPort                  = "port"
 	fHttpsCerts            = "httpscerts"
 	fPdsCredEncryptKey     = "pds_cred_encrypt_key"
@@ -158,6 +159,11 @@ func getFlags() []cli.Flag {
 			Usage:   "Database connection string",
 			Value:   "sqlite://repo.db",
 			Sources: getSources(fDB),
+		},
+		&cli.StringFlag{
+			Name:    fDBListen,
+			Usage:   "Postgres connection string for LISTEN connections, which wake jobs and subscribe streams across pear instances. Defaults to --db. Set it to a direct connection when --db goes through a transaction-mode pooler such as PgBouncer, which delivers no notifications.",
+			Sources: getSources(fDBListen),
 		},
 		&cli.StringFlag{
 			Name:    fBlobBucket,
