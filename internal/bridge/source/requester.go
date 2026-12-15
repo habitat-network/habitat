@@ -97,14 +97,33 @@ func (r *Requester) transient(until time.Time, cause error) error {
 }
 
 // Do sends the request build makes, retrying per the classifier and backoff.
-// build is called once per attempt. The returned response has its body read
-// and replaced by a reader over the returned bytes. The returned error never
-// includes headers or bodies.
+// build is called once per attempt, so a request with a body must rebuild it
+// each time. The returned response has its body read and replaced by a reader
+// over the returned bytes. Errors and logs carry the method, host, rule name
+// and status, never the path, query, headers or body: paths can hold secrets.
 func (r *Requester) Do(
 	ctx context.Context, build func(ctx context.Context) (*http.Request, error),
 ) (*http.Response, []byte, Decision, error) {
+	used := 0
+	return r.do(ctx, build, &used)
+}
+
+// do is Do with the attempt count shared by the caller, so DoJSON's retries
+// and Do's retries draw on one MaxAttempts budget.
+func (r *Requester) do(
+	ctx context.Context, build func(ctx context.Context) (*http.Request, error), used *int,
+) (*http.Response, []byte, Decision, error) {
+	if r.Classifier == nil {
+		return nil, nil, Decision{
+			Fail,
+			"no-classifier",
+		}, errors.New(
+			"source: requester has no classifier",
+		)
+	}
 	limit := r.attempts()
-	for attempt := 0; ; attempt++ {
+	for ; ; *used++ {
+		attempt := *used
 		if err := ctx.Err(); err != nil {
 			return nil, nil, Decision{}, err
 		}
@@ -112,7 +131,7 @@ func (r *Requester) Do(
 		if err != nil {
 			return nil, nil, Decision{Fail, "build"}, fmt.Errorf("source: build request: %w", err)
 		}
-		method, path := req.Method, req.URL.Path
+		method, host, path := req.Method, req.URL.Host, req.URL.Path
 		if r.Budget != nil {
 			if err := r.Budget.Wait(ctx, method, path); err != nil {
 				return nil, nil, Decision{}, err
@@ -131,7 +150,7 @@ func (r *Requester) Do(
 			}, fmt.Errorf(
 				"source: %s %s: %w",
 				method,
-				path,
+				host,
 				err,
 			)
 		case err != nil:
@@ -142,7 +161,7 @@ func (r *Requester) Do(
 			}, fmt.Errorf(
 				"source: %s %s: %w",
 				method,
-				path,
+				host,
 				err,
 			)
 			resp = nil
@@ -154,7 +173,7 @@ func (r *Requester) Do(
 			cause = fmt.Errorf(
 				"source: %s %s: rule %q: status %d",
 				method,
-				path,
+				host,
 				dec.Rule,
 				resp.StatusCode,
 			)
@@ -165,7 +184,7 @@ func (r *Requester) Do(
 			return resp, body, dec, nil
 		case Ignore:
 			r.log().InfoContext(ctx, "source: response ignored",
-				"rule", dec.Rule, "status", resp.StatusCode, "method", method, "path", path)
+				"rule", dec.Rule, "status", resp.StatusCode, "method", method, "host", host)
 			return resp, body, dec, nil
 		case Fail:
 			return resp, body, dec, cause
@@ -228,36 +247,45 @@ func unwrapURLError(err error) error {
 	return err
 }
 
+// ErrIgnored is returned by [DoJSON] when the classifier's decision is
+// Ignore (a deleted item's 404): there is no value to decode, and a zero T
+// must not be read as an empty page. Match it with errors.Is; the Decision
+// returned beside it names the rule.
+var ErrIgnored = errors.New("source: response ignored")
+
 // DoJSON is [Requester.Do] plus decoding the body as T. A 2xx whose body does
-// not decode is retried like a transient failure; after MaxAttempts it is a
-// Fail error, never a zero T read as an empty page.
+// not decode is retried like a transient failure, sharing MaxAttempts with
+// Do's own retries; after that it is a Fail error, never a zero T. A body of
+// JSON null, an empty body (a 204) and a whitespace-only body do not decode
+// and fail the same way: use Do for endpoints with no body. An Ignore
+// decision returns [ErrIgnored].
 func DoJSON[T any](
 	ctx context.Context, r *Requester, build func(ctx context.Context) (*http.Request, error),
 ) (T, Decision, error) {
 	var zero T
 	n := r.attempts()
-	for attempt := 0; ; attempt++ {
+	used := 0
+	for {
 		//nolint:bodyclose // Do has read the body and replaced it with a reader over bytes
-		resp, body, dec, err := r.Do(ctx, build)
+		resp, body, dec, err := r.do(ctx, build, &used)
 		if err != nil {
 			return zero, dec, err
 		}
 		if dec.Outcome == Ignore {
-			return zero, dec, nil
+			return zero, dec, ErrIgnored
 		}
 		var out T
-		derr := json.Unmarshal(body, &out)
-		if derr == nil {
+		if string(bytes.TrimSpace(body)) != "null" && json.Unmarshal(body, &out) == nil {
 			return out, dec, nil
 		}
 		bad := Decision{Fail, "unparseable-body"}
-		if attempt+1 >= n {
+		if used+1 >= n {
 			return zero, bad, fmt.Errorf(
 				"source: response body does not parse as JSON after %d attempts",
 				n,
 			)
 		}
-		delay := r.Backoff.Delay(resp, attempt, r.now())
+		delay := r.Backoff.Delay(resp, used, r.now())
 		if delay > maxInlineWait {
 			return zero, bad, r.transient(
 				r.now().Add(delay),
@@ -267,5 +295,6 @@ func DoJSON[T any](
 		if err := r.sleep(ctx, delay); err != nil {
 			return zero, Decision{}, err
 		}
+		used++
 	}
 }

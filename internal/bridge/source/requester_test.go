@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -69,7 +70,7 @@ func newRequester(t *testing.T, extra ...Rule) (*Requester, *sleeps, *mapper, *b
 	return &Requester{
 		Client:     http.DefaultClient,
 		Classifier: c,
-		Backoff:    Backoff{Base: time.Second, Ceiling: time.Minute},
+		Backoff:    Backoff{Base: time.Second, Ceiling: time.Hour},
 		Budget:     b,
 		Errors:     m,
 		Now:        func() time.Time { return t0 },
@@ -317,7 +318,7 @@ func TestDoJSONPropagatesRequestErrors(t *testing.T) {
 	}))
 	defer srv2.Close()
 	got, dec, err := DoJSON[page](t.Context(), r, get(srv2.URL))
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrIgnored)
 	require.Equal(t, Ignore, dec.Outcome)
 	require.Nil(t, got.Items)
 }
@@ -333,4 +334,178 @@ func TestDoJSONLongDelaySnoozes(t *testing.T) {
 	_, _, err := DoJSON[page](t.Context(), r, get(srv.URL))
 	require.Equal(t, mapped{"transient"}, err)
 	require.Equal(t, t0.Add(600*time.Second), m.until)
+}
+
+const secretPath = "/bot123:SECRETTOKEN/hooks/s3cr3t?token=QUERYSECRET"
+
+func assertRedacted(t *testing.T, err error, logs string) {
+	t.Helper()
+	for _, bad := range []string{"SECRETTOKEN", "s3cr3t", "QUERYSECRET", "/hooks"} {
+		if err != nil {
+			require.NotContains(t, err.Error(), bad)
+		}
+		require.NotContains(t, logs, bad)
+	}
+}
+
+//nolint:bodyclose // Do returns the body already read
+func TestRequesterErrorsAndLogsCarryNoPathOrQuery(t *testing.T) {
+	var status atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(status.Load()))
+	}))
+	for name, code := range map[string]int{
+		"ignore": 404, "config": 403, "credentials": 401, "transient": 503, "fail": 418,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf strings.Builder
+			r, _, m, _ := newRequester(t, Rule{Name: "gone", Status: []int{404}, Outcome: Ignore})
+			r.Log = slog.New(slog.NewTextHandler(&buf, nil))
+			r.MaxAttempts = 1
+			status.Store(int32(code))
+			_, _, _, err := r.Do(t.Context(), get(srv.URL+secretPath))
+			assertRedacted(t, err, buf.String())
+			for _, c := range []error{m.creds, m.trans} {
+				assertRedacted(t, c, "")
+			}
+			if name != "ignore" {
+				require.Error(t, err)
+			}
+			// Plain (unmapped) errors too.
+			r.Errors = nil
+			_, _, _, err = r.Do(t.Context(), get(srv.URL+secretPath))
+			assertRedacted(t, err, buf.String())
+		})
+	}
+	srv.Close()
+	t.Run("transport", func(t *testing.T) {
+		r, _, _, _ := newRequester(t)
+		r.Errors = nil
+		_, _, _, err := r.Do(t.Context(), get(srv.URL+secretPath))
+		require.Error(t, err)
+		assertRedacted(t, err, "")
+	})
+}
+
+func TestDoJSONIgnoreIsErrIgnored(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	r, _, _, _ := newRequester(t, Rule{Name: "gone", Status: []int{404}, Outcome: Ignore})
+	got, dec, err := DoJSON[page](t.Context(), r, get(srv.URL))
+	require.ErrorIs(t, err, ErrIgnored)
+	require.Equal(t, Decision{Ignore, "gone"}, dec)
+	require.Nil(t, got.Items)
+}
+
+func TestDoJSONNullAndEmptyBodiesAreErrors(t *testing.T) {
+	for name, body := range map[string]string{"null": "null", "empty": "", "blank": "  \n"} {
+		t.Run(name, func(t *testing.T) {
+			var n atomic.Int32
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					n.Add(1)
+					if body == "" {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+					_, _ = w.Write([]byte(body))
+				}),
+			)
+			defer srv.Close()
+			r, _, _, _ := newRequester(t)
+			got, dec, err := DoJSON[*page](t.Context(), r, get(srv.URL))
+			require.Error(t, err)
+			require.Nil(t, got)
+			require.Equal(t, Fail, dec.Outcome)
+			require.EqualValues(t, 3, n.Load())
+		})
+	}
+}
+
+func TestDoJSONCountsAttemptsOnceAcrossNesting(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// 503 first, then garbage: the budget of 3 is shared.
+		if n.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("{"))
+	}))
+	defer srv.Close()
+	r, s, _, _ := newRequester(t)
+	_, _, err := DoJSON[page](t.Context(), r, get(srv.URL))
+	require.Error(t, err)
+	require.EqualValues(t, 3, n.Load())
+	require.Len(t, s.ds, 2)
+
+	n.Store(0)
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv2.Close()
+	_, _, err = DoJSON[page](t.Context(), r, get(srv2.URL))
+	require.Error(t, err)
+	require.EqualValues(t, 3, n.Load())
+}
+
+//nolint:bodyclose // Do returns the body already read
+func TestRequesterReplaysPOSTBodyOnRetry(t *testing.T) {
+	var bodies []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		b, _ := io.ReadAll(req.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		n := len(bodies)
+		mu.Unlock()
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	r, _, _, _ := newRequester(t)
+	_, _, _, err := r.Do(t.Context(), func(ctx context.Context) (*http.Request, error) {
+		return http.NewRequestWithContext(
+			ctx,
+			http.MethodPost,
+			srv.URL,
+			strings.NewReader(`{"a":1}`),
+		)
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{`{"a":1}`, `{"a":1}`}, bodies)
+}
+
+//nolint:bodyclose // Do returns the body already read
+func TestRequesterConcurrentSharedBudget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	r, _, _, b := newRequester(t)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, _, err := r.Do(t.Context(), get(srv.URL))
+			require.NoError(t, err)
+		}()
+	}
+	wg.Wait()
+	require.EqualValues(t, 16, b.waits.Load())
+	require.EqualValues(t, 16, b.observed.Load())
+}
+
+//nolint:bodyclose // Do returns the body already read
+func TestRequesterNilClassifierIsAnError(t *testing.T) {
+	r := &Requester{}
+	_, _, _, err := r.Do(t.Context(), get("http://127.0.0.1:1"))
+	require.ErrorContains(t, err, "classifier")
+	_, _, err = DoJSON[page](t.Context(), r, get("http://127.0.0.1:1"))
+	require.ErrorContains(t, err, "classifier")
 }

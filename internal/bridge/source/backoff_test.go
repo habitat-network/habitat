@@ -30,10 +30,7 @@ func TestBackoffRetryAfterDate(t *testing.T) {
 		b.Delay(resp(503, "Retry-After", h), 0, t0),
 	)
 	past := t0.Add(-time.Hour).UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT")
-	require.Zero(
-		t,
-		b.Delay(resp(503, "Retry-After", past), 0, t0),
-	)
+	require.Equal(t, defaultFloor, b.Delay(resp(503, "Retry-After", past), 0, t0))
 }
 
 //nolint:bodyclose // synthetic responses have no body
@@ -80,4 +77,51 @@ func TestBackoffExponential(t *testing.T) {
 		3*time.Second,
 		Backoff{Base: time.Second, Floor: 3 * time.Second}.Delay(nil, 0, t0),
 	)
+}
+
+//nolint:bodyclose // synthetic responses have no body
+func TestBackoffRetryAfterIsBounded(t *testing.T) {
+	httpDate := func(d time.Duration) string {
+		return t0.Add(d).UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT")
+	}
+	capped := Backoff{Base: time.Second, Ceiling: 15 * time.Minute}
+	open := Backoff{Base: time.Second}
+	for name, v := range map[string]string{
+		"huge":     "999999999",
+		"wrapping": "10000000000",
+		"max":      "9223372036854775807",
+		"float":    "1e30",
+		"far date": httpDate(100 * 365 * 24 * time.Hour),
+	} {
+		require.Equal(t, 15*time.Minute, capped.Delay(resp(429, "Retry-After", v), 0, t0), name)
+		require.Equal(t, maxDelay, open.Delay(resp(429, "Retry-After", v), 0, t0), name)
+	}
+	// Rejected values are ignored: the exponential delay applies.
+	for _, v := range []string{"-5", "NaN", "Inf", "-Inf", "+Inf", "junk"} {
+		require.Equal(t, 4*time.Second, open.Delay(resp(429, "Retry-After", v), 2, t0), v)
+	}
+	require.Equal(
+		t,
+		defaultFloor,
+		open.Delay(resp(429, "Retry-After", httpDate(-time.Hour)), 0, t0),
+	)
+	require.Equal(t, defaultFloor, open.Delay(resp(429, "Retry-After", "0"), 0, t0))
+}
+
+//nolint:bodyclose // synthetic responses have no body
+func TestBackoffResetHeaderIsBounded(t *testing.T) {
+	b := Backoff{ResetHeader: "X-Reset", ResetUnix: true, Ceiling: time.Hour}
+	require.Equal(t, time.Hour, b.Delay(resp(429, "X-Reset", "1e300"), 0, t0))
+	require.Equal(t, time.Hour, b.Delay(resp(429, "X-Reset", "9223372036854775807"), 0, t0))
+	rel := Backoff{ResetHeader: "X-Reset", Ceiling: time.Hour}
+	require.Equal(t, time.Hour, rel.Delay(resp(429, "X-Reset", "1e300"), 0, t0))
+	require.Equal(t, time.Second, rel.Delay(resp(429, "X-Reset", "NaN"), 0, t0))
+}
+
+func TestBackoffZeroValueHasDefaults(t *testing.T) {
+	var b Backoff
+	require.Equal(t, defaultFloor, b.Delay(nil, 0, t0))
+	require.Equal(t, defaultFloor*4, b.Delay(nil, 2, t0))
+	require.Equal(t, maxDelay, b.Delay(nil, 500, t0))
+	require.Equal(t, maxDelay, Backoff{Base: time.Second}.Delay(nil, 62, t0))
 }
