@@ -12,7 +12,7 @@
 //     versions are not kept.
 //   - Streams are pull-based, as in Jetstream: each reads the log from its
 //     own cursor, so a slow reader just falls behind and there is no
-//     per-stream buffer. A stream at the head waits on a [Broadcaster] wake
+//     per-stream buffer. A stream at the head waits on a [spaces.EventLog] wake
 //     from the store, or a poll tick for writes made by other pear instances.
 //   - Unlike public data, every event is authorized for its subscriber as it
 //     is delivered. A user (OAuth or service auth) receives events from the
@@ -51,7 +51,6 @@ import (
 
 // Source is the part of [spaces.Store] streams read the event log from.
 type Source interface {
-	SequenceEvents(ctx context.Context) (spaces.EventSeq, error)
 	ListEvents(
 		ctx context.Context,
 		filter spaces.EventFilter,
@@ -131,9 +130,8 @@ const (
 // Server runs subscribe streams over the event log.
 type Server struct {
 	source       Source
-	sequencer    *sequencer
 	roles        Authorizer
-	broadcaster  *Broadcaster
+	events       *spaces.EventLog
 	pageSize     int
 	pollInterval time.Duration
 }
@@ -152,19 +150,19 @@ func WithPollInterval(d time.Duration) Option {
 	return func(s *Server) { s.pollInterval = d }
 }
 
-// NewServer returns a Server reading source, authorizing users against roles,
-// and woken by broadcaster, which must be notified of the store's writes.
+// NewServer returns a Server reading source, authorizing users against roles.
+// events is the log's [spaces.EventLog], the store's Events: it wakes streams
+// at the head and numbers the log's pending events for them.
 func NewServer(
 	source Source,
 	roles Authorizer,
-	broadcaster *Broadcaster,
+	events *spaces.EventLog,
 	opts ...Option,
 ) *Server {
 	s := &Server{
 		source:       source,
-		sequencer:    &sequencer{source: source},
 		roles:        roles,
-		broadcaster:  broadcaster,
+		events:       events,
 		pageSize:     DefaultPageSize,
 		pollInterval: DefaultPollInterval,
 	}
@@ -213,7 +211,7 @@ func (s *Server) Run(ctx context.Context, conn Conn, sub Subscription) error {
 }
 
 func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
-	head, err := s.sequencer.sequence(ctx)
+	head, err := s.events.Sequence(ctx)
 	if err != nil {
 		return fmt.Errorf("sequence events: %w", err)
 	}
@@ -243,11 +241,11 @@ func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
 	defer poll.Stop()
 	for {
 		// Taken before reading, so a write during the read still wakes us.
-		wake := s.broadcaster.Wait()
+		wake := s.events.Wait()
 		// Called for its side effect: it numbers events written since the
 		// last run, which ListEvents only returns once numbered. Streams
 		// woken by the same write share one run.
-		if _, err := s.sequencer.sequence(ctx); err != nil {
+		if _, err := s.events.Sequence(ctx); err != nil {
 			return fmt.Errorf("sequence events: %w", err)
 		}
 		// Scan to the end of the log as it is now, then wait for more.

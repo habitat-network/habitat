@@ -115,6 +115,8 @@ type Store struct {
 	local       LocalIdentities
 	repoUpdates RepoUpdateQueue
 	remoteSyncs RemoteSyncQueue
+	// events is shared by every WithTx copy of the store.
+	events *EventLog
 }
 
 // NewStore creates a spaces store. notifier may be nil to disable notifyWrite
@@ -139,7 +141,7 @@ func NewStore(
 	if remoteSyncs == nil {
 		remoteSyncs = noRemoteSyncs{}
 	}
-	return &Store{
+	s := &Store{
 		db:          db,
 		clock:       syntax.NewTIDClock(0),
 		notifier:    notifier,
@@ -147,7 +149,18 @@ func NewStore(
 		repoUpdates: repoUpdates,
 		remoteSyncs: remoteSyncs,
 	}
+	// Sequencing runs on the store's own database, never a transaction a
+	// WithTx copy is scoped to.
+	s.events = NewEventLog(s)
+	return s
 }
+
+// Events returns the store's [EventLog], which wakes readers of the event
+// log after each change the store commits and shares their sequencing runs.
+// A caller that commits a transaction of its own around store calls wakes it
+// after that commit: the store's own wake came before the events were
+// visible, and readers would otherwise wait for their next poll.
+func (s *Store) Events() *EventLog { return s.events }
 
 // WithTx returns a copy of the store scoped to the given transaction, so its
 // DB writes participate in a caller-managed transaction.
@@ -159,6 +172,7 @@ func (s *Store) WithTx(tx *gorm.DB) *Store {
 		local:       s.local,
 		repoUpdates: s.repoUpdates,
 		remoteSyncs: s.remoteSyncs,
+		events:      s.events,
 	}
 }
 

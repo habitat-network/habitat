@@ -45,7 +45,6 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
-	"github.com/habitat-network/habitat/internal/spacestream"
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
@@ -92,9 +91,6 @@ type TestServer struct {
 	llmModels llmgateway.ModelFactory
 	// SearchConfig stores the collections each org surfaces in search.
 	SearchConfig *searchconfig.Store
-	// SpaceEvents wakes subscribe streams. The default SpaceStore notifies it;
-	// one given with WithSpaceStore doesn't, so its streams only poll.
-	SpaceEvents *spacestream.Broadcaster
 	// Enforcer decides space access under each space's policy.
 	Enforcer *spacepolicy.Enforcer
 }
@@ -229,7 +225,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		require.NoError(t, err)
 		ts.Hive = hiveRep
 	}
-	ts.SpaceEvents = spacestream.NewBroadcaster()
 	if ts.SpaceStore == nil {
 		ts.RepoUpdates = &spaces_testutil.RepoUpdateLog{}
 		ts.SpaceStore = spaces_testutil.NewTestStore(
@@ -237,7 +232,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 			spaces_testutil.WithRepoUpdates(ts.RepoUpdates),
 			spaces_testutil.WithDB(ts.DB),
 			spaces_testutil.WithFGA(ts.FGA),
-			spaces_testutil.WithNotifier(ts.SpaceEvents),
 			spaces_testutil.WithLocalIdentities(ts.Hive),
 		)
 	}
@@ -376,7 +370,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		Searcher:         searcher,
 		SearchConfig:     ts.SearchConfig,
 		FedSearch:        fedSearch,
-		SpaceEvents:      ts.SpaceEvents,
 	})
 	ts.PermStore = ps
 	return &ts

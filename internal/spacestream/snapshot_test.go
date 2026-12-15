@@ -35,7 +35,7 @@ func TestSnapshotPagesToAPinnedTip(t *testing.T) {
 	for _, k := range []string{"1", "2", "3", "4", "5"} {
 		log.add(spaceA, syntax.RecordKey(k))
 	}
-	server := NewServer(log, roles, NewBroadcaster(), WithPageSize(2))
+	server := NewServer(log, roles, spaces.NewEventLog(log), WithPageSize(2))
 	sub := Subscription{Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}}}
 
 	page, err := server.Snapshot(t.Context(), sub, SnapshotQuery{Limit: 2})
@@ -65,7 +65,7 @@ func TestSnapshotAuthorizesLikeAStream(t *testing.T) {
 	log.add(spaceB, "2")
 	log.add(spaceA, "3")
 	log.deleteSpace(spaceA)
-	server := NewServer(log, roles, NewBroadcaster(), WithPageSize(1))
+	server := NewServer(log, roles, spaces.NewEventLog(log), WithPageSize(1))
 
 	// Pages of unreadable events still advance plannedThroughSeq.
 	page, err := server.Snapshot(t.Context(),
@@ -88,7 +88,7 @@ func TestSnapshotAuthorizesLikeAStream(t *testing.T) {
 
 func TestSnapshotEmptyLogAndAfterTip(t *testing.T) {
 	log := &fakeLog{}
-	server := NewServer(log, &fakeRoles{}, NewBroadcaster())
+	server := NewServer(log, &fakeRoles{}, spaces.NewEventLog(log))
 	sub := Subscription{Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}}}
 	page, err := server.Snapshot(t.Context(), sub, SnapshotQuery{Limit: 10})
 	require.NoError(t, err)

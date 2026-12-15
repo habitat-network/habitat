@@ -192,6 +192,7 @@ func (s *Store) ApplyRemoteSync(
 	if err != nil {
 		return fmt.Errorf("apply remote sync: %w", err)
 	}
+	s.events.Wake()
 	return nil
 }
 

@@ -51,7 +51,6 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		nil, // searcher
 		nil, // search config store
 		nil, // federated search
-		nil, // space events
 		nil, // remote sync
 		nil, // jobs
 	)

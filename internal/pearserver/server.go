@@ -146,17 +146,12 @@ func New(app *pearapp.App) *PearServer {
 		searchConfig:          app.SearchConfig,
 		bskyAppView:           app.BskyAppView,
 	}
-	spaceEvents := app.SpaceEvents
-	if spaceEvents == nil {
-		// Nothing notifies this one, so streams fall back to polling.
-		spaceEvents = spacestream.NewBroadcaster()
-	}
 	if app.WebhookClient != nil {
 		ps.webhookClient, ps.insecureWebhooks = app.WebhookClient, true
 	} else {
 		ps.webhookClient = httpx.NewPublicClient()
 	}
-	ps.spaceStream = spacestream.NewServer(app.SpacesStore, app.Enforcer, spaceEvents)
+	ps.spaceStream = spacestream.NewServer(app.SpacesStore, app.Enforcer, app.SpacesStore.Events())
 	ps.registerRoutes()
 	return ps
 }

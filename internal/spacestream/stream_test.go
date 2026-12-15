@@ -192,7 +192,7 @@ func setupStream(
 	t *testing.T,
 	log *fakeLog,
 	roles *fakeRoles,
-	broadcaster *Broadcaster,
+	broadcaster *spaces.EventLog,
 	sub Subscription,
 	opts ...Option,
 ) (*fakeConn, func() error) {
@@ -211,8 +211,8 @@ func setupStream(
 	}
 }
 
-func notify(b *Broadcaster) {
-	b.NotifyWrite(context.Background(), spaceA, alice, "", nil, "", "")
+func notify(b *spaces.EventLog) {
+	b.Wake()
 	synctest.Wait()
 }
 
@@ -220,7 +220,7 @@ func TestStreamReplaysThenFollowsAuthorizedSpaces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		log := &fakeLog{}
 		roles := &fakeRoles{readable: map[habitat_syntax.SpaceURI]bool{spaceA: true}}
-		broadcaster := NewBroadcaster()
+		broadcaster := spaces.NewEventLog(log)
 		log.add(spaceA, "1")
 		log.add(spaceB, "2")
 		log.add(spaceA, "3")
@@ -282,7 +282,7 @@ func TestStreamCursor(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				log := &fakeLog{}
 				roles := &fakeRoles{readable: map[habitat_syntax.SpaceURI]bool{spaceA: true}}
-				broadcaster := NewBroadcaster()
+				broadcaster := spaces.NewEventLog(log)
 				log.add(spaceA, "1")
 				log.add(spaceA, "2")
 				conn, stop := setupStream(t, log, roles, broadcaster, Subscription{
@@ -302,7 +302,7 @@ func TestStreamPollsWithoutWake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		log := &fakeLog{}
 		roles := &fakeRoles{readable: map[habitat_syntax.SpaceURI]bool{spaceA: true}}
-		conn, stop := setupStream(t, log, roles, NewBroadcaster(), Subscription{
+		conn, stop := setupStream(t, log, roles, spaces.NewEventLog(log), Subscription{
 			Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 		}, WithPollInterval(time.Second))
 
@@ -320,7 +320,7 @@ func TestStreamPollsWithoutWake(t *testing.T) {
 func TestStreamSpaceCredentialEndsAtExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		log := &fakeLog{}
-		broadcaster := NewBroadcaster()
+		broadcaster := spaces.NewEventLog(log)
 		log.add(spaceA, "1")
 		log.add(spaceB, "2")
 		conn, stop := setupStream(t, log, &fakeRoles{}, broadcaster, Subscription{
@@ -371,13 +371,19 @@ func TestStreamSpaceDeletions(t *testing.T) {
 				log.deleteSpace(spaceA)
 				log.deleteSpace(spaceB)
 				log.deleteSpace(spaceC)
-				conn, stop := setupStream(t, log, &fakeRoles{}, NewBroadcaster(), Subscription{
-					Query: Query{
-						Cursor: new(spaces.EventSeq(0)),
-						Filter: spaces.EventFilter{Spaces: tt.filter},
+				conn, stop := setupStream(
+					t,
+					log,
+					&fakeRoles{},
+					spaces.NewEventLog(log),
+					Subscription{
+						Query: Query{
+							Cursor: new(spaces.EventSeq(0)),
+							Filter: spaces.EventFilter{Spaces: tt.filter},
+						},
+						Reader: tt.reader,
 					},
-					Reader: tt.reader,
-				})
+				)
 				require.Equal(t, tt.want, summary(conn.take()))
 				require.ErrorIs(t, stop(), context.Canceled)
 			})
@@ -447,7 +453,7 @@ func TestStreamLimitsUserToScope(t *testing.T) {
 				roles := &fakeRoles{readable: map[habitat_syntax.SpaceURI]bool{
 					spaceA: true, otherType: true,
 				}}
-				conn, stop := setupStream(t, log, roles, NewBroadcaster(), Subscription{
+				conn, stop := setupStream(t, log, roles, spaces.NewEventLog(log), Subscription{
 					Query: Query{Cursor: new(spaces.EventSeq(0))},
 					Reader: UserReader{
 						DID:   alice,
