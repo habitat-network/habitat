@@ -1093,3 +1093,36 @@ not grant, reads a bridged record or the identity space.
     just clears the suspension**, because the gate does not look at
     "enabled". Whether a disabled connection's spaces should stay
     readable at all is not stated in the design. **decision**
+
+## Phase 2 fix wave, scoped re-review
+
+272. **An access sync already running when a connection is suspended
+    can reopen the gate after resume.** The job fence checks
+    "enabled" and the lease, not "suspended"; resume's new access
+    job is dropped as a duplicate of the running one; when the old
+    run finishes it lifts the stale mark resume just set, using
+    identity answers from before the suspension. The plan must say
+    that a sync may lift a stale suspension only if it started
+    after the suspension was marked stale. Carried into phase 3
+    (P3-F).
+273. **Confirming an account link races connection teardown.** The
+    confirm step checks the connection is enabled, then writes the
+    link in another transaction. A removal and teardown between
+    the two leave a link behind, and the next connection to the
+    same source (possibly a different tenant) inherits it. The
+    plan needs the link write to hold the connection row, and
+    teardown to delete links unconditionally. Carried into phase 3
+    (P3-H).
+274. **Teardown's link deletion is outside the fence.** Everything
+    else the host writes for a connection is fenced; a stalled
+    teardown could delete a newer connection's link. It only
+    narrows access. Carried into P3-H.
+275. **`Watch` rejects a malformed principal while `Resolve` treats
+    it as nobody.** A connector that passes unresolved principals
+    straight to `Watch` fails its whole access sync on one bad
+    email in the source. The connector contract should say: skip
+    principals that do not normalize. Carried into P3-H.
+276. **No way to disable a connection without removing it** exists
+    in the as-built host, so finding 271 is not reachable today.
+    If a disable action is added, its resume path must go through
+    "stale, then access sync" like the enabled one.
