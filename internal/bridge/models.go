@@ -228,6 +228,7 @@ func Models() []any {
 		&Item{},
 		&State{},
 		&FailureRow{},
+		&CoverageRow{},
 		&LinkRow{},
 	}
 }

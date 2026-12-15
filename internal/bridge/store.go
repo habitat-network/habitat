@@ -71,7 +71,7 @@ func (s *Store) DeleteConnectionRows(ctx context.Context, id ConnectionID) error
 			return fmt.Errorf("deleting space role rows: %w", err)
 		}
 		for _, model := range []any{
-			&Grant{}, &Role{}, &Watch{}, &Item{}, &State{}, &FailureRow{}, &Space{},
+			&Grant{}, &Role{}, &Watch{}, &Item{}, &State{}, &FailureRow{}, &CoverageRow{}, &Space{},
 		} {
 			if err := tx.Where("connection = ?", id).Delete(model).Error; err != nil {
 				return fmt.Errorf("deleting %T rows: %w", model, err)

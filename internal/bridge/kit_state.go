@@ -66,6 +66,9 @@ type runState struct {
 	// carried is what the earlier slices of a full crawl's generation
 	// counted: the worker sets it from the tally it keeps in bridge_state.
 	carried fullTally
+	// coveragePass and coverageID say who the run's [Kit.Unreachable] entries
+	// are reported by; see [runState.coverageRun].
+	coveragePass, coverageID string
 }
 
 // KitState is the connector's own key/value state, and its checkpoints.

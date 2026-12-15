@@ -327,6 +327,9 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 	defer cancel()
 	k := h.newKit(conn, connector, spaceTypes, fence, time.Now().Add(p.deadline))
 	k.access = p.access
+	if p.access {
+		k.run.setCoverageRun(coveragePassAccess, newRunID())
+	}
 	err = p.run(runCtx, &run{h: h, conn: conn, connector: connector, kit: k})
 	return h.outcome(ctx, fence, err)
 }
@@ -441,6 +444,11 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 				if partial {
 					return tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
 						Update("last_access_at", now).Error
+				}
+				// Whole: what this sync did not report is reachable now.
+				pass, runID := r.kit.run.coverageRun()
+				if err := clearCoverage(tx, r.conn.ID, pass, runID); err != nil {
+					return err
 				}
 				err = tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
 					Updates(map[string]any{"access_synced_at": now, "last_access_at": now}).Error
@@ -594,6 +602,9 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			if err != nil {
 				return err
 			}
+			// Every slice of the attempt reports under the generation's id, so
+			// the entries of earlier slices are the attempt's own at its end.
+			k.run.setCoverageRun(coveragePassFull, fullRunID(gen))
 			carried, err := r.readTally(ctx, gen)
 			if err != nil {
 				return err
@@ -641,14 +652,14 @@ func (a FullArgs) work(ctx context.Context, h *Host) error {
 			}
 			now := h.now().UTC()
 			if k.Partial() {
-				err := r.endFullAttempt(ctx, now)
+				err := r.endFullAttempt(ctx, now, false)
 				tallied = err == nil
 				return err
 			}
 			if err := sweep(ctx, k, gen); err != nil {
 				return err
 			}
-			if err := r.endFullAttempt(ctx, now); err != nil {
+			if err := r.endFullAttempt(ctx, now, true); err != nil {
 				return err
 			}
 			// The attempt's tally is gone with it; nothing to keep.
@@ -685,7 +696,7 @@ func sweep(ctx context.Context, k *Kit, gen int64) error {
 // retry a partial one every tick; ends the item generation; and drops the
 // attempt's tally and its [FullCrawlPass] checkpoints. The next attempt
 // starts from the beginning, in a new generation, and counts afresh.
-func (r *run) endFullAttempt(ctx context.Context, at time.Time) error {
+func (r *run) endFullAttempt(ctx context.Context, at time.Time, whole bool) error {
 	raw, err := json.Marshal(at)
 	if err != nil {
 		return err
@@ -700,6 +711,13 @@ func (r *run) endFullAttempt(ctx context.Context, at time.Time) error {
 		}
 		if err := deleteCheckpoints(tx, r.conn.ID, cp); err != nil {
 			return err
+		}
+		if whole {
+			// What no slice of the attempt reported is reachable now.
+			pass, runID := r.kit.run.coverageRun()
+			if err := clearCoverage(tx, r.conn.ID, pass, runID); err != nil {
+				return err
+			}
 		}
 		return tx.Where("connection = ? AND key IN ?", r.conn.ID,
 			[]string{fullTallyKey, genOpenKey}).Delete(&State{}).Error
