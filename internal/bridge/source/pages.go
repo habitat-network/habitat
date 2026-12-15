@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,55 +11,116 @@ import (
 )
 
 // ErrRepeatedToken is yielded by [Pages] and [EachPage] when the source
-// answers a page with the token that fetched it (or the one before): paging
-// would never end.
+// answers with a token it already gave in this run (a loop of any length):
+// paging would never end.
 var ErrRepeatedToken = errors.New("source: page token repeated by the source")
 
-// Page is one page of a list. An empty Next ends paging.
+// ErrTooManyPages is yielded when a list passes the page cap
+// ([DefaultMaxPages] or [WithMaxPages]), the backstop against a source that
+// never ends and never repeats a token.
+var ErrTooManyPages = errors.New("source: page cap reached")
+
+const (
+	// DefaultMaxPages is the page cap when none is given.
+	DefaultMaxPages = 10000
+	// maxSeen bounds the set of remembered tokens. Past it new tokens are
+	// not remembered, so a loop that first closes after that many pages is
+	// caught by the page cap rather than as [ErrRepeatedToken].
+	maxSeen = 4096
+)
+
+// Page is one page of a list. A fetch function returns Items and Next; an
+// empty Next means the source has no more pages. Last is set only by
+// [EachPage], on a page whose fetch succeeded and returned no Next.
 type Page[T any] struct {
 	Items []T
 	Next  string
+	Last  bool
+}
+
+// Cursor is the checkpoint to save once every item of the page is handled.
+// It is Done only if the source really ended ([Page.Last]); the zero page
+// that accompanies an error is never Done.
+func (p Page[T]) Cursor() PageCursor {
+	return PageCursor{Token: p.Next, Done: p.Last}
 }
 
 // PageCursor is what a connector saves to resume a list: the token of the
 // next page to fetch. Save it with the kit's checkpoint ([Checkpointer])
 // only after every item of the pages before it has been handled (the kit
 // calls touched, failed or skipped), so a resume neither skips nor repeats a
-// page:
+// page. Check the iterator's error BEFORE saving:
 //
 //	for page, err := range source.EachPage(ctx, cur.Token, fetch) {
+//	    if err != nil { return err }
 //	    ...handle page.Items...
-//	    cur = source.PageCursor{Token: page.Next, Done: page.Next == ""}
-//	    err = cp.SetCheckpoint(ctx, bridge.FullCrawlPass, scope, cur)
+//	    cur = page.Cursor()
+//	    if err := cp.SetCheckpoint(ctx, bridge.FullCrawlPass, scope, cur); err != nil { return err }
 //	}
 //
 // Done distinguishes a finished list from one that has not started, where
-// Token is also empty. A full crawl slice that ends mid-list saves the cursor
-// of the page it stopped before and returns; the host resumes it, and the
-// connector starts EachPage from the saved Token. The host counts touches up
-// to the last [bridge.FullCrawlPass] checkpoint, so save one after each page
-// rather than only at the end of the list. If a source's tokens expire, the
-// connector must restart the list when the first fetch of a resumed cursor
-// fails with the source's "expired cursor" answer; this package cannot tell.
+// Token is also empty. It is true only when the source answered a page
+// without a next token; a loop, the page cap or a failed fetch never produce
+// it, because a list wrongly marked complete is what the sweep deletes. A
+// full crawl slice that ends mid-list saves the cursor of the page it stopped
+// before and returns; the host resumes it, and the connector starts EachPage
+// from the saved Token. The host counts touches up to the last
+// [bridge.FullCrawlPass] checkpoint, so save one after each page rather than
+// only at the end of the list. If a source's tokens expire, the connector
+// must restart the list when the first fetch of a resumed cursor fails with
+// the source's "expired cursor" answer; this package cannot tell.
 type PageCursor struct {
 	Token string `json:"token"`
 	Done  bool   `json:"done"`
 }
 
+// PageOption tunes [EachPage].
+type PageOption func(*pageOpts)
+
+type pageOpts struct{ maxPages int }
+
+// WithMaxPages sets the page cap; n <= 0 keeps [DefaultMaxPages].
+func WithMaxPages(n int) PageOption { return func(o *pageOpts) { o.maxPages = n } }
+
+func tokenKey(token string) [8]byte {
+	h := sha256.Sum256([]byte(token))
+	return [8]byte(h[:8])
+}
+
 // EachPage fetches pages from the token first (empty for the first page) and
 // yields them one at a time, so the connector can save a [PageCursor] after
-// each. It stops on the first error, yielding it once, and on a repeated
-// token. An empty page with a Next token does not end paging.
+// each. It stops on the first error, yielding it once with a zero page. A
+// token the source gives twice (a loop of any length, remembered for up to
+// maxSeen tokens) is [ErrRepeatedToken], and more than the page cap is
+// [ErrTooManyPages]; neither yields the offending page, and neither ever
+// yields a page that looks final. An empty page with a Next token does not
+// end paging.
 func EachPage[T any](
 	ctx context.Context,
 	first string,
 	fetch func(ctx context.Context, token string) (Page[T], error),
+	opts ...PageOption,
 ) iter.Seq2[Page[T], error] {
+	o := pageOpts{}
+	for _, f := range opts {
+		f(&o)
+	}
+	if o.maxPages <= 0 {
+		o.maxPages = DefaultMaxPages
+	}
 	return func(yield func(Page[T], error) bool) {
-		token, prev := first, ""
-		for {
+		seen := map[[8]byte]struct{}{}
+		token := first
+		if token != "" {
+			seen[tokenKey(token)] = struct{}{}
+		}
+		for n := 0; ; n++ {
 			if err := ctx.Err(); err != nil {
 				yield(Page[T]{}, err)
+				return
+			}
+			if n >= o.maxPages {
+				yield(Page[T]{}, ErrTooManyPages)
 				return
 			}
 			page, err := fetch(ctx, token)
@@ -66,36 +128,38 @@ func EachPage[T any](
 				yield(Page[T]{}, err)
 				return
 			}
-			if page.Next != "" && (page.Next == token || page.Next == prev) {
-				// The page's items are still good, but paging cannot go on.
-				if !yield(Page[T]{Items: page.Items}, nil) {
+			if page.Next != "" {
+				k := tokenKey(page.Next)
+				if _, dup := seen[k]; dup {
+					yield(Page[T]{}, ErrRepeatedToken)
 					return
 				}
-				yield(Page[T]{}, ErrRepeatedToken)
+				if len(seen) < maxSeen {
+					seen[k] = struct{}{}
+				}
+			}
+			page.Last = page.Next == ""
+			if !yield(page, nil) || page.Last {
 				return
 			}
-			if !yield(page, nil) {
-				return
-			}
-			if page.Next == "" {
-				return
-			}
-			prev, token = token, page.Next
+			token = page.Next
 		}
 	}
 }
 
 // Pages yields every item of a list, page after page. It stops on the first
-// error, yielding it once. A token the source repeats is [ErrRepeatedToken],
-// not a loop. Use [EachPage] when the connector needs to checkpoint between
-// pages.
+// error, yielding it once. It is for lists that fit in one slice, or passes
+// that tolerate re-reading from the start: it cannot be resumed. A sliced
+// full crawl must use [EachPage] and save the cursor after each page. Loops
+// and runaway lists end as for [EachPage].
 func Pages[T any](
 	ctx context.Context,
 	first string,
 	fetch func(ctx context.Context, token string) (Page[T], error),
+	opts ...PageOption,
 ) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
-		for page, err := range EachPage(ctx, first, fetch) {
+		for page, err := range EachPage(ctx, first, fetch, opts...) {
 			if err != nil {
 				var zero T
 				yield(zero, err)

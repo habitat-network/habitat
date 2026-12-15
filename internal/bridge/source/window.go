@@ -2,15 +2,34 @@ package source
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"time"
 )
 
+var (
+	// ErrNoStart: a window with neither a Start nor a cursor would walk from
+	// the year 1.
+	ErrNoStart = errors.New("source: window has no start and no cursor")
+	// ErrMoreSlices is returned by [RunWindow] when it did MaxSlices slices
+	// and more remain. Everything done is checkpointed: the connector ends
+	// its crawl slice and the host resumes it.
+	ErrMoreSlices = errors.New("source: more window slices remain")
+	// ErrStop is returned by a RunWindow callback, before it does any work
+	// for its slice, to end the run cleanly.
+	ErrStop = errors.New("source: stop window run")
+)
+
+// DefaultMaxSlices bounds one [RunWindow] call (and [Window.Slices]) when
+// Window.MaxSlices is zero.
+const DefaultMaxSlices = 10000
+
 // Window describes a span of time a connector walks in slices, for sources
 // that list by time (history, audit logs, newest-first feeds).
 type Window struct {
-	// Start is the earliest time to read. Zero means no floor (the first
-	// slice then starts at Start, which is the zero time: set it).
+	// Start is the earliest time to read. It must be set unless there is a
+	// cursor: with neither, no slices are produced ([ErrNoStart] from
+	// [RunWindow]).
 	Start time.Time
 	// End is the latest time to read; zero, or after now, means now.
 	End time.Time
@@ -19,7 +38,11 @@ type Window struct {
 	Step time.Duration
 	// Lookback is re-read before the cursor, to catch items the source
 	// indexes late. Handling must be idempotent.
+	// Negative is treated as zero.
 	Lookback time.Duration
+	// MaxSlices bounds the slices of one call; zero means
+	// [DefaultMaxSlices].
+	MaxSlices int
 }
 
 // Slice is a half-open span [From, To).
@@ -28,16 +51,43 @@ type Slice struct{ From, To time.Time }
 // Slices yields the slices still to read, oldest first: from
 // max(Start, cursor-Lookback) (from Start when the cursor is zero) to End or
 // now. To is exclusive; the last slice ends at End or now rather than at a
-// Step boundary. Nothing is yielded when the span is empty.
+// Step boundary. Nothing is yielded when the span is empty, when there is
+// neither Start nor cursor, or past MaxSlices slices.
 func (w Window) Slices(cursor, now time.Time) iter.Seq[Slice] {
 	return func(yield func(Slice) bool) {
+		n := 0
+		for s := range w.all(cursor, now) {
+			if n >= w.maxSlices() {
+				return
+			}
+			n++
+			if !yield(s) {
+				return
+			}
+		}
+	}
+}
+
+func (w Window) maxSlices() int {
+	if w.MaxSlices <= 0 {
+		return DefaultMaxSlices
+	}
+	return w.MaxSlices
+}
+
+// all is Slices without the MaxSlices bound.
+func (w Window) all(cursor, now time.Time) iter.Seq[Slice] {
+	return func(yield func(Slice) bool) {
+		if w.Start.IsZero() && cursor.IsZero() {
+			return
+		}
 		end := w.End
 		if end.IsZero() || end.After(now) {
 			end = now
 		}
 		from := w.Start
 		if !cursor.IsZero() {
-			if c := cursor.Add(-w.Lookback); c.After(from) {
+			if c := cursor.Add(-max(w.Lookback, 0)); c.After(from) {
 				from = c
 			}
 		}
@@ -76,21 +126,37 @@ type Checkpointer interface {
 // slice before it returns, because the checkpoint after it says the slice is
 // done. A connector that ends a crawl slice early returns from RunWindow's
 // caller after a checkpoint; the host resumes it and RunWindow continues from
-// the saved time. Incremental passes use their own pass name and keep the
+// the saved time. To end a crawl slice on the host's budget, return [ErrStop]
+// from fn before doing any work for a slice: RunWindow returns nil without
+// saving that slice. fn can be interrupted mid-slice only through ctx, which
+// leaves the slice unsaved and returns the context's error. One call does at
+// most MaxSlices slices, then returns [ErrMoreSlices]. Incremental passes use their own pass name and keep the
 // checkpoint between runs.
 func RunWindow(ctx context.Context, cp Checkpointer, pass, scope string, w Window, now time.Time,
 	fn func(ctx context.Context, s Slice) error) error {
 	var cursor time.Time
-	if _, err := cp.Checkpoint(ctx, pass, scope, &cursor); err != nil {
+	ok, err := cp.Checkpoint(ctx, pass, scope, &cursor)
+	if err != nil {
 		return err
 	}
-	for s := range w.Slices(cursor, now) {
+	if !ok && w.Start.IsZero() {
+		return ErrNoStart
+	}
+	done := 0
+	for s := range w.all(cursor, now) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if done >= w.maxSlices() {
+			return ErrMoreSlices
+		}
 		if err := fn(ctx, s); err != nil {
+			if errors.Is(err, ErrStop) {
+				return nil
+			}
 			return err
 		}
+		done++
 		if !s.To.After(cursor) {
 			continue
 		}

@@ -187,3 +187,109 @@ func TestStopAt(t *testing.T) {
 	require.False(t, stop(at(9, 30)), "exactly cursor minus lookback is kept")
 	require.True(t, stop(at(9, 29)))
 }
+
+func TestWindowNegativeLookbackIsZero(t *testing.T) {
+	w := Window{Step: time.Hour, Lookback: -time.Hour}
+	got := slices.Collect(w.Slices(at(10, 0), at(10, 30)))
+	require.Equal(t, []Slice{{at(10, 0), at(10, 30)}}, got)
+}
+
+func TestWindowNoStartNoCursor(t *testing.T) {
+	w := Window{Step: time.Hour}
+	require.Empty(t, slices.Collect(w.Slices(time.Time{}, at(10, 0))))
+	err := RunWindow(
+		t.Context(),
+		&memCP{},
+		"full",
+		"",
+		w,
+		at(10, 0),
+		func(context.Context, Slice) error {
+			t.Fatal("called")
+			return nil
+		},
+	)
+	require.ErrorIs(t, err, ErrNoStart)
+}
+
+func TestWindowMaxSlicesBoundsWork(t *testing.T) {
+	w := Window{Start: at(0, 0), Step: time.Hour, MaxSlices: 3}
+	require.Len(t, slices.Collect(w.Slices(time.Time{}, at(12, 0))), 3)
+
+	cp := &memCP{}
+	n := 0
+	err := RunWindow(
+		t.Context(),
+		cp,
+		"full",
+		"",
+		w,
+		at(12, 0),
+		func(context.Context, Slice) error { n++; return nil },
+	)
+	require.ErrorIs(t, err, ErrMoreSlices)
+	require.Equal(t, 3, n)
+	require.Equal(t, at(3, 0), cp.m["full/"])
+
+	// Exactly MaxSlices of work left is not "more".
+	require.NoError(
+		t,
+		RunWindow(
+			t.Context(),
+			cp,
+			"full",
+			"",
+			w,
+			at(6, 0),
+			func(context.Context, Slice) error { return nil },
+		),
+	)
+	require.Equal(t, at(6, 0), cp.m["full/"])
+}
+
+func TestWindowDefaultMaxSlicesApplies(t *testing.T) {
+	w := Window{Start: at(0, 0), Step: time.Second}
+	got := 0
+	for range w.Slices(time.Time{}, at(0, 0).Add(24*time.Hour)) {
+		got++
+	}
+	require.Equal(t, DefaultMaxSlices, got)
+}
+
+func TestRunWindowErrStopEndsCleanly(t *testing.T) {
+	cp := &memCP{}
+	w := Window{Start: at(0, 0), Step: time.Hour}
+	n := 0
+	err := RunWindow(t.Context(), cp, "full", "", w, at(5, 0), func(context.Context, Slice) error {
+		n++
+		if n == 3 {
+			return ErrStop
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, at(2, 0), cp.m["full/"], "the stopped slice is not saved")
+}
+
+func TestRunWindowClockWentBack(t *testing.T) {
+	cp := &memCP{m: map[string]time.Time{"full/": at(12, 0)}}
+	w := Window{Step: time.Hour, Lookback: 2 * time.Hour}
+	require.NotPanics(t, func() {
+		require.NoError(
+			t,
+			RunWindow(
+				t.Context(),
+				cp,
+				"full",
+				"",
+				w,
+				at(11, 0),
+				func(context.Context, Slice) error { return nil },
+			),
+		)
+	})
+	require.Equal(t, at(12, 0), cp.m["full/"])
+	for _, v := range cp.sets {
+		require.False(t, v.Before(at(12, 0)))
+	}
+}
