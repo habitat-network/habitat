@@ -430,12 +430,15 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 				if err != nil {
 					return err
 				}
-				// Marked stale after this run began (r.conn was read before
-				// the connector was called): what it read of who may read is
-				// from before the mark, so it is not fresh either.
-				superseded = row.Suspended && row.SuspendReason == SuspendReasonStale &&
-					row.SuspendEpoch != r.conn.SuspendEpoch
-				if partial || superseded {
+				// Suspended since this run began (r.conn was read before the
+				// connector was called), for any reason: what it read of who
+				// may read is from before, so it stamps nothing. Not even
+				// last_access_at: the schedule must not wait on it.
+				if row.SuspendEpoch != r.conn.SuspendEpoch {
+					superseded = row.Suspended && row.SuspendReason == SuspendReasonStale
+					return nil
+				}
+				if partial {
 					return tx.Model(&Connection{}).Where("id = ?", r.conn.ID).
 						Update("last_access_at", now).Error
 				}
@@ -459,9 +462,9 @@ func (a AccessArgs) work(ctx context.Context, h *Host) error {
 			case err != nil:
 				return err
 			case superseded:
-				// The access sync Resume (or the watchdog's schedule)
+				// Marked stale since it began: the access sync Resume
 				// inserted for the mark was skipped as a duplicate of this
-				// one: River runs this job again, from the start, instead.
+				// one, so River runs this job again, from the start, instead.
 				return river.JobSnooze(0)
 			case lifted:
 				h.deps.readersChanged(ctx, r.conn.ID)
@@ -1038,8 +1041,9 @@ func (h *Host) reconcileAll(ctx context.Context, conns []Connection) error {
 }
 
 // suspendIfStale suspends conn, with reason stale, if its connector syncs
-// access and the later of its last sync and its enabling (or, with neither,
-// the connection's creation) is older than MaxAccessStaleness.
+// access and its last sync (before the first, its enabling, or with neither
+// its creation) is older than MaxAccessStaleness. It clears last_access_at,
+// so the schedule's next tick inserts the access sync that lifts the mark.
 func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Time) error {
 	if !conn.Enabled || conn.Suspended {
 		return nil
@@ -1054,9 +1058,14 @@ func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Tim
 	// Before its first access sync, staleness counts from when the
 	// connection was enabled: one created long before is not stale yet. A
 	// connection enabled before enabled_at existed counts from creation.
+	// Once synced, it counts from the sync only: enabling again cannot push
+	// back a stale sync.
 	synced := conn.CreatedAt
-	if last := latest(conn.AccessSyncedAt, conn.EnabledAt); last != nil {
-		synced = *last
+	switch {
+	case conn.AccessSyncedAt != nil:
+		synced = *conn.AccessSyncedAt
+	case conn.EnabledAt != nil:
+		synced = *conn.EnabledAt
 	}
 	if now.Sub(synced) <= MaxAccessStaleness {
 		return nil
@@ -1067,7 +1076,7 @@ func (h *Host) suspendIfStale(ctx context.Context, conn Connection, now time.Tim
 		Where("id = ? AND enabled AND NOT suspended", conn.ID).
 		Updates(map[string]any{
 			"suspended": true, "suspend_reason": SuspendReasonStale, "suspend_remedy": "",
-			"suspend_epoch": gorm.Expr("suspend_epoch + 1"),
+			"suspend_epoch": gorm.Expr("suspend_epoch + 1"), "last_access_at": nil,
 		})
 	if res.Error != nil {
 		return fmt.Errorf("suspend stale connection %s: %w", conn.ID, res.Error)

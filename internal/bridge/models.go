@@ -80,8 +80,9 @@ type Connection struct {
 	MirrorPublic   bool   `gorm:"not null;default:false"`
 	AccessSyncedAt *time.Time
 	// EnabledAt is when [Host.Enable] last turned the connection from
-	// disabled to enabled: before its first access sync, staleness counts
-	// from it (from CreatedAt for a connection enabled before it existed).
+	// disabled to enabled. Staleness counts from it only before the first
+	// access sync (from CreatedAt for a connection enabled before it
+	// existed); once AccessSyncedAt is set, from that alone.
 	EnabledAt   *time.Time
 	LockedUntil *time.Time
 

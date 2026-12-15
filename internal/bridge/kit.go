@@ -148,10 +148,11 @@ type MemberLists interface {
 //     see. A full crawl stays partial for the rest of the attempt; one that
 //     ends partial sweeps nothing and ends its generation, and the next
 //     crawl starts from the beginning ([FullCrawlPass]).
-//   - [Kit.Fail] records an item that could not be synced; in an access sync,
-//     which touches no items, one failure makes the run partial. With an item
-//     generation open it also keeps the item's records in it, so the sweep
-//     spares them.
+//   - [Kit.Fail] records an item that could not be synced, by its external
+//     id; with an item generation open it also keeps the item's records in
+//     it, so the sweep spares them. In an access sync, which touches no
+//     items, one failure makes the run partial; a scope whose permissions
+//     could not be read is reported with [Kit.MarkPartial], not Fail.
 //   - [KitItems.Generation] reads the open item generation without writing.
 //   - [KitItems.TouchScope] keeps every item of a scope that could not be
 //     read this crawl, in one statement, so the sweep spares them.

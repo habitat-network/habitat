@@ -202,11 +202,14 @@ func putState(tx *gorm.DB, conn ConnectionID, key string, raw []byte) error {
 
 // Fail records that the item could not be synced: in memory, for this run's
 // [Kit.Failures] and [Kit.Partial], and in bridge_failures, with one more
-// attempt, so a later run retries it. While an item generation is open, the
-// same write marks the item's records as seen in it: the sweep keeps what
-// could not be read, without the connector touching it. A failure is not a
-// touch: it does not dilute the failure fraction. A fenced run records
-// nothing in the database.
+// attempt, so a later run retries it. f.ExternalID is an item's external
+// id, as [Kit.Retries] hands it back; a scope that could not be read (an
+// access sync's permissions) is reported with [Kit.MarkPartial] instead.
+// While an item generation is open, the same write marks the item's records
+// as seen in it: the sweep keeps what could not be read, without the
+// connector touching it. A failure is not a touch: it does not dilute the
+// failure fraction. A fenced run records nothing in the database; a write
+// that fails otherwise marks the run partial, so nothing is swept.
 func (k *Kit) Fail(f Failure) {
 	k.run.mu.Lock()
 	replaced := false
@@ -246,6 +249,10 @@ func (k *Kit) Fail(f Failure) {
 			Update("generation", gen).Error
 	})
 	if err != nil && !errors.Is(err, ErrFenced) {
+		// The item's records were not kept in the open generation, nor its
+		// retry recorded: the run must not count as whole, or its sweep
+		// would delete them.
+		k.MarkPartial()
 		slog.WarnContext(ctx, "bridge: recording failure", "connection", k.conn.ID,
 			"externalID", f.ExternalID, "err", err)
 	}

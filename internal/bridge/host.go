@@ -364,9 +364,11 @@ func (h *Host) setSuspended(
 // completes. Until then, and for as long as that sync fails or ends
 // partial, nobody but the group reads the connection's spaces; the
 // watchdog's schedule keeps retrying it. An access sync already running
-// skips the inserted one as a duplicate, but it began before the stale mark
-// (whose new suspend epoch it did not read), so it does not lift it: it asks
-// River to run it again, and that fresh run does. A connection whose last content
+// skips the inserted one as a duplicate. If it began before the stale mark
+// (whose new suspend epoch it did not read), it does not lift it: it asks
+// River to run it again, and that fresh run does. If it is past its stamp,
+// Resume has cleared last_access_at, so the schedule's next tick inserts
+// the sync. A connection whose last content
 // pass is older than a week also gets a full crawl: its cursor may have aged
 // out. A disabled connection runs no access sync: its suspension is simply
 // cleared, as before. Search is told only when the gate opens: here for a
@@ -389,6 +391,13 @@ func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
 		if err := h.setSuspended(ctx, tx, id, true, SuspendReasonStale, ""); err != nil {
 			return err
 		}
+		// The schedule's backstop: an access job still running (in River,
+		// past its stamp) skips the insert below as a duplicate, and its
+		// stamp would make the schedule wait a whole interval.
+		err := tx.Model(&Connection{}).Where("id = ?", id).Update("last_access_at", nil).Error
+		if err != nil {
+			return fmt.Errorf("clear last access: %w", err)
+		}
 		if _, err := h.queue.InsertTx(ctx, tx, AccessArgs{Connection: id}, nil); err != nil {
 			return err
 		}
@@ -396,7 +405,7 @@ func (h *Host) Resume(ctx context.Context, id ConnectionID) error {
 		if last != nil && h.now().Sub(*last) < longSuspension {
 			return nil
 		}
-		_, err := h.queue.InsertTx(ctx, tx, FullArgs{Connection: id}, nil)
+		_, err = h.queue.InsertTx(ctx, tx, FullArgs{Connection: id}, nil)
 		return err
 	})
 }

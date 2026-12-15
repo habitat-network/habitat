@@ -1165,13 +1165,25 @@ func TestAccessSyncFromBeforeASuspensionDoesNotLiftIt(t *testing.T) {
 	require.False(t, env.CanRead(env.Eve.DID, uri))
 }
 
-// TestAccessSyncMarkedStaleMidRunRunsAgain pins that a run during which the
-// connection was marked stale asks to run again at once, partial or not:
-// the access sync inserted for the mark was skipped as its duplicate. It
-// counts as neither fresh nor lifting.
-func TestAccessSyncMarkedStaleMidRunRunsAgain(t *testing.T) {
-	for _, partial := range []bool{false, true} {
-		t.Run(fmt.Sprint("partial=", partial), func(t *testing.T) {
+// TestAccessSyncSuspendedMidRunIsNotFresh pins that a run during which the
+// connection was suspended, for any reason, read who may read from before
+// the suspension: it stamps nothing (neither access_synced_at nor
+// last_access_at, which would delay the schedule's next sync) and lifts
+// nothing. Marked stale (Resume), it asks to run again at once, partial or
+// not: the access sync inserted for the mark was skipped as its duplicate.
+// Still suspended for another reason, it just ends.
+func TestAccessSyncSuspendedMidRunIsNotFresh(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		resume, partial bool
+		wantRunsAgain   bool
+		wantStillReason string
+	}{
+		{"resumed", true, false, true, bridge.SuspendReasonStale},
+		{"resumed, partial", true, true, true, bridge.SuspendReasonStale},
+		{"still suspended", false, false, false, "maintenance"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, newAllStub)
 			id := h.env.Conn.ID
 			h.set(id, map[string]any{"last_crawl_at": h.clock.Now()})
@@ -1179,22 +1191,75 @@ func TestAccessSyncMarkedStaleMidRunRunsAgain(t *testing.T) {
 				if err := h.host.Suspend(ctx, id, "maintenance"); err != nil {
 					return err
 				}
-				if partial {
+				if tc.partial {
 					k.MarkPartial()
+				}
+				if !tc.resume {
+					return nil
 				}
 				return h.host.Resume(ctx, id)
 			}
-			require.Zero(t, snoozedFor(t, h.run(bridge.AccessArgs{Connection: id})))
+			err := h.run(bridge.AccessArgs{Connection: id})
+			if tc.wantRunsAgain {
+				require.Zero(t, snoozedFor(t, err))
+			} else {
+				require.NoError(t, err)
+			}
 			conn := h.conn(id)
 			require.True(t, conn.Suspended)
-			require.Nil(t, conn.AccessSyncedAt)
-			require.NotNil(t, conn.LastAccessAt)
+			require.Equal(t, tc.wantStillReason, conn.SuspendReason)
+			require.Nil(t, conn.AccessSyncedAt, "not a fresh view")
+			require.Nil(t, conn.LastAccessAt, "the schedule must not wait on it")
 
-			h.stub.onAccess = nil
-			require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
-			require.False(t, h.conn(id).Suspended, "the run that began after the mark lifts it")
+			if tc.resume {
+				h.stub.onAccess = nil
+				require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+				require.False(t, h.conn(id).Suspended, "the run that began after the mark lifts it")
+			}
 		})
 	}
+}
+
+// TestResumeAfterTheAccessStampStillSyncs pins that Resume gets its access
+// sync even when an access job that already stamped is still running in
+// River: Resume's insert is skipped as its duplicate, so the schedule must
+// find the sync due at its next tick.
+func TestResumeAfterTheAccessStampStillSyncs(t *testing.T) {
+	h := newHarness(t, newAllStub)
+	ctx, id := t.Context(), h.env.Conn.ID
+	h.set(id, map[string]any{"last_crawl_at": h.clock.Now()})
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.NotNil(t, h.conn(id).LastAccessAt)
+
+	// The job whose run just stamped is still running: River's completer has
+	// not marked it yet.
+	res, err := h.queue.Insert(ctx, bridge.AccessArgs{Connection: id}, nil)
+	require.NoError(t, err)
+	setJobState := func(state rivertype.JobState, finalized *time.Time) {
+		t.Helper()
+		require.NoError(t, h.env.DB.Exec(
+			"UPDATE river_job SET state = ?, finalized_at = ? WHERE id = ?",
+			string(state), finalized, res.Job.ID).Error)
+	}
+	setJobState(rivertype.JobStateRunning, nil)
+
+	require.NoError(t, h.host.Suspend(ctx, id, "maintenance"))
+	require.NoError(t, h.host.Resume(ctx, id))
+	require.Len(t, h.jobsFor(bridge.AccessArgs{}.Kind(), id), 1,
+		"Resume's access sync was skipped as a duplicate of the running one")
+	done := time.Now()
+	setJobState(rivertype.JobStateCompleted, &done)
+
+	require.NoError(t, h.run(bridge.ScheduleArgs{}))
+	var waiting int
+	for _, j := range h.jobsFor(bridge.AccessArgs{}.Kind(), id) {
+		if j.State == rivertype.JobStateAvailable {
+			waiting++
+		}
+	}
+	require.Equal(t, 1, waiting, "the next tick inserts the access sync")
+	require.NoError(t, h.run(bridge.AccessArgs{Connection: id}))
+	require.False(t, h.conn(id).Suspended)
 }
 
 func TestLockSurvivesTransientExtendError(t *testing.T) {
@@ -1439,6 +1504,53 @@ func TestStalenessCountsFromEnable(t *testing.T) {
 	conn := h.conn(enabledLate)
 	require.True(t, conn.Suspended)
 	require.Equal(t, bridge.SuspendReasonStale, conn.SuspendReason)
+
+	// Once synced, staleness counts from the sync only: enabling again a
+	// connection disabled since cannot push back a stale sync.
+	h.clock.Advance(time.Hour)
+	synced := h.clock.Now().Add(-25 * time.Hour)
+	h.set(enabledLate, map[string]any{
+		"suspended": false, "suspend_reason": "", "enabled": false, "access_synced_at": synced,
+	})
+	_, err = h.host.Enable(ctx, enabledLate)
+	require.NoError(t, err)
+	require.NoError(t, h.run(bridge.WatchdogArgs{}))
+	require.True(t, h.conn(enabledLate).Suspended, "synced 25 hours ago, enabled just now")
+}
+
+// TestFailThatCannotBeSavedIsPartial pins that a failure the kit could not
+// record makes the run partial: the item's records were not kept in the
+// open generation, so the crawl must not sweep.
+func TestFailThatCannotBeSavedIsPartial(t *testing.T) {
+	h := newHarness(t, newFullOnlyStub)
+	ctx, env, id := t.Context(), h.env, h.env.Conn.ID
+	for _, item := range []string{"a", "keep"} {
+		require.NoError(t, writeItem(ctx, env.Kit(), "s", item))
+	}
+	require.NoError(t, env.DB.Callback().Create().Before("gorm:create").
+		Register("test:fail-failure-row", func(db *gorm.DB) {
+			if db.Statement.Table == "bridge_failures" {
+				_ = db.AddError(errors.New("database is busy"))
+			}
+		}))
+	t.Cleanup(func() { _ = env.DB.Callback().Create().Remove("test:fail-failure-row") })
+	var partial bool
+	h.stub.onFull = func(ctx context.Context, k *bridge.Kit) error {
+		gen, _, err := k.Items().BeginGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		if err := k.Items().Touch(ctx, "a", gen); err != nil {
+			return err
+		}
+		k.Fail(bridge.Failure{ExternalID: "keep", Reason: "unreadable"})
+		partial = k.Partial()
+		return nil
+	}
+	require.NoError(t, h.run(bridge.FullArgs{Connection: id}))
+	require.True(t, partial)
+	require.True(t, hasItem(t, env, "keep"), "an unsaved failure sweeps nothing")
+	require.Nil(t, h.conn(id).LastFullAt)
 }
 
 // A slice that marks the attempt partial and then stops with an error, or
