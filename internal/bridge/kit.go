@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,8 +11,8 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/fxamacker/cbor/v2"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -326,24 +327,104 @@ func (c *KitCredentials) Get(ctx context.Context, out any) error {
 	return nil
 }
 
-// Set encrypts value and stores it as the connection's credentials, under a
-// lock on the connection's row, as a token refresh does.
+// Set encrypts value and stores it as the connection's credentials, as a
+// token refresh does. It takes no lock of its own on the connection's row
+// (the fence already holds a share lock on it, and upgrading that lock
+// deadlocks), and Sets of one run, which share that lock's holders, take
+// turns. Fenced: a kit whose writes are refused (Validate's) uses
+// [KitCredentials.Refresh] to persist a rotated token.
 func (c *KitCredentials) Set(ctx context.Context, value any) error {
 	enc, err := encrypt.EncryptCBOR(value, c.k.deps.SecretKey)
 	if err != nil {
 		return fmt.Errorf("encrypt credentials: %w", err)
 	}
+	c.k.run.credMu.Lock()
+	defer c.k.run.credMu.Unlock()
 	return c.k.write(ctx, func(tx *gorm.DB) error {
-		var conn Connection
-		// SQLite ignores the row lock; its transactions are serialized already.
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", c.k.conn.ID).Take(&conn).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrConnectionNotFound
-		} else if err != nil {
-			return fmt.Errorf("lock connection: %w", err)
+		res := tx.Model(&Connection{}).Where("id = ?", c.k.conn.ID).
+			Update("credentials_enc", []byte(enc))
+		if res.Error != nil {
+			return fmt.Errorf("store credentials: %w", res.Error)
 		}
-		return tx.Model(&Connection{}).Where("id = ?", conn.ID).
-			Update("credentials_enc", []byte(enc)).Error
+		if res.RowsAffected == 0 {
+			return ErrConnectionNotFound
+		}
+		return nil
 	})
+}
+
+// Refresh renews the connection's credentials, for a token that rotates. It
+// reads and decrypts the stored credentials into out, calls refresh with them
+// (current is their CBOR encoding) outside any transaction and holding no
+// lock, and stores what refresh returns with a compare-and-swap on the
+// ciphertext it read. If another job stored a refresh first, it keeps that
+// winner, decrypts it into out and returns nil: the caller's own result is
+// dropped, and out always holds what is stored.
+//
+// Unlike [KitCredentials.Set] it is not fenced, so a read-only kit
+// ([Connector.Validate]) and a stream can persist a rotated token: a refreshed
+// token is valid whichever job stores it. It never stores into a connection
+// that was removed (ErrConnectionRemoved) or whose row is gone
+// (ErrConnectionNotFound); a connection not yet enabled is refreshed as usual,
+// as Validate runs before Enable. A failure of refresh is returned wrapped.
+// Neither refresh's error nor Refresh's own carries credential bytes, provided
+// refresh's does not.
+func (c *KitCredentials) Refresh(
+	ctx context.Context, out any,
+	refresh func(ctx context.Context, current []byte) (next any, err error),
+) error {
+	conn, err := c.k.deps.Store.GetConnection(ctx, c.k.conn.ID)
+	if err != nil {
+		return err
+	}
+	if removed(conn) {
+		return ErrConnectionRemoved
+	}
+	if len(conn.CredentialsEnc) == 0 {
+		return ErrNoCredentials
+	}
+	var current cbor.RawMessage
+	if err := c.decrypt(conn.CredentialsEnc, &current); err != nil {
+		return err
+	}
+	if err := c.decrypt(conn.CredentialsEnc, out); err != nil {
+		return err
+	}
+	next, err := refresh(ctx, current)
+	if err != nil {
+		return fmt.Errorf("refresh credentials: %w", err)
+	}
+	enc, err := encrypt.EncryptCBOR(next, c.k.deps.SecretKey)
+	if err != nil {
+		return fmt.Errorf("encrypt credentials: %w", err)
+	}
+	res := c.k.deps.DB.WithContext(ctx).Model(&Connection{}).
+		Where("id = ? AND credentials_enc = ? AND NOT (suspended AND suspend_reason = ?)",
+			conn.ID, conn.CredentialsEnc, SuspendReasonRemoved).
+		Update("credentials_enc", []byte(enc))
+	if res.Error != nil {
+		return fmt.Errorf("store credentials: %w", res.Error)
+	}
+	if res.RowsAffected == 1 {
+		return c.decrypt([]byte(enc), out)
+	}
+	// Nothing changed: another job refreshed first, or the connection went.
+	latest, err := c.k.deps.Store.GetConnection(ctx, conn.ID)
+	if err != nil {
+		return err
+	}
+	if removed(latest) {
+		return ErrConnectionRemoved
+	}
+	if len(latest.CredentialsEnc) == 0 || bytes.Equal(latest.CredentialsEnc, conn.CredentialsEnc) {
+		return fmt.Errorf("store credentials: %w", ErrNoCredentials)
+	}
+	return c.decrypt(latest.CredentialsEnc, out)
+}
+
+func (c *KitCredentials) decrypt(enc []byte, out any) error {
+	if err := encrypt.DecryptCBOR(string(enc), c.k.deps.SecretKey, out); err != nil {
+		return fmt.Errorf("decrypt credentials: %w", err)
+	}
+	return nil
 }

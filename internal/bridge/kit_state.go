@@ -48,7 +48,11 @@ type Failure struct {
 // runState is what one run has seen: the items it touched and those that
 // failed. Copies of a kit share it.
 type runState struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// credMu serializes [KitCredentials.Set]: each Set holds the fence's share
+	// lock on the connection's row while it updates it, so two at once would
+	// each wait for the other's share lock to go.
+	credMu   sync.Mutex
 	touches  int
 	failures []Failure
 	// checkpointTouches is touches when the run last saved a
