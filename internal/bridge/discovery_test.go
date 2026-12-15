@@ -605,61 +605,68 @@ func TestListSpacesBoundedQueries(t *testing.T) {
 	sqls, args, err := env.Store.CandidateBranches(ctx, env.Group, env.Ana.DID,
 		[]string{atgrp.MemberRole}, bridge.ListFilter{}, deep, limit)
 	require.NoError(t, err)
-	walks := []string{"bridge_grants_member_target", "bridge_space_roles_role",
-		"bridge_space_roles_role", "bridge_spaces_public", "bridge_spaces_policy",
-		"bridge_spaces_public", "bridge_spaces_policy"}
-	require.Len(t, sqls, len(walks), "member, member role, connection role, 2 per connection")
+	// The column each branch's cursor bounds.
+	bounds := []string{"target", "space", "space", "space", "space", "space", "space"}
+	require.Len(t, sqls, len(bounds), "member, member role, connection role, 2 per connection")
+	analyze(t, env)
 	for i, sql := range sqls {
 		plan := explain(t, env, sql, args[i])
-		require.Contains(t, plan, walks[i], "branch %d:\n%s", i, plan)
-		requireCursorBoundWalk(t, env, plan, walks[i], i)
+		requireCursorBoundWalk(t, env, plan, bounds[i], i)
+	}
+}
+
+// analyze refreshes the planner's statistics for the seeded tables, so the
+// plans below are the ones a populated database gets, not an empty table's.
+func analyze(t *testing.T, env *bridgetest.Env) {
+	t.Helper()
+	if env.DB.Name() != "postgres" {
+		return
+	}
+	for _, table := range []string{"bridge_spaces", "bridge_space_roles", "bridge_grants"} {
+		require.NoError(t, env.DB.Exec("ANALYZE "+table).Error)
 	}
 }
 
 // explain returns the database's plan for sql. On Postgres sequential scans
-// are switched off for the statement, so the planner shows the index walk it
-// would use on tables larger than a test's.
+// are switched off for the statement, so a plan that still has one had no
+// index to walk instead.
 func explain(t *testing.T, env *bridgetest.Env, sql string, args []any) string {
 	t.Helper()
 	var lines []string
-	err := env.DB.Transaction(func(tx *gorm.DB) error {
-		if env.DB.Name() != "postgres" {
-			var rows []struct{ Detail string }
-			if err := tx.Raw("EXPLAIN QUERY PLAN "+sql, args...).Scan(&rows).Error; err != nil {
-				return err
-			}
-			for _, r := range rows {
-				lines = append(lines, r.Detail)
-			}
-			return nil
+	if env.DB.Name() != "postgres" {
+		var rows []struct{ Detail string }
+		require.NoError(t, env.DB.Raw("EXPLAIN QUERY PLAN "+sql, args...).Scan(&rows).Error)
+		for _, r := range rows {
+			lines = append(lines, r.Detail)
 		}
+		return strings.Join(lines, "\n")
+	}
+	require.NoError(t, env.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET LOCAL enable_seqscan = off").Error; err != nil {
 			return err
 		}
 		return tx.Raw("EXPLAIN "+sql, args...).Scan(&lines).Error
-	})
-	require.NoError(t, err)
+	}))
 	return strings.Join(lines, "\n")
 }
 
-// requireCursorBoundWalk checks plan walks index from the cursor: the index's
-// search is bounded on its last column, and nothing is sorted.
-func requireCursorBoundWalk(t *testing.T, env *bridgetest.Env, plan, index string, branch int) {
+// requireCursorBoundWalk checks plan is a bounded walk: an index search
+// bounded by the cursor on bound, in index order, with no sort and no full
+// scan of a ledger table. Which index serves it is the planner's choice, as
+// long as it is one that yields rows in order and so lets LIMIT stop the walk.
+func requireCursorBoundWalk(t *testing.T, env *bridgetest.Env, plan, bound string, branch int) {
 	t.Helper()
-	bound := map[string]string{
-		"bridge_grants_member_target": "target",
-		"bridge_space_roles_role":     "space",
-		"bridge_spaces_public":        "space",
-		"bridge_spaces_policy":        "space",
-	}[index]
 	if env.DB.Name() == "postgres" {
+		require.NotContains(t, plan, "Seq Scan", "branch %d:\n%s", branch, plan)
 		require.NotContains(t, plan, "Sort", "branch %d:\n%s", branch, plan)
-		require.Regexp(t, `Index (Only )?Scan using `+index, plan, "branch %d:\n%s", branch, plan)
+		require.Regexp(t, `Index (Only )?Scan using `, plan, "branch %d:\n%s", branch, plan)
 		require.Regexp(t, `Index Cond: .*\b`+bound+` > `, plan, "branch %d:\n%s", branch, plan)
 		return
 	}
 	require.NotContains(t, plan, "TEMP B-TREE", "branch %d:\n%s", branch, plan)
-	require.Regexp(t, `SEARCH \w+ USING (COVERING )?INDEX `+index+` \(.*\b`+bound+`>\?\)`, plan,
+	require.NotRegexp(t, `SCAN (bridge_spaces|bridge_space_roles|s|r)\b`, plan,
+		"branch %d:\n%s", branch, plan)
+	require.Regexp(t, `SEARCH \w+ USING (COVERING )?INDEX \w+ \(.*\b`+bound+`>\?\)`, plan,
 		"branch %d:\n%s", branch, plan)
 }
 
