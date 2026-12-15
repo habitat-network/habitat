@@ -132,10 +132,14 @@ func (s *KitSpaces) Create(
 		if err := s.putScope(ctx, tx, uri, info); err != nil {
 			return err
 		}
+		if err := putSpaceRoles(ctx, tx, uri, policy); err != nil {
+			return err
+		}
 		return tx.Model(&Space{}).
 			Where("connection = ? AND key = ?", k.conn.ID, key).
 			Updates(map[string]any{
 				"state": SpaceStateActive, "policy_kind": policy.Type, "name": info.Name,
+				"url": info.URL, "public_read": policy.PublicRead,
 			}).Error
 	})
 	if err != nil {
@@ -167,9 +171,14 @@ func (s *KitSpaces) SetPolicy(
 		if applied {
 			changed.space(space)
 		}
+		if err := putSpaceRoles(ctx, tx, space, policy); err != nil {
+			return err
+		}
 		return tx.Model(&Space{}).
 			Where("connection = ? AND space = ?", k.conn.ID, space).
-			Update("policy_kind", policy.Type).Error
+			Updates(map[string]any{
+				"policy_kind": policy.Type, "public_read": policy.PublicRead,
+			}).Error
 	})
 	if err != nil {
 		return fmt.Errorf("set bridged space policy: %w", err)
@@ -346,8 +355,8 @@ func (s *KitSpaces) revokeMemberGrants(
 		k.conn.ID, string(uri), GrantKindMember).Delete(&Grant{}).Error
 }
 
-// removeSpace deletes the space, if it exists, and the grant and item rows the
-// connection keeps for it.
+// removeSpace deletes the space, if it exists, and the grant, discovery and
+// item rows the connection keeps for it.
 func (s *KitSpaces) removeSpace(
 	ctx context.Context,
 	tx *gorm.DB,
@@ -358,6 +367,9 @@ func (s *KitSpaces) removeSpace(
 	if err := tx.Where("connection = ? AND target = ?", k.conn.ID, string(uri)).
 		Delete(&Grant{}).Error; err != nil {
 		return fmt.Errorf("delete grants: %w", err)
+	}
+	if err := putSpaceRoles(ctx, tx, uri, spaces.Policy{}); err != nil {
+		return err
 	}
 	store := k.deps.Spaces.WithTx(tx)
 	exists, err := store.CheckSpaceExists(ctx, uri)
@@ -416,4 +428,33 @@ func (s *KitSpaces) putScope(
 	}
 	_, _, err = store.PutRecord(ctx, uri, k.conn.Group, ScopeCollection, "self", value)
 	return err
+}
+
+// putSpaceRoles makes uri's bridge_space_roles rows the roles policy grants
+// read: those of an org.atgrp.policy, and none for any other kind.
+func putSpaceRoles(
+	ctx context.Context, tx *gorm.DB, uri habitat_syntax.SpaceURI, policy spaces.Policy,
+) error {
+	tx = tx.WithContext(ctx)
+	if err := tx.Where("space = ?", uri).Delete(&SpaceRole{}).Error; err != nil {
+		return fmt.Errorf("delete space roles: %w", err)
+	}
+	if policy.Type != spaces.PolicyAtgrp {
+		return nil
+	}
+	var rows []SpaceRole
+	for _, g := range policy.Grants {
+		if !g.Read ||
+			slices.ContainsFunc(rows, func(r SpaceRole) bool { return r.RoleID == g.Role }) {
+			continue
+		}
+		rows = append(rows, SpaceRole{Space: uri, RoleID: g.Role, Group: uri.SpaceAuthority()})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	if err := tx.Create(&rows).Error; err != nil {
+		return fmt.Errorf("record space roles: %w", err)
+	}
+	return nil
 }

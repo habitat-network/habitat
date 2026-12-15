@@ -66,6 +66,10 @@ func (s *Store) ListConnections(ctx context.Context) ([]Connection, error) {
 // tearing those down is the host's job, which uses these rows to find them.
 func (s *Store) DeleteConnectionRows(ctx context.Context, id ConnectionID) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		owned := tx.Model(&Space{}).Select("space").Where("connection = ?", id)
+		if err := tx.Where("space IN (?)", owned).Delete(&SpaceRole{}).Error; err != nil {
+			return fmt.Errorf("deleting space role rows: %w", err)
+		}
 		for _, model := range []any{
 			&Grant{}, &Role{}, &Watch{}, &Item{}, &State{}, &FailureRow{}, &Space{},
 		} {

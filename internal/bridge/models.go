@@ -92,12 +92,20 @@ func (Connection) TableName() string { return "bridge_connections" }
 
 // Space is a space a connection created.
 type Space struct {
-	Connection ConnectionID            `gorm:"primaryKey"`
+	// The bridge_spaces_public and bridge_spaces_policy indexes let
+	// [Store.ReadableCandidates] walk one connection's public or managed
+	// spaces in space order.
+	Connection ConnectionID            `gorm:"primaryKey;index:bridge_spaces_public,priority:1;index:bridge_spaces_policy,priority:1"`
 	Key        string                  `gorm:"primaryKey"`
-	Space      habitat_syntax.SpaceURI `gorm:"not null;uniqueIndex"`
-	PolicyKind string                  `gorm:"not null"`
+	Space      habitat_syntax.SpaceURI `gorm:"not null;uniqueIndex;index:bridge_spaces_public,priority:3;index:bridge_spaces_policy,priority:3"`
+	PolicyKind string                  `gorm:"not null;index:bridge_spaces_policy,priority:2"`
 	Name       string                  `gorm:"not null;default:''"`
-	Suspended  bool                    `gorm:"not null;default:false"`
+	// URL is the scope's page in the source, if it has one.
+	URL       string `gorm:"not null;default:''"`
+	Suspended bool   `gorm:"not null;default:false"`
+	// PublicRead is the space's policy's publicRead, kept in step with the
+	// policy by the kit, for discovery.
+	PublicRead bool `gorm:"not null;default:false;index:bridge_spaces_public,priority:2"`
 	// State is one of the SpaceState* constants.
 	State string `gorm:"not null"`
 }
@@ -109,8 +117,10 @@ func (Space) TableName() string { return "bridge_spaces" }
 type Grant struct {
 	Connection ConnectionID `gorm:"primaryKey"`
 	// Target is a space URI or a role id.
-	Target string     `gorm:"primaryKey"`
-	Member syntax.DID `gorm:"primaryKey;index"`
+	Target string `gorm:"primaryKey;index:bridge_grants_member_target,priority:2"`
+	// bridge_grants_member_target lets discovery walk a member's grants in
+	// target order.
+	Member syntax.DID `gorm:"primaryKey;index;index:bridge_grants_member_target,priority:1"`
 	// Kind is GrantKindMember or GrantKindRole.
 	Kind string `gorm:"not null"`
 	// Membership is the stamp of the group membership the member held when
@@ -124,6 +134,19 @@ type Grant struct {
 
 // TableName implements gorm's Tabler.
 func (Grant) TableName() string { return "bridge_grants" }
+
+// SpaceRole records that the org.atgrp.policy of a bridged space grants the
+// role RoleID read, for discovery. The kit keeps it in step with the policy.
+// Group is the space's authority: role ids such as "member" are the same in
+// every group, so the bridge_space_roles_role index is per group.
+type SpaceRole struct {
+	Space  habitat_syntax.SpaceURI `gorm:"primaryKey;index:bridge_space_roles_role,priority:3"`
+	RoleID string                  `gorm:"primaryKey;index:bridge_space_roles_role,priority:2"`
+	Group  syntax.DID              `gorm:"not null;index:bridge_space_roles_role,priority:1"`
+}
+
+// TableName implements gorm's Tabler.
+func (SpaceRole) TableName() string { return "bridge_space_roles" }
 
 // Role is a role a connection created.
 type Role struct {
@@ -189,6 +212,7 @@ func Models() []any {
 		&Connection{},
 		&Space{},
 		&Grant{},
+		&SpaceRole{},
 		&Role{},
 		&Watch{},
 		&Item{},
