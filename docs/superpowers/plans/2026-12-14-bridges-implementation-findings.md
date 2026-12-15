@@ -1059,3 +1059,17 @@ not grant, reads a bridged record or the identity space.
     workspace contends with membership writes.
 265. **Discovery costs up to three enforcer checks per requested
     row per page.** Bounded, but heavy; wants a batch gate call.
+
+## Phase 3, added task P3-B (message keys)
+
+266. **Reusing a message's stored key must be bounded to keys near
+    its timestamp.** An edited timestamp has to move the message, or
+    ordering by key breaks; the old record and row are removed in the
+    same write.
+267. **Serialising "pick a free key" needs a lock, and the obvious
+    one (the space's ledger row) is taken in the opposite order by
+    policy writes.** Every new lock in the kit has to be placed in
+    the documented order (connection row → grant rows → group lock →
+    repo lock); the repo lock the write takes anyway is the right
+    one. The plan should carry the lock order as a global constraint
+    for every later phase.
