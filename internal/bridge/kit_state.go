@@ -71,13 +71,15 @@ type runState struct {
 	// sliceEnded is set once SliceDone has reported true: the connector was
 	// told its slice is over, so a nil return means "stopped", not "done".
 	sliceEnded bool
-	// saved is set once the run has stored a state value or a checkpoint:
-	// it has progress a later slice resumes from (see [Kit.SliceDone]).
-	saved bool
+	// saved is set once the run has stored resumable progress: a checkpoint
+	// of its tally pass, or any state value or checkpoint after it first
+	// asked SliceDone (see [Kit.SliceDone]). asked is set by that first ask.
+	saved, asked bool
 	// waiting, when set, reports whether access work of the connection is
-	// waiting for its lock; SliceDone asks it at most every waitCheckEvery,
-	// the last time at waitCheckedAt.
+	// waiting for its lock; SliceDone asks it in waitCtx, the run's context,
+	// at most every waitCheckEvery, the last time at waitCheckedAt.
 	waiting        func(ctx context.Context) (bool, error)
+	waitCtx        context.Context //nolint:containedctx // the run's, for SliceDone, which has none
 	waitCheckEvery time.Duration
 	waitCheckedAt  time.Time
 	// marked is set by MarkPartial.
@@ -143,6 +145,7 @@ func (s *KitState) SetCheckpoint(ctx context.Context, pass, scope string, value 
 	k.run.mu.Lock()
 	if pass == k.run.tallyPass {
 		k.run.checkpointTouches = k.run.touches
+		k.run.saved = k.run.saved || pass != ""
 	}
 	k.run.mu.Unlock()
 	return nil
@@ -213,8 +216,10 @@ func (s *KitState) set(ctx context.Context, key string, value any) error {
 	if err != nil {
 		return err
 	}
+	// A write before the run first asked SliceDone may be per-slice setup,
+	// which every slice repeats: only one after it is progress.
 	s.k.run.mu.Lock()
-	s.k.run.saved = true
+	s.k.run.saved = s.k.run.saved || s.k.run.asked
 	s.k.run.mu.Unlock()
 	return nil
 }
@@ -414,12 +419,16 @@ func (k *Kit) WithSliceDeadline(t time.Time) *Kit {
 	return &c
 }
 
-// preemptWhen makes the run's [Kit.SliceDone] ask waiting, at most every
-// every, whether access work of the connection waits for its lock.
-func (k *Kit) preemptWhen(waiting func(ctx context.Context) (bool, error), every time.Duration) {
+// preemptWhen makes the run's [Kit.SliceDone] ask waiting, in the run's
+// context ctx, at most every every, whether access work of the connection
+// waits for its lock.
+func (k *Kit) preemptWhen(
+	ctx context.Context, waiting func(ctx context.Context) (bool, error), every time.Duration,
+) {
 	k.run.mu.Lock()
 	defer k.run.mu.Unlock()
 	k.run.waiting = waiting
+	k.run.waitCtx = ctx
 	k.run.waitCheckEvery = every
 }
 
@@ -433,8 +442,12 @@ func (k *Kit) preemptWhen(waiting func(ctx context.Context) (bool, error), every
 // by default), or early, when an access sync or identity job of the same
 // connection waits for the lock the pass holds, so access never waits more
 // than one slice, or one item, behind content. It turns true early only once
-// the run has saved a checkpoint or a state value: a slice that yields keeps
-// some progress, so content still moves while access work keeps arriving.
+// the run has saved resumable progress: a checkpoint of the pass's own
+// ([FullCrawlPass] in a full crawl, [PrunePass] in a prune), or any
+// checkpoint or state value saved after the run first asked SliceDone (a
+// write before that may be setup every slice repeats). A slice that yields
+// keeps some progress, so content still moves while access work keeps
+// arriving.
 // The host asks the job queue at most every 30 seconds of a run; a failed
 // question counts as nobody waiting. Once true, it stays true for the run.
 func (k *Kit) SliceDone() bool {
@@ -443,6 +456,7 @@ func (k *Kit) SliceDone() bool {
 	}
 	run := k.run
 	run.mu.Lock()
+	run.asked = true
 	if run.sliceEnded || !time.Now().Before(k.sliceDeadline) {
 		run.sliceEnded = true
 		run.mu.Unlock()
@@ -456,15 +470,17 @@ func (k *Kit) SliceDone() bool {
 		return false
 	}
 	run.waitCheckedAt = now
-	waiting := run.waiting
+	waiting, runCtx := run.waiting, run.waitCtx
 	run.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitCheckWait)
+	ctx, cancel := context.WithTimeout(runCtx, waitCheckWait)
 	defer cancel()
 	yes, err := waiting(ctx)
 	if err != nil {
-		slog.WarnContext(ctx, "bridge: checking for waiting access jobs", "connection",
-			k.conn.ID, "err", err)
+		if runCtx.Err() == nil {
+			slog.WarnContext(ctx, "bridge: checking for waiting access jobs", "connection",
+				k.conn.ID, "err", err)
+		}
 		return false
 	}
 	if !yes {

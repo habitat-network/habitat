@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/riverqueue/river/rivertype"
 
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -105,8 +106,17 @@ func WithTeardownListedHook(listed func()) HostOption {
 	return func(h *Host) { h.teardownListed = listed }
 }
 
-// PreemptWhen makes the run's SliceDone ask waiting, at most every every,
-// whether access work waits, as the host does for a content pass.
-func (k *Kit) PreemptWhen(waiting func(ctx context.Context) (bool, error), every time.Duration) {
-	k.preemptWhen(waiting, every)
+// PreemptWhen makes the run's SliceDone ask waiting, in ctx, at most every
+// every, whether access work waits, as the host does for a content pass.
+func (k *Kit) PreemptWhen(
+	ctx context.Context, waiting func(ctx context.Context) (bool, error), every time.Duration,
+) {
+	k.preemptWhen(ctx, waiting, every)
 }
+
+// SetTallyPass sets the checkpoint pass of a sliced pass's tally, as the
+// worker of a full crawl or a prune does.
+func (k *Kit) SetTallyPass(pass string) { k.carry(pass, sliceTally{}) }
+
+// FirstWaiting is what jobWaiting decides of the rows it read, at now.
+func FirstWaiting(jobs []*rivertype.JobRow, now time.Time) bool { return firstWaiting(jobs, now) }

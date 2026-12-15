@@ -907,87 +907,129 @@ func (s *Suite) requireResumes(
 	return want
 }
 
-// accessNotStarvedByContent prunes several removed scopes while access work
-// keeps arriving: an access sync is queued as each slice of the prune
-// begins. Each slice deletes something, then ends at the connector's next
-// look at [bridge.Kit.SliceDone], the access sync runs between slices, and
-// the prune is stamped only at its real end.
+// accessNotStarvedByContent runs each content pass the connector has (a
+// full crawl, an incremental crawl, a prune) while access work is always
+// waiting: an access sync is queued at every write, and stays queued. Each
+// slice must do some work, then end at the connector's next look at
+// [bridge.Kit.SliceDone]; the access sync runs between slices; the pass is
+// stamped only at its real end, and it does end.
 func accessNotStarvedByContent(s *Suite) {
-	if _, ok := s.H.Connector().(bridge.Pruner); !ok {
-		s.TB.Skip("the connector has no prune")
-	}
 	env, ctx := s.Env, s.TB.Context()
-	gone := []string{"p1", "p2", "p3", "p4"}
+	scopes := []string{"keep", "p1", "p2", "p3", "p4"}
 	s.H.AddAccount(email(env.Ana))
-	s.H.AddScope("keep", false, email(env.Ana))
-	for _, scope := range gone {
+	for _, scope := range scopes {
 		s.H.AddScope(scope, false, email(env.Ana))
 		s.H.AddItem(scope, scope+"-item")
 	}
 	s.Connect(bridge.ConnectionOptions{})
-	s.RequireSync()
-	for _, scope := range gone {
-		s.RequireSpace(scope)
-		s.H.RemoveScope(scope)
-	}
-	left := func() int {
-		n := 0
-		for _, scope := range gone {
-			if _, ok := s.Space(scope); ok {
-				n++
-			}
-		}
-		return n
-	}
-
 	access := bridge.AccessArgs{Connection: s.Conn.ID}
-	client := s.Host.Queue.Client()
 	s.Cut.OnBegin(func() {
 		// River's unique key keeps one waiting.
 		_, err := s.Host.Queue.Insert(ctx, access, nil)
 		require.NoError(s.TB, err)
 	})
 	defer s.Cut.OnBegin(nil)
-	stamped := s.conn().LastPruneAt
-	remaining := len(gone)
-	for slice := 1; ; slice++ {
-		require.LessOrEqual(s.TB, slice, len(gone)+1,
-			"the prune did not end while access work kept arriving")
-		err := s.run(bridge.PruneArgs{Connection: s.Conn.ID})
+	missing := func(item string) func() int {
+		return func() int {
+			n := 0
+			for _, scope := range scopes {
+				if !s.HasItem(scope, scope+item) {
+					n++
+				}
+			}
+			return n
+		}
+	}
+
+	_, full := s.H.Connector().(bridge.FullCrawler)
+	if full {
+		s.requireYieldsToAccess("the full crawl", bridge.FullArgs{Connection: s.Conn.ID},
+			missing("-item"), func(c bridge.Connection) *time.Time { return c.LastFullAt })
+	}
+	require.NoError(s.TB, s.Access())
+	if !full {
+		require.NoError(s.TB, s.Content())
+	}
+
+	if _, ok := s.H.Connector().(bridge.IncrementalCrawler); ok {
+		for _, scope := range scopes {
+			s.H.AddItem(scope, scope+"-new")
+		}
+		s.requireYieldsToAccess("the incremental crawl", bridge.CrawlArgs{Connection: s.Conn.ID},
+			missing("-new"), func(c bridge.Connection) *time.Time { return c.LastCrawlAt })
+	}
+
+	if _, ok := s.H.Connector().(bridge.Pruner); ok {
+		gone := scopes[1:]
+		for _, scope := range gone {
+			s.RequireSpace(scope)
+			s.H.RemoveScope(scope)
+		}
+		s.requireYieldsToAccess("the prune", bridge.PruneArgs{Connection: s.Conn.ID},
+			func() int {
+				n := 0
+				for _, scope := range gone {
+					if _, ok := s.Space(scope); ok {
+						n++
+					}
+				}
+				return n
+			}, func(c bridge.Connection) *time.Time { return c.LastPruneAt })
+		_, ok := s.Space("keep")
+		require.True(s.TB, ok, "the prune kept the scope the source still has")
+	}
+}
+
+// requireYieldsToAccess runs the content pass of args, slice after slice,
+// while an access sync stays queued, running the access sync whenever the
+// pass waits for it and after every slice. left counts the work the pass
+// still has to do, stamp the connection's stamp of the pass. Each slice must
+// do some work before it yields, the first must not do it all, the pass is
+// stamped only once it ends, and it must end.
+func (s *Suite) requireYieldsToAccess(
+	what string, args bridge.JobArgs, left func() int,
+	stamp func(bridge.Connection) *time.Time,
+) {
+	s.TB.Helper()
+	stamped := stamp(s.conn())
+	remaining := left()
+	require.Positive(s.TB, remaining, "%s has work to do", what)
+	// Each slice does a unit at least, and waits at the gate once first.
+	maxRuns := 2*remaining + 4
+	slices := 0
+	for runs := 1; ; runs++ {
+		require.LessOrEqual(s.TB, runs, maxRuns,
+			"%s did not end while access work kept waiting", what)
+		err := s.run(args)
 		if err == nil {
-			require.Greater(s.TB, slice, 1,
-				"the prune ran to its end while an access sync waited: "+
-					"a pass must return when k.SliceDone() reports true")
+			s.TB.Logf("%s ended after %d slices in %d runs", what, slices, runs)
+			require.Positive(s.TB, slices,
+				"%s ran to its end while an access sync waited: "+
+					"a pass must return when k.SliceDone() reports true", what)
 			break
 		}
 		var snooze *river.JobSnoozeError
-		require.ErrorAs(s.TB, err, &snooze, "a slice of the prune")
-		require.Zero(s.TB, snooze.Duration,
-			"a slice that yields to access ends, and the prune runs again at once")
+		require.ErrorAs(s.TB, err, &snooze, "a slice of %s", what)
+		// The access sync runs between the pass's slices, and whenever the
+		// pass waits for it.
+		require.NoError(s.TB, s.Access(), "the access sync between slices of %s", what)
+		if snooze.Duration > 0 {
+			continue
+		}
+		slices++
 		now := left()
 		require.Less(s.TB, now, remaining,
-			"slice %d of the prune deleted nothing before it yielded to access", slice)
-		if slice == 1 {
+			"slice %d of %s did no work before it yielded to access", slices, what)
+		if slices == 1 {
 			require.Positive(s.TB, now,
-				"the prune ran to its end while an access sync waited: "+
-					"a pass must return when k.SliceDone() reports true")
+				"%s ran to its end while an access sync waited: "+
+					"a pass must return when k.SliceDone() reports true", what)
 		}
 		remaining = now
-		require.Equal(s.TB, stamped, s.conn().LastPruneAt,
-			"a prune is stamped only at its real end")
-		// The access sync runs between the prune's slices.
-		require.NoError(s.TB, s.Access(), "the access sync between slices")
-		res, err := client.JobList(ctx, river.NewJobListParams().Kinds(access.Kind()))
-		require.NoError(s.TB, err)
-		for _, job := range res.Jobs {
-			_, err := client.JobDelete(ctx, job.ID)
-			require.NoError(s.TB, err)
-		}
+		require.Equal(s.TB, stamped, stamp(s.conn()), "%s is stamped only at its real end", what)
 	}
-	require.Zero(s.TB, left(), "the prune deleted every removed scope")
-	require.NotEqual(s.TB, stamped, s.conn().LastPruneAt, "the prune that ended is stamped")
-	_, ok := s.Space("keep")
-	require.True(s.TB, ok, "the prune kept the scope the source still has")
+	require.Zero(s.TB, left(), "%s did all its work", what)
+	require.NotEqual(s.TB, stamped, stamp(s.conn()), "%s that ended is stamped", what)
 }
 
 func orgWideExcludesNonAccounts(s *Suite) {

@@ -68,6 +68,8 @@ const (
 	// flawPruneIgnoresSliceDone prunes to the end however often
 	// [bridge.Kit.SliceDone] reports true: access work waits behind it.
 	flawPruneIgnoresSliceDone
+	// flawCrawlIgnoresSliceDone is the same flaw in the full crawl.
+	flawCrawlIgnoresSliceDone
 )
 
 // fakeConnector is the reference connector over a [Source]. It uses only the
@@ -223,7 +225,7 @@ func (c *fakeConnector) CrawlAll(ctx context.Context, k *bridge.Kit) error {
 		if err := k.State().SetCheckpoint(ctx, fullPass, "", ra.room.ID); err != nil {
 			return err
 		}
-		if k.SliceDone() {
+		if k.SliceDone() && c.flaw != flawCrawlIgnoresSliceDone {
 			return nil
 		}
 	}

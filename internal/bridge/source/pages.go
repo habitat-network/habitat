@@ -78,9 +78,10 @@ func (p Page[T]) Cursor() PageCursor {
 // cursor after each page rather than only at the end of the list: the host
 // counts a full crawl's touches up to the last [bridge.FullCrawlPass]
 // checkpoint, and SliceDone ends a slice early for waiting access work only
-// once the run has saved one. Ask SliceDone after saving, between pages. If a source's tokens expire, the connector
-// must restart the list when the first fetch of a resumed cursor fails with
-// the source's "expired cursor" answer; this package cannot tell.
+// once the run has saved one. Ask SliceDone after saving, between pages. If
+// a source's tokens expire, the connector must restart the list when the
+// first fetch of a resumed cursor fails with the source's "expired cursor"
+// answer; this package cannot tell.
 //
 // Pages counts the pages of the whole crawl so far. Pass it back as
 // [WithPagesSoFar] on resume so the page cap is per crawl, not per slice: a

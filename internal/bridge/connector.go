@@ -92,8 +92,13 @@ type Connector interface {
 //
 // SliceDone reports true when the slice's time is up (ten minutes), or
 // early, when an access sync or identity job of the connection waits, once
-// the run has saved a checkpoint or state value: each slice keeps some
-// progress, however often access work arrives.
+// the run has saved progress: a checkpoint in [FullCrawlPass] or [PrunePass],
+// or any checkpoint or state value saved after its first call to SliceDone
+// (a write before it may be setup that every slice repeats; an incremental
+// crawl that asks after each saved cursor yields after its second unit at
+// the earliest). Each slice keeps some progress, however often access work
+// arrives. A content job also waits, before it takes the lock, while such
+// work is due, but only once in a row: content always gets its slice.
 //
 // Checkpoint passes: a full crawl keeps its place in [FullCrawlPass], which
 // the host clears when an attempt ends; a prune in [PrunePass], which the

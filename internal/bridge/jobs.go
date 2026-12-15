@@ -64,6 +64,14 @@ const (
 	// as waiting: a job that found the lock busy is scheduled busySnooze
 	// ahead, and the margin covers clocks that differ between processes.
 	waitingWithin = busySnooze + 10*time.Second
+	// staleRunning is how long after its attempt began a running access job
+	// stops counting as waiting: past it, River has timed it out, so the row
+	// was left by a process that crashed. It is the timeout of every kind in
+	// accessKinds; a kind added there with a longer one needs this raised.
+	staleRunning = accessDeadline + timeoutGrace
+	// waitingRows is how many rows jobWaiting reads, so stale running rows
+	// do not hide one that waits.
+	waitingRows = 20
 	// fullRetryAfter is how long the schedule waits after a full crawl that
 	// ran to the end but was partial before it inserts another.
 	fullRetryAfter = time.Hour
@@ -72,6 +80,11 @@ const (
 	fullAttemptKey = kitStatePrefix + "full/attempted"
 	fullTallyKey   = kitStatePrefix + "full/tally"
 	pruneTallyKey  = kitStatePrefix + "prune/tally"
+	// yieldedPrefix + a job kind marks when a content pass of that kind last
+	// waited at the gate for access work (see [Host.passGate]).
+	yieldedPrefix = kitStatePrefix + "yielded/"
+	// yieldMemory is how long that mark lets the pass past the gate.
+	yieldMemory = 10 * busySnooze
 )
 
 // accessKinds are the job kinds of a connection's access work: while one
@@ -266,13 +279,16 @@ func (TeardownArgs) timeout() time.Duration       { return contentDeadline + tim
 
 // pass is one kind of per-connection job.
 type pass struct {
+	// kind is the job's kind; set for the passes that wait at the gate.
+	kind     string
 	deadline time.Duration
 	// supports reports whether the connector has the pass; a job of a
 	// connector without it completes as a no-op.
 	supports func(Connector) bool
 	// waitFor are job kinds that, while waiting or running for the same
 	// connection ([Host.jobWaiting]), make this job wait: access first, and
-	// a full crawl yields to an incremental one between slices.
+	// a full crawl yields to an incremental one between slices. It waits
+	// once in a row, not more ([Host.passGate]).
 	waitFor []string
 	// sliced marks a content pass: its kit has a slice deadline, and its
 	// SliceDone turns true early when access work waits ([Kit.SliceDone]).
@@ -326,14 +342,12 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 		}
 		spaceTypes = connector.SpaceTypes()
 	}
-	if len(p.waitFor) > 0 {
-		waiting, err := h.jobWaiting(ctx, p.waitFor, id)
-		if err != nil {
-			return err
-		}
-		if waiting {
-			return river.JobSnooze(busySnooze)
-		}
+	ok, marked, err := h.passGate(ctx, id, p)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return river.JobSnooze(busySnooze)
 	}
 	fence, err := h.lock(ctx, id, !p.teardown)
 	if errors.Is(err, errLockBusy) {
@@ -342,6 +356,9 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 		return err
 	}
 	defer fence.release(ctx)
+	if marked {
+		h.clearYielded(ctx, id, p.kind)
+	}
 
 	// The kit's deadline is wall-clock time, whatever the host's clock.
 	runCtx, cancel := context.WithTimeout(ctx, p.deadline)
@@ -353,12 +370,67 @@ func (h *Host) runPass(ctx context.Context, id ConnectionID, p pass) error {
 	}
 	if p.sliced {
 		k = k.WithSliceDeadline(time.Now().Add(h.sliceLength))
-		k.preemptWhen(func(ctx context.Context) (bool, error) {
+		k.preemptWhen(runCtx, func(ctx context.Context) (bool, error) {
 			return h.jobWaiting(ctx, accessKinds, id)
 		}, h.accessCheckEvery)
 	}
 	err = p.run(runCtx, &run{h: h, conn: conn, connector: connector, kit: k})
 	return h.outcome(ctx, fence, err)
+}
+
+// passGate reports whether a job of p may go on to take the connection's
+// lock: no job of p.waitFor waits, or the job already waited for one at the
+// gate, within yieldMemory (marked: it goes past on that mark). Otherwise it
+// marks that it waits, and the job snoozes busySnooze while the waiting
+// work takes the lock.
+//
+// So the gate stops a content pass at most once in a row. Without the bound,
+// access work always due (identity jobs, one per principal, or push events
+// at the source's pace) would keep content from ever starting a slice. Access
+// still goes first: the content run that gets past the gate yields at its
+// first saved unit, since [Kit.SliceDone] sees the work waiting, and the next
+// run waits at the gate again. The mark is in bridge_state, so it holds
+// whichever process runs the job next, and it is cleared once the job holds
+// the lock: a job that then found the lock busy keeps its pass.
+func (h *Host) passGate(ctx context.Context, id ConnectionID, p pass) (ok, marked bool, err error) {
+	if len(p.waitFor) == 0 {
+		return true, false, nil
+	}
+	waiting, err := h.jobWaiting(ctx, p.waitFor, id)
+	if err != nil || !waiting {
+		return err == nil, false, err
+	}
+	key := yieldedPrefix + p.kind
+	var rows []State
+	err = h.deps.DB.WithContext(ctx).
+		Where("connection = ? AND key = ?", id, key).Limit(1).Find(&rows).Error
+	if err != nil {
+		return false, false, fmt.Errorf("read %s: %w", key, err)
+	}
+	now := h.now().UTC()
+	if len(rows) > 0 {
+		var at time.Time
+		if json.Unmarshal(rows[0].Value, &at) == nil && now.Sub(at) < yieldMemory {
+			return true, true, nil
+		}
+	}
+	raw, err := json.Marshal(now)
+	if err != nil {
+		return false, false, err
+	}
+	// Unfenced, like a limiter's pause: the job holds no lock yet.
+	return false, false, putState(h.deps.DB.WithContext(ctx), id, key, raw)
+}
+
+// clearYielded drops the gate's mark for a job of kind that holds the lock:
+// the next run of the pass waits at the gate again. A mark left behind
+// expires with yieldMemory.
+func (h *Host) clearYielded(ctx context.Context, id ConnectionID, kind string) {
+	err := h.deps.DB.WithContext(ctx).
+		Where("connection = ? AND key = ?", id, yieldedPrefix+kind).Delete(&State{}).Error
+	if err != nil {
+		slog.WarnContext(ctx, "bridge: clearing the gate's mark", "connection", id, "err", err)
+	}
 }
 
 // outcome maps a pass's error to what River should do with its job.
@@ -414,32 +486,54 @@ func (h *Host) suspendAndCancel(
 }
 
 // jobWaiting reports whether a job of one of kinds for connection id waits to
-// run in River: it is available or running, or it is scheduled or retryable
-// and due within waitingWithin. A job that found the connection's lock busy
-// is scheduled busySnooze ahead, so a test of "due now" would almost never
-// see it. It reads one row, the earliest due, on SQLite and Postgres alike.
+// run in River (see [firstWaiting]). It reads the earliest due rows, on
+// SQLite and Postgres alike; on Postgres it filters by containment, which
+// River's GIN index on args serves.
 func (h *Host) jobWaiting(ctx context.Context, kinds []string, id ConnectionID) (bool, error) {
 	params := river.NewJobListParams().
 		Kinds(kinds...).
 		States(rivertype.JobStateAvailable, rivertype.JobStateRunning,
 			rivertype.JobStateScheduled, rivertype.JobStateRetryable).
-		Where("args ->> 'connection' = @connection", river.NamedArgs{"connection": string(id)}).
 		OrderBy(river.JobListOrderByScheduledAt, river.SortOrderAsc).
-		First(1)
+		First(waitingRows)
+	if h.deps.DB.Name() == "postgres" {
+		filter, err := json.Marshal(map[string]string{"connection": string(id)})
+		if err != nil {
+			return false, err
+		}
+		params = params.Where("args @> @filter::jsonb", river.NamedArgs{"filter": string(filter)})
+	} else {
+		params = params.Where("args ->> 'connection' = @connection",
+			river.NamedArgs{"connection": string(id)})
+	}
 	res, err := h.queue.Client().JobList(ctx, params)
 	if err != nil {
 		return false, fmt.Errorf("list %v jobs: %w", kinds, err)
 	}
-	if len(res.Jobs) == 0 {
-		return false, nil
+	return firstWaiting(res.Jobs, time.Now()), nil
+}
+
+// firstWaiting reports whether one of jobs, in order of when they are due,
+// waits at now: it is available; or running, and attempted within
+// staleRunning (a row a crashed process left running is not waiting); or
+// scheduled or retryable and due within waitingWithin. A job that found the
+// connection's lock busy is scheduled busySnooze ahead, so a test of "due
+// now" would almost never see it. Rows after the first scheduled one are due
+// later still.
+func firstWaiting(jobs []*rivertype.JobRow, now time.Time) bool {
+	for _, job := range jobs {
+		switch job.State {
+		case rivertype.JobStateAvailable:
+			return true
+		case rivertype.JobStateRunning:
+			if job.AttemptedAt == nil || now.Sub(*job.AttemptedAt) < staleRunning {
+				return true
+			}
+		default:
+			return job.ScheduledAt.Before(now.Add(waitingWithin))
+		}
 	}
-	job := res.Jobs[0]
-	switch job.State {
-	case rivertype.JobStateAvailable, rivertype.JobStateRunning:
-		return true, nil
-	default:
-		return job.ScheduledAt.Before(time.Now().Add(waitingWithin)), nil
-	}
+	return false
 }
 
 // stamp updates the connection's row in a fenced transaction.
@@ -581,6 +675,7 @@ func (a IdentityArgs) work(ctx context.Context, h *Host) error {
 // stamped.
 func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
+		kind:     a.Kind(),
 		deadline: contentDeadline,
 		supports: func(c Connector) bool { _, ok := c.(IncrementalCrawler); return ok },
 		waitFor:  accessKinds,
@@ -648,6 +743,7 @@ func (a CrawlArgs) work(ctx context.Context, h *Host) error {
 // the whole attempt.
 func (a FullArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
+		kind:     a.Kind(),
 		deadline: contentDeadline,
 		supports: func(c Connector) bool { _, ok := c.(FullCrawler); return ok },
 		waitFor:  append(slices.Clone(accessKinds), CrawlArgs{}.Kind()),
@@ -867,6 +963,7 @@ func (r *run) saveTally(ctx context.Context, key string, t sliceTally) error {
 // [PrunePass] checkpoint.
 func (a PruneArgs) work(ctx context.Context, h *Host) error {
 	return h.runPass(ctx, a.Connection, pass{
+		kind:     a.Kind(),
 		deadline: contentDeadline,
 		supports: func(c Connector) bool { _, ok := c.(Pruner); return ok },
 		waitFor:  accessKinds,
@@ -874,6 +971,14 @@ func (a PruneArgs) work(ctx context.Context, h *Host) error {
 		run: func(ctx context.Context, r *run) (err error) {
 			pruner, _ := r.connector.(Pruner)
 			k := r.kit
+			// The tally and the PrunePass checkpoints belong to the
+			// connection, not to this job: a prune job River discarded
+			// (attempts spent) leaves them, and the next prune resumes
+			// that one's place and keeps its mark and failures. That is
+			// conservative: a prune deletes only what it observes gone, so
+			// resuming skips nothing that must stay, and a carried mark
+			// only makes the prune more partial; the next whole prune
+			// clears both.
 			carried, err := r.readTally(ctx, pruneTallyKey, 0)
 			if err != nil {
 				return err

@@ -195,7 +195,9 @@ func TestConformanceCatchesBadConnectors(t *testing.T) {
 		{"ignores identity changes, mixed case", flawIgnoreIdentity,
 			"MixedCaseLinkGrantsWithoutSync", "whatever the case"},
 		{"prunes to the end while access waits", flawPruneIgnoresSliceDone,
-			"AccessNotStarvedByContent", "ran to its end while an access sync waited"},
+			"AccessNotStarvedByContent", "the prune ran to its end while an access sync waited"},
+		{"crawls to the end while access waits", flawCrawlIgnoresSliceDone,
+			"AccessNotStarvedByContent", "the full crawl ran to its end while an access sync waited"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := slices.IndexFunc(
