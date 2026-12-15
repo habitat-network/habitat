@@ -1267,3 +1267,24 @@ not grant, reads a bridged record or the identity space.
     principals that do not normalize (a malformed email in the
     source) rather than pass them to `Watch`. The conformance
     suite now checks it.
+
+## Phase 3, Task 4a (settings schema)
+
+302. **Secrets are recognised only as top-level `writeOnly`
+    properties.** A nested secret, or one reached through `$ref`,
+    is treated as plain config. The plan should either forbid
+    such schemas (refuse them when the connector registers) or
+    define the walk.
+303. **Undeclared config keys are accepted** unless the schema
+    forbids additional properties, while undeclared credential
+    keys are refused. A secret typed into the wrong field under an
+    unknown name is stored in plain text. The connector contract
+    should require closed schemas.
+304. **The schema is read from a connector built for a connection
+    that does not exist yet.** Connector factories must therefore
+    not touch the database or connection state when constructed.
+    The plan's connector contract does not say so.
+305. **There is no admin HTTP surface for connections at all**
+    (create, list, settings schema, coverage). Each task adds a
+    host method "for the admin UI"; no plan phase builds the
+    endpoints. **decision**
