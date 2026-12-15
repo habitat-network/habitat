@@ -988,3 +988,21 @@ design it adds changes ground the bridges design stands on.
 251. **The 60-second inline-wait threshold is per wait, not per job.**
     Nested retries can block a worker for minutes. The plan should
     give a per-job budget.
+
+## Phase 3, task 2 (paginator and window)
+
+252. **The plan's page iterator hides its cursor**, so a sliced full
+    crawl cannot resume from it: each slice restarts the list. The
+    helper needs a page-at-a-time form whose cursor the connector
+    saves after handling each page.
+253. **"Is the list finished" must be explicit, not "next token is
+    empty".** An error or a detected loop also has no next token; a
+    connector that saves "done" then lets the sweep delete real
+    items. This is the same family as finding 207: anything that
+    gates the sweep needs a positive signal.
+254. **Loop detection needs a page cap**, not just "same token
+    twice": sources can cycle through three or more tokens.
+255. **The window helper needs bounds the plan did not give**: a
+    refusal when there is no start, a cap on slices per call, a
+    clamp on negative lookback, and a clean way to stop on the
+    host's slice budget.
