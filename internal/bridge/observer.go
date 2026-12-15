@@ -18,9 +18,10 @@ import (
 
 // Observer is the [spaces.WriteObserver] pear installs on its spaces store.
 // It keeps identity_links in step with the link records of every group's
-// identity space, and inserts a bridge_link_changed job for each principal
-// whose link changes, and a bridge_member_changed job for each membership a
-// group creates or deletes, in the write's transaction.
+// identity space, and, for a group with a bridge connection, inserts a
+// bridge_link_changed job for each principal whose link changes, and a
+// bridge_member_changed job for each membership the group creates or
+// deletes, in the write's transaction.
 type Observer struct {
 	queue *jobs.Queue
 }
@@ -171,9 +172,10 @@ func hasCollection(ops []spaces.ObservedOp, collection syntax.NSID) bool {
 }
 
 // indexLink applies one link record op to identity_links, and inserts a
-// bridge_link_changed job when who the principal resolves to changed: a row
-// added or removed, or its subject replaced. A re-attestation to the same
-// subject changes nothing a connector resolves, so tells nobody.
+// bridge_link_changed job when who the principal resolves to changed (a row
+// added or removed, or its subject replaced) and the group has a bridge
+// connection. A re-attestation to the same subject changes nothing a
+// connector resolves, so tells nobody.
 func (o *Observer) indexLink(
 	ctx context.Context,
 	tx *gorm.DB,
@@ -223,13 +225,21 @@ func (o *Observer) indexLink(
 	}
 }
 
+// linkChanged inserts the job that tells group's connections p's link
+// changed. A group with no bridge connection has nobody to tell, and gets
+// no job: every member sign-in writes a link. A connection made later reads
+// the index when it resolves, in its first access sync.
 func (o *Observer) linkChanged(
 	ctx context.Context,
 	tx *gorm.DB,
 	group syntax.DID,
 	p Principal,
 ) error {
-	_, err := o.queue.InsertTx(ctx, tx, LinkChangedArgs{Group: group, Principal: p}, nil)
+	connected, err := hasConnections(ctx, tx, group)
+	if err != nil || !connected {
+		return err
+	}
+	_, err = o.queue.InsertTx(ctx, tx, LinkChangedArgs{Group: group, Principal: p}, nil)
 	if err != nil {
 		return fmt.Errorf("insert link job: %w", err)
 	}

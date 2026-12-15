@@ -254,3 +254,22 @@ func TestObserverCommitsWithTheWrite(t *testing.T) {
 	require.ErrorIs(t, err, errRollback)
 	requireNotIndexed(t, env)
 }
+
+// TestObserverLinkWithoutConnectionTellsNobody pins that a link written for
+// a group with no bridge connection is indexed but inserts no job: there is
+// no connector to tell. A connection made later reads the index when it
+// resolves, so its first access sync finds the link.
+func TestObserverLinkWithoutConnectionTellsNobody(t *testing.T) {
+	t.Parallel()
+	env := bridgetest.NewEnv(t)
+	require.NoError(t, env.DB.Where(`"group" = ?`, env.Group).Delete(&bridge.Connection{}).Error)
+	putRaw(t, env, identitySpace(t, env), env.Group, bridge.LinkKey(slackU1), linkValue(env))
+	require.Len(t, linkRows(t, env), 1, "the link is indexed")
+	require.Empty(t, linkChangedJobs(t, env), "nobody to tell")
+
+	later := env.NewConnection()
+	m, ok, err := env.KitFor(later, env.Fence).Identity().Resolve(t.Context(), slackU1)
+	require.NoError(t, err)
+	require.True(t, ok, "a connection made later resolves the link")
+	require.Equal(t, env.Ana.DID, m.DID())
+}
