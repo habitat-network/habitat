@@ -8,7 +8,6 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -116,7 +115,7 @@ type Store interface {
 	// its DB writes participate in a caller-managed transaction rather than
 	// opening a second, independent one (which SQLite can't run concurrently
 	// with the caller's still-open write transaction).
-	db.Store[Store]
+	WithTx(tx *gorm.DB) Store
 }
 
 type store struct {

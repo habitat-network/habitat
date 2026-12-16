@@ -6,7 +6,6 @@ import (
 	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 // gadget is the model Migrate creates a table for, alongside the SQL
@@ -84,15 +83,6 @@ func TestMigrateSkipsGooseWithoutAnFS(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, Migrate(t.Context(), db, nil, []any{&gadget{}}))
 	require.True(t, db.Migrator().HasTable(&gadget{}))
-}
-
-func TestNewWithGORMConfig(t *testing.T) {
-	dir := t.TempDir()
-	db, err := New("sqlite://"+dir+"/test.db", WithGORMConfig(&gorm.Config{
-		TranslateError: false,
-	}))
-	require.NoError(t, err)
-	require.Equal(t, false, db.TranslateError)
 }
 
 func TestNewWithoutMigrations(t *testing.T) {

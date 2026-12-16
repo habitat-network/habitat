@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
@@ -21,32 +20,17 @@ var (
 	Postgres Dialect = "postgres"
 )
 
-type config struct {
-	gormConfig *gorm.Config
-}
-
-func WithGORMConfig(cfg *gorm.Config) utils.Opt[config] {
-	return func(o *config) {
-		o.gormConfig = cfg
+func New(dsn string) (db *gorm.DB, err error) {
+	gormConfig := &gorm.Config{
+		TranslateError: true,
 	}
-}
-
-func New(dsn string, opts ...utils.Opt[config]) (db *gorm.DB, err error) {
-	cfg := utils.ResolveOptions(
-		config{
-			gormConfig: &gorm.Config{
-				TranslateError: true,
-			},
-		},
-		opts,
-	)
 	switch ParseDialect(dsn) {
 	case Postgres:
 		dsn, err = EnsureUTF8ClientEncoding(dsn)
 		if err != nil {
 			return nil, err
 		}
-		db, err = gorm.Open(postgres.Open(dsn), cfg.gormConfig)
+		db, err = gorm.Open(postgres.Open(dsn), gormConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -56,7 +40,7 @@ func New(dsn string, opts ...utils.Opt[config]) (db *gorm.DB, err error) {
 			sqlite.Open(
 				path+"?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=10000&_txlock=immediate",
 			),
-			cfg.gormConfig,
+			gormConfig,
 		)
 		if err != nil {
 			return nil, err

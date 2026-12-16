@@ -10,7 +10,6 @@ import (
 	_ "github.com/bluesky-social/indigo/atproto/auth" // register signing methods
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/did"
 	"gorm.io/gorm"
 )
@@ -63,7 +62,7 @@ type Hive interface {
 
 	// Implements the same interface as the PLC / any identity Directory in atproto land
 	identity.Directory
-	db.Store[Hive]
+	WithTx(tx *gorm.DB) Hive
 }
 
 type hive struct {
