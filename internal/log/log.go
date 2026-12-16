@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"strings"
 
 	"github.com/lmittmann/tint"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
@@ -14,7 +13,6 @@ import (
 
 type config struct {
 	stdout bool
-	level  slog.Level
 }
 
 type Option func(*config)
@@ -22,14 +20,6 @@ type Option func(*config)
 func WithStdout(stdout bool) Option {
 	return func(o *config) {
 		o.stdout = stdout
-	}
-}
-
-func WithLevel(levelStr string) Option {
-	return func(o *config) {
-		var level slog.Level
-		_ = level.UnmarshalText([]byte(strings.ToUpper(levelStr)))
-		o.level = level
 	}
 }
 
@@ -51,11 +41,10 @@ func New(
 		logHandlers = append(logHandlers, traceHandler{
 			tint.NewTextHandler(os.Stdout, &tint.Options{
 				AddSource: true,
-				Level:     cfg.level,
 			}),
 		})
 	}
-	slog.SetLogLoggerLevel(cfg.level)
+	slog.SetLogLoggerLevel(slog.LevelInfo)
 	return slog.New(slog.NewMultiHandler(logHandlers...))
 }
 
