@@ -1,0 +1,71 @@
+package handlers
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
+	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/authn/authnhttp"
+	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/pear/services"
+)
+
+// Fail answers a request that could not be authenticated or was not allowed
+// what it asked, with err from [authn.Authenticator.Authenticate] or from one
+// of the [authn.Caller] questions. It is the one place such an error becomes
+// a status and an XRPC error name:
+//
+//	credential missing or refused               as [authnhttp.WriteError] answers
+//	space missing, deleted or hosted elsewhere  400 SpaceNotFound
+//	space credential for another space          401 Unauthorized
+//	denied                                      400 SpaceNotFound
+//	anything else                               500 ServerError
+//
+// In particular a caller the space does not admit is told the space is not there, and a
+// lookup that failed is a server error, never a denial.
+func Fail(w http.ResponseWriter, r *http.Request, err error) {
+	ctx := r.Context()
+	switch {
+	case errors.Is(err, authn.ErrNoCredential),
+		errors.Is(err, authn.ErrInvalidCredential),
+		errors.Is(err, authn.ErrCredentialRevoked):
+		authnhttp.WriteError(w, r, err)
+	case errors.Is(err, authn.ErrSpaceNotFound):
+		httpx.WriteSpaceNotFound(ctx, w, err)
+	case errors.Is(err, authn.ErrCredentialMismatch):
+		httpx.WriteUnauthorized(ctx, w, "space credential mismatch", nil)
+	case errors.Is(err, authn.ErrDenied):
+		httpx.WriteSpaceNotFound(ctx, w, err)
+	default:
+		httpx.WriteServerError(ctx, w, err)
+	}
+}
+
+// CallerAccount authenticates a request with one of methods for a handler
+// that only needs to know which account is calling: the method acts on that
+// account alone, so there is nothing further to ask the caller. It answers
+// failures on w.
+func CallerAccount(
+	s *services.Services,
+	w http.ResponseWriter, r *http.Request, methods ...authn.ValidatorMethod,
+) (syntax.DID, bool) {
+	caller, err := s.Authenticator.Authenticate(r, methods...)
+	if err != nil {
+		Fail(w, r, err)
+		return "", false
+	}
+	did, ok := caller.Subject()
+	if !ok {
+		Fail(w, r, authn.ErrNoCredential)
+		return "", false
+	}
+	return did, true
+}
+
+// AccountMethods are how an account calls a method that acts as it: its own
+// OAuth session, or service auth its PDS proxied.
+var AccountMethods = []authn.ValidatorMethod{
+	authn.ValidatorMethodOAuth, authn.ValidatorMethodServiceAuth,
+}

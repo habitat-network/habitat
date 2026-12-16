@@ -1,10 +1,17 @@
 package main
 
 import (
+	"cmp"
+	"fmt"
 	"strings"
 
-	"github.com/habitat-network/habitat/internal/mcpserver"
+	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/urfave/cli/v3"
+
+	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/mcpserver"
+	"github.com/habitat-network/habitat/internal/pear/services"
+	"github.com/habitat-network/habitat/internal/search"
 )
 
 var (
@@ -273,4 +280,96 @@ func getSources(name string) cli.ValueSourceChain {
 	return cli.NewValueSourceChain(
 		cli.EnvVar("HABITAT_" + strings.ToUpper(name)),
 	)
+}
+
+// configFromFlags reads pear's configuration off cmd's flags. It is the one
+// place the flags are read: keys and secrets are parsed and flag
+// combinations checked here, so services.New gets values it can use as they
+// are.
+func configFromFlags(cmd *cli.Command) (services.Config, error) {
+	hostKey, err := atcrypto.ParsePrivateMultibase(cmd.String(fSpaceSigningKey))
+	if err != nil {
+		return services.Config{}, fmt.Errorf("parse space-host signing key: %w", err)
+	}
+	oauthServerSecret, err := encrypt.ParseKey(cmd.String(fOauthServerSecret))
+	if err != nil {
+		return services.Config{}, fmt.Errorf(
+			"parse oauth server secret for login provider: %w",
+			err,
+		)
+	}
+	credentialKey, err := encrypt.ParseKey(cmd.String(fPdsCredEncryptKey))
+	if err != nil {
+		return services.Config{}, fmt.Errorf("load PDS encryption key: %w", err)
+	}
+	if cmd.String(fRerankAPIKey) != "" && cmd.String(fRerankModel) == "" {
+		return services.Config{}, fmt.Errorf(
+			"--%s is required when --%s is set", fRerankModel, fRerankAPIKey,
+		)
+	}
+	domain := cmd.String(fDomain)
+	return services.Config{
+		Debug:                 cmd.Bool(fDebug),
+		Port:                  cmd.String(fPort),
+		Domain:                domain,
+		HiveDomain:            cmp.Or(cmd.String(fHiveDomain), domain),
+		ClientURI:             "https://" + cmp.Or(cmd.String(fPdsOauthClientUri), domain),
+		DB:                    cmd.String(fDB),
+		PLCURL:                cmd.String(fPlcURL),
+		BlobBucket:            cmd.String(fBlobBucket),
+		AllowPrivateNets:      cmd.Bool(fAllowPrivateNets),
+		BuiltinApps:           cmd.StringSlice(fBuiltinApps),
+		UIDevProxy:            cmd.String(fUiDevProxy),
+		LoginHintCookieDomain: cmd.String(fLoginHintCookieDomain),
+		HostKey:               hostKey,
+		OAuthServerSecret:     oauthServerSecret,
+		OAuthClientSecret:     cmd.String(fOauthClientSecret),
+		CredentialKey:         credentialKey,
+		Google: services.OAuthApp{
+			ClientID: cmd.String(fGoogleClientID),
+			Secret:   cmd.String(fGoogleClientSecret),
+		},
+		MCPGoogle: services.OAuthApp{
+			ClientID: cmd.String(fMCPGoogleID),
+			Secret:   cmd.String(fMCPGoogleSecret),
+		},
+		MCPSlack: services.OAuthApp{
+			ClientID: cmd.String(fMCPSlackID),
+			Secret:   cmd.String(fMCPSlackSecret),
+		},
+		MCPTextOverrides: cmd.Bool(fMCPTextOverrides),
+		Decisions: services.Decisions{
+			URL:    cmd.String(fDecisionsURL),
+			APIKey: cmd.String(fDecisionsAPIKey),
+			Model:  cmd.String(fDecisionsModel),
+		},
+		Search: services.Search{
+			URL:      cmd.String(fMeilisearchURL),
+			APIKey:   cmd.String(fMeilisearchAPIKey),
+			Index:    cmd.String(fSearchIndex),
+			Embedder: embedderFromFlags(cmd),
+		},
+		Rerank: services.Rerank{
+			URL:    cmd.String(fRerankURL),
+			APIKey: cmd.String(fRerankAPIKey),
+			Model:  cmd.String(fRerankModel),
+		},
+	}, nil
+}
+
+// embedderFromFlags returns the embedder the flags describe, or nil when
+// --embedder_url is unset.
+func embedderFromFlags(cmd *cli.Command) *search.Embedder {
+	url := cmd.String(fEmbedderURL)
+	if url == "" {
+		return nil
+	}
+	return &search.Embedder{
+		URL:           url,
+		APIKey:        cmd.String(fEmbedderAPIKey),
+		Model:         cmd.String(fEmbedderModel),
+		Dimensions:    int(cmd.Int(fEmbedderDimensions)),
+		SemanticRatio: cmd.Float(fSemanticRatio),
+		MinScore:      cmd.Float(fSearchMinScore),
+	}
 }

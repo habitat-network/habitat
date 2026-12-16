@@ -1,5 +1,5 @@
 // pear's com.atproto.repo.uploadBlob rejects bodies over 5 MiB
-// (internal/pearserver/space_upload_blob.go), so Drop checks the same limit
+// (internal/pear/handlers/space/upload_blob.go), so Drop checks the same limit
 // up front instead of uploading and failing.
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 

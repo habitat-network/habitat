@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
-	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/stretchr/testify/require"
 	tc "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/urfave/cli/v3"
+
+	"github.com/habitat-network/habitat/internal/encrypt"
 )
 
 func TestStartup_Sqlite(t *testing.T) {

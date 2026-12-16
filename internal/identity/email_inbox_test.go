@@ -22,7 +22,7 @@ import (
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
-// Wired as pear wires it (see cmd/pear's setupComponents): the inbox is a real
+// Wired as pear wires it (see services.New in internal/pear/services): the inbox is a real
 // space under the real inbox policy, created in the transaction that mints.
 func TestEmailResolverMintsARealInbox(t *testing.T) {
 	ctx := t.Context()
