@@ -40,3 +40,22 @@ func (s *Store) Authorize(ctx context.Context, u Use, a Action) (ConnectionID, e
 
 // Record exposes record.
 func (s *Store) Record(ctx context.Context, e Event) { s.record(ctx, e) }
+
+// Fresh looks up the org's connection and runs fresh on it.
+func (s *Store) Fresh(
+	ctx context.Context,
+	org syntax.DID,
+	id ConnectionID,
+	force bool,
+) (Provider, Source, error) {
+	row, err := s.getRow(ctx, org, id)
+	if err != nil {
+		return nil, Source{}, err
+	}
+	return s.fresh(ctx, row, force)
+}
+
+// SaveCredential exposes saveCredential, as another instance's write.
+func (s *Store) SaveCredential(ctx context.Context, id ConnectionID, c Credential) error {
+	return s.saveCredential(s.db.WithContext(ctx), id, c)
+}

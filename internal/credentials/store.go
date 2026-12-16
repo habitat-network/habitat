@@ -10,6 +10,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
@@ -111,6 +112,12 @@ type Store struct {
 	now      func() time.Time
 	presets  map[ProviderID]IntegrationConfig
 	events   *eventBuffer
+	// margin is how long before expiry an access token is refreshed.
+	margin time.Duration
+	// leaseOwner names this Store in the refresh lease of a connection.
+	leaseOwner string
+	// refreshes collapses this process's concurrent refreshes of a connection.
+	refreshes singleflight.Group
 }
 
 type Option func(*Store)
@@ -141,15 +148,17 @@ func NewStore(
 		return nil, errors.New("credentials: NewStore needs a db, sealer, flow store and registry")
 	}
 	s := &Store{
-		db:       db,
-		sealer:   sealer,
-		flows:    flows,
-		reg:      reg,
-		consumer: neverPaused{},
-		public:   httpx.NewPublicClient(),
-		private:  httpx.NewClient(),
-		now:      time.Now,
-		events:   newEventBuffer(),
+		db:         db,
+		sealer:     sealer,
+		flows:      flows,
+		reg:        reg,
+		consumer:   neverPaused{},
+		public:     httpx.NewPublicClient(),
+		private:    httpx.NewClient(),
+		now:        time.Now,
+		events:     newEventBuffer(),
+		margin:     defaultRefreshMargin,
+		leaseOwner: uuid.NewString(),
 	}
 	for _, o := range opts {
 		o(s)
