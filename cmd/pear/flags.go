@@ -17,7 +17,6 @@ import (
 var (
 	fDebug                 = "debug"
 	fDomain                = "domain"
-	fServiceName           = "service_name"
 	fDB                    = "db"
 	fPort                  = "port"
 	fPdsCredEncryptKey     = "pds_cred_encrypt_key"
@@ -56,8 +55,6 @@ var (
 	fRerankModel           = "rerank_model"
 )
 
-var profiles []string
-
 func getFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{
@@ -65,23 +62,11 @@ func getFlags() []cli.Flag {
 			Usage:   "Enable debug mode",
 			Sources: getSources(fDebug),
 		},
-		&cli.StringSliceFlag{
-			Name:        "profile",
-			Usage:       "YAML profile files that specify flags. Can be stacked from highest precedence to lowest.",
-			TakesFile:   true,
-			Destination: &profiles,
-		},
 		&cli.StringFlag{
 			Name:     fDomain,
 			Required: true,
 			Usage:    "The publicly available domain at which the server can be found",
 			Sources:  getSources(fDomain),
-		},
-		&cli.StringFlag{
-			Name:        fServiceName,
-			Usage:       "The service name of the group host that should be looked up in users' DID doc services list",
-			DefaultText: "atgrp",
-			Sources:     getSources(fServiceName),
 		},
 		&cli.StringFlag{
 			Name:    fPort,

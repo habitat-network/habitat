@@ -65,7 +65,7 @@ func TestEventsPostgresTailMissesNothing(t *testing.T) {
 					return
 				default:
 				}
-				_, err := s.SequenceEvents(ctx)
+				_, err := s.SequencePending(ctx)
 				require.NoError(t, err)
 			}
 		})
@@ -105,7 +105,7 @@ func TestEventsPostgresTailMissesNothing(t *testing.T) {
 	}
 	close(done)
 	<-writing
-	_, err := s.SequenceEvents(ctx)
+	_, err := s.SequencePending(ctx)
 	require.NoError(t, err)
 	read()
 

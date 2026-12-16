@@ -22,7 +22,7 @@ import (
 // EventSeq is a position in the host's event log: the sequence the
 // network.habitat.space.subscribe stream is ordered and resumed by. Seqs
 // increase but are not contiguous. 0 is never assigned; a row holding it is
-// pending (see [Store.SequenceEvents]).
+// pending (see [Store.SequencePending]).
 type EventSeq int64
 
 // Event is one entry of the host's event log: a [CommitEvent] or a
@@ -98,7 +98,7 @@ const (
 // spaceEvent is one entry of the host's event log. The log is compacted by
 // its key: a record has one row, rewritten by each write to it, and a space
 // has one row for its deletion. A write leaves the row pending (Seq 0) and
-// [Store.SequenceEvents] numbers it once the write has committed.
+// [Store.SequencePending] numbers it once the write has committed.
 //
 // A commit's value is not kept here. It is the record's current value, read
 // from the table Kind names when the event is listed, which is the version
@@ -153,7 +153,7 @@ func putEvent(tx *gorm.DB, event spaceEvent) error {
 }
 
 // spaceEventSeq is the event log's counter: a single row holding the latest
-// seq [Store.SequenceEvents] assigned. Sequencing locks it, so sequencers
+// seq [Store.SequencePending] assigned. Sequencing locks it, so sequencers
 // (from any pear instance) run one at a time and their seqs commit in order.
 type spaceEventSeq struct {
 	ID  int `gorm:"primaryKey;autoIncrement:false"`
@@ -168,23 +168,15 @@ const (
 	sequenceBatchSize = 500
 )
 
-// SequenceEvents gives every committed event that has no seq yet the next
+// SequencePending gives every committed event that has no seq yet the next
 // seqs of the event log, and returns the log's head: its latest seq, or 0
 // when it is empty. Writes leave their event pending rather than taking a
 // seq themselves, so they never contend on the log; sequencing runs on its
 // own and only ever sees committed rows, which is what keeps seqs becoming
 // visible in order. Events are sequenced in the order of their revisions,
-// and those of one batch in the order it applied them.
-func (s *Store) SequenceEvents(ctx context.Context) (EventSeq, error) {
-	run, err := s.SequencePending(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return run.Head, nil
-}
-
-// SequencePending is [Store.SequenceEvents] that also reports whether the
-// run had to leave events pending because writes in flight held their rows.
+// and those of one batch in the order it applied them. It also reports
+// whether the run had to leave events pending because writes in flight held
+// their rows.
 func (s *Store) SequencePending(ctx context.Context) (run Sequenced, err error) {
 	ctx, span := tracer.Start(ctx, "spaces.SequenceEvents")
 	defer func() { telemetry.End(span, err) }()
@@ -224,7 +216,7 @@ func (s *Store) SequencePending(ctx context.Context) (run Sequenced, err error) 
 }
 
 // hasPendingEvents reports whether any committed event is waiting for a seq.
-// It takes no locks, so a SequenceEvents with nothing to do never writes.
+// It takes no locks, so a SequencePending with nothing to do never writes.
 func hasPendingEvents(db *gorm.DB) (bool, error) {
 	var kinds []string
 	if err := db.Model(&spaceEvent{}).

@@ -84,8 +84,7 @@ func newEmailFixture(t *testing.T) emailFixture {
 	h, err := hive.NewHive("example.com", "pear.example.com", db)
 	require.NoError(t, err)
 	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	emailStore, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	emailStore := emaildomain.NewStore(db)
 	org, err := atgrp.NewProvisioner(db, spacesStore, h).CreateGroup(
 		t.Context(), atgrp.CreateGroupInput{
 			Handle: "acme", About: atgrp_api.OrgAtgrpAbout{DisplayName: "acme"},
