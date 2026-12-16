@@ -1,6 +1,7 @@
 package oauthclient
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/login"
@@ -75,6 +77,29 @@ func newJWTBearerTestClient(t *testing.T) *Client {
 	return NewJWTBearerClient(client)
 }
 
+// noGroups is an [oauthserver.Groups] with no groups on it.
+type noGroups struct{}
+
+func (noGroups) IsGroup(context.Context, syntax.DID) (bool, error) { return false, nil }
+
+func (noGroups) IsMember(context.Context, syntax.DID, syntax.DID) (bool, error) {
+	return false, nil
+}
+
+func (noGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
+	return atgrp_api.OrgAtgrpAbout{}, nil
+}
+
+func (noGroups) AuthorizeGroupScopes(
+	context.Context, syntax.DID, syntax.DID, []string,
+) ([]string, error) {
+	return nil, nil
+}
+
+func (noGroups) RecordAppAccess(context.Context, syntax.DID, string, []string) error {
+	return nil
+}
+
 func setupJWTBearerTestServer(
 	t *testing.T,
 	approvedClientIDs ...string,
@@ -111,7 +136,7 @@ func setupJWTBearerTestServer(
 		noop.Meter{},
 		jwtBearerIssuer,
 		oauthserver.NewJWTBearerStore(approvedClientIDs...),
-		nil,
+		noGroups{},
 		nil,
 		nil,
 		"",
