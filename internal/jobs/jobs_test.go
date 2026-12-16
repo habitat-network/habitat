@@ -170,3 +170,39 @@ func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
 	AddWorker(other, &pingWorker{})
 	insert(other, "listened")
 }
+
+// A periodic job is inserted every interval by the queue that leads, and not
+// when the queue starts.
+func TestWithPeriodicJob(t *testing.T) {
+	gdb := testutil.NewDB(t)
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+
+	const interval = 2 * time.Second
+	worker := &pingWorker{worked: make(chan string, 10)}
+	q, err := New(gdb,
+		WithPollInterval(100*time.Millisecond),
+		WithPeriodicJob(interval, func() river.JobArgs { return pingArgs{Name: "tick"} }),
+	)
+	require.NoError(t, err)
+	AddWorker(q, worker)
+
+	start := time.Now()
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- q.Run(runCtx) }()
+	t.Cleanup(func() {
+		stop()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+
+	for range 2 {
+		select {
+		case name := <-worker.worked:
+			require.Equal(t, "tick", name)
+			require.GreaterOrEqual(t, time.Since(start), interval, "not run on start")
+		case <-time.After(30 * time.Second):
+			t.Fatal("periodic job was not worked")
+		}
+	}
+}

@@ -5,6 +5,7 @@
 package pearapp
 
 import (
+	"errors"
 	"github.com/habitat-network/habitat/internal/access"
 	"net/http"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
+	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	"github.com/habitat-network/habitat/internal/forwarding"
@@ -117,6 +119,10 @@ type App struct {
 	RemoteSync *remotesync.Syncer
 	// Jobs holds pear's durable background jobs, in its database.
 	Jobs *jobs.Queue
+	// Credentials holds third-party credentials: providers, connections,
+	// grants and their audit trail. Nothing uses it yet; the MCP and LLM
+	// gateways move onto it.
+	Credentials *credentials.Store
 	// ListenPool holds the Postgres connections that LISTEN: the job queue's,
 	// and the one SpacesStore's event log is run with. It is nil on SQLite.
 	ListenPool *pgxpool.Pool
@@ -211,8 +217,14 @@ func New(
 
 // Close releases the resources the App holds.
 func (a *App) Close() error {
+	var errs []error
+	if a.Credentials != nil {
+		// Writes the audit events it still buffers.
+		errs = append(errs, a.Credentials.Close())
+	}
 	if a.ListenPool != nil {
 		a.ListenPool.Close()
 	}
-	return a.BlobBucket.Close()
+	errs = append(errs, a.BlobBucket.Close())
+	return errors.Join(errs...)
 }

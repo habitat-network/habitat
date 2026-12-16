@@ -64,6 +64,7 @@ type config struct {
 	logger         *slog.Logger
 	tracerProvider trace.TracerProvider
 	meterProvider  metric.MeterProvider
+	periodicJobs   []*river.PeriodicJob
 }
 
 // Option configures a [Queue].
@@ -114,6 +115,21 @@ func WithMeterProvider(mp metric.MeterProvider) Option {
 	return func(c *config) { c.meterProvider = mp }
 }
 
+// WithPeriodicJob has the queue insert the job args returns every interval,
+// starting one interval after the queue starts. Only the queue elected leader
+// among those on the database inserts it, so pear instances sharing a
+// database insert it once between them. Its worker must be registered with
+// [AddWorker] before [Queue.Run].
+func WithPeriodicJob(interval time.Duration, args func() river.JobArgs) Option {
+	return func(c *config) {
+		c.periodicJobs = append(c.periodicJobs, river.NewPeriodicJob(
+			river.PeriodicInterval(interval),
+			func() (river.JobArgs, *river.InsertOpts) { return args(), nil },
+			&river.PeriodicJobOpts{RunOnStart: false},
+		))
+	}
+}
+
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 	cfg := config{logger: slog.Default()}
@@ -129,6 +145,7 @@ func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 		Logger:            cfg.logger,
 		FetchPollInterval: cfg.pollInterval,
 		Workers:           workers,
+		PeriodicJobs:      cfg.periodicJobs,
 		Middleware: []rivertype.Middleware{
 			otelriver.NewMiddleware(&otelriver.MiddlewareConfig{
 				// Links each job's work span to the span that inserted it,

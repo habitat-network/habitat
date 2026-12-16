@@ -12,6 +12,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/pearapp"
 	"github.com/stretchr/testify/require"
 	tc "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -88,20 +89,7 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	// The secret flags are base64-decoded by encrypt.ParseKey, so pass the
-	// encoded form of the 32-byte test key rather than the raw bytes.
-	key := base64.StdEncoding.EncodeToString(encrypt.TestKey)
-	signingKey, err := atcrypto.GeneratePrivateKeyK256()
-	require.NoError(t, err)
-	flags := []string{
-		"--domain=localhost",
-		"--db=" + dbDSN,
-		"--port=" + port,
-		"--pds_cred_encrypt_key=" + key,
-		"--oauth_server_secret=" + key,
-		"--oauth_client_secret=" + key,
-		"--space_signing_key=" + signingKey.Multibase(),
-	}
+	flags := append(testFlags(t, dbDSN), "--port="+port)
 
 	// Deploys run pear migrate before pear serve, which doesn't migrate.
 	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
@@ -131,6 +119,76 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 
 	cancel()
 	<-errCh
+}
+
+// testFlags returns the flags pear needs to start on dbDSN, with throwaway
+// secrets.
+func testFlags(t *testing.T, dbDSN string) []string {
+	t.Helper()
+	// The secret flags are base64-decoded by encrypt.ParseKey, so pass the
+	// encoded form of the 32-byte test key rather than the raw bytes.
+	key := base64.StdEncoding.EncodeToString(encrypt.TestKey)
+	keyset, err := encrypt.GenerateKeyset()
+	require.NoError(t, err)
+	signingKey, err := atcrypto.GeneratePrivateKeyK256()
+	require.NoError(t, err)
+	return []string{
+		"--domain=localhost",
+		"--db=" + dbDSN,
+		"--pds_cred_encrypt_key=" + key,
+		"--credential_keyset=" + base64.StdEncoding.EncodeToString(keyset),
+		"--oauth_server_secret=" + key,
+		"--oauth_client_secret=" + key,
+		"--space_signing_key=" + signingKey.Multibase(),
+	}
+}
+
+// buildComponents runs setupComponents with flags and passes the App to use.
+func buildComponents(t *testing.T, flags []string, use func(*pearapp.App)) error {
+	t.Helper()
+	cmd := &cli.Command{
+		Flags: getFlags(),
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			app, err := setupComponents(ctx, cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { require.NoError(t, app.Close()) }()
+			use(app)
+			return nil
+		},
+	}
+	return cmd.Run(t.Context(), append([]string{"pear"}, flags...))
+}
+
+func TestSetupComponentsBuildsCredentialStore(t *testing.T) {
+	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
+	require.NoError(t, buildComponents(t, testFlags(t, dsn), func(app *pearapp.App) {
+		require.NotNil(t, app.Credentials)
+	}))
+}
+
+func TestSetupComponentsInvalidCredentialKeyset(t *testing.T) {
+	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
+	for name, value := range map[string]string{
+		"not base64":     "n0t-base64-5ecret!!",
+		"not a keyset":   base64.StdEncoding.EncodeToString([]byte(`{"5ecret":"value"}`)),
+		"empty":          "",
+		"32-byte secret": base64.StdEncoding.EncodeToString(encrypt.TestKey),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The last value of a repeated flag wins.
+			flags := append(testFlags(t, dsn), "--credential_keyset="+value)
+			err := buildComponents(t, flags, func(*pearapp.App) {
+				t.Fatal("components built with an invalid keyset")
+			})
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "credential_keyset")
+			if value != "" {
+				require.NotContains(t, err.Error(), value)
+			}
+		})
+	}
 }
 
 // freePort reserves an ephemeral port and returns it, so the test server binds

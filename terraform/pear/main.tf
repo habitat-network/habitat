@@ -54,6 +54,7 @@ locals {
   secret_env = {
     HABITAT_DB                       = "habitat-pgurl"
     HABITAT_PDS_CRED_ENCRYPT_KEY     = "habitat-pds-cred-encrypt-key"
+    HABITAT_CREDENTIAL_KEYSET        = "habitat-credential-keyset"
     HABITAT_OAUTH_CLIENT_SECRET      = "habitat-oauth-client-secret"
     HABITAT_OAUTH_SERVER_SECRET      = "habitat-oauth-server-secret"
     HABITAT_GOOGLE_CLIENT_SECRET     = "habitat-google-client-secret"

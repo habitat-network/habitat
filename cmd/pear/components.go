@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"github.com/habitat-network/habitat/internal/access"
 	"log/slog"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 
@@ -15,6 +17,8 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -44,6 +48,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 
+	"github.com/riverqueue/river"
 	"github.com/urfave/cli/v3"
 	"gocloud.dev/blob"
 	"gorm.io/gorm"
@@ -116,6 +121,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	credKey, err := encrypt.ParseKey(cmd.String(fPdsCredEncryptKey))
 	if err != nil {
 		return nil, fmt.Errorf("load PDS encryption key: %w", err)
+	}
+	credentialSealer, err := parseCredentialKeyset(cmd.String(fCredentialKeyset))
+	if err != nil {
+		return nil, err
 	}
 	encryptedKV, err := keyval.NewEncrypted(kv, credKey)
 	if err != nil {
@@ -241,7 +250,19 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, fmt.Errorf("setup listen connections: %w", err)
 	}
-	jobQueue, err := jobs.New(database, jobs.WithListenPool(listenPool))
+	jobQueue, err := jobs.New(database,
+		jobs.WithListenPool(listenPool),
+		// The credential store's upkeep; its workers are registered below.
+		jobs.WithPeriodicJob(10*time.Minute, func() river.JobArgs {
+			return credentials.RefreshIdleArgs{}
+		}),
+		jobs.WithPeriodicJob(24*time.Hour, func() river.JobArgs {
+			return credentials.ReencryptArgs{}
+		}),
+		jobs.WithPeriodicJob(24*time.Hour, func() river.JobArgs {
+			return credentials.PruneEventsArgs{}
+		}),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("setup job queue: %w", err)
 	}
@@ -481,6 +502,30 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// unless a test bed's hosts are on a private network.
 	jobs.AddWorker(jobQueue, repoupdate.New(spacesStore, defaultDir, hive, outboundClient))
 
+	// The store for third-party credentials. Nothing calls it yet; the MCP
+	// and LLM gateways move onto it. Member connections need the member to
+	// still be in the org, which groups answers. Sources are public hosts,
+	// except for pear's own consumers, which use outboundClient.
+	credentialRegistry, err := credentials.NewRegistry(genericapikey.New())
+	if err != nil {
+		return nil, fmt.Errorf("setup credential providers: %w", err)
+	}
+	credentialStore, err := credentials.NewStore(
+		database,
+		credentialSealer,
+		encryptedKV,
+		credentialRegistry,
+		credentials.WithMembership(groups),
+		credentials.WithHTTPClients(httpx.NewPublicClient(), outboundClient),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("setup credential store: %w", err)
+	}
+	refreshIdle, reencrypt, pruneEvents := credentialStore.Workers()
+	jobs.AddWorker(jobQueue, refreshIdle)
+	jobs.AddWorker(jobQueue, reencrypt)
+	jobs.AddWorker(jobQueue, pruneEvents)
+
 	app := pearapp.New(
 		database,
 		domain,
@@ -530,7 +575,26 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 	app.ForwardClient = outboundClient
 	app.ListenPool = listenPool
+	app.Credentials = credentialStore
 	return app, nil
+}
+
+// parseCredentialKeyset builds the credential store's sealer from the
+// --credential_keyset value. Its errors name the flag but never carry the
+// value, which is key material.
+func parseCredentialKeyset(value string) (*encrypt.Sealer, error) {
+	keysetJSON, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return nil, fmt.Errorf("--%s is not valid base64", fCredentialKeyset)
+	}
+	sealer, err := encrypt.NewSealer(keysetJSON)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"--%s is not a Tink JSON keyset of XChaCha20-Poly1305 keys (generate one with keygen -keyset)",
+			fCredentialKeyset,
+		)
+	}
+	return sealer, nil
 }
 
 // fedSearchSnippetLength is about how many words of context each record

@@ -26,6 +26,7 @@ generate_secret() {
 }
 
 generate_secret HABITAT_PDS_CRED_ENCRYPT_KEY
+generate_secret HABITAT_CREDENTIAL_KEYSET -keyset
 generate_secret HABITAT_OAUTH_SERVER_SECRET
 generate_secret HABITAT_OAUTH_CLIENT_SECRET
 generate_secret HABITAT_SPACE_SIGNING_KEY -p256

@@ -1,12 +1,10 @@
 package main
 
 import (
-	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
@@ -15,7 +13,6 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/db"
-	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
@@ -54,19 +51,8 @@ func TestMigrateFromBeforeAccessTables(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, sqlDB.Close())
 
-	key := base64.StdEncoding.EncodeToString(encrypt.TestKey)
-	signingKey, err := atcrypto.GeneratePrivateKeyK256()
-	require.NoError(t, err)
 	cmd := &cli.Command{Flags: getFlags(), Commands: commands()}
-	require.NoError(t, cmd.Run(ctx, []string{
-		"pear", "migrate",
-		"--domain=localhost",
-		"--db=" + dsn,
-		"--pds_cred_encrypt_key=" + key,
-		"--oauth_server_secret=" + key,
-		"--oauth_client_secret=" + key,
-		"--space_signing_key=" + signingKey.Multibase(),
-	}))
+	require.NoError(t, cmd.Run(ctx, append([]string{"pear", "migrate"}, testFlags(t, dsn)...)))
 
 	d, err = db.New(dsn)
 	require.NoError(t, err)

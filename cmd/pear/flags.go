@@ -14,6 +14,7 @@ var (
 	fDB                    = "db"
 	fPort                  = "port"
 	fPdsCredEncryptKey     = "pds_cred_encrypt_key"
+	fCredentialKeyset      = "credential_keyset"
 	fSpaceSigningKey       = "space_signing_key"
 	fOauthServerSecret     = "oauth_server_secret"
 	fOauthClientSecret     = "oauth_client_secret"
@@ -87,6 +88,12 @@ func getFlags() []cli.Flag {
 			Usage:    "32-byte base64-encoded encryption key for PDS credentials. Can use cmd/keygen to generate",
 			Required: true,
 			Sources:  getSources(fPdsCredEncryptKey),
+		},
+		&cli.StringFlag{
+			Name:     fCredentialKeyset,
+			Usage:    "Base64-encoded Tink JSON keyset of XChaCha20-Poly1305 keys that seals stored third-party credentials. Generate one with `keygen -keyset`; rotate with `keygen -rotate-keyset`, after which pear re-seals stored values daily",
+			Required: true,
+			Sources:  getSources(fCredentialKeyset),
 		},
 		&cli.StringFlag{
 			Name:     fSpaceSigningKey,

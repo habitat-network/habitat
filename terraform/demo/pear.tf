@@ -28,6 +28,7 @@ locals {
 
       // Everything else is production's.
       HABITAT_PDS_CRED_ENCRYPT_KEY     = "habitat-pds-cred-encrypt-key"
+      HABITAT_CREDENTIAL_KEYSET        = "habitat-credential-keyset"
       HABITAT_OAUTH_CLIENT_SECRET      = "habitat-oauth-client-secret"
       HABITAT_OAUTH_SERVER_SECRET      = "habitat-oauth-server-secret"
       HABITAT_SPACE_SIGNING_KEY        = "habitat-space-signing-key"
