@@ -25,6 +25,7 @@ import {
 import {
   crawlStart,
   eventToWork,
+  identitiesChanged,
   MESSAGE_COLLECTION,
   referenceConnector,
   SPACE_TYPE,
@@ -111,7 +112,10 @@ async function putSettings(request: Request, env: Env, group: Did): Promise<Resp
   }
   const stub = groupStub(env, group);
   if (body.source !== undefined) await stub.setSetting("source", body.source);
-  if (body.identities !== undefined) await stub.setSetting("identities", body.identities);
+  if (body.identities !== undefined) {
+    await stub.setSetting("identities", body.identities);
+    await sendEnvelopes(queues(env), group, identitiesChanged());
+  }
   return new Response(null, { status: 204 });
 }
 
@@ -143,6 +147,13 @@ async function records(env: Env, group: Did): Promise<Response> {
   }
 }
 
+/**
+ * Whether the group connected through OAuth. Checked before anything touches
+ * the group's Durable Object, which would otherwise create storage for any
+ * DID in a URL (findings 24).
+ */
+const connected = (env: Env, group: Did) => registryStub(env).hasGroup(group);
+
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -156,7 +167,9 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (hook) {
     if (method !== "POST") return error(405, "POST only");
     const group = groupParam(hook[1]!);
-    return group ? webhook(request, env, group) : error(400, "bad group DID");
+    if (!group) return error(400, "bad group DID");
+    if (!(await connected(env, group))) return error(404, "group not connected");
+    return webhook(request, env, group);
   }
 
   const admin = path.match(/^\/admin\/groups\/([^/]+)\/(settings|sync|records)$/);
@@ -164,6 +177,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!isAdmin(request, env)) return error(401, "admin token required");
     const group = groupParam(admin[1]!);
     if (!group) return error(400, "bad group DID");
+    if (!(await connected(env, group))) return error(404, "group not connected");
     const action = `${method} ${admin[2]}`;
     if (action === "PUT settings") return putSettings(request, env, group);
     if (action === "POST sync") return sync(env, group);

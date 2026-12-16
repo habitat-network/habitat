@@ -17,6 +17,7 @@ export interface AsyncGroupState {
   setSetting(key: string, value: unknown): Promise<void>;
   remember(scope: string, key: string): Promise<void>;
   forget(scope: string, key: string): Promise<void>;
+  forgetScope(scope: string): Promise<void>;
   isKnown(scope: string, key: string): Promise<boolean>;
   beginCrawl(scope: string): Promise<string>;
   markSeen(crawlId: string, keys: string[]): Promise<void>;
@@ -109,6 +110,21 @@ export class GroupState {
 
   forget(scope: string, key: string): void {
     this.sql.exec("DELETE FROM connector_known WHERE scope = ? AND key = ?", scope, key);
+  }
+
+  /**
+   * Forgets every item of scope and drops its crawls, for a container that
+   * is gone (a deleted channel's messages). A crawl of scope still running
+   * then fails its next markSeen and finds the container gone on retry.
+   */
+  forgetScope(scope: string): void {
+    this.sql.exec("DELETE FROM connector_known WHERE scope = ?", scope);
+    this.sql.exec(
+      `DELETE FROM connector_crawl_seen
+       WHERE crawl_id IN (SELECT id FROM connector_crawls WHERE scope = ?)`,
+      scope,
+    );
+    this.sql.exec("DELETE FROM connector_crawls WHERE scope = ?", scope);
   }
 
   isKnown(scope: string, key: string): boolean {
@@ -266,6 +282,7 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     setSetting: async (key, value) => state.setSetting(key, value),
     remember: async (scope, key) => state.remember(scope, key),
     forget: async (scope, key) => state.forget(scope, key),
+    forgetScope: async (scope) => state.forgetScope(scope),
     isKnown: async (scope, key) => state.isKnown(scope, key),
     beginCrawl: async (scope) => state.beginCrawl(scope),
     markSeen: async (crawlId, keys) => state.markSeen(crawlId, keys),

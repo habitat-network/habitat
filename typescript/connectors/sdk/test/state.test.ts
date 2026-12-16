@@ -52,6 +52,23 @@ describe("known items", () => {
     state.forget("c1", "m1");
     expect(state.isKnown("c1", "m1")).toBe(false);
   });
+
+  it("forgetScope drops a scope's items and crawls, and no other scope's", () => {
+    const { state } = setup();
+    state.remember("messages:C1", "m1");
+    state.remember("messages:C1", "m2");
+    state.remember("messages:C2", "m1");
+    const crawl = state.beginCrawl("messages:C1");
+    state.markSeen(crawl, ["m3"]);
+    state.forgetScope("messages:C1");
+    expect(state.isKnown("messages:C1", "m1")).toBe(false);
+    expect(state.isKnown("messages:C1", "m3")).toBe(false);
+    expect(state.isKnown("messages:C2", "m1")).toBe(true);
+    // The crawl is gone too: it can no longer remember or delete anything.
+    expect(() => state.markSeen(crawl, ["m4"])).toThrow(/unknown crawl/);
+    expect(state.finishCrawl(crawl)).toEqual([]);
+    expect(state.isKnown("messages:C1", "m4")).toBe(false);
+  });
 });
 
 describe("crawls", () => {

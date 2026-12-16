@@ -1,8 +1,8 @@
 // The reference connector's handlers: mirror the fake chat source's channels
 // as memberspaces, its messages as records, and channel membership as
-// readers. Content work writes records and never sets readers; access work
-// sets readers and never writes records; both may create a space, always
-// empty. Every handler re-reads the source and writes what it finds, so a
+// readers. Content work writes records and never sets readers, and is the
+// only work that creates spaces (always empty); access work sets readers on
+// spaces that exist and never writes records. Every handler re-reads the source and writes what it finds, so a
 // message handled twice, or out of order, gives the same result.
 
 import type {
@@ -96,6 +96,16 @@ export function crawlStart(): Work[] {
   ];
 }
 
+/**
+ * After the identities setting changes: a full crawl, so new mappings take
+ * effect now rather than at the next periodic sync (findings 18). Both
+ * lanes: readers come from identities, and so does each record's authorDid
+ * (findings 32).
+ */
+export function identitiesChanged(): Work[] {
+  return crawlStart();
+}
+
 async function sourceFor(ctx: GroupContext, fetchFn?: FetchFn): Promise<SourceClient> {
   const settings = await ctx.state.getSetting<SourceSettings>("source");
   if (!settings) throw new Error("reference connector: the source setting is not configured");
@@ -172,6 +182,7 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
     }
     for (const gone of await ctx.state.finishCrawl(crawl)) {
       await ctx.pear.deleteSpace(channelSpace(ctx.group, gone));
+      await ctx.state.forgetScope(messagesScope(gone));
     }
   }
 
@@ -243,6 +254,7 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
     if (ch === GONE) {
       await ctx.pear.deleteSpace(channelSpace(ctx.group, body.channel));
       await ctx.state.forget(CHANNELS_SCOPE, body.channel);
+      await ctx.state.forgetScope(messagesScope(body.channel));
       return;
     }
     await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);

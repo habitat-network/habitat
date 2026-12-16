@@ -99,9 +99,13 @@ Entries are numbered in the order found and never renumbered.
     Object with a TTL.
 18. **Saving identities must trigger an access crawl.** Otherwise new
     mappings take effect only at the next periodic sync. Applies equally once
-    identity links arrive by subscription (P2).
+    identity links arrive by subscription (P2). *Fixed:* the settings route
+    enqueues `identitiesChanged()` (a full crawl, see 32).
 19. **GroupState needs `forgetScope`.** A deleted channel's message keys stay
-    in state forever.
+    in state forever. *Fixed:* `forgetScope(scope)` drops a scope's items and
+    its crawls; a crawl still running fails its next `markSeen` and, on
+    retry, finds the channel gone. The reference connector calls it on both
+    delete paths (event and crawl).
 20. **Access work must never create spaces (decision).** Under real
     concurrency an access sync could re-create a space a channel deletion had
     just removed and give it readers, and no crawl would remove it. Rule 1 in
@@ -126,7 +130,9 @@ Entries are numbered in the order found and never renumbered.
     through the same serialisation boundary.
 24. **A webhook to any DID creates Durable Object storage for it.** The
     webhook route must check the registry of connected groups before
-    touching a group's object. Open item for the SDK.
+    touching a group's object. *Fixed:* `ConnectorRegistry.hasGroup`; webhook
+    and per-group admin routes answer 404 for a group that never connected
+    (e2e step 10).
 25. **OAuth sessions sit unencrypted in Durable Object storage.** Acceptable
     for the test; a real connector seals them (the app's `seal.ts`) with a
     Worker secret.
@@ -168,3 +174,18 @@ surviving message records remain.
     types across RPC). Running handlers in Node is fast and caught the
     ordering rules, but the Worker boundary needs its own check; the e2e
     script is that check.
+
+## Follow-ups (2026-12-16, later)
+32. **Identity mappings feed content, not only readers.** Records carry
+    `authorDid`, so a new mapping must rewrite records too; an access crawl
+    alone left the mirror stale (caught by the test kit's mirror check).
+    Ruling: an identities change runs the full crawl. Cost: every record is
+    rewritten on each mapping change. Alternative for the design: keep
+    member DIDs out of records (store the source author id only) and let
+    apps join against identity-link records (P2), which makes identity
+    changes access-only.
+33. **Effect is not used in the connector packages.** The repository's other
+    TypeScript (`jetstream`, `internal`, `apps/app`, `apps/brain`) uses
+    Effect; the SDK, test kit and reference connector are plain promises.
+    Open: whether the SDK should adopt Effect before third parties build on
+    it.

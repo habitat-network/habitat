@@ -11,6 +11,7 @@ import {
   createReferenceConnector,
   crawlStart,
   eventToWork,
+  identitiesChanged,
   MESSAGE_COLLECTION,
   referenceConnector,
   SPACE_TYPE,
@@ -24,6 +25,7 @@ const ALICE: Did = "did:plc:alice";
 const BOB: Did = "did:plc:bob";
 const DAVE: Did = "did:plc:dave";
 const ERIN: Did = "did:plc:erin";
+const CAROL: Did = "did:plc:carol";
 
 let fake: FakeSource;
 let receiver: Server;
@@ -242,6 +244,34 @@ describe("full crawl", () => {
     expectMirror(h, ws.id);
     expect(h.pear.readers(space(ws.ch.ops!))).toEqual([DAVE]);
   });
+
+  it("a crawl that finds a channel gone forgets its messages", async () => {
+    const ws = await seedWorkspace();
+    const h = harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.state.isKnown(`messages:${ws.ch.secret}`, ws.msg.s1!)).toBe(true);
+    await admin("DELETE", `/${ws.id}/channels/${ws.ch.secret}`);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.state.isKnown(`messages:${ws.ch.secret}`, ws.msg.s1!)).toBe(false);
+    expectMirror(h, ws.id);
+  });
+});
+
+describe("identities", () => {
+  it("saving identities syncs readers without waiting for the periodic sync", async () => {
+    const ws = await seedWorkspace();
+    const h = harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.pear.readers(space(ws.ch.secret!))).toEqual([ALICE]);
+    h.state.setSetting("identities", { ...identities(), "carol@example.com": CAROL });
+    enqueueAll(h, identitiesChanged());
+    await h.drain();
+    expect(h.pear.readers(space(ws.ch.secret!))).toEqual([ALICE, CAROL].sort());
+    expectMirror(h, ws.id);
+  });
 });
 
 describe("events", () => {
@@ -319,6 +349,8 @@ describe("events", () => {
     enqueueAll(h, (await events(ws.id, 1)).flatMap(eventToWork));
     await h.drain();
     expect(h.pear.spaces.has(space(ws.ch.general!))).toBe(false);
+    // Findings 19: the channel's message keys go with it.
+    expect(h.state.isKnown(`messages:${ws.ch.general}`, ws.msg.g1!)).toBe(false);
     expectMirror(h, ws.id);
   });
 

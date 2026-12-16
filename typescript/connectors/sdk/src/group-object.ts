@@ -280,6 +280,9 @@ export abstract class ConnectorGroup<
   forget(scope: string, key: string): void {
     this.state.forget(scope, key);
   }
+  forgetScope(scope: string): void {
+    this.state.forgetScope(scope);
+  }
   isKnown(scope: string, key: string): boolean {
     return this.state.isKnown(scope, key);
   }
@@ -306,6 +309,7 @@ export abstract class ConnectorGroup<
       setSetting: async (key: string, value: unknown) => s.setSetting(key, value),
       remember: async (scope: string, key: string) => s.remember(scope, key),
       forget: async (scope: string, key: string) => s.forget(scope, key),
+      forgetScope: async (scope: string) => s.forgetScope(scope),
       isKnown: async (scope: string, key: string) => s.isKnown(scope, key),
       beginCrawl: async (scope: string) => s.beginCrawl(scope),
       markSeen: async (crawlId: string, keys: string[]) => s.markSeen(crawlId, keys),
@@ -387,6 +391,14 @@ export class ConnectorRegistry extends DurableObject<ConnectorEnv> {
        ON CONFLICT (did) DO NOTHING`,
       did,
       Date.now(),
+    );
+  }
+
+  hasGroup(did: string): boolean {
+    return (
+      this.ctx.storage.sql
+        .exec("SELECT 1 FROM connector_groups WHERE did = ?", did)
+        .toArray().length > 0
     );
   }
 

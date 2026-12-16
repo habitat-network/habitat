@@ -226,6 +226,18 @@ async function main() {
     await json("DELETE", `${W}/channels/${secret.id}`);
     await waitFor("space gone", async () => !spaceFor(await records(group), secret.id));
   });
+
+  await step("a group that never connected is refused before its object is touched", async () => {
+    const stranger = encodeURIComponent("did:web:stranger.habitat-e2e.dev");
+    const hook = await fetch(`${CONNECTOR}/webhook/${stranger}`, { method: "POST", body: "{}" });
+    if (hook.status !== 404) throw new Error(`webhook: expected 404, got ${hook.status}`);
+    const settings = await fetch(`${CONNECTOR}/admin/groups/${stranger}/settings`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    if (settings.status !== 404) throw new Error(`settings: expected 404, got ${settings.status}`);
+  });
 }
 
 main()

@@ -57,6 +57,9 @@ export function stubState(stub: GroupStub): AsyncGroupState {
     forget: async (scope, key) => {
       await stub.forget(scope, key);
     },
+    forgetScope: async (scope) => {
+      await stub.forgetScope(scope);
+    },
     isKnown: (scope, key) => stub.isKnown(scope, key),
     beginCrawl: (scope) => stub.beginCrawl(scope),
     markSeen: async (crawlId, keys) => {
