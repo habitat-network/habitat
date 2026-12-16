@@ -18,6 +18,7 @@ import (
 	"gocloud.dev/blob"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
@@ -105,7 +106,13 @@ type Services struct {
 
 	// Groups manages Atmosphere Groups spaces, which the generic lifecycle
 	// refuses.
-	Groups      *atgrp.Store
+	Groups *atgrp.Store
+	// Access keeps the access tables in step with every change that can
+	// alter who may reach a space, and rebuilds them on demand. It listens only
+	// once its Listen is called: pear serve and tasks call it at startup, and
+	// pear migrate after the migrations, since older Go migrations write
+	// records before the access tables exist.
+	Access      *access.Projector
 	Provisioner *atgrp.Provisioner
 	PermStore   perms.Store
 	// Enforcer decides access to every space under the space's policy.
@@ -300,7 +307,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	s.Groups = atgrp.NewStore(s.DB, s.SpacesStore)
 	s.Provisioner = atgrp.NewProvisioner(s.DB, s.SpacesStore, s.Hive)
 	s.PermStore = perms.NewStore(s.DB, s.SpacesStore, fga, s.Groups)
-	memberStore := memberspace.NewStore(s.DB)
+	memberStore := memberspace.NewStore(s.DB, s.SpaceEvents)
 	policyRegistry, enforcer, err := policies.NewHosted(
 		s.SpacesStore, memberStore, s.PermStore,
 		managedspace.NewClient(s.DefaultDir, s.Hive, httpx.NewPublicClient()),
@@ -311,6 +318,12 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		return nil, err
 	}
 	s.Enforcer = enforcer
+	// The access tables are written in the transaction of each change that
+	// can alter them, so a committed change is never seen without its grants.
+	// Each command registers its listeners once the schema is current: see
+	// Services.Access.
+	s.Access = access.NewProjector(s.SpacesStore, policyRegistry,
+		func(tx *gorm.DB) access.GroupRoles { return s.Groups.WithTx(tx) }, s.SpaceEvents)
 	s.MemberManager = manager.NewManager(
 		s.DB, s.SpacesStore, s.PermStore, memberStore,
 		memberspace.NewPublisher(s.SpacesStore, memberStore),

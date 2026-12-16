@@ -7,6 +7,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -145,6 +146,8 @@ func (noMembers) GetMember(
 	return memberspace.Member{}, false, nil
 }
 
+func (m noMembers) InTx(*gorm.DB) memberspace.Members { return m }
+
 func (noMembers) ListMembers(
 	context.Context, habitat_syntax.SpaceURI,
 ) ([]memberspace.Entry, error) {
@@ -155,7 +158,12 @@ func TestNewHostedEnforcesStoredPolicies(t *testing.T) {
 	db := pear_testutil.NewPearDB(t)
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
 	registry, enforcer, err := policies.NewHosted(
-		store, memberspace.NewStore(db), noRoles{}, managedspace.Disabled{}, groupRoles{}, host,
+		store,
+		memberspace.NewStore(db, nil),
+		noRoles{},
+		managedspace.Disabled{},
+		groupRoles{},
+		host,
 	)
 	require.NoError(t, err)
 	for _, typ := range []string{

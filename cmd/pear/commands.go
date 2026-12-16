@@ -78,6 +78,7 @@ func withServices(
 }
 
 func serve(ctx context.Context, _ *cli.Command, s *services.Services) error {
+	s.Access.Listen()
 	return server.Run(ctx, s)
 }
 
@@ -88,9 +89,12 @@ func migrate(ctx context.Context, _ *cli.Command, s *services.Services) error {
 		Relations: func(tx *gorm.DB) migrations.Relations {
 			return s.PermStore.WithTx(tx)
 		},
+		Access: s.Access,
 	}); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
+	// Only now do the access tables exist; the backfill migration filled them.
+	s.Access.Listen()
 	// Memberspaces recorded their members as relationship roles before the
 	// native member list existed; copy them over. This is repeatable, so it
 	// runs with every migration until nothing reads the roles for membership.

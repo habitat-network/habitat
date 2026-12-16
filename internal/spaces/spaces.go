@@ -168,6 +168,21 @@ func (s *Store) ListSpaces(
 	return uris, nil
 }
 
+// AllSpaces returns every space stored here, written to or not, in no
+// particular order. It is for rebuilding state derived from all of them.
+func (s *Store) AllSpaces(ctx context.Context) ([]habitat_syntax.SpaceURI, error) {
+	var rows []space
+	if err := s.db.WithContext(ctx).Select("owner", "type", "skey").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list spaces: %w", err)
+	}
+	uris := make([]habitat_syntax.SpaceURI, len(rows))
+	for i, row := range rows {
+		uris[i] = habitat_syntax.ConstructSpaceURI(row.Owner, row.Type, row.Skey)
+	}
+	return uris, nil
+}
+
 // CheckSpaceExists implements [Store].
 func (s *Store) CheckSpaceExists(
 	ctx context.Context,

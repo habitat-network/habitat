@@ -55,7 +55,7 @@ func setupReindex(t *testing.T) *reindexTest {
 	require.NoError(t, err)
 	permStore := perms.NewStore(gdb, store, fga, atgrp.NewStore(gdb, store))
 	_, enforcer, err := policies.NewHosted(
-		store, memberspace.NewStore(gdb), permStore, managedspace.Disabled{},
+		store, memberspace.NewStore(gdb, nil), permStore, managedspace.Disabled{},
 		atgrp.NewStore(gdb, store), "did:plc:host")
 	require.NoError(t, err)
 	return &reindexTest{

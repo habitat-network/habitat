@@ -23,7 +23,8 @@ type RoleChecker interface {
 
 // Deps is what the hosted policies are built over.
 type Deps struct {
-	// Spaces is where policies publish records. [managedspace]'s hooks need it.
+	// Spaces is where policies publish records, as [managedspace]'s hooks
+	// do, and where relationspace reads its relation records.
 	Spaces *spaces.Store
 	// Members is memberspace's member lists, and MemberHooks its lifecycle
 	// hooks ([memberspace.Publisher]).
@@ -42,7 +43,7 @@ func NewRegistry(d Deps) (*spacepolicy.Registry, error) {
 	registry, err := spacepolicy.NewRegistry(
 		personalspace.New(),
 		memberspace.New(d.Members, d.MemberHooks),
-		relationspace.New(d.Roles),
+		relationspace.New(d.Roles, d.Spaces),
 		managedspace.New(d.Managing, d.Spaces),
 		atgrp.New(d.Groups),
 	)

@@ -18,7 +18,7 @@ func reindexCommand() *cli.Command {
 	return &cli.Command{
 		Name:   "reindex",
 		Usage:  "Rebuild the search index with this pear's search settings and switch searches to it",
-		Action: withServices(reindex),
+		Action: withTaskServices(reindex),
 	}
 }
 
