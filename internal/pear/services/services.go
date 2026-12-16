@@ -465,11 +465,26 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		outbound,
 		cfg.Origin()+mcpgateway.OAuthCallbackPath,
 		mcpgateway.WithPresetClients(map[mcpgateway.Preset]mcpgateway.PresetClient{
-			mcpgateway.PresetGoogleDrive:    {ID: cfg.MCPGoogle.ClientID, Secret: cfg.MCPGoogle.Secret},
-			mcpgateway.PresetGoogleCloud:    {ID: cfg.MCPGoogle.ClientID, Secret: cfg.MCPGoogle.Secret},
-			mcpgateway.PresetGoogleCalendar: {ID: cfg.MCPGoogle.ClientID, Secret: cfg.MCPGoogle.Secret},
-			mcpgateway.PresetGmail:          {ID: cfg.MCPGoogle.ClientID, Secret: cfg.MCPGoogle.Secret},
-			mcpgateway.PresetSlack:          {ID: cfg.MCPSlack.ClientID, Secret: cfg.MCPSlack.Secret},
+			mcpgateway.PresetGoogleDrive: {
+				ID:     cfg.MCPGoogle.ClientID,
+				Secret: cfg.MCPGoogle.Secret,
+			},
+			mcpgateway.PresetGoogleCloud: {
+				ID:     cfg.MCPGoogle.ClientID,
+				Secret: cfg.MCPGoogle.Secret,
+			},
+			mcpgateway.PresetGoogleCalendar: {
+				ID:     cfg.MCPGoogle.ClientID,
+				Secret: cfg.MCPGoogle.Secret,
+			},
+			mcpgateway.PresetGmail: {
+				ID:     cfg.MCPGoogle.ClientID,
+				Secret: cfg.MCPGoogle.Secret,
+			},
+			mcpgateway.PresetSlack: {
+				ID:     cfg.MCPSlack.ClientID,
+				Secret: cfg.MCPSlack.Secret,
+			},
 		}),
 	)
 	if err != nil {

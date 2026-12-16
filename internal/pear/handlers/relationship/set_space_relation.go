@@ -30,7 +30,13 @@ func SetSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	caller, ok := roleHolder(s, w, r, space, habitat_syntax.SpaceRoleManager, handlers.AccountMethods...)
+	caller, ok := roleHolder(
+		s,
+		w,
+		r,
+		space,
+		habitat_syntax.SpaceRoleManager,
+		handlers.AccountMethods...)
 	if !ok {
 		return
 	}

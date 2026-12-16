@@ -23,6 +23,9 @@ exclude:
   paths:
     - \/mocks\/.*?$
     - ^cmd\/ # main.go's should be tested with integration tests, a separate pathway
+    # pear's wiring (building services, registering routes, serving) moved here
+    # from cmd/pear; TestStartup in cmd/pear runs it.
+    - ^internal/pear/(services|routes|server)/
     - .*\/server.go # Most of our servers are mostly pass throughs -- TODO, we should test them.
     - ^internal/telemetry # This is all setup, no logic
     - ^internal/utils

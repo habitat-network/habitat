@@ -62,7 +62,11 @@ func writeOpenAIError(
 // be a member of the org in the path. A group's session is refused: the
 // gateway is used by a member, in their own name. It writes the OpenAI-format
 // error and returns false otherwise.
-func authenticateLLM(s *services.Services, w http.ResponseWriter, r *http.Request) (syntax.DID, bool) {
+func authenticateLLM(
+	s *services.Services,
+	w http.ResponseWriter,
+	r *http.Request,
+) (syntax.DID, bool) {
 	ctx := r.Context()
 	org, err := syntax.ParseDID(mux.Vars(r)["org"])
 	if err != nil {

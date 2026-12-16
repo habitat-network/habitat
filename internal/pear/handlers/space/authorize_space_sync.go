@@ -92,7 +92,10 @@ func AuthorizeSpaceSync(s *services.Services, w http.ResponseWriter, r *http.Req
 }
 
 // validateNotify checks the webhook a caller asked to register.
-func validateNotify(s *services.Services, n comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify) error {
+func validateNotify(
+	s *services.Services,
+	n comatproto.ComAtprotoSpaceAuthorizeSpaceSyncNotify,
+) error {
 	if n.Token == "" || len(n.Token) > maxNotifyTokenLen {
 		return fmt.Errorf("token must be 1 to %d characters", maxNotifyTokenLen)
 	}

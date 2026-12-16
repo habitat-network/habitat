@@ -293,7 +293,10 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 	}
 	oauthServerSecret, err := encrypt.ParseKey(cmd.String(fOauthServerSecret))
 	if err != nil {
-		return services.Config{}, fmt.Errorf("parse oauth server secret for login provider: %w", err)
+		return services.Config{}, fmt.Errorf(
+			"parse oauth server secret for login provider: %w",
+			err,
+		)
 	}
 	credentialKey, err := encrypt.ParseKey(cmd.String(fPdsCredEncryptKey))
 	if err != nil {

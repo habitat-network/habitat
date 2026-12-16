@@ -23,7 +23,13 @@ func ResolveSpaces(s *services.Services, w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	caller, ok := roleHolder(s, w, r, space, habitat_syntax.SpaceRoleReader, handlers.AccountMethods...)
+	caller, ok := roleHolder(
+		s,
+		w,
+		r,
+		space,
+		habitat_syntax.SpaceRoleReader,
+		handlers.AccountMethods...)
 	if !ok {
 		return
 	}

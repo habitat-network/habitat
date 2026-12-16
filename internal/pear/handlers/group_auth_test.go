@@ -57,8 +57,8 @@ func groupHostCalls(
 // call as the member. The member's OAuth session itself is not taken.
 func TestServer_GroupHostMethodsTakeOnlyServiceAuth(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	ts := newTestServer(t, admin)
-	org := newTestGroup(t, ts, "acme", admin)
+	ts := handlers_testutil.NewServiceAuthServer(t, admin)
+	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
 
 	for name, code := range groupHostCalls(client, ts, org) {
 		require.Equal(t, http.StatusOK, code, name)
@@ -73,8 +73,8 @@ func TestServer_GroupHostMethodsTakeOnlyServiceAuth(t *testing.T) {
 // call: the group is not one of its own members and holds no role.
 func TestServer_GroupHostMethodsRefuseTheGroupItself(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
-	ts := newTestServer(t, admin)
-	org := newTestGroup(t, ts, "acme", admin)
+	ts := handlers_testutil.NewServiceAuthServer(t, admin)
+	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
 
 	asGroup := serverFor(
 		t, ts, authn.ValidatorMethodServiceAuth, authn.Service{DID: syntax.DID(org)},
@@ -88,8 +88,8 @@ func TestServer_GroupHostMethodsRefuseTheGroupItself(t *testing.T) {
 // session as the API key. A group's session is refused even when the member
 // who authorized it could use the gateway themselves.
 func TestServerLlmOpenAICompatibleAPIRefusesAGroupSession(t *testing.T) {
-	ts := newTestServer(t, admin)
-	org := newTestGroup(t, ts, "acme", admin)
+	ts := handlers_testutil.NewServiceAuthServer(t, admin)
+	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
 	models := func(ts *handlers_testutil.TestServer) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/llm/"+org+"/v1/models", http.NoBody)
 		w := httptest.NewRecorder()
