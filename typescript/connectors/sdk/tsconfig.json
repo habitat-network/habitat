@@ -1,5 +1,8 @@
 {
   "extends": "../../../tsconfig.options.json",
-  "compilerOptions": { "noEmit": true, "types": ["node", "@cloudflare/workers-types"] },
+  "compilerOptions": { "noEmit": true, "types": ["node", "@cloudflare/workers-types"],
+    // @habitat-network/habitat publishes dist/; internal/oauthClient imports it (as internal/tsconfig.json maps it).
+    "paths": { "@habitat-network/habitat": ["../../habitat/src/index.ts"] }
+  },
   "include": ["src/**/*", "test/**/*"]
 }

@@ -112,3 +112,26 @@ Entries are numbered in the order found and never renumbered.
 21. **Periodic sync runs each channel's access sync twice** (from
     `crawl.channels` and from `crawl.access`). Harmless, wasteful; the crawl
     should enqueue access only for channels it newly created.
+22. **Pear accepted the connector's loopback client and exact scope.** A
+    pushed authorization request with client id `http://localhost?scope=...`
+    and the reference connector's `space:` scope succeeded, and pear sent the
+    browser to its create-group page. Pear accepts loopback client ids only on
+    host `localhost` with redirect URIs on `127.0.0.1`, so a local connector's
+    base URL must be `http://127.0.0.1:PORT`.
+23. **Durable Object RPC drops error types.** Only an error's message
+    crosses RPC, so `err instanceof PearError` never matched in the Worker and
+    `SpaceNotFound` would have retried until dead-lettered. The in-process
+    test kit cannot see this. The SDK now tags errors in the object and
+    rebuilds `PearError` on the Worker side. The test kit should run handlers
+    through the same serialisation boundary.
+24. **A webhook to any DID creates Durable Object storage for it.** The
+    webhook route must check the registry of connected groups before
+    touching a group's object. Open item for the SDK.
+25. **OAuth sessions sit unencrypted in Durable Object storage.** Acceptable
+    for the test; a real connector seals them (the app's `seal.ts`) with a
+    Worker secret.
+26. **`internal/oauthClient` pulls in `@habitat-network/habitat`, which only
+    publishes `dist/`.** The SDK needed a tsconfig `paths` entry to its
+    source. Same root cause as finding 6.
+27. **A Worker entry may export only handlers and classes.** Exporting a
+    constant from the entry module crashed `wrangler dev` startup.
