@@ -255,9 +255,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		jobstest.Run(t, queue)
 	}
 	if ts.NotifyStore == nil {
-		notifyStore, err := notify.NewStore(ts.DB)
-		require.NoError(t, err)
-		ts.NotifyStore = notifyStore
+		ts.NotifyStore = notify.NewStore(ts.DB)
 	}
 	blobStore := spaces_testutil.NewTestBlobStore(t)
 
