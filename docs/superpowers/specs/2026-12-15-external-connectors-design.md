@@ -156,10 +156,46 @@ defaults.
 3. **Never treat a partial listing as complete.** Delete records and remove
    readers only after a listing that finished.
 4. **Unlinked accounts get nothing.** A source user with no member DID is
-   left out; re-check when identity links change.
+   left out of the space's readers, but is kept in the connector's staged
+   list so access follows as soon as a mapping arrives (next section).
 
 Readers can be stale between a change at the source and the next event or
 sync. That is true of any design.
+
+## Identities, staged readers and record shape (decided)
+
+**Where mappings come from.** When a group is onboarded, Habitat has each
+member's DID and email. That covers every source that identifies accounts
+by email: the connector reads the source's account directory (source id →
+email) and joins it to the group's mappings (email → DID). For a source
+with only its own account ids, the mapping for an account arrives later,
+whenever it is made. Mappings change rarely.
+
+**Stage readers by source id.** Each time access work computes a space's
+readers, it saves the list in the group's connector storage as source
+account ids, mapped or not. A container everyone may read is saved as one
+"all accounts" marker, not a row per account. Only mapped accounts are
+written to pear (rule 4).
+
+**Apply a mapping from the staged list.** When a mapping is added, changed
+or removed, the connector finds the spaces that account is staged in and
+sets each space's readers from its staged list and the current mappings. It
+does not re-read the source. The staged list is taken to be current as of
+the last sync or event for that space; if it is out of date, the periodic
+permission sync corrects it. This is the one kind of work that writes from
+stored state instead of from a fresh read.
+
+**Records match the source's API response.** A record's fields are the
+source's fields for that item, as close as the record format allows, with
+source account ids left as they are. Records carry no Habitat DIDs, so a
+mapping change never rewrites content. There are no shared lexicons across
+connectors; each connector's collections mirror its source.
+
+**Each connector publishes its mappings in a space.** The connector defines
+an identity space of its own type holding one record per mapped source
+account: source account id → member DID. Apps resolve an author or assignee
+in a record by reading that space. Content work writes the records; the
+space is readable by every member of the group **(call)**.
 
 ## Runtime for first-party connectors (decided)
 
@@ -178,7 +214,9 @@ documentation **(to verify)**.
   "container Y's permissions changed", "crawl page with cursor C". The
   handler re-reads the source and writes what it finds. Handling a message
   twice, or two messages out of order, gives the same result, which is what
-  at-least-once delivery requires.
+  at-least-once delivery requires. The exception is applying a mapping
+  change, which sets readers from the staged list (see above); it is still
+  idempotent.
 - **A crawl is a chain.** A page message handles one page and enqueues the
   next. Records and readers not seen are removed only by the last page
   (rule 3).
@@ -194,6 +232,8 @@ One per group per connector, with its own SQLite database:
 
 - Source credentials (encrypted), cursors, settings, the map from source
   items to records, and which items each crawl has seen.
+- The source account → member DID mappings as last received, and each
+  space's staged readers by source account id.
 - **Stale-write guard.** Two handlers can read the same container at
   different moments and the older read can land last. A handler takes a
   generation number for the container before reading the source; the object
@@ -249,9 +289,8 @@ source's permissions correctly. Pause and removal are the remedy.
 
 1. For sources without emails, may a connector propose an account link for
    the host to verify, or does the host's own link flow stay the only way?
-2. Should record lexicons for common shapes (message, document, issue) be
-   shared across connectors so search and rendering need no per-connector
-   code?
+2. Who reads a connector's identity space: every group member, or only
+   members with a mapped account?
 
 ## Phasing
 

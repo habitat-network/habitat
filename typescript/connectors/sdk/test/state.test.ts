@@ -197,3 +197,61 @@ describe("asyncGroupState", () => {
     expect(state.isKnown("c1", "x")).toBe(true);
   });
 });
+
+describe("identities and staged readers", () => {
+  const A = "did:plc:a" as const;
+  const B = "did:plc:b" as const;
+
+  it("setIdentities replaces the mapping and returns the source ids that changed", () => {
+    const { state } = setup();
+    expect(state.setIdentities({ U1: A, U2: B })).toEqual(["U1", "U2"]);
+    expect(state.identities()).toEqual({ U1: A, U2: B });
+    expect(state.setIdentities({ U1: A, U2: B })).toEqual([]);
+    // U1 removed, U2 remapped, U3 added.
+    expect(state.setIdentities({ U2: A, U3: B })).toEqual(["U1", "U2", "U3"]);
+    expect(state.identities()).toEqual({ U2: A, U3: B });
+  });
+
+  it("stagedReaders resolves the staged source ids to mapped DIDs", () => {
+    const { state } = setup();
+    expect(state.stagedReaders("C1")).toBeUndefined();
+    state.stageReaders("C1", ["U1", "U2", "U9"]);
+    expect(state.stagedReaders("C1")).toEqual([]);
+    state.setIdentities({ U1: A, U2: B, U3: A });
+    expect(state.stagedReaders("C1")).toEqual([A, B]);
+    // Staging replaces the list; an empty list is still staged.
+    state.stageReaders("C1", ["U2"]);
+    expect(state.stagedReaders("C1")).toEqual([B]);
+    state.stageReaders("C1", []);
+    expect(state.stagedReaders("C1")).toEqual([]);
+  });
+
+  it("a space staged for all resolves to every mapped DID", () => {
+    const { state } = setup();
+    state.stageReaders("C1", "all");
+    state.setIdentities({ U1: A, U2: B, U3: A });
+    expect(state.stagedReaders("C1")).toEqual([A, B]);
+    state.stageReaders("C1", ["U1"]);
+    expect(state.stagedReaders("C1")).toEqual([A]);
+  });
+
+  it("stagedSpaces finds the spaces a source id is staged in, and those staged for all", () => {
+    const { state } = setup();
+    state.stageReaders("C1", ["U1", "U2"]);
+    state.stageReaders("C2", ["U2"]);
+    state.stageReaders("C3", "all");
+    state.stageReaders("C4", []);
+    expect(state.stagedSpaces(["U1"])).toEqual(["C1", "C3"]);
+    expect(state.stagedSpaces(["U2", "U1"])).toEqual(["C1", "C2", "C3"]);
+    expect(state.stagedSpaces(["U7"])).toEqual(["C3"]);
+    expect(state.stagedSpaces([])).toEqual([]);
+  });
+
+  it("dropStaged forgets a space", () => {
+    const { state } = setup();
+    state.stageReaders("C1", ["U1"]);
+    state.dropStaged("C1");
+    expect(state.stagedReaders("C1")).toBeUndefined();
+    expect(state.stagedSpaces(["U1"])).toEqual([]);
+  });
+});

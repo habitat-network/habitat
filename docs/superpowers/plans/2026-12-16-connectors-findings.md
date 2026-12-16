@@ -189,3 +189,16 @@ surviving message records remain.
     Effect; the SDK, test kit and reference connector are plain promises.
     Open: whether the SDK should adopt Effect before third parties build on
     it.
+
+34. **Decision (owner): staged readers, source-shaped records, identity
+    space.** Supersedes the ruling in 32. Design section "Identities, staged
+    readers and record shape": readers are staged per space by source
+    account id; a mapping change sets readers from the staged list without
+    re-reading the source, and periodic permission syncs correct drift;
+    records mirror the source's API response and carry no DIDs; each
+    connector publishes source id → DID records in its own identity space.
+    **Code status:** `GroupState` has the storage for this (`setIdentities`,
+    `identities`, `stageReaders`, `stagedReaders`, `stagedSpaces`,
+    `dropStaged`, with tests). The reference connector does not use it yet:
+    it still writes `authorDid` into records, keeps `identities` as an
+    email → DID setting, and runs a full crawl when identities are saved.

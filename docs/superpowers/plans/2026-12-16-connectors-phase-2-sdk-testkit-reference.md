@@ -305,3 +305,49 @@ Playwright and passed 9/9. The compose version stays as written for CI.
 - [ ] Run `pnpm exec playwright test tests/connector-reference.spec.ts`
   against the compose test bed; record results in the findings log.
 - [ ] Commit.
+
+### Task 9: Staged readers, source-shaped records, identity space
+
+Not started. Implements the design's "Identities, staged readers and record
+shape" (findings 34). The `GroupState` storage exists.
+
+**Files:**
+- Modify: `typescript/connectors/reference/src/handlers.ts`,
+  `src/worker.ts`, `test/handlers.test.ts`
+- Modify: `typescript/connectors/testkit/src/harness.ts` (allowed readers
+  come from `state.identities()`)
+- Modify: `typescript/connectors/e2e/run.mjs`
+
+**Interfaces:**
+- Consumes: `GroupState.setIdentities(map): string[]`, `identities()`,
+  `stageReaders(space, ids | "all")`, `stagedReaders(space)`,
+  `stagedSpaces(ids)`, `dropStaged(space)`.
+- Produces: access bodies `{t: "identities.sync"}`, `{t: "channel.apply",
+  channel}`, `{t: "identities.access"}`; content body
+  `{t: "identities.publish"}`; `IDENTITY_SPACE_TYPE =
+  "network.habitat.connector.reference.identities"`, `IDENTITY_COLLECTION =
+  "network.habitat.connector.reference.identity"` (rkey = source user id,
+  value `{sourceId, did}`).
+
+- [ ] Tests first: message records equal the source's message JSON plus
+  `$type` (no `authorDid`); a user mapped after a sync becomes a reader of
+  their private channels and of public ones with no source read of
+  channels or members (assert on the fetch log); an unmapped user loses
+  access; the identity space holds exactly the mapped accounts; a deleted
+  channel's staged list is dropped.
+- [ ] `channel.access`: stage the source's member ids (`"all"` for a public
+  channel), then set readers to `stagedReaders`.
+- [ ] `identities.sync` (access): read the source's user directory, join to
+  the email → DID setting, `setIdentities`; for each space in
+  `stagedSpaces(changed)` enqueue `channel.apply`; enqueue
+  `identities.publish` and `identities.access`.
+- [ ] `channel.apply` (access): set readers to `stagedReaders`, no source
+  read; nothing if the channel is not known or nothing is staged.
+- [ ] `identities.publish` (content): create the identity space, put one
+  record per mapping, delete records for accounts no longer mapped.
+- [ ] Saving identities, `user.created` and the periodic sync enqueue
+  `identities.sync`; saving identities no longer starts a full crawl.
+- [ ] Request the identity space's scope alongside the channel scope.
+- [ ] e2e: map bob after the first sync and see him become a reader; read
+  the identity space's records.
+- [ ] Commit.

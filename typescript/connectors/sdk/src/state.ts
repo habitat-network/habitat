@@ -6,6 +6,8 @@
 // allows 100), so lists of keys go in as one JSON parameter read with
 // json_each.
 
+import type { Did } from "./pear.ts";
+
 /** A synchronous SQL executor, like a Durable Object's `sql.exec(...).toArray()`. */
 export interface Sql {
   exec<T = Record<string, unknown>>(query: string, ...params: unknown[]): T[];
@@ -24,7 +26,16 @@ export interface AsyncGroupState {
   finishCrawl(crawlId: string): Promise<string[]>;
   nextGeneration(key: string): Promise<number>;
   claimGeneration(key: string, gen: number): Promise<boolean>;
+  setIdentities(map: Record<string, Did>): Promise<string[]>;
+  identities(): Promise<Record<string, Did>>;
+  stageReaders(space: string, sourceIds: string[] | "all"): Promise<void>;
+  stagedReaders(space: string): Promise<Did[] | undefined>;
+  stagedSpaces(sourceIds: string[]): Promise<string[]>;
+  dropStaged(space: string): Promise<void>;
 }
+
+/** The staged source id that stands for every source account. */
+const ALL = "*";
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS connector_settings (
@@ -58,6 +69,23 @@ const SCHEMA = [
     issued INTEGER NOT NULL DEFAULT 0,
     claimed INTEGER NOT NULL DEFAULT 0
   )`,
+  // Source account id → member DID, as last received.
+  `CREATE TABLE IF NOT EXISTS connector_identities (
+    source_id TEXT PRIMARY KEY,
+    did TEXT NOT NULL
+  )`,
+  // Who the source last said may read each space, by source account id,
+  // mapped or not; source_id '*' is every source account.
+  `CREATE TABLE IF NOT EXISTS connector_staged_spaces (
+    space TEXT PRIMARY KEY
+  )`,
+  `CREATE TABLE IF NOT EXISTS connector_staged_readers (
+    space TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    PRIMARY KEY (space, source_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS connector_staged_by_source
+     ON connector_staged_readers (source_id)`,
   `CREATE TABLE IF NOT EXISTS connector_counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -243,6 +271,107 @@ export class GroupState {
     return true;
   }
 
+  /**
+   * Replaces the source account → member DID mapping and returns the source
+   * ids whose DID was added, removed or changed, sorted.
+   */
+  setIdentities(map: Record<string, Did>): string[] {
+    const json = JSON.stringify(map);
+    const changed = this.sql
+      .exec<{ id: string }>(
+        `SELECT i.source_id AS id FROM connector_identities i
+           WHERE NOT EXISTS (
+             SELECT 1 FROM json_each(?) j WHERE j.key = i.source_id AND j.value = i.did
+           )
+         UNION
+         SELECT j.key AS id FROM json_each(?) j
+           WHERE NOT EXISTS (
+             SELECT 1 FROM connector_identities i
+             WHERE i.source_id = j.key AND i.did = j.value
+           )
+         ORDER BY id`,
+        json,
+        json,
+      )
+      .map((r) => r.id);
+    if (changed.length === 0) return [];
+    this.sql.exec("DELETE FROM connector_identities");
+    this.sql.exec(
+      `INSERT INTO connector_identities (source_id, did)
+       SELECT key, value FROM json_each(?) WHERE true`,
+      json,
+    );
+    return changed;
+  }
+
+  identities(): Record<string, Did> {
+    const rows = this.sql.exec<{ source_id: string; did: Did }>(
+      "SELECT source_id, did FROM connector_identities ORDER BY source_id",
+    );
+    return Object.fromEntries(rows.map((r) => [r.source_id, r.did]));
+  }
+
+  /**
+   * Records who the source says may read a space, by source account id,
+   * whether or not each account is mapped yet; "all" is every source
+   * account. Replaces what was staged for the space.
+   */
+  stageReaders(space: string, sourceIds: string[] | "all"): void {
+    this.sql.exec(
+      "INSERT INTO connector_staged_spaces (space) VALUES (?) ON CONFLICT DO NOTHING",
+      space,
+    );
+    this.sql.exec("DELETE FROM connector_staged_readers WHERE space = ?", space);
+    this.sql.exec(
+      `INSERT INTO connector_staged_readers (space, source_id)
+       SELECT ?, value FROM json_each(?) WHERE true
+       ON CONFLICT (space, source_id) DO NOTHING`,
+      space,
+      JSON.stringify(sourceIds === "all" ? [ALL] : sourceIds),
+    );
+  }
+
+  /**
+   * The member DIDs of the accounts staged for a space, sorted; an account
+   * with no mapping gives none. Undefined when nothing was ever staged.
+   */
+  stagedReaders(space: string): Did[] | undefined {
+    const staged = this.sql.exec(
+      "SELECT 1 FROM connector_staged_spaces WHERE space = ?",
+      space,
+    );
+    if (staged.length === 0) return undefined;
+    return this.sql
+      .exec<{ did: Did }>(
+        `SELECT DISTINCT i.did FROM connector_identities i
+         WHERE EXISTS (
+           SELECT 1 FROM connector_staged_readers s
+           WHERE s.space = ? AND (s.source_id = i.source_id OR s.source_id = '${ALL}')
+         )
+         ORDER BY i.did`,
+        space,
+      )
+      .map((r) => r.did);
+  }
+
+  /** The spaces any of these source ids is staged in, sorted; includes spaces staged for all. */
+  stagedSpaces(sourceIds: string[]): string[] {
+    if (sourceIds.length === 0) return [];
+    return this.sql
+      .exec<{ space: string }>(
+        `SELECT DISTINCT space FROM connector_staged_readers
+         WHERE source_id = '${ALL}' OR source_id IN (SELECT value FROM json_each(?))
+         ORDER BY space`,
+        JSON.stringify(sourceIds),
+      )
+      .map((r) => r.space);
+  }
+
+  dropStaged(space: string): void {
+    this.sql.exec("DELETE FROM connector_staged_readers WHERE space = ?", space);
+    this.sql.exec("DELETE FROM connector_staged_spaces WHERE space = ?", space);
+  }
+
   private crawl(id: string): CrawlRow | undefined {
     return this.sql.exec<CrawlRow>(
       "SELECT id, scope, started_at, start_seq, superseded FROM connector_crawls WHERE id = ?",
@@ -289,5 +418,11 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     finishCrawl: async (crawlId) => state.finishCrawl(crawlId),
     nextGeneration: async (key) => state.nextGeneration(key),
     claimGeneration: async (key, gen) => state.claimGeneration(key, gen),
+    setIdentities: async (map) => state.setIdentities(map),
+    identities: async () => state.identities(),
+    stageReaders: async (space, ids) => state.stageReaders(space, ids),
+    stagedReaders: async (space) => state.stagedReaders(space),
+    stagedSpaces: async (ids) => state.stagedSpaces(ids),
+    dropStaged: async (space) => state.dropStaged(space),
   };
 }

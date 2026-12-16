@@ -68,6 +68,16 @@ export function stubState(stub: GroupStub): AsyncGroupState {
     finishCrawl: (crawlId) => stub.finishCrawl(crawlId),
     nextGeneration: (key) => stub.nextGeneration(key),
     claimGeneration: (key, gen) => stub.claimGeneration(key, gen),
+    setIdentities: (map) => stub.setIdentities(map),
+    identities: () => stub.identities(),
+    stageReaders: async (space, ids) => {
+      await stub.stageReaders(space, ids);
+    },
+    stagedReaders: async (space) => (await stub.stagedReaders(space)) ?? undefined,
+    stagedSpaces: (ids) => stub.stagedSpaces(ids),
+    dropStaged: async (space) => {
+      await stub.dropStaged(space);
+    },
   };
 }
 

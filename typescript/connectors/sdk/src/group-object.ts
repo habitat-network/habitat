@@ -301,6 +301,25 @@ export abstract class ConnectorGroup<
   claimGeneration(key: string, gen: number): boolean {
     return this.state.claimGeneration(key, gen);
   }
+  setIdentities(map: Record<string, Did>): string[] {
+    return this.state.setIdentities(map);
+  }
+  identities(): Record<string, Did> {
+    return this.state.identities();
+  }
+  stageReaders(space: string, sourceIds: string[] | "all"): void {
+    this.state.stageReaders(space, sourceIds);
+  }
+  /** Null, not undefined, when nothing was staged: RPC-friendly. */
+  stagedReaders(space: string): Did[] | null {
+    return this.state.stagedReaders(space) ?? null;
+  }
+  stagedSpaces(sourceIds: string[]): string[] {
+    return this.state.stagedSpaces(sourceIds);
+  }
+  dropStaged(space: string): void {
+    this.state.dropStaged(space);
+  }
 
   private asyncState() {
     const s = this.state;
@@ -316,6 +335,12 @@ export abstract class ConnectorGroup<
       finishCrawl: async (crawlId: string) => s.finishCrawl(crawlId),
       nextGeneration: async (key: string) => s.nextGeneration(key),
       claimGeneration: async (key: string, gen: number) => s.claimGeneration(key, gen),
+      setIdentities: async (map: Record<string, Did>) => s.setIdentities(map),
+      identities: async () => s.identities(),
+      stageReaders: async (space: string, ids: string[] | "all") => s.stageReaders(space, ids),
+      stagedReaders: async (space: string) => s.stagedReaders(space),
+      stagedSpaces: async (ids: string[]) => s.stagedSpaces(ids),
+      dropStaged: async (space: string) => s.dropStaged(space),
     };
   }
 
