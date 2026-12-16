@@ -78,7 +78,7 @@ All settings are environment variables in your `.env` file. Each corresponds to 
 | `HABITAT_DEBUG` | no | `false` | Enable verbose request logging |
 | `PEAR_TAG` | no | the release version | Image tag to run (see [Updates](#updates)) |
 | `HABITAT_PDS_CRED_ENCRYPT_KEY` | auto-generated | — | 32-byte base64 encryption key for stored PDS credentials |
-| `HABITAT_CREDENTIAL_KEYSET` | auto-generated | — | Base64 Tink keyset that encrypts stored third-party credentials. Rotate with `go run ./cmd/keygen -rotate-keyset <current>`; pear re-encrypts stored values with the new key daily |
+| `HABITAT_CREDENTIAL_KEYSET` | auto-generated | — | Base64 Tink keyset that encrypts stored third-party credentials. Rotate with `go run ./cmd/keygen -rotate-keyset <current>`, which adds a key and makes it primary in one step: deploy the rotated keyset to every pear instance before relying on the new key, since an instance still on the old keyset cannot open what the new key seals. Pear re-encrypts stored values with the new key daily; keep the old key in the keyset until that has run |
 | `HABITAT_OAUTH_SERVER_SECRET` | auto-generated | — | 32-byte base64 secret for the OAuth server |
 | `HABITAT_OAUTH_CLIENT_SECRET` | auto-generated | — | 32-byte base64 secret for the OAuth client |
 | `HABITAT_SPACE_SIGNING_KEY` | auto-generated | — | Multibase-encoded P-256 private key this server signs space commits with; published in its DID document |

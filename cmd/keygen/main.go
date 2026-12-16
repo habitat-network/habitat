@@ -21,11 +21,15 @@ func main() {
 	)
 	// -keyset emits a base64 Tink keyset (credential_keyset).
 	// -rotate-keyset <base64> emits that keyset with a new primary key added.
+	// The new key is primary at once, so the rotated keyset must reach every
+	// pear instance before any relies on it: an instance on the old keyset
+	// cannot open what the new key seals.
 	newKeyset := flag.Bool("keyset", false, "generate a base64 Tink keyset (credential_keyset)")
 	rotate := flag.String(
 		"rotate-keyset",
 		"",
-		"add a new primary key to the given base64 Tink keyset and print it",
+		"add a new primary key to the given base64 Tink keyset and print it; "+
+			"deploy the result to every pear instance before relying on the new key",
 	)
 	flag.Parse()
 
