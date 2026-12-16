@@ -42,8 +42,7 @@ func TestEmailResolverMintsARealInbox(t *testing.T) {
 	lifecycle := spacepolicy.NewLifecycle(db, store, registry, perms.SpaceCleanup(permStore))
 	h, err := hive.NewHive("example.com", "pear.example.com", db)
 	require.NoError(t, err)
-	emailStore, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	emailStore := emaildomain.NewStore(db)
 	resolver := NewEmailResolver(db, emailStore, h)
 	resolver.Spaces = func(tx *gorm.DB) SpaceCreator { return lifecycle.WithTx(tx) }
 

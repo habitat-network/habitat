@@ -66,8 +66,7 @@ func newEmailOrg(t *testing.T) (*emaildomain.Store, *atgrp.Store, syntax.DID) {
 		},
 	)
 	require.NoError(t, err)
-	emailStore, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	emailStore := emaildomain.NewStore(db)
 	require.NoError(t, emailStore.CreateDomainMapping(
 		t.Context(), "acme.com", orgDID, emaildomain.LoginMethodGoogle,
 	))
@@ -215,15 +214,14 @@ func TestLoginRouterPersonalEmail(t *testing.T) {
 
 func TestLoginRouterEmailStoreError(t *testing.T) {
 	// A database without the email tables makes GetLoginMethod fail.
-	brokenStore, err := emaildomain.NewStore(db_testutil.NewDB(t))
-	require.NoError(t, err)
+	brokenStore := emaildomain.NewStore(db_testutil.NewDB(t))
 
 	router := &login.Router{
 		Pds:        &stubProvider{},
 		Google:     &stubProvider{},
 		EmailStore: brokenStore,
 	}
-	_, _, _, err = router.Authorize(t.Context(), syntax.DID("did:web:alice.example.com"))
+	_, _, _, err := router.Authorize(t.Context(), syntax.DID("did:web:alice.example.com"))
 	require.ErrorContains(t, err, "get email login method")
 	err = router.Exchange(t.Context(), syntax.DID("did:web:alice.example.com"), url.Values{}, "")
 	require.ErrorContains(t, err, "get email login method")
