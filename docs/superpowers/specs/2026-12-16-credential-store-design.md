@@ -219,13 +219,19 @@ type Disconnecter interface { // revoke at the source
 - Providers live in `internal/credentials/providers/<name>/` and are
   registered in `cmd/pear/components.go`.
 - Because a provider handles secrets, it runs inside pear. A connector
-  running outside pear cannot bring its own auth code. Two generic providers
-  are configurable by an org admin without a pear change: `generic-oauth2`
-  (admin supplies URLs, client and API host) and `generic-api-key` (admin
-  supplies host and header). Their host is fixed when the connection is
-  created, and changing it requires supplying the credential again, as
-  `llm_connections` does today. A third-party connector whose source fits
-  neither needs a provider contributed to pear. **(call)**
+  running outside pear cannot bring its own auth code.
+- Two providers are configurable by an org admin without a pear change:
+  `mcp` (built on `MCPOAuth`; the admin supplies the MCP server URL and the
+  endpoints are discovered, as today) and `generic-api-key` (the admin
+  supplies the host, the header name and the value format, like Nango's
+  `private-api-generic`). The host is fixed when the connection is created,
+  and changing it requires supplying the credential again, as
+  `llm_connections` does today.
+- There is no admin-configurable plain OAuth 2 provider. Nango has none
+  either: an admin-typed token URL lets pear be pointed at an arbitrary host
+  with a client secret, and real sources deviate too often for one to work
+  reliably. A new plain-OAuth source is a small Go provider built on the
+  `OAuth2` helper, contributed to pear.
 
 ### Who may do what
 
