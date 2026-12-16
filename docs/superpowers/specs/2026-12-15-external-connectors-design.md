@@ -79,6 +79,9 @@ The connector never writes group roles or memberships.
 
 ### P1. Group-owned memberspace and relationspace through the API
 
+**Memberspace works on main (verified end to end 2026-12-16).** What remains
+is relationspace, and a decision on whether non-members may be readers.
+
 `CreateSpaceAs` accepts only the group policy today. It must accept
 memberspace and relationspace policies for a group-owned space, and
 `putMembers` and the relationship endpoints must accept a group account
@@ -119,7 +122,11 @@ event and it can re-check accounts it had left out.
   spaces (now static) or delete every space of the connector's types as a
   background job.
 
-### P4. Volume
+### P4. Volume and write ergonomics
+
+- A put (create-or-update) write in `applyWrites`, and a declared batch
+  limit; connectors write "what they find" and today pay N+2 calls for a
+  mixed batch.
 
 As connectors need it: `listSpaces` filtered by type and paged; write-rate
 and size quotas per session; whatever breaks at 100,000 spaces in one
@@ -141,8 +148,10 @@ group; short-lived read credentials for space types marked sensitive.
 Pear cannot enforce these. They go in a connector guide and are the SDK's
 defaults.
 
-1. **Create empty, then grant.** Content work creates a space with a policy
-   that grants nobody. Only access work sets readers.
+1. **Create empty, then grant.** Only content work creates spaces, with a
+   policy that grants nobody. Only access work sets readers, and access work
+   for a space that does not exist yet does nothing (the content work that
+   creates it enqueues the access sync).
 2. **Keep the last known readers when a sync fails.**
 3. **Never treat a partial listing as complete.** Delete records and remove
    readers only after a listing that finished.

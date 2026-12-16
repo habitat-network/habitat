@@ -37,7 +37,8 @@ Postgres and SQLite test stores, `internal/pearserver` testutil.
    (Task 1, `TestGroupSessionPutMembersNeedsAdminManage`).
 2. A group session adds a member DID that is not a group member to a
    memberspace → refused (`InvalidRequest`), since readers must be members
-   (Task 1, `TestGroupSessionPutMembersRejectsNonMember`). **(call)**
+   (Task 1, `TestGroupSessionPutMembersRejectsNonMember`). **(call)** Today
+   pear accepts it (findings 29).
 3. A space type the session's scope does not name → `createSpace` refused
    even though the admin could create it (Task 1,
    `TestGroupSessionCreateMemberspaceNeedsScope`).
@@ -62,7 +63,11 @@ Postgres and SQLite test stores, `internal/pearserver` testutil.
 - Tests next to each file, plus `internal/pearserver/group_connector_test.go`
   (new) holding the end-to-end XRPC scenario.
 
-### Task 1: Group sessions own memberspaces (verify, then fix)
+### Task 1: Group sessions own memberspaces (verified 2026-12-16: works on main)
+
+The reference connector e2e exercised every call below with a group session
+and no pear change (findings 28). What remains is the Go scenario test as a
+regression guard, and the owner's call on non-member readers (findings 29).
 
 **Files:** Test: `internal/pearserver/group_connector_test.go`; Modify (only
 if a test fails): `space_create_space.go`, `memberspace_members.go`,

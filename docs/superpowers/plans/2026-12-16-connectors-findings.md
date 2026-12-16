@@ -135,3 +135,36 @@ Entries are numbered in the order found and never renumbered.
     source. Same root cause as finding 6.
 27. **A Worker entry may export only handlers and classes.** Exporting a
     constant from the entry module crashed `wrangler dev` startup.
+
+## End-to-end result (2026-12-16)
+
+`typescript/connectors/e2e/run.mjs` against pear (pear-only test bed,
+`testbed.sh`): 9/9 steps passed, twice, on fresh databases (13 s per run).
+An admin created a group and connected the connector through pear's
+create-group and consent pages; a full sync, then message create, edit and
+delete, a member added to a private channel, a channel made private and a
+channel deleted all showed up in pear. Checked independently in pear's
+SQLite after run 1: the remaining channel space is a memberspace whose only
+reader is the admin, the deleted channel is in `deleted_spaces`, and only the
+surviving message records remain.
+
+28. **P1 needs no pear change for memberspaces (confirms 3).** A group
+    session created memberspaces of the connector's type, wrote records,
+    and changed readers with `putMembers`/`removeMembers` as the space's
+    authority, on main as it is. The design's P1 shrinks to relationspaces.
+29. **Pear accepts readers who are not group members.** `did:web:bob.test`
+    (not a member) became a reader of a memberspace. Phase 1's Review Focus 2
+    assumed this would be refused. Owner call: should a group-owned
+    memberspace accept only members as readers? With source mirroring, an
+    identity link implies membership, so refusing non-members costs the
+    connector nothing.
+30. **Pear writes a `userRelation` record into a memberspace.** A
+    `network.habitat.relationship.userRelation` record appeared in the
+    channel space next to the message records, so `listRecords` across all
+    collections in a connector's space returns pear's own records too. A
+    connector must list by its own collection. Worth checking whether this is
+    the access-tables migration's intent.
+31. **The test kit passed things the live run would have failed** (23: error
+    types across RPC). Running handlers in Node is fast and caught the
+    ordering rules, but the Worker boundary needs its own check; the e2e
+    script is that check.

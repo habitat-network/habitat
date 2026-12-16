@@ -281,7 +281,13 @@ the message collection, all record actions and
   with a bad signature gets 401 (Review Focus 4); `/admin/.../sync` enqueues.
 - [ ] Commit.
 
-### Task 8: End to end in the compose test bed
+### Task 8: End to end against pear
+
+**Done differently (findings 10):** no compose services. `typescript/connectors/e2e/testbed.sh`
+runs pear on SQLite behind a TLS front; `run.mjs` runs the scenario below with
+Playwright and passed 9/9. The compose version stays as written for CI.
+
+#### Original task (compose test bed)
 
 **Files:** `e2e/compose.yaml`, `e2e/Caddyfile`, `e2e/connector.Dockerfile`,
 `e2e/tests/connector-reference.spec.ts`.
