@@ -1,0 +1,276 @@
+// GroupState: a connector's per-group state in SQLite. The schema is the
+// group Durable Object's (`ctx.storage.sql`); tests run it on node:sqlite.
+//
+// Only plain statements are used: no BEGIN/COMMIT (a Durable Object refuses
+// them) and at most a few bound parameters per statement (a Durable Object
+// allows 100), so lists of keys go in as one JSON parameter read with
+// json_each.
+
+/** A synchronous SQL executor, like a Durable Object's `sql.exec(...).toArray()`. */
+export interface Sql {
+  exec<T = Record<string, unknown>>(query: string, ...params: unknown[]): T[];
+}
+
+/** GroupState's methods as seen across Durable Object RPC. */
+export interface AsyncGroupState {
+  getSetting<T>(key: string): Promise<T | undefined>;
+  setSetting(key: string, value: unknown): Promise<void>;
+  remember(scope: string, key: string): Promise<void>;
+  forget(scope: string, key: string): Promise<void>;
+  isKnown(scope: string, key: string): Promise<boolean>;
+  beginCrawl(scope: string): Promise<string>;
+  markSeen(crawlId: string, keys: string[]): Promise<void>;
+  finishCrawl(crawlId: string): Promise<string[]>;
+  nextGeneration(key: string): Promise<number>;
+  claimGeneration(key: string, gen: number): Promise<boolean>;
+}
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS connector_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+  // seq orders every remember against crawl starts; updated_at is the
+  // wall-clock time, for people.
+  `CREATE TABLE IF NOT EXISTS connector_known (
+    scope TEXT NOT NULL,
+    key TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (scope, key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS connector_crawls (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    start_seq INTEGER NOT NULL,
+    superseded INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS connector_crawls_scope ON connector_crawls (scope)`,
+  `CREATE TABLE IF NOT EXISTS connector_crawl_seen (
+    crawl_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    PRIMARY KEY (crawl_id, key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS connector_generations (
+    key TEXT PRIMARY KEY,
+    issued INTEGER NOT NULL DEFAULT 0,
+    claimed INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS connector_counters (
+    name TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+  )`,
+];
+
+interface CrawlRow {
+  id: string;
+  scope: string;
+  started_at: number;
+  start_seq: number;
+  superseded: number;
+}
+
+export class GroupState {
+  private readonly sql: Sql;
+  private readonly now: () => number;
+
+  constructor(sql: Sql, now: () => number = Date.now) {
+    this.sql = sql;
+    this.now = now;
+    for (const stmt of SCHEMA) this.sql.exec(stmt);
+  }
+
+  getSetting<T>(key: string): T | undefined {
+    const rows = this.sql.exec<{ value: string }>(
+      "SELECT value FROM connector_settings WHERE key = ?",
+      key,
+    );
+    return rows.length ? (JSON.parse(rows[0]!.value) as T) : undefined;
+  }
+
+  setSetting(key: string, value: unknown): void {
+    if (value === undefined) {
+      this.sql.exec("DELETE FROM connector_settings WHERE key = ?", key);
+      return;
+    }
+    this.sql.exec(
+      `INSERT INTO connector_settings (key, value) VALUES (?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      key,
+      JSON.stringify(value),
+    );
+  }
+
+  /** Records a known item, as of now. */
+  remember(scope: string, key: string): void {
+    this.rememberAll(scope, [key]);
+  }
+
+  forget(scope: string, key: string): void {
+    this.sql.exec("DELETE FROM connector_known WHERE scope = ? AND key = ?", scope, key);
+  }
+
+  isKnown(scope: string, key: string): boolean {
+    return (
+      this.sql.exec("SELECT 1 FROM connector_known WHERE scope = ? AND key = ?", scope, key)
+        .length > 0
+    );
+  }
+
+  /** Starts a crawl of scope, superseding any crawl of scope in progress. */
+  beginCrawl(scope: string): string {
+    const older = this.sql.exec<{ id: string }>(
+      "SELECT id FROM connector_crawls WHERE scope = ? AND superseded = 0",
+      scope,
+    );
+    for (const { id } of older) {
+      this.sql.exec("UPDATE connector_crawls SET superseded = 1 WHERE id = ?", id);
+      this.sql.exec("DELETE FROM connector_crawl_seen WHERE crawl_id = ?", id);
+    }
+    const id = crypto.randomUUID();
+    this.sql.exec(
+      `INSERT INTO connector_crawls (id, scope, started_at, start_seq) VALUES (?, ?, ?, ?)`,
+      id,
+      scope,
+      this.now(),
+      this.bumpSeq(),
+    );
+    return id;
+  }
+
+  /** Records keys the crawl saw, and remembers them. */
+  markSeen(crawlId: string, keys: string[]): void {
+    const crawl = this.crawl(crawlId);
+    if (!crawl) throw new Error(`unknown crawl ${crawlId}`);
+    if (keys.length === 0) return;
+    // A superseded crawl still saw that the items exist; it just no longer
+    // decides what is gone.
+    this.rememberAll(crawl.scope, keys);
+    if (crawl.superseded) return;
+    this.sql.exec(
+      `INSERT INTO connector_crawl_seen (crawl_id, key)
+       SELECT ?, value FROM json_each(?) WHERE true
+       ON CONFLICT (crawl_id, key) DO NOTHING`,
+      crawlId,
+      JSON.stringify(keys),
+    );
+  }
+
+  /**
+   * Ends the crawl and returns, after forgetting them, the items of its
+   * scope that it did not see and that were last remembered before it
+   * began. A superseded or unknown crawl returns [] and forgets nothing.
+   */
+  finishCrawl(crawlId: string): string[] {
+    const crawl = this.crawl(crawlId);
+    if (!crawl) return [];
+    if (crawl.superseded) {
+      this.sql.exec("DELETE FROM connector_crawls WHERE id = ?", crawlId);
+      return [];
+    }
+    const gone = this.sql
+      .exec<{ key: string }>(
+        `SELECT k.key FROM connector_known k
+         WHERE k.scope = ? AND k.seq < ?
+           AND NOT EXISTS (
+             SELECT 1 FROM connector_crawl_seen s WHERE s.crawl_id = ? AND s.key = k.key
+           )
+         ORDER BY k.key`,
+        crawl.scope,
+        crawl.start_seq,
+        crawlId,
+      )
+      .map((r) => r.key);
+    if (gone.length) {
+      this.sql.exec(
+        `DELETE FROM connector_known
+         WHERE scope = ? AND key IN (SELECT value FROM json_each(?))`,
+        crawl.scope,
+        JSON.stringify(gone),
+      );
+    }
+    this.sql.exec("DELETE FROM connector_crawl_seen WHERE crawl_id = ?", crawlId);
+    this.sql.exec("DELETE FROM connector_crawls WHERE id = ?", crawlId);
+    return gone;
+  }
+
+  /** Issues the next generation number for key, starting at 1. */
+  nextGeneration(key: string): number {
+    this.sql.exec(
+      `INSERT INTO connector_generations (key, issued) VALUES (?, 1)
+       ON CONFLICT (key) DO UPDATE SET issued = issued + 1`,
+      key,
+    );
+    return this.sql.exec<{ issued: number }>(
+      "SELECT issued FROM connector_generations WHERE key = ?",
+      key,
+    )[0]!.issued;
+  }
+
+  /**
+   * Claims gen for key: true if no generation as new or newer was claimed,
+   * so each generation's result is applied at most once and never after a
+   * newer one's.
+   */
+  claimGeneration(key: string, gen: number): boolean {
+    const rows = this.sql.exec<{ issued: number; claimed: number }>(
+      "SELECT issued, claimed FROM connector_generations WHERE key = ?",
+      key,
+    );
+    const row = rows[0];
+    if (!row || gen > row.issued) {
+      throw new RangeError(`generation ${gen} of ${key} was never issued`);
+    }
+    if (gen <= row.claimed) return false;
+    this.sql.exec("UPDATE connector_generations SET claimed = ? WHERE key = ?", gen, key);
+    return true;
+  }
+
+  private crawl(id: string): CrawlRow | undefined {
+    return this.sql.exec<CrawlRow>(
+      "SELECT id, scope, started_at, start_seq, superseded FROM connector_crawls WHERE id = ?",
+      id,
+    )[0];
+  }
+
+  private rememberAll(scope: string, keys: string[]): void {
+    this.sql.exec(
+      `INSERT INTO connector_known (scope, key, updated_at, seq)
+       SELECT ?, value, ?, ? FROM json_each(?) WHERE true
+       ON CONFLICT (scope, key) DO UPDATE
+         SET updated_at = excluded.updated_at, seq = excluded.seq`,
+      scope,
+      this.now(),
+      this.bumpSeq(),
+      JSON.stringify(keys),
+    );
+  }
+
+  /** A logical clock: strictly increasing, unlike wall time in a Worker. */
+  private bumpSeq(): number {
+    this.sql.exec(
+      `INSERT INTO connector_counters (name, value) VALUES ('seq', 1)
+       ON CONFLICT (name) DO UPDATE SET value = value + 1`,
+    );
+    return this.sql.exec<{ value: number }>(
+      "SELECT value FROM connector_counters WHERE name = 'seq'",
+    )[0]!.value;
+  }
+}
+
+/** Wraps a GroupState as an AsyncGroupState (tests, and in-process use). */
+export function asyncGroupState(state: GroupState): AsyncGroupState {
+  return {
+    getSetting: async <T>(key: string) => state.getSetting<T>(key),
+    setSetting: async (key, value) => state.setSetting(key, value),
+    remember: async (scope, key) => state.remember(scope, key),
+    forget: async (scope, key) => state.forget(scope, key),
+    isKnown: async (scope, key) => state.isKnown(scope, key),
+    beginCrawl: async (scope) => state.beginCrawl(scope),
+    markSeen: async (crawlId, keys) => state.markSeen(crawlId, keys),
+    finishCrawl: async (crawlId) => state.finishCrawl(crawlId),
+    nextGeneration: async (key) => state.nextGeneration(key),
+    claimGeneration: async (key, gen) => state.claimGeneration(key, gen),
+  };
+}

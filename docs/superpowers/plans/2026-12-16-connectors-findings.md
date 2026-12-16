@@ -65,3 +65,19 @@ Entries are numbered in the order found and never renumbered.
     Habitat app and jetstream-spaces are not needed. Plan Task 8 changes
     accordingly: a script under `typescript/connectors/e2e/`, not new compose
     services.
+11. **`applyWrites` has no upsert.** It takes create, update and delete only.
+    A connector re-reads the source and writes "what it finds", so it needs
+    put semantics. The SDK tries creates, falls back to updates on
+    `RecordAlreadyExists`, then to one `putRecord` per record; a mixed batch
+    costs up to N+2 calls. Pear should accept a put (create-or-update) write
+    in `applyWrites`; small change, large saving for connectors.
+12. **Pear sets no `applyWrites` batch limit.** The SDK uses 200 (atproto's
+    `repo.applyWrites` cap, from memory, unverified). Pear should declare and
+    enforce a limit so clients can size batches.
+13. **The space's authority is in its own member list.** `removeMembers`
+    refuses a whole batch that names the authority, so `setMembers` must skip
+    the group DID when diffing. Any client that mirrors a reader list hits
+    this.
+14. **Clock in workerd does not advance without I/O.** Crawl bookkeeping
+    cannot order "remembered after the crawl began" by `Date.now()`; the SDK
+    uses a sequence counter in SQLite instead.

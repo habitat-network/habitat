@@ -1,0 +1,182 @@
+import { DatabaseSync } from "node:sqlite";
+
+import { describe, expect, it } from "vitest";
+
+import { asyncGroupState, GroupState, type Sql } from "../src/state.ts";
+
+function memorySql(): Sql {
+  const db = new DatabaseSync(":memory:");
+  return {
+    exec<T>(query: string, ...params: unknown[]): T[] {
+      const stmt = db.prepare(query);
+      // Statements that return no rows (DDL, writes) are run, not iterated.
+      if (stmt.columns().length === 0) {
+        stmt.run(...(params as never[]));
+        return [];
+      }
+      return stmt.all(...(params as never[])) as T[];
+    },
+  };
+}
+
+function setup() {
+  let t = 1_000;
+  const sql = memorySql();
+  const state = new GroupState(sql, () => t);
+  return { sql, state, tick: (ms = 1) => (t += ms) };
+}
+
+describe("settings", () => {
+  it("round-trips JSON values", () => {
+    const { state } = setup();
+    expect(state.getSetting("x")).toBeUndefined();
+    state.setSetting("x", { a: [1, 2] });
+    expect(state.getSetting("x")).toEqual({ a: [1, 2] });
+    state.setSetting("x", 3);
+    expect(state.getSetting<number>("x")).toBe(3);
+  });
+
+  it("schema creation is idempotent", () => {
+    const { sql, state } = setup();
+    state.setSetting("x", 1);
+    expect(new GroupState(sql).getSetting("x")).toBe(1);
+  });
+});
+
+describe("known items", () => {
+  it("remember, isKnown, forget", () => {
+    const { state } = setup();
+    state.remember("c1", "m1");
+    expect(state.isKnown("c1", "m1")).toBe(true);
+    expect(state.isKnown("c2", "m1")).toBe(false);
+    state.forget("c1", "m1");
+    expect(state.isKnown("c1", "m1")).toBe(false);
+  });
+});
+
+describe("crawls", () => {
+  it("finishCrawl returns known items the crawl did not see, and forgets them", () => {
+    const { state, tick } = setup();
+    state.remember("c1", "old");
+    state.remember("c1", "kept");
+    state.remember("c2", "other");
+    tick();
+    const crawl = state.beginCrawl("c1");
+    state.markSeen(crawl, ["kept", "new"]);
+    expect(state.finishCrawl(crawl)).toEqual(["old"]);
+    expect(state.isKnown("c1", "old")).toBe(false);
+    expect(state.isKnown("c1", "kept")).toBe(true);
+    expect(state.isKnown("c1", "new")).toBe(true);
+    expect(state.isKnown("c2", "other")).toBe(true);
+  });
+
+  it("finishCrawl keeps items remembered after the crawl began", () => {
+    const { state } = setup();
+    state.remember("c1", "gone");
+    // No clock tick anywhere: the guard must not depend on wall time moving.
+    const crawl = state.beginCrawl("c1");
+    state.markSeen(crawl, ["a"]);
+    state.remember("c1", "fromEvent"); // an event, mid-crawl, not seen by it
+    state.markSeen(crawl, ["b"]);
+    expect(state.finishCrawl(crawl)).toEqual(["gone"]);
+    expect(state.isKnown("c1", "fromEvent")).toBe(true);
+  });
+
+  it("an item re-remembered by an event during the crawl is kept", () => {
+    const { state } = setup();
+    state.remember("c1", "x");
+    const crawl = state.beginCrawl("c1");
+    state.remember("c1", "x");
+    expect(state.finishCrawl(crawl)).toEqual([]);
+    expect(state.isKnown("c1", "x")).toBe(true);
+  });
+
+  it("a superseded crawl's finishCrawl returns []", () => {
+    const { state } = setup();
+    state.remember("c1", "old");
+    const first = state.beginCrawl("c1");
+    const second = state.beginCrawl("c1");
+    state.markSeen(first, ["seenByFirst"]);
+    expect(state.finishCrawl(first)).toEqual([]);
+    expect(state.isKnown("c1", "old")).toBe(true);
+    // markSeen on the superseded crawl still remembered the item.
+    expect(state.isKnown("c1", "seenByFirst")).toBe(true);
+    // The newer crawl still decides: neither item was seen by it, and
+    // seenByFirst was remembered after it began.
+    expect(state.finishCrawl(second)).toEqual(["old"]);
+    expect(state.isKnown("c1", "seenByFirst")).toBe(true);
+  });
+
+  it("a crawl of another scope is not superseded", () => {
+    const { state } = setup();
+    state.remember("c1", "a");
+    state.remember("c2", "b");
+    const c1 = state.beginCrawl("c1");
+    const c2 = state.beginCrawl("c2");
+    expect(state.finishCrawl(c1)).toEqual(["a"]);
+    expect(state.finishCrawl(c2)).toEqual(["b"]);
+  });
+
+  it("finishing twice returns [] the second time", () => {
+    const { state } = setup();
+    state.remember("c1", "a");
+    const crawl = state.beginCrawl("c1");
+    expect(state.finishCrawl(crawl)).toEqual(["a"]);
+    expect(state.finishCrawl(crawl)).toEqual([]);
+  });
+
+  it("markSeen of 1,000 keys works in one call", () => {
+    const { state } = setup();
+    const keys = Array.from({ length: 1000 }, (_, i) => `m${i}`);
+    for (const k of keys) state.remember("c1", k);
+    state.remember("c1", "stale");
+    const crawl = state.beginCrawl("c1");
+    state.markSeen(crawl, keys);
+    expect(state.finishCrawl(crawl)).toEqual(["stale"]);
+    expect(keys.every((k) => state.isKnown("c1", k))).toBe(true);
+  });
+
+  it("markSeen of an unknown crawl throws", () => {
+    const { state } = setup();
+    expect(() => state.markSeen("nope", ["a"])).toThrow();
+  });
+});
+
+describe("generations", () => {
+  it("access results apply newest generation only", () => {
+    const { state } = setup();
+    const older = state.nextGeneration("channel:c1");
+    const newer = state.nextGeneration("channel:c1");
+    expect(newer).toBeGreaterThan(older);
+    // The newer sync finishes first; the older one lands last and is dropped.
+    expect(state.claimGeneration("channel:c1", newer)).toBe(true);
+    expect(state.claimGeneration("channel:c1", older)).toBe(false);
+  });
+
+  it("in order, each generation applies once", () => {
+    const { state } = setup();
+    const g1 = state.nextGeneration("k");
+    const g2 = state.nextGeneration("k");
+    expect(state.claimGeneration("k", g1)).toBe(true);
+    expect(state.claimGeneration("k", g1)).toBe(false);
+    expect(state.claimGeneration("k", g2)).toBe(true);
+    expect(state.claimGeneration("k", g2)).toBe(false);
+  });
+
+  it("keys are independent; unissued generations throw", () => {
+    const { state } = setup();
+    expect(state.nextGeneration("a")).toBe(1);
+    expect(state.nextGeneration("b")).toBe(1);
+    expect(() => state.claimGeneration("a", 5)).toThrow(RangeError);
+  });
+});
+
+describe("asyncGroupState", () => {
+  it("exposes the same state as promises", async () => {
+    const { state } = setup();
+    const a = asyncGroupState(state);
+    await a.remember("c1", "x");
+    expect(await a.isKnown("c1", "x")).toBe(true);
+    expect(state.isKnown("c1", "x")).toBe(true);
+  });
+});
