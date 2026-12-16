@@ -324,9 +324,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		ts.Directory = identity.NewMockDirectory()
 	}
 
-	emailDomainStore, err := emaildomain.NewStore(ts.DB)
-	require.NoError(t, err)
-	ts.EmailDomainStore = emailDomainStore
+	ts.EmailDomainStore = emaildomain.NewStore(ts.DB)
 
 	ts.SearchConfig = searchconfig.NewStore(ts.SpaceStore)
 	var searcher *search.Searcher
@@ -391,7 +389,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		MCPGatewayStore:  mcpGatewayStore,
 		LLMStore:         ts.LLMStore,
 		PDSForwarding:    ts.PDSForwarding,
-		EmailDomainStore: emailDomainStore,
+		EmailDomainStore: ts.EmailDomainStore,
 		Searcher:         searcher,
 		SearchConfig:     ts.SearchConfig,
 		FedSearch:        fedSearch,

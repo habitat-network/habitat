@@ -353,10 +353,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("setup PDS client factory: %w", err)
 	}
-	s.EmailDomainStore, err = emaildomain.NewStore(s.DB.WithContext(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("setup email domain store: %w", err)
-	}
+	s.EmailDomainStore = emaildomain.NewStore(s.DB.WithContext(ctx))
 	s.EmailResolver = habitat_identity.NewEmailResolver(
 		s.DB.WithContext(ctx), s.EmailDomainStore, s.Hive,
 	)

@@ -1227,8 +1227,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	router := &login.Router{Pds: pds}
 	google := login_testutil.NewPassthroughProvider(t)
 	if emailAdmin {
-		emailStore, err := emaildomain.NewStore(dbtestutil.NewDB(t, emaildomain.Models()))
-		require.NoError(t, err)
+		emailStore := emaildomain.NewStore(dbtestutil.NewDB(t, emaildomain.Models()))
 		require.NoError(t, emailStore.Provision(t.Context(), "admin@gmail.com", "", adminDID))
 		router.Google = google
 		router.EmailStore = emailStore
