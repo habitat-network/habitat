@@ -298,6 +298,10 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	eg.Go(func() error {
 		return app.Jobs.Run(egCtx)
 	})
+	// Wakes subscribe streams when another pear instance numbers events.
+	eg.Go(func() error {
+		return app.SpacesStore.Events().Run(egCtx, app.ListenPool)
+	})
 	if app.SearchIndexer != nil {
 		eg.Go(func() error {
 			return app.SearchIndexer.Run(

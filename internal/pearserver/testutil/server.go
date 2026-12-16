@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -26,6 +27,8 @@ import (
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
 	habitat_identity "github.com/habitat-network/habitat/internal/identity"
+	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/jobs/jobstest"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
@@ -38,6 +41,7 @@ import (
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
@@ -227,13 +231,21 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	}
 	if ts.SpaceStore == nil {
 		ts.RepoUpdates = &spaces_testutil.RepoUpdateLog{}
+		// As in pear, the store's event log numbers events and wakes
+		// subscribe streams from the dispatch jobs of the store's events.
+		queue, err := jobs.New(ts.DB, jobs.WithPollInterval(100*time.Millisecond))
+		require.NoError(t, err)
+		events := spaceevents.New(queue)
 		ts.SpaceStore = spaces_testutil.NewTestStore(
 			t,
-			spaces_testutil.WithRepoUpdates(ts.RepoUpdates),
+			spaces_testutil.WithEvents(events),
+			spaces_testutil.WithListener(ts.RepoUpdates.Listen),
 			spaces_testutil.WithDB(ts.DB),
 			spaces_testutil.WithFGA(ts.FGA),
 			spaces_testutil.WithLocalIdentities(ts.Hive),
 		)
+		ts.SpaceStore.Events().Listen(events)
+		jobstest.Run(t, queue)
 	}
 	if ts.NotifyStore == nil {
 		notifyStore, err := notify.NewStore(ts.DB)

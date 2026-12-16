@@ -9,15 +9,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 func TestRegisterRemoteWriteQueuesRemoteSync(t *testing.T) {
 	ctx := t.Context()
 	log := &spaces_testutil.RemoteSyncLog{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRemoteSyncs(log))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(log.Listen))
 	space, err := s.CreateSpace(
 		ctx, orgID, groupType, "external", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
@@ -39,18 +39,18 @@ func TestRegisterRemoteWriteQueuesRemoteSync(t *testing.T) {
 	require.Equal(t, rev2, remote.ReportedRev, "a stale rev doesn't roll the writer back")
 }
 
-// failingRemoteSyncs refuses every fetch.
-type failingRemoteSyncs struct{}
-
-func (failingRemoteSyncs) QueueRemoteSync(
-	context.Context, *gorm.DB, habitat_syntax.SpaceURI, syntax.DID,
-) error {
-	return errors.New("queue is down")
+// failingRemoteSyncs fails every report of an external writer's head inside
+// the report's transaction, as happens when its event can't be dispatched.
+func failingRemoteSyncs(events *spaceevents.Dispatcher) {
+	events.RemoteWriteReported.Sync(
+		func(context.Context, *gorm.DB, spaceevents.RemoteWriteReported) error {
+			return errors.New("queue is down")
+		})
 }
 
 func TestRegisterRemoteWriteFailsWithoutRemoteSync(t *testing.T) {
 	ctx := t.Context()
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRemoteSyncs(failingRemoteSyncs{}))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(failingRemoteSyncs))
 	space, err := s.CreateSpace(
 		ctx, orgID, groupType, "external", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
@@ -68,7 +68,7 @@ func TestRegisterRemoteWriteFailsWithoutRemoteSync(t *testing.T) {
 func TestImportWritersQueuesRemoteSync(t *testing.T) {
 	ctx := t.Context()
 	log := &spaces_testutil.RemoteSyncLog{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithRemoteSyncs(log))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(log.Listen))
 	space, err := s.CreateSpace(
 		ctx, orgID, groupType, "migrated", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)

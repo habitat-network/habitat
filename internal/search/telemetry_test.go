@@ -42,6 +42,25 @@ func endedSpans(
 	return out
 }
 
+// followsTrace reports whether s is linked to the trace id through the job
+// that dispatched a space event: s links to that job's span, which runs in a
+// trace of its own and links to the span that inserted it.
+func followsTrace(rec *tracetest.SpanRecorder, s sdktrace.ReadOnlySpan, id trace.TraceID) bool {
+	for _, l := range s.Links() {
+		for _, dispatch := range rec.Ended() {
+			if dispatch.SpanContext().SpanID() != l.SpanContext.SpanID() {
+				continue
+			}
+			for _, inserted := range dispatch.Links() {
+				if inserted.SpanContext.TraceID() == id {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // aboutRecord matches spans whose record URI attribute is uri.
 func aboutRecord(uri habitat_syntax.SpaceRecordURI) func(sdktrace.ReadOnlySpan) bool {
 	return func(s sdktrace.ReadOnlySpan) bool {
@@ -81,7 +100,8 @@ func TestIndexerTracesWritesToTheirIndexing(t *testing.T) {
 	require.NoError(t, err)
 
 	// A job queued by one write runs in a trace of its own, linked to the
-	// write, since indexing happens after the request has been answered.
+	// write through the job that dispatched the write's event, since
+	// indexing happens after the request has been answered.
 	ctx, request := testTracer.Start(t.Context(), "request")
 	putIn(ctx, t, it, space, "k1")
 	request.End()
@@ -92,12 +112,7 @@ func TestIndexerTracesWritesToTheirIndexing(t *testing.T) {
 	require.Len(t, writes, 1)
 	write := writes[0].SpanContext()
 	jobs := endedSpans(rec, "search.indexer index_repo", func(s sdktrace.ReadOnlySpan) bool {
-		for _, l := range s.Links() {
-			if l.SpanContext.SpanID() == write.SpanID() {
-				return true
-			}
-		}
-		return false
+		return followsTrace(rec, s, write.TraceID())
 	})
 	require.Len(t, jobs, 1)
 	job := jobs[0]
@@ -126,9 +141,9 @@ func TestIndexerTracesWritesToTheirIndexing(t *testing.T) {
 	require.Len(t, jobs, 1)
 	job = jobs[0]
 	require.False(t, job.Parent().IsValid())
-	for i, l := range job.Links() {
-		require.Equal(t, linked[i], l.SpanContext)
-		require.NotEqual(t, linked[i].TraceID(), job.SpanContext().TraceID())
+	for _, write := range linked {
+		require.True(t, followsTrace(rec, job, write.TraceID()))
+		require.NotEqual(t, write.TraceID(), job.SpanContext().TraceID())
 	}
 	for _, rkey := range []string{"k2", "k3"} {
 		docs := endedSpans(rec, "search.indexer document", aboutRecord(recordURI(space, rkey)))

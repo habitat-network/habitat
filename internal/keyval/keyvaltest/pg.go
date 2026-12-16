@@ -38,6 +38,14 @@ var (
 // each other's.
 func NewDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	d, _ := NewDBWithURL(t)
+	return d
+}
+
+// NewDBWithURL is [NewDB], also returning the database's URL, for tests that
+// connect to it on their own as well, such as to LISTEN.
+func NewDBWithURL(t *testing.T) (*gorm.DB, string) {
+	t.Helper()
 	serverURL := pgURL(t)
 
 	admin, err := db.New(serverURL)
@@ -66,7 +74,7 @@ func NewDB(t *testing.T) *gorm.DB {
 		}
 	})
 
-	return d
+	return d, u.String()
 }
 
 func pgURL(t *testing.T) string {

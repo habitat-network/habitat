@@ -1,11 +1,13 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
 
 	"github.com/habitat-network/habitat/internal/utils"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -85,6 +87,37 @@ func EnsureUTF8ClientEncoding(dsn string) (string, error) {
 	q.Set("client_encoding", "UTF8")
 	u.RawQuery = q.Encode()
 	return u.String(), nil
+}
+
+// listenPoolSize is how many LISTEN connections pear holds at most: River's
+// and the space event log's, with room for a reconnect to overlap.
+const listenPoolSize = 4
+
+// ListenPool returns a small pgx pool on the Postgres at dsn for connections
+// that LISTEN, which database/sql can't hold, or nil for SQLite, which has no
+// LISTEN. The caller closes it.
+//
+// LISTEN needs a session of its own: through a transaction-mode pooler such
+// as PgBouncer the connection succeeds and no notification ever arrives, so
+// dsn must reach Postgres directly or through a session-mode pooler.
+func ListenPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	if ParseDialect(dsn) != Postgres {
+		return nil, nil
+	}
+	dsn, err := EnsureUTF8ClientEncoding(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse listen dsn: %w", err)
+	}
+	cfg.MaxConns = listenPoolSize
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("open listen pool: %w", err)
+	}
+	return pool, nil
 }
 
 func ParseDialect(dsn string) Dialect {

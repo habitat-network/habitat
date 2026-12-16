@@ -149,7 +149,7 @@ func getFlags() []cli.Flag {
 
 		&cli.StringFlag{
 			Name:    fDB,
-			Usage:   "Database connection string",
+			Usage:   "Database connection string. On Postgres pear also LISTENs on it, so it must not go through a transaction-mode pooler such as PgBouncer, which delivers no notifications.",
 			Value:   "sqlite://repo.db",
 			Sources: getSources(fDB),
 		},
