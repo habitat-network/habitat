@@ -290,10 +290,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// which wakes subscribe streams.
 	s.SpacesStore.Events().Listen(s.SpaceEvents)
 	s.SpaceBlobs = spaces.NewSpaceBlobs(s.SpacesStore, s.BlobStore)
-	s.NotifyStore, err = notify.NewStore(s.DB.WithContext(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("setup notify store: %w", err)
-	}
+	s.NotifyStore = notify.NewStore(s.DB.WithContext(ctx))
 	// Syncers registered through authorizeSpaceSync are sent
 	// notifySpaceUpdate as queued jobs.
 	notify.NewNotifier(s.NotifyStore, s.Jobs).Listen(s.SpaceEvents)
