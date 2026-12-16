@@ -74,7 +74,6 @@ All settings are environment variables in your `.env` file. Each corresponds to 
 | `HABITAT_PORT` | no | `8000` | Port the server listens on (and is published on the host) |
 | `HABITAT_DB` | no | `sqlite:///data/repo.db` | Database connection string: `sqlite:///path/to/file.db` or `postgres://…` (see [Postgres](#postgres)) |
 | `HABITAT_BLOB_BUCKET` | no | `file:///data/blobs` | Blob storage: `file:///dir`, `s3://bucket?region=…`, or `gs://bucket` |
-| `HABITAT_HTTPSCERTS` | no | — | Directory containing `fullchain.pem` and `privkey.pem`. Leave unset if TLS is handled by a reverse proxy (recommended) |
 | `HABITAT_GOOGLE_CLIENT_ID` / `HABITAT_GOOGLE_CLIENT_SECRET` | no | — | Enable Google Sign-In as a login method. Redirect URI: `https://<HABITAT_DOMAIN>/oauth-callback` |
 | `HABITAT_DEBUG` | no | `false` | Enable verbose request logging |
 | `PEAR_TAG` | no | the release version | Image tag to run (see [Updates](#updates)) |
@@ -129,7 +128,7 @@ docker run --rm -v pear_pear_data:/data -v "$(pwd)":/backup debian:bookworm-slim
 
 ## Reverse proxy
 
-Run pear behind a reverse proxy (Caddy, nginx, Traefik) that handles TLS. Point the proxy at `localhost:8000` (or your `HABITAT_PORT`) and leave `HABITAT_HTTPSCERTS` unset. The server must be reachable at `https://<HABITAT_DOMAIN>`, because PDS OAuth callbacks and DID resolution depend on it.
+Run pear behind a reverse proxy (Caddy, nginx, Traefik) that handles TLS. Point the proxy at `localhost:8000` (or your `HABITAT_PORT`). The server must be reachable at `https://<HABITAT_DOMAIN>`, because PDS OAuth callbacks and DID resolution depend on it.
 
 Example `Caddyfile`:
 

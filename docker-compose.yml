@@ -91,6 +91,20 @@ services:
       # Grafana builds absolute URLs, so tell it the browser-facing address.
       GF_SERVER_ROOT_URL: https://grafana.local.habitat.network:${HABITAT_DEV_PORT:-443}
 
+  # River's job dashboard over pear's Postgres. No host port is published;
+  # reachable via Caddy at riverui.local.habitat.network. Keep the tag in step
+  # with terraform/pear/riverui.tf.
+  riverui:
+    image: ghcr.io/riverqueue/riverui:0.23.0
+    environment:
+      DATABASE_URL: postgres://habitat:habitat@postgres:5432/habitat?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # River's tables are created by `pear migrate`.
+      pear-migrate:
+        condition: service_completed_successfully
+
   caddy:
     image: caddy:2.11-alpine
     # The single host-facing port. :443 keeps *.local.habitat.network working;
