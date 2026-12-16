@@ -9,6 +9,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"github.com/habitat-network/habitat/internal/access"
 	"io/fs"
 
 	"gorm.io/gorm"
@@ -40,6 +41,8 @@ type PearMigrationContext struct {
 	// is nil wherever Spaces is. (A function, since the perms package's tests
 	// build their databases through this package.)
 	Relations func(tx *gorm.DB) Relations
+	// Access rebuilds the access tables. It is nil wherever Spaces is.
+	Access *access.Projector
 }
 
 // Relations is the part of pear's relationship store that migrations use.
@@ -82,6 +85,7 @@ func GetPearMigrationContext(ctx context.Context, tx *sql.Tx) (PearMigrationCont
 		relations := mc.Relations(gormTx)
 		scoped.Relations = func(*gorm.DB) Relations { return relations }
 	}
+	scoped.Access = mc.Access
 	return scoped, nil
 }
 

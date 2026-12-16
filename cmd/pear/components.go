@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/habitat-network/habitat/internal/access"
 	"log/slog"
 	"strings"
 
@@ -356,7 +357,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// identity under this server's own domain: hiveDir resolves it locally
 	// instead of this server fetching its own DID document over the network.
 	spaceCredential := authn.NewSpaceCredentialAuthMethod(hiveDir, credentialRevocations)
-	memberStore := memberspace.NewStore(database)
+	memberStore := memberspace.NewStore(database, spaceEvents)
 	policyRegistry, enforcer, err := policies.NewHosted(
 		spacesStore, memberStore, permStore,
 		managedspace.NewClient(defaultDir, hive, httpx.NewPublicClient()),
@@ -366,6 +367,11 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	if err != nil {
 		return nil, err
 	}
+	// The access tables are written in the transaction of each change that
+	// can alter them, so a committed change is never seen without its grants.
+	accessProjector := access.NewProjector(spacesStore, policyRegistry,
+		func(tx *gorm.DB) access.GroupRoles { return groups.WithTx(tx) }, spaceEvents)
+	accessProjector.Listen(spaceEvents)
 	authenticator := authn.NewAuthenticator(
 		authn.NewAccess(enforcer, permStore, groups),
 		oauthServer,
@@ -503,6 +509,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		memberManager,
 		spaceLifecycle,
 		groups,
+		accessProjector,
 		mcpGatewayStore,
 		llmStore,
 		pdsForwarding,

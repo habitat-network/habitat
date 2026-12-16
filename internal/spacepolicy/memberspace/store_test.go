@@ -1,12 +1,15 @@
 package memberspace_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -24,7 +27,7 @@ var (
 
 func newStore(t *testing.T) *memberspace.Store {
 	t.Helper()
-	return memberspace.NewStore(db_testutil.NewDB(t, memberspace.Models()))
+	return memberspace.NewStore(db_testutil.NewDB(t, memberspace.Models()), nil)
 }
 
 func TestStorePutReplacesAMembersAccess(t *testing.T) {
@@ -92,4 +95,32 @@ func TestStoreAddIfMissingKeepsAnExistingEntry(t *testing.T) {
 	got, _, err = s.GetMember(ctx, spaceA, bob)
 	require.NoError(t, err)
 	require.Equal(t, memberspace.Member{Read: true, Write: true}, got)
+}
+
+// A member list is part of its space's policy: each change to it announces
+// a policy change, in the change's transaction, and nothing else does.
+func TestStoreAnnouncesMemberListChanges(t *testing.T) {
+	events := spaceevents.New(nil)
+	var changed []habitat_syntax.SpaceURI
+	events.PolicyChanged.Sync(
+		func(_ context.Context, _ *gorm.DB, e spaceevents.PolicyChanged) error {
+			changed = append(changed, e.Space)
+			return nil
+		},
+	)
+	s := memberspace.NewStore(db_testutil.NewDB(t, memberspace.Models()), events)
+	ctx := t.Context()
+
+	require.NoError(t, s.PutMember(ctx, spaceA, alice, memberspace.Member{Read: true}))
+	require.NoError(t, s.AddMemberIfMissing(ctx, spaceA, bob, memberspace.Member{Read: true}))
+	require.Len(t, changed, 2)
+
+	require.NoError(t, s.AddMemberIfMissing(ctx, spaceA, bob, memberspace.Member{Write: true}))
+	require.NoError(t, s.DeleteMember(ctx, spaceA, "did:plc:nobody"))
+	require.Len(t, changed, 2, "nothing changed")
+
+	require.NoError(t, s.DeleteMember(ctx, spaceA, alice))
+	require.NoError(t, s.DeleteSpace(ctx, spaceA))
+	require.Equal(t, []habitat_syntax.SpaceURI{spaceA, spaceA, spaceA}, changed,
+		"deleting the whole list is announced by the space's own deletion")
 }

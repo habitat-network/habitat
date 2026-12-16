@@ -2539,3 +2539,20 @@ func mustJSON(t *testing.T, v any) []byte {
 	require.NoError(t, err)
 	return b
 }
+
+func TestAllSpacesListsEverySpaceStored(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	ctx := t.Context()
+	var want []habitat_syntax.SpaceURI
+	for _, skey := range []habitat_syntax.SpaceKey{"b", "a", "gone"} {
+		uri, err := s.CreateSpace(ctx, orgID, groupType, skey,
+			spaces.Policy{Type: spaces.PolicyMemberSpace})
+		require.NoError(t, err)
+		want = append(want, uri)
+	}
+	require.NoError(t, s.DeleteSpace(ctx, want[2]))
+
+	all, err := s.AllSpaces(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, want[:2], all, "written or not; a deleted space is gone")
+}

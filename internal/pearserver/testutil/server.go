@@ -255,7 +255,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	blobStore := spaces_testutil.NewTestBlobStore(t)
 
 	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, atgrp.NewStore(ts.DB, ts.SpaceStore))
-	memberStore := memberspace.NewStore(ts.DB)
+	memberStore := memberspace.NewStore(ts.DB, nil)
 	ss := manager.NewManager(
 		ts.DB, ts.SpaceStore, ps, memberStore, memberspace.NewPublisher(ts.SpaceStore, memberStore),
 	)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/habitat-network/habitat/internal/access"
 	"log/slog"
 	"os/signal"
 	"syscall"
@@ -54,6 +55,7 @@ func migrate(ctx context.Context, cmd *cli.Command) error {
 		Relations: func(tx *gorm.DB) migrations.Relations {
 			return app.PermStore.WithTx(tx)
 		},
+		Access: app.Access,
 	}); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
@@ -74,6 +76,8 @@ type taskEnv struct {
 	Spaces *spaces.Store
 	Access search.AccessSource
 	Blobs  spaces.BlobStore
+	// Projector rebuilds the access tables.
+	Projector *access.Projector
 	// Search is nil where search isn't configured (no --meilisearch_url), so
 	// tasks that use it must check.
 	Search search.Index
@@ -108,11 +112,12 @@ func taskAction(
 		}
 		defer func() { _ = app.Close() }()
 		return fn(ctx, cmd, taskEnv{
-			DB:     app.DB,
-			Spaces: app.SpacesStore,
-			Access: search.NewAccessSource(app.PermStore, app.Enforcer),
-			Blobs:  app.BlobStore,
-			Search: app.SearchIndex,
+			DB:        app.DB,
+			Spaces:    app.SpacesStore,
+			Access:    search.NewAccessSource(app.PermStore, app.Enforcer),
+			Blobs:     app.BlobStore,
+			Projector: app.Access,
+			Search:    app.SearchIndex,
 		})
 	}
 }

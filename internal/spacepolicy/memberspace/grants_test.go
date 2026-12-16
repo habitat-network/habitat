@@ -69,7 +69,7 @@ func TestConfigGrants(t *testing.T) {
 // a member added in it counts there and nowhere else until it commits.
 func TestConfigGrantsReadsThroughTx(t *testing.T) {
 	db := db_testutil.NewDB(t, memberspace.Models())
-	store := memberspace.NewStore(db)
+	store := memberspace.NewStore(db, nil)
 	registry, err := spacepolicy.NewRegistry(memberspace.New(store, spacepolicy.NoHooks{}))
 	require.NoError(t, err)
 	raw := json.RawMessage(`{"$type":"com.atproto.memberspace.policy"}`)

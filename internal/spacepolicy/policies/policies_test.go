@@ -158,7 +158,12 @@ func TestNewHostedEnforcesStoredPolicies(t *testing.T) {
 	db := pear_testutil.NewPearDB(t)
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
 	registry, enforcer, err := policies.NewHosted(
-		store, memberspace.NewStore(db), noRoles{}, managedspace.Disabled{}, groupRoles{}, host,
+		store,
+		memberspace.NewStore(db, nil),
+		noRoles{},
+		managedspace.Disabled{},
+		groupRoles{},
+		host,
 	)
 	require.NoError(t, err)
 	for _, typ := range []string{

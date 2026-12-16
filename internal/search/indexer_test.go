@@ -241,7 +241,7 @@ func testEnforcer(
 ) *spacepolicy.Enforcer {
 	t.Helper()
 	_, enforcer, err := policies.NewHosted(
-		store, memberspace.NewStore(gdb), permStore, managedspace.Disabled{},
+		store, memberspace.NewStore(gdb, nil), permStore, managedspace.Disabled{},
 		atgrp.NewStore(gdb, store), "did:plc:host")
 	require.NoError(t, err)
 	return enforcer

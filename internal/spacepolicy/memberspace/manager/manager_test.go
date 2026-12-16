@@ -78,7 +78,7 @@ func buildManager(
 	permsStore perms.Store,
 ) *testManager {
 	t.Helper()
-	members := memberspace.NewStore(db)
+	members := memberspace.NewStore(db, nil)
 	publisher := memberspace.NewPublisher(spacesStore, members)
 	registry, _, err := policies.NewHosted(
 		spacesStore, members, permsStore, managedspace.Disabled{},

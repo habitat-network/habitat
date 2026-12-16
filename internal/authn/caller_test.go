@@ -94,7 +94,7 @@ func setupHost(t *testing.T) host {
 		spaces_testutil.WithDB(db),
 		spaces_testutil.WithFGA(fga),
 	)
-	members := memberspace.NewStore(db)
+	members := memberspace.NewStore(db, nil)
 	groups := atgrp.NewStore(db, store)
 	_, enforcer, err := policies.NewHosted(
 		store, members, perms.NewStore(db, store, fga, nil), managedspace.Disabled{},

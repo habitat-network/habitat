@@ -523,6 +523,25 @@ func (s *Store) hasRecoveryMember(
 	return false, nil
 }
 
+// Members returns everyone group holds a membership record for, confirmed
+// or not, in no particular order.
+func (s *Store) Members(ctx context.Context, group syntax.DID) ([]syntax.DID, error) {
+	collection := syntax.NSID(MembershipCollection)
+	records, err := s.spaces.ListRecords(ctx, MembersSpace(group), group, &collection)
+	if err != nil {
+		return nil, fmt.Errorf("list memberships: %w", err)
+	}
+	members := make([]syntax.DID, 0, len(records))
+	for _, record := range records {
+		member, err := syntax.ParseDID(record.Rkey.String())
+		if err != nil || member == group {
+			continue
+		}
+		members = append(members, member)
+	}
+	return members, nil
+}
+
 // MemberSpaces returns the members space of every group member belongs to:
 // those whose members space member has written their confirmation into and
 // whose group still holds their membership.

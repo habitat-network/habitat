@@ -42,6 +42,7 @@ func TestNewHoldsItsDependencies(t *testing.T) {
 		nil, // member manager
 		nil, // space lifecycle
 		nil, // groups
+		nil, // access projector
 		nil, // mcp gateway store
 		nil, // llm store
 		nil, // pds forwarding
