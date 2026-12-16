@@ -88,3 +88,27 @@ Entries are numbered in the order found and never renumbered.
     writes under one per-key lock, and the access lane's `setMembers` takes
     the guard and returns whether it applied. The Durable Object must expose
     it as a single RPC.
+16. **A space created with readers cannot happen through the typed API.**
+    `createClosedSpace` takes no readers, so the test kit's check only catches
+    plain-JS or cast callers. Rule 1 is enforced by the SDK's shape, not by a
+    runtime check.
+17. **Sources without single-user lookup make "one item" handlers read the
+    whole user list.** Filling `authorDid` and computing a channel's readers
+    both read every user per message. Real sources (Slack `users.info`) have
+    lookups; the SDK should offer a per-group user cache in the Durable
+    Object with a TTL.
+18. **Saving identities must trigger an access crawl.** Otherwise new
+    mappings take effect only at the next periodic sync. Applies equally once
+    identity links arrive by subscription (P2).
+19. **GroupState needs `forgetScope`.** A deleted channel's message keys stay
+    in state forever.
+20. **Access work must never create spaces (decision).** Under real
+    concurrency an access sync could re-create a space a channel deletion had
+    just removed and give it readers, and no crawl would remove it. Rule 1 in
+    the design becomes: only content work creates spaces; access work for a
+    space that does not exist yet does nothing, and the content handler that
+    creates the space enqueues its access sync. The sequential test harness
+    could not show this; it was found by reasoning, not by a failing test.
+21. **Periodic sync runs each channel's access sync twice** (from
+    `crawl.channels` and from `crawl.access`). Harmless, wasteful; the crawl
+    should enqueue access only for channels it newly created.
