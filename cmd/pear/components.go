@@ -234,12 +234,9 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	// registered with jobs.AddWorker, once what it uses is built.
 	// On Postgres, a few connections LISTEN, so a job starts when its insert
 	// commits and subscribe streams wake when events are numbered, on every
-	// pear instance and with no polling.
-	listenDSN := cmd.String(fDBListen)
-	if listenDSN == "" {
-		listenDSN = cmd.String(fDB)
-	}
-	listenPool, err := db.ListenPool(ctx, listenDSN)
+	// pear instance and with no polling. They are made on --db, which must
+	// therefore reach Postgres with session semantics.
+	listenPool, err := db.ListenPool(ctx, cmd.String(fDB))
 	if err != nil {
 		return nil, fmt.Errorf("setup listen connections: %w", err)
 	}

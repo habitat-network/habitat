@@ -343,10 +343,10 @@ for the next poll (one second by default). So writes in a burst can reach
 streams up to a poll interval late; they are never lost.
 
 `LISTEN` needs a session, so it hears nothing through a transaction-mode
-pooler such as PgBouncer. `--db_listen` names a direct connection for it
-when `--db` goes through one. Without it, jobs start on River's poll and
-other instances' streams are **not** woken by this instance's writes: an
-open limitation for a pooled multi-instance deployment.
+pooler such as PgBouncer. pear always listens, on `--db`, and there is no
+separate setting: `--db` must reach Postgres directly or through a
+session-mode pooler. Behind a transaction-mode pooler jobs would start on
+River's poll and other instances' streams would not be woken.
 
 **Deploying.** A release that adds a topic or listener is worked by old
 instances too during a rolling deploy; they fail jobs they don't know and

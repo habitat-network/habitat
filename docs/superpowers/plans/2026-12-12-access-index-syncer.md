@@ -228,7 +228,7 @@ func TestStore_NoEventForAnEmptyWrite(t *testing.T)         // deleting a missin
 
 ### Task 3: The sequencer as a listener, and waking streams across instances (done)
 
-As built, where it differs from the text below: the listen pool reaches River through `jobs.WithListenPool` and comes from `db.ListenPool`; `--db_listen` names a direct connection for it behind a transaction-mode pooler; the log listens on `RecordsWritten`, `RemoteRecordsSynced` and `SpaceDeleted`; `Sequence` wakes local readers itself when the head moves and `Wake` stays exported; `Store.SequencePending` reports events left locked and the log's listener fails on that so it is retried.
+As built, where it differs from the text below: the listen pool reaches River through `jobs.WithListenPool` and comes from `db.ListenPool`; pear always listens on `--db`, which must not go through a transaction-mode pooler; the log listens on `RecordsWritten`, `RemoteRecordsSynced` and `SpaceDeleted`; `Sequence` wakes local readers itself when the head moves and `Wake` stays exported; `Store.SequencePending` reports events left locked and the log's listener fails on that so it is retried.
 
 **Files:**
 - Modify: `internal/jobs/jobs.go` (`newDriver`), `internal/db/db.go` (a `pgx` pool for `LISTEN`)

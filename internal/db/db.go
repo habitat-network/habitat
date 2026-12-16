@@ -99,7 +99,7 @@ const listenPoolSize = 4
 //
 // LISTEN needs a session of its own: through a transaction-mode pooler such
 // as PgBouncer the connection succeeds and no notification ever arrives, so
-// dsn must reach Postgres directly even when pear's main connection doesn't.
+// dsn must reach Postgres directly or through a session-mode pooler.
 func ListenPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	if ParseDialect(dsn) != Postgres {
 		return nil, nil
