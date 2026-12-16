@@ -123,8 +123,10 @@ may adjust them to fit the code.
 - **Provider**: Go code registered with the store, one per source (see
   "Providers are code"). It owns everything specific to how that source
   authenticates.
-- **Integration**: an org's configuration of a provider: OAuth client ID and
-  encrypted client secret, scopes. A preset integration uses pear's own
+- **Integration**: an org's configuration of a provider: its app at the
+  source. For most providers that is an OAuth client ID, encrypted client
+  secret and scopes; the secret part is provider-defined and encrypted as a
+  blob, so it can also be a partner certificate and key. A preset integration uses pear's own
   client from flags (today's `mcp_google_client_secret` etc.) and has no row
   secret. Integrations are created from pear presets or by an org admin
   registering their own app at the provider. A third-party connector vendor
@@ -179,7 +181,9 @@ type Provider interface {
     // non-secret parameters.
     Hosts(params Params) ([]HostRule, error)
     // Authorize adds the credential to an outbound request: a header, a
-    // signature, whatever the source needs.
+    // signature, whatever the source needs. It is called last, on the final
+    // request, and may read the body (the store buffers it when asked), so
+    // signing schemes that cover the body work.
     Authorize(req *http.Request, cred Credential, params Params) error
 }
 
@@ -191,6 +195,9 @@ type RedirectConnector interface { // browser flows
 type FormConnector interface { // API key, basic, anything typed in
     Fields() []Field
     Submit(ctx, values map[string]string) (Credential, Params, error)
+}
+type TLSConfigurer interface { // mutual TLS: a client certificate
+    TLSConfig(cred Credential, integration IntegrationSecret) (*tls.Config, error)
 }
 type Refresher interface {
     Refresh(ctx, Credential, Params) (Credential, error)
@@ -210,7 +217,10 @@ type Disconnecter interface { // revoke at the source
 ```
 
 - `Credential` is a provider-defined value the store encrypts as an opaque
-  blob; the store itself only reads its expiry. A provider can keep whatever
+  blob; the store itself only reads its expiry. `IntegrationSecret` is the
+  same for the integration: an OAuth client secret for most providers, a
+  partner certificate and key for others. Every provider method that talks to
+  the source receives both. A provider can keep whatever
   it needs: a token pair, an app private key and installation ID, a session
   cookie.
 - The store owns everything that is not source-specific: persistence,
@@ -225,6 +235,29 @@ type Disconnecter interface { // revoke at the source
   `HMACWebhook` plus an `AfterConnect`; a GitHub App provider is written by
   hand; a source with an odd token exchange overrides `Complete` and
   `Refresh` only.
+- Enterprise sources were checked against this shape **(call)**:
+  - *ADP*: client credentials plus mutual TLS on every call, token and API
+    alike. The partner certificate, key and client secret are the
+    integration secret; the customer's organization ID is a connection
+    parameter; `TLSConfigurer` presents the certificate; `Refresher` mints a
+    new token, there being no refresh token. No `TokenExporter`: a token is
+    useless without the certificate, so ADP is proxy only.
+  - *NetSuite token-based auth*: four long-lived secrets and an OAuth 1
+    signature per request, computed in `Authorize`. Host is the account ID
+    pattern. Proxy only.
+  - *NetSuite and Oracle identity (IDCS) machine-to-machine*: a signed JWT
+    assertion exchanged for a token. `FormConnector` takes the key or
+    certificate; `Refresher` re-mints.
+  - *Oracle Fusion/HCM*: basic auth or IDCS OAuth against a customer host
+    matched by pattern.
+  - *Oracle Cloud Infrastructure*: an RSA signature over headers and body
+    digest, in `Authorize`.
+  Not covered: sources that are not HTTP (an Oracle database connection) and
+  on-premises systems on a private network, which the proxy refuses for
+  external consumers.
+- A connection also records when its long-lived secret expires (a
+  certificate, a key), separately from access-token expiry, so the connection
+  page can warn before it lapses.
 - Providers live in `internal/credentials/providers/<name>/` and are
   registered in `cmd/pear/components.go`.
 - Because a provider handles secrets, it runs inside pear. A connector
@@ -311,6 +344,9 @@ returns the provider's status, headers and body, streamed.
   link-local addresses, checked at dial time. Pear's internal consumers keep
   today's rules, which allow an admin-supplied private host (Ollama, a
   loopback MCP server). **(call)**
+- If the provider implements `TLSConfigurer`, the outbound connection
+  presents its client certificate; such connections are not pooled across
+  connections.
 - A 401 from the provider triggers one refresh and one retry.
 - Response headers that would set cookies are dropped.
 - Pear's own consumers (MCP gateway, LLM gateway) use the same check and
