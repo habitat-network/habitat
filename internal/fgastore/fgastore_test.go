@@ -2,7 +2,6 @@ package fgastore
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -13,9 +12,9 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-func newTestSQLite(t *testing.T) *FGA {
+func newMemory(t *testing.T) *FGA {
 	t.Helper()
-	f, err := NewSQLite(t.Context(), filepath.Join(t.TempDir(), "fga.db"))
+	f, err := NewMemory(t.Context())
 	require.NoError(t, err, "NewSQLite should succeed")
 	t.Cleanup(func() { _ = f.Close() })
 	return f
@@ -23,7 +22,7 @@ func newTestSQLite(t *testing.T) *FGA {
 
 func TestCheck_ReturnsTrueForExistingTuple(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:alice", "member", "organization:myorg")
 	require.NoError(t, err, "Write should succeed")
@@ -35,7 +34,7 @@ func TestCheck_ReturnsTrueForExistingTuple(t *testing.T) {
 
 func TestCheck_ReturnsFalseForNonExistentTuple(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	ok, err := f.Check(ctx, "user:alice", "member", "organization:myorg")
 	require.NoError(t, err, "Check should not error")
@@ -44,7 +43,7 @@ func TestCheck_ReturnsFalseForNonExistentTuple(t *testing.T) {
 
 func TestCheck_UsesContextualTuples(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	ok, err := f.Check(
 		ctx,
@@ -63,7 +62,7 @@ func TestCheck_UsesContextualTuples(t *testing.T) {
 
 func TestCheck_ReturnsFalseAfterDelete(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:alice", "member", "organization:myorg")
 	require.NoError(t, err, "Write should succeed")
@@ -78,7 +77,7 @@ func TestCheck_ReturnsFalseAfterDelete(t *testing.T) {
 
 func TestCheck_DifferentRelation(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:alice", "member", "organization:myorg")
 	require.NoError(t, err, "Write should succeed")
@@ -90,7 +89,7 @@ func TestCheck_DifferentRelation(t *testing.T) {
 
 func TestCheck_DifferentUser(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:alice", "member", "organization:myorg")
 	require.NoError(t, err, "Write should succeed")
@@ -102,7 +101,7 @@ func TestCheck_DifferentUser(t *testing.T) {
 
 func TestCheck_AdminInheritsMember(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:alice", "admin", "organization:myorg")
 	require.NoError(t, err, "Write admin tuple should succeed")
@@ -114,7 +113,7 @@ func TestCheck_AdminInheritsMember(t *testing.T) {
 
 func TestCheck_SpaceOwnerGrantsCanWrite(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:alice", RelationSpaceOwner, "space:myorg/myspace")
 	require.NoError(t, err, "Write owner tuple should succeed")
@@ -126,7 +125,7 @@ func TestCheck_SpaceOwnerGrantsCanWrite(t *testing.T) {
 
 func TestListObjects_ReturnsReadableSpaces(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	require.NoError(
 		t,
@@ -156,7 +155,7 @@ func TestListObjects_ReturnsReadableSpaces(t *testing.T) {
 
 func TestListObjects_CanWriteImpliesCanRead(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:bob", RelationSpaceWriter, "space:org/x")
 	require.NoError(t, err, "Write can_write should succeed")
@@ -168,7 +167,7 @@ func TestListObjects_CanWriteImpliesCanRead(t *testing.T) {
 
 func TestListObjects_ReturnsEmptyForNoAccess(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	objects, err := f.ListObjects(ctx, "user:alice", RelationSpaceReader, "space")
 	require.NoError(t, err, "ListObjects should not error")
@@ -177,7 +176,7 @@ func TestListObjects_ReturnsEmptyForNoAccess(t *testing.T) {
 
 func TestListObjects_UsesContextualTuples(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	objects, err := f.ListObjects(
 		ctx,
@@ -196,7 +195,7 @@ func TestListObjects_UsesContextualTuples(t *testing.T) {
 
 func TestListUsers_ReturnsReadersOfSpace(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	require.NoError(
 		t,
@@ -221,7 +220,7 @@ func TestListUsers_ReturnsReadersOfSpace(t *testing.T) {
 
 func TestListUsers_ReturnsWritersOfSpace(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	require.NoError(
 		t,
@@ -246,7 +245,7 @@ func TestListUsers_ReturnsWritersOfSpace(t *testing.T) {
 
 func TestListUsers_WriterImpliedAsReader(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	require.NoError(
 		t,
@@ -261,7 +260,7 @@ func TestListUsers_WriterImpliedAsReader(t *testing.T) {
 
 func TestListUsers_ReturnsEmptyForNoReaders(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	users, err := f.ListUsers(ctx, "space:org/myspace", RelationSpaceReader)
 	require.NoError(t, err, "ListUsers should not error")
@@ -270,7 +269,7 @@ func TestListUsers_ReturnsEmptyForNoReaders(t *testing.T) {
 
 func TestListUsers_ReturnsEmptyForNoWriters(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	users, err := f.ListUsers(ctx, "space:org/myspace", RelationSpaceWriter)
 	require.NoError(t, err, "ListUsers should not error")
@@ -279,7 +278,7 @@ func TestListUsers_ReturnsEmptyForNoWriters(t *testing.T) {
 
 func TestListUsers_ReturnsErrorForInvalidObject(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	users, err := f.ListUsers(ctx, "space-without-type-separator", RelationSpaceReader)
 	require.Error(t, err)
@@ -288,7 +287,7 @@ func TestListUsers_ReturnsErrorForInvalidObject(t *testing.T) {
 
 func TestListUsers_UsesContextualTuples(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	users, err := f.ListUsers(
 		ctx,
@@ -306,7 +305,7 @@ func TestListUsers_UsesContextualTuples(t *testing.T) {
 
 func TestCheck_CanReadReturnsTrueForCanWriteUser(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:alice", RelationSpaceWriter, "space:org/myspace")
 	require.NoError(t, err, "Write can_write should succeed")
@@ -318,7 +317,7 @@ func TestCheck_CanReadReturnsTrueForCanWriteUser(t *testing.T) {
 
 func TestCheck_CanManageMembersGrantsCanWrite(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.Write(ctx, "user:bob", RelationSpaceMemberManager, "space:org/myspace")
 	require.NoError(t, err, "Write can_manage_members should succeed")
@@ -334,7 +333,7 @@ func TestCheck_CanManageMembersGrantsCanWrite(t *testing.T) {
 
 func TestWriteRaw_OnDuplicateIgnore(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	tuples := []*openfgav1.TupleKey{
 		tuple.NewTupleKey("space:org/x", RelationSpaceReader, "user:alice"),
@@ -364,7 +363,7 @@ func TestWriteRaw_OnDuplicateIgnore(t *testing.T) {
 
 func TestWriteRaw_OnMissingIgnore(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	err := f.WriteRaw(ctx, &openfgav1.WriteRequest{
 		Deletes: &openfgav1.WriteRequestDeletes{
@@ -381,7 +380,7 @@ func TestWriteRaw_OnMissingIgnore(t *testing.T) {
 
 func TestWriteRaw_ReadUpgradeToWrite(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	// Add as reader
 	readKey := tuple.NewTupleKey("space:org/x", RelationSpaceReader, "user:alice")
@@ -432,7 +431,7 @@ func TestWriteRaw_ReadUpgradeToWrite(t *testing.T) {
 
 func TestWriteRaw_DowngradeWriteToRead(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	readKey := tuple.NewTupleKey("space:org/x", RelationSpaceReader, "user:alice")
 	writeKey := tuple.NewTupleKey("space:org/x", RelationSpaceWriter, "user:alice")
@@ -476,7 +475,7 @@ func TestWriteRaw_DowngradeWriteToRead(t *testing.T) {
 
 func TestWriteRaw_DeleteReadAndWrite(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	readKey := tuple.NewTupleKey("space:org/x", RelationSpaceReader, "user:alice")
 	writeKey := tuple.NewTupleKey("space:org/x", RelationSpaceWriter, "user:alice")
@@ -512,7 +511,7 @@ func TestWriteRaw_DeleteReadAndWrite(t *testing.T) {
 
 func TestRead_ReturnsAllAndFilteredTuples(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	require.NoError(t, f.Write(ctx, "user:alice", RelationSpaceReader, "space:org/a"))
 	require.NoError(t, f.Write(ctx, "user:bob", RelationSpaceWriter, "space:org/b"))
@@ -614,7 +613,7 @@ func TestEncodingHelpers_ReturnErrorsForInvalidInput(t *testing.T) {
 
 func TestCheck_SpaceUsersetCrossSpaceInheritance(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	// alice is a writer of space A.
 	require.NoError(t, f.Write(ctx, "user:alice", RelationSpaceWriter, "space:A"))
@@ -658,7 +657,7 @@ func TestSpaceUsersetString(t *testing.T) {
 
 func TestRead_ReturnsEmptyForNoMatch(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	require.NoError(t, f.Write(ctx, "user:alice", RelationSpaceReader, "space:org/a"))
 
@@ -669,7 +668,7 @@ func TestRead_ReturnsEmptyForNoMatch(t *testing.T) {
 
 func TestCheck_NestedGroupSpaces(t *testing.T) {
 	ctx := context.Background()
-	f := newTestSQLite(t)
+	f := newMemory(t)
 
 	// bob is a member (reader) of group-space A.
 	require.NoError(t, f.Write(ctx, "user:bob", RelationSpaceOwner, "space:groupA"))
