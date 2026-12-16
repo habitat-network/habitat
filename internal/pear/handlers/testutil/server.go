@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/mux"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
@@ -95,6 +96,12 @@ type TestServer struct {
 	Directory        identity.Directory
 	// SearchIndex backs searchRecords; search is off when it is nil.
 	SearchIndex search.Index
+	// searchIndexing indexes the server's writes into SearchIndex from jobs,
+	// as pear does. See WithSearchIndexing.
+	searchIndexing bool
+	// queue works the jobs of the default SpaceStore's events; nil when a
+	// SpaceStore was given.
+	queue *jobs.Queue
 	// LLMStore holds each org's LLM connections; its models come from the
 	// factory given to WithLLMModelFactory, by default one that fails.
 	LLMStore *llmgateway.Store
@@ -160,6 +167,16 @@ func WithFGA(fga fgastore.Store) utils.Opt[TestServer] {
 func WithSearchIndex(index search.Index) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		o.SearchIndex = index
+	}
+}
+
+// WithSearchIndexing indexes what the server's default SpaceStore writes into
+// the index given to WithSearchIndex, from jobs as pear does, so a test
+// searches what the indexer made instead of seeding the index by hand. Call
+// WaitForSearch before searching for a change.
+func WithSearchIndexing() utils.Opt[TestServer] {
+	return func(o *TestServer) {
+		o.searchIndexing = true
 	}
 }
 
@@ -236,13 +253,17 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		require.NoError(t, err)
 		ts.Hive = hiveRep
 	}
+	require.False(t, ts.searchIndexing && ts.SearchIndex == nil,
+		"WithSearchIndexing needs WithSearchIndex")
+	var events *spaceevents.Dispatcher
 	if ts.SpaceStore == nil {
 		ts.RepoUpdates = &spaces_testutil.RepoUpdateLog{}
 		// As in pear, the store's event log numbers events and wakes
 		// subscribe streams from the dispatch jobs of the store's events.
 		queue, err := jobs.New(ts.DB, jobs.WithPollInterval(100*time.Millisecond))
 		require.NoError(t, err)
-		events := spaceevents.New(queue)
+		ts.queue = queue
+		events = spaceevents.New(queue)
 		ts.SpaceStore = spaces_testutil.NewTestStore(
 			t,
 			spaces_testutil.WithEvents(events),
@@ -252,7 +273,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 			spaces_testutil.WithLocalIdentities(ts.Hive),
 		)
 		ts.SpaceStore.Events().Listen(events)
-		jobstest.Run(t, queue)
 	}
 	if ts.NotifyStore == nil {
 		ts.NotifyStore = notify.NewStore(ts.DB)
@@ -274,6 +294,19 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		org,
 	)
 	require.NoError(t, err)
+	if ts.queue != nil {
+		// As in pear, the access tables follow each change in its transaction,
+		// and search indexes from jobs committed with it.
+		access.NewProjector(ts.SpaceStore, registry,
+			func(tx *gorm.DB) access.GroupRoles { return groups.WithTx(tx) }, events).Listen()
+		if ts.searchIndexing {
+			search.NewQueue(ts.queue).Listen(events)
+			search.AddWorkers(ts.queue, search.NewIndexer(
+				ts.SearchIndex, ts.SpaceStore, access.NewQueries(ts.DB),
+			))
+		}
+		jobstest.Run(t, ts.queue)
+	}
 	lifecycle := spacepolicy.NewLifecycle(ts.DB, ts.SpaceStore, registry, perms.SpaceCleanup(ps))
 
 	ts.MemberManager = ss
@@ -413,4 +446,12 @@ var (
 // Handler returns fn as an http.HandlerFunc over ts's services.
 func (ts *TestServer) Handler(fn handlers.Func) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { fn(ts.Services, w, r) }
+}
+
+// WaitForSearch waits until the server has indexed every change made so far.
+// The server must index with WithSearchIndexing.
+func (ts *TestServer) WaitForSearch(t *testing.T) {
+	t.Helper()
+	require.True(t, ts.searchIndexing, "WaitForSearch needs WithSearchIndexing")
+	jobstest.Drain(t, ts.queue)
 }

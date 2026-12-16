@@ -98,16 +98,3 @@ func TestType(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, relationspace.Type, cfg.Type())
 }
-
-func TestReadersListsReaderRoleHolders(t *testing.T) {
-	alice, bob := syntax.DID("did:plc:alice"), syntax.DID("did:plc:bob")
-	roles := fakeRoles{
-		alice: {habitat_syntax.SpaceRoleReader},
-		bob:   {habitat_syntax.SpaceRoleWriter},
-	}
-	cfg, err := relationspace.New(roles, nil).Parse(nil)
-	require.NoError(t, err)
-	got, err := cfg.Readers(t.Context(), space)
-	require.NoError(t, err)
-	require.Equal(t, spacepolicy.Audience{Users: []syntax.DID{alice}}, got)
-}

@@ -2556,3 +2556,25 @@ func TestAllSpacesListsEverySpaceStored(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, want[:2], all, "written or not; a deleted space is gone")
 }
+
+func TestListSpaceReposListsWritersOfTheSpace(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	ctx := t.Context()
+	space, err := s.CreateSpace(ctx, orgID, groupType, "a",
+		spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	other, err := s.CreateSpace(ctx, orgID, groupType, "b",
+		spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	for _, w := range []struct {
+		space habitat_syntax.SpaceURI
+		repo  syntax.DID
+	}{{space, "did:plc:alice"}, {space, "did:plc:bob"}, {other, "did:plc:carol"}} {
+		_, _, err := s.PutRecord(ctx, w.space, w.repo, "com.example.note", "k",
+			spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "x"}))
+		require.NoError(t, err)
+	}
+	repos, err := s.ListSpaceRepos(ctx, space)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []syntax.DID{"did:plc:alice", "did:plc:bob"}, repos)
+}

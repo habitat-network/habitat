@@ -139,28 +139,6 @@ func (c Config) checkMember(
 	return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 }
 
-// Readers implements [spacepolicy.Config]: anyone under publicRead, otherwise
-// the members with read.
-func (c Config) Readers(
-	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-) (spacepolicy.Audience, error) {
-	if c.Lexicon.PublicRead {
-		return spacepolicy.Audience{Public: true}, nil
-	}
-	entries, err := c.members.ListMembers(ctx, space)
-	if err != nil {
-		return spacepolicy.Audience{}, fmt.Errorf("list members: %w", err)
-	}
-	var users []syntax.DID
-	for _, e := range entries {
-		if e.Read {
-			users = append(users, e.DID)
-		}
-	}
-	return spacepolicy.Audience{Users: users}, nil
-}
-
 // Grants implements [spacepolicy.Config]: each member's read and write
 // access, anyone's read under publicRead, and anyone's write under
 // publicWrite except the members listed without it.
