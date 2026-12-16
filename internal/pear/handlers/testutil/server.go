@@ -255,9 +255,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		jobstest.Run(t, queue)
 	}
 	if ts.NotifyStore == nil {
-		notifyStore, err := notify.NewStore(ts.DB)
-		require.NoError(t, err)
-		ts.NotifyStore = notifyStore
+		ts.NotifyStore = notify.NewStore(ts.DB)
 	}
 	blobStore := spaces_testutil.NewTestBlobStore(t)
 
@@ -326,9 +324,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		ts.Directory = identity.NewMockDirectory()
 	}
 
-	emailDomainStore, err := emaildomain.NewStore(ts.DB)
-	require.NoError(t, err)
-	ts.EmailDomainStore = emailDomainStore
+	ts.EmailDomainStore = emaildomain.NewStore(ts.DB)
 
 	ts.SearchConfig = searchconfig.NewStore(ts.SpaceStore)
 	var searcher *search.Searcher
@@ -393,7 +389,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		MCPGatewayStore:  mcpGatewayStore,
 		LLMStore:         ts.LLMStore,
 		PDSForwarding:    ts.PDSForwarding,
-		EmailDomainStore: emailDomainStore,
+		EmailDomainStore: ts.EmailDomainStore,
 		Searcher:         searcher,
 		SearchConfig:     ts.SearchConfig,
 		FedSearch:        fedSearch,

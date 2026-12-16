@@ -290,10 +290,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// which wakes subscribe streams.
 	s.SpacesStore.Events().Listen(s.SpaceEvents)
 	s.SpaceBlobs = spaces.NewSpaceBlobs(s.SpacesStore, s.BlobStore)
-	s.NotifyStore, err = notify.NewStore(s.DB)
-	if err != nil {
-		return nil, fmt.Errorf("setup notify store: %w", err)
-	}
+	s.NotifyStore = notify.NewStore(s.DB)
 	// Syncers registered through authorizeSpaceSync are sent
 	// notifySpaceUpdate as queued jobs.
 	notify.NewNotifier(s.NotifyStore, s.Jobs).Listen(s.SpaceEvents)
@@ -356,10 +353,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("setup PDS client factory: %w", err)
 	}
-	s.EmailDomainStore, err = emaildomain.NewStore(s.DB)
-	if err != nil {
-		return nil, fmt.Errorf("setup email domain store: %w", err)
-	}
+	s.EmailDomainStore = emaildomain.NewStore(s.DB)
 	s.EmailResolver = habitat_identity.NewEmailResolver(
 		s.DB, s.EmailDomainStore, s.Hive,
 	)
