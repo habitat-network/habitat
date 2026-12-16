@@ -2,8 +2,11 @@ package credentials_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,7 +78,7 @@ func startAndState(t *testing.T, s *credentials.Store, in credentials.ConnectInp
 func TestRedirectFlowRoundTrip(t *testing.T) {
 	s, _, _ := newStore(t)
 	state := startAndState(t, s, formInput())
-	conn, err := s.CompleteConnection(t.Context(), state, url.Values{"code": {"abc"}})
+	conn, err := s.CompleteConnection(t.Context(), member, state, url.Values{"code": {"abc"}})
 	require.NoError(t, err)
 	require.Equal(t, credentials.StatusActive, conn.Status)
 	require.Equal(t, orgA, conn.Org)
@@ -87,11 +90,11 @@ func TestRedirectFlowRoundTrip(t *testing.T) {
 func TestStateConsumedOnce(t *testing.T) {
 	s, _, _ := newStore(t)
 	state := startAndState(t, s, formInput())
-	_, err := s.CompleteConnection(t.Context(), state, url.Values{"code": {"abc"}})
+	_, err := s.CompleteConnection(t.Context(), member, state, url.Values{"code": {"abc"}})
 	require.NoError(t, err)
-	_, err = s.CompleteConnection(t.Context(), state, url.Values{"code": {"abc"}})
+	_, err = s.CompleteConnection(t.Context(), member, state, url.Values{"code": {"abc"}})
 	require.ErrorIs(t, err, credentials.ErrFlowNotFound)
-	_, err = s.CompleteConnection(t.Context(), "unknown", url.Values{})
+	_, err = s.CompleteConnection(t.Context(), member, "unknown", url.Values{})
 	require.ErrorIs(t, err, credentials.ErrFlowNotFound)
 }
 
@@ -100,7 +103,7 @@ func TestStateExpires(t *testing.T) {
 	s, _, _ := newStore(t, credentials.WithClock(func() time.Time { return now }))
 	state := startAndState(t, s, formInput())
 	now = now.Add(11 * time.Minute)
-	_, err := s.CompleteConnection(t.Context(), state, url.Values{"code": {"abc"}})
+	_, err := s.CompleteConnection(t.Context(), member, state, url.Values{"code": {"abc"}})
 	require.ErrorIs(t, err, credentials.ErrFlowNotFound)
 }
 
@@ -251,4 +254,128 @@ func TestConnectRequiresHosts(t *testing.T) {
 	list, err := s.ListConnections(t.Context(), orgA, member)
 	require.NoError(t, err)
 	require.Empty(t, list)
+}
+
+func TestCompleteConnectionRefusesOtherCaller(t *testing.T) {
+	s, _, _ := newStore(t)
+	state := startAndState(t, s, formInput())
+	_, err := s.CompleteConnection(t.Context(), alice, state, url.Values{"code": {"abc"}})
+	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrFlowCaller)
+	list, err := s.ListConnections(t.Context(), orgA, member)
+	require.NoError(t, err)
+	require.Empty(t, list)
+	ev := lastEvent(t, s, orgA)
+	require.Equal(t, "connect", ev.Action)
+	require.Equal(t, "denied", ev.Outcome)
+	require.Equal(t, alice, ev.Actor)
+
+	// The flow is spent: its actor cannot complete it after the refusal.
+	_, err = s.CompleteConnection(t.Context(), member, state, url.Values{"code": {"abc"}})
+	require.ErrorIs(t, err, credentials.ErrFlowNotFound)
+
+	in := formInput()
+	in.Actor = ""
+	_, err = s.StartConnection(t.Context(), in, "https://pear/cb")
+	require.Error(t, err)
+}
+
+// nilParams completes a redirect flow returning no params, as the OAuth2
+// helper does.
+type nilParams struct{ *credtest.FakeProvider }
+
+func (p nilParams) Complete(
+	ctx context.Context,
+	in credentials.CompleteInput,
+) (credentials.Credential, credentials.Params, error) {
+	c, _, err := p.FakeProvider.Complete(ctx, in)
+	return c, nil, err
+}
+
+func TestRedirectFlowKeepsParams(t *testing.T) {
+	reg, err := credentials.NewRegistry(
+		nilParams{credtest.NewFake("fake", "api.example.com")})
+	require.NoError(t, err)
+	s := newStoreWithRegistry(t, reg)
+	in := formInput()
+	in.Params = credentials.Params{"workspace": "w1"}
+	state := startAndState(t, s, in)
+	conn, err := s.CompleteConnection(t.Context(), member, state, url.Values{"code": {"abc"}})
+	require.NoError(t, err)
+	require.Equal(t, credentials.Params{"workspace": "w1"}, conn.Params)
+}
+
+// lookup is a provider whose AfterConnect calls the source with the client
+// it is given, as a Slack provider looks up its workspace.
+type lookup struct {
+	*credtest.FakeProvider
+	url, otherURL string
+	otherErr      error
+}
+
+func (p *lookup) AfterConnect(
+	ctx context.Context,
+	client *http.Client,
+	params credentials.Params,
+) (credentials.Params, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	_ = resp.Body.Close()
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, p.otherURL, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	if resp, err := client.Do(req); err == nil {
+		_ = resp.Body.Close()
+	} else {
+		p.otherErr = err
+	}
+	return credentials.Params{"workspace": resp.Header.Get("X-Workspace")}, nil
+}
+
+// failingTransport fails every request, standing for the client the hook
+// must not be given.
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("wrong client")
+}
+
+func TestAfterConnectClientAppliesCredential(t *testing.T) {
+	var auth atomic.Value
+	ts, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		auth.Store(r.Header.Get("Authorization"))
+		w.Header().Set("X-Workspace", "T123")
+	})
+	port := ts.URL[strings.LastIndex(ts.URL, ":"):]
+	p := &lookup{
+		FakeProvider: credtest.NewFake("fake", "127.0.0.1"),
+		url:          ts.URL + "/auth.test",
+		otherURL:     "https://localhost" + port + "/",
+	}
+	reg, err := credentials.NewRegistry(p)
+	require.NoError(t, err)
+	wrong := &http.Client{Transport: failingTransport{}}
+
+	// A member connection connects with the private client.
+	s := newStoreWithRegistry(t, reg, credentials.WithHTTPClients(wrong, ts.Client()))
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t-1"})
+	require.NoError(t, err)
+	require.Equal(t, "Bearer t-1", auth.Load())
+	require.Equal(t, credentials.Params{"workspace": "T123"}, conn.Params)
+	require.ErrorIs(t, p.otherErr, credentials.ErrHostNotAllowed)
+
+	// An org connection with the public one.
+	s = newStoreWithRegistry(t, reg, credentials.WithHTTPClients(ts.Client(), wrong))
+	in := formInput()
+	in.Member = ""
+	_, err = s.ConnectWithForm(t.Context(), in, map[string]string{"token": "t-2"})
+	require.NoError(t, err)
+	require.Equal(t, "Bearer t-2", auth.Load())
 }

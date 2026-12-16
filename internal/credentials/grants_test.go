@@ -235,8 +235,9 @@ func TestDeleteConnectionRecordsDisconnectDetail(t *testing.T) {
 	id := newConn(t, s, orgA, "", "fake")
 	require.NoError(t, db.Exec(
 		"UPDATE credential_connections SET credential_enc = 'garbage' WHERE id = ?", id).Error)
-	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id))
+	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id, alice))
 	ev := lastEvent(t, s, orgA)
 	require.Equal(t, "disconnect", ev.Action)
 	require.Equal(t, "disconnect_skipped", ev.Detail)
+	require.Equal(t, alice, ev.Actor)
 }

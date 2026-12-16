@@ -137,7 +137,7 @@ func TestConnectionOrgIsolation(t *testing.T) {
 
 	_, err = s.GetConnection(t.Context(), orgB, id)
 	require.ErrorIs(t, err, credentials.ErrNotFound)
-	require.ErrorIs(t, s.DeleteConnection(t.Context(), orgB, id), credentials.ErrNotFound)
+	require.ErrorIs(t, s.DeleteConnection(t.Context(), orgB, id, alice), credentials.ErrNotFound)
 	list, err := s.ListConnections(t.Context(), orgB, "")
 	require.NoError(t, err)
 	require.Empty(t, list)
@@ -233,13 +233,17 @@ func TestDeleteIntegrationInUse(t *testing.T) {
 
 	require.ErrorIs(
 		t,
-		s.DeleteIntegration(t.Context(), orgA, in.ID),
+		s.DeleteIntegration(t.Context(), orgA, in.ID, alice),
 		credentials.ErrIntegrationInUse,
 	)
-	require.ErrorIs(t, s.DeleteIntegration(t.Context(), orgB, in.ID), credentials.ErrNotFound)
+	require.ErrorIs(
+		t,
+		s.DeleteIntegration(t.Context(), orgB, in.ID, alice),
+		credentials.ErrNotFound,
+	)
 
-	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id))
-	require.NoError(t, s.DeleteIntegration(t.Context(), orgA, in.ID))
+	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id, alice))
+	require.NoError(t, s.DeleteIntegration(t.Context(), orgA, in.ID, alice))
 }
 
 func TestPresetUsedWithoutIntegration(t *testing.T) {
@@ -282,10 +286,67 @@ func TestDeleteConnectionRemovesGrants(t *testing.T) {
 		"INSERT INTO credential_grants (connection_id, consumer, actions, granted_by, created_at) VALUES (?, 'pear:mcp-gateway', '[]', '', CURRENT_TIMESTAMP)",
 		id,
 	).Error)
-	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id))
+	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id, alice))
 	var n int64
 	require.NoError(t, db.Table("credential_grants").Count(&n).Error)
 	require.EqualValues(t, 0, n)
 	_, err = s.GetConnection(t.Context(), orgA, id)
 	require.ErrorIs(t, err, credentials.ErrNotFound)
+}
+
+// configHosts derives its hosts from the integration's config.
+type configHosts struct{ *credtest.FakeProvider }
+
+func (configHosts) Hosts(
+	_ credentials.Params,
+	config credentials.Params,
+) ([]credentials.HostRule, error) {
+	return []credentials.HostRule{credentials.HostRule(config["host"])}, nil
+}
+
+func TestPutIntegrationRefusesHostChange(t *testing.T) {
+	reg, err := credentials.NewRegistry(configHosts{credtest.NewFake("fake", "")})
+	require.NoError(t, err)
+	s := newStoreWithRegistry(t, reg)
+	in := credentials.NewIntegration{
+		Provider: "fake", Name: "app", Actor: alice,
+		Config: credentials.Params{"host": "api.example.com"},
+	}
+	integ, err := s.PutIntegration(t.Context(), orgA, in)
+	require.NoError(t, err)
+	ev := lastEvent(t, s, orgA)
+	require.Equal(t, "integration_create", ev.Action)
+	require.Equal(t, alice, ev.Actor)
+
+	// With no connection on it, the host may change.
+	in.Config = credentials.Params{"host": "api2.example.com"}
+	_, err = s.PutIntegration(t.Context(), orgA, in)
+	require.NoError(t, err)
+	require.Equal(t, "integration_update", lastEvent(t, s, orgA).Action)
+
+	_, err = s.InsertConnection(t.Context(), orgA, "", "fake", integ.ID, "c", nil,
+		credentials.Credential{Data: []byte("t")})
+	require.NoError(t, err)
+	in.Config = credentials.Params{"host": "evil.example.com"}
+	_, err = s.PutIntegration(t.Context(), orgA, in)
+	require.ErrorIs(t, err, credentials.ErrHostChanged)
+	list, err := s.ListIntegrations(t.Context(), orgA)
+	require.NoError(t, err)
+	require.Equal(t, "api2.example.com", list[0].Config["host"])
+
+	// A change that keeps the hosts is allowed.
+	in.Config = credentials.Params{"host": "api2.example.com", "header": "X-Key"}
+	_, err = s.PutIntegration(t.Context(), orgA, in)
+	require.NoError(t, err)
+}
+
+func TestGrantStoresActionsOnce(t *testing.T) {
+	s, _, _ := newStore(t)
+	id := newConn(t, s, orgA, "", "fake")
+	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
+		[]credentials.Action{credentials.ActionProxy, credentials.ActionProxy}, alice))
+	grants, err := s.ListGrants(t.Context(), orgA, id)
+	require.NoError(t, err)
+	require.Len(t, grants, 1)
+	require.Equal(t, []credentials.Action{credentials.ActionProxy}, grants[0].Actions)
 }

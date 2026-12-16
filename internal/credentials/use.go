@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"github.com/habitat-network/habitat/internal/httpx"
 )
 
@@ -34,6 +36,9 @@ var (
 	// credentials: an Authorization, Cookie or Proxy-Authorization header, or
 	// a user in its URL.
 	ErrHeaderNotAllowed = errors.New("credentials: header not allowed")
+	// ErrMethodNotAllowed is returned for TRACE, which makes a server echo
+	// the request's headers, credential included, and CONNECT.
+	ErrMethodNotAllowed = errors.New("credentials: method not allowed")
 
 	errBodyTooLarge = errors.New("credentials: request body too large")
 )
@@ -43,6 +48,14 @@ const (
 	denyHost           = "host_not_allowed"
 	denyHeader         = "header_not_allowed"
 	denyBadSignature   = "invalid_signature"
+	denyMethod         = "method_not_allowed"
+	denyBodyTooLarge   = "body_too_large"
+	denyNotSupported   = "not_supported"
+	detailRefresh      = "refresh_failed"
+	detailRetryRefresh = "retry_refresh_failed"
+	detailRetryDenied  = "retry_denied"
+	detailBody         = "body_read_failed"
+	detailLoad         = "load_failed"
 	detailUpstream     = "upstream_error"
 	detailAuthorize    = "authorize_failed"
 	detailHosts        = "hosts_failed"
@@ -94,6 +107,9 @@ type proxyTransport struct {
 }
 
 // RoundTrip implements http.RoundTripper. See Store.Transport.
+//
+// Once authorize has let the use through, every way RoundTrip ends records
+// an event against the consumer.
 func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer func() { _ = req.Body.Close() }()
@@ -107,6 +123,7 @@ func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	client := s.clientFor(t.u.Consumer)
 	p, src, err := s.freshWith(ctx, client, row, false)
 	if err != nil {
+		t.record(ctx, req, refreshOutcome(err), detailRefresh)
 		return nil, err
 	}
 	rules, err := p.Hosts(src.Params, src.Integration.Config)
@@ -114,18 +131,27 @@ func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		t.record(ctx, req, outcomeError, detailHosts)
 		return nil, errors.New("credentials: provider hosts failed")
 	}
-	if detail, err := t.check(req, rules); err != nil {
+	internal := t.u.Consumer.Internal()
+	if detail, err := checkRequest(req, rules, internal); err != nil {
 		t.record(ctx, req, outcomeDenied, detail)
 		return nil, err
 	}
 	body, err := readBody(req)
+	if errors.Is(err, errBodyTooLarge) {
+		t.record(ctx, req, outcomeDenied, denyBodyTooLarge)
+		return nil, err
+	}
 	if err != nil {
+		t.record(ctx, req, outcomeError, detailBody)
 		return nil, err
 	}
 
-	resp, detail, err := t.send(ctx, req, body, rules, row, p, src, client)
+	cs := credSender{
+		s: s, internal: internal, rules: rules, row: row, p: p, src: src, client: client,
+	}
+	resp, detail, err := cs.send(ctx, req, body)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && canRefresh(p, row) {
-		resp, detail, err = t.retry(ctx, req, body, rules, resp, row, p, src, client)
+		resp, detail, err = t.retry(ctx, req, body, resp, cs)
 	}
 	if err != nil {
 		if detail != "" {
@@ -141,9 +167,22 @@ func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// check applies the request rules that need no credential.
-func (t *proxyTransport) check(req *http.Request, rules []HostRule) (string, error) {
-	if err := t.checkTarget(req, rules); err != nil {
+// refreshOutcome is the event outcome of a use that failed to get a fresh
+// credential: a denial (the connection needs reauthorization) or an error.
+func refreshOutcome(err error) string {
+	if errors.Is(err, ErrDenied) {
+		return outcomeDenied
+	}
+	return outcomeError
+}
+
+// checkRequest applies the request rules that need no credential. internal
+// says whether plain http is allowed. It returns the denial's event detail.
+func checkRequest(req *http.Request, rules []HostRule, internal bool) (string, error) {
+	if req.Method == http.MethodTrace || req.Method == http.MethodConnect {
+		return denyMethod, ErrMethodNotAllowed
+	}
+	if err := checkTarget(req, rules, internal); err != nil {
 		return denyHost, err
 	}
 	if req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host) {
@@ -163,11 +202,11 @@ func (t *proxyTransport) check(req *http.Request, rules []HostRule) (string, err
 }
 
 // checkTarget checks the request URL's scheme and host.
-func (t *proxyTransport) checkTarget(req *http.Request, rules []HostRule) error {
+func checkTarget(req *http.Request, rules []HostRule, internal bool) error {
 	switch req.URL.Scheme {
 	case "https":
 	case "http":
-		if !t.u.Consumer.Internal() {
+		if !internal {
 			return fmt.Errorf("%w: https required", ErrHostNotAllowed)
 		}
 	default:
@@ -179,34 +218,50 @@ func (t *proxyTransport) checkTarget(req *http.Request, rules []HostRule) error 
 	return nil
 }
 
-// send applies src to a clone of req carrying body and sends it. On error it
-// also returns the event detail to record, if any.
-func (t *proxyTransport) send(
+// credSender sends requests with one source's credential applied, only to
+// its provider's hosts. It makes no access check: its users do.
+type credSender struct {
+	s *Store
+	// internal says whether plain http is allowed.
+	internal bool
+	rules    []HostRule
+	// row is the connection; its ID keys the cached client-certificate
+	// transport.
+	row    connectionRow
+	p      Provider
+	src    Source
+	client *http.Client
+	// rt, if set, is the transport to send with, instead of one from
+	// roundTripperFor.
+	rt http.RoundTripper
+}
+
+// send applies the credential to a clone of req carrying body and sends it.
+// On error it also returns the event detail to record, if any.
+func (c credSender) send(
 	ctx context.Context,
 	req *http.Request,
 	body []byte,
-	rules []HostRule,
-	row connectionRow,
-	p Provider,
-	src Source,
-	client *http.Client,
 ) (*http.Response, string, error) {
 	out := req.Clone(ctx)
 	out.Host = ""
 	ours := setBody(out, body)
-	if err := p.Authorize(out, src); err != nil {
+	if err := c.p.Authorize(out, c.src); err != nil {
 		return nil, detailAuthorize, errors.New("credentials: provider authorize failed")
 	}
 	if ours != nil && out.Body == ours {
 		// Authorize may have read the body: send it from the start.
 		setBody(out, body)
 	}
-	if err := t.checkTarget(out, rules); err != nil {
+	if err := checkTarget(out, c.rules, c.internal); err != nil {
 		return nil, denyHost, err
 	}
-	rt, err := t.s.roundTripperFor(row, p, src, client)
-	if err != nil {
-		return nil, detailUpstream, err
+	rt := c.rt
+	if rt == nil {
+		var err error
+		if rt, err = c.s.roundTripperFor(c.row, c.p, c.src, c.client); err != nil {
+			return nil, detailUpstream, err
+		}
 	}
 	resp, err := rt.RoundTrip(out)
 	if err != nil {
@@ -215,39 +270,40 @@ func (t *proxyTransport) send(
 	return resp, "", nil
 }
 
-// retry handles a 401 to the first attempt: it refreshes the credential, and
-// if that gave a new one, authorizes u again and sends once more. Otherwise it
-// returns first.
+// retry handles a 401 to the first attempt, sent by first: it refreshes the
+// credential, and if that gave a new one, authorizes u again and sends once
+// more. Otherwise it returns resp. A refresh still cooling down from a failed
+// one is not tried (see Store.fresh), so 401s do not hammer the source.
+//
+// The first attempt reached the source with the credential, so a failure
+// here returns an event detail: the use is recorded.
 func (t *proxyTransport) retry(
 	ctx context.Context,
 	req *http.Request,
 	body []byte,
-	rules []HostRule,
-	first *http.Response,
-	row connectionRow,
-	p Provider,
-	src Source,
-	client *http.Client,
+	resp *http.Response,
+	first credSender,
 ) (*http.Response, string, error) {
 	closeFirst := func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(first.Body, 64<<10))
-		_ = first.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
 	}
-	_, src2, err := t.s.freshWith(ctx, client, row, true)
+	_, src2, err := t.s.freshWith(ctx, first.client, first.row, true)
 	if err != nil {
 		closeFirst()
-		return nil, "", err
+		return nil, detailRetryRefresh, err
 	}
-	if sameCredential(src.Credential, src2.Credential) {
-		return first, "", nil
+	if sameCredential(first.src.Credential, src2.Credential) {
+		return resp, "", nil
 	}
 	row2, err := t.s.authorize(ctx, t.u, ActionProxy)
-	if err != nil {
-		closeFirst()
-		return nil, "", err
-	}
 	closeFirst()
-	return t.send(ctx, req, body, rules, row2, p, src2, client)
+	if err != nil {
+		return nil, detailRetryDenied, err
+	}
+	second := first
+	second.row, second.src = row2, src2
+	return second.send(ctx, req, body)
 }
 
 func canRefresh(p Provider, row connectionRow) bool {
@@ -360,6 +416,24 @@ func (s *Store) roundTripperFor(
 	if cached && old.fingerprint == fp {
 		return old.rt, nil
 	}
+	rt, err := tlsTransport(tc, src, base)
+	if err != nil || rt == base {
+		return rt, err
+	}
+	if cached {
+		closeIdle(old.rt)
+	}
+	s.tlsTransports[key] = tlsEntry{fingerprint: fp, rt: rt}
+	return rt, nil
+}
+
+// tlsTransport is base, or a clone of it presenting the client certificate
+// tc supplies for src, if any. The clone is not cached.
+func tlsTransport(
+	tc TLSConfigurer,
+	src Source,
+	base http.RoundTripper,
+) (http.RoundTripper, error) {
 	cfg, err := tc.TLSConfig(src)
 	if err != nil {
 		return nil, errors.New("credentials: provider TLS config failed")
@@ -367,15 +441,7 @@ func (s *Store) roundTripperFor(
 	if cfg == nil || (len(cfg.Certificates) == 0 && cfg.GetClientCertificate == nil) {
 		return base, nil
 	}
-	rt, err := clientCertTransport(base, cfg)
-	if err != nil {
-		return nil, err
-	}
-	if cached {
-		closeIdle(old.rt)
-	}
-	s.tlsTransports[key] = tlsEntry{fingerprint: fp, rt: rt}
-	return rt, nil
+	return clientCertTransport(base, cfg)
 }
 
 // tlsFingerprint digests what a provider's TLS config may derive from: the
@@ -437,17 +503,21 @@ func (s *Store) AccessToken(ctx context.Context, u Use) (Token, error) {
 	if err != nil {
 		return Token{}, err
 	}
+	ev := Event{
+		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
+		Action: string(ActionToken),
+	}
 	p, src, err := s.freshWith(ctx, s.clientFor(u.Consumer), row, false)
 	if err != nil {
+		ev.Outcome, ev.Detail = refreshOutcome(err), detailRefresh
+		s.record(ctx, ev)
 		return Token{}, err
 	}
 	te, ok := p.(TokenExporter)
 	if !ok {
+		ev.Outcome, ev.Detail = outcomeDenied, denyNotSupported
+		s.record(ctx, ev)
 		return Token{}, ErrNotSupported
-	}
-	ev := Event{
-		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
-		Action: string(ActionToken),
 	}
 	tok, typ, exp, err := te.AccessToken(ctx, src)
 	if err != nil {
@@ -477,17 +547,21 @@ func (s *Store) VerifyWebhook(
 	if err != nil {
 		return err
 	}
+	ev := Event{
+		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
+		Action: string(ActionVerify),
+	}
 	p, src, err := s.loadSource(ctx, row)
 	if err != nil {
+		ev.Outcome, ev.Detail = outcomeError, detailLoad
+		s.record(ctx, ev)
 		return err
 	}
 	wv, ok := p.(WebhookVerifier)
 	if !ok {
+		ev.Outcome, ev.Detail = outcomeDenied, denyNotSupported
+		s.record(ctx, ev)
 		return ErrNotSupported
-	}
-	ev := Event{
-		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
-		Action: string(ActionVerify),
 	}
 	err = wv.VerifyWebhook(src, body, headers)
 	switch {
@@ -517,4 +591,67 @@ func providerError(op string, err error) error {
 		}
 	}
 	return fmt.Errorf("credentials: %s failed", op)
+}
+
+// ownerTransport sends requests with a credential not yet stored, for the
+// provider's ConnectHook: as a consumer's transport does, only to the
+// provider's hosts, never following redirects, but with no grant check.
+type ownerTransport struct{ cs credSender }
+
+func (t ownerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer func() { _ = req.Body.Close() }()
+	}
+	if _, err := checkRequest(req, t.cs.rules, t.cs.internal); err != nil {
+		return nil, err
+	}
+	body, err := readBody(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, _, err := t.cs.send(req.Context(), req, body)
+	if err != nil {
+		return nil, err
+	}
+	resp.Header.Del("Set-Cookie")
+	resp.Request = req
+	return resp, nil
+}
+
+// hookClient returns a client that applies src's credential on rules' hosts,
+// for p's ConnectHook on a connection owned by member, and a func releasing
+// its connections. It uses the owner's client (ownerClient).
+func (s *Store) hookClient(
+	p Provider,
+	member syntax.DID,
+	src Source,
+	rules []HostRule,
+) (*http.Client, func(), error) {
+	client := s.ownerClient(member)
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	rt := base
+	if tc, ok := p.(TLSConfigurer); ok {
+		var err error
+		if rt, err = tlsTransport(tc, src, base); err != nil {
+			return nil, nil, err
+		}
+	}
+	release := func() {
+		if rt != base {
+			closeIdle(rt)
+		}
+	}
+	cs := credSender{
+		s: s, internal: member != "", rules: rules, p: p, src: src, client: client, rt: rt,
+	}
+	return &http.Client{
+		Transport: ownerTransport{cs: cs},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Timeout: client.Timeout,
+	}, release, nil
 }

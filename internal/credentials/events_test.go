@@ -1,12 +1,16 @@
 package credentials_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/db"
 )
 
 func TestDenialRecordedSynchronously(t *testing.T) {
@@ -149,4 +153,58 @@ func TestPruneEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, evs, 1)
 	require.Equal(t, "new", evs[0].Detail)
+}
+
+// Fields a caller or source controls are made storable: valid UTF-8, no NUL,
+// and within their column sizes, which Postgres enforces.
+func TestRecordSanitizesFields(t *testing.T) {
+	s, _, _ := newStore(t)
+	s.Record(t.Context(), credentials.Event{
+		Org: orgA, Connection: credentials.ConnectionID(strings.Repeat("c", 50)),
+		Consumer: "app:x", Action: "proxy", Outcome: "ok",
+		Method: strings.Repeat("M", 40), Host: "api.example.com",
+		Path: "/a\x00b\xffc", Detail: strings.Repeat("é", 3000),
+	})
+	evs, err := s.ListEvents(t.Context(), orgA, "", 10, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	ev := evs[0]
+	require.Len(t, string(ev.Connection), 36)
+	require.Len(t, ev.Method, 16)
+	require.Equal(t, "/ab\uFFFDc", ev.Path)
+	require.LessOrEqual(t, len(ev.Detail), 2048)
+	require.True(t, utf8.ValidString(ev.Detail))
+}
+
+func TestRecordAfterCloseWritesDirectly(t *testing.T) {
+	s, _, _ := newStore(t)
+	require.NoError(t, s.Close())
+	s.Record(t.Context(), credentials.Event{
+		Org: orgA, Consumer: credentials.ConsumerLLMGateway, Action: "proxy", Outcome: "ok",
+	})
+	evs, err := s.ListEvents(t.Context(), orgA, "", 10, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+}
+
+// While writes fail, the buffer keeps at most 10,000 events, dropping the
+// oldest.
+func TestEventBufferCapped(t *testing.T) {
+	s, gdb, _ := newStore(t)
+	require.NoError(t, gdb.Exec("DROP TABLE credential_events").Error)
+	for i := range 10_050 {
+		s.Record(t.Context(), credentials.Event{
+			Org: orgA, Consumer: credentials.ConsumerLLMGateway, Action: "proxy", Outcome: "ok",
+			Path: fmt.Sprintf("/%d", i),
+		})
+	}
+	require.Error(t, s.Flush(t.Context()))
+	require.NoError(t, db.Migrate(t.Context(), gdb, nil, credentials.Models()))
+	require.NoError(t, s.Flush(t.Context()))
+	var n int64
+	require.NoError(t, gdb.Table("credential_events").Count(&n).Error)
+	require.EqualValues(t, 10_000, n)
+	var oldest int64
+	require.NoError(t, gdb.Table("credential_events").Where("path = ?", "/49").Count(&oldest).Error)
+	require.Zero(t, oldest)
 }

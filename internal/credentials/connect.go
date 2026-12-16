@@ -6,8 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -19,12 +19,18 @@ import (
 const (
 	flowNamespace = "credential_flows"
 	flowTTL       = 10 * time.Minute
+
+	actionConnect  = "connect"
+	denyFlowCaller = "flow_caller"
 )
 
 var (
 	ErrFlowNotFound = errors.New("credentials: connect flow not found or expired")
 	ErrNotSupported = errors.New("credentials: provider does not support this connect flow")
 	ErrHostChanged  = errors.New("credentials: reconnect changes the connection's hosts")
+	// ErrFlowCaller is returned (wrapped in ErrDenied) when a redirect flow
+	// is completed by someone other than the actor who started it.
+	ErrFlowCaller = errors.New("credentials: connect flow started by another caller")
 )
 
 // ConnectInput says what to connect. The zero Reconnect creates a connection.
@@ -68,23 +74,20 @@ func (s *Store) ConnectWithForm(
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: submit form: %w", err)
 	}
-	merged := Params{}
-	for k, v := range in.Params {
-		merged[k] = v
-	}
-	for k, v := range params {
-		merged[k] = v
-	}
-	return s.finishConnect(ctx, p, cfg, in, cred, merged)
+	return s.finishConnect(ctx, p, cfg, in, cred, mergeParams(in.Params, params))
 }
 
 // StartConnection begins a redirect flow and returns the URL to send the
-// user to. The flow lives for ten minutes and completes once.
+// user to. The flow lives for ten minutes and completes once, only for
+// in.Actor, who is required.
 func (s *Store) StartConnection(
 	ctx context.Context,
 	in ConnectInput,
 	redirectURI string,
 ) (string, error) {
+	if in.Actor == "" {
+		return "", errors.New("credentials: a redirect flow needs an actor")
+	}
 	p, cfg, err := s.connectTarget(ctx, in)
 	if err != nil {
 		return "", err
@@ -119,10 +122,14 @@ func (s *Store) StartConnection(
 	return authURL, nil
 }
 
-// CompleteConnection finishes the flow started with state. The state is
-// consumed whether or not the provider accepts the callback.
+// CompleteConnection finishes, for caller, the flow started with state. The
+// state is consumed whether or not the provider accepts the callback. A
+// caller other than the flow's actor is denied (ErrDenied and ErrFlowCaller),
+// so a browser cannot complete someone else's flow and attach the account it
+// authorized to their connection.
 func (s *Store) CompleteConnection(
 	ctx context.Context,
+	caller syntax.DID,
 	state string,
 	callback url.Values,
 ) (Connection, error) {
@@ -136,6 +143,13 @@ func (s *Store) CompleteConnection(
 	}
 	if s.now().UnixNano() > rec.ExpiresAt {
 		return Connection{}, ErrFlowNotFound
+	}
+	if caller != rec.In.Actor {
+		s.record(ctx, Event{
+			Org: rec.In.Org, Connection: rec.In.Reconnect, Actor: caller,
+			Action: actionConnect, Outcome: outcomeDenied, Detail: denyFlowCaller,
+		})
+		return Connection{}, fmt.Errorf("%w: %w", ErrDenied, ErrFlowCaller)
 	}
 	p, cfg, err := s.connectTarget(ctx, rec.In)
 	if err != nil {
@@ -151,12 +165,20 @@ func (s *Store) CompleteConnection(
 		Callback:    callback,
 		Params:      rec.In.Params,
 		Integration: cfg,
-		Client:      s.public,
+		Client:      s.ownerClient(rec.In.Member),
 	})
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: complete connect: %w", err)
 	}
-	return s.finishConnect(ctx, p, cfg, rec.In, cred, params)
+	return s.finishConnect(ctx, p, cfg, rec.In, cred, mergeParams(rec.In.Params, params))
+}
+
+// mergeParams is base overlaid with over.
+func mergeParams(base, over Params) Params {
+	merged := Params{}
+	maps.Copy(merged, base)
+	maps.Copy(merged, over)
+	return merged
 }
 
 // connectTarget resolves the provider and integration config of in.
@@ -190,8 +212,8 @@ func (s *Store) finishConnect(
 	}
 	if h, ok := p.(ConnectHook); ok {
 		var err error
-		if params, err = h.AfterConnect(ctx, s.public, params); err != nil {
-			return Connection{}, fmt.Errorf("credentials: after connect: %w", err)
+		if params, err = s.afterConnect(ctx, p, h, cfg, in.Member, cred, params); err != nil {
+			return Connection{}, err
 		}
 	}
 	hosts, err := p.Hosts(params, cfg.Config)
@@ -236,9 +258,37 @@ func (s *Store) finishConnect(
 	}
 	s.record(ctx, Event{
 		Org: in.Org, Connection: ConnectionID(row.ID), Actor: in.Actor,
-		Action: "connect", Outcome: outcomeOK,
+		Action: actionConnect, Outcome: outcomeOK,
 	})
 	return s.GetConnection(ctx, in.Org, ConnectionID(row.ID))
+}
+
+// afterConnect runs p's ConnectHook with a client that applies cred, on the
+// hosts params allow, and returns the params to store.
+func (s *Store) afterConnect(
+	ctx context.Context,
+	p Provider,
+	h ConnectHook,
+	cfg IntegrationConfig,
+	member syntax.DID,
+	cred Credential,
+	params Params,
+) (Params, error) {
+	rules, err := p.Hosts(params, cfg.Config)
+	if err != nil {
+		return nil, fmt.Errorf("credentials: connection hosts: %w", err)
+	}
+	src := Source{Credential: cred, Params: params, Integration: cfg}
+	client, release, err := s.hookClient(p, member, src, rules)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	out, err := h.AfterConnect(ctx, client, params)
+	if err != nil {
+		return nil, fmt.Errorf("credentials: after connect: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Store) reconnect(
@@ -268,7 +318,7 @@ func (s *Store) reconnect(
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: connection hosts: %w", err)
 	}
-	if !slices.Equal(oldHosts, hosts) {
+	if !sameHosts(oldHosts, hosts) {
 		return Connection{}, ErrHostChanged
 	}
 	pj, err := marshalJSON(params)
@@ -285,9 +335,11 @@ func (s *Store) reconnect(
 				"params":             pj,
 				"status":             string(StatusActive),
 				"refresh_failures":   0,
+				"refresh_retry_at":   nil,
 				"last_refresh_error": "",
 				"lease_owner":        "",
 				"lease_until":        nil,
+				"updated_at":         s.now(),
 			}).Error
 	})
 	if err != nil {

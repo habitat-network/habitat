@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -454,4 +455,79 @@ func TestTransportBodyTooLarge(t *testing.T) {
 		newRequest(t, http.MethodPost, ts.URL+"/", bytes.NewReader([]byte("123456789"))))
 	require.Error(t, err)
 	require.Zero(t, seen.n.Load())
+	evs := proxyEvents(t, e.s)
+	require.Len(t, evs, 1)
+	require.Equal(t, "denied", evs[0].Outcome)
+	require.Equal(t, "body_too_large", evs[0].Detail)
+}
+
+func TestTransportRefusesTraceAndConnect(t *testing.T) {
+	ts, seen := newServer(t, nil)
+	e := proxyEnv(t, ts)
+	for _, m := range []string{http.MethodTrace, http.MethodConnect} {
+		_, err := roundTrip(t, transport(t, e), newRequest(t, m, ts.URL+"/", nil))
+		require.ErrorIs(t, err, credentials.ErrMethodNotAllowed)
+	}
+	require.Zero(t, seen.n.Load())
+	evs := proxyEvents(t, e.s)
+	require.Len(t, evs, 2)
+	require.Equal(t, "method_not_allowed", evs[0].Detail)
+}
+
+// A 401 whose refresh fails transiently returns the 401, and starts a
+// cooldown: the next 401 does not call the source again.
+func TestTransport401RefreshThrottled(t *testing.T) {
+	ts, seen := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	e := proxyEnv(t, ts)
+	e.fake.RefreshFunc = func(credentials.Source) (credentials.Credential, error) {
+		return credentials.Credential{}, errors.New("token endpoint down")
+	}
+	for range 3 {
+		resp, err := roundTrip(t, transport(t, e), newRequest(t, http.MethodGet, ts.URL+"/", nil))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	}
+	require.EqualValues(t, 3, seen.n.Load())
+	require.EqualValues(t, 1, e.fake.RefreshCalls.Load())
+}
+
+// A request that reached the source is recorded even when the refresh after
+// its 401 fails.
+func TestTransport401RefreshFailureRecorded(t *testing.T) {
+	ts, _ := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	e := proxyEnv(t, ts)
+	e.fake.RefreshFunc = func(credentials.Source) (credentials.Credential, error) {
+		return credentials.Credential{}, credentials.ErrReauthRequired
+	}
+	_, err := roundTrip(t, transport(t, e), newRequest(t, http.MethodGet, ts.URL+"/", nil))
+	require.ErrorIs(t, err, credentials.ErrDenied)
+	evs := proxyEvents(t, e.s)
+	require.Len(t, evs, 1)
+	require.Equal(t, "error", evs[0].Outcome)
+	require.Equal(t, "retry_refresh_failed", evs[0].Detail)
+}
+
+// A use refused after the access check, because the refresh finds the
+// connection needs reauthorization, is recorded against the consumer.
+func TestTransportRefreshDenialRecorded(t *testing.T) {
+	ts, seen := newServer(t, nil)
+	e := newUseEnv(t, credentials.ConsumerMCPGateway,
+		[]credentials.Action{credentials.ActionProxy},
+		credentials.WithHTTPClients(ts.Client(), ts.Client()),
+		credentials.WithRefreshMargin(2*time.Hour))
+	e.fake.RefreshFunc = func(credentials.Source) (credentials.Credential, error) {
+		return credentials.Credential{}, credentials.ErrReauthRequired
+	}
+	_, err := roundTrip(t, transport(t, e), newRequest(t, http.MethodGet, ts.URL+"/", nil))
+	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.Zero(t, seen.n.Load())
+	evs := proxyEvents(t, e.s)
+	require.Len(t, evs, 1)
+	require.Equal(t, "denied", evs[0].Outcome)
+	require.Equal(t, "refresh_failed", evs[0].Detail)
+	require.Equal(t, credentials.ConsumerMCPGateway, evs[0].Consumer)
 }

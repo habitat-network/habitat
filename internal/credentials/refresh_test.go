@@ -36,29 +36,51 @@ type refreshEnv struct {
 	reg    *credentials.Registry
 	fake   *credtest.FakeProvider
 	conns  int
+
+	// clock is the stores' time, refreshNow until advanced.
+	mu    sync.Mutex
+	clock time.Time
 }
 
+// newRefreshEnv is a refreshEnv on SQLite.
 func newRefreshEnv(t *testing.T) *refreshEnv {
+	t.Helper()
+	return newRefreshEnvOn(t, testutil.NewDB(t, credentials.Models()))
+}
+
+func newRefreshEnvOn(t *testing.T, db *gorm.DB) *refreshEnv {
 	t.Helper()
 	fake := credtest.NewFake("fake", "api.example.com")
 	reg, err := credentials.NewRegistry(fake)
 	require.NoError(t, err)
 	return &refreshEnv{
 		t:      t,
-		db:     testutil.NewDB(t, credentials.Models()),
+		db:     db,
 		sealer: encrypt.TestSealer(t),
 		flows:  kvtestutil.NewEncrypted(t),
 		reg:    reg,
 		fake:   fake,
+		clock:  refreshNow,
 	}
+}
+
+func (e *refreshEnv) now() time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.clock
+}
+
+// advance moves the stores' clock on by d.
+func (e *refreshEnv) advance(d time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.clock = e.clock.Add(d)
 }
 
 // store makes a store over the shared database, closed when t ends.
 func (e *refreshEnv) store(t *testing.T, opts ...credentials.Option) *credentials.Store {
 	t.Helper()
-	opts = append([]credentials.Option{
-		credentials.WithClock(func() time.Time { return refreshNow }),
-	}, opts...)
+	opts = append([]credentials.Option{credentials.WithClock(e.now)}, opts...)
 	s, err := credentials.NewStore(e.db, e.sealer, e.flows, e.reg, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
@@ -246,8 +268,7 @@ func TestConcurrentRefreshSingleCall(t *testing.T) {
 	})
 }
 
-func TestLeaseLapsedIsRetaken(t *testing.T) {
-	e := newRefreshEnv(t)
+func testLeaseLapsedIsRetaken(t *testing.T, e *refreshEnv) {
 	e.fake.RefreshFunc = newCredential
 	s := e.store(t)
 	id := e.conn(s, time.Minute)
@@ -309,8 +330,7 @@ func TestLeaseWaitTimeoutReturnsUnexpired(t *testing.T) {
 	})
 }
 
-func TestLeaseLostDiscardsResult(t *testing.T) {
-	e := newRefreshEnv(t)
+func testLeaseLostDiscardsResult(t *testing.T, e *refreshEnv) {
 	s, other := e.store(t), e.store(t)
 	id := e.conn(s, time.Minute)
 	e.fake.RefreshFunc = func(src credentials.Source) (credentials.Credential, error) {

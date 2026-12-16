@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/riverqueue/river"
 )
 
@@ -105,10 +106,9 @@ func (w *pruneEventsWorker) Work(ctx context.Context, _ *river.Job[PruneEventsAr
 // as any failed refresh is, and logged, and the rest go on.
 //
 // No consumer is behind an idle refresh, so the client is chosen by the
-// connection: org connections refresh with the public client, as any
-// consumer, internal or not, may be granted them; member connections with
-// the private one, since only pear's internal consumers, which may reach
-// private hosts, can use them.
+// connection's owner (Store.ownerClient), as for connect and disconnect.
+// A connection cooling down after a failed refresh is not tried again until
+// its cooldown ends.
 func (s *Store) RefreshIdle(ctx context.Context) (int, error) {
 	until := s.now().Add(2 * s.margin).UTC()
 	refreshed := 0
@@ -142,10 +142,7 @@ func (s *Store) refreshIdle(ctx context.Context, row connectionRow) bool {
 	if _, ok := p.(Refresher); !ok {
 		return false
 	}
-	client := s.public
-	if row.MemberDID != "" {
-		client = s.private
-	}
+	client := s.ownerClient(syntax.DID(row.MemberDID))
 	if _, _, err := s.freshWith(ctx, client, row, true); err != nil {
 		// Store errors name a failure's class, never a secret.
 		slog.WarnContext(ctx, "credentials: idle refresh failed",

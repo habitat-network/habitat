@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -44,26 +43,10 @@ type OAuth2Token struct {
 // clientSecretKey is the key of the client secret in IntegrationConfig.Secret.
 const clientSecretKey = "client_secret"
 
-var oauthErrorCode = regexp.MustCompile(`^[a-z_]{1,64}$`)
-
 // OAuth2Error is a failure from the provider's authorization or token
-// endpoint. It carries only the OAuth error code, never response text, which
-// can contain token values.
-type OAuth2Error struct {
-	Code       string
-	StatusCode int
-}
-
-func (e *OAuth2Error) Error() string {
-	switch {
-	case e.Code != "":
-		return "oauth2: token endpoint error: " + e.Code
-	case e.StatusCode != 0:
-		return fmt.Sprintf("oauth2: token endpoint returned status %d", e.StatusCode)
-	default:
-		return "oauth2: token request failed"
-	}
-}
+// endpoint, carrying only the OAuth error code. It is the store's type, so
+// the store records the code as the connection's last refresh error.
+type OAuth2Error = credentials.OAuth2Error
 
 type oauth2Flow struct {
 	Verifier string `cbor:"verifier"`
@@ -127,7 +110,7 @@ func (o OAuth2) Complete(
 	in credentials.CompleteInput,
 ) (credentials.Credential, credentials.Params, error) {
 	if code := in.Callback.Get("error"); code != "" {
-		if !oauthErrorCode.MatchString(code) {
+		if !credentials.ValidOAuth2ErrorCode(code) {
 			code = "unrecognized"
 		}
 		return credentials.Credential{}, nil, &OAuth2Error{Code: code}
@@ -266,7 +249,7 @@ func scrub(err error) error {
 	var re *oauth2.RetrieveError
 	if errors.As(err, &re) {
 		code := re.ErrorCode
-		if !oauthErrorCode.MatchString(code) {
+		if !credentials.ValidOAuth2ErrorCode(code) {
 			code = ""
 		}
 		status := 0

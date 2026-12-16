@@ -41,10 +41,13 @@ type connectionRow struct {
 	LastUsedAt       *time.Time     `gorm:"column:last_used_at"`
 	LastRefreshError string         `gorm:"column:last_refresh_error;not null;default:''"`
 	RefreshFailures  int            `gorm:"column:refresh_failures;not null;default:0"`
-	LeaseOwner       string         `gorm:"column:lease_owner;not null;default:''"`
-	LeaseUntil       *time.Time     `gorm:"column:lease_until"`
-	CreatedAt        time.Time      `gorm:"column:created_at;not null"`
-	UpdatedAt        time.Time      `gorm:"column:updated_at;not null"`
+	// RefreshRetryAt is when a refresh may next be tried after a transient
+	// failure; nil means now.
+	RefreshRetryAt *time.Time `gorm:"column:refresh_retry_at"`
+	LeaseOwner     string     `gorm:"column:lease_owner;not null;default:''"`
+	LeaseUntil     *time.Time `gorm:"column:lease_until"`
+	CreatedAt      time.Time  `gorm:"column:created_at;not null"`
+	UpdatedAt      time.Time  `gorm:"column:updated_at;not null"`
 }
 
 func (connectionRow) TableName() string { return "credential_connections" }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 )
@@ -31,6 +32,16 @@ const (
 	refreshCanceled     = "canceled"
 	refreshTransient    = "transient"
 	refreshOAuth2Prefix = "oauth2:"
+	// refreshBackoff is the class of the error returned, without calling
+	// the source, while a connection cools down after a failed refresh and
+	// its token has expired. It is never stored.
+	refreshBackoff = "backoff"
+
+	// refreshBackoffBase is the cooldown after a first transient refresh
+	// failure. Each further consecutive failure doubles it, up to
+	// refreshBackoffMax.
+	refreshBackoffBase = 30 * time.Second
+	refreshBackoffMax  = 10 * time.Minute
 )
 
 // Variables so tests can shorten them.
@@ -63,7 +74,12 @@ func WithRefreshMargin(d time.Duration) Option { return func(s *Store) { s.margi
 
 // fresh loads the connection's source, first refreshing its credential if it
 // expires within the margin, or if force is set. row must come from an
-// access-checked lookup. It refreshes with the public client; a use on behalf
+// access-checked lookup.
+//
+// After a transient refresh failure the connection cools down (see
+// refreshCooldown), on every store, since the time is kept on the row: until
+// then no refresh is tried, forced or not, and fresh returns the stored
+// credential while it has not expired, else an error. It refreshes with the public client; a use on behalf
 // of a consumer calls freshWith with that consumer's client.
 //
 // Refreshes are coordinated across stores sharing the database by a lease on
@@ -129,13 +145,24 @@ func (s *Store) refresh(
 	force bool,
 ) (connectionRow, error) {
 	// settled reports whether row needs no refresh: it is fresh, or, for a
-	// forced refresh, its credential has changed since the caller read it.
+	// forced refresh, its credential has changed since the caller read it,
+	// or it is cooling down after a failed refresh, in which case an expired
+	// token is an error.
 	settled := func(row connectionRow) (bool, error) {
 		if Status(row.Status) != StatusActive {
 			return true, fmt.Errorf("%w: %s", ErrDenied, denyInactive)
 		}
+		if force && row.CredentialEnc != orig.CredentialEnc {
+			return true, nil
+		}
+		if s.coolingDown(row) {
+			if s.expired(row) {
+				return true, &refreshError{class: refreshBackoff}
+			}
+			return true, nil
+		}
 		if force {
-			return row.CredentialEnc != orig.CredentialEnc, nil
+			return false, nil
 		}
 		return !s.due(row), nil
 	}
@@ -145,14 +172,18 @@ func (s *Store) refresh(
 		return connectionRow{}, err
 	}
 	if ok, err := settled(base); ok || err != nil {
-		return base, err
+		if err != nil {
+			return connectionRow{}, err
+		}
+		return base, nil
 	}
-	won, err := s.takeLease(ctx, base.ID)
+	token, won, err := s.takeLease(ctx, base.ID)
 	if err != nil {
 		return connectionRow{}, err
 	}
 	if !won {
-		row, won, err := s.awaitLease(ctx, base)
+		var row connectionRow
+		row, token, won, err = s.awaitLease(ctx, base)
 		if err != nil || !won {
 			return row, err
 		}
@@ -165,14 +196,17 @@ func (s *Store) refresh(
 		return connectionRow{}, err
 	}
 	if ok, err := settled(row); ok || err != nil {
-		if relErr := s.releaseLease(ctx, row.ID); relErr != nil && err == nil {
+		if relErr := s.releaseLease(ctx, row.ID, token); relErr != nil && err == nil {
 			err = relErr
 		}
-		return row, err
+		if err != nil {
+			return connectionRow{}, err
+		}
+		return row, nil
 	}
 	_, src, err := s.loadSource(ctx, row)
 	if err != nil {
-		if relErr := s.releaseLease(ctx, row.ID); relErr != nil {
+		if relErr := s.releaseLease(ctx, row.ID, token); relErr != nil {
 			return connectionRow{}, errors.Join(err, relErr)
 		}
 		return connectionRow{}, err
@@ -182,9 +216,9 @@ func (s *Store) refresh(
 	cred, refreshErr := r.Refresh(rctx, client, src)
 	cancel()
 	if refreshErr != nil {
-		return s.refreshFailed(ctx, row, refreshErr)
+		return s.refreshFailed(ctx, row, token, refreshErr)
 	}
-	saved, err := s.saveRefreshed(ctx, row.ID, cred)
+	saved, err := s.saveRefreshed(ctx, row.ID, token, cred)
 	if err != nil {
 		return connectionRow{}, err
 	}
@@ -201,10 +235,14 @@ func (s *Store) refresh(
 }
 
 // awaitLease waits for the store holding base's lease. It returns the row to
-// use and false once that store's refresh has finished, or true once the
-// lease lapsed and this store took it. If neither happens within
-// leaseWaitCap, it returns the current row if its token has not expired.
-func (s *Store) awaitLease(ctx context.Context, base connectionRow) (connectionRow, bool, error) {
+// use and false once that store's refresh has finished, or the lease token
+// and true once the lease lapsed and this attempt took it. If neither happens
+// within leaseWaitCap, it returns the current row if its token has not
+// expired.
+func (s *Store) awaitLease(
+	ctx context.Context,
+	base connectionRow,
+) (connectionRow, string, bool, error) {
 	timeout := time.NewTimer(leaseWaitCap)
 	defer timeout.Stop()
 	tick := time.NewTicker(leasePollInterval)
@@ -213,34 +251,34 @@ func (s *Store) awaitLease(ctx context.Context, base connectionRow) (connectionR
 	for {
 		select {
 		case <-ctx.Done():
-			return connectionRow{}, false, ctx.Err()
+			return connectionRow{}, "", false, ctx.Err()
 		case <-timeout.C:
 			if s.expired(cur) {
-				return connectionRow{}, false, errRefreshPending
+				return connectionRow{}, "", false, errRefreshPending
 			}
-			return cur, false, nil
+			return cur, "", false, nil
 		case <-tick.C:
 		}
 		var err error
 		cur, err = s.rowByID(ctx, base.ID)
 		if err != nil {
-			return connectionRow{}, false, err
+			return connectionRow{}, "", false, err
 		}
 		if Status(cur.Status) != StatusActive {
-			return connectionRow{}, false, fmt.Errorf("%w: %s", ErrDenied, denyInactive)
+			return connectionRow{}, "", false, fmt.Errorf("%w: %s", ErrDenied, denyInactive)
 		}
 		if cur.CredentialEnc != base.CredentialEnc || cur.RefreshFailures != base.RefreshFailures {
 			// The holder's refresh finished, whether or not it succeeded.
 			row, err := s.fallback(base, cur, refreshTransient)
-			return row, false, err
+			return row, "", false, err
 		}
 		if s.leaseLapsed(cur) {
-			won, err := s.takeLease(ctx, base.ID)
+			token, won, err := s.takeLease(ctx, base.ID)
 			if err != nil {
-				return connectionRow{}, false, err
+				return connectionRow{}, "", false, err
 			}
 			if won {
-				return cur, true, nil
+				return cur, token, true, nil
 			}
 		}
 	}
@@ -263,6 +301,22 @@ func (s *Store) leaseLapsed(row connectionRow) bool {
 	return row.LeaseUntil == nil || row.LeaseUntil.Before(s.now())
 }
 
+// coolingDown reports whether row's last refresh failed transiently too
+// recently to try again.
+func (s *Store) coolingDown(row connectionRow) bool {
+	return row.RefreshRetryAt != nil && s.now().Before(*row.RefreshRetryAt)
+}
+
+// refreshCooldown is how long to wait before trying again after the
+// failures-th consecutive transient refresh failure.
+func refreshCooldown(failures int) time.Duration {
+	d := refreshBackoffBase
+	for i := 1; i < failures && d < refreshBackoffMax; i++ {
+		d *= 2
+	}
+	return min(d, refreshBackoffMax)
+}
+
 func (s *Store) rowByID(ctx context.Context, id string) (connectionRow, error) {
 	var row connectionRow
 	if err := s.db.WithContext(ctx).Where("id = ?", id).Take(&row).Error; err != nil {
@@ -271,28 +325,36 @@ func (s *Store) rowByID(ctx context.Context, id string) (connectionRow, error) {
 	return row, nil
 }
 
-// takeLease takes the connection's refresh lease if no store holds it.
-func (s *Store) takeLease(ctx context.Context, id string) (bool, error) {
-	now := s.now().UTC()
+// takeLease takes the connection's refresh lease if no one holds it, and
+// returns the token naming this attempt as its owner. Each attempt has its
+// own token, so an attempt whose lease was cleared (by a reconnect) and taken
+// by another attempt of this same store cannot write under that one's lease.
+func (s *Store) takeLease(ctx context.Context, id string) (string, bool, error) {
+	now := s.now()
+	token := uuid.NewString()
 	res := s.db.WithContext(ctx).Model(&connectionRow{}).
 		Where("id = ? AND (lease_until IS NULL OR lease_until < ?)", id, now).
 		UpdateColumns(map[string]any{
-			"lease_owner": s.leaseOwner,
+			"lease_owner": token,
 			"lease_until": now.Add(leaseDuration),
 		})
 	if res.Error != nil {
-		return false, fmt.Errorf("credentials: take refresh lease: %w", res.Error)
+		return "", false, fmt.Errorf("credentials: take refresh lease: %w", res.Error)
 	}
-	return res.RowsAffected == 1, nil
+	if res.RowsAffected != 1 {
+		return "", false, nil
+	}
+	return token, true, nil
 }
 
-// ownLease scopes tx to the connection while this store holds its lease.
-func (s *Store) ownLease(tx *gorm.DB, id string) *gorm.DB {
-	return tx.Model(&connectionRow{}).Where("id = ? AND lease_owner = ?", id, s.leaseOwner)
+// ownLease scopes tx to the connection while the attempt holding token holds
+// its lease.
+func ownLease(tx *gorm.DB, id, token string) *gorm.DB {
+	return tx.Model(&connectionRow{}).Where("id = ? AND lease_owner = ?", id, token)
 }
 
-func (s *Store) releaseLease(ctx context.Context, id string) error {
-	err := s.ownLease(s.db.WithContext(ctx), id).
+func (s *Store) releaseLease(ctx context.Context, id, token string) error {
+	err := ownLease(s.db.WithContext(ctx), id, token).
 		UpdateColumns(map[string]any{"lease_owner": "", "lease_until": nil}).Error
 	if err != nil {
 		return fmt.Errorf("credentials: release refresh lease: %w", err)
@@ -301,16 +363,21 @@ func (s *Store) releaseLease(ctx context.Context, id string) error {
 }
 
 // saveRefreshed stores c, resets the failure counters and releases the lease,
-// if this store still holds it. It reports whether it did.
-func (s *Store) saveRefreshed(ctx context.Context, id string, c Credential) (bool, error) {
+// if the attempt holding token still holds it. It reports whether it did.
+func (s *Store) saveRefreshed(
+	ctx context.Context,
+	id, token string,
+	c Credential,
+) (bool, error) {
 	saved := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// This update locks the row until the transaction ends, so the lease
 		// cannot change hands before the credential is stored.
-		res := s.ownLease(tx, id).UpdateColumns(map[string]any{
+		res := ownLease(tx, id, token).UpdateColumns(map[string]any{
 			"lease_owner":        "",
 			"lease_until":        nil,
 			"refresh_failures":   0,
+			"refresh_retry_at":   nil,
 			"last_refresh_error": "",
 		})
 		if res.Error != nil || res.RowsAffected == 0 {
@@ -325,27 +392,34 @@ func (s *Store) saveRefreshed(ctx context.Context, id string, c Credential) (boo
 	return saved, nil
 }
 
-// refreshFailed records the failed refresh of row and returns the row to use,
-// or the error. An error wrapping ErrReauthRequired marks the connection
-// needs_reauth; any other leaves the old token in use while it lasts.
+// refreshFailed records the failed refresh of row, made under the lease
+// token, and returns the row to use, or the error. An error wrapping
+// ErrReauthRequired marks the connection needs_reauth; any other leaves the
+// old token in use while it lasts and starts a cooldown (refreshCooldown).
 func (s *Store) refreshFailed(
 	ctx context.Context,
 	row connectionRow,
+	token string,
 	refreshErr error,
 ) (connectionRow, error) {
 	class := refreshErrorClass(refreshErr)
 	reauth := errors.Is(refreshErr, ErrReauthRequired)
+	now := s.now()
+	// row was read under the lease, so its failure count is current.
+	retryAt := now.Add(refreshCooldown(row.RefreshFailures + 1))
 	updates := map[string]any{
 		"lease_owner":        "",
 		"lease_until":        nil,
-		"refresh_failures":   gorm.Expr("refresh_failures + 1"),
+		"refresh_failures":   row.RefreshFailures + 1,
+		"refresh_retry_at":   retryAt,
 		"last_refresh_error": class,
-		"updated_at":         s.now(),
+		"updated_at":         now,
 	}
 	if reauth {
 		updates["status"] = string(StatusNeedsReauth)
+		updates["refresh_retry_at"] = nil
 	}
-	res := s.ownLease(s.db.WithContext(ctx), row.ID).UpdateColumns(updates)
+	res := ownLease(s.db.WithContext(ctx), row.ID, token).UpdateColumns(updates)
 	if res.Error != nil {
 		return connectionRow{}, fmt.Errorf("credentials: record refresh failure: %w", res.Error)
 	}
@@ -382,6 +456,7 @@ func (s *Store) refreshFailed(
 
 // refreshErrorClass names err's class, free of any secret it may carry.
 func refreshErrorClass(err error) string {
+	var oe *OAuth2Error
 	var re *oauth2.RetrieveError
 	switch {
 	case errors.Is(err, ErrReauthRequired):
@@ -390,20 +465,48 @@ func refreshErrorClass(err error) string {
 		return refreshTimedOut
 	case errors.Is(err, context.Canceled):
 		return refreshCanceled
+	case errors.As(err, &oe):
+		return refreshOAuth2Prefix + classCode(oe.Code)
 	case errors.As(err, &re):
-		return refreshOAuth2Prefix + oauthErrorCode(re.ErrorCode)
+		return refreshOAuth2Prefix + classCode(re.ErrorCode)
 	default:
 		return refreshTransient
 	}
 }
 
-// oauthErrorCode keeps an OAuth error code (RFC 6749 section 5.2) only if it
-// looks like one, since the source chose it.
-func oauthErrorCode(code string) string {
-	if code == "" || len(code) > 64 || strings.ContainsFunc(code, func(r rune) bool {
-		return (r < 'a' || r > 'z') && r != '_'
-	}) {
+func classCode(code string) string {
+	if !ValidOAuth2ErrorCode(code) {
 		return "unknown"
 	}
 	return code
+}
+
+// OAuth2Error is a failure an OAuth 2 authorization or token endpoint
+// reported. It carries only the OAuth error code, never response text, which
+// can contain token values. A Refresher returns it (wrapped or not) so the
+// store can record the code as the connection's last refresh error.
+type OAuth2Error struct {
+	// Code is an RFC 6749 section 5.2 error code, or "" if the endpoint
+	// gave none or one that ValidOAuth2ErrorCode rejects.
+	Code       string
+	StatusCode int
+}
+
+func (e *OAuth2Error) Error() string {
+	switch {
+	case e.Code != "":
+		return "oauth2: token endpoint error: " + e.Code
+	case e.StatusCode != 0:
+		return fmt.Sprintf("oauth2: token endpoint returned status %d", e.StatusCode)
+	default:
+		return "oauth2: token request failed"
+	}
+}
+
+// ValidOAuth2ErrorCode reports whether code looks like an OAuth error code
+// (RFC 6749 section 5.2), so it is safe to keep: the source chose it.
+func ValidOAuth2ErrorCode(code string) bool {
+	return code != "" && len(code) <= 64 && !strings.ContainsFunc(code, func(r rune) bool {
+		return (r < 'a' || r > 'z') && r != '_'
+	})
 }

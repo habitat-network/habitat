@@ -101,14 +101,16 @@ func (s *Store) Grant(
 			return ErrNotSupported
 		}
 	}
+	unique := make([]Action, 0, len(actions))
 	strs := make([]string, 0, len(actions))
 	for _, a := range actions {
-		if !slices.Contains(strs, string(a)) {
+		if !slices.Contains(unique, a) {
+			unique = append(unique, a)
 			strs = append(strs, string(a))
 		}
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return s.insertGrant(tx, conn, consumer, actions, by)
+		return s.insertGrant(tx, conn, consumer, unique, by)
 	})
 	if err != nil {
 		return err

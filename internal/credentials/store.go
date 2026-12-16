@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -64,6 +65,8 @@ type NewIntegration struct {
 	Config   Params
 	// Secret is stored sealed. Empty keeps the stored secret on an update.
 	Secret IntegrationSecret
+	// Actor is who makes the change, for the audit event.
+	Actor syntax.DID
 }
 
 // Connection is a credential held for an org or one of its members. The
@@ -115,8 +118,6 @@ type Store struct {
 	events   *eventBuffer
 	// margin is how long before expiry an access token is refreshed.
 	margin time.Duration
-	// leaseOwner names this Store in the refresh lease of a connection.
-	leaseOwner string
 	// refreshes collapses this process's concurrent refreshes of a connection.
 	refreshes singleflight.Group
 	// tlsTransports caches client-certificate transports; see use.go.
@@ -155,17 +156,16 @@ func NewStore(
 		return nil, errors.New("credentials: NewStore needs a db, sealer, flow store and registry")
 	}
 	s := &Store{
-		db:         db,
-		sealer:     sealer,
-		flows:      flows,
-		reg:        reg,
-		consumer:   neverPaused{},
-		public:     httpx.NewPublicClient(),
-		private:    httpx.NewClient(),
-		now:        time.Now,
-		events:     newEventBuffer(),
-		margin:     defaultRefreshMargin,
-		leaseOwner: uuid.NewString(),
+		db:       db,
+		sealer:   sealer,
+		flows:    flows,
+		reg:      reg,
+		consumer: neverPaused{},
+		public:   httpx.NewPublicClient(),
+		private:  httpx.NewClient(),
+		now:      time.Now,
+		events:   newEventBuffer(),
+		margin:   defaultRefreshMargin,
 
 		tlsTransports: map[tlsKey]tlsEntry{},
 		lastUsed:      map[ConnectionID]time.Time{},
@@ -173,6 +173,10 @@ func NewStore(
 	for _, o := range opts {
 		o(s)
 	}
+	// Every time the store writes or compares is in UTC: SQLite compares
+	// times as text, so a mix of zones would order them wrongly.
+	clock := s.now
+	s.now = func() time.Time { return clock().UTC() }
 	go s.runFlusher()
 	return s, nil
 }
@@ -244,13 +248,16 @@ func (r connectionRow) connection() (Connection, error) {
 }
 
 // PutIntegration creates the org's integration called in.Name, or updates it.
-// An empty in.Secret keeps the stored one.
+// An empty in.Secret keeps the stored one. An update that would change the
+// hosts of a connection using the integration fails with ErrHostChanged:
+// moving a credential to another host needs the credential supplied again.
 func (s *Store) PutIntegration(
 	ctx context.Context,
 	org syntax.DID,
 	in NewIntegration,
 ) (Integration, error) {
-	if _, ok := s.reg.Get(in.Provider); !ok {
+	p, ok := s.reg.Get(in.Provider)
+	if !ok {
 		return Integration{}, ErrUnknownProvider
 	}
 	if in.Name == "" {
@@ -265,11 +272,13 @@ func (s *Store) PutIntegration(
 		return Integration{}, err
 	}
 	var out integrationRow
+	created := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row integrationRow
 		err := tx.Where("org_did = ? AND name = ?", org, in.Name).Take(&row).Error
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
+			created = true
 			row = integrationRow{
 				ID:        uuid.NewString(),
 				OrgDID:    string(org),
@@ -280,6 +289,10 @@ func (s *Store) PutIntegration(
 			return err
 		case ProviderID(row.Provider) != in.Provider:
 			return ErrNameTaken
+		default:
+			if err := s.checkConfigHosts(tx, p, row, in.Config); err != nil {
+				return err
+			}
 		}
 		row.Provider = string(in.Provider)
 		row.ClientID = in.ClientID
@@ -302,16 +315,66 @@ func (s *Store) PutIntegration(
 	if err != nil {
 		return Integration{}, err
 	}
+	action := actionIntegrationUpdate
+	if created {
+		action = actionIntegrationCreate
+	}
+	s.record(
+		ctx,
+		Event{Org: org, Actor: in.Actor, Action: action, Outcome: outcomeOK, Detail: out.ID},
+	)
 	return out.integration()
 }
 
-// DeleteIntegration fails with ErrIntegrationInUse while a connection uses it.
+// checkConfigHosts fails with ErrHostChanged if config, replacing row's,
+// changes the hosts of any connection using row.
+func (s *Store) checkConfigHosts(
+	tx *gorm.DB,
+	p Provider,
+	row integrationRow,
+	config Params,
+) error {
+	var oldConfig Params
+	if err := unmarshalJSON(row.Config, &oldConfig); err != nil {
+		return err
+	}
+	var conns []connectionRow
+	if err := tx.Select("id, params").
+		Where("org_did = ? AND integration_id = ?", row.OrgDID, row.ID).
+		Find(&conns).Error; err != nil {
+		return err
+	}
+	for _, c := range conns {
+		var params Params
+		if err := unmarshalJSON(c.Params, &params); err != nil {
+			return err
+		}
+		before, err := p.Hosts(params, oldConfig)
+		if err != nil {
+			return fmt.Errorf("credentials: connection hosts: %w", err)
+		}
+		after, err := p.Hosts(params, config)
+		if err != nil || !sameHosts(before, after) {
+			return ErrHostChanged
+		}
+	}
+	return nil
+}
+
+// sameHosts reports whether a and b hold the same rules, in any order.
+func sameHosts(a, b []HostRule) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+// DeleteIntegration fails with ErrIntegrationInUse while a connection uses
+// it. by is who deletes it, for the audit event.
 func (s *Store) DeleteIntegration(
 	ctx context.Context,
 	org syntax.DID,
 	id IntegrationID,
+	by syntax.DID,
 ) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row integrationRow
 		if err := tx.Where("org_did = ? AND id = ?", org, id).Take(&row).Error; err != nil {
 			return notFound(err)
@@ -326,6 +389,17 @@ func (s *Store) DeleteIntegration(
 		}
 		return tx.Delete(&row).Error
 	})
+	if err != nil {
+		return err
+	}
+	s.record(ctx, Event{
+		Org:     org,
+		Actor:   by,
+		Action:  actionIntegrationDelete,
+		Outcome: outcomeOK,
+		Detail:  string(id),
+	})
+	return nil
 }
 
 func notFound(err error) error {
@@ -401,8 +475,13 @@ func (s *Store) ListConnections(
 }
 
 // DeleteConnection runs the provider's Disconnecter best-effort, deletes the
-// connection and its grants, and records a "disconnect" event.
-func (s *Store) DeleteConnection(ctx context.Context, org syntax.DID, id ConnectionID) error {
+// connection and its grants, and records a "disconnect" event by actor.
+func (s *Store) DeleteConnection(
+	ctx context.Context,
+	org syntax.DID,
+	id ConnectionID,
+	actor syntax.DID,
+) error {
 	row, err := s.getRow(ctx, org, id)
 	if err != nil {
 		return err
@@ -411,7 +490,7 @@ func (s *Store) DeleteConnection(ctx context.Context, org syntax.DID, id Connect
 	if p, src, err := s.loadSource(ctx, row); err != nil {
 		detail = "disconnect_skipped"
 	} else if d, ok := p.(Disconnecter); ok {
-		if err := d.BeforeDelete(ctx, s.public, src); err != nil {
+		if err := d.BeforeDelete(ctx, s.ownerClient(syntax.DID(row.MemberDID)), src); err != nil {
 			detail = "disconnect_failed"
 		}
 	}
@@ -425,7 +504,8 @@ func (s *Store) DeleteConnection(ctx context.Context, org syntax.DID, id Connect
 		return err
 	}
 	s.record(ctx, Event{
-		Org: org, Connection: id, Action: "disconnect", Outcome: outcomeOK, Detail: detail,
+		Org: org, Connection: id, Actor: actor, Action: "disconnect", Outcome: outcomeOK,
+		Detail: detail,
 	})
 	return nil
 }
@@ -507,11 +587,11 @@ func (s *Store) saveCredential(tx *gorm.DB, id ConnectionID, c Credential) error
 	}
 	updates := map[string]any{
 		"credential_enc":    enc,
-		"expires_at":        nilIfZero(c.ExpiresAt),
-		"secret_expires_at": nilIfZero(c.SecretExpiresAt),
+		"expires_at":        utcOrNil(c.ExpiresAt),
+		"secret_expires_at": utcOrNil(c.SecretExpiresAt),
 		"updated_at":        s.now(),
 	}
-	res := tx.Model(&connectionRow{}).Where("id = ?", id).Updates(updates)
+	res := tx.Model(&connectionRow{}).Where("id = ?", id).UpdateColumns(updates)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -521,11 +601,26 @@ func (s *Store) saveCredential(tx *gorm.DB, id ConnectionID, c Credential) error
 	return nil
 }
 
-func nilIfZero(t time.Time) *time.Time {
+// utcOrNil is t in UTC, or nil for the zero time. A provider's expiry can
+// be in any zone (golang.org/x/oauth2 gives local time); see NewStore.
+func utcOrNil(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
 	}
+	t = t.UTC()
 	return &t
+}
+
+// ownerClient is the client for requests made for a connection's owner rather
+// than a consumer: connect, its hook, disconnect and idle refresh. Member
+// connections use the private client, since only pear's internal consumers,
+// which may reach private hosts, can use them; org connections the public
+// one, since any consumer may be granted them.
+func (s *Store) ownerClient(member syntax.DID) *http.Client {
+	if member != "" {
+		return s.private
+	}
+	return s.public
 }
 
 // insertConnection creates a connection row, sealing c. Connect flows and
