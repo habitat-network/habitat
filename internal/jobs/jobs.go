@@ -130,6 +130,27 @@ func WithPeriodicJob(interval time.Duration, args func() river.JobArgs) Option {
 	}
 }
 
+// WithPeriodicJobOnStart is [WithPeriodicJob] for work that must run once
+// every period even when no queue leads for a whole period, as when pear
+// restarts or changes leader more often than that: the leader also inserts
+// the job when it starts leading. Its jobs are unique per period (River's
+// UniqueOpts.ByPeriod, periods aligned to the Unix epoch), so restarts within
+// one period insert it once. It runs at least once in every period in which a
+// queue leads.
+func WithPeriodicJobOnStart(period time.Duration, args func() river.JobArgs) Option {
+	return func(c *config) {
+		c.periodicJobs = append(c.periodicJobs, river.NewPeriodicJob(
+			river.PeriodicInterval(period),
+			func() (river.JobArgs, *river.InsertOpts) {
+				return args(), &river.InsertOpts{
+					UniqueOpts: river.UniqueOpts{ByPeriod: period},
+				}
+			},
+			&river.PeriodicJobOpts{RunOnStart: true},
+		))
+	}
+}
+
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 	cfg := config{logger: slog.Default()}

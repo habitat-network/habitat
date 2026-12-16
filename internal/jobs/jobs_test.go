@@ -206,3 +206,75 @@ func TestWithPeriodicJob(t *testing.T) {
 		}
 	}
 }
+
+type otherArgs struct{}
+
+func (otherArgs) Kind() string { return "jobs_test_other" }
+
+type otherWorker struct {
+	river.WorkerDefaults[otherArgs]
+	worked chan struct{}
+}
+
+func (w *otherWorker) Work(context.Context, *river.Job[otherArgs]) error {
+	w.worked <- struct{}{}
+	return nil
+}
+
+// A periodic job on start is inserted when the queue starts leading, and
+// once per period however often the queue restarts.
+func TestWithPeriodicJobOnStart(t *testing.T) {
+	gdb := testutil.NewDB(t)
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+
+	ping := &pingWorker{worked: make(chan string, 10)}
+	other := &otherWorker{worked: make(chan struct{}, 10)}
+	run := func(withOther bool) (stop func()) {
+		opts := []Option{
+			WithPollInterval(100 * time.Millisecond),
+			WithPeriodicJobOnStart(time.Hour, func() river.JobArgs {
+				return pingArgs{Name: "daily"}
+			}),
+		}
+		if withOther {
+			opts = append(opts,
+				WithPeriodicJobOnStart(time.Hour, func() river.JobArgs { return otherArgs{} }))
+		}
+		q, err := New(gdb, opts...)
+		require.NoError(t, err)
+		AddWorker(q, ping)
+		AddWorker(q, other)
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- q.Run(runCtx) }()
+		return func() {
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+		}
+	}
+
+	stop := run(false)
+	select {
+	case name := <-ping.worked:
+		require.Equal(t, "daily", name)
+	case <-time.After(30 * time.Second):
+		t.Fatal("periodic job was not run on start")
+	}
+	stop()
+
+	// A restart within the period. Its start pass inserts both jobs at
+	// once, so once the other job has run, the ping job was considered too,
+	// and deduplicated.
+	t.Cleanup(run(true))
+	select {
+	case <-other.worked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("periodic job was not run on start")
+	}
+	var pings int64
+	require.NoError(t, gdb.Table("river_job").
+		Where("kind = ?", pingArgs{}.Kind()).Count(&pings).Error)
+	require.EqualValues(t, 1, pings)
+	require.Empty(t, ping.worked)
+}

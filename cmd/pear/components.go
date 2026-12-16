@@ -256,10 +256,12 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		jobs.WithPeriodicJob(10*time.Minute, func() river.JobArgs {
 			return credentials.RefreshIdleArgs{}
 		}),
-		jobs.WithPeriodicJob(24*time.Hour, func() river.JobArgs {
+		// Daily, and also when an instance starts leading, once per day,
+		// so restarts more frequent than daily cannot starve them.
+		jobs.WithPeriodicJobOnStart(24*time.Hour, func() river.JobArgs {
 			return credentials.ReencryptArgs{}
 		}),
-		jobs.WithPeriodicJob(24*time.Hour, func() river.JobArgs {
+		jobs.WithPeriodicJobOnStart(24*time.Hour, func() river.JobArgs {
 			return credentials.PruneEventsArgs{}
 		}),
 	)
