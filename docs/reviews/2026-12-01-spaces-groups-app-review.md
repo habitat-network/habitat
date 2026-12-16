@@ -178,7 +178,7 @@ These are places where what landed is not what the earlier review or the access 
 19. **`services.New` is one 400-line function** and builds some things twice: the PLC directory, `clientmetadata.NewResolver` and three public clients.
 20. **`migrate` and the tasks still build the whole app**, so a migration needs the blob bucket, FGA, Meilisearch and every secret.
 21. **Dev identities and passthrough are unconditional** (`NewTestHive`, `NewTestDirectory`, `services.go:249-258, 376`).
-22. **`Services.BskyAppView` is a test seam on the production struct**; production never sets it.
+22. **`Services.BskyAppView` is a test seam on the production struct**; production never sets it, and `getProfiles` falls back to the public AppView. Give it a real flag or a profile-fetcher dependency.
 
 ## 4. Conformance against the proposals and the reference host
 
@@ -297,26 +297,33 @@ Today "who can read a space" has five answers: the enforcer's `Check` per reques
 
 ## 6. Deletions available now
 
-Each was re-checked by grep for non-test users at `22c08025`.
+Each was re-checked by grep for non-test users at `22c08025`. Fourteen are in flight as one PR each; delete this table's rows as they merge.
 
-| Item                                                                                                             | Lines     |
-| ---------------------------------------------------------------------------------------------------------------- | --------- |
-| `internal/types`                                                                                                 | 6         |
-| `syntax/habitat_uri.go` and `syntax/clique.go`, with tests                                                       | 388       |
-| `utils/poll_notifier.go` with its test; `utils.FetchFollowers`; `error.ErrNoSettingCliques`; `log.WithLevel`     | about 140 |
-| `--profile`, `profiles`, `dev.yaml`, `prod.yaml`, `--service_name`                                               | about 20  |
-| `db.Store[T]` (embedded in two stores) and `db.WithGORMConfig` (test-only)                                       | about 30  |
-| `.WithContext(ctx)` at six constructor call sites in `services.go`                                               | 6         |
-| The `scopes ...string` parameter on `Validate` and `ValidateRaw`                                                 | small     |
-| `groups == nil` branches (`authn/caller.go:319`, `oauth_server.go:1157`, `group_login.go:39, 54`)                | small     |
-| `search.WithEveryoneOrg`, the `everyone` branch, `Query.Also`, `Scope`                                           | about 30  |
-| `jobs.Queue.workerCount`, `jobs.WithLogger`                                                                      | about 15  |
-| `remotesync` `head == nil` branch; `Store.SequenceEvents`; `EventLog.asking`                                     | about 30  |
-| `notify`: orphan comment (`store.go:136-137`), a blank import with a stale reason, `NewStore`'s always-nil error | small     |
-| atgrp `JoinPolicyOpen`, `JoinPolicyApproval`, `ErrInvalidJoinPolicy`, `CreateGroupInput.JoinPolicy`              | about 15  |
-| fgastore `organization` type, `OrgObjectKey`, `OrgMemberUsersetString` (check no tuples are stored)              | about 10  |
-| `Services.BskyAppView`                                                                                           | small     |
-| `emaildomain.NewStore`'s always-nil error; make `hive.Hive` concrete                                             | small     |
+| Item                                                                                                | PR    |
+| --------------------------------------------------------------------------------------------------- | ----- |
+| `internal/types`                                                                                    | #1848 |
+| `syntax/habitat_uri.go` and `syntax/clique.go`, with tests                                          | #1853 |
+| `utils/poll_notifier.go`, `utils.FetchFollowers`, `error.ErrNoSettingCliques`, `log.WithLevel`      | #1857 |
+| `--profile`, `profiles`, `dev.yaml`, `prod.yaml`, `--service_name`                                  | #1850 |
+| `db.Store[T]`, `db.WithGORMConfig` and `db.New`'s options                                           | #1856 |
+| Constructor-time `.WithContext(ctx)` at five sites in `services.go`                                 | #1860 |
+| The `scopes ...string` parameter on `Validate` and `ValidateRaw`                                    | #1847 |
+| `groups == nil` branches in `oauthserver`                                                           | #1855 |
+| `search.WithEveryoneOrg`, the `everyone` branch, `Query.Also`, `Scope`                              | #1852 |
+| `jobs.Queue.workerCount`, `jobs.WithLogger`                                                         | #1858 |
+| `remotesync` `head == nil` branch; `Store.SequenceEvents`                                           | #1861 |
+| `notify`: orphan comment, stale blank import, `NewStore`'s always-nil error                         | #1849 |
+| atgrp `JoinPolicyOpen`, `JoinPolicyApproval`, `ErrInvalidJoinPolicy`, `CreateGroupInput.JoinPolicy` | #1854 |
+| `emaildomain.NewStore`'s always-nil error                                                           | #1859 |
+
+Not deletions after all:
+
+- **`Services.BskyAppView`** is read by `getProfiles`, which falls back to Bluesky's public AppView when it is empty; tests point it at an unreachable address to stay off the network. Replacing it needs a `--bsky_appview` flag or a profile-fetcher dependency for that handler.
+- **The `groups == nil` check in `authn.Access.ready()`** is a fail-closed guard: an `Access` missing any of its rules denies everything, and a test pins it. Keep it.
+- **`.WithContext(ctx)` on `spaces.NewStore`** is load-bearing: `SetPolicy` passes the stored `s.db` to `PolicyChanged.Emit` (`spaces/policy.go:340`), so the projector's listeners and the River insert run on it. Pass `s.db.WithContext(ctx)` there (better, a transaction; see section 3 item 11), then drop the constructor call.
+- **`EventLog.asking`** is the only way `TestEventLogSharesARunAmongWaiters` can tell the waiters have asked, since `synctest` does not treat a `sync.Mutex` wait as durably blocked. It goes if `running` becomes a channel.
+
+Held back: the fgastore `organization` type, `OrgObjectKey` and `OrgMemberUsersetString` until no tuples of the type are confirmed in production (all of fgastore goes in access Task 8 anyway); making `hive.Hive` concrete, which is a refactor.
 
 Once run everywhere: `BackfillMembers` on every `migrate`; the bodies of the one-off Go migrations; the host-DID branch in `spacepolicy.HostedAuthorities`.
 
