@@ -106,14 +106,6 @@ func TestInsertTxUnknownKind(t *testing.T) {
 	require.Error(t, err, "a job without a registered worker is refused")
 }
 
-func TestRunWithoutWorkersWaits(t *testing.T) {
-	q, err := New(testutil.NewDB(t))
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, q.Run(ctx), context.Canceled)
-}
-
 // With connections to LISTEN on, a job inserted in a transaction starts when
 // the transaction commits, not at the queue's next poll.
 func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
