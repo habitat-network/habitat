@@ -54,6 +54,13 @@ a refresh lock that works across pear instances.
     separate, stronger permission when approving.
 - **Access is granted per consumer and per connection**, and is controlled:
   revocable, checked live, and recorded.
+- **The app registered at a provider comes from pear or the org.** Pear hosts
+  the OAuth callback, so the provider app's secrets (client secret, Slack
+  signing secret) live in pear. They come from pear's presets, set by flags,
+  or from an org admin registering their own app. Connector vendors cannot
+  supply them.
+- **No admin-configurable plain OAuth 2 provider.** A new plain-OAuth source
+  is a Go provider built on the `OAuth2` helper.
 - **Auth methods are code.** Each connector's source can have its own auth
   method, and a new one is added by writing code. The standard paths (OAuth 2
   code flow, API key, basic auth) are helper utilities a provider builds on,
@@ -120,7 +127,9 @@ may adjust them to fit the code.
   encrypted client secret, scopes. A preset integration uses pear's own
   client from flags (today's `mcp_google_client_secret` etc.) and has no row
   secret. Integrations are created from pear presets or by an org admin
-  registering their own app at the provider. **(open, see "Open question")**
+  registering their own app at the provider. A third-party connector vendor
+  cannot supply its own client secret: no consumer writes integration
+  secrets.
 - **Connection**: one authenticated account at a provider.
   - Owner is an org, or a member within an org (`org_did`, optional
     `member_did`). Org connections serve connectors and shared API keys;
@@ -394,17 +403,6 @@ Each phase is its own plan and ships on its own.
    pause and remove work for check 3.
 5. **Connector SDK**: `typescript/connectors/sdk` gains a credential client;
    the reference connector drops its `source` setting.
-
-## Open question
-
-Whose app at the provider does a connector's connection use? Pear hosts the
-OAuth callback, so the app registered at Slack or Google must list pear's
-redirect URI, and its client secret (and for Slack its signing secret) must
-be in pear. The draft assumes: first-party connectors use pear presets set by
-flags, an org admin can register their own app as an integration, and a
-third-party connector vendor cannot supply its own client secret. If vendors
-must be able to, a consumer would write integration secrets, which changes
-the integration model and the "app asks for a connection" flow.
 
 ## Left to the builder
 
