@@ -147,7 +147,7 @@ type OAuthServer struct {
 
 	// issuer origin (https URL, no path) the discovery metadata is built from.
 	issuer string
-	// groups serves Atmosphere Groups; nil when a server has none.
+	// groups serves Atmosphere Groups.
 	groups Groups
 	// groupCreator creates groups for prompt=create; nil turns it off.
 	groupCreator GroupCreator
@@ -1152,10 +1152,6 @@ func (o *OAuthServer) requireGroupAuthorizer(
 ) bool {
 	if authorizer == "" {
 		httpx.WriteUnauthorized(ctx, w, "sign in with an admin account", nil)
-		return false
-	}
-	if o.groups == nil {
-		httpx.WriteUnauthorized(ctx, w, "not a group", nil)
 		return false
 	}
 	member, err := o.groups.IsMember(ctx, group, authorizer)

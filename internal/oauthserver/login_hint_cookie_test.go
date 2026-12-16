@@ -126,7 +126,7 @@ func TestOAuthServerRemembersLogin(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",
