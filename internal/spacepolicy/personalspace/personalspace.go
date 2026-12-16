@@ -47,14 +47,6 @@ func (Config) Check(context.Context, spacepolicy.Request) (spacepolicy.Decision,
 	return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 }
 
-// Readers implements [spacepolicy.Config]: only the authority reads.
-func (Config) Readers(
-	context.Context,
-	habitat_syntax.SpaceURI,
-) (spacepolicy.Audience, error) {
-	return spacepolicy.Audience{}, nil
-}
-
 // Grants implements [spacepolicy.Config]: nobody but the authority.
 func (Config) Grants(context.Context, habitat_syntax.SpaceURI) ([]spacepolicy.Grant, error) {
 	return nil, nil

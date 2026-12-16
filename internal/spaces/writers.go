@@ -332,3 +332,19 @@ func (s *Store) ImportWriters(
 			Update("rev", newest).Error
 	})
 }
+
+// ListSpaceRepos returns the DIDs of the repos in the space's writer set.
+func (s *Store) ListSpaceRepos(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+) ([]syntax.DID, error) {
+	repos, err := s.ListRepos(ctx, uri)
+	if err != nil {
+		return nil, err
+	}
+	dids := make([]syntax.DID, 0, len(repos))
+	for _, r := range repos {
+		dids = append(dids, r.DID)
+	}
+	return dids, nil
+}

@@ -112,9 +112,12 @@ type Services struct {
 	// once its Listen is called: pear serve and tasks call it at startup, and
 	// pear migrate after the migrations, since older Go migrations write
 	// records before the access tables exist.
-	Access      *access.Projector
-	Provisioner *atgrp.Provisioner
-	PermStore   perms.Store
+	Access *access.Projector
+	// AccessQueries answers who may reach which space from the access
+	// tables.
+	AccessQueries *access.Queries
+	Provisioner   *atgrp.Provisioner
+	PermStore     perms.Store
 	// Enforcer decides access to every space under the space's policy.
 	Enforcer      *spacepolicy.Enforcer
 	MemberManager *manager.Manager
@@ -290,10 +293,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// which wakes subscribe streams.
 	s.SpacesStore.Events().Listen(s.SpaceEvents)
 	s.SpaceBlobs = spaces.NewSpaceBlobs(s.SpacesStore, s.BlobStore)
-	s.NotifyStore, err = notify.NewStore(s.DB.WithContext(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("setup notify store: %w", err)
-	}
+	s.NotifyStore = notify.NewStore(s.DB.WithContext(ctx))
 	// Syncers registered through authorizeSpaceSync are sent
 	// notifySpaceUpdate as queued jobs.
 	notify.NewNotifier(s.NotifyStore, s.Jobs).Listen(s.SpaceEvents)
@@ -324,6 +324,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// Services.Access.
 	s.Access = access.NewProjector(s.SpacesStore, policyRegistry,
 		func(tx *gorm.DB) access.GroupRoles { return s.Groups.WithTx(tx) }, s.SpaceEvents)
+	s.AccessQueries = access.NewQueries(s.DB)
 	s.MemberManager = manager.NewManager(
 		s.DB, s.SpacesStore, s.PermStore, memberStore,
 		memberspace.NewPublisher(s.SpacesStore, memberStore),
@@ -356,10 +357,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("setup PDS client factory: %w", err)
 	}
-	s.EmailDomainStore, err = emaildomain.NewStore(s.DB.WithContext(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("setup email domain store: %w", err)
-	}
+	s.EmailDomainStore = emaildomain.NewStore(s.DB.WithContext(ctx))
 	s.EmailResolver = habitat_identity.NewEmailResolver(
 		s.DB.WithContext(ctx), s.EmailDomainStore, s.Hive,
 	)
@@ -458,9 +456,12 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		if err != nil {
 			return nil, fmt.Errorf("setup search index: %w", err)
 		}
-		// The indexer follows space writes like any other listener.
-		s.SearchIndexer = search.NewIndexer(s.SearchIndex, search.WithBlobs(s.BlobStore))
-		s.SearchIndexer.Listen(s.SpaceEvents)
+		// Space events queue search jobs, committed with each change, which
+		// pear's job queue works with the indexer.
+		s.SearchIndexer = search.NewIndexer(s.SearchIndex, s.SpacesStore, s.AccessQueries,
+			search.WithBlobs(s.BlobStore))
+		search.NewQueue(s.Jobs).Listen(s.SpaceEvents)
+		search.AddWorkers(s.Jobs, s.SearchIndexer)
 		s.Searcher = search.NewSearcher(
 			s.SearchIndex, s.Groups, s.SpacesStore,
 			search.WithCollections(s.SearchConfig),
@@ -583,11 +584,6 @@ func (s *Services) Close() error {
 		return s.BlobBucket.Close()
 	}
 	return nil
-}
-
-// SearchAccess is who may read each space, as the search index records it.
-func (s *Services) SearchAccess() search.AccessSource {
-	return search.NewAccessSource(s.PermStore, s.Enforcer)
 }
 
 // fedSearchSnippetLength is about how many words of context each record

@@ -399,7 +399,7 @@ func (e *testEnv) notifyWrite(t *testing.T) {
 // "<rkey> <op> <text>".
 func (e *testEnv) commits(t *testing.T) []string {
 	t.Helper()
-	_, err := e.store.SequenceEvents(t.Context())
+	_, err := e.store.SequencePending(t.Context())
 	require.NoError(t, err)
 	events, err := e.store.ListEvents(t.Context(), spaces.EventFilter{
 		Repos: []syntax.DID{member},

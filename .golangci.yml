@@ -21,7 +21,14 @@ linters:
         - singleCaseSwitch
         - unnecessaryBlock
         - commentedOutCode
+  exclusions:
+    paths:
+      - ^external/
 formatters:
-  enable: golines
+  enable:
+    - golines
+  exclusions:
+    paths:
+      - ^external/
 run:
   allow-parallel-runners: true

@@ -37,8 +37,8 @@ type Store struct {
 	db *gorm.DB
 }
 
-func NewStore(db *gorm.DB) (*Store, error) {
-	return &Store{db: db}, nil
+func NewStore(db *gorm.DB) *Store {
+	return &Store{db: db}
 }
 
 // WithTx returns a copy of the store whose operations run on tx.

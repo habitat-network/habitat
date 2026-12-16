@@ -417,9 +417,7 @@ func (r *repoReader) fetch(
 		if fetched > maxOps {
 			return spaces.RemoteSync{}, fmt.Errorf("more than %d ops to fetch", maxOps)
 		}
-		if commit != nil {
-			head = commit
-		}
+		head = commit
 		if page.Cursor == "" || len(page.Ops) == 0 {
 			break
 		}
@@ -429,10 +427,6 @@ func (r *repoReader) fetch(
 		// A version said to be replaced, with no op that replaces it.
 		return spaces.RemoteSync{}, fmt.Errorf(
 			"%w: %d records have no current value", ErrInvalidOps, len(skipped))
-	}
-	if head == nil {
-		// The oplog's head was never reached: the repo has no commit yet.
-		return result, nil
 	}
 	if !head.Matches(&result.State) {
 		return spaces.RemoteSync{}, ErrInvalidOps
