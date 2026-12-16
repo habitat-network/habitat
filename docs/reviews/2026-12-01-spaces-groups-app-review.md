@@ -317,7 +317,6 @@ Each was re-checked by grep for non-test users at `22c08025`.
 | fgastore `organization` type, `OrgObjectKey`, `OrgMemberUsersetString` (check no tuples are stored)              | about 10  |
 | `Services.BskyAppView`                                                                                           | small     |
 | `emaildomain.NewStore`'s always-nil error; make `hive.Hive` concrete                                             | small     |
-| `pkg/oauthclient`: no importer in the repo. Confirm it is not an external SDK.                                   | 799       |
 
 Once run everywhere: `BackfillMembers` on every `migrate`; the bodies of the one-off Go migrations; the host-DID branch in `spacepolicy.HostedAuthorities`.
 
@@ -340,7 +339,7 @@ Small PRs, security first. Items in one step are independent of each other.
 
 - `Caller` as methods per credential type; `Access` denying unbound literals; `Authenticate` writing nothing; the real `Access` in the handler test server.
 - Service-auth verification with named refusals; space-credential key binding and audience check; single-use delegation tokens; the login hop and proof cookies that bind consent to the authenticated account.
-- `scope`, `httpsig`, `login.Router`. `clientmetadata`'s parsing and localhost handling, but not its client (N6).
+- `scope`, `httpsig`, `login.Router`. `pkg/oauthclient` (kept by decision, though nothing in the repo imports it). `clientmetadata`'s parsing and localhost handling, but not its client (N6).
 - The append-only oplog with `Prev`, one rev per batch and `revAfter` under the repo lock; one event table with the counter-row sequencer; `EventLog` as the single wake; `spacecommit`.
 - The typed event dispatcher with the dispatch job inserted in the write's transaction, and synchronous listeners that fail the write. The projector is the model use of it.
 - `jobs` as a thin wrapper with late `AddWorker`; River migrations after goose; the OTel middleware; Postgres LISTEN.
@@ -365,7 +364,6 @@ Small PRs, security first. Items in one step are independent of each other.
 7. **Which Atmosphere Groups gaps are in scope**: join requests, `org.atgrp.mod.*`, `org.atgrp.declaration`, group migration? Ejection and credential cut-off have security weight and are assumed in.
 8. **Should `Check` read the access tables after cutover** (5.4 item 3)?
 9. **Are the endpoints listed as probably unused in section 4 safe to delete?**
-10. **Is `pkg/oauthclient` an external SDK**, or dead?
 
 ## History
 
