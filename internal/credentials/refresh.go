@@ -15,10 +15,12 @@ import (
 
 const (
 	defaultRefreshMargin = 5 * time.Minute
-	// leaseDuration is how long a store may hold a connection's refresh lease.
-	leaseDuration = 30 * time.Second
 	// refreshTimeout bounds a provider's Refresh call.
 	refreshTimeout = 30 * time.Second
+	// leaseDuration is how long a store may hold a connection's refresh
+	// lease. It is twice refreshTimeout so a refresh that uses its whole
+	// timeout, plus the database work around it, cannot outlive its lease.
+	leaseDuration = 2 * refreshTimeout
 
 	actionRefreshFailed = "refresh_failed"
 
