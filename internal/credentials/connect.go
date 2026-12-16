@@ -17,13 +17,8 @@ import (
 )
 
 const (
-	// ConsumerMCPGateway is the internal consumer ID of the MCP gateway.
-	ConsumerMCPGateway ConsumerID = "pear:mcp-gateway"
-
 	flowNamespace = "credential_flows"
 	flowTTL       = 10 * time.Minute
-	// actionProxy lets a consumer send requests through the connection.
-	actionProxy = "proxy"
 )
 
 var (
@@ -234,12 +229,15 @@ func (s *Store) finishConnect(
 			return nil
 		}
 		return s.insertGrant(
-			tx, ConnectionID(row.ID), ConsumerMCPGateway, []string{actionProxy}, in.Actor)
+			tx, ConnectionID(row.ID), ConsumerMCPGateway, []Action{ActionProxy}, in.Actor)
 	})
 	if err != nil {
 		return Connection{}, err
 	}
-	s.record(ctx, in.Org, ConnectionID(row.ID), "", in.Actor, "connect", "ok", "")
+	s.record(ctx, Event{
+		Org: in.Org, Connection: ConnectionID(row.ID), Actor: in.Actor,
+		Action: "connect", Outcome: outcomeOK,
+	})
 	return s.GetConnection(ctx, in.Org, ConnectionID(row.ID))
 }
 
@@ -295,7 +293,10 @@ func (s *Store) reconnect(
 	if err != nil {
 		return Connection{}, err
 	}
-	s.record(ctx, in.Org, in.Reconnect, "", in.Actor, "reconnect", "ok", "")
+	s.record(ctx, Event{
+		Org: in.Org, Connection: in.Reconnect, Actor: in.Actor,
+		Action: "reconnect", Outcome: outcomeOK,
+	})
 	return s.GetConnection(ctx, in.Org, in.Reconnect)
 }
 
@@ -305,7 +306,7 @@ func (s *Store) insertGrant(
 	tx *gorm.DB,
 	conn ConnectionID,
 	consumer ConsumerID,
-	actions []string,
+	actions []Action,
 	by syntax.DID,
 ) error {
 	aj, err := marshalJSON(actions)

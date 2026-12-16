@@ -31,3 +31,12 @@ func (s *Store) InsertConnection(
 ) (ConnectionID, error) {
 	return s.insertConnection(ctx, org, member, provider, integration, name, params, c)
 }
+
+// Authorize exposes authorize, returning the connection's ID.
+func (s *Store) Authorize(ctx context.Context, u Use, a Action) (ConnectionID, error) {
+	row, err := s.authorize(ctx, u, a)
+	return ConnectionID(row.ID), err
+}
+
+// Record exposes record.
+func (s *Store) Record(ctx context.Context, e Event) { s.record(ctx, e) }

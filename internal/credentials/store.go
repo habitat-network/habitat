@@ -110,6 +110,7 @@ type Store struct {
 	private  *http.Client
 	now      func() time.Time
 	presets  map[ProviderID]IntegrationConfig
+	events   *eventBuffer
 }
 
 type Option func(*Store)
@@ -148,23 +149,17 @@ func NewStore(
 		public:   httpx.NewPublicClient(),
 		private:  httpx.NewClient(),
 		now:      time.Now,
+		events:   newEventBuffer(),
 	}
 	for _, o := range opts {
 		o(s)
 	}
+	go s.runFlusher()
 	return s, nil
 }
 
 func integrationAAD(id string) string { return "credential_integrations|" + id + "|secret_enc" }
 func connectionAAD(id string) string  { return "credential_connections|" + id + "|credential_enc" }
-
-// record writes an audit event. It is a no-op until the audit recorder lands.
-func (s *Store) record(
-	_ context.Context,
-	_ syntax.DID, _ ConnectionID, _ ConsumerID, _ syntax.DID,
-	_, _, _ string,
-) {
-}
 
 func marshalJSON(v any) (datatypes.JSON, error) {
 	b, err := json.Marshal(v)
@@ -394,11 +389,11 @@ func (s *Store) DeleteConnection(ctx context.Context, org syntax.DID, id Connect
 		return err
 	}
 	detail := ""
-	if p, src, err := s.loadSource(ctx, row); err == nil {
-		if d, ok := p.(Disconnecter); ok {
-			if err := d.BeforeDelete(ctx, s.public, src); err != nil {
-				detail = "disconnect_failed"
-			}
+	if p, src, err := s.loadSource(ctx, row); err != nil {
+		detail = "disconnect_skipped"
+	} else if d, ok := p.(Disconnecter); ok {
+		if err := d.BeforeDelete(ctx, s.public, src); err != nil {
+			detail = "disconnect_failed"
 		}
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -410,7 +405,9 @@ func (s *Store) DeleteConnection(ctx context.Context, org syntax.DID, id Connect
 	if err != nil {
 		return err
 	}
-	s.record(ctx, org, id, "", "", "disconnect", "ok", detail)
+	s.record(ctx, Event{
+		Org: org, Connection: id, Action: "disconnect", Outcome: outcomeOK, Detail: detail,
+	})
 	return nil
 }
 

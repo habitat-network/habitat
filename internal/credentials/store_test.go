@@ -55,6 +55,7 @@ func newStoreOn(
 		reg,
 		opts...)
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	return s, db
 }
 
