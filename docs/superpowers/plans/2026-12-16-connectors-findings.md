@@ -81,3 +81,10 @@ Entries are numbered in the order found and never renumbered.
 14. **Clock in workerd does not advance without I/O.** Crawl bookkeeping
     cannot order "remembered after the crawl began" by `Date.now()`; the SDK
     uses a sequence counter in SQLite instead.
+15. **The generation guard must be one critical section.** The plan had the
+    handler call `claimGeneration` then `setMembers`; two access results for
+    one channel can interleave between those calls inside the Durable Object
+    and the older one lands last. The SDK's `guardedAccessPear` claims and
+    writes under one per-key lock, and the access lane's `setMembers` takes
+    the guard and returns whether it applied. The Durable Object must expose
+    it as a single RPC.

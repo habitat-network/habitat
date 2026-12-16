@@ -1,7 +1,7 @@
 // What a connector's handlers see: the group, its lane, pear limited to what
 // the lane may do, the group's state, and a way to enqueue follow-up work.
 
-import type { Did, PearApi } from "./pear.ts";
+import type { Did, PearApi, SpaceUri } from "./pear.ts";
 import type { AsyncGroupState } from "./state.ts";
 
 /** The two queues: access work sets readers, content work writes records. */
@@ -16,8 +16,23 @@ export interface Envelope<B = unknown> {
 
 /** Content work never sets readers. */
 export type ContentPear = Omit<PearApi, "setMembers">;
-/** Access work never writes records. */
-export type AccessPear = Omit<PearApi, "putRecords" | "deleteRecords">;
+/**
+ * Names an access result: `key` is what it is about (say, one channel) and
+ * `gen` the generation taken from GroupState.nextGeneration before reading the
+ * source. Only the newest generation's result for a key is applied.
+ */
+export interface Guard {
+  key: string;
+  gen: number;
+}
+
+/**
+ * Access work never writes records. Its setMembers takes a guard and returns
+ * false, changing nothing, when a newer result for the same key was applied.
+ */
+export type AccessPear = Omit<PearApi, "putRecords" | "deleteRecords" | "setMembers"> & {
+  setMembers(space: SpaceUri, readers: Did[], guard?: Guard): Promise<boolean>;
+};
 
 export interface GroupContext<L extends Lane = Lane> {
   group: Did;
@@ -74,7 +89,45 @@ export function pearForLane<L extends Lane>(
   ) as Omit<PearApi, "setMembers" | "putRecords" | "deleteRecords">;
   const narrowed =
     lane === "access"
-      ? { ...shared, setMembers: bind(setMembers) }
+      ? {
+          ...shared,
+          setMembers: async (space: SpaceUri, readers: Did[]) => {
+            await setMembers.call(pear, space, readers);
+            return true;
+          },
+        }
       : { ...shared, putRecords: bind(putRecords), deleteRecords: bind(deleteRecords) };
   return narrowed as L extends "access" ? AccessPear : ContentPear;
+}
+
+/**
+ * An AccessPear whose setMembers honours guards: the generation is claimed and
+ * the readers written under one lock per key, so two results for the same key
+ * can never interleave and an older one never lands after a newer one. The
+ * lock is in memory, so every guarded write for a group must run in one
+ * isolate: the group's Durable Object, or the test harness.
+ */
+export function guardedAccessPear(pear: PearApi, state: AsyncGroupState): AccessPear {
+  const base = pearForLane(pear, "access");
+  const tails = new Map<string, Promise<unknown>>();
+  return {
+    ...base,
+    async setMembers(space, readers, guard) {
+      if (!guard) return base.setMembers(space, readers);
+      const prev = tails.get(guard.key) ?? Promise.resolve();
+      const run = prev
+        .catch(() => {})
+        .then(async () => {
+          if (!(await state.claimGeneration(guard.key, guard.gen))) return false;
+          await pear.setMembers(space, readers);
+          return true;
+        });
+      tails.set(guard.key, run);
+      try {
+        return await run;
+      } finally {
+        if (tails.get(guard.key) === run) tails.delete(guard.key);
+      }
+    },
+  };
 }
