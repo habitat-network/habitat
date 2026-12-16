@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 )
 
 // Registry holds the policies a host implements, by $type.
@@ -23,6 +24,16 @@ func NewRegistry(policies ...Policy) (*Registry, error) {
 		r.byType[p.Type()] = p
 	}
 	return r, nil
+}
+
+// WithTx returns a registry whose policies read their state through tx (see
+// [Policy.WithTx]).
+func (r *Registry) WithTx(tx *gorm.DB) *Registry {
+	byType := make(map[syntax.NSID]Policy, len(r.byType))
+	for typ, p := range r.byType {
+		byType[typ] = p.WithTx(tx)
+	}
+	return &Registry{byType: byType}
 }
 
 // Lookup returns the policy registered for typ.

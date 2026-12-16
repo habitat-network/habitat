@@ -8,6 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
@@ -33,6 +34,9 @@ func (f fakeMembers) GetMember(
 	m, ok := f[did]
 	return m, ok, nil
 }
+
+// InTx implements [memberspace.Members]. The fake has no transactions.
+func (f fakeMembers) InTx(*gorm.DB) memberspace.Members { return f }
 
 func (f fakeMembers) ListMembers(
 	context.Context,

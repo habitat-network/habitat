@@ -7,6 +7,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -144,6 +145,8 @@ func (noMembers) GetMember(
 ) (memberspace.Member, bool, error) {
 	return memberspace.Member{}, false, nil
 }
+
+func (m noMembers) InTx(*gorm.DB) memberspace.Members { return m }
 
 func (noMembers) ListMembers(
 	context.Context, habitat_syntax.SpaceURI,

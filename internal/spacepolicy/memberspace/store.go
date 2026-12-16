@@ -45,6 +45,9 @@ func NewStore(db *gorm.DB) *Store { return &Store{db: db} }
 // WithTx returns a store whose statements run on tx.
 func (s *Store) WithTx(tx *gorm.DB) *Store { return &Store{db: tx} }
 
+// InTx implements [Members].
+func (s *Store) InTx(tx *gorm.DB) Members { return s.WithTx(tx) }
+
 // GetMember implements [Members].
 func (s *Store) GetMember(
 	ctx context.Context,

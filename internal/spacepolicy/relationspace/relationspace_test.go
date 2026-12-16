@@ -34,7 +34,7 @@ func (f fakeRoles) CheckUserHasSpaceRole(
 }
 
 func TestParseDropsConfiguration(t *testing.T) {
-	cfg, err := relationspace.New(fakeRoles{}).Parse(json.RawMessage(
+	cfg, err := relationspace.New(fakeRoles{}, nil).Parse(json.RawMessage(
 		`{"$type":"network.habitat.relationspace.policy","publicRead":true}`))
 	require.NoError(t, err)
 	raw, err := json.Marshal(cfg)
@@ -68,7 +68,7 @@ func TestCheckMapsActionsToRoles(t *testing.T) {
 		},
 		owner: {habitat_syntax.SpaceRoleOwner},
 	}
-	cfg, err := relationspace.New(roles).Parse(nil)
+	cfg, err := relationspace.New(roles, nil).Parse(nil)
 	require.NoError(t, err)
 	tests := []struct {
 		actor  spacepolicy.Actor
@@ -92,7 +92,7 @@ func TestCheckMapsActionsToRoles(t *testing.T) {
 }
 
 func TestType(t *testing.T) {
-	p := relationspace.New(fakeRoles{})
+	p := relationspace.New(fakeRoles{}, nil)
 	require.Equal(t, relationspace.Type, p.Type())
 	cfg, err := p.Parse(nil)
 	require.NoError(t, err)
@@ -105,7 +105,7 @@ func TestReadersListsReaderRoleHolders(t *testing.T) {
 		alice: {habitat_syntax.SpaceRoleReader},
 		bob:   {habitat_syntax.SpaceRoleWriter},
 	}
-	cfg, err := relationspace.New(roles).Parse(nil)
+	cfg, err := relationspace.New(roles, nil).Parse(nil)
 	require.NoError(t, err)
 	got, err := cfg.Readers(t.Context(), space)
 	require.NoError(t, err)

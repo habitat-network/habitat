@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -52,6 +53,10 @@ func New(checker Checker, store *spaces.Store) Policy {
 
 // Type implements [spacepolicy.Policy].
 func (Policy) Type() syntax.NSID { return Type }
+
+// WithTx implements [spacepolicy.Policy]. managedspace keeps no state it
+// reads: its hooks are handed the transaction they run in.
+func (p Policy) WithTx(*gorm.DB) spacepolicy.Policy { return p }
 
 // Parse implements [spacepolicy.Policy].
 func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
@@ -111,4 +116,10 @@ func (Config) Readers(
 	habitat_syntax.SpaceURI,
 ) (spacepolicy.Audience, error) {
 	return spacepolicy.Audience{}, nil
+}
+
+// Grants implements [spacepolicy.Config]. The managing app decides per
+// request, so nobody can be listed beside the authority.
+func (Config) Grants(context.Context, habitat_syntax.SpaceURI) ([]spacepolicy.Grant, error) {
+	return nil, nil
 }

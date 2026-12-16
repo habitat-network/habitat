@@ -12,6 +12,7 @@ import (
 	"errors"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -137,6 +138,10 @@ type Policy interface {
 	// canonical configuration. Fields that don't apply are dropped. A
 	// malformed object returns an error wrapping [ErrInvalidPolicy].
 	Parse(raw json.RawMessage) (Config, error)
+	// WithTx returns the policy reading whatever state it keeps through tx,
+	// so the configurations it parses see the transaction's own changes. A
+	// policy that keeps no state returns itself.
+	WithTx(tx *gorm.DB) Policy
 	// Hooks is the policy's part in a space's lifecycle. Policies that keep no
 	// state embed [NoHooks].
 	Hooks
@@ -154,6 +159,11 @@ type Config interface {
 	// It answers [Config.Check]'s ActionRead for accounts, without the
 	// allowedApps limit, which depends on the request's client.
 	Readers(ctx context.Context, space habitat_syntax.SpaceURI) (Audience, error)
+	// Grants lists who the policy gives access to space, apart from the
+	// authority. It is the whole policy, stored so that access can be listed
+	// and checked without asking the policy, except where the policy decides
+	// per request and can't be listed (managedspace, allowedApps).
+	Grants(ctx context.Context, space habitat_syntax.SpaceURI) ([]Grant, error)
 	// MarshalJSON returns the canonical policy object, including $type.
 	json.Marshaler
 }
