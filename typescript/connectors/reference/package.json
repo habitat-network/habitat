@@ -1,0 +1,15 @@
+{
+  "name": "@habitat-network/connector-reference",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reference Habitat connector: mirrors the fake chat source into group spaces.",
+  "type": "module",
+  "scripts": { "dev": "wrangler dev", "test": "vitest run", "typecheck": "tsc --noEmit -p ." },
+  "dependencies": { "@habitat-network/connector-sdk": "workspace:*" },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@habitat-network/connector-fake-source": "workspace:*",
+    "@habitat-network/connector-testkit": "workspace:*",
+    "@types/node": "catalog:", "typescript": "catalog:", "vitest": "catalog:", "wrangler": "^4.70.0"
+  }
+}

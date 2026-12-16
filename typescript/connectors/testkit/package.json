@@ -1,0 +1,11 @@
+{
+  "name": "@habitat-network/connector-testkit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run Habitat connector handlers in Node against an in-memory pear that checks the connector rules.",
+  "type": "module",
+  "exports": { ".": { "types": "./src/index.ts", "import": "./src/index.ts" } },
+  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit -p ." },
+  "dependencies": { "@habitat-network/connector-sdk": "workspace:*" },
+  "devDependencies": { "@cloudflare/workers-types": "^5.20261129.1", "@types/node": "catalog:", "typescript": "catalog:", "vitest": "catalog:" }
+}

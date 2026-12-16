@@ -1,0 +1,14 @@
+{
+  "name": "@habitat-network/connector-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build Habitat connectors on Cloudflare Workers: pear client, group state, queue runner, group Durable Object and OAuth connect.",
+  "type": "module",
+  "exports": {
+    ".": { "types": "./src/index.ts", "import": "./src/index.ts" },
+    "./worker": { "types": "./src/worker.ts", "import": "./src/worker.ts" }
+  },
+  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit -p ." },
+  "dependencies": { "@atproto/oauth-client": "^0.10.0", "@atproto/jwk-jose": "^0.2.5", "internal": "workspace:*" },
+  "devDependencies": { "@cloudflare/workers-types": "^5.20261129.1", "@types/node": "catalog:", "typescript": "catalog:", "vitest": "catalog:" }
+}

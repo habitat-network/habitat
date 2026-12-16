@@ -53,3 +53,15 @@ Entries are numbered in the order found and never renumbered.
    token; a real connector signs the admin in with a member session.
 
 ## Found during implementation
+9. **Sandbox only: Docker builds cannot download packages.** Build steps
+   inside containers (`apk`, `npm`) do not trust the session's HTTPS proxy, so
+   the e2e test bed's PLC, pear and app images fail to build here. Not a
+   design issue; it shapes how this test implementation verifies.
+10. **Pear alone is enough for connector e2e (decision).** Pear's `.test`
+    passthrough login, SQLite default, create-group page and loopback OAuth
+    clients cover everything the connector flow needs. The test bed is pear as
+    a host binary, a small TLS front using `e2e/certs`, `/etc/hosts` entries,
+    `wrangler dev` for the connector and the fake source in Node. The PDS, PLC,
+    Habitat app and jetstream-spaces are not needed. Plan Task 8 changes
+    accordingly: a script under `typescript/connectors/e2e/`, not new compose
+    services.
