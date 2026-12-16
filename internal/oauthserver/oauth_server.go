@@ -921,11 +921,10 @@ func (o *OAuthServer) CanHandle(r *http.Request) bool {
 func (o *OAuthServer) Validate(
 	w http.ResponseWriter,
 	r *http.Request,
-	scopes ...string,
 ) (*authn.CredentialInfo, bool) {
 	ctx := r.Context()
 	token := tokenFromRequest(r)
-	credInfo, ok, err := o.ValidateRaw(ctx, token, scopes...)
+	credInfo, ok, err := o.ValidateRaw(ctx, token)
 	if err != nil || !ok {
 		// TODO: we should delegate the response to o.provider.WriteIntrospectionError(ctx, err)
 		// Unfortunately that was returning a 200 http response, so we write our own error here.
@@ -984,14 +983,12 @@ func tokenFromRequest(r *http.Request) string {
 func (o *OAuthServer) ValidateRaw(
 	ctx context.Context,
 	token string,
-	scopes ...string,
 ) (*authn.CredentialInfo, bool, error) {
 	_, ar, err := o.provider.IntrospectToken(
 		ctx,
 		token,
 		fosite.AccessToken,
 		newSession(),
-		scopes...,
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("invalid or expired token: %w", err)
