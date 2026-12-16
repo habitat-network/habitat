@@ -202,3 +202,25 @@ surviving message records remain.
     `dropStaged`, with tests). The reference connector does not use it yet:
     it still writes `authorDid` into records, keeps `identities` as an
     email → DID setting, and runs a full crawl when identities are saved.
+35. **Decision (owner): the identity space is readable by every group
+    member.**
+36. **Decision (owner): connectors use pear's credential store** (design on
+    branch `claude/sharp-tesla-7059ej`) for source requests and webhook
+    verification; they hold no source secret. Reverses "source secrets stay
+    out of pear". Design section "Source credentials". Found while writing
+    it:
+    - A connector for a new source needs a Go provider in pear first, so
+      third parties are limited to sources pear has a provider for (or
+      `generic-api-key`).
+    - Non-expiring credentials (Slack bot tokens) are proxy only, so their
+      backfills run through pear.
+    - The proxy refuses loopback hosts for external consumers, which blocks
+      the fake source in the pear-only test bed.
+    - `generic-api-key` has no webhook signing scheme, so the fake source
+      needs its own provider or drops signed webhooks.
+    - This changes the phase order: real connectors follow the credential
+      store's phase 4, which itself needs pause and removal (P3).
+    **Code status:** not built. The reference connector still keeps the
+    fake source's token and webhook secret in its `source` setting and
+    verifies webhooks itself; the SDK has no credential client. The SDK's
+    OAuth sessions for pear stay in the group object (finding 25 stands).

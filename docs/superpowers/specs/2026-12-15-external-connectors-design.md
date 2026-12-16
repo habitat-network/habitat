@@ -17,8 +17,9 @@ Items marked **(call)** are my choices and are open to change. Items marked
 
 ## Decision
 
-A connector is an ordinary application. It runs outside pear, holds its own
-credentials for the source, and writes into Habitat through the same spaces
+A connector is an ordinary application. It runs outside pear, reaches the
+source with credentials held in pear's credential store, and writes into
+Habitat through the same spaces
 APIs any app uses, authorized over OAuth as the group account.
 
 Pear gains no connector host. It gains a few platform features.
@@ -33,14 +34,16 @@ Pear gains no connector host. It gains a few platform features.
    "who can read". None exist when the connector is outside.
 3. **Pear enforces one set of rules.** A connector's spaces are ordinary
    spaces, checked the way every app's are.
-4. **Source secrets and webhooks stay out of pear.**
+4. **Webhooks stay out of pear.** Source credentials do not: they live in
+   pear's credential store (see "Source credentials").
 
 ## What a connector is
 
 - An OAuth client with published client metadata, as any atproto app has.
 - A service someone runs: us for first-party connectors, anyone for theirs.
-- It keeps its own state: source credentials, cursors, the map from source
-  items to records, webhook endpoints, rate budgets, settings.
+- It keeps its own state: cursors, the map from source items to records,
+  webhook endpoints, rate budgets, settings, and the ID of its connection
+  in pear's credential store. It holds no source secret.
 - It owns one or more space types under its own NSID, such as
   `com.example.slack.channel`. First-party connectors use
   `network.habitat.connector.<source>.*` **(call)**.
@@ -162,6 +165,61 @@ defaults.
 Readers can be stale between a change at the source and the next event or
 sync. That is true of any design.
 
+## Source credentials (decided)
+
+Connectors use pear's credential store for every request to the source.
+That store is designed in
+`docs/superpowers/specs/2026-12-16-credential-store-design.md` on branch
+`claude/sharp-tesla-7059ej`; this section says only how a connector uses it.
+A connector never holds a source token, refresh token, client secret, API
+key or webhook signing secret.
+
+- **Connecting the source.** The connector sends the admin to a pear page
+  naming the provider and the actions it needs. The admin connects the
+  source account there and approves the grant in one step. The connector
+  learns a connection ID and stores it in the group's state. The app
+  registered at the source (client secret, signing secret) is pear's preset
+  or the org's own; a connector vendor cannot supply one.
+- **Calling the source.** By default through the proxy
+  (`network.habitat.credential.proxy`): the connector names the connection,
+  method, path and body, and pear adds the credential. Where the admin
+  granted it and the provider supports it, the connector may instead fetch
+  a short-lived access token (`getAccessToken`) and call the source
+  directly, which keeps backfills off pear.
+- **Webhooks.** They still arrive at the connector. It sends the raw body
+  and signature headers to `verifyWebhook` and enqueues the event only if
+  pear answers valid.
+- **Auth.** These calls use the connector's existing group account session,
+  with the `rpc:network.habitat.credential.*` scopes added to what it
+  requests at install. Which connections it may use is the grant, not the
+  scope.
+- **A source needs a provider in pear.** Auth methods are Go code in pear,
+  so a connector for a new source needs a provider there first, unless the
+  source fits the admin-configurable `generic-api-key` provider. This
+  narrows "anyone can build one": a third party can build a connector for
+  any source pear has a provider for.
+- **Failures.** A connection in `needs_reauth` or `revoked`, or a revoked
+  grant, fails the call. The connector keeps the last known readers
+  (rule 2), retries with backoff, and shows the state on its settings page.
+  Pausing or removing the connector (P3) also ends its use of the
+  connection.
+
+Consequences to plan for:
+
+- **Proxy-only sources send every source call through pear.** The token
+  grant exists only for credentials that expire, so a Slack bot token
+  without rotation is proxy only, and a first crawl of a large workspace
+  runs through pear's proxy and its limits.
+- **Rate-limit responses pass through.** The proxy returns the source's
+  status and headers, so the SDK's handling of 429 and `Retry-After` is
+  unchanged. The connector's rate budget stays in its own state.
+- **Local testing.** The proxy refuses loopback and private hosts for
+  external consumers, so the fake source cannot be reached through it in
+  the pear-only test bed as it stands. The test bed needs a test-only
+  allowance in pear, or a fake source on a public-looking host.
+- **Webhook verification for `generic-api-key`.** That provider has no
+  signing scheme; a source that signs webhooks needs its own provider.
+
 ## Identities, staged readers and record shape (decided)
 
 **Where mappings come from.** When a group is onboarded, Habitat has each
@@ -195,7 +253,7 @@ connectors; each connector's collections mirror its source.
 an identity space of its own type holding one record per mapped source
 account: source account id → member DID. Apps resolve an author or assignee
 in a record by reading that space. Content work writes the records; the
-space is readable by every member of the group **(call)**.
+space is readable by every member of the group.
 
 ## Runtime for first-party connectors (decided)
 
@@ -223,15 +281,17 @@ documentation **(to verify)**.
 - Retries, delay after a rate-limit response, and poison messages use the
   queue's own retry, delay and dead-letter features. No inbox table and no
   alarm-driven job loop.
-- A receiving Worker verifies each webhook and enqueues it to access or
+- A receiving Worker verifies each webhook through pear's credential store
+  and enqueues it to access or
   content by event type. A cron trigger enqueues periodic syncs.
 
 ### The Durable Object is the group's state
 
 One per group per connector, with its own SQLite database:
 
-- Source credentials (encrypted), cursors, settings, the map from source
-  items to records, and which items each crawl has seen.
+- The credential-store connection ID (no source secret), cursors,
+  settings, the map from source items to records, and which items each
+  crawl has seen.
 - The source account → member DID mappings as last received, and each
   space's staged readers by source account id.
 - **Stale-write guard.** Two handlers can read the same container at
@@ -273,6 +333,7 @@ the cron trigger and for health across groups.
 | Fill its quota with junk | Change roles or memberships |
 | Read every identity link in the group, if granted | Add or change identity links |
 | Stop syncing | Keep access after an admin removes it |
+| Call the source as the connected account, within its grant | Read a refresh token, client secret, API key or signing secret |
 
 The first row is inherent: the group trusts the connector to copy the
 source's permissions correctly. Pause and removal are the remedy.
@@ -281,7 +342,9 @@ source's permissions correctly. Pause and removal are the remedy.
 
 - Someone operates each connector. First-party ones depend on Cloudflare.
 - Backfills go over HTTP, so a first crawl of a large workspace is slower
-  than in-process.
+  than in-process. For a proxy-only source, each source call also passes
+  through pear.
+- A connector for a new source waits on a provider in pear.
 - Changes in Habitat reach the connector by subscription, not in the same
   transaction.
 
@@ -289,8 +352,9 @@ source's permissions correctly. Pause and removal are the remedy.
 
 1. For sources without emails, may a connector propose an account link for
    the host to verify, or does the host's own link flow stay the only way?
-2. Who reads a connector's identity space: every group member, or only
-   members with a mapped account?
+2. Should the connector's group account session double as the credential
+   consumer identity for webhook verification, which arrives with no user
+   action and at high volume, or does `verifyWebhook` need its own limits?
 
 ## Phasing
 
@@ -301,3 +365,7 @@ source's permissions correctly. Pause and removal are the remedy.
    then **Notion**.
 4. **P3** before any connector is offered to a real group. **P4** as volume
    requires.
+5. **Credential store.** Its phase 4 (external proxy, token and verify)
+   needs P3; its phase 5 moves the SDK and the reference connector onto it.
+   Slack and later connectors start on the store, not on their own tokens,
+   so they follow its phase 4.
