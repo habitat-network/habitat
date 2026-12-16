@@ -63,6 +63,7 @@ type fixture struct {
 	members   *memberspace.Store
 	groups    *atgrp.Store
 	projector *Projector
+	registry  *spacepolicy.Registry
 	// changed is every AccessChanged emitted, in order.
 	changed *[]habitat_syntax.SpaceURI
 }
@@ -94,7 +95,7 @@ func setup(t *testing.T, d *gorm.DB, queue *jobs.Queue) fixture {
 	)
 	return fixture{
 		db: d, events: events, spaces: store, members: members, groups: groups,
-		projector: projector, changed: changed,
+		projector: projector, registry: registry, changed: changed,
 	}
 }
 
