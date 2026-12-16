@@ -13,6 +13,7 @@ import type {
   RecordPut,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
+import { PearError } from "@habitat-network/connector-sdk";
 
 import {
   GONE,
@@ -148,15 +149,23 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
     const source = await sourceFor(ctx, fetchFn);
     const crawl = body.crawl ?? (await ctx.state.beginCrawl(CHANNELS_SCOPE));
     const page = await source.listChannels(body.cursor);
-    for (const ch of page.items) await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);
+    const fresh: string[] = [];
+    for (const ch of page.items) {
+      if (!(await ctx.state.isKnown(CHANNELS_SCOPE, ch.id))) fresh.push(ch.id);
+      await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);
+    }
+    // Marking a channel seen also makes it known, which is what lets access
+    // work give its space readers (see channelAccess).
     await ctx.state.markSeen(
       crawl,
       page.items.map((ch) => ch.id),
     );
     for (const ch of page.items) {
       await ctx.enqueue("content", { t: "crawl.messages", channel: ch.id });
-      await ctx.enqueue("access", { t: "channel.access", channel: ch.id });
     }
+    // Channels already known get their access sync from crawl.access; only a
+    // new one needs it now (findings 21).
+    for (const id of fresh) await ctx.enqueue("access", { t: "channel.access", channel: id });
     if (page.nextCursor) {
       await ctx.enqueue("content", { t: "crawl.channels", crawl, cursor: page.nextCursor });
       return;
@@ -267,8 +276,17 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
     const dids = didsByUser(users, await identities(ctx));
     // A source user with no member DID gets nothing.
     const readers = [...new Set(userIds.flatMap((id) => dids.get(id) ?? []))].sort();
-    const space = await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);
-    await ctx.pear.setMembers(space, readers, { key, gen });
+    // Only content work creates spaces (findings 20): until it has, there is
+    // nothing to give readers to, and the content work that creates the
+    // space enqueues this sync again. A space deleted while this ran answers
+    // SpaceNotFound, which is done too.
+    if (!(await ctx.state.isKnown(CHANNELS_SCOPE, ch.id))) return;
+    try {
+      await ctx.pear.setMembers(channelSpace(ctx.group, ch.id), readers, { key, gen });
+    } catch (err) {
+      if (err instanceof PearError && err.error === "SpaceNotFound") return;
+      throw err;
+    }
   }
 
   async function crawlAccess(
