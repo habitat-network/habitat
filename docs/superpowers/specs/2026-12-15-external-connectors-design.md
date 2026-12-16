@@ -111,7 +111,8 @@ host: client id, approved scopes, who approved it and when.
 - Afterwards the session is checked against the installation, not against
   the approver's live roles. It survives the approver leaving.
 - Scopes are limited to **(call)**: every action on spaces of the client's
-  own declared space types; read of the `members` space; `rpc:` for P4.
+  own declared space types; read of the `members` space; read of the
+  identity space (P4).
   An installation cannot hold role, membership, policy-of-other-spaces or
   moderation permissions. Apps that need those use per-user sessions as now.
 - Inside its own space types the installation may grant any member read or
@@ -123,24 +124,29 @@ host: client id, approved scopes, who approved it and when.
 This is a Habitat extension to the groups spec. It should be proposed
 upstream; until then other hosts will not have it.
 
-### P4. Identity lookup
+### P4. Identity links are readable records
 
-A connector learns source accounts as emails. It needs member DIDs.
+A connector learns source accounts as emails or source account ids. It needs
+member DIDs.
 
-`network.habitat.identity.resolve` **(call on the name)**: a group account
-session with the matching `rpc:` scope sends up to 100 emails and gets back
-the DID for each one that is a verified email of a current member. Unknown
-emails return nothing.
+The group's identity links are already records
+(`network.habitat.identity.link`) in the group's identity space, written
+only by the host. An installation may be granted **read** on that space. The
+connector crawls the links to build its mapping and follows the space with
+`network.habitat.space.subscribe`, so a new or removed link reaches it as an
+event and it can re-check accounts it had left out.
 
-- The connector learns which of the emails it already has belong to members.
-  It cannot list members' emails.
-- Calls are rate limited per installation and logged.
-- The admin sees "resolve members by email" on the consent page.
-
-Sources without emails (a GitHub login with a private email) are the
-connector's problem: it can offer members a "link your account" page where
-they sign in with Habitat and with the source, and keep that link in its
-own database. Pear's account-link flow from the first design is dropped.
+- No new endpoint. Pear's part is to allow read of the identity space as an
+  installation scope and to show it on the consent page as "see members'
+  linked emails and accounts".
+- The space stays host-written. A connector cannot add or change links.
+- The connector sees every link in the group, not only those for accounts it
+  already holds. That is the cost of having no lookup endpoint, and the
+  admin accepts it at install.
+- Links for source accounts without an email (a GitHub login with a private
+  email) work the same way once the host records them. How the host comes to
+  record such a link is unchanged from the bridges design and is not part of
+  this document **(call)**.
 
 ### P5. Pause and removal that do not depend on the app
 
@@ -219,7 +225,7 @@ or sync. That was true in-process as well.
 | --- | --- |
 | Show source data to the wrong members of the group | Read or write any space outside its own types |
 | Fill its quota with junk | Change roles, memberships or other spaces' policies |
-| Learn which emails it holds belong to members | List members' emails |
+| Read every identity link in the group, if granted | Add or change identity links |
 | Stop syncing | Keep access after the admin removes it |
 
 The first row is inherent: the group trusts the connector to copy the
@@ -238,8 +244,9 @@ source's permissions correctly. Pause and removal (P5) are the remedy.
 
 1. Is the installation scope set in P3 right, or should a connector be
    allowed to create roles when an admin explicitly approves it?
-2. Should identity lookup also accept source account ids that the group has
-   linked by another route, or emails only?
+2. Should a connector be able to propose an account link (for sources
+   without emails) for the host to verify, or does the host's own link flow
+   stay the only way?
 3. Do first-party connectors live in this repository or their own?
 4. Should record lexicons for common shapes (message, document, issue) be
    shared across connectors so search and rendering work without
@@ -248,8 +255,8 @@ source's permissions correctly. Pause and removal (P5) are the remedy.
 ## Phasing
 
 1. **Platform A:** access tables land (already planned), then P1, P2, P6.
-2. **Platform B:** P3 installations, P4 identity lookup, P5 pause and
-   removal.
+2. **Platform B:** P3 installations, P4 read of identity links, P5 pause
+   and removal.
 3. **SDK, test kit and a reference connector** against a fake source.
 4. **Slack**, then **GitHub**, then **Drive** (first user of relations),
    then **Notion**.
