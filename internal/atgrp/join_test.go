@@ -14,14 +14,13 @@ import (
 
 const joiner = syntax.DID("did:plc:joiner")
 
-func newGroup(t *testing.T, policy JoinPolicy) (*Store, *spaces.Store, syntax.DID) {
+func newGroup(t *testing.T) (*Store, *spaces.Store, syntax.DID) {
 	t.Helper()
 	p, store, repo := newProvisioner(t)
 	group, err := p.CreateGroup(t.Context(), CreateGroupInput{
-		Handle:     "gardeners",
-		Creator:    creator,
-		About:      atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
-		JoinPolicy: policy,
+		Handle:  "gardeners",
+		Creator: creator,
+		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
 	})
 	require.NoError(t, err)
 	return store, repo, group
@@ -69,37 +68,33 @@ func inviteAndJoin(
 	require.NoError(t, err)
 }
 
-func TestJoinAdmitsOnInviteWhateverTheJoinPolicy(t *testing.T) {
-	for _, policy := range []JoinPolicy{JoinPolicyInvite, JoinPolicyApproval, JoinPolicyOpen} {
-		t.Run(string(policy), func(t *testing.T) {
-			store, repo, group := newGroup(t, policy)
-			ctx := t.Context()
+func TestJoinAdmitsOnInvite(t *testing.T) {
+	store, repo, group := newGroup(t)
+	ctx := t.Context()
 
-			_, err := store.Join(ctx, group, joiner, "")
-			require.ErrorIs(t, err, ErrJoinClosed, "joining needs an invite")
+	_, err := store.Join(ctx, group, joiner, "")
+	require.ErrorIs(t, err, ErrJoinClosed, "joining needs an invite")
 
-			invite := putInvite(t, repo, group, joiner, "3jzfcijpj2z2a", "")
-			ref, err := store.Join(ctx, group, joiner, invite)
-			require.NoError(t, err)
-			membership, err := store.GetMembership(ctx, group, joiner)
-			require.NoError(t, err)
-			require.Equal(t, ref, membership.Ref)
-			require.Equal(
-				t,
-				[]string{MemberRole},
-				membership.Roles,
-				"admitted with the default roles",
-			)
+	invite := putInvite(t, repo, group, joiner, "3jzfcijpj2z2a", "")
+	ref, err := store.Join(ctx, group, joiner, invite)
+	require.NoError(t, err)
+	membership, err := store.GetMembership(ctx, group, joiner)
+	require.NoError(t, err)
+	require.Equal(t, ref, membership.Ref)
+	require.Equal(
+		t,
+		[]string{MemberRole},
+		membership.Roles,
+		"admitted with the default roles",
+	)
 
-			again, err := store.Join(ctx, group, joiner, invite)
-			require.NoError(t, err)
-			require.Equal(t, ref, again, "joining again returns the existing membership")
-		})
-	}
+	again, err := store.Join(ctx, group, joiner, invite)
+	require.NoError(t, err)
+	require.Equal(t, ref, again, "joining again returns the existing membership")
 }
 
 func TestJoinInviteRules(t *testing.T) {
-	store, repo, group := newGroup(t, JoinPolicyInvite)
+	store, repo, group := newGroup(t)
 	ctx := t.Context()
 
 	t.Run("an invite redeems once", func(t *testing.T) {
@@ -130,7 +125,7 @@ func TestJoinInviteRules(t *testing.T) {
 }
 
 func TestLeaveRemovesMembershipAndWriters(t *testing.T) {
-	store, repo, group := newGroup(t, JoinPolicyInvite)
+	store, repo, group := newGroup(t)
 	ctx := t.Context()
 	inviteAndJoin(t, store, repo, group, joiner, "3jzfcijpj2z2a")
 
@@ -155,7 +150,7 @@ func TestLeaveRemovesMembershipAndWriters(t *testing.T) {
 }
 
 func TestLeaveKeepsTheLastAdministrator(t *testing.T) {
-	store, _, group := newGroup(t, JoinPolicyInvite)
+	store, _, group := newGroup(t)
 	require.ErrorIs(t, store.Leave(t.Context(), group, creator), ErrLastAdmin)
 	_, err := store.GetMembership(t.Context(), group, creator)
 	require.NoError(t, err)
@@ -180,7 +175,7 @@ func writerDIDs(
 func TestJoinRedeemsAnInviteInAnInboxHostedElsewhere(t *testing.T) {
 	// A member on another PDS keeps their inbox there: this host holds only
 	// the group's repo in it, which the invite was written to.
-	store, repo, group := newGroup(t, JoinPolicyInvite)
+	store, repo, group := newGroup(t)
 	ctx := t.Context()
 	remote := syntax.DID("did:plc:remotemember")
 	inbox := InboxSpace(remote)

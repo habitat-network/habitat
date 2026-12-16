@@ -30,18 +30,12 @@ func TestServer_GroupMembership(t *testing.T) {
 		t, handlers_testutil.WithVerifier(authn.ValidatorMethodServiceAuth, caller),
 	)
 	provisioner := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive)
-	create := func(handle string, policy atgrp.JoinPolicy) syntax.DID {
-		group, err := provisioner.CreateGroup(t.Context(), atgrp.CreateGroupInput{
-			Handle:     handle,
-			Creator:    owner,
-			About:      atgrp_api.OrgAtgrpAbout{DisplayName: handle},
-			JoinPolicy: policy,
-		})
-		require.NoError(t, err)
-		return group
-	}
-	club := create("club", atgrp.JoinPolicyInvite)
-	other := create("otherclub", atgrp.JoinPolicyOpen)
+	club, err := provisioner.CreateGroup(t.Context(), atgrp.CreateGroupInput{
+		Handle:  "club",
+		Creator: owner,
+		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "club"},
+	})
+	require.NoError(t, err)
 
 	call := func(h http.HandlerFunc, nsid string, in any) (int, string) {
 		body, err := json.Marshal(in)
@@ -61,7 +55,7 @@ func TestServer_GroupMembership(t *testing.T) {
 
 	// An invite from the group, in alice's inbox.
 	inbox := atgrp.InboxSpace(alice)
-	_, err := ts.SpaceStore.CreateSpace(t.Context(), alice, atgrp.InboxSpaceType, "self",
+	_, err = ts.SpaceStore.CreateSpace(t.Context(), alice, atgrp.InboxSpaceType, "self",
 		spaces.Policy{Type: spaces.PolicyMemberSpace, PublicWrite: true})
 	require.NoError(t, err)
 	value, err := spaces.MarshalRecord(
@@ -76,8 +70,6 @@ func TestServer_GroupMembership(t *testing.T) {
 	code, body := join(club, "")
 	require.Equal(t, http.StatusForbidden, code, body)
 	require.Contains(t, body, "JoinClosed")
-	code, body = join(other, "")
-	require.Equal(t, http.StatusForbidden, code, body, "even an open group admits by invite")
 	code, body = join(club, "not an invite")
 	require.Equal(t, http.StatusBadRequest, code, body)
 	require.Contains(t, body, "InvalidInvite")
