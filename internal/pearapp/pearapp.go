@@ -92,7 +92,10 @@ type App struct {
 	// refuses.
 	Groups *atgrp.Store
 	// Access keeps the access tables in step with every change that can
-	// alter who may reach a space, and rebuilds them on demand.
+	// alter who may reach a space, and rebuilds them on demand. It listens only
+	// once its Listen is called: pear serve and tasks call it at startup, and
+	// pear migrate after the migrations, since older Go migrations write
+	// records before the access tables exist.
 	Access          *access.Projector
 	MCPGatewayStore mcpgateway.Store
 	LLMStore        *llmgateway.Store

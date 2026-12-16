@@ -59,6 +59,8 @@ func migrate(ctx context.Context, cmd *cli.Command) error {
 	}); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
+	// Only now do the access tables exist; the backfill migration filled them.
+	app.Access.Listen()
 	// Memberspaces recorded their members as relationship roles before the
 	// native member list existed; copy them over. This is repeatable, so it
 	// runs with every migration until nothing reads the roles for membership.
@@ -111,6 +113,7 @@ func taskAction(
 			return err
 		}
 		defer func() { _ = app.Close() }()
+		app.Access.Listen()
 		return fn(ctx, cmd, taskEnv{
 			DB:        app.DB,
 			Spaces:    app.SpacesStore,

@@ -369,9 +369,10 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	}
 	// The access tables are written in the transaction of each change that
 	// can alter them, so a committed change is never seen without its grants.
+	// Its listeners are registered by each command once the schema is current:
+	// see App.Access.
 	accessProjector := access.NewProjector(spacesStore, policyRegistry,
 		func(tx *gorm.DB) access.GroupRoles { return groups.WithTx(tx) }, spaceEvents)
-	accessProjector.Listen(spaceEvents)
 	authenticator := authn.NewAuthenticator(
 		authn.NewAccess(enforcer, permStore, groups),
 		oauthServer,

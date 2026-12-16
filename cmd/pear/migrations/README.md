@@ -49,6 +49,7 @@ the components pear built, already scoped to the migration's transaction.
 pear's job queue ([River](https://riverqueue.com), `internal/jobs`) keeps its
 jobs in pear's database. River versions its own tables in `river_migration`,
 and `migrations.Run` brings them up to the River version pear is built with,
-after the goose migrations. They aren't GORM models, so Atlas doesn't see them
+before the goose migrations, since Go migrations that write records insert
+jobs. They aren't GORM models, so Atlas doesn't see them
 and they never appear in a schema migration. Upgrading River in go.mod is all
 it takes to migrate them at the next `pear migrate`.

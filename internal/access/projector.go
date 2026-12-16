@@ -52,11 +52,13 @@ func NewProjector(
 	return &Projector{spaces: spaces, registry: registry, groups: groups, events: events}
 }
 
-// Listen registers the projector's synchronous listeners on the changes that
-// can alter access: a space created, its policy (or member list) changed, the
-// space deleted, and records written to the authority's relation, membership
-// and role collections.
-func (p *Projector) Listen(events *spaceevents.Dispatcher) {
+// Listen registers the projector's synchronous listeners on its dispatcher,
+// on the changes that can alter access: a space created, its policy (or member
+// list) changed, the space deleted, and records written to the authority's
+// relation, membership and role collections. Call it once the database has
+// the access tables, and before any change is served.
+func (p *Projector) Listen() {
+	events := p.events
 	events.SpaceCreated.Sync(
 		func(ctx context.Context, tx *gorm.DB, e spaceevents.SpaceCreated) error {
 			return p.syncSpace(ctx, tx, e.Space)
@@ -126,27 +128,57 @@ func (p *Projector) syncSpace(
 	tx *gorm.DB,
 	space habitat_syntax.SpaceURI,
 ) error {
-	want, err := p.project(ctx, tx, space)
-	if err != nil {
-		return err
-	}
-	var have projection
-	if err := tx.Scopes(habitat_syntax.InSpace(space)).Find(&have.grants).Error; err != nil {
-		return fmt.Errorf("load grants: %w", err)
-	}
-	if err := tx.Scopes(habitat_syntax.InSpace(space)).Find(&have.blocks).Error; err != nil {
-		return fmt.Errorf("load write blocks: %w", err)
-	}
-	if want.equal(have) {
-		return nil
-	}
-	if err := clearSpace(tx, space); err != nil {
-		return err
-	}
-	if err := want.insert(tx); err != nil {
+	changed, err := p.replace(ctx, tx, space)
+	if err != nil || !changed {
 		return err
 	}
 	return p.events.AccessChanged.Emit(ctx, tx, spaceevents.AccessChanged{Space: space})
+}
+
+// replace brings space's rows in line with its policy, and reports whether
+// they changed.
+func (p *Projector) replace(
+	ctx context.Context,
+	tx *gorm.DB,
+	space habitat_syntax.SpaceURI,
+) (bool, error) {
+	// Everything after the lock reads what the last projection committed.
+	if err := lockSpace(tx, space); err != nil {
+		return false, err
+	}
+	want, err := p.project(ctx, tx, space)
+	if err != nil {
+		return false, err
+	}
+	var have projection
+	if err := tx.Scopes(habitat_syntax.InSpace(space)).Find(&have.grants).Error; err != nil {
+		return false, fmt.Errorf("load grants: %w", err)
+	}
+	if err := tx.Scopes(habitat_syntax.InSpace(space)).Find(&have.blocks).Error; err != nil {
+		return false, fmt.Errorf("load write blocks: %w", err)
+	}
+	if want.equal(have) {
+		return false, nil
+	}
+	if err := clearSpace(tx, space); err != nil {
+		return false, err
+	}
+	return true, want.insert(tx)
+}
+
+// lockSpace serializes projections of space until tx ends. Member writes, for
+// one, take no lock of their own, so two transactions could otherwise each
+// replace the space's rows from what they saw before the other committed. It
+// is a no-op outside Postgres, where SQLite serializes whole transactions.
+func lockSpace(tx *gorm.DB, space habitat_syntax.SpaceURI) error {
+	if tx.Name() != "postgres" {
+		return nil
+	}
+	if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('space_grants'), hashtext(?))`,
+		string(space)).Error; err != nil {
+		return fmt.Errorf("lock space grants: %w", err)
+	}
+	return nil
 }
 
 // deleteSpace removes a deleted space's rows. Rows on other spaces that name
@@ -374,24 +406,17 @@ func (p *Projector) syncMember(ctx context.Context, tx *gorm.DB, group, member s
 }
 
 // ProjectAll rebuilds the access tables from current state, inside tx. It
-// announces nothing: whatever is derived from access is rebuilt on its own.
+// brings each space's rows in line under the same lock as a live change, then
+// drops rows left by spaces and groups that no longer exist, so it is safe to
+// run beside traffic. It announces nothing: whatever is derived from access
+// is rebuilt on its own.
 func (p *Projector) ProjectAll(ctx context.Context, tx *gorm.DB) error {
-	all := tx.Session(&gorm.Session{AllowGlobalUpdate: true})
-	for _, model := range Models() {
-		if err := all.Delete(model).Error; err != nil {
-			return fmt.Errorf("clear access tables: %w", err)
-		}
-	}
 	spaceURIs, err := p.spaces.WithTx(tx).AllSpaces(ctx)
 	if err != nil {
 		return err
 	}
 	for _, space := range spaceURIs {
-		rows, err := p.project(ctx, tx, space)
-		if err != nil {
-			return fmt.Errorf("project %s: %w", space, err)
-		}
-		if err := rows.insert(tx); err != nil {
+		if _, err := p.replace(ctx, tx, space); err != nil {
 			return fmt.Errorf("project %s: %w", space, err)
 		}
 		if space.SpaceType() != habitat_syntax.AtgrpMembersSpaceType {
@@ -400,6 +425,26 @@ func (p *Projector) ProjectAll(ctx context.Context, tx *gorm.DB) error {
 		if err := p.syncGroup(ctx, tx, space.SpaceAuthority()); err != nil {
 			return fmt.Errorf("project group %s: %w", space.SpaceAuthority(), err)
 		}
+	}
+	return dropOrphans(tx)
+}
+
+// spaceExists matches rows whose space is still in the spaces table.
+const spaceExists = `EXISTS (SELECT 1 FROM spaces s WHERE s.owner = space_owner
+	AND s.type = space_type AND s.skey = space_skey)`
+
+// dropOrphans deletes the rows of spaces that are gone, and the role
+// assignees of groups whose members space is gone.
+func dropOrphans(tx *gorm.DB) error {
+	for _, model := range []any{&spaceGrant{}, &spaceWriteBlock{}} {
+		if err := tx.Where("NOT " + spaceExists).Delete(model).Error; err != nil {
+			return fmt.Errorf("drop orphaned rows: %w", err)
+		}
+	}
+	if err := tx.Where(`NOT EXISTS (SELECT 1 FROM spaces s WHERE s.owner = group_did
+		AND s.type = ? AND s.skey = ?)`, habitat_syntax.AtgrpMembersSpaceType, "self").
+		Delete(&roleAssignee{}).Error; err != nil {
+		return fmt.Errorf("drop orphaned role assignees: %w", err)
 	}
 	return nil
 }

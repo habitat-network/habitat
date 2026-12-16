@@ -91,18 +91,19 @@ func GetPearMigrationContext(ctx context.Context, tx *sql.Tx) (PearMigrationCont
 
 // Run applies all of pear's pending migrations to mc.DB, in version order. Go
 // migrations register themselves with goose.AddMigrationContext and get mc
-// from their context with [GetPearMigrationContext]. River's job tables
-// follow, migrated by River itself to the version pear is built with.
+// from their context with [GetPearMigrationContext]. River's job tables come
+// first, migrated by River itself to the version pear is built with: a Go
+// migration that writes records dispatches space events, which insert jobs.
 func Run(ctx context.Context, mc PearMigrationContext) error {
 	sqlMigrations, err := dialectMigrations(db.DialectOf(mc.DB))
 	if err != nil {
 		return fmt.Errorf("load schema migrations: %w", err)
 	}
-	gooseCtx := context.WithValue(ctx, pearMigrationContextKey{}, mc)
-	if err := db.Up(gooseCtx, mc.DB, sqlMigrations); err != nil {
+	if err := jobs.Migrate(ctx, mc.DB); err != nil {
 		return err
 	}
-	return jobs.Migrate(ctx, mc.DB)
+	gooseCtx := context.WithValue(ctx, pearMigrationContextKey{}, mc)
+	return db.Up(gooseCtx, mc.DB, sqlMigrations)
 }
 
 // dialectMigrations returns the schema migrations for dialect.

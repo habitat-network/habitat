@@ -85,7 +85,7 @@ func setup(t *testing.T, d *gorm.DB, queue *jobs.Queue) fixture {
 	require.NoError(t, err)
 	projector := NewProjector(store, registry,
 		func(tx *gorm.DB) GroupRoles { return groups.WithTx(tx) }, events)
-	projector.Listen(events)
+	projector.Listen()
 	changed := &[]habitat_syntax.SpaceURI{}
 	events.AccessChanged.Sync(
 		func(_ context.Context, _ *gorm.DB, e spaceevents.AccessChanged) error {
@@ -422,6 +422,13 @@ func TestProjectorRollbackLeavesNothing(t *testing.T) {
 				"subject": string(alice), "access": []any{"read"},
 			}))
 		require.NoError(t, err)
+		// The projector ran: the row and the dispatch job exist until rollback.
+		var rows, jobsInTx int64
+		require.NoError(t, tx.Model(&spaceGrant{}).Where("subject = ?", alice).
+			Count(&rows).Error)
+		require.Equal(t, int64(1), rows)
+		require.NoError(t, tx.Table("river_job").Count(&jobsInTx).Error)
+		require.Greater(t, jobsInTx, jobsBefore, "AccessChanged was dispatched in the tx")
 		return errRollback
 	})
 	require.ErrorIs(t, err, errRollback)
@@ -452,12 +459,54 @@ func TestProjectorProjectAllRebuilds(t *testing.T) {
 			require.NoError(t, d.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(m).Error)
 		}
 		require.Empty(t, f.grants(t, a))
+		// Rows of a space and a group that no longer exist are dropped.
+		gone := uri(owner, "gone")
+		seed(t, d, userGrant(gone, read, alice),
+			&spaceWriteBlock{Space: habitat_syntax.ToModel(gone), Did: bob},
+			&roleAssignee{GroupDid: "did:plc:gonegroup", Role: "editor", Member: bob})
 
 		require.NoError(t, d.Transaction(func(tx *gorm.DB) error {
 			return f.projector.ProjectAll(ctx, tx)
 		}))
+		require.Empty(t, f.grants(t, gone))
+		require.Empty(t, f.blocks(t, gone))
 		require.Equal(t, wantA, f.grants(t, a))
 		require.Equal(t, wantB, f.grants(t, b))
 		require.Equal(t, wantRoles, f.assignees(t))
 	})
+}
+
+// Two member writes on one memberspace in concurrent transactions both
+// succeed, and the rows end up granting both members.
+func TestProjectorConcurrentMemberWritesPostgres(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts Postgres")
+	}
+	d := keyvaltest.NewDB(t)
+	require.NoError(t, db.Migrate(t.Context(), d, nil, models()))
+	f := setup(t, d, nil)
+	ctx := t.Context()
+	space := f.createSpace(t, owner, "a", spaces.Policy{Type: spaces.PolicyMemberSpace})
+
+	tx1 := d.Begin()
+	require.NoError(t, tx1.Error)
+	require.NoError(t, f.members.WithTx(tx1).PutMember(ctx, space, alice,
+		memberspace.Member{Read: true}))
+	second := make(chan error, 1)
+	go func() {
+		second <- f.members.PutMember(ctx, space, bob, memberspace.Member{Read: true})
+	}()
+	// Commit only once the second write is waiting on the first.
+	require.Eventually(t, func() bool {
+		var waiting int64
+		require.NoError(t, d.Raw(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).
+			Scan(&waiting).Error)
+		return waiting > 0
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, tx1.Commit().Error)
+	require.NoError(t, <-second)
+	require.Equal(t, []string{
+		authorityRow(owner), "read user did:plc:alice ", "read user did:plc:bob ",
+	}, f.grants(t, space))
 }
