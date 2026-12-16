@@ -141,33 +141,80 @@ group; short-lived read credentials for space types marked sensitive.
 Pear cannot enforce these. They go in a connector guide and are the SDK's
 defaults.
 
-1. **Create empty, then grant.** Create a space with a policy that grants
-   nobody, then set readers.
-2. **Readers before content on change.** When a source container becomes
-   more private, shrink the reader list before writing new content.
-3. **Keep the last known readers when a sync fails.**
-4. **Never treat a partial listing as complete.** Delete records and remove
+1. **Create empty, then grant.** Content work creates a space with a policy
+   that grants nobody. Only access work sets readers.
+2. **Keep the last known readers when a sync fails.**
+3. **Never treat a partial listing as complete.** Delete records and remove
    readers only after a listing that finished.
-5. **Unlinked accounts get nothing.** A source user with no member DID is
+4. **Unlinked accounts get nothing.** A source user with no member DID is
    left out; re-check when identity links change.
 
 Readers can be stale between a change at the source and the next event or
 sync. That is true of any design.
 
+## Runtime for first-party connectors (decided)
+
+TypeScript on Cloudflare Workers, with Queues for work and one Durable
+Object per group per connector for state. Third parties run theirs anywhere.
+Platform limits quoted in plans must be checked against Cloudflare's current
+documentation **(to verify)**.
+
+### Queues carry the work
+
+- Two queues per connector, **access** and **content**, each with a
+  dead-letter queue. A backfill in the content queue never delays a
+  permission change. Content and access work are independent (rule 1), so
+  neither waits on the other.
+- **A message names what to look at, not what to write:** "item X changed",
+  "container Y's permissions changed", "crawl page with cursor C". The
+  handler re-reads the source and writes what it finds. Handling a message
+  twice, or two messages out of order, gives the same result, which is what
+  at-least-once delivery requires.
+- **A crawl is a chain.** A page message handles one page and enqueues the
+  next. Records and readers not seen are removed only by the last page
+  (rule 3).
+- Retries, delay after a rate-limit response, and poison messages use the
+  queue's own retry, delay and dead-letter features. No inbox table and no
+  alarm-driven job loop.
+- A receiving Worker verifies each webhook and enqueues it to access or
+  content by event type. A cron trigger enqueues periodic syncs.
+
+### The Durable Object is the group's state
+
+One per group per connector, with its own SQLite database:
+
+- Source credentials (encrypted), cursors, settings, the map from source
+  items to records, and which items each crawl has seen.
+- **Stale-write guard.** Two handlers can read the same container at
+  different moments and the older read can land last. A handler takes a
+  generation number for the container before reading the source; the object
+  accepts only the newest generation's result.
+- **Rate budget** for the source, shared by handlers running in parallel.
+- Staged results of a listing in progress, applied when it finishes.
+
+A small registry lists the groups that have installed each connector, for
+the cron trigger and for health across groups.
+
+### Rules that follow from the platform
+
+- Content streams through to pear and is not staged whole in the object.
+- Every handler is idempotent and bounded to one page or one item.
+- Changes in Habitat (identity links) are read by polling
+  `network.habitat.space.subscribe` from a saved cursor on the periodic
+  sync, not over a held-open connection **(call)**.
+- Text extraction from large files runs as its own content-queue message
+  and may need a service outside Workers.
+
 ## SDK and first-party connectors
 
 - **First-party connectors live in this repository (decided).**
-- **SDK:** a client for the APIs above with batching and retries, the item
-  map, checkpoints, paging helpers, a rate limiter, and the five rules as
-  defaults. Its language follows the runtime choice below.
-- **Test kit:** starts a pear test server, installs a connector against a
-  fake source, and checks the five rules. Third parties can run it.
-
-## Runtime for first-party connectors (undecided)
-
-Under consideration: Cloudflare Durable Objects, one object per group per
-connector, with the object's own SQLite database for staged changes and
-state. The runtime is our choice only; third parties run theirs anywhere.
+- **SDK (TypeScript):** a client for the APIs above with batching and
+  retries, the queue message types and handler skeleton, the object with
+  its item map, generation guard and rate budget, and the four rules as
+  defaults.
+- **Test kit:** runs a connector's Workers locally against a pear test
+  server and a fake source, and checks the four rules. Third parties can
+  run it.
 
 ## Trust
 
@@ -183,7 +230,7 @@ source's permissions correctly. Pause and removal are the remedy.
 
 ## Costs
 
-- Someone operates each connector.
+- Someone operates each connector. First-party ones depend on Cloudflare.
 - Backfills go over HTTP, so a first crawl of a large workspace is slower
   than in-process.
 - Changes in Habitat reach the connector by subscription, not in the same
@@ -196,12 +243,12 @@ source's permissions correctly. Pause and removal are the remedy.
 2. Should record lexicons for common shapes (message, document, issue) be
    shared across connectors so search and rendering need no per-connector
    code?
-3. The runtime.
 
 ## Phasing
 
 1. **Platform:** access tables land (already planned), then P1 and P2.
-2. **SDK, test kit and a reference connector** against a fake source.
+2. **SDK, test kit and a reference connector** against a fake source, on
+   Workers, Queues and Durable Objects.
 3. **Slack**, then **GitHub**, then **Drive** (first user of relations),
    then **Notion**.
 4. **P3** before any connector is offered to a real group. **P4** as volume
