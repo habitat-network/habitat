@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -118,6 +119,12 @@ type Store struct {
 	leaseOwner string
 	// refreshes collapses this process's concurrent refreshes of a connection.
 	refreshes singleflight.Group
+	// tlsTransports caches client-certificate transports; see use.go.
+	tlsMu         sync.Mutex
+	tlsTransports map[tlsKey]tlsEntry
+	// lastUsed throttles last_used_at writes per connection.
+	usedMu   sync.Mutex
+	lastUsed map[ConnectionID]time.Time
 }
 
 type Option func(*Store)
@@ -159,6 +166,9 @@ func NewStore(
 		events:     newEventBuffer(),
 		margin:     defaultRefreshMargin,
 		leaseOwner: uuid.NewString(),
+
+		tlsTransports: map[tlsKey]tlsEntry{},
+		lastUsed:      map[ConnectionID]time.Time{},
 	}
 	for _, o := range opts {
 		o(s)

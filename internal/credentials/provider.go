@@ -29,10 +29,14 @@ type Credential struct {
 // HostRule is "api.example.com", or "*.example.com" matching exactly one label.
 type HostRule string
 
-// Matches reports whether host (case-insensitive, port ignored) satisfies the rule.
+// Matches reports whether host (case-insensitive, port ignored) satisfies the
+// rule. An empty host, and an empty or bare-wildcard rule, never match.
 func (r HostRule) Matches(host string) bool {
 	host = strings.ToLower(stripPort(host))
 	rule := strings.ToLower(string(r))
+	if host == "" || rule == "" || rule == "*" || rule == "*." {
+		return false
+	}
 	if rest, ok := strings.CutPrefix(rule, "*."); ok {
 		label, suffix, found := strings.Cut(host, ".")
 		return found && label != "" && suffix == rest
@@ -101,6 +105,9 @@ type FormConnector interface {
 	) (Credential, Params, error)
 }
 
+// TLSConfigurer supplies a client certificate for the provider's hosts. Only
+// the returned config's Certificates and GetClientCertificate are used; server
+// verification stays the store's. A nil config presents no certificate.
 type TLSConfigurer interface {
 	TLSConfig(src Source) (*tls.Config, error)
 }

@@ -24,6 +24,10 @@ type FakeProvider struct {
 	Exports bool
 	// WebhookSecretOK makes VerifyWebhook accept; otherwise ErrInvalidSignature.
 	WebhookSecretOK bool
+	// AuthorizeFunc scripts Authorize; nil sets a bearer token.
+	AuthorizeFunc func(*http.Request, credentials.Source) error
+	// TLSConfigFunc scripts TLSConfig; nil returns no config.
+	TLSConfigFunc func(credentials.Source) (*tls.Config, error)
 }
 
 func NewFake(id credentials.ProviderID, host string) *FakeProvider {
@@ -48,8 +52,11 @@ func (f *FakeProvider) Hosts(
 	return []credentials.HostRule{credentials.HostRule(f.Host)}, nil
 }
 
-// Authorize sets "Authorization: Bearer <Credential.Data>".
+// Authorize runs AuthorizeFunc, or sets "Authorization: Bearer <Credential.Data>".
 func (f *FakeProvider) Authorize(req *http.Request, src credentials.Source) error {
+	if f.AuthorizeFunc != nil {
+		return f.AuthorizeFunc(req, src)
+	}
 	req.Header.Set("Authorization", "Bearer "+string(src.Credential.Data))
 	return nil
 }
@@ -87,9 +94,12 @@ func (f *FakeProvider) Submit(
 	return credentials.Credential{Data: []byte(values["token"])}, nil, nil
 }
 
-// TLSConfig returns an empty TLS config.
-func (f *FakeProvider) TLSConfig(credentials.Source) (*tls.Config, error) {
-	return &tls.Config{MinVersion: tls.VersionTLS12}, nil
+// TLSConfig runs TLSConfigFunc, or returns no config.
+func (f *FakeProvider) TLSConfig(src credentials.Source) (*tls.Config, error) {
+	if f.TLSConfigFunc != nil {
+		return f.TLSConfigFunc(src)
+	}
+	return nil, nil
 }
 
 // Refresh counts the call, then runs RefreshFunc or returns the credential unchanged.

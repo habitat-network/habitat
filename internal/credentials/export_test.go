@@ -59,3 +59,10 @@ func (s *Store) Fresh(
 func (s *Store) SaveCredential(ctx context.Context, id ConnectionID, c Credential) error {
 	return s.saveCredential(s.db.WithContext(ctx), id, c)
 }
+
+// SetMaxProxyBody sets maxProxyBody and returns a func restoring it.
+func SetMaxProxyBody(n int64) func() {
+	old := maxProxyBody
+	maxProxyBody = n
+	return func() { maxProxyBody = old }
+}

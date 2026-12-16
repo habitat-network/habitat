@@ -8,8 +8,6 @@ import (
 	"net/netip"
 	"syscall"
 	"time"
-
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 // ErrNonPublicAddress is returned when a PublicClient is asked to connect to an
@@ -39,7 +37,7 @@ func NewPublicClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DialContext = dialer.DialContext
-	return &http.Client{Transport: otelhttp.NewTransport(transport)}
+	return &http.Client{Transport: Instrument(transport)}
 }
 
 // denyNonPublic is a net.Dialer Control func refusing any address that isn't

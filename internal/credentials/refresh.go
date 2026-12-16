@@ -63,7 +63,8 @@ func WithRefreshMargin(d time.Duration) Option { return func(s *Store) { s.margi
 
 // fresh loads the connection's source, first refreshing its credential if it
 // expires within the margin, or if force is set. row must come from an
-// access-checked lookup.
+// access-checked lookup. It refreshes with the public client; a use on behalf
+// of a consumer calls freshWith with that consumer's client.
 //
 // Refreshes are coordinated across stores sharing the database by a lease on
 // the row, since a rotating refresh token can be redeemed once: a store that
@@ -73,7 +74,6 @@ func (s *Store) fresh(
 	row connectionRow,
 	force bool,
 ) (Provider, Source, error) {
-	// TODO(credentials task 7): pass the consumer's client.
 	return s.freshWith(ctx, s.public, row, force)
 }
 

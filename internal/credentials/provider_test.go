@@ -30,6 +30,12 @@ func TestHostRuleMatches(t *testing.T) {
 		{"wildcard port stripped", "*.example.com", "a.example.com:8443", true},
 		{"case insensitive host", "api.example.com", "API.Example.COM", true},
 		{"case insensitive rule", "API.example.com", "api.example.com", true},
+		{"empty rule empty host", "", "", false},
+		{"empty rule", "", "api.example.com", false},
+		{"empty host", "api.example.com", "", false},
+		{"bare wildcard", "*", "*", false},
+		{"bare wildcard host", "*", "api.example.com", false},
+		{"wildcard no suffix", "*.", "a.", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
