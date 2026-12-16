@@ -1,0 +1,55 @@
+# External connectors: findings from the test implementation
+
+Design: `docs/superpowers/specs/2026-12-15-external-connectors-design.md`.
+Plans: `docs/superpowers/plans/2026-12-16-connectors-phase-*.md`.
+
+Each entry: what was found, where, and what it changes. **decision** marks a
+choice made during the test implementation that the owner should confirm.
+Entries are numbered in the order found and never renumbered.
+
+## Found while writing the plans
+
+1. **No prefix wildcards in scopes.** `internal/scope` selectors match a
+   value exactly or `*` (`Selector.covers`). A connector cannot ask for
+   `space:network.habitat.connector.reference.*`; it lists each space type.
+   Fine for connectors (few types each). The design's "consented to by NSID"
+   wording should say "by each space type".
+2. **Writes need explicit collections for undeclared types.** `expandSpace`
+   grants a write on an unknown space type only to the `Declared` collection
+   placeholder. A connector either names collections in its scope
+   (`collection=...`) or ships a lexicon for its space type that declares
+   them. The plans name collections in the scope.
+3. **A group session may already create a memberspace.** `CreateSpace`
+   routes every non-group policy to `lifecycle.Create` with the group as
+   authority, after `GroupSession.ManageSpace(ManageCreate)` checks the
+   authorizing admin's permissions. `putMembers` checks
+   `ManageSpace(ManageMembers)`, which for a group session is the admin's
+   permissions plus the memberspace policy's manage rule for the group (the
+   authority). So the design's P1 may need no pear change for memberspace.
+   To verify end to end. The owner confirmed (2026-12-16) that `putMembers`
+   must accept the group as the space's authority.
+4. **Identity links are not on main.** The identity space and
+   `network.habitat.identity.link` exist only on the old branch. P2 is real
+   work, not a scope change. **decision:** the reference connector maps
+   source accounts with an admin-set table (email → DID) behind an
+   `IdentityResolver` interface until P2 lands.
+5. **The Habitat app is already the model.** `typescript/apps/app` is a
+   Worker with one Durable Object per group (`GroupHost`) that holds the
+   group's OAuth session, so rotating refresh tokens are used from one place,
+   and follows pear's subscribe stream. The connector copies that shape.
+6. **The OAuth client helper is in a private package.** `createOAuthClient`
+   and `clientMetadata` live in `typescript/internal` (private). The SDK uses
+   them for now; publishing the SDK needs them moved to
+   `@habitat-network/habitat`.
+7. **Every channel is a memberspace (decision).** The reference connector
+   never uses the group policy. A public source container's readers are the
+   source workspace's linked users, not every group member, so one policy
+   kind covers both and a privacy change never changes policy kind. Cost: a
+   new workspace user is added to every public container's list.
+8. **The connector needs its own admin surface.** Connecting through OAuth
+   proves an admin approved it, but configuring the source (token, webhook
+   secret, identity table) needs an authenticated admin page on the
+   connector. **decision:** the test implementation uses a shared admin
+   token; a real connector signs the admin in with a member session.
+
+## Found during implementation
