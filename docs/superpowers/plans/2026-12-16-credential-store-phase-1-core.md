@@ -6,7 +6,7 @@
 
 **Architecture:** A `Store` over pear's GORM database owns persistence, encryption, the refresh lease, grant checks and audit. Sources plug in as Go `Provider` values held in a `Registry`; the store detects optional interfaces on them. Consumers never see a credential: they get an `http.RoundTripper`, a short-lived token, or a yes/no on a webhook signature, each gated by a grant.
 
-**Tech Stack:** Go, GORM (Postgres and SQLite), Atlas/goose migrations, River jobs (`internal/jobs`), `golang.org/x/crypto/chacha20poly1305`, `golang.org/x/oauth2`, `fxamacker/cbor`, testify.
+**Tech Stack:** Go, GORM (Postgres and SQLite), Atlas/goose migrations, River jobs (`internal/jobs`), Tink (`github.com/tink-crypto/tink-go/v2`), `golang.org/x/oauth2`, `fxamacker/cbor`, testify.
 
 **Spec:** `docs/superpowers/specs/2026-12-16-credential-store-design.md`. Read it first. This plan covers "Rollout" item 1 only. No XRPC methods, lexicons, HTTP routes or UI: those are phases 2 to 4.
 
@@ -16,8 +16,8 @@
 - No method of `Store` returns a refresh token, client secret, API key, webhook secret or `IntegrationSecret`. Listing and get types carry `HasCredential bool` only.
 - Secrets are never logged and never put in an error string.
 - Every access check lives inside `Store` entry points (`Transport`, `AccessToken`, `VerifyWebhook`), never in callers.
-- Ciphertext format is `v1.<keyID>.<base64url(nonce || ciphertext)>`, XChaCha20-Poly1305, associated data `<table>|<row id>|<column>`.
-- The existing `pds_cred_encrypt_key` is key ID `k0`.
+- Encryption is Tink's AEAD over a keyset of XChaCha20-Poly1305 keys with Tink's standard output prefix (which carries the key ID). No hand-written ciphertext format. Associated data is `<table>|<row id>|<column>`. Stored form is base64url of the Tink ciphertext.
+- The keyset is its own flag, `credential_keyset`. The existing `pds_cred_encrypt_key` is not used by this package; the old stores keep it until phases 2 and 3 move their data.
 - Internal consumer IDs are exactly `pear:mcp-gateway` and `pear:llm-gateway`.
 - Refresh margin default is five minutes. OAuth flow state TTL is ten minutes, consumed once.
 - Audit retention default is 90 days.
@@ -38,7 +38,7 @@
 
 | File | Responsibility |
 | --- | --- |
-| `internal/encrypt/keyring.go` | Key IDs, sealing with associated data |
+| `internal/encrypt/sealer.go` | Tink keyset wrapper: seal and open with associated data, keyset generation and rotation |
 | `internal/credentials/doc.go` | Package comment summarising the spec |
 | `internal/credentials/provider.go` | `Provider`, optional interfaces, `Credential`, `Params`, `HostRule`, `Registry` |
 | `internal/credentials/models.go` | GORM rows and `Models()` |
@@ -57,34 +57,38 @@
 
 ---
 
-### Task 1: Keyring
+### Task 1: Sealer on Tink
 
 **Files:**
-- Create: `internal/encrypt/keyring.go`
-- Test: `internal/encrypt/keyring_test.go`
+- Create: `internal/encrypt/sealer.go`
+- Modify: `go.mod`, `go.sum` (`go get github.com/tink-crypto/tink-go/v2@v2.9.0`), `cmd/keygen/main.go`
+- Test: `internal/encrypt/sealer_test.go`
 
 **Interfaces:**
+- Consumes from Tink v2.9.0: `aead.New(*keyset.Handle) (tink.AEAD, error)`, `aead.XChaCha20Poly1305KeyTemplate()`, `tink.AEAD.Encrypt(plaintext, associatedData)` / `Decrypt`, `insecurecleartextkeyset.Read(keyset.NewJSONReader(r))` / `Write`, `keyset.NewManager()` / `NewManagerFromHandle`, `Manager.Add`, `Manager.SetPrimary`, `Handle.KeysetInfo().PrimaryKeyId`.
 - Produces:
   ```go
-  type Keyring struct{ /* unexported */ }
-  func NewKeyring(current string, keys map[string][]byte) (*Keyring, error) // every key 32 bytes; current must be in keys; IDs match ^[a-z0-9]{1,16}$
-  func (k *Keyring) Seal(aad string, v any) (string, error)       // CBOR-encode v, seal under current key
-  func (k *Keyring) Open(aad, token string, dst any) error
-  func (k *Keyring) KeyID(token string) (string, error)           // which key sealed token
-  func (k *Keyring) Current() string
-  var ErrUnknownKey = errors.New("encrypt: unknown key id")
+  type Sealer struct{ /* unexported */ }
+  func NewSealer(keysetJSON []byte) (*Sealer, error) // cleartext Tink JSON keyset; rejects a keyset with any key that is not XChaCha20-Poly1305 with the TINK output prefix
+  func (s *Sealer) Seal(aad string, v any) (string, error) // CBOR-encode v, Encrypt, base64url (no padding)
+  func (s *Sealer) Open(aad, token string, dst any) error
+  func (s *Sealer) SealedWithPrimary(token string) bool // token's key ID (bytes 1..5 of the ciphertext, big-endian) equals the primary key ID
+  func GenerateKeyset() ([]byte, error)                 // one key, primary
+  func RotateKeyset(keysetJSON []byte) ([]byte, error)  // adds a key and makes it primary; old keys stay enabled
+  func TestSealer(t testing.TB) *Sealer                 // fresh keyset, for other packages' tests
   ```
+- `cmd/keygen`: `keygen -keyset` prints base64 of `GenerateKeyset()`; `keygen -rotate-keyset <base64>` prints base64 of `RotateKeyset`.
 
-- [ ] **Step 1: Write failing tests** in `keyring_test.go`:
-  - `TestKeyringRoundTrip`: seal `map[string]string{"a":"b"}` with aad `t|1|c`, open with the same aad, equal; token has prefix `v1.k1.`.
-  - `TestKeyringWrongAAD`: open with aad `t|2|c` returns an error.
-  - `TestKeyringOldKeyStillOpens`: seal with keyring `{current:k0}`, open with `{current:k1, keys:k0,k1}` succeeds; `KeyID` returns `k0`.
-  - `TestKeyringUnknownKey`: open a `k9` token returns `ErrUnknownKey` (`errors.Is`).
-  - `TestNewKeyringRejects`: 31-byte key, current not in keys, ID `K 1`.
-- [ ] **Step 2: Run** `go test ./internal/encrypt/ -run Keyring` — expect compile failure.
-- [ ] **Step 3: Implement** with `chacha20poly1305.NewX`, random 24-byte nonce, format from Global Constraints.
+- [ ] **Step 1: Write failing tests** in `sealer_test.go`:
+  - `TestSealerRoundTrip`: seal `map[string]string{"a":"b"}` with aad `t|1|c`, open with the same aad, equal.
+  - `TestSealerWrongAAD`: open with aad `t|2|c` returns an error.
+  - `TestSealerOpensAfterRotation`: seal with keyset K; `RotateKeyset(K)` gives K2; a sealer on K2 opens the token, `SealedWithPrimary` is false for it and true for a token it seals itself.
+  - `TestSealerUnknownKey`: a sealer on an unrelated keyset fails to open.
+  - `TestNewSealerRejects`: empty input, invalid JSON, a keyset made from `aead.AES256GCMKeyTemplate()`.
+- [ ] **Step 2: Run** `go test ./internal/encrypt/ -run Sealer` — expect compile failure.
+- [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** — expect PASS.
-- [ ] **Step 5: Commit** `encrypt: add keyring with key ids and associated data`.
+- [ ] **Step 5: Commit** `encrypt: add tink-backed sealer with rotation`.
 
 ---
 
@@ -168,7 +172,7 @@
 - Test: `internal/credentials/store_test.go`
 
 **Interfaces:**
-- Consumes: `encrypt.Keyring` (Task 1), `Registry` (Task 2).
+- Consumes: `encrypt.Sealer` (Task 1), `Registry` (Task 2).
 - Produces tables (all IDs are `uuid.NewString()`):
   - `credential_integrations`: `id` PK, `org_did`, `provider`, `name`, `client_id`, `scopes` (JSON), `config` (JSON), `secret_enc`, timestamps. Unique `(org_did, name)`.
   - `credential_connections`: `id` PK, `org_did` (indexed), `member_did` (empty for an org connection), `provider`, `integration_id` (may be empty), `name`, `params` (JSON), `credential_enc`, `status`, `expires_at` (nullable), `secret_expires_at` (nullable), `last_used_at` (nullable), `last_refresh_error`, `refresh_failures` int, `lease_owner`, `lease_until` (nullable), timestamps. Unique `(org_did, member_did, name)`.
@@ -186,7 +190,7 @@
   type Connection struct { ID ConnectionID; Org, Member syntax.DID; Provider ProviderID; Integration IntegrationID; Name string; Params Params; Status Status; HasCredential bool; ExpiresAt, SecretExpiresAt, LastUsedAt time.Time; LastRefreshError string }
 
   func Models() []any
-  func NewStore(db *gorm.DB, keys *encrypt.Keyring, flows keyval.EncryptedStore, reg *Registry, opts ...Option) (*Store, error)
+  func NewStore(db *gorm.DB, sealer *encrypt.Sealer, flows keyval.EncryptedStore, reg *Registry, opts ...Option) (*Store, error)
   func WithMembership(m Membership) Option        // interface{ IsMember(ctx, org, did syntax.DID) (bool, error) }; atgrp.Store satisfies it
   func WithConsumerStatus(c ConsumerStatus) Option // interface{ Paused(ctx, org syntax.DID, consumer ConsumerID) (bool, error) }; default never paused
   func WithHTTPClients(public, private *http.Client) Option // defaults httpx.NewPublicClient(), httpx.NewClient()
@@ -203,7 +207,7 @@
   ```
   Unexported, used by later tasks: `(s *Store) loadSource(ctx, row connectionRow) (Provider, Source, error)` (decrypts credential and integration, falls back to a preset when `integration_id` is empty) and `(s *Store) saveCredential(tx *gorm.DB, id ConnectionID, c Credential) error`. Associated data is `credential_connections|<id>|credential_enc` and `credential_integrations|<id>|secret_enc`.
 
-- [ ] **Step 1: Write failing tests**: `TestPutIntegrationHidesSecret` (returned and listed values have `HasSecret` true; the raw row's `secret_enc` starts `v1.` and does not contain the plaintext); `TestPutIntegrationKeepsSecretWhenEmpty`; `TestIntegrationUnknownProvider` → `ErrUnknownProvider`; `TestConnectionOrgIsolation` (a connection of org A is `ErrNotFound` for org B); `TestCiphertextBoundToRow` (copy `credential_enc` from one connection row to another with raw SQL, then `loadSource` on the second fails); `TestDeleteIntegrationInUse`.
+- [ ] **Step 1: Write failing tests**: `TestPutIntegrationHidesSecret` (returned and listed values have `HasSecret` true; the raw row's `secret_enc` is non-empty and does not contain the plaintext); `TestPutIntegrationKeepsSecretWhenEmpty`; `TestIntegrationUnknownProvider` → `ErrUnknownProvider`; `TestConnectionOrgIsolation` (a connection of org A is `ErrNotFound` for org B); `TestCiphertextBoundToRow` (copy `credential_enc` from one connection row to another with raw SQL, then `loadSource` on the second fails); `TestDeleteIntegrationInUse`.
 - [ ] **Step 2: Run** — expect failure.
 - [ ] **Step 3: Implement.** Insert connection rows in tests through an unexported `insertConnection` helper that Task 4 will also use.
 - [ ] **Step 4: Run** — PASS.
@@ -415,12 +419,12 @@
   type PruneEventsArgs struct{}  // Kind "credentials_prune_events"
   func (s *Store) Workers() (river.Worker[RefreshIdleArgs], river.Worker[ReencryptArgs], river.Worker[PruneEventsArgs])
   func (s *Store) RefreshIdle(ctx context.Context) (refreshed int, err error) // active connections expiring within 2x margin; one failure does not stop the rest
-  func (s *Store) Reencrypt(ctx context.Context) (rewritten int, err error)   // rows whose ciphertext key id is not Current(), in batches of 100
+  func (s *Store) Reencrypt(ctx context.Context) (rewritten int, err error)   // rows where !sealer.SealedWithPrimary(ciphertext), in batches of 100
   ```
-- Flags: `credential_encrypt_keys` (string slice of `<id>:<base64 key>`, optional) and `credential_encrypt_current` (default `k0`). `k0` is always `pds_cred_encrypt_key`; naming `k0` in the list is an error.
-- Wiring in `components.go`: build the `Keyring`; build the `Registry` with `genericapikey.New()`; `credentials.NewStore(database, keyring, encryptedKV, registry, WithMembership(<the atgrp store>), WithHTTPClients(httpx.NewPublicClient(), outboundClient))`; register the three workers; schedule `RefreshIdleArgs` every 10 minutes, `ReencryptArgs` every 24 hours, `PruneEventsArgs` every 24 hours; call `Store.Close` on shutdown. Expose the store on pear's components struct for phases 2 and 3. Nothing calls it yet.
+- Flag: `credential_keyset`, required, base64 of a Tink JSON keyset (from `keygen -keyset`). Add it wherever `pds_cred_encrypt_key` is set today: `docker-compose.yml`, `build/debian/pear/{docker-compose.yml,docker-entrypoint.sh,README.md}`, `terraform/pear/main.tf`, `terraform/demo/pear.tf`, and the flag sets in `cmd/pear/pear_test.go` and `cmd/pear/migrate_test.go`. In Terraform, add a secret and its variable beside the existing key's; do not apply.
+- Wiring in `components.go`: build the `Sealer` from the flag; build the `Registry` with `genericapikey.New()`; `credentials.NewStore(database, sealer, encryptedKV, registry, WithMembership(<the atgrp store>), WithHTTPClients(httpx.NewPublicClient(), outboundClient))`; register the three workers; schedule `RefreshIdleArgs` every 10 minutes, `ReencryptArgs` every 24 hours, `PruneEventsArgs` every 24 hours; call `Store.Close` on shutdown. Expose the store on pear's components struct for phases 2 and 3. Nothing calls it yet.
 
-- [ ] **Step 1: Write failing tests**: `TestRefreshIdle` (one connection expiring in 2 minutes is refreshed, one expiring in an hour is not, one `needs_reauth` is skipped, a failing one does not stop the others); `TestReencrypt` (store with keyring `k0`; reopen with current `k1`; after `Reencrypt` every `credential_enc` and `secret_enc` has prefix `v1.k1.` and still opens; second run rewrites 0); `TestWithPeriodicJob` in `internal/jobs`; in `cmd/pear`, a test that pear's components build with the default flags and that `credential_encrypt_keys=k0:...` is rejected.
+- [ ] **Step 1: Write failing tests**: `TestRefreshIdle` (one connection expiring in 2 minutes is refreshed, one expiring in an hour is not, one `needs_reauth` is skipped, a failing one does not stop the others); `TestReencrypt` (store on keyset K; reopen on `RotateKeyset(K)`; after `Reencrypt` every `credential_enc` and `secret_enc` is `SealedWithPrimary` and still opens; second run rewrites 0); `TestWithPeriodicJob` in `internal/jobs`; in `cmd/pear`, a test that pear's components build with a generated keyset and that an invalid `credential_keyset` fails startup with an error naming the flag.
 - [ ] **Step 2: Run** — expect failure.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `go test ./internal/credentials/... ./internal/encrypt/... ./internal/jobs/... ./cmd/pear/...` and `golangci-lint run` — PASS, no findings.

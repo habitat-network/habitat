@@ -390,13 +390,17 @@ the integration or the connection, whichever the provider issues it for.
 
 ### Encryption
 
-- Ciphertexts carry a key ID. Pear accepts a set of keys by ID and one
-  current key for writes; a River job re-encrypts old rows. The existing
-  `pds_cred_encrypt_key` becomes the first key.
+- Encryption uses Tink (`github.com/tink-crypto/tink-go`): a keyset of
+  XChaCha20-Poly1305 keys, each ciphertext prefixed with its key ID by Tink.
+  Rotation adds a key and makes it primary; old keys still decrypt; a River
+  job re-encrypts rows not sealed with the primary key. **(call, approved)**
+- The keyset is its own setting, `credential_keyset`. The existing
+  `pds_cred_encrypt_key` stays with the old stores until phases 2 and 3 move
+  their data.
 - Each ciphertext is bound to its row (table, row ID, column) as associated
-  data, so it cannot be moved to another row. This needs an AEAD with
-  associated data (XChaCha20-Poly1305) in place of secretbox, for this store
-  only. **(call)**
+  data, so it cannot be moved to another row.
+- Tink can wrap the keyset with a cloud KMS key later without changing
+  stored data.
 - Secrets are never logged and never returned by list or get methods; those
   return `hasCredential`-style flags, as `llm.defs#connection` does.
 
