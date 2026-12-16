@@ -27,6 +27,26 @@ func newStore(
 	fake := credtest.NewFake("fake", "api.example.com")
 	reg, err := credentials.NewRegistry(fake)
 	require.NoError(t, err)
+	s, db := newStoreOn(t, reg, opts...)
+	return s, db, fake
+}
+
+func newStoreWithRegistry(
+	t *testing.T,
+	reg *credentials.Registry,
+	opts ...credentials.Option,
+) *credentials.Store {
+	t.Helper()
+	s, _ := newStoreOn(t, reg, opts...)
+	return s
+}
+
+func newStoreOn(
+	t *testing.T,
+	reg *credentials.Registry,
+	opts ...credentials.Option,
+) (*credentials.Store, *gorm.DB) {
+	t.Helper()
 	db := testutil.NewDB(t, credentials.Models())
 	s, err := credentials.NewStore(
 		db,
@@ -35,7 +55,7 @@ func newStore(
 		reg,
 		opts...)
 	require.NoError(t, err)
-	return s, db, fake
+	return s, db
 }
 
 func TestPutIntegrationHidesSecret(t *testing.T) {

@@ -434,32 +434,53 @@ func (s *Store) loadSource(ctx context.Context, row connectionRow) (Provider, So
 			return nil, Source{}, fmt.Errorf("credentials: open credential: %w", err)
 		}
 	}
-	if row.IntegrationID == "" {
-		src.Integration = s.presets[p.ID()]
-		return p, src, nil
+	cfg, err := s.integrationConfig(
+		ctx,
+		s.db,
+		syntax.DID(row.OrgDID),
+		IntegrationID(row.IntegrationID),
+		p.ID(),
+	)
+	if err != nil {
+		return nil, Source{}, err
+	}
+	src.Integration = cfg
+	return p, src, nil
+}
+
+// integrationConfig loads the config of the org's integration id for provider,
+// opening its secret. An empty id uses the provider's preset, if any.
+func (s *Store) integrationConfig(
+	ctx context.Context,
+	db *gorm.DB,
+	org syntax.DID,
+	id IntegrationID,
+	provider ProviderID,
+) (IntegrationConfig, error) {
+	if id == "" {
+		return s.presets[provider], nil
 	}
 	var ir integrationRow
-	if err := s.db.WithContext(ctx).Where("org_did = ? AND id = ?", row.OrgDID, row.IntegrationID).
+	if err := db.WithContext(ctx).Where("org_did = ? AND id = ?", org, id).
 		Take(&ir).Error; err != nil {
-		return nil, Source{}, notFound(err)
+		return IntegrationConfig{}, notFound(err)
 	}
-	src.Integration.ClientID = ir.ClientID
-	if err := unmarshalJSON(ir.Scopes, &src.Integration.Scopes); err != nil {
-		return nil, Source{}, err
+	if ProviderID(ir.Provider) != provider {
+		return IntegrationConfig{}, ErrNotFound
 	}
-	if err := unmarshalJSON(ir.Config, &src.Integration.Config); err != nil {
-		return nil, Source{}, err
+	cfg := IntegrationConfig{ClientID: ir.ClientID}
+	if err := unmarshalJSON(ir.Scopes, &cfg.Scopes); err != nil {
+		return IntegrationConfig{}, err
+	}
+	if err := unmarshalJSON(ir.Config, &cfg.Config); err != nil {
+		return IntegrationConfig{}, err
 	}
 	if ir.SecretEnc != "" {
-		if err := s.sealer.Open(
-			integrationAAD(ir.ID),
-			ir.SecretEnc,
-			&src.Integration.Secret,
-		); err != nil {
-			return nil, Source{}, fmt.Errorf("credentials: open integration secret: %w", err)
+		if err := s.sealer.Open(integrationAAD(ir.ID), ir.SecretEnc, &cfg.Secret); err != nil {
+			return IntegrationConfig{}, fmt.Errorf("credentials: open integration secret: %w", err)
 		}
 	}
-	return p, src, nil
+	return cfg, nil
 }
 
 // saveCredential seals c into the connection's row within tx.
@@ -521,16 +542,23 @@ func (s *Store) insertConnection(
 		UpdatedAt:     now,
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&row).Error; err != nil {
-			if errors.Is(err, gorm.ErrDuplicatedKey) {
-				return ErrNameTaken
-			}
-			return err
-		}
-		return s.saveCredential(tx, id, c)
+		return s.createConnection(tx, row, c)
 	})
 	if err != nil {
 		return "", err
 	}
 	return id, nil
 }
+
+// createConnection inserts row and seals c into it within tx.
+func (s *Store) createConnection(tx *gorm.DB, row connectionRow, c Credential) error {
+	if err := tx.Create(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return ErrNameTaken
+		}
+		return err
+	}
+	return s.saveCredential(tx, ConnectionID(row.ID), c)
+}
+
+func newID() string { return uuid.NewString() }
