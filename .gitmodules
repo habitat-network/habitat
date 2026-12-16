@@ -17,3 +17,6 @@
 [submodule "external/jetstream-spaces"]
 	path = external/jetstream-spaces
 	url = https://github.com/bluesky-social/jetstream-spaces
+[submodule "external/nango"]
+	path = external/nango
+	url = https://github.com/nangohq/nango
