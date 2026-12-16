@@ -268,10 +268,11 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 			},
 		}}, creator.created)
 		require.NotEmpty(t, run.token)
-		credential, ok, err := run.server.ValidateRaw(t.Context(), run.token, "atproto")
+		credential, ok, err := run.server.ValidateRaw(t.Context(), run.token)
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, testGroup, credential.Subject)
+		require.Contains(t, credential.Scopes, "atproto")
 
 		// The token is the group's, and names the member who authorized it.
 		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)

@@ -833,13 +833,6 @@ func TestValidateWithScopeChecking(t *testing.T) {
 		return s, p
 	}
 
-	t.Run("token without a space scope fails a space scope requirement", func(t *testing.T) {
-		srv, pds := newSrv()
-		token := acquireAccessToken(t, srv, pds)
-		_, _, err := srv.ValidateRaw(t.Context(), token, "space:*?action=read")
-		require.Error(t, err)
-	})
-
 	t.Run("token passes with no scope requirement", func(t *testing.T) {
 		srv, pds := newSrv()
 		token := acquireAccessToken(t, srv, pds)
@@ -1389,10 +1382,11 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		require.Equal(t, "admin@gmail.com", google.LoginID, "signs in with Google as their email")
 		require.Empty(t, pds.LoginID, "no PDS sign-in for an email identity")
 	}
-	credential, ok, err := oauthServer.ValidateRaw(t.Context(), capturedToken, "atproto")
+	credential, ok, err := oauthServer.ValidateRaw(t.Context(), capturedToken)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, orgDID, credential.Subject)
+	require.Contains(t, credential.Scopes, "atproto")
 
 	rkey, err := habitat_syntax.AppAccessRkey(config.ClientID)
 	require.NoError(t, err)
