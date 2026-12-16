@@ -6,6 +6,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/habitat-network/habitat/internal/pear/services"
 	"github.com/habitat-network/habitat/internal/search"
 )
 
@@ -17,20 +18,21 @@ func reindexCommand() *cli.Command {
 	return &cli.Command{
 		Name:   "reindex",
 		Usage:  "Rebuild the search index with this pear's search settings and switch searches to it",
-		Action: taskAction(reindex),
+		Action: withServices(reindex),
 	}
 }
 
-func reindex(ctx context.Context, cmd *cli.Command, env taskEnv) error {
-	if env.Search == nil {
+func reindex(ctx context.Context, _ *cli.Command, s *services.Services) error {
+	cfg := s.Config.Search
+	if cfg.URL == "" {
 		return errors.New("search is off: set --meilisearch_url")
 	}
 	r := search.NewReindexer(
-		cmd.String(fMeilisearchURL),
-		cmd.String(fMeilisearchAPIKey),
-		cmd.String(fSearchIndex),
-		search.WithReindexIndexOptions(searchIndexOptions(cmd)...),
-		search.WithReindexIndexerOptions(search.WithBlobs(env.Blobs)),
+		cfg.URL,
+		cfg.APIKey,
+		cfg.Index,
+		search.WithReindexIndexOptions(cfg.IndexOptions()...),
+		search.WithReindexIndexerOptions(search.WithBlobs(s.BlobStore)),
 	)
-	return r.Reindex(ctx, env.Spaces, env.Access)
+	return r.Reindex(ctx, s.SpacesStore, s.SearchAccess())
 }
