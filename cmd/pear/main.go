@@ -87,6 +87,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer func() { _ = app.Close() }()
+	app.Access.Listen()
 
 	mux := mux.NewRouter()
 

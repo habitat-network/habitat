@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/habitat-network/habitat/internal/access"
 	"log/slog"
 	"os/signal"
 	"syscall"
@@ -54,9 +55,12 @@ func migrate(ctx context.Context, cmd *cli.Command) error {
 		Relations: func(tx *gorm.DB) migrations.Relations {
 			return app.PermStore.WithTx(tx)
 		},
+		Access: app.Access,
 	}); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
+	// Only now do the access tables exist; the backfill migration filled them.
+	app.Access.Listen()
 	// Memberspaces recorded their members as relationship roles before the
 	// native member list existed; copy them over. This is repeatable, so it
 	// runs with every migration until nothing reads the roles for membership.
@@ -74,6 +78,8 @@ type taskEnv struct {
 	Spaces *spaces.Store
 	Access search.AccessSource
 	Blobs  spaces.BlobStore
+	// Projector rebuilds the access tables.
+	Projector *access.Projector
 	// Search is nil where search isn't configured (no --meilisearch_url), so
 	// tasks that use it must check.
 	Search search.Index
@@ -107,12 +113,14 @@ func taskAction(
 			return err
 		}
 		defer func() { _ = app.Close() }()
+		app.Access.Listen()
 		return fn(ctx, cmd, taskEnv{
-			DB:     app.DB,
-			Spaces: app.SpacesStore,
-			Access: search.NewAccessSource(app.PermStore, app.Enforcer),
-			Blobs:  app.BlobStore,
-			Search: app.SearchIndex,
+			DB:        app.DB,
+			Spaces:    app.SpacesStore,
+			Access:    search.NewAccessSource(app.PermStore, app.Enforcer),
+			Blobs:     app.BlobStore,
+			Projector: app.Access,
+			Search:    app.SearchIndex,
 		})
 	}
 }

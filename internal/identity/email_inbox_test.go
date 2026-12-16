@@ -35,7 +35,7 @@ func TestEmailResolverMintsARealInbox(t *testing.T) {
 	)
 	permStore := perms.NewStore(db, store, fga, nil)
 	registry, _, err := policies.NewHosted(
-		store, memberspace.NewStore(db), permStore, managedspace.Disabled{},
+		store, memberspace.NewStore(db, nil), permStore, managedspace.Disabled{},
 		atgrp.NewStore(db, store), "did:web:host.example",
 	)
 	require.NoError(t, err)

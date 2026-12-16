@@ -375,3 +375,18 @@ func TestDefaultRolesAlwaysIncludeMember(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"helper", MemberRole}, defaults)
 }
+
+func TestStoreMembersListsMembershipRecords(t *testing.T) {
+	s, _ := testGroupStore(t)
+	ctx := t.Context()
+	members, err := s.Members(ctx, testGroup)
+	require.NoError(t, err)
+	require.Equal(t, []syntax.DID{creator}, members, "bootstrap admits the creator")
+
+	_, err = s.CreateMembership(ctx, testGroup, member, []string{MemberRole})
+	require.NoError(t, err)
+	members, err = s.Members(ctx, testGroup)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []syntax.DID{creator, member}, members,
+		"unconfirmed memberships count")
+}

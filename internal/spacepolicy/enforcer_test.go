@@ -8,6 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -80,7 +81,16 @@ func (p allowPolicy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
 	return cfg, nil
 }
 
+func (p allowPolicy) WithTx(*gorm.DB) spacepolicy.Policy { return p }
+
 func (c allowConfig) Type() syntax.NSID { return c.typ }
+
+func (c allowConfig) Grants(
+	context.Context,
+	habitat_syntax.SpaceURI,
+) ([]spacepolicy.Grant, error) {
+	return nil, nil
+}
 
 func (c allowConfig) Readers(
 	context.Context,
@@ -261,7 +271,7 @@ func TestAllPoliciesRegister(t *testing.T) {
 	reg, err := spacepolicy.NewRegistry(
 		personalspace.New(),
 		memberspace.New(nil, spacepolicy.NoHooks{}),
-		relationspace.New(nil),
+		relationspace.New(nil, nil),
 		atgrp.New(nil),
 	)
 	require.NoError(t, err)

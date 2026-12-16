@@ -5,6 +5,7 @@
 package pearapp
 
 import (
+	"github.com/habitat-network/habitat/internal/access"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -89,7 +90,13 @@ type App struct {
 	SpaceLifecycle *spacepolicy.Lifecycle
 	// Groups manages Atmosphere Groups spaces, which the generic lifecycle
 	// refuses.
-	Groups          *atgrp.Store
+	Groups *atgrp.Store
+	// Access keeps the access tables in step with every change that can
+	// alter who may reach a space, and rebuilds them on demand. It listens only
+	// once its Listen is called: pear serve and tasks call it at startup, and
+	// pear migrate after the migrations, since older Go migrations write
+	// records before the access tables exist.
+	Access          *access.Projector
 	MCPGatewayStore mcpgateway.Store
 	LLMStore        *llmgateway.Store
 	PDSForwarding   *forwarding.PDSForwarding
@@ -145,6 +152,7 @@ func New(
 	memberManager *manager.Manager,
 	spaceLifecycle *spacepolicy.Lifecycle,
 	groups *atgrp.Store,
+	accessProjector *access.Projector,
 	mcpGatewayStore mcpgateway.Store,
 	llmStore *llmgateway.Store,
 	pdsForwarding *forwarding.PDSForwarding,
@@ -186,6 +194,7 @@ func New(
 		MemberManager:         memberManager,
 		SpaceLifecycle:        spaceLifecycle,
 		Groups:                groups,
+		Access:                accessProjector,
 		MCPGatewayStore:       mcpGatewayStore,
 		LLMStore:              llmStore,
 		PDSForwarding:         pdsForwarding,

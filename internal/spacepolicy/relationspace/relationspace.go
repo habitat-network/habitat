@@ -1,7 +1,7 @@
 // Package relationspace implements network.habitat.relationspace.policy,
-// Habitat's own policy: access is decided by the space's
-// network.habitat.relationship.userRelation and spaceRelation records, which
-// the perms store keeps in OpenFGA.
+// Habitat's own policy: access is decided by the
+// network.habitat.relationship.userRelation and spaceRelation records in the
+// repo of the space's authority.
 package relationspace
 
 import (
@@ -10,9 +10,11 @@ import (
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -49,24 +51,35 @@ var roleFor = map[spacepolicy.Action]habitat_syntax.SpaceRole{
 // Policy is the relationspace [spacepolicy.Policy].
 type Policy struct {
 	spacepolicy.NoHooks
-	roles RoleChecker
+	roles   RoleChecker
+	records *spaces.Store
 }
 
-// New returns the relationspace policy, which resolves roles with roles.
-func New(roles RoleChecker) Policy { return Policy{roles: roles} }
+// New returns the relationspace policy, which resolves roles with roles and
+// reads relation records from records.
+func New(roles RoleChecker, records *spaces.Store) Policy {
+	return Policy{roles: roles, records: records}
+}
 
 // Type implements [spacepolicy.Policy].
 func (Policy) Type() syntax.NSID { return Type }
 
+// WithTx implements [spacepolicy.Policy]: relation records are read through
+// tx.
+func (p Policy) WithTx(tx *gorm.DB) spacepolicy.Policy {
+	return Policy{roles: p.roles, records: p.records.WithTx(tx)}
+}
+
 // Parse implements [spacepolicy.Policy]. relationspace has no configuration.
 func (p Policy) Parse(json.RawMessage) (spacepolicy.Config, error) {
-	return Config{roles: p.roles}, nil
+	return Config{roles: p.roles, records: p.records}, nil
 }
 
 // Config is a relationspace policy object. It has no fields.
 type Config struct {
 	Lexicon habitat.NetworkHabitatRelationspacePolicyMain
 	roles   RoleChecker
+	records *spaces.Store
 }
 
 // Type implements [spacepolicy.Config].
@@ -104,4 +117,32 @@ func (c Config) Readers(
 		return spacepolicy.Audience{}, fmt.Errorf("list readers: %w", err)
 	}
 	return spacepolicy.Audience{Users: users}, nil
+}
+
+// relationCollections are where relation records live, in the authority's
+// repo of the space they govern.
+var relationCollections = []syntax.NSID{
+	habitat_syntax.UserRelationCollection, habitat_syntax.SpaceRelationCollection,
+}
+
+// Grants implements [spacepolicy.Config]: one grant per valid relation record
+// in the repo of the space's authority. Records anywhere else, and records
+// that aren't valid relations, grant nothing.
+func (c Config) Grants(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+) ([]spacepolicy.Grant, error) {
+	var grants []spacepolicy.Grant
+	for _, collection := range relationCollections {
+		records, err := c.records.ListRecords(ctx, space, space.SpaceAuthority(), &collection)
+		if err != nil {
+			return nil, fmt.Errorf("list %s records: %w", collection, err)
+		}
+		for _, r := range records {
+			if grant, ok := ParseRelation(collection, r.Value); ok {
+				grants = append(grants, grant)
+			}
+		}
+	}
+	return grants, nil
 }

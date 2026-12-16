@@ -81,7 +81,7 @@ func enforcerFor(t *testing.T, spacesStore *spaces.Store, permStore perms.Store)
 	db := db_testutil.NewDB(t, memberspace.Models())
 	_, enforcer, err := policies.NewHosted(
 		spacesStore,
-		memberspace.NewStore(db),
+		memberspace.NewStore(db, nil),
 		permStore,
 		managedspace.Disabled{},
 		atgrp.NewStore(db, spacesStore),
