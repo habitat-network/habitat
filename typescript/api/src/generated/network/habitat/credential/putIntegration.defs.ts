@@ -25,7 +25,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"integration":/*#__PURE__*/ 
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** Register the group's own app at a source (its OAuth client ID and secrets), or update the one with this name. Connections started with it use the group's app instead of pear's. Secrets are stored encrypted and never returned; omitting them keeps the stored ones. Requires service-auth. Requires the method in the caller's roles. */
+/** Register the group's own app at a source (its OAuth client ID and secrets), or update the one with this name. Connections started with it use the group's app instead of pear's. Secrets are stored encrypted and never returned; omitting them keeps the stored ones. Requires service-auth. Requires the manage permission for the provider in the caller's role policies. */
 const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output);
 
 export { main };

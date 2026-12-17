@@ -47,6 +47,8 @@ const (
 	denyInactive  = "inactive"
 	denyPaused    = "paused"
 	denyNotMember = "not_member"
+	// denyScope: a Use with a Permit whose scopes or roles do not allow it.
+	denyScope = "scope_or_role_missing"
 )
 
 // Grant lets a consumer use a connection for some actions.
@@ -184,6 +186,18 @@ type Use struct {
 	Consumer   ConsumerID
 	// Actor is the user on whose behalf the consumer acts. It may be empty.
 	Actor syntax.DID
+	// Permit, when set, authorizes the use instead of a grant row: an app's
+	// org session, whose credential scopes and authorizer's live roles say
+	// what it may do. The connection's other checks (active, consumer not
+	// paused, member still in the org) apply either way.
+	Permit Permit
+}
+
+// Permit decides whether a use of connection, a connection of provider, may
+// perform action. It is asked on every use, so a change of scope or role
+// takes effect on the next one.
+type Permit interface {
+	Allows(ctx context.Context, provider ProviderID, connection ConnectionID, action Action) (bool, error)
 }
 
 // authorize checks that u may perform a on the connection and returns its
@@ -213,21 +227,31 @@ func (s *Store) authorize(ctx context.Context, u Use, a Action) (connectionRow, 
 		return fail(err)
 	}
 
-	var g grantRow
-	err = s.db.WithContext(ctx).
-		Where("connection_id = ? AND consumer = ?", row.ID, u.Consumer).Take(&g).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return deny(denyNoGrant)
-	}
-	if err != nil {
-		return fail(err)
-	}
-	var actions []Action
-	if err := unmarshalJSON(g.Actions, &actions); err != nil {
-		return fail(err)
-	}
-	if !slices.Contains(actions, a) {
-		return deny(denyNoGrant)
+	if u.Permit != nil {
+		ok, err := u.Permit.Allows(ctx, ProviderID(row.Provider), ConnectionID(row.ID), a)
+		if err != nil {
+			return fail(err)
+		}
+		if !ok {
+			return deny(denyScope)
+		}
+	} else {
+		var g grantRow
+		err = s.db.WithContext(ctx).
+			Where("connection_id = ? AND consumer = ?", row.ID, u.Consumer).Take(&g).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return deny(denyNoGrant)
+		}
+		if err != nil {
+			return fail(err)
+		}
+		var actions []Action
+		if err := unmarshalJSON(g.Actions, &actions); err != nil {
+			return fail(err)
+		}
+		if !slices.Contains(actions, a) {
+			return deny(denyNoGrant)
+		}
 	}
 
 	if Status(row.Status) != StatusActive {

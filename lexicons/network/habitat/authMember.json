@@ -14,11 +14,6 @@
           "aud": "*",
           "lxm": [
             "network.habitat.actor.getProfiles",
-            "network.habitat.credential.addConnection",
-            "network.habitat.credential.grant",
-            "network.habitat.credential.listConnections",
-            "network.habitat.credential.startConnection",
-            "network.habitat.credential.completeConnection",
             "network.habitat.credential.putIntegration",
             "network.habitat.credential.listIntegrations",
             "network.habitat.mcp.addServer",

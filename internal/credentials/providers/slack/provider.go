@@ -26,7 +26,7 @@ import (
 )
 
 // ID is the provider ID.
-const ID credentials.ProviderID = "slack"
+const ID credentials.ProviderID = "slack.com"
 
 // DefaultHost is Slack's own host.
 const DefaultHost = "slack.com"

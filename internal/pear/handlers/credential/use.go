@@ -2,6 +2,7 @@ package credential
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,14 +10,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/bluesky-social/indigo/atproto/syntax"
-
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/services"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 // maxResponseBody caps a proxied response, which is returned whole as text.
@@ -31,32 +31,70 @@ var droppedResponseHeaders = map[string]bool{
 }
 
 // errUnavailable is the answer to any use pear refused: the connection is
-// missing, not active, or not granted to the app for the action.
+// missing or not active, or the session's credential scopes and its
+// authorizer's current roles do not both allow the action on it.
 const errUnavailable = "ConnectionUnavailable"
 
-// groupUse authenticates an app acting as a group through the group's OAuth
-// session, checks the session may call method, and names the use of
-// connection it asks for. It answers failures on w.
-func groupUse(
-	s *services.Services, w http.ResponseWriter, r *http.Request,
-	method syntax.NSID, connection string,
-) (credentials.Use, bool) {
-	ctx := r.Context()
+// useActions are the actions an app may hold on a connection, in the order
+// listConnections names them.
+var useActions = []credentials.Action{
+	credentials.ActionProxy, credentials.ActionToken, credentials.ActionVerify,
+}
+
+// sessionPermit lets an app's org session use what both its token's
+// credential scopes and its authorizer's current roles allow, asked again on
+// every use.
+type sessionPermit struct {
+	s       *services.Services
+	session authn.GroupSession
+}
+
+func (p sessionPermit) Allows(
+	ctx context.Context, provider credentials.ProviderID, connection credentials.ConnectionID,
+	action credentials.Action,
+) (bool, error) {
+	held, err := p.held(ctx)
+	if err != nil {
+		return false, err
+	}
+	return held.AllowsCredential(string(provider), string(connection), scope.CredentialAction(action)), nil
+}
+
+// held is what the session may do right now, group-wide.
+func (p sessionPermit) held(ctx context.Context) (scope.Set, error) {
+	return p.s.Groups.SessionPermissions(
+		ctx, p.session.Group, p.session.Authorizer, p.session.Scopes, "")
+}
+
+// orgSession authenticates an app acting as a group through the group's
+// OAuth session. It answers failures on w.
+func orgSession(s *services.Services, w http.ResponseWriter, r *http.Request) (authn.GroupSession, bool) {
 	caller, err := s.Authenticator.Authenticate(r, authn.ValidatorMethodOAuth)
 	if err != nil {
 		handlers.Fail(w, r, err)
-		return credentials.Use{}, false
+		return authn.GroupSession{}, false
 	}
 	session, ok := caller.AsGroupSession()
 	if !ok || session.ClientID == "" {
-		httpx.WriteUnauthorized(ctx, w, "only an app acting as a group uses its connections", nil)
-		return credentials.Use{}, false
+		httpx.WriteUnauthorized(r.Context(), w, "only an app acting as a group uses its connections", nil)
+		return authn.GroupSession{}, false
 	}
-	if !handlers.RequireGroupMethod(w, r, caller, session.Group, method) {
+	return session, true
+}
+
+// groupUse authenticates an app's org session and names the use of
+// connection it asks for, authorized by the session's scopes and its
+// authorizer's roles. It answers failures on w. No rpc: scope is needed: the
+// credential: scope is the permission.
+func groupUse(
+	s *services.Services, w http.ResponseWriter, r *http.Request, connection string,
+) (credentials.Use, bool) {
+	session, ok := orgSession(s, w, r)
+	if !ok {
 		return credentials.Use{}, false
 	}
 	if connection == "" {
-		httpx.WriteInvalidRequest(ctx, w, "connection is required", nil)
+		httpx.WriteInvalidRequest(r.Context(), w, "connection is required", nil)
 		return credentials.Use{}, false
 	}
 	return credentials.Use{
@@ -64,7 +102,49 @@ func groupUse(
 		Connection: credentials.ConnectionID(connection),
 		Consumer:   credentials.ConsumerID(session.ClientID),
 		Actor:      session.Authorizer,
+		Permit:     sessionPermit{s: s, session: session},
 	}, true
+}
+
+// ListConnections implements network.habitat.credential.listConnections: the
+// group's active connections the calling session may use, each with the
+// actions it may take and the provider supports.
+func ListConnections(s *services.Services, w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	session, ok := orgSession(s, w, r)
+	if !ok {
+		return
+	}
+	held, err := sessionPermit{s: s, session: session}.held(ctx)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("session permissions: %w", err))
+		return
+	}
+	conns, err := s.Credentials.ListConnections(ctx, session.Group, "")
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("list connections: %w", err))
+		return
+	}
+	out := habitat.NetworkHabitatCredentialListConnectionsOutput{
+		Connections: []habitat.NetworkHabitatCredentialDefsConnection{},
+	}
+	for _, c := range conns {
+		var actions []string
+		for _, a := range useActions {
+			if s.Credentials.Supports(c.Provider, a) &&
+				held.AllowsCredential(string(c.Provider), string(c.ID), scope.CredentialAction(a)) {
+				actions = append(actions, string(a))
+			}
+		}
+		if len(actions) == 0 {
+			continue
+		}
+		out.Connections = append(out.Connections, habitat.NetworkHabitatCredentialDefsConnection{
+			Id: string(c.ID), Provider: string(c.Provider), Name: c.Name,
+			Status: string(c.Status), Actions: actions,
+		})
+	}
+	httpx.WriteJSON(ctx, w, http.StatusOK, out)
 }
 
 // writeUseError answers a refused or failed use.
@@ -91,7 +171,7 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
 	}
-	use, ok := groupUse(s, w, r, "network.habitat.credential.proxy", input.Connection)
+	use, ok := groupUse(s, w, r, input.Connection)
 	if !ok {
 		return
 	}
@@ -167,7 +247,7 @@ func VerifyWebhook(s *services.Services, w http.ResponseWriter, r *http.Request)
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
 	}
-	use, ok := groupUse(s, w, r, "network.habitat.credential.verifyWebhook", input.Connection)
+	use, ok := groupUse(s, w, r, input.Connection)
 	if !ok {
 		return
 	}

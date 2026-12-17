@@ -20,7 +20,7 @@ import (
 )
 
 // ID is the provider ID.
-const ID credentials.ProviderID = "fakechat"
+const ID credentials.ProviderID = "fakechat.test"
 
 // Form fields.
 const (

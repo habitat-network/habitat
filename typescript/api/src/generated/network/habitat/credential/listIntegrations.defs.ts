@@ -20,7 +20,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"integrations":/*#__PURE__*/
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** List the group's own apps at sources. Requires service-auth. Requires the method in the caller's roles. */
+/** List the group's own apps at sources. Requires service-auth. Lists only providers the caller's role policies let them manage. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };

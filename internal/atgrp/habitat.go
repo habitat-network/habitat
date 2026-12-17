@@ -36,20 +36,6 @@ var (
 		"network.habitat.search.addCollection",
 		"network.habitat.search.removeCollection",
 	}
-	// CredentialMethods connect a group's source accounts and grant apps
-	// their use, and are what an app acting as the group calls to use them.
-	// An admin authorizes that app's session, so the admin role holds them.
-	CredentialMethods = []string{
-		"network.habitat.credential.addConnection",
-		"network.habitat.credential.listConnections",
-		"network.habitat.credential.grant",
-		"network.habitat.credential.startConnection",
-		"network.habitat.credential.completeConnection",
-		"network.habitat.credential.putIntegration",
-		"network.habitat.credential.listIntegrations",
-		"network.habitat.credential.proxy",
-		"network.habitat.credential.verifyWebhook",
-	}
 	// MemberMethods use what a group has configured: its MCP servers, LLM
 	// connections and search.
 	MemberMethods = []string{
@@ -77,7 +63,7 @@ var (
 
 // configurePermission grants the methods that configure a group.
 func configurePermission() string {
-	return RPCPermission(slices.Concat(ConfigureMethods, MCPConfigureMethods, CredentialMethods)...)
+	return RPCPermission(slices.Concat(ConfigureMethods, MCPConfigureMethods)...)
 }
 
 // memberPermission grants the methods every member of a group may call.

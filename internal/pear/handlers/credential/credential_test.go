@@ -15,8 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
+	"github.com/habitat-network/habitat/internal/credentials"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/pear/handlers/credential"
 	handlers_testutil "github.com/habitat-network/habitat/internal/pear/handlers/testutil"
@@ -25,13 +27,11 @@ import (
 
 const (
 	app      = "https://app.example.com/oauth/client-metadata.json"
-	otherApp = "https://other.example.com/oauth/client-metadata.json"
 	host     = "chat.example.com"
 	secret   = "s3cret"
 	// orgSlackApp is the client ID of an org's own Slack app.
 	orgSlackApp = "org-slack-app"
 )
-
 
 // source is a fake chat source on TLS, reached as host whatever address
 // is dialed. It records the Authorization header it last saw.
@@ -70,115 +70,173 @@ func newSource(t *testing.T) (*source, *http.Client) {
 	return src, &http.Client{Transport: transport}
 }
 
-// setup makes a group with admin as its admin, a server on which admin
-// calls by service auth and clientID's app calls as the group's session,
-// and a fakechat connection to the fake source granted to app.
-func setup(t *testing.T, clientID string) (*handlers_testutil.TestServer, *source, string, string) {
+// fakechat is the test provider's ID, a domain so apps can request it.
+const fakechat = "fakechat.test"
+
+// useScope is the credential scope an app asks for to proxy and verify with
+// fakechat connections.
+const useScope = "credential:" + fakechat + "?action=proxy&action=verify"
+
+// testEnv is a group with admin as its admin and bob as a plain member, a
+// fakechat connection to the fake source, and a server on which the app
+// calls as the group's org session. The session's scopes and authorizer
+// can be changed between calls.
+type testEnv struct {
+	ts      *handlers_testutil.TestServer
+	src     *source
+	org     string
+	conn    string
+	session *authntest.Verifier
+}
+
+const bob = syntax.DID("did:plc:bob")
+
+func setup(t *testing.T) *testEnv {
 	t.Helper()
 	src, client := newSource(t)
 	base := handlers_testutil.NewServiceAuthServer(t, admin)
 	org := handlers_testutil.NewTestGroup(t, base, "acme", admin)
-	session := authn.GroupSession{
-		Group:      syntax.DID(org),
-		Authorizer: admin,
-		Scopes: scope.Granted([]string{
-			"rpc?aud=*&lxm=network.habitat.credential.proxy&lxm=network.habitat.credential.verifyWebhook",
-		}, syntax.DID(org)),
-		ClientID: clientID,
-	}
+	handlers_testutil.AdmitToGroup(t, base, org, bob)
+	session := &authntest.Verifier{}
 	ts := handlers_testutil.NewTestServer(t,
 		handlers_testutil.WithDB(base.DB), handlers_testutil.WithSpaceStore(base.SpaceStore),
 		handlers_testutil.WithCredentialClient(client),
 		handlers_testutil.WithVerifier(authn.ValidatorMethodServiceAuth,
 			&authntest.Verifier{Caller: authn.Service{DID: admin}}),
-		handlers_testutil.WithVerifier(authn.ValidatorMethodOAuth,
-			&authntest.Verifier{Caller: session}),
+		handlers_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
 	)
-
-	xrpc := httpx_testutil.NewTestXRPCClient(t)
-	var added habitat.NetworkHabitatCredentialAddConnectionOutput
-	require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.AddConnection),
-		habitat.NetworkHabitatCredentialAddConnectionInput{
-			Org: org, Provider: "fakechat", Name: "chat",
-			Fields: []habitat.NetworkHabitatCredentialDefsField{
-				{Name: "host", Value: host}, {Name: "apiKey", Value: "k1"},
-				{Name: "webhookSecret", Value: secret},
-			},
-		}, &added))
-	var none struct{}
-	require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.Grant),
-		habitat.NetworkHabitatCredentialGrantInput{
-			Org: org, Connection: added.Connection.Id, Consumer: app,
-			Actions: []string{"proxy", "verify"},
-		}, &none))
-	return ts, src, added.Connection.Id, org
+	conn, err := ts.Services.Credentials.ConnectWithForm(t.Context(), credentials.ConnectInput{
+		Org: syntax.DID(org), Provider: fakechat, Name: "chat", Actor: admin,
+	}, map[string]string{"host": host, "apiKey": "k1", "webhookSecret": secret})
+	require.NoError(t, err)
+	e := &testEnv{ts: ts, src: src, org: org, conn: string(conn.ID), session: session}
+	e.as(admin, app, useScope)
+	return e
 }
 
-func TestCredentialAppUsesGrantedConnection(t *testing.T) {
-	ts, src, conn, org := setup(t, app)
-	xrpc := httpx_testutil.NewTestXRPCClient(t)
+// as makes the app's org session one that authorizer authorized for
+// clientID with scopes.
+func (e *testEnv) as(authorizer syntax.DID, clientID string, scopes ...string) {
+	e.session.Caller = authn.GroupSession{
+		Group:      syntax.DID(e.org),
+		Authorizer: authorizer,
+		Scopes:     scope.Granted(scopes, syntax.DID(e.org)),
+		ClientID:   clientID,
+	}
+}
 
+func (e *testEnv) proxy(t *testing.T) (int, habitat.NetworkHabitatCredentialProxyOutput, string) {
+	t.Helper()
 	var out habitat.NetworkHabitatCredentialProxyOutput
-	require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.Proxy),
-		habitat.NetworkHabitatCredentialProxyInput{
-			Connection: conn, Method: "GET", Path: "/api/users?cursor=2",
-		}, &out))
+	var refused struct{ Error string }
+	xrpc := httpx_testutil.NewTestXRPCClient(t)
+	in := habitat.NetworkHabitatCredentialProxyInput{
+		Connection: e.conn, Method: "GET", Path: "/api/users?cursor=2",
+	}
+	status := xrpc.Procedure(e.ts.Handler(credential.Proxy), in, &out)
+	if status != http.StatusOK {
+		xrpc.Procedure(e.ts.Handler(credential.Proxy), in, &refused)
+	}
+	return status, out, refused.Error
+}
+
+func (e *testEnv) verify(t *testing.T, body string) (int, bool) {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(`{"type":"message.created"}`))
+	var out habitat.NetworkHabitatCredentialVerifyWebhookOutput
+	status := httpx_testutil.NewTestXRPCClient(t).Procedure(e.ts.Handler(credential.VerifyWebhook),
+		habitat.NetworkHabitatCredentialVerifyWebhookInput{
+			Connection: e.conn, Body: body,
+			Headers: []habitat.NetworkHabitatCredentialDefsHeader{
+				{Name: "X-Fake-Signature", Value: "sha256=" + hex.EncodeToString(mac.Sum(nil))},
+			},
+		}, &out)
+	return status, out.Valid
+}
+
+func (e *testEnv) list(t *testing.T) []habitat.NetworkHabitatCredentialDefsConnection {
+	t.Helper()
+	var out habitat.NetworkHabitatCredentialListConnectionsOutput
+	require.Equal(t, http.StatusOK, httpx_testutil.NewTestXRPCClient(t).Query(
+		e.ts.Handler(credential.ListConnections), url.Values{}, &out))
+	return out.Connections
+}
+
+func TestCredentialAppUsesAConnectionItsScopeAllows(t *testing.T) {
+	e := setup(t)
+	status, out, _ := e.proxy(t)
+	require.Equal(t, http.StatusOK, status)
 	require.EqualValues(t, http.StatusOK, out.Status)
 	require.JSONEq(t, `{"path":"/api/users","q":"cursor=2"}`, out.Body)
-	require.Equal(t, "Bearer k1", src.lastAuth)
+	require.Equal(t, "Bearer k1", e.src.lastAuth)
 	for _, h := range out.Headers {
 		require.NotEqual(t, "Set-Cookie", http.CanonicalHeaderKey(h.Name))
 	}
 
-	body := `{"type":"message.created"}`
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(body))
-	var verified habitat.NetworkHabitatCredentialVerifyWebhookOutput
-	require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.VerifyWebhook),
-		habitat.NetworkHabitatCredentialVerifyWebhookInput{
-			Connection: conn, Body: body,
-			Headers: []habitat.NetworkHabitatCredentialDefsHeader{
-				{Name: "X-Fake-Signature", Value: "sha256=" + hex.EncodeToString(mac.Sum(nil))},
-			},
-		}, &verified))
-	require.True(t, verified.Valid)
+	status, valid := e.verify(t, `{"type":"message.created"}`)
+	require.Equal(t, http.StatusOK, status)
+	require.True(t, valid)
+	status, valid = e.verify(t, `{"type":"message.created"} `)
+	require.Equal(t, http.StatusOK, status)
+	require.False(t, valid)
 
-	require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.VerifyWebhook),
-		habitat.NetworkHabitatCredentialVerifyWebhookInput{
-			Connection: conn, Body: body + " ",
-			Headers: []habitat.NetworkHabitatCredentialDefsHeader{
-				{Name: "X-Fake-Signature", Value: "sha256=" + hex.EncodeToString(mac.Sum(nil))},
-			},
-		}, &verified))
-	require.False(t, verified.Valid)
-
-	var listed habitat.NetworkHabitatCredentialListConnectionsOutput
-	require.Equal(t, http.StatusOK, xrpc.Query(ts.Handler(credential.ListConnections),
-		url.Values{"org": {org}}, &listed))
-	require.Len(t, listed.Connections, 1)
-	require.Equal(t, "fakechat", listed.Connections[0].Provider)
-	require.Len(t, listed.Connections[0].Grants, 1)
-	require.Equal(t, app, listed.Connections[0].Grants[0].Consumer)
-	require.Equal(t, []string{"proxy", "verify"}, listed.Connections[0].Grants[0].Actions)
+	listed := e.list(t)
+	require.Len(t, listed, 1)
+	require.Equal(t, e.conn, listed[0].Id)
+	require.Equal(t, fakechat, listed[0].Provider)
+	require.Equal(t, "active", listed[0].Status)
+	require.Equal(t, []string{"proxy", "verify"}, listed[0].Actions)
 }
 
-func TestCredentialProxyRefusesOtherAppsAndCallerCredentials(t *testing.T) {
-	ts, src, conn, _ := setup(t, otherApp)
-	xrpc := httpx_testutil.NewTestXRPCClient(t)
-	var out struct{ Error string }
-	require.Equal(t, http.StatusBadRequest, xrpc.Procedure(ts.Handler(credential.Proxy),
-		habitat.NetworkHabitatCredentialProxyInput{Connection: conn, Method: "GET", Path: "/api/users"},
-		&out))
-	require.Equal(t, "ConnectionUnavailable", out.Error)
-	require.Equal(t, http.StatusBadRequest, xrpc.Procedure(ts.Handler(credential.VerifyWebhook),
-		habitat.NetworkHabitatCredentialVerifyWebhookInput{Connection: conn, Body: "{}"},
-		&out))
-	require.Equal(t, "ConnectionUnavailable", out.Error)
-	require.Empty(t, src.lastAuth)
+func TestCredentialUseNeedsTheScope(t *testing.T) {
+	e := setup(t)
+	// Proxy only: verify is refused and not listed.
+	e.as(admin, app, "credential:"+fakechat+"?action=proxy")
+	status, _, _ := e.proxy(t)
+	require.Equal(t, http.StatusOK, status)
+	status, _ = e.verify(t, "{}")
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, []string{"proxy"}, e.list(t)[0].Actions)
+
+	// Another provider's scope, or none: nothing.
+	for _, scopes := range [][]string{{"credential:slack.com?action=proxy"}, {}} {
+		e.src.lastAuth = ""
+		e.as(admin, app, scopes...)
+		status, _, code := e.proxy(t)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Equal(t, "ConnectionUnavailable", code)
+		require.Empty(t, e.src.lastAuth)
+		require.Empty(t, e.list(t))
+	}
+
+	// Narrowed at consent to another connection: not this one.
+	e.as(admin, app, "credential:"+fakechat+"?action=proxy&connection=other")
+	status, _, _ = e.proxy(t)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Empty(t, e.list(t))
+}
+
+func TestCredentialUseFollowsTheAuthorizersRoles(t *testing.T) {
+	e := setup(t)
+	// Bob's roles hold no credential policy: his session's scope is not enough.
+	e.as(bob, app, useScope)
+	status, _, code := e.proxy(t)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, "ConnectionUnavailable", code)
+	require.Empty(t, e.list(t))
+
+	// Given the provider by a policy on the member role, he is.
+	require.NoError(t, e.ts.Services.Groups.PutCredentialRolePolicy(t.Context(), syntax.DID(e.org),
+		atgrp.MemberRole, []string{"credential:" + fakechat + "?action=proxy"}))
+	status, _, _ = e.proxy(t)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, []string{"proxy"}, e.list(t)[0].Actions)
 }
 
 func TestCredentialProxyRefusesBadRequests(t *testing.T) {
-	ts, src, conn, _ := setup(t, app)
+	e := setup(t)
+	ts, src, conn := e.ts, e.src, e.conn
 	xrpc := httpx_testutil.NewTestXRPCClient(t)
 	var out struct{ Error string }
 	for name, in := range map[string]habitat.NetworkHabitatCredentialProxyInput{

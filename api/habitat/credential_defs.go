@@ -6,12 +6,12 @@ import "encoding/json"
 
 // NetworkHabitatCredentialDefsConnection represents a connection object
 type NetworkHabitatCredentialDefsConnection struct {
-	LexiconTypeID string                              `json:"$type"`
-	Grants        []NetworkHabitatCredentialDefsGrant `json:"grants,omitempty"`
-	Id            string                              `json:"id"`
-	Name          string                              `json:"name"`
-	Provider      string                              `json:"provider"`
-	Status        string                              `json:"status"`
+	LexiconTypeID string   `json:"$type"`
+	Actions       []string `json:"actions,omitempty"`
+	Id            string   `json:"id"`
+	Name          string   `json:"name"`
+	Provider      string   `json:"provider"`
+	Status        string   `json:"status"`
 }
 
 // MarshalJSON sets $type to "network.habitat.credential.defs#connection" before encoding.
@@ -32,20 +32,6 @@ type NetworkHabitatCredentialDefsField struct {
 func (t NetworkHabitatCredentialDefsField) MarshalJSON() ([]byte, error) {
 	t.LexiconTypeID = "network.habitat.credential.defs#field"
 	type alias NetworkHabitatCredentialDefsField
-	return json.Marshal(alias(t))
-}
-
-// NetworkHabitatCredentialDefsGrant represents a grant object
-type NetworkHabitatCredentialDefsGrant struct {
-	LexiconTypeID string   `json:"$type"`
-	Actions       []string `json:"actions"`
-	Consumer      string   `json:"consumer"`
-}
-
-// MarshalJSON sets $type to "network.habitat.credential.defs#grant" before encoding.
-func (t NetworkHabitatCredentialDefsGrant) MarshalJSON() ([]byte, error) {
-	t.LexiconTypeID = "network.habitat.credential.defs#grant"
-	type alias NetworkHabitatCredentialDefsGrant
 	return json.Marshal(alias(t))
 }
 

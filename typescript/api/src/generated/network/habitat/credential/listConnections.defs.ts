@@ -11,7 +11,7 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-export const $params = /*#__PURE__*/ l.params({"org":/*#__PURE__*/ l.string({"format":"did"})});
+export const $params = /*#__PURE__*/ l.params();
 
 export type $Params = l.InferOutput<typeof $params>;
 
@@ -20,7 +20,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"connections":/*#__PURE__*/ 
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** List the group's own connections and who may use each. Credentials are never returned. Requires service-auth. Requires the method in the caller's roles. */
+/** List the group's connections the calling app may use: those its org session's credential scopes and the current roles of the member who authorized it both allow, with the actions allowed on each. Credentials are never returned. Requires an app's org session. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };

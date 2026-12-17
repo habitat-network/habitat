@@ -11,24 +11,19 @@ type $nsid = typeof $nsid;
 export { $nsid };
 
 /** An authenticated account at a source, held in pear's credential store. Its credential is never returned. */
-type Connection = { $type?: "network.habitat.credential.defs#connection";"id":string;"provider":string;"name":string;"status":"active" | "needs_reauth" | "revoked" | l.UnknownString;"grants"?:(Grant)[] };
+type Connection = { $type?: "network.habitat.credential.defs#connection";"id":string;"provider":string;"name":string;"status":"active" | "needs_reauth" | "revoked" | l.UnknownString;
+
+  /**
+   * What the calling app may do with the connection: proxy, token, verify.
+   */
+  "actions"?:("proxy" | "token" | "verify" | l.UnknownString)[] };
 
 export type { Connection };
 
 /** An authenticated account at a source, held in pear's credential store. Its credential is never returned. */
-const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"grants":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<Grant>((() => grant) as any), ))}));
+const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"actions":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["proxy","token","verify"]}>(), ))}));
 
 export { connection };
-
-/** Permission for one consumer (an app's OAuth client_id) to use a connection. */
-type Grant = { $type?: "network.habitat.credential.defs#grant";"consumer":string;"actions":("proxy" | "token" | "verify" | l.UnknownString)[] };
-
-export type { Grant };
-
-/** Permission for one consumer (an app's OAuth client_id) to use a connection. */
-const grant = /*#__PURE__*/ l.typedObject<Grant>($nsid, "grant", /*#__PURE__*/ l.object({"consumer":/*#__PURE__*/ l.string(),"actions":/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["proxy","token","verify"]}>(), )}));
-
-export { grant };
 
 type Field = { $type?: "network.habitat.credential.defs#field";"name":string;"value":string };
 
