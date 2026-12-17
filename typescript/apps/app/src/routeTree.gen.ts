@@ -8,636 +8,636 @@
 // You should NOT make any changes in this file as it will be overwritten.
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
-import { Route as rootRouteImport } from "./routes/__root";
-import { Route as MemberRouteImport } from "./routes/_member";
-import { Route as LoginRouteImport } from "./routes/login";
-import { Route as DotwellKnownDidDotjsonRouteImport } from "./routes/[.]well-known.did[.]json";
-import { Route as MemberIndexRouteImport } from "./routes/_member/index";
-import { Route as MemberOrganizationsRouteImport } from "./routes/_member/organizations";
-import { Route as ApiDownloadRouteImport } from "./routes/api.download";
-import { Route as ApiGroupAvatarRouteImport } from "./routes/api.group-avatar";
-import { Route as ApiUploadRouteImport } from "./routes/api.upload";
-import { Route as OauthCallbackRouteImport } from "./routes/oauth.callback";
-import { Route as OauthClientMetadataDotjsonRouteImport } from "./routes/oauth.client-metadata[.]json";
-import { Route as Relay7f3aSplatRouteImport } from "./routes/relay-7f3a.$";
-import { Route as WsDocIdRouteImport } from "./routes/ws.$docId";
-import { Route as MemberGOrgRouteImport } from "./routes/_member/g.$org";
-import { Route as MemberGOrgIndexRouteImport } from "./routes/_member/g.$org/index";
-import { Route as MemberGOrgAppsRouteImport } from "./routes/_member/g.$org/apps";
-import { Route as MemberGOrgExplorerRouteRouteImport } from "./routes/_member/g.$org/explorer/route";
-import { Route as MemberGOrgFilesRouteImport } from "./routes/_member/g.$org/files";
-import { Route as MemberGOrgMembersRouteImport } from "./routes/_member/g.$org/members";
-import { Route as MemberGOrgRolesRouteImport } from "./routes/_member/g.$org/roles";
-import { Route as MemberGOrgSearchRouteImport } from "./routes/_member/g.$org/search";
-import { Route as MemberGOrgSettingsRouteImport } from "./routes/_member/g.$org/settings";
-import { Route as MemberGOrgDocsDocIdRouteImport } from "./routes/_member/g.$org/docs.$docId";
-import { Route as MemberGOrgExplorerIndexRouteImport } from "./routes/_member/g.$org/explorer/index";
-import { Route as MemberGOrgMcpIndexRouteImport } from "./routes/_member/g.$org/mcp.index";
-import { Route as MemberGOrgMcpServerIdRouteImport } from "./routes/_member/g.$org/mcp.$serverId";
-import { Route as MemberGOrgMcpNewRouteImport } from "./routes/_member/g.$org/mcp.new";
-import { Route as MemberGOrgExplorerSpaceTypeIndexRouteImport } from "./routes/_member/g.$org/explorer/$spaceType/index";
-import { Route as MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport } from "./routes/_member/g.$org/explorer/$spaceType/$skey/index";
-import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport } from "./routes/_member/g.$org/explorer/$spaceType/$skey/$repo/index";
-import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRouteImport } from "./routes/_member/g.$org/explorer/$spaceType/$skey/$repo/$collection/index";
-import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRouteImport } from "./routes/_member/g.$org/explorer/$spaceType/$skey/$repo/$collection/$rkey";
+import { Route as rootRouteImport } from './routes/__root'
+import { Route as MemberRouteImport } from './routes/_member'
+import { Route as LoginRouteImport } from './routes/login'
+import { Route as DotwellKnownDidDotjsonRouteImport } from './routes/[.]well-known.did[.]json'
+import { Route as MemberIndexRouteImport } from './routes/_member/index'
+import { Route as MemberOrganizationsRouteImport } from './routes/_member/organizations'
+import { Route as ApiDownloadRouteImport } from './routes/api.download'
+import { Route as ApiGroupAvatarRouteImport } from './routes/api.group-avatar'
+import { Route as ApiUploadRouteImport } from './routes/api.upload'
+import { Route as OauthCallbackRouteImport } from './routes/oauth.callback'
+import { Route as OauthClientMetadataDotjsonRouteImport } from './routes/oauth.client-metadata[.]json'
+import { Route as Relay7f3aSplatRouteImport } from './routes/relay-7f3a.$'
+import { Route as WsDocIdRouteImport } from './routes/ws.$docId'
+import { Route as MemberGOrgRouteImport } from './routes/_member/g.$org'
+import { Route as MemberGOrgIndexRouteImport } from './routes/_member/g.$org/index'
+import { Route as MemberGOrgAppsRouteImport } from './routes/_member/g.$org/apps'
+import { Route as MemberGOrgExplorerRouteRouteImport } from './routes/_member/g.$org/explorer/route'
+import { Route as MemberGOrgFilesRouteImport } from './routes/_member/g.$org/files'
+import { Route as MemberGOrgMembersRouteImport } from './routes/_member/g.$org/members'
+import { Route as MemberGOrgRolesRouteImport } from './routes/_member/g.$org/roles'
+import { Route as MemberGOrgSearchRouteImport } from './routes/_member/g.$org/search'
+import { Route as MemberGOrgSettingsRouteImport } from './routes/_member/g.$org/settings'
+import { Route as MemberGOrgDocsDocIdRouteImport } from './routes/_member/g.$org/docs.$docId'
+import { Route as MemberGOrgExplorerIndexRouteImport } from './routes/_member/g.$org/explorer/index'
+import { Route as MemberGOrgMcpIndexRouteImport } from './routes/_member/g.$org/mcp.index'
+import { Route as MemberGOrgMcpServerIdRouteImport } from './routes/_member/g.$org/mcp.$serverId'
+import { Route as MemberGOrgMcpNewRouteImport } from './routes/_member/g.$org/mcp.new'
+import { Route as MemberGOrgExplorerSpaceTypeIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/index'
+import { Route as MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/index'
+import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/$repo/index'
+import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/$repo/$collection/index'
+import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
 
 const MemberRoute = MemberRouteImport.update({
-  id: "/_member",
+  id: '/_member',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const LoginRoute = LoginRouteImport.update({
-  id: "/login",
-  path: "/login",
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const DotwellKnownDidDotjsonRoute = DotwellKnownDidDotjsonRouteImport.update({
-  id: "/.well-known/did.json",
-  path: "/.well-known/did.json",
+  id: '/.well-known/did.json',
+  path: '/.well-known/did.json',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const MemberIndexRoute = MemberIndexRouteImport.update({
-  id: "/",
-  path: "/",
+  id: '/',
+  path: '/',
   getParentRoute: () => MemberRoute,
-} as any);
+} as any)
 const MemberOrganizationsRoute = MemberOrganizationsRouteImport.update({
-  id: "/organizations",
-  path: "/organizations",
+  id: '/organizations',
+  path: '/organizations',
   getParentRoute: () => MemberRoute,
-} as any);
+} as any)
 const ApiDownloadRoute = ApiDownloadRouteImport.update({
-  id: "/api/download",
-  path: "/api/download",
+  id: '/api/download',
+  path: '/api/download',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const ApiGroupAvatarRoute = ApiGroupAvatarRouteImport.update({
-  id: "/api/group-avatar",
-  path: "/api/group-avatar",
+  id: '/api/group-avatar',
+  path: '/api/group-avatar',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const ApiUploadRoute = ApiUploadRouteImport.update({
-  id: "/api/upload",
-  path: "/api/upload",
+  id: '/api/upload',
+  path: '/api/upload',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const OauthCallbackRoute = OauthCallbackRouteImport.update({
-  id: "/oauth/callback",
-  path: "/oauth/callback",
+  id: '/oauth/callback',
+  path: '/oauth/callback',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const OauthClientMetadataDotjsonRoute =
   OauthClientMetadataDotjsonRouteImport.update({
-    id: "/oauth/client-metadata.json",
-    path: "/oauth/client-metadata.json",
+    id: '/oauth/client-metadata.json',
+    path: '/oauth/client-metadata.json',
     getParentRoute: () => rootRouteImport,
-  } as any);
+  } as any)
 const Relay7f3aSplatRoute = Relay7f3aSplatRouteImport.update({
-  id: "/relay-7f3a/$",
-  path: "/relay-7f3a/$",
+  id: '/relay-7f3a/$',
+  path: '/relay-7f3a/$',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const WsDocIdRoute = WsDocIdRouteImport.update({
-  id: "/ws/$docId",
-  path: "/ws/$docId",
+  id: '/ws/$docId',
+  path: '/ws/$docId',
   getParentRoute: () => rootRouteImport,
-} as any);
+} as any)
 const MemberGOrgRoute = MemberGOrgRouteImport.update({
-  id: "/g/$org",
-  path: "/g/$org",
+  id: '/g/$org',
+  path: '/g/$org',
   getParentRoute: () => MemberRoute,
-} as any);
+} as any)
 const MemberGOrgIndexRoute = MemberGOrgIndexRouteImport.update({
-  id: "/",
-  path: "/",
+  id: '/',
+  path: '/',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgAppsRoute = MemberGOrgAppsRouteImport.update({
-  id: "/apps",
-  path: "/apps",
+  id: '/apps',
+  path: '/apps',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgExplorerRouteRoute = MemberGOrgExplorerRouteRouteImport.update({
-  id: "/explorer",
-  path: "/explorer",
+  id: '/explorer',
+  path: '/explorer',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgFilesRoute = MemberGOrgFilesRouteImport.update({
-  id: "/files",
-  path: "/files",
+  id: '/files',
+  path: '/files',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgMembersRoute = MemberGOrgMembersRouteImport.update({
-  id: "/members",
-  path: "/members",
+  id: '/members',
+  path: '/members',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgRolesRoute = MemberGOrgRolesRouteImport.update({
-  id: "/roles",
-  path: "/roles",
+  id: '/roles',
+  path: '/roles',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgSearchRoute = MemberGOrgSearchRouteImport.update({
-  id: "/search",
-  path: "/search",
+  id: '/search',
+  path: '/search',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgSettingsRoute = MemberGOrgSettingsRouteImport.update({
-  id: "/settings",
-  path: "/settings",
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgDocsDocIdRoute = MemberGOrgDocsDocIdRouteImport.update({
-  id: "/docs/$docId",
-  path: "/docs/$docId",
+  id: '/docs/$docId',
+  path: '/docs/$docId',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgExplorerIndexRoute = MemberGOrgExplorerIndexRouteImport.update({
-  id: "/",
-  path: "/",
+  id: '/',
+  path: '/',
   getParentRoute: () => MemberGOrgExplorerRouteRoute,
-} as any);
+} as any)
 const MemberGOrgMcpIndexRoute = MemberGOrgMcpIndexRouteImport.update({
-  id: "/mcp/",
-  path: "/mcp/",
+  id: '/mcp/',
+  path: '/mcp/',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgMcpServerIdRoute = MemberGOrgMcpServerIdRouteImport.update({
-  id: "/mcp/$serverId",
-  path: "/mcp/$serverId",
+  id: '/mcp/$serverId',
+  path: '/mcp/$serverId',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgMcpNewRoute = MemberGOrgMcpNewRouteImport.update({
-  id: "/mcp/new",
-  path: "/mcp/new",
+  id: '/mcp/new',
+  path: '/mcp/new',
   getParentRoute: () => MemberGOrgRoute,
-} as any);
+} as any)
 const MemberGOrgExplorerSpaceTypeIndexRoute =
   MemberGOrgExplorerSpaceTypeIndexRouteImport.update({
-    id: "/$spaceType/",
-    path: "/$spaceType/",
+    id: '/$spaceType/',
+    path: '/$spaceType/',
     getParentRoute: () => MemberGOrgExplorerRouteRoute,
-  } as any);
+  } as any)
 const MemberGOrgExplorerSpaceTypeSkeyIndexRoute =
   MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport.update({
-    id: "/$spaceType/$skey/",
-    path: "/$spaceType/$skey/",
+    id: '/$spaceType/$skey/',
+    path: '/$spaceType/$skey/',
     getParentRoute: () => MemberGOrgExplorerRouteRoute,
-  } as any);
+  } as any)
 const MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute =
   MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport.update({
-    id: "/$spaceType/$skey/$repo/",
-    path: "/$spaceType/$skey/$repo/",
+    id: '/$spaceType/$skey/$repo/',
+    path: '/$spaceType/$skey/$repo/',
     getParentRoute: () => MemberGOrgExplorerRouteRoute,
-  } as any);
+  } as any)
 const MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute =
   MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRouteImport.update({
-    id: "/$spaceType/$skey/$repo/$collection/",
-    path: "/$spaceType/$skey/$repo/$collection/",
+    id: '/$spaceType/$skey/$repo/$collection/',
+    path: '/$spaceType/$skey/$repo/$collection/',
     getParentRoute: () => MemberGOrgExplorerRouteRoute,
-  } as any);
+  } as any)
 const MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute =
   MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRouteImport.update({
-    id: "/$spaceType/$skey/$repo/$collection/$rkey",
-    path: "/$spaceType/$skey/$repo/$collection/$rkey",
+    id: '/$spaceType/$skey/$repo/$collection/$rkey',
+    path: '/$spaceType/$skey/$repo/$collection/$rkey',
     getParentRoute: () => MemberGOrgExplorerRouteRoute,
-  } as any);
+  } as any)
 
 export interface FileRoutesByFullPath {
-  "/": typeof MemberIndexRoute;
-  "/login": typeof LoginRoute;
-  "/.well-known/did.json": typeof DotwellKnownDidDotjsonRoute;
-  "/organizations": typeof MemberOrganizationsRoute;
-  "/api/download": typeof ApiDownloadRoute;
-  "/api/group-avatar": typeof ApiGroupAvatarRoute;
-  "/api/upload": typeof ApiUploadRoute;
-  "/oauth/callback": typeof OauthCallbackRoute;
-  "/oauth/client-metadata.json": typeof OauthClientMetadataDotjsonRoute;
-  "/relay-7f3a/$": typeof Relay7f3aSplatRoute;
-  "/ws/$docId": typeof WsDocIdRoute;
-  "/g/$org": typeof MemberGOrgRouteWithChildren;
-  "/g/$org/explorer": typeof MemberGOrgExplorerRouteRouteWithChildren;
-  "/g/$org/apps": typeof MemberGOrgAppsRoute;
-  "/g/$org/files": typeof MemberGOrgFilesRoute;
-  "/g/$org/members": typeof MemberGOrgMembersRoute;
-  "/g/$org/roles": typeof MemberGOrgRolesRoute;
-  "/g/$org/search": typeof MemberGOrgSearchRoute;
-  "/g/$org/settings": typeof MemberGOrgSettingsRoute;
-  "/g/$org/": typeof MemberGOrgIndexRoute;
-  "/g/$org/docs/$docId": typeof MemberGOrgDocsDocIdRoute;
-  "/g/$org/mcp/$serverId": typeof MemberGOrgMcpServerIdRoute;
-  "/g/$org/mcp/new": typeof MemberGOrgMcpNewRoute;
-  "/g/$org/explorer/": typeof MemberGOrgExplorerIndexRoute;
-  "/g/$org/mcp/": typeof MemberGOrgMcpIndexRoute;
-  "/g/$org/explorer/$spaceType/": typeof MemberGOrgExplorerSpaceTypeIndexRoute;
-  "/g/$org/explorer/$spaceType/$skey/": typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute;
-  "/g/$org/explorer/$spaceType/$skey/$repo/": typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute;
-  "/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey": typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute;
-  "/g/$org/explorer/$spaceType/$skey/$repo/$collection/": typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute;
+  '/': typeof MemberIndexRoute
+  '/login': typeof LoginRoute
+  '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
+  '/organizations': typeof MemberOrganizationsRoute
+  '/api/download': typeof ApiDownloadRoute
+  '/api/group-avatar': typeof ApiGroupAvatarRoute
+  '/api/upload': typeof ApiUploadRoute
+  '/oauth/callback': typeof OauthCallbackRoute
+  '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
+  '/relay-7f3a/$': typeof Relay7f3aSplatRoute
+  '/ws/$docId': typeof WsDocIdRoute
+  '/g/$org': typeof MemberGOrgRouteWithChildren
+  '/g/$org/explorer': typeof MemberGOrgExplorerRouteRouteWithChildren
+  '/g/$org/apps': typeof MemberGOrgAppsRoute
+  '/g/$org/files': typeof MemberGOrgFilesRoute
+  '/g/$org/members': typeof MemberGOrgMembersRoute
+  '/g/$org/roles': typeof MemberGOrgRolesRoute
+  '/g/$org/search': typeof MemberGOrgSearchRoute
+  '/g/$org/settings': typeof MemberGOrgSettingsRoute
+  '/g/$org/': typeof MemberGOrgIndexRoute
+  '/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
+  '/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
+  '/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/g/$org/explorer/': typeof MemberGOrgExplorerIndexRoute
+  '/g/$org/mcp/': typeof MemberGOrgMcpIndexRoute
+  '/g/$org/explorer/$spaceType/': typeof MemberGOrgExplorerSpaceTypeIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/$collection/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute
 }
 export interface FileRoutesByTo {
-  "/login": typeof LoginRoute;
-  "/.well-known/did.json": typeof DotwellKnownDidDotjsonRoute;
-  "/organizations": typeof MemberOrganizationsRoute;
-  "/api/download": typeof ApiDownloadRoute;
-  "/api/group-avatar": typeof ApiGroupAvatarRoute;
-  "/api/upload": typeof ApiUploadRoute;
-  "/oauth/callback": typeof OauthCallbackRoute;
-  "/oauth/client-metadata.json": typeof OauthClientMetadataDotjsonRoute;
-  "/relay-7f3a/$": typeof Relay7f3aSplatRoute;
-  "/ws/$docId": typeof WsDocIdRoute;
-  "/": typeof MemberIndexRoute;
-  "/g/$org/apps": typeof MemberGOrgAppsRoute;
-  "/g/$org/files": typeof MemberGOrgFilesRoute;
-  "/g/$org/members": typeof MemberGOrgMembersRoute;
-  "/g/$org/roles": typeof MemberGOrgRolesRoute;
-  "/g/$org/search": typeof MemberGOrgSearchRoute;
-  "/g/$org/settings": typeof MemberGOrgSettingsRoute;
-  "/g/$org": typeof MemberGOrgIndexRoute;
-  "/g/$org/docs/$docId": typeof MemberGOrgDocsDocIdRoute;
-  "/g/$org/mcp/$serverId": typeof MemberGOrgMcpServerIdRoute;
-  "/g/$org/mcp/new": typeof MemberGOrgMcpNewRoute;
-  "/g/$org/explorer": typeof MemberGOrgExplorerIndexRoute;
-  "/g/$org/mcp": typeof MemberGOrgMcpIndexRoute;
-  "/g/$org/explorer/$spaceType": typeof MemberGOrgExplorerSpaceTypeIndexRoute;
-  "/g/$org/explorer/$spaceType/$skey": typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute;
-  "/g/$org/explorer/$spaceType/$skey/$repo": typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute;
-  "/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey": typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute;
-  "/g/$org/explorer/$spaceType/$skey/$repo/$collection": typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute;
+  '/login': typeof LoginRoute
+  '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
+  '/organizations': typeof MemberOrganizationsRoute
+  '/api/download': typeof ApiDownloadRoute
+  '/api/group-avatar': typeof ApiGroupAvatarRoute
+  '/api/upload': typeof ApiUploadRoute
+  '/oauth/callback': typeof OauthCallbackRoute
+  '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
+  '/relay-7f3a/$': typeof Relay7f3aSplatRoute
+  '/ws/$docId': typeof WsDocIdRoute
+  '/': typeof MemberIndexRoute
+  '/g/$org/apps': typeof MemberGOrgAppsRoute
+  '/g/$org/files': typeof MemberGOrgFilesRoute
+  '/g/$org/members': typeof MemberGOrgMembersRoute
+  '/g/$org/roles': typeof MemberGOrgRolesRoute
+  '/g/$org/search': typeof MemberGOrgSearchRoute
+  '/g/$org/settings': typeof MemberGOrgSettingsRoute
+  '/g/$org': typeof MemberGOrgIndexRoute
+  '/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
+  '/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
+  '/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/g/$org/explorer': typeof MemberGOrgExplorerIndexRoute
+  '/g/$org/mcp': typeof MemberGOrgMcpIndexRoute
+  '/g/$org/explorer/$spaceType': typeof MemberGOrgExplorerSpaceTypeIndexRoute
+  '/g/$org/explorer/$spaceType/$skey': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute
+  '/g/$org/explorer/$spaceType/$skey/$repo/$collection': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute
 }
 export interface FileRoutesById {
-  __root__: typeof rootRouteImport;
-  "/_member": typeof MemberRouteWithChildren;
-  "/login": typeof LoginRoute;
-  "/.well-known/did.json": typeof DotwellKnownDidDotjsonRoute;
-  "/_member/organizations": typeof MemberOrganizationsRoute;
-  "/api/download": typeof ApiDownloadRoute;
-  "/api/group-avatar": typeof ApiGroupAvatarRoute;
-  "/api/upload": typeof ApiUploadRoute;
-  "/oauth/callback": typeof OauthCallbackRoute;
-  "/oauth/client-metadata.json": typeof OauthClientMetadataDotjsonRoute;
-  "/relay-7f3a/$": typeof Relay7f3aSplatRoute;
-  "/ws/$docId": typeof WsDocIdRoute;
-  "/_member/": typeof MemberIndexRoute;
-  "/_member/g/$org": typeof MemberGOrgRouteWithChildren;
-  "/_member/g/$org/explorer": typeof MemberGOrgExplorerRouteRouteWithChildren;
-  "/_member/g/$org/apps": typeof MemberGOrgAppsRoute;
-  "/_member/g/$org/files": typeof MemberGOrgFilesRoute;
-  "/_member/g/$org/members": typeof MemberGOrgMembersRoute;
-  "/_member/g/$org/roles": typeof MemberGOrgRolesRoute;
-  "/_member/g/$org/search": typeof MemberGOrgSearchRoute;
-  "/_member/g/$org/settings": typeof MemberGOrgSettingsRoute;
-  "/_member/g/$org/": typeof MemberGOrgIndexRoute;
-  "/_member/g/$org/docs/$docId": typeof MemberGOrgDocsDocIdRoute;
-  "/_member/g/$org/mcp/$serverId": typeof MemberGOrgMcpServerIdRoute;
-  "/_member/g/$org/mcp/new": typeof MemberGOrgMcpNewRoute;
-  "/_member/g/$org/explorer/": typeof MemberGOrgExplorerIndexRoute;
-  "/_member/g/$org/mcp/": typeof MemberGOrgMcpIndexRoute;
-  "/_member/g/$org/explorer/$spaceType/": typeof MemberGOrgExplorerSpaceTypeIndexRoute;
-  "/_member/g/$org/explorer/$spaceType/$skey/": typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute;
-  "/_member/g/$org/explorer/$spaceType/$skey/$repo/": typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute;
-  "/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey": typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute;
-  "/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/": typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute;
+  __root__: typeof rootRouteImport
+  '/_member': typeof MemberRouteWithChildren
+  '/login': typeof LoginRoute
+  '/.well-known/did.json': typeof DotwellKnownDidDotjsonRoute
+  '/_member/organizations': typeof MemberOrganizationsRoute
+  '/api/download': typeof ApiDownloadRoute
+  '/api/group-avatar': typeof ApiGroupAvatarRoute
+  '/api/upload': typeof ApiUploadRoute
+  '/oauth/callback': typeof OauthCallbackRoute
+  '/oauth/client-metadata.json': typeof OauthClientMetadataDotjsonRoute
+  '/relay-7f3a/$': typeof Relay7f3aSplatRoute
+  '/ws/$docId': typeof WsDocIdRoute
+  '/_member/': typeof MemberIndexRoute
+  '/_member/g/$org': typeof MemberGOrgRouteWithChildren
+  '/_member/g/$org/explorer': typeof MemberGOrgExplorerRouteRouteWithChildren
+  '/_member/g/$org/apps': typeof MemberGOrgAppsRoute
+  '/_member/g/$org/files': typeof MemberGOrgFilesRoute
+  '/_member/g/$org/members': typeof MemberGOrgMembersRoute
+  '/_member/g/$org/roles': typeof MemberGOrgRolesRoute
+  '/_member/g/$org/search': typeof MemberGOrgSearchRoute
+  '/_member/g/$org/settings': typeof MemberGOrgSettingsRoute
+  '/_member/g/$org/': typeof MemberGOrgIndexRoute
+  '/_member/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
+  '/_member/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
+  '/_member/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
+  '/_member/g/$org/explorer/': typeof MemberGOrgExplorerIndexRoute
+  '/_member/g/$org/mcp/': typeof MemberGOrgMcpIndexRoute
+  '/_member/g/$org/explorer/$spaceType/': typeof MemberGOrgExplorerSpaceTypeIndexRoute
+  '/_member/g/$org/explorer/$spaceType/$skey/': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
+  '/_member/g/$org/explorer/$spaceType/$skey/$repo/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
+  '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute
+  '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute
 }
 export interface FileRouteTypes {
-  fileRoutesByFullPath: FileRoutesByFullPath;
+  fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    | "/"
-    | "/login"
-    | "/.well-known/did.json"
-    | "/organizations"
-    | "/api/download"
-    | "/api/group-avatar"
-    | "/api/upload"
-    | "/oauth/callback"
-    | "/oauth/client-metadata.json"
-    | "/relay-7f3a/$"
-    | "/ws/$docId"
-    | "/g/$org"
-    | "/g/$org/explorer"
-    | "/g/$org/apps"
-    | "/g/$org/files"
-    | "/g/$org/members"
-    | "/g/$org/roles"
-    | "/g/$org/search"
-    | "/g/$org/settings"
-    | "/g/$org/"
-    | "/g/$org/docs/$docId"
-    | "/g/$org/mcp/$serverId"
-    | "/g/$org/mcp/new"
-    | "/g/$org/explorer/"
-    | "/g/$org/mcp/"
-    | "/g/$org/explorer/$spaceType/"
-    | "/g/$org/explorer/$spaceType/$skey/"
-    | "/g/$org/explorer/$spaceType/$skey/$repo/"
-    | "/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey"
-    | "/g/$org/explorer/$spaceType/$skey/$repo/$collection/";
-  fileRoutesByTo: FileRoutesByTo;
+    | '/'
+    | '/login'
+    | '/.well-known/did.json'
+    | '/organizations'
+    | '/api/download'
+    | '/api/group-avatar'
+    | '/api/upload'
+    | '/oauth/callback'
+    | '/oauth/client-metadata.json'
+    | '/relay-7f3a/$'
+    | '/ws/$docId'
+    | '/g/$org'
+    | '/g/$org/explorer'
+    | '/g/$org/apps'
+    | '/g/$org/files'
+    | '/g/$org/members'
+    | '/g/$org/roles'
+    | '/g/$org/search'
+    | '/g/$org/settings'
+    | '/g/$org/'
+    | '/g/$org/docs/$docId'
+    | '/g/$org/mcp/$serverId'
+    | '/g/$org/mcp/new'
+    | '/g/$org/explorer/'
+    | '/g/$org/mcp/'
+    | '/g/$org/explorer/$spaceType/'
+    | '/g/$org/explorer/$spaceType/$skey/'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/$collection/'
+  fileRoutesByTo: FileRoutesByTo
   to:
-    | "/login"
-    | "/.well-known/did.json"
-    | "/organizations"
-    | "/api/download"
-    | "/api/group-avatar"
-    | "/api/upload"
-    | "/oauth/callback"
-    | "/oauth/client-metadata.json"
-    | "/relay-7f3a/$"
-    | "/ws/$docId"
-    | "/"
-    | "/g/$org/apps"
-    | "/g/$org/files"
-    | "/g/$org/members"
-    | "/g/$org/roles"
-    | "/g/$org/search"
-    | "/g/$org/settings"
-    | "/g/$org"
-    | "/g/$org/docs/$docId"
-    | "/g/$org/mcp/$serverId"
-    | "/g/$org/mcp/new"
-    | "/g/$org/explorer"
-    | "/g/$org/mcp"
-    | "/g/$org/explorer/$spaceType"
-    | "/g/$org/explorer/$spaceType/$skey"
-    | "/g/$org/explorer/$spaceType/$skey/$repo"
-    | "/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey"
-    | "/g/$org/explorer/$spaceType/$skey/$repo/$collection";
+    | '/login'
+    | '/.well-known/did.json'
+    | '/organizations'
+    | '/api/download'
+    | '/api/group-avatar'
+    | '/api/upload'
+    | '/oauth/callback'
+    | '/oauth/client-metadata.json'
+    | '/relay-7f3a/$'
+    | '/ws/$docId'
+    | '/'
+    | '/g/$org/apps'
+    | '/g/$org/files'
+    | '/g/$org/members'
+    | '/g/$org/roles'
+    | '/g/$org/search'
+    | '/g/$org/settings'
+    | '/g/$org'
+    | '/g/$org/docs/$docId'
+    | '/g/$org/mcp/$serverId'
+    | '/g/$org/mcp/new'
+    | '/g/$org/explorer'
+    | '/g/$org/mcp'
+    | '/g/$org/explorer/$spaceType'
+    | '/g/$org/explorer/$spaceType/$skey'
+    | '/g/$org/explorer/$spaceType/$skey/$repo'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+    | '/g/$org/explorer/$spaceType/$skey/$repo/$collection'
   id:
-    | "__root__"
-    | "/_member"
-    | "/login"
-    | "/.well-known/did.json"
-    | "/_member/organizations"
-    | "/api/download"
-    | "/api/group-avatar"
-    | "/api/upload"
-    | "/oauth/callback"
-    | "/oauth/client-metadata.json"
-    | "/relay-7f3a/$"
-    | "/ws/$docId"
-    | "/_member/"
-    | "/_member/g/$org"
-    | "/_member/g/$org/explorer"
-    | "/_member/g/$org/apps"
-    | "/_member/g/$org/files"
-    | "/_member/g/$org/members"
-    | "/_member/g/$org/roles"
-    | "/_member/g/$org/search"
-    | "/_member/g/$org/settings"
-    | "/_member/g/$org/"
-    | "/_member/g/$org/docs/$docId"
-    | "/_member/g/$org/mcp/$serverId"
-    | "/_member/g/$org/mcp/new"
-    | "/_member/g/$org/explorer/"
-    | "/_member/g/$org/mcp/"
-    | "/_member/g/$org/explorer/$spaceType/"
-    | "/_member/g/$org/explorer/$spaceType/$skey/"
-    | "/_member/g/$org/explorer/$spaceType/$skey/$repo/"
-    | "/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey"
-    | "/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/";
-  fileRoutesById: FileRoutesById;
+    | '__root__'
+    | '/_member'
+    | '/login'
+    | '/.well-known/did.json'
+    | '/_member/organizations'
+    | '/api/download'
+    | '/api/group-avatar'
+    | '/api/upload'
+    | '/oauth/callback'
+    | '/oauth/client-metadata.json'
+    | '/relay-7f3a/$'
+    | '/ws/$docId'
+    | '/_member/'
+    | '/_member/g/$org'
+    | '/_member/g/$org/explorer'
+    | '/_member/g/$org/apps'
+    | '/_member/g/$org/files'
+    | '/_member/g/$org/members'
+    | '/_member/g/$org/roles'
+    | '/_member/g/$org/search'
+    | '/_member/g/$org/settings'
+    | '/_member/g/$org/'
+    | '/_member/g/$org/docs/$docId'
+    | '/_member/g/$org/mcp/$serverId'
+    | '/_member/g/$org/mcp/new'
+    | '/_member/g/$org/explorer/'
+    | '/_member/g/$org/mcp/'
+    | '/_member/g/$org/explorer/$spaceType/'
+    | '/_member/g/$org/explorer/$spaceType/$skey/'
+    | '/_member/g/$org/explorer/$spaceType/$skey/$repo/'
+    | '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+    | '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/'
+  fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  MemberRoute: typeof MemberRouteWithChildren;
-  LoginRoute: typeof LoginRoute;
-  DotwellKnownDidDotjsonRoute: typeof DotwellKnownDidDotjsonRoute;
-  ApiDownloadRoute: typeof ApiDownloadRoute;
-  ApiGroupAvatarRoute: typeof ApiGroupAvatarRoute;
-  ApiUploadRoute: typeof ApiUploadRoute;
-  OauthCallbackRoute: typeof OauthCallbackRoute;
-  OauthClientMetadataDotjsonRoute: typeof OauthClientMetadataDotjsonRoute;
-  Relay7f3aSplatRoute: typeof Relay7f3aSplatRoute;
-  WsDocIdRoute: typeof WsDocIdRoute;
+  MemberRoute: typeof MemberRouteWithChildren
+  LoginRoute: typeof LoginRoute
+  DotwellKnownDidDotjsonRoute: typeof DotwellKnownDidDotjsonRoute
+  ApiDownloadRoute: typeof ApiDownloadRoute
+  ApiGroupAvatarRoute: typeof ApiGroupAvatarRoute
+  ApiUploadRoute: typeof ApiUploadRoute
+  OauthCallbackRoute: typeof OauthCallbackRoute
+  OauthClientMetadataDotjsonRoute: typeof OauthClientMetadataDotjsonRoute
+  Relay7f3aSplatRoute: typeof Relay7f3aSplatRoute
+  WsDocIdRoute: typeof WsDocIdRoute
 }
 
-declare module "@tanstack/react-router" {
+declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    "/_member": {
-      id: "/_member";
-      path: "";
-      fullPath: "/";
-      preLoaderRoute: typeof MemberRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/login": {
-      id: "/login";
-      path: "/login";
-      fullPath: "/login";
-      preLoaderRoute: typeof LoginRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/.well-known/did.json": {
-      id: "/.well-known/did.json";
-      path: "/.well-known/did.json";
-      fullPath: "/.well-known/did.json";
-      preLoaderRoute: typeof DotwellKnownDidDotjsonRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/_member/": {
-      id: "/_member/";
-      path: "/";
-      fullPath: "/";
-      preLoaderRoute: typeof MemberIndexRouteImport;
-      parentRoute: typeof MemberRoute;
-    };
-    "/_member/organizations": {
-      id: "/_member/organizations";
-      path: "/organizations";
-      fullPath: "/organizations";
-      preLoaderRoute: typeof MemberOrganizationsRouteImport;
-      parentRoute: typeof MemberRoute;
-    };
-    "/api/download": {
-      id: "/api/download";
-      path: "/api/download";
-      fullPath: "/api/download";
-      preLoaderRoute: typeof ApiDownloadRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/api/group-avatar": {
-      id: "/api/group-avatar";
-      path: "/api/group-avatar";
-      fullPath: "/api/group-avatar";
-      preLoaderRoute: typeof ApiGroupAvatarRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/api/upload": {
-      id: "/api/upload";
-      path: "/api/upload";
-      fullPath: "/api/upload";
-      preLoaderRoute: typeof ApiUploadRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/oauth/callback": {
-      id: "/oauth/callback";
-      path: "/oauth/callback";
-      fullPath: "/oauth/callback";
-      preLoaderRoute: typeof OauthCallbackRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/oauth/client-metadata.json": {
-      id: "/oauth/client-metadata.json";
-      path: "/oauth/client-metadata.json";
-      fullPath: "/oauth/client-metadata.json";
-      preLoaderRoute: typeof OauthClientMetadataDotjsonRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/relay-7f3a/$": {
-      id: "/relay-7f3a/$";
-      path: "/relay-7f3a/$";
-      fullPath: "/relay-7f3a/$";
-      preLoaderRoute: typeof Relay7f3aSplatRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/ws/$docId": {
-      id: "/ws/$docId";
-      path: "/ws/$docId";
-      fullPath: "/ws/$docId";
-      preLoaderRoute: typeof WsDocIdRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    "/_member/g/$org": {
-      id: "/_member/g/$org";
-      path: "/g/$org";
-      fullPath: "/g/$org";
-      preLoaderRoute: typeof MemberGOrgRouteImport;
-      parentRoute: typeof MemberRoute;
-    };
-    "/_member/g/$org/": {
-      id: "/_member/g/$org/";
-      path: "/";
-      fullPath: "/g/$org/";
-      preLoaderRoute: typeof MemberGOrgIndexRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/apps": {
-      id: "/_member/g/$org/apps";
-      path: "/apps";
-      fullPath: "/g/$org/apps";
-      preLoaderRoute: typeof MemberGOrgAppsRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/explorer": {
-      id: "/_member/g/$org/explorer";
-      path: "/explorer";
-      fullPath: "/g/$org/explorer";
-      preLoaderRoute: typeof MemberGOrgExplorerRouteRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/files": {
-      id: "/_member/g/$org/files";
-      path: "/files";
-      fullPath: "/g/$org/files";
-      preLoaderRoute: typeof MemberGOrgFilesRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/members": {
-      id: "/_member/g/$org/members";
-      path: "/members";
-      fullPath: "/g/$org/members";
-      preLoaderRoute: typeof MemberGOrgMembersRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/roles": {
-      id: "/_member/g/$org/roles";
-      path: "/roles";
-      fullPath: "/g/$org/roles";
-      preLoaderRoute: typeof MemberGOrgRolesRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/search": {
-      id: "/_member/g/$org/search";
-      path: "/search";
-      fullPath: "/g/$org/search";
-      preLoaderRoute: typeof MemberGOrgSearchRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/settings": {
-      id: "/_member/g/$org/settings";
-      path: "/settings";
-      fullPath: "/g/$org/settings";
-      preLoaderRoute: typeof MemberGOrgSettingsRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/docs/$docId": {
-      id: "/_member/g/$org/docs/$docId";
-      path: "/docs/$docId";
-      fullPath: "/g/$org/docs/$docId";
-      preLoaderRoute: typeof MemberGOrgDocsDocIdRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/explorer/": {
-      id: "/_member/g/$org/explorer/";
-      path: "/";
-      fullPath: "/g/$org/explorer/";
-      preLoaderRoute: typeof MemberGOrgExplorerIndexRouteImport;
-      parentRoute: typeof MemberGOrgExplorerRouteRoute;
-    };
-    "/_member/g/$org/mcp/": {
-      id: "/_member/g/$org/mcp/";
-      path: "/mcp";
-      fullPath: "/g/$org/mcp/";
-      preLoaderRoute: typeof MemberGOrgMcpIndexRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/mcp/$serverId": {
-      id: "/_member/g/$org/mcp/$serverId";
-      path: "/mcp/$serverId";
-      fullPath: "/g/$org/mcp/$serverId";
-      preLoaderRoute: typeof MemberGOrgMcpServerIdRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/mcp/new": {
-      id: "/_member/g/$org/mcp/new";
-      path: "/mcp/new";
-      fullPath: "/g/$org/mcp/new";
-      preLoaderRoute: typeof MemberGOrgMcpNewRouteImport;
-      parentRoute: typeof MemberGOrgRoute;
-    };
-    "/_member/g/$org/explorer/$spaceType/": {
-      id: "/_member/g/$org/explorer/$spaceType/";
-      path: "/$spaceType";
-      fullPath: "/g/$org/explorer/$spaceType/";
-      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeIndexRouteImport;
-      parentRoute: typeof MemberGOrgExplorerRouteRoute;
-    };
-    "/_member/g/$org/explorer/$spaceType/$skey/": {
-      id: "/_member/g/$org/explorer/$spaceType/$skey/";
-      path: "/$spaceType/$skey";
-      fullPath: "/g/$org/explorer/$spaceType/$skey/";
-      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport;
-      parentRoute: typeof MemberGOrgExplorerRouteRoute;
-    };
-    "/_member/g/$org/explorer/$spaceType/$skey/$repo/": {
-      id: "/_member/g/$org/explorer/$spaceType/$skey/$repo/";
-      path: "/$spaceType/$skey/$repo";
-      fullPath: "/g/$org/explorer/$spaceType/$skey/$repo/";
-      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport;
-      parentRoute: typeof MemberGOrgExplorerRouteRoute;
-    };
-    "/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/": {
-      id: "/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/";
-      path: "/$spaceType/$skey/$repo/$collection";
-      fullPath: "/g/$org/explorer/$spaceType/$skey/$repo/$collection/";
-      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRouteImport;
-      parentRoute: typeof MemberGOrgExplorerRouteRoute;
-    };
-    "/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey": {
-      id: "/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey";
-      path: "/$spaceType/$skey/$repo/$collection/$rkey";
-      fullPath: "/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey";
-      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRouteImport;
-      parentRoute: typeof MemberGOrgExplorerRouteRoute;
-    };
+    '/_member': {
+      id: '/_member'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof MemberRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/did.json': {
+      id: '/.well-known/did.json'
+      path: '/.well-known/did.json'
+      fullPath: '/.well-known/did.json'
+      preLoaderRoute: typeof DotwellKnownDidDotjsonRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_member/': {
+      id: '/_member/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof MemberIndexRouteImport
+      parentRoute: typeof MemberRoute
+    }
+    '/_member/organizations': {
+      id: '/_member/organizations'
+      path: '/organizations'
+      fullPath: '/organizations'
+      preLoaderRoute: typeof MemberOrganizationsRouteImport
+      parentRoute: typeof MemberRoute
+    }
+    '/api/download': {
+      id: '/api/download'
+      path: '/api/download'
+      fullPath: '/api/download'
+      preLoaderRoute: typeof ApiDownloadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/group-avatar': {
+      id: '/api/group-avatar'
+      path: '/api/group-avatar'
+      fullPath: '/api/group-avatar'
+      preLoaderRoute: typeof ApiGroupAvatarRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/upload': {
+      id: '/api/upload'
+      path: '/api/upload'
+      fullPath: '/api/upload'
+      preLoaderRoute: typeof ApiUploadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oauth/callback': {
+      id: '/oauth/callback'
+      path: '/oauth/callback'
+      fullPath: '/oauth/callback'
+      preLoaderRoute: typeof OauthCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oauth/client-metadata.json': {
+      id: '/oauth/client-metadata.json'
+      path: '/oauth/client-metadata.json'
+      fullPath: '/oauth/client-metadata.json'
+      preLoaderRoute: typeof OauthClientMetadataDotjsonRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/relay-7f3a/$': {
+      id: '/relay-7f3a/$'
+      path: '/relay-7f3a/$'
+      fullPath: '/relay-7f3a/$'
+      preLoaderRoute: typeof Relay7f3aSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ws/$docId': {
+      id: '/ws/$docId'
+      path: '/ws/$docId'
+      fullPath: '/ws/$docId'
+      preLoaderRoute: typeof WsDocIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_member/g/$org': {
+      id: '/_member/g/$org'
+      path: '/g/$org'
+      fullPath: '/g/$org'
+      preLoaderRoute: typeof MemberGOrgRouteImport
+      parentRoute: typeof MemberRoute
+    }
+    '/_member/g/$org/': {
+      id: '/_member/g/$org/'
+      path: '/'
+      fullPath: '/g/$org/'
+      preLoaderRoute: typeof MemberGOrgIndexRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/apps': {
+      id: '/_member/g/$org/apps'
+      path: '/apps'
+      fullPath: '/g/$org/apps'
+      preLoaderRoute: typeof MemberGOrgAppsRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/explorer': {
+      id: '/_member/g/$org/explorer'
+      path: '/explorer'
+      fullPath: '/g/$org/explorer'
+      preLoaderRoute: typeof MemberGOrgExplorerRouteRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/files': {
+      id: '/_member/g/$org/files'
+      path: '/files'
+      fullPath: '/g/$org/files'
+      preLoaderRoute: typeof MemberGOrgFilesRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/members': {
+      id: '/_member/g/$org/members'
+      path: '/members'
+      fullPath: '/g/$org/members'
+      preLoaderRoute: typeof MemberGOrgMembersRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/roles': {
+      id: '/_member/g/$org/roles'
+      path: '/roles'
+      fullPath: '/g/$org/roles'
+      preLoaderRoute: typeof MemberGOrgRolesRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/search': {
+      id: '/_member/g/$org/search'
+      path: '/search'
+      fullPath: '/g/$org/search'
+      preLoaderRoute: typeof MemberGOrgSearchRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/settings': {
+      id: '/_member/g/$org/settings'
+      path: '/settings'
+      fullPath: '/g/$org/settings'
+      preLoaderRoute: typeof MemberGOrgSettingsRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/docs/$docId': {
+      id: '/_member/g/$org/docs/$docId'
+      path: '/docs/$docId'
+      fullPath: '/g/$org/docs/$docId'
+      preLoaderRoute: typeof MemberGOrgDocsDocIdRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/explorer/': {
+      id: '/_member/g/$org/explorer/'
+      path: '/'
+      fullPath: '/g/$org/explorer/'
+      preLoaderRoute: typeof MemberGOrgExplorerIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/mcp/': {
+      id: '/_member/g/$org/mcp/'
+      path: '/mcp'
+      fullPath: '/g/$org/mcp/'
+      preLoaderRoute: typeof MemberGOrgMcpIndexRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/mcp/$serverId': {
+      id: '/_member/g/$org/mcp/$serverId'
+      path: '/mcp/$serverId'
+      fullPath: '/g/$org/mcp/$serverId'
+      preLoaderRoute: typeof MemberGOrgMcpServerIdRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/mcp/new': {
+      id: '/_member/g/$org/mcp/new'
+      path: '/mcp/new'
+      fullPath: '/g/$org/mcp/new'
+      preLoaderRoute: typeof MemberGOrgMcpNewRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/': {
+      id: '/_member/g/$org/explorer/$spaceType/'
+      path: '/$spaceType'
+      fullPath: '/g/$org/explorer/$spaceType/'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/$skey/': {
+      id: '/_member/g/$org/explorer/$spaceType/$skey/'
+      path: '/$spaceType/$skey'
+      fullPath: '/g/$org/explorer/$spaceType/$skey/'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/$skey/$repo/': {
+      id: '/_member/g/$org/explorer/$spaceType/$skey/$repo/'
+      path: '/$spaceType/$skey/$repo'
+      fullPath: '/g/$org/explorer/$spaceType/$skey/$repo/'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/': {
+      id: '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/'
+      path: '/$spaceType/$skey/$repo/$collection'
+      fullPath: '/g/$org/explorer/$spaceType/$skey/$repo/$collection/'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
+    '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey': {
+      id: '/_member/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+      path: '/$spaceType/$skey/$repo/$collection/$rkey'
+      fullPath: '/g/$org/explorer/$spaceType/$skey/$repo/$collection/$rkey'
+      preLoaderRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRouteImport
+      parentRoute: typeof MemberGOrgExplorerRouteRoute
+    }
   }
 }
 
 interface MemberGOrgExplorerRouteRouteChildren {
-  MemberGOrgExplorerIndexRoute: typeof MemberGOrgExplorerIndexRoute;
-  MemberGOrgExplorerSpaceTypeIndexRoute: typeof MemberGOrgExplorerSpaceTypeIndexRoute;
-  MemberGOrgExplorerSpaceTypeSkeyIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute;
-  MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute;
-  MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute;
-  MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute;
+  MemberGOrgExplorerIndexRoute: typeof MemberGOrgExplorerIndexRoute
+  MemberGOrgExplorerSpaceTypeIndexRoute: typeof MemberGOrgExplorerSpaceTypeIndexRoute
+  MemberGOrgExplorerSpaceTypeSkeyIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
+  MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
+  MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute
+  MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute: typeof MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute
 }
 
 const MemberGOrgExplorerRouteRouteChildren: MemberGOrgExplorerRouteRouteChildren =
@@ -653,26 +653,26 @@ const MemberGOrgExplorerRouteRouteChildren: MemberGOrgExplorerRouteRouteChildren
       MemberGOrgExplorerSpaceTypeSkeyRepoCollectionRkeyRoute,
     MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute:
       MemberGOrgExplorerSpaceTypeSkeyRepoCollectionIndexRoute,
-  };
+  }
 
 const MemberGOrgExplorerRouteRouteWithChildren =
   MemberGOrgExplorerRouteRoute._addFileChildren(
     MemberGOrgExplorerRouteRouteChildren,
-  );
+  )
 
 interface MemberGOrgRouteChildren {
-  MemberGOrgExplorerRouteRoute: typeof MemberGOrgExplorerRouteRouteWithChildren;
-  MemberGOrgAppsRoute: typeof MemberGOrgAppsRoute;
-  MemberGOrgFilesRoute: typeof MemberGOrgFilesRoute;
-  MemberGOrgMembersRoute: typeof MemberGOrgMembersRoute;
-  MemberGOrgRolesRoute: typeof MemberGOrgRolesRoute;
-  MemberGOrgSearchRoute: typeof MemberGOrgSearchRoute;
-  MemberGOrgSettingsRoute: typeof MemberGOrgSettingsRoute;
-  MemberGOrgIndexRoute: typeof MemberGOrgIndexRoute;
-  MemberGOrgDocsDocIdRoute: typeof MemberGOrgDocsDocIdRoute;
-  MemberGOrgMcpServerIdRoute: typeof MemberGOrgMcpServerIdRoute;
-  MemberGOrgMcpNewRoute: typeof MemberGOrgMcpNewRoute;
-  MemberGOrgMcpIndexRoute: typeof MemberGOrgMcpIndexRoute;
+  MemberGOrgExplorerRouteRoute: typeof MemberGOrgExplorerRouteRouteWithChildren
+  MemberGOrgAppsRoute: typeof MemberGOrgAppsRoute
+  MemberGOrgFilesRoute: typeof MemberGOrgFilesRoute
+  MemberGOrgMembersRoute: typeof MemberGOrgMembersRoute
+  MemberGOrgRolesRoute: typeof MemberGOrgRolesRoute
+  MemberGOrgSearchRoute: typeof MemberGOrgSearchRoute
+  MemberGOrgSettingsRoute: typeof MemberGOrgSettingsRoute
+  MemberGOrgIndexRoute: typeof MemberGOrgIndexRoute
+  MemberGOrgDocsDocIdRoute: typeof MemberGOrgDocsDocIdRoute
+  MemberGOrgMcpServerIdRoute: typeof MemberGOrgMcpServerIdRoute
+  MemberGOrgMcpNewRoute: typeof MemberGOrgMcpNewRoute
+  MemberGOrgMcpIndexRoute: typeof MemberGOrgMcpIndexRoute
 }
 
 const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
@@ -688,26 +688,26 @@ const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
   MemberGOrgMcpServerIdRoute: MemberGOrgMcpServerIdRoute,
   MemberGOrgMcpNewRoute: MemberGOrgMcpNewRoute,
   MemberGOrgMcpIndexRoute: MemberGOrgMcpIndexRoute,
-};
+}
 
 const MemberGOrgRouteWithChildren = MemberGOrgRoute._addFileChildren(
   MemberGOrgRouteChildren,
-);
+)
 
 interface MemberRouteChildren {
-  MemberOrganizationsRoute: typeof MemberOrganizationsRoute;
-  MemberIndexRoute: typeof MemberIndexRoute;
-  MemberGOrgRoute: typeof MemberGOrgRouteWithChildren;
+  MemberOrganizationsRoute: typeof MemberOrganizationsRoute
+  MemberIndexRoute: typeof MemberIndexRoute
+  MemberGOrgRoute: typeof MemberGOrgRouteWithChildren
 }
 
 const MemberRouteChildren: MemberRouteChildren = {
   MemberOrganizationsRoute: MemberOrganizationsRoute,
   MemberIndexRoute: MemberIndexRoute,
   MemberGOrgRoute: MemberGOrgRouteWithChildren,
-};
+}
 
 const MemberRouteWithChildren =
-  MemberRoute._addFileChildren(MemberRouteChildren);
+  MemberRoute._addFileChildren(MemberRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   MemberRoute: MemberRouteWithChildren,
@@ -720,17 +720,17 @@ const rootRouteChildren: RootRouteChildren = {
   OauthClientMetadataDotjsonRoute: OauthClientMetadataDotjsonRoute,
   Relay7f3aSplatRoute: Relay7f3aSplatRoute,
   WsDocIdRoute: WsDocIdRoute,
-};
+}
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
-  ._addFileTypes<FileRouteTypes>();
+  ._addFileTypes<FileRouteTypes>()
 
-import type { getRouter } from "./router.tsx";
-import type { startInstance } from "./start.ts";
-declare module "@tanstack/react-start" {
+import type { getRouter } from './router.tsx'
+import type { startInstance } from './start.ts'
+declare module '@tanstack/react-start' {
   interface Register {
-    ssr: true;
-    router: Awaited<ReturnType<typeof getRouter>>;
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>;
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
   }
 }
