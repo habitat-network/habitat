@@ -42,6 +42,8 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 		Without(middleware.ValidateCSRFToken{})
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
+	rt.Post("/oauth/consent/credential", o.connectCredential)
+	rt.Get(credentialCallbackPath, o.credentialCallback)
 	rt.Post("/oauth/opensocial", o.opensocial)
 	if o.groupCreator != nil {
 		rt.Post("/oauth/create-group", o.createGroup)
@@ -156,7 +158,7 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	scopes := grantable.Granted
 	c := display(requester)
 	described, spaceTypes := scope.Describe(scopes)
-	return inertia.Render("login/consent", inertia.Props{
+	props := inertia.Props{
 		"request":     requestKey,
 		"scopes":      scopes,
 		"described":   described,
@@ -168,7 +170,11 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 		"logoUri":     c.logoURI(),
 		"tosUri":      c.tosURI(),
 		"policyUri":   c.policyURI(),
-	})
+	}
+	if failed, ok := r.Session().Value[credentialError](credentialErrorKey); ok {
+		props["credentialError"] = failed
+	}
+	return inertia.Render("login/consent", props)
 }
 
 // opensocialPage asks which member signs in for the group the request is

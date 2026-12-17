@@ -28,13 +28,42 @@ type fakeCredentials struct {
 	options     map[credentials.ProviderID]credentials.ConnectOption
 	optionErrs  map[credentials.ProviderID]error
 	unsupported map[credentials.ProviderID][]credentials.Action
+	// st records the connect calls and answers them; nil answers
+	// ErrNotSupported.
+	st *fakeConnectState
+}
+
+// fakeConnectState is what a fakeCredentials does with connect calls.
+type fakeConnectState struct {
+	// formErrs are returned by successive ConnectWithForm calls, a nil
+	// entry succeeding; calls past the end succeed.
+	formErrs    []error
+	startURL    string
+	completeErr error
+
+	forms      []credentials.ConnectInput
+	formValues []map[string]string
+	starts     []credentials.ConnectInput
+	redirects  []string
+	completes  []completeCall
+	added      []credentials.Connection
+}
+
+type completeCall struct {
+	caller syntax.DID
+	state  string
+	query  url.Values
 }
 
 func (f fakeCredentials) ListConnections(
 	_ context.Context, org, member syntax.DID,
 ) ([]credentials.Connection, error) {
 	var out []credentials.Connection
-	for _, c := range f.conns {
+	conns := slices.Clone(f.conns)
+	if f.st != nil {
+		conns = append(conns, f.st.added...)
+	}
+	for _, c := range conns {
 		if c.Org == org && c.Member == member {
 			out = append(out, c)
 		}
@@ -55,22 +84,47 @@ func (f fakeCredentials) Supports(provider credentials.ProviderID, action creden
 	return !slices.Contains(f.unsupported[provider], action)
 }
 
-func (fakeCredentials) ConnectWithForm(
-	context.Context, credentials.ConnectInput, map[string]string,
+func (f fakeCredentials) ConnectWithForm(
+	_ context.Context, in credentials.ConnectInput, values map[string]string,
 ) (credentials.Connection, error) {
-	return credentials.Connection{}, credentials.ErrNotSupported
+	if f.st == nil {
+		return credentials.Connection{}, credentials.ErrNotSupported
+	}
+	f.st.forms = append(f.st.forms, in)
+	f.st.formValues = append(f.st.formValues, values)
+	if n := len(f.st.forms) - 1; n < len(f.st.formErrs) && f.st.formErrs[n] != nil {
+		return credentials.Connection{}, f.st.formErrs[n]
+	}
+	c := conn(in.Org, "new"+in.Name, string(in.Provider))
+	c.Name = in.Name
+	f.st.added = append(f.st.added, c)
+	return c, nil
 }
 
-func (fakeCredentials) StartConnection(
-	context.Context, credentials.ConnectInput, string,
+func (f fakeCredentials) StartConnection(
+	_ context.Context, in credentials.ConnectInput, redirectURI string,
 ) (string, error) {
-	return "", credentials.ErrNotSupported
+	if f.st == nil {
+		return "", credentials.ErrNotSupported
+	}
+	f.st.starts = append(f.st.starts, in)
+	f.st.redirects = append(f.st.redirects, redirectURI)
+	return f.st.startURL, nil
 }
 
-func (fakeCredentials) CompleteConnection(
-	context.Context, syntax.DID, string, url.Values,
+func (f fakeCredentials) CompleteConnection(
+	_ context.Context, caller syntax.DID, state string, query url.Values,
 ) (credentials.Connection, error) {
-	return credentials.Connection{}, credentials.ErrNotSupported
+	if f.st == nil {
+		return credentials.Connection{}, credentials.ErrNotSupported
+	}
+	f.st.completes = append(f.st.completes, completeCall{caller, state, query})
+	if f.st.completeErr != nil {
+		return credentials.Connection{}, f.st.completeErr
+	}
+	c := conn(testGroup, "oauth1", "openai.com")
+	f.st.added = append(f.st.added, c)
+	return c, nil
 }
 
 func conn(org syntax.DID, id, provider string) credentials.Connection {

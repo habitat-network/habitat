@@ -1,0 +1,261 @@
+package oauthserver
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/credentials"
+)
+
+const (
+	connectScope = "credential:openai.com?action=proxy"
+	connectPath  = "/oauth/consent/credential"
+)
+
+var apiKeyOption = credentials.ConnectOption{
+	Kind:   credentials.ConnectForm,
+	Fields: []credentials.Field{{Name: "apiKey", Label: "API key", Secret: true}},
+}
+
+// newConnectConsent is a consent for an app asking for connectScope, from a
+// member who holds it and may manage credentials as manage says, of an org
+// that has not connected openai.com.
+func newConnectConsent(
+	t *testing.T, manage bool, st *fakeConnectState, option credentials.ConnectOption,
+) credentialConsent {
+	t.Helper()
+	creds := fakeCredentials{
+		options: map[credentials.ProviderID]credentials.ConnectOption{"openai.com": option},
+		st:      st,
+	}
+	return newCredentialConsent(
+		t, fakeGroups{held: []string{"atproto", connectScope}, manage: manage}, creds, connectScope,
+	)
+}
+
+// connect posts the connect form as pear-pages does.
+func (c credentialConsent) connect(
+	t *testing.T, b *testBrowser, fields map[string]any,
+) landing {
+	t.Helper()
+	body, err := json.Marshal(fields)
+	require.NoError(t, err)
+	req, err := http.NewRequest(
+		http.MethodPost,
+		b.abs(connectPath),
+		strings.NewReader(string(body)),
+	)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Inertia", "true")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	return b.do(req, false)
+}
+
+func (c credentialConsent) entries(t *testing.T) []credentialEntry {
+	t.Helper()
+	var entries []credentialEntry
+	c.b.visit(pagePath(consentPath, c.request)).prop(t, "credentials", &entries)
+	return entries
+}
+
+func TestCredentialConnectForm(t *testing.T) {
+	st := &fakeConnectState{}
+	c := newConnectConsent(t, true, st, apiKeyOption)
+	require.Equal(t, entryNeedsSetup, c.entries(t)[0].State)
+
+	res := c.connect(t, c.b, map[string]any{
+		"request": c.request, "provider": "openai.com",
+		"values": map[string]string{"apiKey": "sk-secret"},
+	})
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	require.Equal(t, pagePath(consentPath, c.request), res.header.Get("Location"))
+
+	require.Len(t, st.forms, 1)
+	require.Equal(t, credentials.ConnectInput{
+		Org: testGroup, Provider: "openai.com", Name: "openai.com", Actor: testCreator,
+	}, st.forms[0])
+	require.Equal(t, map[string]string{"apiKey": "sk-secret"}, st.formValues[0])
+
+	entries := c.entries(t)
+	require.Equal(t, entryReady, entries[0].State)
+	require.Equal(t, []string{"newopenai.com"}, ids(entries[0].Connections))
+}
+
+func TestCredentialConnectFormError(t *testing.T) {
+	st := &fakeConnectState{formErrs: []error{errors.New("api key is required sk-secret")}}
+	c := newConnectConsent(t, true, st, apiKeyOption)
+
+	res := c.connect(t, c.b, map[string]any{
+		"request": c.request, "provider": "openai.com",
+		"values": map[string]string{"apiKey": "sk-secret"},
+	})
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	require.NotContains(t, res.body, "sk-secret")
+
+	page := c.b.visit(res.header.Get("Location"))
+	var got struct{ Provider, Message string }
+	page.prop(t, "credentialError", &got)
+	require.Equal(t, "openai.com", got.Provider)
+	require.NotEmpty(t, got.Message)
+	for _, raw := range page.Props {
+		require.NotContains(t, string(raw), "sk-secret")
+	}
+	require.Equal(t, entryNeedsSetup, c.entries(t)[0].State)
+}
+
+func TestCredentialConnectRequiresManage(t *testing.T) {
+	st := &fakeConnectState{startURL: "https://idp.example/auth?state=s1"}
+	c := newConnectConsent(t, false, st, apiKeyOption)
+
+	res := c.connect(t, c.b, map[string]any{
+		"request": c.request, "provider": "openai.com",
+		"values": map[string]string{"apiKey": "sk-secret"},
+	})
+	require.Equal(t, http.StatusForbidden, res.status, res.body)
+	require.Empty(t, st.forms)
+	require.Empty(t, st.starts)
+
+	t.Run("a provider the app did not request", func(t *testing.T) {
+		m := newConnectConsent(t, true, &fakeConnectState{}, apiKeyOption)
+		res := m.connect(t, m.b, map[string]any{"request": m.request, "provider": "other.com"})
+		require.Equal(t, http.StatusForbidden, res.status, res.body)
+	})
+}
+
+func TestCredentialConnectRequiresConsentInProgress(t *testing.T) {
+	st := &fakeConnectState{}
+	c := newConnectConsent(t, true, st, apiKeyOption)
+	other := newTestBrowser(t, c.f.srv)
+
+	res := c.connect(t, other, map[string]any{
+		"request": c.request, "provider": "openai.com",
+		"values": map[string]string{"apiKey": "sk-secret"},
+	})
+	require.Equal(t, http.StatusBadRequest, res.status, res.body)
+	require.Empty(t, st.forms)
+}
+
+func TestCredentialConnectNameCollision(t *testing.T) {
+	st := &fakeConnectState{formErrs: []error{credentials.ErrNameTaken}}
+	c := newConnectConsent(t, true, st, apiKeyOption)
+
+	res := c.connect(t, c.b, map[string]any{
+		"request": c.request, "provider": "openai.com",
+		"values": map[string]string{"apiKey": "k"},
+	})
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	require.Len(t, st.forms, 2)
+	require.Equal(t, "openai.com", st.forms[0].Name)
+	require.Equal(t, "openai.com-2", st.forms[1].Name)
+
+	t.Run("gives up after -9", func(t *testing.T) {
+		taken := make([]error, 20)
+		for i := range taken {
+			taken[i] = credentials.ErrNameTaken
+		}
+		st := &fakeConnectState{formErrs: taken}
+		c := newConnectConsent(t, true, st, apiKeyOption)
+		res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+		require.Equal(t, http.StatusSeeOther, res.status, res.body)
+		require.Len(t, st.forms, 9)
+		require.Equal(t, "openai.com-9", st.forms[8].Name)
+		var got struct{ Provider, Message string }
+		c.b.visit(res.header.Get("Location")).prop(t, "credentialError", &got)
+		require.Equal(t, "openai.com", got.Provider)
+	})
+}
+
+var redirectOption = credentials.ConnectOption{
+	Kind: credentials.ConnectRedirect, Integration: "int1",
+}
+
+func TestCredentialConnectRedirectRoundTrip(t *testing.T) {
+	st := &fakeConnectState{startURL: "https://idp.example/auth?client_id=x&state=s1"}
+	c := newConnectConsent(t, true, st, redirectOption)
+
+	res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+	require.Equal(t, http.StatusConflict, res.status, res.body)
+	require.Equal(t, st.startURL, res.header.Get("X-Inertia-Location"))
+	require.Len(t, st.starts, 1)
+	require.Equal(t, credentials.ConnectInput{
+		Org: testGroup, Provider: "openai.com", Integration: "int1",
+		Name: "openai.com", Actor: testCreator,
+	}, st.starts[0])
+	require.Equal(t, "https://habitat.example/oauth/credential-callback", st.redirects[0])
+
+	back := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+	require.Equal(t, http.StatusSeeOther, back.status, back.body)
+	require.Equal(t, pagePath(consentPath, c.request), back.header.Get("Location"))
+	require.Len(t, st.completes, 1)
+	require.Equal(t, testCreator, st.completes[0].caller)
+	require.Equal(t, "s1", st.completes[0].state)
+	require.Equal(t, "abc", st.completes[0].query.Get("code"))
+	require.Equal(t, entryReady, c.entries(t)[0].State)
+
+	t.Run("a preset connects with no integration", func(t *testing.T) {
+		st := &fakeConnectState{startURL: "https://idp.example/auth?state=s2"}
+		c := newConnectConsent(t, true, st,
+			credentials.ConnectOption{Kind: credentials.ConnectRedirect, Preset: "openai.com"})
+		res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+		require.Equal(t, http.StatusConflict, res.status, res.body)
+		require.Empty(t, st.starts[0].Integration)
+	})
+
+	t.Run("the provider failing sends the member back with the error", func(t *testing.T) {
+		st := &fakeConnectState{
+			startURL: "https://idp.example/auth?state=s3", completeErr: errors.New("access denied"),
+		}
+		c := newConnectConsent(t, true, st, redirectOption)
+		c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+		back := c.b.step("/oauth/credential-callback?state=s3&error=access_denied")
+		require.Equal(t, http.StatusSeeOther, back.status, back.body)
+		var got struct{ Provider, Message string }
+		c.b.visit(back.header.Get("Location")).prop(t, "credentialError", &got)
+		require.Equal(t, "openai.com", got.Provider)
+	})
+}
+
+func TestCredentialCallbackFromOtherSession(t *testing.T) {
+	st := &fakeConnectState{startURL: "https://idp.example/auth?state=s1"}
+	c := newConnectConsent(t, true, st, redirectOption)
+	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+
+	other := newTestBrowser(t, c.f.srv)
+	res := other.step("/oauth/credential-callback?state=s1&code=abc")
+	require.Equal(t, http.StatusBadRequest, res.status, res.body)
+	require.Empty(t, st.completes)
+
+	unknown := c.b.step("/oauth/credential-callback?state=nope&code=abc")
+	require.Equal(t, http.StatusBadRequest, unknown.status, unknown.body)
+	require.Empty(t, st.completes)
+}
+
+func TestCredentialConnectCSRF(t *testing.T) {
+	st := &fakeConnectState{}
+	c := newConnectConsent(t, true, st, apiKeyOption)
+	req := c.b.newRequest(http.MethodPost, connectPath, url.Values{
+		"request": {c.request}, "provider": {"openai.com"},
+	})
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	require.Equal(t, http.StatusForbidden, c.b.do(req, false).status)
+	require.Empty(t, st.forms)
+}
+
+func TestCredentialCallbackAfterRequestExpired(t *testing.T) {
+	st := &fakeConnectState{startURL: "https://idp.example/auth?state=s1"}
+	c := newConnectConsent(t, true, st, redirectOption)
+	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+	require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+
+	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+	require.Equal(t, http.StatusBadRequest, res.status, res.body)
+	require.Contains(t, res.body, "This sign-in request expired.")
+	require.Len(t, st.completes, 1, "the connection is kept")
+}

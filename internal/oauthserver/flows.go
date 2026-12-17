@@ -43,6 +43,8 @@ func proofKey(requestKey string) string { return "proof:" + requestKey }
 func hintKey(requestKey string) string  { return "hint:" + requestKey }
 func bindKey(requestKey string) string  { return "bind:" + requestKey }
 
+func credentialStateKey(state string) string { return "cred:" + state }
+
 func putFlow[T any](ctx context.Context, kv keyval.Store, key, browser string, v T) error {
 	return kv.Put(ctx, key, flowRecord[T]{Browser: browser, Value: v}, flowTTL)
 }
@@ -137,4 +139,35 @@ func (f *flowStore) saveHint(ctx context.Context, requestKey, browser string, h 
 func (f *flowStore) hint(ctx context.Context, requestKey, browser string) signInHint {
 	h, _ := getFlow[signInHint](ctx, f.kv, hintKey(requestKey), browser)
 	return h
+}
+
+// credentialFlow is a credential connection a member started at a
+// provider during consent.
+type credentialFlow struct {
+	RequestKey string `json:"r"`
+	Provider   string `json:"p"`
+}
+
+// saveCredentialState remembers that the browser started a connection of
+// provider for requestKey, which the provider's redirect returns as state.
+func (f *flowStore) saveCredentialState(
+	ctx context.Context, browser, requestKey, state, provider string,
+) error {
+	if state == "" {
+		return errors.New("credential provider returned no state")
+	}
+	return putFlow(ctx, f.kv, credentialStateKey(state), browser,
+		credentialFlow{RequestKey: requestKey, Provider: provider})
+}
+
+// credentialState returns the request and provider of the connection state
+// names, if this browser started it.
+func (f *flowStore) credentialState(
+	ctx context.Context, browser, state string,
+) (requestKey, provider string, ok bool) {
+	if state == "" {
+		return "", "", false
+	}
+	c, ok := getFlow[credentialFlow](ctx, f.kv, credentialStateKey(state), browser)
+	return c.RequestKey, c.Provider, ok
 }
