@@ -106,6 +106,11 @@ func (s *Store) CreateSpace(
 			Delete(&deletedSpace{}).Error; err != nil {
 			return err
 		}
+		// Writes that came before the space was created here were held as
+		// a remote space's, with no space revision: give them one.
+		if err := s.sequenceWriters(tx, uri); err != nil {
+			return err
+		}
 		return s.dispatch.SpaceCreated.Emit(ctx, tx, spaceevents.SpaceCreated{Space: uri})
 	})
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
@@ -272,6 +277,60 @@ func (s *Store) advanceSpaceRev(
 		return "", "", fmt.Errorf("advance space rev: %w", err)
 	}
 	return sp.Rev, cur, nil
+}
+
+// sequenceWriters gives each writer in uri that has no space revision one,
+// oldest first, advancing the space's revision for each. Such a writer was
+// written while the space was held as one hosted elsewhere, which keeps no
+// space revision; listWriters must report one for every writer.
+func (s *Store) sequenceWriters(tx *gorm.DB, uri habitat_syntax.SpaceString) error {
+	var repos []syntax.DID
+	if err := tx.Model(&spaceRepo{}).
+		Scopes(habitat_syntax.InSpace(uri)).
+		Where("space_rev = ? OR space_rev IS NULL", "").
+		Order("updated_at ASC, repo ASC").
+		Pluck("repo", &repos).Error; err != nil {
+		return fmt.Errorf("list unsequenced writers: %w", err)
+	}
+	for _, repo := range repos {
+		_, spaceRev, err := s.advanceSpaceRev(tx, uri)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&spaceRepo{}).
+			Scopes(habitat_syntax.InSpace(uri)).Where("repo = ?", repo).
+			Update("space_rev", spaceRev).Error; err != nil {
+			return fmt.Errorf("sequence writer %s: %w", repo, err)
+		}
+	}
+	return nil
+}
+
+// SequenceWriters gives a space revision to every writer of a space hosted
+// here that has none: one written before its space was created here, before
+// [Store.CreateSpace] sequenced such writers. It is safe to run again.
+func (s *Store) SequenceWriters(ctx context.Context) error {
+	var rows []spaceRepo
+	if err := s.db.WithContext(ctx).Model(&spaceRepo{}).
+		Distinct("space_owner", "space_type", "space_skey").
+		Where("space_rev = ? OR space_rev IS NULL", "").
+		Where(`EXISTS (
+			SELECT 1 FROM spaces sp
+			WHERE sp.owner = space_repos.space_owner
+				AND sp.type = space_repos.space_type
+				AND sp.skey = space_repos.space_skey)`).
+		Find(&rows).Error; err != nil {
+		return fmt.Errorf("list spaces with unsequenced writers: %w", err)
+	}
+	for _, row := range rows {
+		uri := row.SpaceRef.URI()
+		if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			return s.sequenceWriters(tx, uri)
+		}); err != nil {
+			return fmt.Errorf("sequence writers of %s: %w", uri, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (err error) {
