@@ -1752,18 +1752,16 @@ export class Credentials extends Context.Service<
               }),
           ),
         );
-        const host = yield* identity
-          .resolve(authority)
-          .pipe(
-            Effect.mapError(
-              (e) =>
-                new CredentialError({
-                  space,
-                  reason: "Transport",
-                  message: e.message,
-                }),
-            ),
-          );
+        const host = yield* identity.resolve(authority).pipe(
+          Effect.mapError(
+            (e) =>
+              new CredentialError({
+                space,
+                reason: "Transport",
+                message: e.message,
+              }),
+          ),
+        );
         const token = yield* delegation.issue(space);
         const attestation = delegation.attestation
           ? yield* delegation.attestation(space, spaceHostAud(authority))
@@ -2138,19 +2136,17 @@ export class SpaceClient extends Context.Service<
         input: CallInput,
       ): Effect.Effect<Response, SpaceCallError> =>
         Effect.gen(function* () {
-          const resolved = yield* identity
-            .resolve(input.audience)
-            .pipe(
-              Effect.mapError(
-                (e) =>
-                  new XrpcError({
-                    method: input.method,
-                    status: 0,
-                    error: "IdentityError",
-                    message: e.message,
-                  }),
-              ),
-            );
+          const resolved = yield* identity.resolve(input.audience).pipe(
+            Effect.mapError(
+              (e) =>
+                new XrpcError({
+                  method: input.method,
+                  status: 0,
+                  error: "IdentityError",
+                  message: e.message,
+                }),
+            ),
+          );
           const credential = yield* credentials.get(input.space);
           const response = yield* Effect.tryPromise({
             try: async (signal) => {

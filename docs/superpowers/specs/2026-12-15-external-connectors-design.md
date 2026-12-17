@@ -207,6 +207,18 @@ credential:slack.com?action=proxy&action=verify
   connects one there (a provider sign-in or a key form) and returns to
   consent. With several connections, the member ticks which ones the
   connector gets; ticking all of them also covers connections added later.
+- **A connector declares the scopes it needs (decided 2026-12-17).** Pear
+  narrows the request to what the authorizing member can grant. If the
+  result is less than the connector needs to run, the connector does not
+  start: it tells the member what is missing and that someone who can grant
+  it has to authorize.
+- **A narrower session never replaces a working one.** If the group already
+  has a session that covers what its running connectors need, and a new
+  authorization grants less, the connector keeps the old session and shows
+  the same message.
+- **A scope without a named connection reaches every connection of the
+  provider,** including ones added later, unless the member unticks some at
+  consent. That is the accepted default for connectors.
 - **A credential the member cannot grant is left out, not refused.** Sign-in
   still succeeds. The connector reads the scope it was given and, if the
   credential is missing, shows "an admin needs to connect this" and sends an
@@ -233,9 +245,9 @@ run on the app's one org session, so:
 - Credential calls are checked against the member who last signed the org
   in. If that member loses the role or leaves, every connector's source
   calls fail until an admin signs the org in again. That matches the
-  earlier decision that a connector may break when its admin leaves, but it
-  now also happens when a non-admin re-signs the org in: their session
-  holds no credential scopes.
+  earlier decision that a connector may break when its admin leaves.
+- A member who cannot grant the credentials signing the org in does not
+  replace the session the connectors run on (the rule above).
 
 **Status (2026-12-17).** `claude/external-connectors-design` predates the
 scopes. It has `addConnection`, `startConnection`, `completeConnection`,
@@ -464,16 +476,6 @@ source's permissions correctly. Pause and removal are the remedy.
 2. Should the connector's group account session double as the credential
    consumer identity for webhook verification, which arrives with no user
    action and at high volume, or does `verifyWebhook` need its own limits?
-
-3. One org session carries the credential scopes of every first-party
-   connector, tied to whoever signed the org in last. Should hosted
-   connectors keep a session of their own per connector, authorized by the
-   admin who installed it, so a member re-signing the org in cannot cut
-   them off?
-4. A connector's scope without a named connection reaches every connection
-   of the provider, including later ones. An org with two Slack workspaces
-   connected gives a connector both unless the admin unticks one at consent.
-   Is that the default we want for connectors?
 
 ## Phasing
 

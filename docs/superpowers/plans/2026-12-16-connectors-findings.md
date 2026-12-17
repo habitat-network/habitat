@@ -461,8 +461,10 @@ section now follows the scopes design and lists the steps to move over.
     test provider needs one.
 78. **Hosted connectors share the app's org session.** Credential checks
     follow whoever signed the org in last. A non-admin re-signing the org in
-    leaves every connector without its credential until an admin does it
-    again. Open question 3 in the design.
+    would leave every connector without its credential. Decided: a
+    connector declares the scopes it needs, tells the member when the
+    narrowed grant falls short, and the app never replaces a working
+    session with a narrower one.
 79. **Integrations are outside consent.** Slack needs the org's own app
     saved first; the scopes design has no method for that, so the branch's
     `putIntegration` stays, gated on `manage`.
