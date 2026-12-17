@@ -135,10 +135,20 @@ func (s *Store) DeleteCredentialRolePolicy(
 }
 
 // ListCredentialRolePolicies returns each stored policy's permissions by role
-// ID, including those of roles that no longer exist.
+// ID. A policy left behind by a role that no longer exists grants nothing, so
+// it is left out.
 func (s *Store) ListCredentialRolePolicies(
 	ctx context.Context, group syntax.DID,
 ) (map[string][]string, error) {
+	roleCollection := syntax.NSID(RoleCollection)
+	roles, err := s.spaces.ListRecords(ctx, MembersSpace(group), group, &roleCollection)
+	if err != nil {
+		return nil, fmt.Errorf("list roles: %w", err)
+	}
+	exists := make(map[string]bool, len(roles))
+	for _, role := range roles {
+		exists[role.Rkey.String()] = true
+	}
 	collection := CredentialRolePolicyCollection
 	records, err := s.spaces.ListRecords(ctx, MembersSpace(group), group, &collection)
 	if err != nil {
@@ -146,6 +156,9 @@ func (s *Store) ListCredentialRolePolicies(
 	}
 	policies := make(map[string][]string, len(records))
 	for _, record := range records {
+		if !exists[record.Rkey.String()] {
+			continue
+		}
 		var policy habitat_api.NetworkHabitatCredentialRolePolicy
 		if err := decodeRecord(record.Value, collection.String(), &policy); err != nil {
 			return nil, err

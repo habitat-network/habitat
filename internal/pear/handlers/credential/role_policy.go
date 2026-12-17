@@ -33,7 +33,12 @@ func PutRolePolicy(s *services.Services, w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var input habitat.NetworkHabitatCredentialPutRolePolicyInput
+	// Permissions is a pointer so that a body without it is refused rather
+	// than read as an empty policy, which would revoke every credential.
+	var input struct {
+		habitat.NetworkHabitatCredentialPutRolePolicyInput
+		Permissions *[]string `json:"permissions"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
@@ -42,10 +47,11 @@ func PutRolePolicy(s *services.Services, w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if input.Role == "" {
+	if input.Role == "" || input.Permissions == nil {
 		httpx.WriteInvalidRequest(ctx, w, "missing required fields", nil)
 		return
 	}
+	permissions := *input.Permissions
 	if !handlers.RequireGroupMethod(
 		w, r, caller, org, "network.habitat.credential.putRolePolicy",
 	) {
@@ -53,15 +59,15 @@ func PutRolePolicy(s *services.Services, w http.ResponseWriter, r *http.Request)
 	}
 
 	// Not a store concern: only the handler has the registry at hand.
-	if err := checkProviders(s.Credentials, org, input.Permissions); err != nil {
+	if err := checkProviders(s.Credentials, org, permissions); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, err.Error(), nil)
 		return
 	}
 
-	err := s.Groups.PutCredentialRolePolicy(ctx, org, input.Role, input.Permissions)
+	err := s.Groups.PutCredentialRolePolicy(ctx, org, input.Role, permissions)
 	switch {
 	case errors.Is(err, atgrp.ErrRoleNotFound):
-		httpx.WriteError(ctx, w, "NotFound", "role not found", http.StatusNotFound)
+		httpx.WriteError(ctx, w, "NotFound", "role not found", http.StatusBadRequest)
 	case errors.Is(err, atgrp.ErrNotCredentialPermission), errors.Is(err, atgrp.ErrInvalidRecord):
 		httpx.WriteInvalidRequest(ctx, w, err.Error(), nil)
 	case err != nil:
@@ -70,7 +76,8 @@ func PutRolePolicy(s *services.Services, w http.ResponseWriter, r *http.Request)
 }
 
 // checkProviders refuses a credential permission whose provider is neither *
-// nor a requestable registered provider. Entries that are not credential:
+// nor a provider apps may request: one that is not registered, or one, such
+// as mcp, that is registered but never granted to apps. Entries that are not credential:
 // permissions are left for the store to refuse.
 func checkProviders(creds *credentials.Store, org syntax.DID, permissions []string) error {
 	for _, raw := range permissions {
@@ -84,14 +91,19 @@ func checkProviders(creds *credentials.Store, org syntax.DID, permissions []stri
 				continue
 			}
 			if !creds.Requestable(credentials.ProviderID(c.Provider)) {
-				return fmt.Errorf("credential provider %q is not registered", c.Provider)
+				return fmt.Errorf("credential provider %q cannot be granted to apps", c.Provider)
 			}
 		}
 	}
 	return nil
 }
 
-// DeleteRolePolicy implements network.habitat.credential.deleteRolePolicy.
+// DeleteRolePolicy implements network.habitat.credential.deleteRolePolicy. A
+// role with no policy, or no role at all, is not an error.
+//
+// Deleting the admin role's policy is not durable: a later builtin-methods
+// migration (atgrp's GrantBuiltinMethods) seeds it again when none is stored.
+// Putting an empty permissions list opts the admin role out for good.
 func DeleteRolePolicy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, _, ok := handlers.GroupHostCaller(s, w, r)

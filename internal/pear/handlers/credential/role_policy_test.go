@@ -1,6 +1,7 @@
 package credential_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -71,7 +72,10 @@ func TestRolePolicyPutRejectsUnknownProvider(t *testing.T) {
 	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
 
 	require.Equal(t, http.StatusBadRequest, put(t, ts, org, "member", "credential:nosuch.example"))
-	require.Equal(t, http.StatusBadRequest, put(t, ts, org, "member", "credential:mcp"))
+	// mcp is registered, but only Habitat's own MCP gateway uses it.
+	status, got := putRaw(t, ts, `{"org":"`+org+`","role":"member","permissions":["credential:mcp"]}`)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, `credential provider "mcp" cannot be granted to apps`, got.Message)
 	require.Equal(t, http.StatusOK, put(t, ts, org, "member", "credential:*"))
 	require.Equal(t, http.StatusOK, put(t, ts, org, "member", "credential:openai.com"))
 }
@@ -87,11 +91,58 @@ func TestRolePolicyPutRejectsNonCredentialScope(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, put(t, ts, org, "member", string(make([]byte, 2001))))
 }
 
+// putRaw posts body to putRolePolicy and returns the status and the XRPC
+// error it answered with, if any.
+func putRaw(t *testing.T, ts *handlers_testutil.TestServer, body string) (int, xrpcError) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	ts.Handler(credhandler.PutRolePolicy)(
+		rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)),
+	)
+	var out xrpcError
+	if rec.Code != http.StatusOK {
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out), rec.Body.String())
+	}
+	return rec.Code, out
+}
+
+type xrpcError struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
 func TestRolePolicyPutUnknownRole(t *testing.T) {
 	ts := handlers_testutil.NewServiceAuthServer(t, admin)
 	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
 
-	require.Equal(t, http.StatusNotFound, put(t, ts, org, "nosuchrole", "credential:*"))
+	status, got := putRaw(t, ts,
+		`{"org":"`+org+`","role":"nosuchrole","permissions":["credential:*"]}`)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, "NotFound", got.Error)
+}
+
+func TestRolePolicyPutRequiresPermissions(t *testing.T) {
+	ts := handlers_testutil.NewServiceAuthServer(t, admin)
+	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
+	require.Equal(t, http.StatusOK, put(t, ts, org, "member", "credential:*"))
+
+	for _, body := range []string{
+		`{"org":"` + org + `","role":"member"}`,
+		`{"org":"` + org + `","role":"member","permissions":null}`,
+	} {
+		status, got := putRaw(t, ts, body)
+		require.Equal(t, http.StatusBadRequest, status, body)
+		require.Equal(t, "InvalidRequest", got.Error, body)
+	}
+	out, _ := list(t, ts, org)
+	for _, p := range out.Policies {
+		if p.Role == "member" {
+			require.Equal(t, []string{"credential:*"}, p.Permissions, "left as it was")
+		}
+	}
+
+	status, _ := putRaw(t, ts, `{"org":"`+org+`","role":"member","permissions":[]}`)
+	require.Equal(t, http.StatusOK, status, "an empty list is a policy")
 }
 
 func TestRolePolicyDelete(t *testing.T) {

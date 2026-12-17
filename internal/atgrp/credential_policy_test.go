@@ -150,6 +150,10 @@ func TestCredentialPolicyOrphanGrantsNothing(t *testing.T) {
 	require.NoError(t, err)
 
 	require.False(t, allowsCredential(t, s, member, "adp.com", "c1", scope.CredentialProxy))
+	policies, err := s.ListCredentialRolePolicies(ctx, testGroup)
+	require.NoError(t, err)
+	require.NotContains(t, policies, "ghost")
+	require.Contains(t, policies, AdminRole)
 }
 
 func TestCredentialPolicyAuthorizeGroupScopes(t *testing.T) {
