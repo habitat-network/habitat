@@ -830,6 +830,7 @@ func (o *OAuthServer) VerifyToken(ctx context.Context, token string) (authn.Call
 			Group:      cred.Subject,
 			Authorizer: cred.Authorizer,
 			Scopes:     scope.Granted(cred.Scopes, cred.Subject),
+			ClientID:   cred.ClientID,
 		}, nil
 	}
 	return authn.Account{
@@ -880,6 +881,7 @@ func (o *OAuthServer) ValidateRaw(
 		ExpiresAt:  session.GetExpiresAt(fosite.AccessToken),
 		Scopes:     []string(ar.GetGrantedScopes()),
 		Authorizer: syntax.DID(authorizer),
+		ClientID:   ar.GetClient().GetID(),
 	}
 
 	return credInfo, true, nil

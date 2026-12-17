@@ -17,47 +17,48 @@ import (
 )
 
 var (
-	fDebug                 = "debug"
-	fDomain                = "domain"
-	fDB                    = "db"
-	fPort                  = "port"
-	fPdsCredEncryptKey     = "pds_cred_encrypt_key"
-	fCredentialKeyset      = "credential_keyset"
-	fSpaceSigningKey       = "space_signing_key"
-	fOauthServerSecret     = "oauth_server_secret"
-	fOauthClientSecret     = "oauth_client_secret"
-	fHiveDomain            = "hive_domain"
-	fGoogleClientID        = "google_client_id"
-	fGoogleClientSecret    = "google_client_secret"
-	fPdsOauthClientUri     = "pds_oauth_client_uri"
-	fUiDevProxy            = "ui_dev_proxy"
-	fUiPublicDir           = "ui_public_dir"
-	fTrustedProxies        = "trusted_proxies"
-	fPlcURL                = "plc_url"
-	fAllowPrivateNets      = "allow_private_networks"
-	fBuiltinApps           = "builtin_app"
-	fBlobBucket            = "blob_bucket"
-	fMeilisearchURL        = "meilisearch_url"
-	fMeilisearchAPIKey     = "meilisearch_api_key"
-	fSearchIndex           = "search_index"
-	fEmbedderURL           = "embedder_url"
-	fEmbedderAPIKey        = "embedder_api_key"
-	fEmbedderModel         = "embedder_model"
-	fEmbedderDimensions    = "embedder_dimensions"
-	fSemanticRatio         = "search_semantic_ratio"
-	fSearchMinScore        = "search_min_score"
-	fMCPTextOverrides      = "mcp_text_overrides"
-	fLoginHintCookieDomain = "login_hint_cookie_domain"
-	fMCPGoogleID           = "mcp_google_client_id"
-	fMCPGoogleSecret       = "mcp_google_client_secret"
-	fMCPSlackID            = "mcp_slack_client_id"
-	fMCPSlackSecret        = "mcp_slack_client_secret"
-	fDecisionsURL          = "decisions_url"
-	fDecisionsAPIKey       = "decisions_api_key"
-	fDecisionsModel        = "decisions_model"
-	fRerankURL             = "rerank_url"
-	fRerankAPIKey          = "rerank_api_key"
-	fRerankModel           = "rerank_model"
+	fDebug                   = "debug"
+	fDomain                  = "domain"
+	fDB                      = "db"
+	fPort                    = "port"
+	fPdsCredEncryptKey       = "pds_cred_encrypt_key"
+	fCredentialKeyset        = "credential_keyset"
+	fSpaceSigningKey         = "space_signing_key"
+	fOauthServerSecret       = "oauth_server_secret"
+	fOauthClientSecret       = "oauth_client_secret"
+	fHiveDomain              = "hive_domain"
+	fGoogleClientID          = "google_client_id"
+	fGoogleClientSecret      = "google_client_secret"
+	fPdsOauthClientUri       = "pds_oauth_client_uri"
+	fUiDevProxy              = "ui_dev_proxy"
+	fUiPublicDir             = "ui_public_dir"
+	fTrustedProxies          = "trusted_proxies"
+	fPlcURL                  = "plc_url"
+	fAllowPrivateNets        = "allow_private_networks"
+	fCredentialTestProviders = "credential_test_providers"
+	fBuiltinApps             = "builtin_app"
+	fBlobBucket              = "blob_bucket"
+	fMeilisearchURL          = "meilisearch_url"
+	fMeilisearchAPIKey       = "meilisearch_api_key"
+	fSearchIndex             = "search_index"
+	fEmbedderURL             = "embedder_url"
+	fEmbedderAPIKey          = "embedder_api_key"
+	fEmbedderModel           = "embedder_model"
+	fEmbedderDimensions      = "embedder_dimensions"
+	fSemanticRatio           = "search_semantic_ratio"
+	fSearchMinScore          = "search_min_score"
+	fMCPTextOverrides        = "mcp_text_overrides"
+	fLoginHintCookieDomain   = "login_hint_cookie_domain"
+	fMCPGoogleID             = "mcp_google_client_id"
+	fMCPGoogleSecret         = "mcp_google_client_secret"
+	fMCPSlackID              = "mcp_slack_client_id"
+	fMCPSlackSecret          = "mcp_slack_client_secret"
+	fDecisionsURL            = "decisions_url"
+	fDecisionsAPIKey         = "decisions_api_key"
+	fDecisionsModel          = "decisions_model"
+	fRerankURL               = "rerank_url"
+	fRerankAPIKey            = "rerank_api_key"
+	fRerankModel             = "rerank_model"
 )
 
 func getFlags() []cli.Flag {
@@ -136,8 +137,13 @@ func getFlags() []cli.Flag {
 		},
 		&cli.BoolFlag{
 			Name:    fAllowPrivateNets,
-			Usage:   "Let pear reach loopback and private-network addresses (and syncer notification endpoints over http) on outbound calls to hosts that callers and org admins choose: notification endpoints, MCP servers, LLM connections, the authorities of spaces hosted elsewhere, and the PDSes and services pear forwards XRPC calls to. Pear refuses these by default. For test beds and local development",
+			Usage:   "Let pear reach loopback and private-network addresses (and syncer notification endpoints over http) on outbound calls to hosts that callers and org admins choose: notification endpoints, MCP servers, LLM connections, the sources apps reach through the credential store, the authorities of spaces hosted elsewhere, and the PDSes and services pear forwards XRPC calls to. Pear refuses these by default. For test beds and local development",
 			Sources: getSources(fAllowPrivateNets),
+		},
+		&cli.BoolFlag{
+			Name:    fCredentialTestProviders,
+			Usage:   "Register the credential store's test-only providers (fakechat, for the connector SDK's fake chat source). For test beds",
+			Sources: getSources(fCredentialTestProviders),
 		},
 		&cli.StringFlag{
 			Name:    fUiDevProxy,
@@ -329,25 +335,26 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 	}
 	domain := cmd.String(fDomain)
 	return services.Config{
-		Debug:                 cmd.Bool(fDebug),
-		Port:                  cmd.String(fPort),
-		Domain:                domain,
-		HiveDomain:            cmp.Or(cmd.String(fHiveDomain), domain),
-		ClientURI:             "https://" + cmp.Or(cmd.String(fPdsOauthClientUri), domain),
-		DB:                    cmd.String(fDB),
-		PLCURL:                cmd.String(fPlcURL),
-		BlobBucket:            cmd.String(fBlobBucket),
-		AllowPrivateNets:      cmd.Bool(fAllowPrivateNets),
-		BuiltinApps:           cmd.StringSlice(fBuiltinApps),
-		UIDevProxy:            cmd.String(fUiDevProxy),
-		UIPublicDir:           cmd.String(fUiPublicDir),
-		TrustedProxies:        proxies,
-		LoginHintCookieDomain: cmd.String(fLoginHintCookieDomain),
-		HostKey:               hostKey,
-		OAuthServerSecret:     oauthServerSecret,
-		OAuthClientSecret:     cmd.String(fOauthClientSecret),
-		CredentialKey:         credentialKey,
-		CredentialSealer:      credentialSealer,
+		Debug:                   cmd.Bool(fDebug),
+		Port:                    cmd.String(fPort),
+		Domain:                  domain,
+		HiveDomain:              cmp.Or(cmd.String(fHiveDomain), domain),
+		ClientURI:               "https://" + cmp.Or(cmd.String(fPdsOauthClientUri), domain),
+		DB:                      cmd.String(fDB),
+		PLCURL:                  cmd.String(fPlcURL),
+		BlobBucket:              cmd.String(fBlobBucket),
+		AllowPrivateNets:        cmd.Bool(fAllowPrivateNets),
+		CredentialTestProviders: cmd.Bool(fCredentialTestProviders),
+		BuiltinApps:             cmd.StringSlice(fBuiltinApps),
+		UIDevProxy:              cmd.String(fUiDevProxy),
+		UIPublicDir:             cmd.String(fUiPublicDir),
+		TrustedProxies:          proxies,
+		LoginHintCookieDomain:   cmd.String(fLoginHintCookieDomain),
+		HostKey:                 hostKey,
+		OAuthServerSecret:       oauthServerSecret,
+		OAuthClientSecret:       cmd.String(fOauthClientSecret),
+		CredentialKey:           credentialKey,
+		CredentialSealer:        credentialSealer,
 		Google: services.OAuthApp{
 			ClientID: cmd.String(fGoogleClientID),
 			Secret:   cmd.String(fGoogleClientSecret),

@@ -24,6 +24,8 @@ import (
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
+	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
@@ -106,6 +108,9 @@ type TestServer struct {
 	// searchIndexing indexes the server's writes into SearchIndex from jobs,
 	// as pear does. See WithSearchIndexing.
 	searchIndexing bool
+	// credentialClient sends apps' requests through the credential store.
+	// See WithCredentialClient.
+	credentialClient *http.Client
 	// queue works the jobs of the default SpaceStore's events; nil when a
 	// SpaceStore was given.
 	queue *jobs.Queue
@@ -132,6 +137,13 @@ func WithVerifier(method authn.ValidatorMethod, verifier authn.Verifier) utils.O
 		}
 		o.verifiers[method] = verifier
 	}
+}
+
+// WithCredentialClient sends the requests apps make through the credential
+// store with c, so tests can point a provider's host at an httptest server.
+// The default store refuses private hosts, as pear does.
+func WithCredentialClient(c *http.Client) utils.Opt[TestServer] {
+	return func(o *TestServer) { o.credentialClient = c }
 }
 
 func WithHostKey(key atcrypto.PrivateKeyExportable) utils.Opt[TestServer] {
@@ -318,11 +330,16 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	credentialRegistry, err := credentials.NewRegistry(
 		mcp.New(), openai.New(), anthropic.New(), google.New(), ollama.New(),
+		genericapikey.New(), fakechat.New(),
 	)
 	require.NoError(t, err)
+	credentialOpts := []credentials.Option{credentials.WithMembership(groups)}
+	if ts.credentialClient != nil {
+		credentialOpts = append(credentialOpts,
+			credentials.WithHTTPClients(ts.credentialClient, ts.credentialClient))
+	}
 	creds, err := credentials.NewStore(
-		ts.DB, encrypt.TestSealer(t), encKV, credentialRegistry,
-		credentials.WithMembership(groups),
+		ts.DB, encrypt.TestSealer(t), encKV, credentialRegistry, credentialOpts...,
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, creds.Close()) })

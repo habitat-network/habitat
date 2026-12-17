@@ -1,0 +1,26 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.reference.message",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A message mirrored from the reference chat source, shaped as the source's API returns it. The record key is the source's message id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["id", "channelId", "authorId", "text", "ts"],
+        "properties": {
+          "id": { "type": "string" },
+          "channelId": { "type": "string" },
+          "authorId": {
+            "type": "string",
+            "description": "The author's source user id. The connector's identity space maps it to a member."
+          },
+          "text": { "type": "string" },
+          "ts": { "type": "string" },
+          "editedTs": { "type": "string" }
+        }
+      }
+    }
+  }
+}

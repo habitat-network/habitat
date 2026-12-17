@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "permission-set",
-      "description": "For a group's session in the Habitat app: call Habitat's methods as the group, and create, write and manage the group's docs, comments, files and deployed apps.",
+      "description": "For a group's session in the Habitat app: call Habitat's methods as the group, and create, write and manage the group's docs, comments, files deployed apps, and the spaces its connectors mirror from other sources.",
       "title": "Habitat group",
       "detail": "Manage the group's docs, comments, files, deployed apps and AI tools.",
       "permissions": [
@@ -14,6 +14,8 @@
           "aud": "*",
           "lxm": [
             "network.habitat.actor.getProfiles",
+            "network.habitat.credential.proxy",
+            "network.habitat.credential.verifyWebhook",
             "network.habitat.listConnectedApps",
             "network.habitat.mcp.addServer",
             "network.habitat.mcp.debug",
@@ -69,6 +71,24 @@
           "spaceType": "network.habitat.apps",
           "authority": "*",
           "collection": ["network.habitat.apps.app"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.reference.channel",
+          "authority": "*",
+          "collection": ["network.habitat.connector.reference.message"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.reference.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.reference.identity"],
           "action": ["create", "update", "delete"],
           "manage": ["create", "update", "delete"]
         }

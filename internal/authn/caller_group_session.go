@@ -27,6 +27,9 @@ type GroupSession struct {
 	// Scopes are the operations the token grants, the ceiling set from
 	// Authorizer's roles when it was issued.
 	Scopes scope.Set
+	// ClientID is the OAuth client (the app) the session was issued to. It
+	// names the app as a consumer of the group's credentials.
+	ClientID string
 
 	access *Access
 }

@@ -8,6 +8,8 @@ export * as apps from "./habitat/apps.js";
 export * as authGroup from "./habitat/authGroup.js";
 export * as authMember from "./habitat/authMember.js";
 export * as brain from "./habitat/brain.js";
+export * as connector from "./habitat/connector.js";
+export * as credential from "./habitat/credential.js";
 export * as docs from "./habitat/docs.js";
 export * as drop from "./habitat/drop.js";
 export * as emaildomain from "./habitat/emaildomain.js";

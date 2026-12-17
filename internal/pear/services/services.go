@@ -28,6 +28,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
@@ -519,11 +520,20 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	}
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
-	// public hosts, except for pear's own consumers, which use outbound.
-	credentialRegistry, err := credentials.NewRegistry(
+	// public hosts, except for pear's own consumers, which use outbound;
+	// with AllowPrivateNets, apps' requests may reach private hosts too.
+	providers := []credentials.Provider{
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), google.New(), ollama.New(),
-	)
+	}
+	if cfg.CredentialTestProviders {
+		providers = append(providers, fakechat.New())
+	}
+	external := httpx.NewPublicClient()
+	if cfg.AllowPrivateNets {
+		external = outbound
+	}
+	credentialRegistry, err := credentials.NewRegistry(providers...)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential providers: %w", err)
 	}
@@ -533,7 +543,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		secretKV,
 		credentialRegistry,
 		credentials.WithMembership(s.Groups),
-		credentials.WithHTTPClients(httpx.NewPublicClient(), outbound),
+		credentials.WithHTTPClients(external, outbound),
 		credentials.WithPresetSecrets(presetApps),
 	)
 	if err != nil {

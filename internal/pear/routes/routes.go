@@ -13,6 +13,7 @@ import (
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/handlers/actor"
 	"github.com/habitat-network/habitat/internal/pear/handlers/atgrp"
+	"github.com/habitat-network/habitat/internal/pear/handlers/credential"
 	"github.com/habitat-network/habitat/internal/pear/handlers/llm"
 	"github.com/habitat-network/habitat/internal/pear/handlers/mcp"
 	"github.com/habitat-network/habitat/internal/pear/handlers/org"
@@ -150,6 +151,11 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle(mcpgateway.OAuthCallbackPath, mcp.OAuthCallback).Methods(http.MethodGet)
 
 	// LLM connections
+	handle("/xrpc/network.habitat.credential.addConnection", credential.AddConnection)
+	handle("/xrpc/network.habitat.credential.listConnections", credential.ListConnections).Methods(http.MethodGet)
+	handle("/xrpc/network.habitat.credential.grant", credential.Grant)
+	handle("/xrpc/network.habitat.credential.proxy", credential.Proxy)
+	handle("/xrpc/network.habitat.credential.verifyWebhook", credential.VerifyWebhook)
 	handle("/xrpc/network.habitat.llm.addConnection", llm.AddConnection)
 	handle("/xrpc/network.habitat.llm.updateConnection", llm.UpdateConnection)
 	handle("/xrpc/network.habitat.llm.removeConnection", llm.RemoveConnection)

@@ -31,6 +31,9 @@ type Config struct {
 	// AllowPrivateNets lets calls to caller- and admin-chosen hosts reach
 	// private addresses, for test beds and local development.
 	AllowPrivateNets bool
+	// CredentialTestProviders registers the credential store's test-only
+	// providers (fakechat), for test beds.
+	CredentialTestProviders bool
 	// BuiltinApps are the OAuth clients allowed the JWT bearer grant.
 	BuiltinApps []string
 	// UIDevProxy, when set, proxies /ui/ to a dev server instead of serving
