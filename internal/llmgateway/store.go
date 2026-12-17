@@ -319,24 +319,63 @@ func (s *Store) connectCredential(
 		[]credentials.Action{credentials.ActionProxy}, actor,
 	)
 	if err != nil {
-		s.deleteCredential(ctx, org, conn.ID, actor)
+		s.dropCredential(ctx, org, conn.ID, actor)
 		return "", fmt.Errorf("grant llm connection api key: %w", err)
 	}
 	return conn.ID, nil
 }
 
-// deleteCredential deletes a credential connection that nothing references,
-// ignoring one that is already gone.
+// deleteCredential deletes a credential connection, ignoring one that is
+// already gone.
 func (s *Store) deleteCredential(
 	ctx context.Context,
 	org syntax.DID,
 	id credentials.ConnectionID,
 	actor syntax.DID,
-) {
-	if err := s.creds.DeleteConnection(ctx, org, id, actor); err != nil &&
-		!errors.Is(err, credentials.ErrNotFound) {
-		slog.ErrorContext(ctx, "delete llm connection credential", "err", err, "connection", id)
+) error {
+	err := s.creds.DeleteConnection(ctx, org, id, actor)
+	if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+		return fmt.Errorf("delete llm connection credential: %w", err)
 	}
+	return nil
+}
+
+// dropCredential is deleteCredential for cleanup after another failure: it
+// logs the error rather than hiding the one being returned.
+func (s *Store) dropCredential(
+	ctx context.Context,
+	org syntax.DID,
+	id credentials.ConnectionID,
+	actor syntax.DID,
+) {
+	if err := s.deleteCredential(ctx, org, id, actor); err != nil {
+		slog.ErrorContext(ctx, "clean up llm connection credential", "err", err, "connection", id)
+	}
+}
+
+// deleteOrphanCredentials deletes org's own credential connections named for
+// the connection name. Call it only when no connection row of that name
+// references one: a failed Add or Update can leave one behind, which would
+// otherwise make every retry fail with [ErrNameTaken].
+func (s *Store) deleteOrphanCredentials(
+	ctx context.Context,
+	org syntax.DID,
+	name ConnectionID,
+	actor syntax.DID,
+) error {
+	conns, err := s.creds.ListConnections(ctx, org, "")
+	if err != nil {
+		return fmt.Errorf("list llm connection credentials: %w", err)
+	}
+	for _, c := range conns {
+		if c.Name != credentialName(name) || c.Member != "" {
+			continue
+		}
+		if err := s.deleteCredential(ctx, org, c.ID, actor); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Add adds a connection to org, storing its API key, if any.
@@ -356,8 +395,19 @@ func (s *Store) Add(ctx context.Context, org syntax.DID, c NewConnection) (*Conn
 	if err := validateAPIKey(c.Provider, c.APIKey); err != nil {
 		return nil, err
 	}
+	name := ConnectionID(c.Name)
+	if _, err := getRow(s.db.WithContext(ctx), org, name); err == nil {
+		return nil, ErrNameTaken
+	} else if !errors.Is(err, ErrConnectionNotFound) {
+		return nil, err
+	}
+	// No row is named for it, so a credential of that name is left over from
+	// an Add that failed.
+	if err := s.deleteOrphanCredentials(ctx, org, name, c.Actor); err != nil {
+		return nil, err
+	}
 	credID, err := s.connectCredential(
-		ctx, org, ConnectionID(c.Name), c.Provider, c.BaseURL, c.APIKey, "", c.Actor,
+		ctx, org, name, c.Provider, c.BaseURL, c.APIKey, "", c.Actor,
 	)
 	if err != nil {
 		return nil, err
@@ -373,7 +423,7 @@ func (s *Store) Add(ctx context.Context, org syntax.DID, c NewConnection) (*Conn
 	}
 	err = s.db.WithContext(ctx).Create(row).Error
 	if err != nil {
-		s.deleteCredential(ctx, org, credID, c.Actor)
+		s.dropCredential(ctx, org, credID, c.Actor)
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, ErrNameTaken
 		}
@@ -449,17 +499,27 @@ func (s *Store) Update(
 			apiKey = *update.APIKey
 		}
 		if row.CredentialID != "" {
-			s.deleteCredential(ctx, org, row.CredentialID, update.Actor)
+			if err := s.deleteCredential(ctx, org, row.CredentialID, update.Actor); err != nil {
+				return nil, err
+			}
 			row.CredentialID = ""
+		}
+		// The row names no credential now; one of its name is left over from
+		// an update that failed after creating it.
+		if err := s.deleteOrphanCredentials(ctx, org, id, update.Actor); err != nil {
+			return nil, err
 		}
 		credID, err := s.connectCredential(
 			ctx, org, id, row.Provider, baseURL, apiKey, "", update.Actor,
 		)
 		if err != nil {
 			// The old credential is gone: don't leave the row naming it.
-			_ = db.Model(&connectionRow{}).
+			clearErr := db.Model(&connectionRow{}).
 				Where("org_did = ? AND name = ?", org, id).
 				Update("credential_id", "").Error
+			if clearErr != nil {
+				err = errors.Join(err, fmt.Errorf("clear llm connection credential: %w", clearErr))
+			}
 			return nil, err
 		}
 		row.CredentialID = credID
@@ -491,9 +551,8 @@ func (s *Store) Remove(
 		return err
 	}
 	if row.CredentialID != "" {
-		err := s.creds.DeleteConnection(ctx, org, row.CredentialID, actor)
-		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
-			return fmt.Errorf("delete llm connection credential: %w", err)
+		if err := s.deleteCredential(ctx, org, row.CredentialID, actor); err != nil {
+			return err
 		}
 	}
 	res := s.db.WithContext(ctx).

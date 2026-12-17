@@ -4,8 +4,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/habitat-network/habitat/internal/llmgateway"
 	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/llmgateway"
 )
 
 func TestNewModelFactoryBuildsEachProvider(t *testing.T) {

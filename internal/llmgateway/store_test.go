@@ -554,3 +554,89 @@ func TestStoreUpdateBaseURLNeedsNewAPIKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, moved, conn.BaseURL)
 }
+
+// A credential left behind by a failed Add must not make every retry fail
+// with ErrNameTaken. Other orgs' credentials and members' are left alone.
+func TestStoreAddReplacesOrphanedCredential(t *testing.T) {
+	org := syntax.DID("did:web:a.example.com")
+	other := syntax.DID("did:web:b.example.com")
+	s, _ := newStore(t)
+	orphan := func(o, m syntax.DID) credentials.ConnectionID {
+		t.Helper()
+		c, err := s.creds.ConnectWithForm(t.Context(), credentials.ConnectInput{
+			Org: o, Member: m, Provider: openai.ID, Name: "llm:gpt",
+		}, map[string]string{"apiKey": "sk-orphan"})
+		require.NoError(t, err)
+		return c.ID
+	}
+	stale := orphan(org, "")
+	otherOrgs := orphan(other, "")
+	memberOwned := orphan(org, member)
+
+	_, err := s.Add(t.Context(), org, llmgateway.NewConnection{
+		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "sk-real",
+		Actor: admin,
+	})
+	require.NoError(t, err)
+
+	_, err = s.creds.GetConnection(t.Context(), org, stale)
+	require.ErrorIs(t, err, credentials.ErrNotFound)
+	_, err = s.creds.GetConnection(t.Context(), other, otherOrgs)
+	require.NoError(t, err)
+	_, err = s.creds.GetConnection(t.Context(), org, memberOwned)
+	require.NoError(t, err)
+}
+
+// An update that failed after replacing the credential leaves the row naming
+// a deleted one and an unreferenced credential of its name; a retry succeeds.
+func TestStoreUpdateBaseURLRetriesAfterPartialFailure(t *testing.T) {
+	org := syntax.DID("did:web:a.example.com")
+	s := newHTTPStore(t)
+	_, err := s.Add(t.Context(), org, llmgateway.NewConnection{
+		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "sk-first",
+		BaseURL: "https://one.example.com/v1", Actor: admin,
+	})
+	require.NoError(t, err)
+	var oldID string
+	require.NoError(t, s.db.Raw("SELECT credential_id FROM llm_connections").Scan(&oldID).Error)
+	require.NoError(t, s.creds.DeleteConnection(
+		t.Context(), org, credentials.ConnectionID(oldID), admin))
+	_, err = s.creds.ConnectWithForm(t.Context(), credentials.ConnectInput{
+		Org: org, Provider: openai.ID, Name: "llm:gpt",
+	}, map[string]string{"apiKey": "sk-unreferenced"})
+	require.NoError(t, err)
+
+	moved, key := "https://two.example.com/v1", "sk-second"
+	_, err = s.Update(t.Context(), org, "gpt", llmgateway.ConnectionUpdate{
+		BaseURL: &moved, APIKey: &key, Actor: admin,
+	})
+	require.NoError(t, err)
+	conns, err := s.creds.ListConnections(t.Context(), org, "")
+	require.NoError(t, err)
+	require.Len(t, conns, 1)
+	var credID string
+	require.NoError(t, s.db.Raw("SELECT credential_id FROM llm_connections").Scan(&credID).Error)
+	require.Equal(t, string(conns[0].ID), credID)
+}
+
+// A bad key surfaces as the provider's own error, which the chat completions
+// handler answers as 502 upstream_error, not as a server error.
+func TestStoreModelSurfacesProviderError(t *testing.T) {
+	org := syntax.DID("did:web:a.example.com")
+	s := newHTTPStore(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"message":"Incorrect API key provided",`+
+			`"type":"invalid_request_error","code":"invalid_api_key"}}`)
+	}))
+	defer server.Close()
+	_, err := s.Add(t.Context(), org, llmgateway.NewConnection{
+		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "sk-bad",
+		BaseURL: server.URL + "/v1", Actor: admin,
+	})
+	require.NoError(t, err)
+
+	err = chat(t, s, org, "gpt")
+	require.ErrorContains(t, err, "Incorrect API key provided")
+}
