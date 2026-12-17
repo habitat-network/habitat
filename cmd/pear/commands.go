@@ -108,5 +108,10 @@ func migrate(ctx context.Context, _ *cli.Command, s *services.Services) error {
 	if err := s.MCPGatewayStore.MoveLegacyCredentials(ctx, s.Config.CredentialKey); err != nil {
 		return fmt.Errorf("move legacy mcp credentials: %w", err)
 	}
+	// LLM connections' API keys were stored the same way, in api_key_enc; the
+	// move is repeatable too.
+	if err := s.LLMStore.MoveLegacyKeys(ctx, s.Config.CredentialKey); err != nil {
+		return fmt.Errorf("move legacy llm keys: %w", err)
+	}
 	return nil
 }

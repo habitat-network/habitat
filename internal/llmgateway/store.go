@@ -498,7 +498,8 @@ func (s *Store) Update(
 		if update.APIKey != nil {
 			apiKey = *update.APIKey
 		}
-		if row.CredentialID != "" {
+		replaced := row.CredentialID != ""
+		if replaced {
 			if err := s.deleteCredential(ctx, org, row.CredentialID, update.Actor); err != nil {
 				return nil, err
 			}
@@ -513,10 +514,15 @@ func (s *Store) Update(
 			ctx, org, id, row.Provider, baseURL, apiKey, "", update.Actor,
 		)
 		if err != nil {
-			// The old credential is gone: don't leave the row naming it.
+			// The old credential is gone: don't leave the row naming it, or
+			// the key it replaced, which the legacy move would restore.
+			cleared := map[string]any{"credential_id": ""}
+			if replaced {
+				cleared["api_key_enc"] = ""
+			}
 			clearErr := db.Model(&connectionRow{}).
 				Where("org_did = ? AND name = ?", org, id).
-				Update("credential_id", "").Error
+				Updates(cleared).Error
 			if clearErr != nil {
 				err = errors.Join(err, fmt.Errorf("clear llm connection credential: %w", clearErr))
 			}
@@ -524,6 +530,7 @@ func (s *Store) Update(
 		}
 		row.CredentialID = credID
 		row.BaseURL = baseURL
+		row.APIKeyEnc = ""
 	case rotated:
 		_, err := s.connectCredential(
 			ctx, org, id, row.Provider, baseURL, *update.APIKey, row.CredentialID, update.Actor,
@@ -531,6 +538,9 @@ func (s *Store) Update(
 		if err != nil {
 			return nil, err
 		}
+		// The key lives in the credential store now: forget the legacy one,
+		// which the legacy move would otherwise restore over it.
+		row.APIKeyEnc = ""
 	}
 	if err := db.Save(row).Error; err != nil {
 		return nil, fmt.Errorf("update llm connection: %w", err)

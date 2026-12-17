@@ -112,3 +112,42 @@ func TestMigrateMovesLegacyMCPCredentials(t *testing.T) {
 		Count(&conns).Error)
 	require.EqualValues(t, 1, conns)
 }
+
+// pear migrate moves LLM connections' legacy API keys into the credential
+// store, so their orgs keep chatting.
+func TestMigrateMovesLegacyLLMKeys(t *testing.T) {
+	ctx := t.Context()
+	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
+	flags := append([]string{"pear", "migrate"}, testFlags(t, dsn)...)
+	cmd := &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, cmd.Run(ctx, flags))
+
+	d, err := db.New(dsn)
+	require.NoError(t, err)
+	const org = "did:web:org.example.com"
+	enc, err := encrypt.EncryptCBOR("sk-legacy", encrypt.TestKey)
+	require.NoError(t, err)
+	require.NoError(t, d.Exec(
+		"INSERT INTO llm_connections (org_did, name, provider, model, api_key_enc, created_at,"+
+			" updated_at) VALUES (?, 'gpt', 'openai', 'gpt-4o', ?, ?, ?)",
+		org, enc, time.Now(), time.Now(),
+	).Error)
+	sqlDB, err := d.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+
+	cmd = &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, cmd.Run(ctx, flags))
+
+	d, err = db.New(dsn)
+	require.NoError(t, err)
+	var credID string
+	require.NoError(t, d.Raw("SELECT credential_id FROM llm_connections WHERE name = 'gpt'").
+		Scan(&credID).Error)
+	require.NotEmpty(t, credID)
+	var conns int64
+	require.NoError(t, d.Table("credential_connections").
+		Where("org_did = ? AND member_did = '' AND name = ?", org, "llm:gpt").
+		Count(&conns).Error)
+	require.EqualValues(t, 1, conns)
+}
