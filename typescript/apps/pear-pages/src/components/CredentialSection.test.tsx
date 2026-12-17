@@ -1,0 +1,210 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useForm } from "@inertiajs/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CredentialSection } from "./CredentialSection";
+import type { CredentialEntry } from "./credentials";
+
+vi.mock("@inertiajs/react", () => ({
+  useForm: vi.fn(),
+}));
+
+afterEach(() => {
+  cleanup();
+});
+
+const base: CredentialEntry = {
+  scope: "credential:openai.com?action=proxy",
+  provider: "openai.com",
+  actions: ["proxy"],
+  state: "ready",
+  connections: [],
+};
+
+type Posted = { url: string; data: unknown };
+
+// mockForm stands in for useForm: transform records the payload builder and
+// post applies it.
+function mockForm(posted: Posted[]) {
+  vi.mocked(useForm).mockImplementation((() => {
+    let build: (d: unknown) => unknown = (d) => d;
+    return {
+      data: {},
+      processing: false,
+      transform: (fn: (d: unknown) => unknown) => {
+        build = fn;
+      },
+      post: (url: string) => posted.push({ url, data: build({}) }),
+    };
+  }) as unknown as typeof useForm);
+}
+
+function renderSection(
+  entries: CredentialEntry[],
+  extra: Partial<Parameters<typeof CredentialSection>[0]> = {},
+) {
+  return render(
+    <CredentialSection
+      request="req-1"
+      entries={entries}
+      ticked={{}}
+      onTick={vi.fn()}
+      {...extra}
+    />,
+  );
+}
+
+describe("CredentialSection", () => {
+  it("renders nothing without entries", () => {
+    mockForm([]);
+    const { container } = renderSection([]);
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("shows a single connection by name without a checkbox", () => {
+    mockForm([]);
+    renderSection([{ ...base, connections: [{ id: "c1", name: "Work key" }] }]);
+    expect(screen.getByText("Connected accounts")).toBeTruthy();
+    expect(screen.getByText("Work key")).toBeTruthy();
+    expect(screen.getByText(/make requests as the org's account/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("shows a checkbox per connection, all ticked", () => {
+    mockForm([]);
+    renderSection([
+      {
+        ...base,
+        connections: [
+          { id: "c1", name: "A" },
+          { id: "c2", name: "B" },
+        ],
+      },
+    ]);
+    const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes).toHaveLength(2);
+    expect(boxes.every((b) => b.checked)).toBe(true);
+  });
+
+  it("reports a toggled connection", () => {
+    mockForm([]);
+    const onTick = vi.fn();
+    renderSection(
+      [
+        {
+          ...base,
+          connections: [
+            { id: "c1", name: "A" },
+            { id: "c2", name: "B" },
+          ],
+        },
+      ],
+      { ticked: { "openai.com": ["c1", "c2"] }, onTick },
+    );
+    fireEvent.click(screen.getAllByRole("checkbox")[1]!);
+    expect(onTick).toHaveBeenCalledWith("openai.com", ["c1"]);
+  });
+
+  it("explains needsManager with the provider name", () => {
+    mockForm([]);
+    renderSection([{ ...base, state: "needsManager" }]);
+    expect(
+      screen.getByText("Not set up yet. Ask someone who manages openai.com."),
+    ).toBeTruthy();
+    expect(screen.getByText("Not granted")).toBeTruthy();
+  });
+
+  it("prefers the entry's note for needsManager", () => {
+    mockForm([]);
+    renderSection([
+      {
+        ...base,
+        state: "needsManager",
+        note: "Set this provider up in settings first.",
+      },
+    ]);
+    expect(
+      screen.getByText("Set this provider up in settings first."),
+    ).toBeTruthy();
+  });
+
+  it("explains unavailable", () => {
+    mockForm([]);
+    renderSection([{ ...base, state: "unavailable" }]);
+    expect(screen.getByText("Your roles can't grant this.")).toBeTruthy();
+    expect(screen.getByText("Not granted")).toBeTruthy();
+  });
+
+  it("posts a form connection's values", () => {
+    const posted: Posted[] = [];
+    mockForm(posted);
+    renderSection([
+      {
+        ...base,
+        state: "needsSetup",
+        connect: {
+          kind: "form",
+          fields: [
+            { name: "label", label: "Label", secret: false, optional: true },
+            { name: "apiKey", label: "API key", secret: true, optional: false },
+          ],
+        },
+      },
+    ]);
+    expect(screen.getByText("Not set up yet.")).toBeTruthy();
+    const secret = screen.getByLabelText("API key") as HTMLInputElement;
+    expect(secret.type).toBe("password");
+    expect((screen.getByLabelText("Label") as HTMLInputElement).type).toBe(
+      "text",
+    );
+
+    fireEvent.change(screen.getByLabelText("Label"), {
+      target: { value: "Work" },
+    });
+    fireEvent.change(secret, { target: { value: "sk-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(posted).toEqual([
+      {
+        url: "/oauth/consent/credential",
+        data: {
+          request: "req-1",
+          provider: "openai.com",
+          values: { label: "Work", apiKey: "sk-1" },
+        },
+      },
+    ]);
+  });
+
+  it("shows only a Connect button for a redirect provider", () => {
+    const posted: Posted[] = [];
+    mockForm(posted);
+    renderSection([
+      {
+        ...base,
+        provider: "github.com",
+        state: "needsSetup",
+        connect: { kind: "redirect" },
+      },
+    ]);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(posted).toEqual([
+      {
+        url: "/oauth/consent/credential",
+        data: { request: "req-1", provider: "github.com", values: {} },
+      },
+    ]);
+  });
+
+  it("shows a connect error under its provider", () => {
+    mockForm([]);
+    renderSection(
+      [
+        { ...base, state: "needsSetup", connect: { kind: "form", fields: [] } },
+        { ...base, provider: "github.com", state: "unavailable" },
+      ],
+      { error: { provider: "openai.com", message: "That key was rejected." } },
+    );
+    expect(screen.getAllByText("That key was rejected.")).toHaveLength(1);
+  });
+});

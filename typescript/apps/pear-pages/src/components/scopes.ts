@@ -82,7 +82,8 @@ const PLAIN: Record<
 // sectionsFor groups described scopes into the consent page's sections:
 // one per permission set first, then one per kind of plain scope, then any
 // scopes pear couldn't parse. "atproto" (sign-in itself) and transition:
-// scopes are left out; the page states sign-in on its own.
+// scopes are left out; the page states sign-in on its own. credential: scopes
+// are left out too, since the Connected accounts section lists them.
 export function sectionsFor(scopes: DescribedScope[]): ScopeSection[] {
   const sets: ScopeSection[] = [];
   const plain = new Map<string, ScopeSection>();
@@ -90,6 +91,8 @@ export function sectionsFor(scopes: DescribedScope[]): ScopeSection[] {
 
   for (const s of scopes) {
     if (s.resource === "atproto" || s.resource === "transition") continue;
+    // credential: scopes are the Connected accounts section's, not a row here.
+    if (s.resource === "credential") continue;
     if (s.resource === "include") {
       const nsid = s.nsid ?? s.scope.replace(/^include:/, "");
       sets.push({
