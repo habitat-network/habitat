@@ -6,10 +6,19 @@
 // the app scope would: the root view, the session store, and the Vite asset
 // tags and version. Handlers are registered through Options.Routes.
 //
+// Sessions are server-side: the browser holds only the pear_session cookie
+// (30 minutes idle) and the payload lives in the keyval namespace ui_sessions
+// (see KeyvalSessions). Sign-in flow state is not kept in the session; the
+// oauthserver package stores it per request in the keyval namespace
+// oauth_flows (10 minutes), so concurrent sign-ins in one browser don't
+// overwrite each other.
+//
 // The production build is produced by the pear-pages app into
-// PublicDir/ui and served from disk. During development, assets the Kernel
-// doesn't route are reverse-proxied to the pear-pages dev server instead (see
-// New) so UI changes are reflected without rebuilding.
+// PublicDir/ui and served from disk; it is not embedded in the binary. During
+// development, assets the Kernel doesn't route are reverse-proxied to the
+// pear-pages dev server instead (see New) so UI changes are reflected without
+// rebuilding. In that mode a Vite hot file containing "/ui" is written, so the
+// Vite client loads from /ui/@vite/client through pear's proxy.
 package webui
 
 import (

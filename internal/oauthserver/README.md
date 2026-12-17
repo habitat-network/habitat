@@ -54,6 +54,15 @@ Finally, it responds to the App with the Habitat Token.
 Whenever Habitat receieves a request for some resource, it can validate the attached Habitat Token and decode it to get the PDS Token.
 Habitat can then use the PDS Token in its handlers to make authenticated requests to the PDS.
 
+## Browser sessions and flow state
+
+The browser half of these flows (the `/oauth/authorize`, `/callback`, consent, handle-prompt and group-create pages) is served by a standalone Laravel for Go `web.Kernel` built in `internal/webui`, with Inertia rendering the pear-pages React app. The Kernel is mounted on pear's router ahead of the `/mcp/` prefix, and the handlers are `web.Handler`s registered in `browser.go`.
+
+- **Session**: the Kernel's session middleware keeps a server-side session in the `pear_session` cookie (`HttpOnly`, `Secure`, `SameSite=Lax` so the PDS and Google callbacks, which are top-level GET navigations from another site, carry it). Payloads live in the keyval namespace `ui_sessions` (`internal/webui/sessions.go`) and expire after 30 minutes idle. CSRF protection applies to every route; `/oauth/authorize` is exempt because other sites POST to it.
+- **Flow state**: a session is saved whole at the end of each request, so two sign-ins in one browser (two tabs, or opensocial's nested PDS login) would overwrite each other if their state lived there. In-progress state is therefore stored per request in the keyval namespace `oauth_flows` (`flows.go`) with a 10 minute TTL. Each record carries the ID of the session that owns it, so a request key or provider state copied into another browser is refused.
+- **Assets**: pear-pages is built by Vite into `internal/webui/public/ui` and read from disk (`--ui_public_dir`, default `/app/public`, so `/app/public/ui/.vite/manifest.json`); it is no longer embedded in the binary. pear fails at startup without a manifest unless `--ui_dev_proxy` is set.
+- **Development**: with `--ui_dev_proxy` (env `HABITAT_UI_DEV_PROXY`), unrouted `/ui/` paths are reverse-proxied to the pear-pages Vite dev server, and pear writes a Vite hot file containing `/ui` so the client loads from `/ui/@vite/client` through that proxy and HMR works.
+
 ## Remembered login (login-hint cookie)
 
 Once the PDS OAuth Flow completes in `/callback`, Habitat sets a `habitat_login_hint` cookie naming the user who just signed in (their DID, plus their handle for display).

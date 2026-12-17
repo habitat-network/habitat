@@ -8,7 +8,11 @@ import tailwindcss from "@tailwindcss/vite";
 // each page's root view itself (internal/webui) and finds the built assets
 // through Vite's manifest, so there is no index.html: the entry is
 // src/main.tsx. moon's build writes into internal/webui/public/ui, which
-// pear serves under /ui/.
+// pear serves from disk under /ui/ (it is not embedded in the binary; pear
+// reads it from --ui_public_dir and fails at startup without the manifest).
+// In development pear runs with --ui_dev_proxy pointing at this dev server,
+// reverse-proxies /ui/ to it and writes a hot file ("/ui") so the Vite client
+// loads through pear and HMR works.
 export default defineConfig({
   base: "/ui/",
   server: {
