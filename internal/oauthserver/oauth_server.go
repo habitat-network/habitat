@@ -137,7 +137,10 @@ type OAuthServer struct {
 	// Metrics
 	metrics *metrics
 
-	provider    fosite.OAuth2Provider
+	provider fosite.OAuth2Provider
+	// config is the provider's configuration, which authorizeError reads as
+	// fosite's own error writer does.
+	config      *fosite.Config
 	loginRouter *login.Router      // Routes login flows by org login method
 	directory   identity.Directory // AT Protocol identity directory for handle resolution
 	storage     *store
@@ -264,6 +267,7 @@ func NewOAuthServer(
 			compose.RFC7523AssertionGrantFactory,
 			compose.PushedAuthorizeHandlerFactory,
 		),
+		config:        config,
 		loginRouter:   loginRouter,
 		sessionStore:  cookieStore,
 		directory:     directory,
