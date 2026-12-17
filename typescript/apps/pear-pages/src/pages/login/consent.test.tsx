@@ -38,4 +38,65 @@ describe("login/consent", () => {
     };
     expect(form.post).toHaveBeenCalledWith("/oauth/consent");
   });
+
+  const credentials = [
+    {
+      scope: "credential:openai.com?action=proxy",
+      provider: "openai.com",
+      actions: ["proxy"],
+      state: "ready" as const,
+      connections: [
+        { id: "c1", name: "A" },
+        { id: "c2", name: "B" },
+      ],
+    },
+  ];
+
+  function renderWithCredentials(list: typeof credentials) {
+    const transforms: ((d: unknown) => unknown)[] = [];
+    mockInertia();
+    const impl = vi.mocked(useForm).getMockImplementation()!;
+    vi.mocked(useForm).mockImplementation(((data: Record<string, unknown>) => ({
+      ...(impl as (d: unknown) => object)(data),
+      transform: (fn: (d: unknown) => unknown) => {
+        transforms.push(fn);
+      },
+    })) as unknown as typeof useForm);
+    render(
+      <ConsentPage
+        request="req-1"
+        scopes={["atproto"]}
+        credentials={list}
+        clientId="https://app.example/client-metadata.json"
+        clientName="Example"
+        clientUri=""
+        logoUri=""
+        tosUri=""
+        policyUri=""
+      />,
+    );
+    return () => {
+      fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+      return transforms[transforms.length - 1]!({ request: "req-1" });
+    };
+  }
+
+  it("posts the narrowed credential connections", () => {
+    const authorize = renderWithCredentials(credentials);
+    fireEvent.click(screen.getAllByRole("checkbox")[1]!);
+    expect(authorize()).toEqual({
+      request: "req-1",
+      credentials: { "openai.com": ["c1"] },
+    });
+  });
+
+  it("posts no credential narrowing when nothing changed", () => {
+    const authorize = renderWithCredentials(credentials);
+    expect(authorize()).toEqual({ request: "req-1", credentials: {} });
+  });
+
+  it("shows no connected accounts section without credentials", () => {
+    renderWithCredentials([]);
+    expect(screen.queryByText("Connected accounts")).toBeNull();
+  });
 });

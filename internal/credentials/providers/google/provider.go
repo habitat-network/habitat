@@ -13,7 +13,7 @@ import (
 )
 
 // ID is the provider ID.
-const ID credentials.ProviderID = "google"
+const ID credentials.ProviderID = "google.com"
 
 const host = "generativelanguage.googleapis.com"
 

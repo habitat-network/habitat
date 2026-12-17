@@ -49,3 +49,12 @@ func TestScopeDescribe(t *testing.T) {
 	require.Contains(t, spaceTypes["network.habitat.docs"].Collections, "network.habitat.docs.crdt")
 	require.Equal(t, "Group info", spaceTypes["org.atgrp.meta"].Title)
 }
+
+func TestScopeDescribeCredential(t *testing.T) {
+	descs, _ := Describe([]string{"credential:github.com?action=proxy&action=token"})
+	require.Len(t, descs, 1)
+	require.Equal(t, "credential", descs[0].Resource)
+	require.Equal(t, "github.com", descs[0].Title)
+	require.Equal(t, []string{"proxy", "token"}, descs[0].Credential.Actions)
+	require.Empty(t, descs[0].Credential.Connections)
+}

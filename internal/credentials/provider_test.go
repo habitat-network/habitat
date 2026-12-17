@@ -59,3 +59,15 @@ func TestRegistryRejectsDuplicate(t *testing.T) {
 	_, ok = r.Get("missing")
 	require.False(t, ok)
 }
+
+func TestRegistryRequestable(t *testing.T) {
+	reg, err := NewRegistry(
+		stubProvider{id: "openai.com"},
+		stubProvider{id: "mcp"},
+	)
+	require.NoError(t, err)
+
+	require.True(t, reg.Requestable("openai.com"), "registered domain")
+	require.False(t, reg.Requestable("mcp"), "registered but not a domain")
+	require.False(t, reg.Requestable("nosuch.example"), "unregistered domain")
+}

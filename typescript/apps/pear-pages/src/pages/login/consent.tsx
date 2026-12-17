@@ -10,6 +10,12 @@ import {
   CollapsibleTrigger,
   Separator,
 } from "internal/components/ui";
+import { CredentialSection } from "@/components/CredentialSection";
+import {
+  chosenConnections,
+  type CredentialEntry,
+  type CredentialError,
+} from "@/components/credentials";
 import { ScopeAccordion } from "@/components/ScopeAccordion";
 import {
   fallbackDescribed,
@@ -28,6 +34,10 @@ type Props = {
   // scope.Describe.
   described?: DescribedScope[];
   spaceTypes?: SpaceTypes;
+  // credentials has one entry per credential: scope requested; see
+  // internal/oauthserver. credentialError is a failed in-place connect.
+  credentials?: CredentialEntry[];
+  credentialError?: CredentialError;
   clientId: string;
   clientName: string;
   clientUri: string;
@@ -51,6 +61,8 @@ export default function ConsentPage({
   scopes,
   described,
   spaceTypes,
+  credentials,
+  credentialError,
   clientId,
   clientName,
   clientUri,
@@ -70,7 +82,13 @@ export default function ConsentPage({
   const uriHost = clientUri ? hostname(clientUri) : undefined;
   const identityMismatch = Boolean(idHost && uriHost && idHost !== uriHost);
 
+  const entries = credentials ?? [];
+  const [ticked, setTicked] = useState<Record<string, string[]>>({});
   const form = useForm({ request });
+  form.transform((data) => ({
+    ...data,
+    credentials: chosenConnections(entries, ticked),
+  }));
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     form.post("/oauth/consent");
@@ -128,6 +146,16 @@ export default function ConsentPage({
           )}
 
           <ScopeAccordion sections={sections} spaceTypes={spaceTypes ?? {}} />
+
+          <CredentialSection
+            request={request}
+            entries={entries}
+            ticked={ticked}
+            onTick={(provider, ids) =>
+              setTicked((t) => ({ ...t, [provider]: ids }))
+            }
+            error={credentialError}
+          />
 
           {(tosUri || policyUri) && (
             <p className="text-xs text-muted-foreground">

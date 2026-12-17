@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { methodsByAudience, sectionsFor, signsIn } from "./scopes";
 
 describe("sectionsFor", () => {
+  it("leaves credential scopes to the Connected accounts section", () => {
+    expect(
+      sectionsFor([
+        { scope: "credential:openai.com?action=proxy", resource: "credential" },
+      ]),
+    ).toEqual([]);
+  });
+
   const described = [
     { scope: "atproto", resource: "atproto" },
     {
