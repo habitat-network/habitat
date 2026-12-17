@@ -1,8 +1,8 @@
 tasks:
   build:
     deps:
-    # Builds and embeds the pre-rendered /ui/ pages (member login, instance
-    # admin) into the pear binary via internal/webui/dist.
+    # Builds the pear-pages client into internal/webui/public/ui, which pear
+    # serves from disk (--ui_public_dir) with its Vite manifest.
     - pear-pages:build
   # Applies pending migrations to the dev Postgres. Compose also runs this
   # one-shot automatically before pear starts.

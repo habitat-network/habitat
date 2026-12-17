@@ -22,11 +22,13 @@ import (
 	"github.com/habitat-network/habitat/internal/pear/handlers/space"
 	"github.com/habitat-network/habitat/internal/pear/handlers/wellknown"
 	"github.com/habitat-network/habitat/internal/pear/services"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
-// Register adds every route pear serves to m. Order matters where routes
+// Register adds every route pear serves to m, with ui serving the /ui/ pages
+// and the browser half of the OAuth flows. Order matters where routes
 // overlap: the one registered first wins.
-func Register(m *mux.Router, s *services.Services) {
+func Register(m *mux.Router, s *services.Services, ui *webui.UI) {
 	// Canonical liveness endpoint. Registered before any auth-gated routes so
 	// it stays reachable without credentials.
 	m.Handle("/health", handlers.Adapt(s, wellknown.Health))
@@ -58,12 +60,16 @@ func Register(m *mux.Router, s *services.Services) {
 	o := s.OAuthServer
 	m.HandleFunc("/.well-known/oauth-authorization-server", o.HandleAuthServerMetadata)
 	m.HandleFunc("/.well-known/oauth-protected-resource", o.HandleProtectedResourceMetadata)
-	m.HandleFunc("/oauth-callback", o.HandleCallback)
-	m.HandleFunc("/oauth/authorize", o.HandleAuthorize)
+	// The browser half of the OAuth flows and the /ui/ pages are Kernel routes,
+	// because they need the Laravel session; the machine-facing endpoints stay
+	// on this router. They are mounted ahead of the /mcp/ and /xrpc/ prefixes
+	// below: gorilla/mux takes the first match, and /mcp/oauth/authorize would
+	// otherwise reach the MCP server.
+	for _, p := range ui.Paths() {
+		m.Handle(p, ui)
+	}
+	m.PathPrefix("/ui/").Handler(ui)
 	m.HandleFunc("/oauth/par", o.HandlePAR)
-	m.HandleFunc("/oauth/consent", o.HandleConsent)
-	m.HandleFunc("/oauth/opensocial", o.HandleOpensocial)
-	m.HandleFunc("/oauth/create-group", o.HandleCreateGroup)
 	m.HandleFunc("/oauth/token", o.HandleToken)
 	m.HandleFunc("/oauth/forget-login", o.HandleForgetLogin).Methods(http.MethodPost)
 	m.HandleFunc("/xrpc/network.habitat.listConnectedApps", o.ListConnectedApps)
@@ -74,9 +80,6 @@ func Register(m *mux.Router, s *services.Services) {
 	// endpoints above; see internal/oauthserver/mcp.go.
 	m.HandleFunc(oauthserver.MCPMetadataPath, o.HandleMCPMetadata)
 	m.HandleFunc(oauthserver.MCPRegisterPath, o.HandleMCPRegister).Methods(http.MethodPost)
-	m.HandleFunc(oauthserver.MCPAuthorizePath, o.HandleMCPAuthorize).Methods(http.MethodGet)
-	m.HandleFunc(oauthserver.MCPAuthorizeSubmitPath, o.HandleMCPAuthorizeSubmit).
-		Methods(http.MethodPost)
 	// MCP-issued tokens share the atproto endpoints' token handler, which
 	// tells the two kinds of client apart itself.
 	m.HandleFunc(oauthserver.MCPTokenPath, o.HandleToken).Methods(http.MethodPost)
@@ -94,8 +97,6 @@ func Register(m *mux.Router, s *services.Services) {
 	m.HandleFunc("/xrpc/com.atproto.identity.resolveDid", s.Identity.ResolveDID)
 	m.HandleFunc("/xrpc/com.atproto.identity.resolveHandle", s.Identity.ResolveHandle)
 	m.HandleFunc("/xrpc/com.atproto.identity.resolveIdentity", s.Identity.ResolveIdentity)
-
-	m.PathPrefix("/ui/").Handler(s.WebUI)
 
 	// gorilla/mux only runs middleware for requests that match a route, so an
 	// XRPC method pear has no handler for (e.g. an app's own NSID reached via
