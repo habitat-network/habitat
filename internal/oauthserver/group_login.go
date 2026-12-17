@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/web"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 // Groups is how the OAuth server treats Atmosphere Groups: a group signs in
@@ -27,6 +28,14 @@ type Groups interface {
 	AuthorizeGroupScopes(
 		ctx context.Context, group, actor syntax.DID, requested []string,
 	) ([]string, error)
+	// AllowsCredential reports whether actor's roles in group permit action on
+	// connection of provider; connection "" asks about every connection.
+	AllowsCredential(
+		ctx context.Context,
+		group, actor syntax.DID,
+		provider, connection string,
+		action scope.CredentialAction,
+	) (bool, error)
 	// RecordAppAccess notes that clientID was approved to act as group with
 	// scopes, for display.
 	RecordAppAccess(

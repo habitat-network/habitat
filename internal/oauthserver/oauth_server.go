@@ -98,6 +98,9 @@ type OAuthServer struct {
 	// credentialProviders says which providers an app may request credential
 	// scopes for; nil allows none.
 	credentialProviders CredentialProviders
+	// credentials lists the connections consent offers; nil grants no
+	// credential scope.
+	credentials Credentials
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -563,7 +566,7 @@ func (o *OAuthServer) continueToConsent(
 	// bouncing through the consent page.
 	if len(requester.GetRequestedScopes()) == 0 {
 		return o.finishAuthorize(
-			r, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+			r, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()), nil,
 		)
 	}
 
@@ -695,6 +698,7 @@ func (o *OAuthServer) consent(r *web.Request) *web.Response {
 	}
 	return o.finishAuthorize(
 		r, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+		form.Credentials,
 	)
 }
 
@@ -729,23 +733,28 @@ func (o *OAuthServer) consentProof(
 // application with an authorization code. It deletes the underlying PAR
 // session, since the authorization request is now complete. issuer is the
 // "iss" parameter added to the response (RFC 9207): the atproto endpoints
-// pass o.issuer, the MCP endpoints o.MCPIssuer().
+// pass o.issuer, the MCP endpoints o.MCPIssuer(). chosen is the connections
+// the member ticked for each credential provider; see [narrowCredentials].
 func (o *OAuthServer) finishAuthorize(
 	r *web.Request,
 	requestKey string,
 	requester fosite.AuthorizeRequester,
 	authorizer syntax.DID,
 	issuer string,
+	chosen map[string][]string,
 ) *web.Response {
 	ctx := r.Context()
+	subject := syntax.DID(requester.GetSession().GetSubject())
 	grantable, stop := o.grantableScopes(
-		ctx, syntax.DID(requester.GetSession().GetSubject()), authorizer,
-		requester.GetRequestedScopes(),
+		ctx, subject, authorizer, requester.GetRequestedScopes(),
 	)
 	if stop != nil {
 		return stop
 	}
-	scopes := grantable.Granted
+	scopes, stop := o.narrowedScopes(ctx, subject, authorizer, grantable, chosen)
+	if stop != nil {
+		return stop
+	}
 	if err := o.storage.DeletePARSession(ctx, requestKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "delete_request")
 		return web.Abortf(http.StatusInternalServerError, "failed to delete request: %w", err)
@@ -757,6 +766,11 @@ func (o *OAuthServer) finishAuthorize(
 		return web.Abortf(http.StatusInternalServerError, "failed to parse stored subject: %w", err)
 	}
 
+	// A rebuilt request starts with every requested scope granted; the
+	// session carries only the narrowed ones.
+	if ar, ok := requester.(*fosite.AuthorizeRequest); ok {
+		ar.GrantedScope = nil
+	}
 	for _, scope := range scopes {
 		requester.GrantScope(scope)
 	}
@@ -775,6 +789,44 @@ func (o *OAuthServer) finishAuthorize(
 	o.metrics.callbackSuccess()
 	loc, res := authorizeRedirect(requester, resp)
 	return leave(r, loc, res)
+}
+
+// narrowedScopes is the scopes a session carries once the member's choice of
+// connections is applied to g's credential scopes. A non-nil response means
+// stop: the choice named a connection the member was not offered, or nothing
+// remains to grant.
+func (o *OAuthServer) narrowedScopes(
+	ctx context.Context,
+	subject, authorizer syntax.DID,
+	g grantable,
+	chosen map[string][]string,
+) ([]string, *web.Response) {
+	entries, err := o.credentialEntries(ctx, subject, authorizer, g)
+	if err != nil {
+		return nil, web.Abortf(
+			http.StatusInternalServerError,
+			"failed to list credentials: %w",
+			err,
+		)
+	}
+	scopes, err := narrowCredentials(g.Granted, entries, chosen)
+	if errors.Is(err, errUnknownConnection) {
+		return nil, web.Abortf(http.StatusBadRequest, "choose from the connections offered")
+	}
+	if err != nil {
+		return nil, web.Abortf(
+			http.StatusInternalServerError,
+			"failed to narrow credentials: %w",
+			err,
+		)
+	}
+	if len(scopes) == 0 && len(g.Granted) > 0 {
+		return nil, web.Abortf(
+			http.StatusUnauthorized,
+			"your roles grant none of the requested access",
+		)
+	}
+	return scopes, nil
 }
 
 func logError(ctx context.Context, err error) {

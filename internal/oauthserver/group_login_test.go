@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 const (
@@ -17,15 +18,36 @@ const (
 	testMember = syntax.DID("did:plc:member")
 )
 
-// fakeGroups is one group whose member may hold only the scopes in held.
-type fakeGroups struct{ held []string }
+// fakeGroups is one group whose member (testMember, or member if set) may hold
+// only the scopes in held, and manage credentials if manage is set.
+type fakeGroups struct {
+	held []string
+	// narrowed maps a requested scope to what the member's role policy
+	// narrows it to.
+	narrowed map[string]string
+	member   syntax.DID
+	manage   bool
+}
+
+func (f fakeGroups) memberDID() syntax.DID {
+	if f.member != "" {
+		return f.member
+	}
+	return testMember
+}
 
 func (fakeGroups) IsGroup(_ context.Context, did syntax.DID) (bool, error) {
 	return did == testGroup, nil
 }
 
-func (fakeGroups) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
-	return actor == testMember, nil
+func (f fakeGroups) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
+	return actor == f.memberDID(), nil
+}
+
+func (f fakeGroups) AllowsCredential(
+	_ context.Context, _, actor syntax.DID, _, _ string, action scope.CredentialAction,
+) (bool, error) {
+	return actor == f.memberDID() && (f.manage || action != scope.CredentialManage), nil
 }
 
 func (fakeGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
@@ -35,13 +57,15 @@ func (fakeGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, e
 func (f fakeGroups) AuthorizeGroupScopes(
 	_ context.Context, _, actor syntax.DID, requested []string,
 ) ([]string, error) {
-	if actor != testMember {
+	if actor != f.memberDID() {
 		return nil, nil
 	}
 	var granted []string
 	for _, scope := range requested {
 		if slices.Contains(f.held, scope) {
 			granted = append(granted, scope)
+		} else if n, ok := f.narrowed[scope]; ok {
+			granted = append(granted, n)
 		}
 	}
 	return granted, nil

@@ -95,6 +95,9 @@ func (o *OAuthServer) pageRequestOf(
 // requestForm is a form that only names its request.
 type requestForm struct {
 	Request string `json:"request"`
+	// Credentials is the connections the member ticked, by credential
+	// provider. Only the consent form sends it.
+	Credentials map[string][]string `json:"credentials"`
 }
 
 // handleForm is the opensocial and MCP handle prompts' form.
@@ -146,20 +149,25 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
+	entries, err := o.credentialEntries(r.Context(), proof.Subject, proof.Authorizer, grantable)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
+	}
 	scopes := grantable.Granted
 	c := display(requester)
 	described, spaceTypes := scope.Describe(scopes)
 	return inertia.Render("login/consent", inertia.Props{
-		"request":    requestKey,
-		"scopes":     scopes,
-		"described":  described,
-		"spaceTypes": spaceTypes,
-		"clientId":   requester.GetClient().GetID(),
-		"clientName": c.displayName(),
-		"clientUri":  c.displayURI(),
-		"logoUri":    c.logoURI(),
-		"tosUri":     c.tosURI(),
-		"policyUri":  c.policyURI(),
+		"request":     requestKey,
+		"scopes":      scopes,
+		"described":   described,
+		"spaceTypes":  spaceTypes,
+		"credentials": entries,
+		"clientId":    requester.GetClient().GetID(),
+		"clientName":  c.displayName(),
+		"clientUri":   c.displayURI(),
+		"logoUri":     c.logoURI(),
+		"tosUri":      c.tosURI(),
+		"policyUri":   c.policyURI(),
 	})
 }
 
