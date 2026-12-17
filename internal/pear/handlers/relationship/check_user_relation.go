@@ -31,9 +31,9 @@ func CheckUserRelation(s *services.Services, w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	access, err := roleCheck(params.Relation)
+	access, err := habitat_syntax.ParseAccess(params.Access)
 	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
+		httpx.WriteInvalidRequest(ctx, w, "failed to parse access", err)
 		return
 	}
 	allowed, err := s.AccessQueries.Check(ctx, subject, access, space)

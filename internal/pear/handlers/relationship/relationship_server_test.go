@@ -16,7 +16,6 @@ import (
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	relationshiphandler "github.com/habitat-network/habitat/internal/pear/handlers/relationship"
 	handlers_testutil "github.com/habitat-network/habitat/internal/pear/handlers/testutil"
-	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -49,7 +48,7 @@ func TestServer_Relationship(t *testing.T) {
 			code := client.Procedure(
 				ts.Handler(relationshiphandler.SetUserRelation),
 				habitat.NetworkHabitatRelationshipSetUserRelationInput{
-					Subject: alice.String(), Relation: "reader", Space: space.String(),
+					Subject: alice.String(), Access: roleAccess("reader"), Space: space.String(),
 				},
 				&out,
 			)
@@ -84,24 +83,32 @@ func TestServer_Relationship(t *testing.T) {
 			code := client.Procedure(
 				ts.Handler(relationshiphandler.SetUserRelation),
 				habitat.NetworkHabitatRelationshipSetUserRelationInput{
-					Subject: alice.String(), Relation: "reader", Space: "not-a-space",
+					Subject: alice.String(), Access: roleAccess("reader"), Space: "not-a-space",
 				},
 				&out,
 			)
 			require.Equal(t, http.StatusBadRequest, code)
 		})
 
-		t.Run("rejects an invalid relation", func(t *testing.T) {
+		t.Run("rejects unknown, duplicate or missing access", func(t *testing.T) {
 			space := newSpace(t, docsTp, "sur-invalid")
-			var out struct{}
-			code := client.Procedure(
-				ts.Handler(relationshiphandler.SetUserRelation),
-				habitat.NetworkHabitatRelationshipSetUserRelationInput{
-					Subject: alice.String(), Relation: "bogus", Space: space.String(),
-				},
-				&out,
-			)
-			require.Equal(t, http.StatusBadRequest, code)
+			for name, access := range map[string][]string{
+				"unknown":   {"bogus"},
+				"a role":    {"reader"},
+				"duplicate": {"read", "read"},
+				"missing":   nil,
+			} {
+				var out struct{ Error string }
+				code := client.Procedure(
+					ts.Handler(relationshiphandler.SetUserRelation),
+					habitat.NetworkHabitatRelationshipSetUserRelationInput{
+						Subject: alice.String(), Access: access, Space: space.String(),
+					},
+					&out,
+				)
+				require.Equal(t, http.StatusBadRequest, code, name)
+				require.Equal(t, "InvalidRequest", out.Error, name)
+			}
 		})
 	})
 
@@ -113,10 +120,10 @@ func TestServer_Relationship(t *testing.T) {
 			code := client.Procedure(
 				ts.Handler(relationshiphandler.SetSpaceRelation),
 				habitat.NetworkHabitatRelationshipSetSpaceRelationInput{
-					Subject:     group.String(),
-					SubjectRole: "reader",
-					Relation:    "writer",
-					Space:       space.String(),
+					Subject:       group.String(),
+					SubjectAccess: "read",
+					Access:        roleAccess("writer"),
+					Space:         space.String(),
 				},
 				&out,
 			)
@@ -130,17 +137,17 @@ func TestServer_Relationship(t *testing.T) {
 			require.True(t, allowed)
 		})
 
-		t.Run("rejects an invalid subject role", func(t *testing.T) {
+		t.Run("rejects an invalid subject access", func(t *testing.T) {
 			group := newSpace(t, groupTp, "ssr-badteam")
 			space := newSpace(t, docsTp, "ssr-baddoc")
 			var out struct{}
 			code := client.Procedure(
 				ts.Handler(relationshiphandler.SetSpaceRelation),
 				habitat.NetworkHabitatRelationshipSetSpaceRelationInput{
-					Subject:     group.String(),
-					SubjectRole: "bogus",
-					Relation:    "writer",
-					Space:       space.String(),
+					Subject:       group.String(),
+					SubjectAccess: "bogus",
+					Access:        roleAccess("writer"),
+					Space:         space.String(),
 				},
 				&out,
 			)
@@ -196,7 +203,7 @@ func TestServer_Relationship(t *testing.T) {
 			var out habitat.NetworkHabitatRelationshipListRelationsOutput
 			code := client.Query(
 				ts.Handler(relationshiphandler.ListRelations),
-				url.Values{"space": {space.String()}, "relation": {"writer"}},
+				url.Values{"space": {space.String()}, "access": {"create"}},
 				&out,
 			)
 			require.Equal(t, http.StatusOK, code)
@@ -235,9 +242,9 @@ func TestServer_Relationship(t *testing.T) {
 			code := client.Query(
 				ts.Handler(relationshiphandler.CheckUserRelation),
 				url.Values{
-					"space":    {space.String()},
-					"subject":  {alice.String()},
-					"relation": {"reader"},
+					"space":   {space.String()},
+					"subject": {alice.String()},
+					"access":  {"read"},
 				},
 				&out,
 			)
@@ -250,9 +257,9 @@ func TestServer_Relationship(t *testing.T) {
 			code := client.Query(
 				ts.Handler(relationshiphandler.CheckUserRelation),
 				url.Values{
-					"space":    {space.String()},
-					"subject":  {alice.String()},
-					"relation": {"bogus"},
+					"space":   {space.String()},
+					"subject": {alice.String()},
+					"access":  {"bogus"},
 				},
 				&out,
 			)
@@ -271,7 +278,7 @@ func TestServer_Relationship(t *testing.T) {
 			ts.Handler(relationshiphandler.CheckSpaceRelation),
 			url.Values{
 				"space": {space.String()}, "subject": {group.String()},
-				"subjectRole": {"reader"}, "relation": {"writer"},
+				"subjectAccess": {"read"}, "access": {"create"},
 			},
 			&out,
 		)
@@ -287,7 +294,7 @@ func TestServer_Relationship(t *testing.T) {
 		var out habitat.NetworkHabitatRelationshipResolveRelationsOutput
 		code := client.Query(
 			ts.Handler(relationshiphandler.ResolveRelations),
-			url.Values{"space": {space.String()}, "relation": {"reader"}},
+			url.Values{"space": {space.String()}, "access": {"read"}},
 			&out,
 		)
 		require.Equal(t, http.StatusOK, code)
@@ -327,7 +334,7 @@ func TestServer_Relationship(t *testing.T) {
 		var out habitat.NetworkHabitatRelationshipListRelatedSpacesOutput
 		code := client.Query(
 			ts.Handler(relationshiphandler.ListRelatedSpaces),
-			url.Values{"did": {alice.String()}, "relation": {"reader"}},
+			url.Values{"did": {alice.String()}, "access": {"read"}},
 			&out,
 		)
 		require.Equal(t, http.StatusOK, code)
@@ -348,7 +355,7 @@ func TestServer_ListRelatedSpaces_FiltersUnreadable(t *testing.T) {
 	var out habitat.NetworkHabitatRelationshipListRelatedSpacesOutput
 	code := httpx_testutil.NewTestXRPCClient(t).Query(
 		ts.Handler(relationshiphandler.ListRelatedSpaces),
-		url.Values{"did": {bob.String()}, "relation": {"reader"}},
+		url.Values{"did": {bob.String()}, "access": {"read"}},
 		&out,
 	)
 	require.Equal(t, http.StatusOK, code)
@@ -365,7 +372,7 @@ func TestServer_Unauthenticated(t *testing.T) {
 	var out struct{}
 	code := httpx_testutil.NewTestXRPCClient(t).Query(
 		failTS.Handler(relationshiphandler.CheckUserRelation),
-		url.Values{"space": {space.String()}, "subject": {alice.String()}, "relation": {"reader"}},
+		url.Values{"space": {space.String()}, "subject": {alice.String()}, "access": {"read"}},
 		&out,
 	)
 	require.Equal(t, http.StatusUnauthorized, code)
@@ -384,7 +391,7 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Handler(relationshiphandler.SetUserRelation),
 			habitat.NetworkHabitatRelationshipSetUserRelationInput{
-				Subject: org.String(), Relation: "reader", Space: space.String(),
+				Subject: org.String(), Access: roleAccess("reader"), Space: space.String(),
 			},
 			&out,
 		)
@@ -400,7 +407,7 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Handler(relationshiphandler.SetUserRelation),
 			habitat.NetworkHabitatRelationshipSetUserRelationInput{
-				Subject: alice.String(), Relation: "owner", Space: space.String(),
+				Subject: alice.String(), Access: roleAccess("owner"), Space: space.String(),
 			},
 			&out,
 		)
@@ -414,7 +421,7 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Handler(relationshiphandler.SetUserRelation),
 			habitat.NetworkHabitatRelationshipSetUserRelationInput{
-				Subject: alice.String(), Relation: "owner", Space: space.String(),
+				Subject: alice.String(), Access: roleAccess("owner"), Space: space.String(),
 			},
 			&out,
 		)
@@ -428,7 +435,7 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Handler(relationshiphandler.SetUserRelation),
 			habitat.NetworkHabitatRelationshipSetUserRelationInput{
-				Subject: org.String(), Relation: "reader", Space: space.String(),
+				Subject: org.String(), Access: roleAccess("reader"), Space: space.String(),
 			},
 			&out,
 		)
@@ -443,7 +450,7 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Handler(relationshiphandler.SetUserRelation),
 			habitat.NetworkHabitatRelationshipSetUserRelationInput{
-				Subject: alice.String(), Relation: "reader", Space: space.String(),
+				Subject: alice.String(), Access: roleAccess("reader"), Space: space.String(),
 			},
 			&out,
 		)
@@ -463,6 +470,33 @@ func makeManager(
 	require.NoError(t, err)
 }
 
+// The tests name a few common access sets after the roles relations once
+// held: roleGrants is what each grants, roleCheck the access only it and
+// those above it grant.
+var (
+	roleGrants = map[string][]habitat_syntax.Access{
+		"reader":  habitat_syntax.AllAccess[:1],
+		"writer":  habitat_syntax.AllAccess[:4],
+		"manager": habitat_syntax.AllAccess[:5],
+		"owner":   habitat_syntax.AllAccess,
+	}
+	roleCheck = map[string]habitat_syntax.Access{
+		"reader":  habitat_syntax.AccessRead,
+		"writer":  habitat_syntax.AccessCreate,
+		"manager": habitat_syntax.AccessManageUpdate,
+		"owner":   habitat_syntax.AccessManageDelete,
+	}
+)
+
+// roleAccess is roleGrants[role] as the relationship methods take it.
+func roleAccess(role string) []string {
+	names := make([]string, 0, len(roleGrants[role]))
+	for _, a := range roleGrants[role] {
+		names = append(names, string(a))
+	}
+	return names
+}
+
 func holds(
 	t *testing.T,
 	ts *handlers_testutil.TestServer,
@@ -471,7 +505,7 @@ func holds(
 	role string,
 ) bool {
 	t.Helper()
-	a, ok := relationspace.LegacyRoleCheck(role)
+	a, ok := roleCheck[role]
 	require.True(t, ok, role)
 	held, err := ts.AccessQueries.Check(t.Context(), did, a, space)
 	require.NoError(t, err)
@@ -487,25 +521,25 @@ func setUser(
 	role string,
 ) (habitat_syntax.SpaceRecordURI, error) {
 	t.Helper()
-	access, ok := relationspace.LegacyRoleGrants(role)
+	access, ok := roleGrants[role]
 	require.True(t, ok, role)
 	return ts.Relations.SetUserRelation(t.Context(), space, did, access)
 }
 
-// setSpace relates holders of subjectRole on subject to space in role, as
+// setSpace relates the holders of holdersRole on subject to space in role, as
 // setSpaceRelation does.
 func setSpace(
 	t *testing.T,
 	ts *handlers_testutil.TestServer,
 	space habitat_syntax.SpaceURI,
-	subjectRole string,
+	holdersRole string,
 	subject habitat_syntax.SpaceURI,
 	role string,
 ) (habitat_syntax.SpaceRecordURI, error) {
 	t.Helper()
-	subjectAccess, ok := relationspace.LegacyRoleCheck(subjectRole)
-	require.True(t, ok, subjectRole)
-	access, ok := relationspace.LegacyRoleGrants(role)
+	subjectAccess, ok := roleCheck[holdersRole]
+	require.True(t, ok, holdersRole)
+	access, ok := roleGrants[role]
 	require.True(t, ok, role)
 	return ts.Relations.SetSpaceRelation(t.Context(), space, subject, subjectAccess, access)
 }
@@ -523,7 +557,7 @@ func TestServer_RelationshipMethodsNeedTheCallersRole(t *testing.T) {
 	require.NoError(t, err)
 	client := httpx_testutil.NewTestXRPCClient(t)
 	query := url.Values{
-		"space": {space.String()}, "subject": {alice.String()}, "relation": {"reader"},
+		"space": {space.String()}, "subject": {alice.String()}, "access": {"read"},
 	}
 	check := func() int {
 		var out habitat.NetworkHabitatRelationshipCheckUserRelationOutput
@@ -534,7 +568,7 @@ func TestServer_RelationshipMethodsNeedTheCallersRole(t *testing.T) {
 		return client.Procedure(
 			ts.Handler(relationshiphandler.SetUserRelation),
 			habitat.NetworkHabitatRelationshipSetUserRelationInput{
-				Subject: subject.String(), Relation: relation, Space: space.String(),
+				Subject: subject.String(), Access: roleAccess(relation), Space: space.String(),
 			},
 			&out,
 		)
@@ -607,7 +641,7 @@ func TestServer_GroupSetsRelationsThroughTheProxy(t *testing.T) {
 	require.Equal(t, http.StatusOK, httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Handler(relationshiphandler.SetUserRelation),
 		habitat.NetworkHabitatRelationshipSetUserRelationInput{
-			Subject: alice.String(), Relation: "manager", Space: space.String(),
+			Subject: alice.String(), Access: roleAccess("manager"), Space: space.String(),
 		},
 		&out,
 	))
@@ -659,13 +693,13 @@ func TestServer_ListRelationsWithASpaceCredential(t *testing.T) {
 	var out struct{}
 	require.Equal(t, http.StatusUnauthorized, client.Query(
 		ts.Handler(relationshiphandler.CheckUserRelation),
-		url.Values{"space": {space.String()}, "subject": {alice.String()}, "relation": {"reader"}},
+		url.Values{"space": {space.String()}, "subject": {alice.String()}, "access": {"read"}},
 		&out,
 	))
 	require.Equal(t, http.StatusUnauthorized, client.Procedure(
 		ts.Handler(relationshiphandler.SetUserRelation),
 		habitat.NetworkHabitatRelationshipSetUserRelationInput{
-			Subject: alice.String(), Relation: "manager", Space: space.String(),
+			Subject: alice.String(), Access: roleAccess("manager"), Space: space.String(),
 		},
 		&out,
 	))

@@ -49,6 +49,32 @@ func ParseAccess(s string) (Access, error) {
 	return "", fmt.Errorf("%w: %q", ErrInvalidAccess, s)
 }
 
+// ParseAccessList returns the access list ss names, in [AllAccess] order. It
+// must name at least one access and none twice.
+func ParseAccessList(ss []string) ([]Access, error) {
+	if len(ss) == 0 {
+		return nil, fmt.Errorf("%w: empty list", ErrInvalidAccess)
+	}
+	seen := make(map[Access]bool, len(ss))
+	for _, s := range ss {
+		a, err := ParseAccess(s)
+		if err != nil {
+			return nil, err
+		}
+		if seen[a] {
+			return nil, fmt.Errorf("%w: %q listed twice", ErrInvalidAccess, s)
+		}
+		seen[a] = true
+	}
+	list := make([]Access, 0, len(seen))
+	for _, a := range AllAccess {
+		if seen[a] {
+			list = append(list, a)
+		}
+	}
+	return list, nil
+}
+
 const (
 	UserRelationCollection  syntax.NSID = "network.habitat.relationship.userRelation"
 	SpaceRelationCollection syntax.NSID = "network.habitat.relationship.spaceRelation"

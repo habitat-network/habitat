@@ -12,6 +12,7 @@ import (
 	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
@@ -55,6 +56,18 @@ func TestBackfillSpaceGrants(t *testing.T) {
 // newProjector builds the access projector over d and store, as pear does.
 func newProjector(t *testing.T, d *gorm.DB, store *spaces.Store) *access.Projector {
 	t.Helper()
+	return newProjectorWithEvents(t, d, store, nil)
+}
+
+// newProjectorWithEvents is [newProjector] listening on events once its
+// Listen is called.
+func newProjectorWithEvents(
+	t *testing.T,
+	d *gorm.DB,
+	store *spaces.Store,
+	events *spaceevents.Dispatcher,
+) *access.Projector {
+	t.Helper()
 	groups := atgrp.NewStore(d, store)
 	registry, err := policies.NewRegistry(policies.Deps{
 		Spaces:      store,
@@ -65,7 +78,7 @@ func newProjector(t *testing.T, d *gorm.DB, store *spaces.Store) *access.Project
 	})
 	require.NoError(t, err)
 	return access.NewProjector(store, registry,
-		func(tx *gorm.DB) access.GroupRoles { return groups.WithTx(tx) }, nil)
+		func(tx *gorm.DB) access.GroupRoles { return groups.WithTx(tx) }, events)
 }
 
 func grantRows(t *testing.T, d *gorm.DB) []string {

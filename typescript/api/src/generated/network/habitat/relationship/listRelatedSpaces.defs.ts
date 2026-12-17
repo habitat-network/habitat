@@ -10,7 +10,7 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-export const $params = /*#__PURE__*/ l.params({"did":/*#__PURE__*/ l.string({"format":"did"}),"relation":/*#__PURE__*/ l.enum(["owner","manager","writer","reader"]),"spaceType":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"nsid"}))});
+export const $params = /*#__PURE__*/ l.params({"did":/*#__PURE__*/ l.string({"format":"did"}),"access":/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(),"spaceType":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"nsid"}))});
 
 export type $Params = l.InferOutput<typeof $params>;
 
@@ -19,7 +19,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"spaces":/*#__PURE__*/ l.arr
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** List the spaces on which a user holds a role, expanding space-role usersets (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space-role usersets) and built-in role implications. Returns only spaces the caller has the reader role on. */
+/** List the spaces on which a user holds an access, directly or through space relations (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space relations). Returns only spaces the caller holds read on. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };

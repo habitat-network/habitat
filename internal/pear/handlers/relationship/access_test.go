@@ -47,7 +47,7 @@ func TestRelationTakesEffectOnNextCheck(t *testing.T) {
 	require.Equal(t, http.StatusOK, client.Procedure(
 		ts.Handler(relationshiphandler.SetUserRelation),
 		habitat.NetworkHabitatRelationshipSetUserRelationInput{
-			Subject: alice.String(), Relation: "writer", Space: space.String(),
+			Subject: alice.String(), Access: roleAccess("writer"), Space: space.String(),
 		},
 		&set,
 	))

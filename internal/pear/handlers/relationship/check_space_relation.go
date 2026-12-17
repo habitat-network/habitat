@@ -31,14 +31,14 @@ func CheckSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	subjectAccess, err := roleCheck(params.SubjectRole)
+	subjectAccess, err := habitat_syntax.ParseAccess(params.SubjectAccess)
 	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse subjectRole", err)
+		httpx.WriteInvalidRequest(ctx, w, "failed to parse subjectAccess", err)
 		return
 	}
-	access, err := roleCheck(params.Relation)
+	access, err := habitat_syntax.ParseAccess(params.Access)
 	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
+		httpx.WriteInvalidRequest(ctx, w, "failed to parse access", err)
 		return
 	}
 	allowed, err := s.AccessQueries.CheckSpace(ctx, subject, subjectAccess, access, space)

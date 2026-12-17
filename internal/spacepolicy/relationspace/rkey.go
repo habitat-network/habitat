@@ -28,16 +28,17 @@ func hashRkey(parts ...string) syntax.RecordKey {
 // Use base32 because it is a subset of the safe symbols in AT Proto rkeys.
 var rkeyEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
-// userRelationRkey deterministically derives the record key for a
-// (did) user-relation record
-func userRelationRkey(did syntax.DID) syntax.RecordKey {
+// UserRelationRkey is the record key of subject's userRelation: a space holds
+// one per user.
+func UserRelationRkey(did syntax.DID) syntax.RecordKey {
 	return hashRkey("user", did.String())
 }
 
-// spaceRelationRkey deterministically derives the record key for a
-// (subject, subjectRole) space-relation record. subjectRole is the legacy
-// role the subject access stands for, so a record set before relations
-// listed access is replaced rather than joined by a second one.
-func spaceRelationRkey(subject habitat_syntax.SpaceURI, subjectRole string) syntax.RecordKey {
-	return hashRkey("space", subject.String(), subjectRole)
+// SpaceRelationRkey is the record key of the spaceRelation granting to those
+// holding subjectAccess on subject: a space holds one per pair.
+func SpaceRelationRkey(
+	subject habitat_syntax.SpaceURI,
+	subjectAccess habitat_syntax.Access,
+) syntax.RecordKey {
+	return hashRkey("space", subject.String(), string(subjectAccess))
 }

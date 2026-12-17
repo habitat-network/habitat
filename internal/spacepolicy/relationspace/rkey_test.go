@@ -24,13 +24,13 @@ func TestHashRkeyDiffersOnAnyPart(t *testing.T) {
 
 func TestRelationRkeysAreDeterministic(t *testing.T) {
 	alice := syntax.DID("did:plc:alice")
-	require.Equal(t, userRelationRkey(alice), userRelationRkey(alice))
-	require.NotEqual(t, userRelationRkey(alice), userRelationRkey("did:plc:bob"))
+	require.Equal(t, UserRelationRkey(alice), UserRelationRkey(alice))
+	require.NotEqual(t, UserRelationRkey(alice), UserRelationRkey("did:plc:bob"))
 
 	team := habitat_syntax.ConstructSpaceURI("did:plc:org", "com.example.team", "eng")
-	require.Equal(t, spaceRelationRkey(team, "reader"), spaceRelationRkey(team, "reader"))
-	require.NotEqual(t, spaceRelationRkey(team, "reader"), spaceRelationRkey(team, "writer"))
-	// Keys written before relations listed access stay where they were.
-	require.Equal(t, syntax.RecordKey(hashRkey("space", team.String(), "reader")),
-		spaceRelationRkey(team, "reader"))
+	read, create := habitat_syntax.AccessRead, habitat_syntax.AccessCreate
+	require.Equal(t, SpaceRelationRkey(team, read), SpaceRelationRkey(team, read))
+	require.NotEqual(t, SpaceRelationRkey(team, read), SpaceRelationRkey(team, create))
+	require.Equal(t, hashRkey("space", team.String(), "read"), SpaceRelationRkey(team, read),
+		"keyed on the stored access value")
 }

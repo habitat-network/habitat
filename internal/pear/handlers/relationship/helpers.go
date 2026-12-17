@@ -16,26 +16,13 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// The relationship methods still name roles (owner|manager|writer|reader) on
-// the wire. Each role grants a set of access, and is held by whoever holds
-// the access only it and the roles above it grant.
-
-// roleGrants returns the access role grants.
-func roleGrants(role string) ([]habitat_syntax.Access, error) {
-	access, ok := relationspace.LegacyRoleGrants(role)
-	if !ok {
-		return nil, fmt.Errorf("invalid role: %s", role)
+// accessNames returns access as the relationship methods answer it.
+func accessNames(access []habitat_syntax.Access) []string {
+	names := make([]string, 0, len(access))
+	for _, a := range access {
+		names = append(names, string(a))
 	}
-	return access, nil
-}
-
-// roleCheck returns the access that holders of role hold.
-func roleCheck(role string) (habitat_syntax.Access, error) {
-	access, ok := relationspace.LegacyRoleCheck(role)
-	if !ok {
-		return "", fmt.Errorf("invalid role: %s", role)
-	}
-	return access, nil
+	return names
 }
 
 // accessHolder authenticates a relationship method's request with one of
@@ -120,13 +107,15 @@ func ownerChange(access []habitat_syntax.Access, isSubjectCurrentlyOwner bool) s
 	}
 }
 
-// listUserRelationViews reads and filters the userRelation records governing
-// space.
+// listUserRelationViews reads the userRelation records governing space whose
+// subject is subjectDID, if given, and whose access contains filter, if
+// given. Records that are not valid relations grant nothing and are left out.
 func listUserRelationViews(
 	s *services.Services,
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	params habitat.NetworkHabitatRelationshipListRelationsParams,
+	subjectDID string,
+	filter habitat_syntax.Access,
 ) ([]any, error) {
 	records, err := s.SpacesStore.ListRecords(
 		ctx,
@@ -139,33 +128,37 @@ func listUserRelationViews(
 	}
 	views := make([]any, 0, len(records))
 	for _, rec := range records {
-		subjectDID, _ := rec.Value["subject"].(string)
-		relation, _ := rec.Value["relation"].(string)
-		if params.SubjectDid != "" && subjectDID != params.SubjectDid {
+		grant, ok := relationspace.ParseRelation(rec.Collection, rec.Value)
+		if !ok {
 			continue
 		}
-		if params.Relation != "" && relation != params.Relation {
+		subject, _ := rec.Value["subject"].(string)
+		if subjectDID != "" && subject != subjectDID {
+			continue
+		}
+		if filter != "" && !slices.Contains(grant.Access, filter) {
 			continue
 		}
 		views = append(views, habitat.NetworkHabitatRelationshipListRelationsUserRelationView{
 			Uri: habitat_syntax.ConstructSpaceRecordURI(
 				space, rec.Owner, rec.Collection, rec.Rkey,
 			).AtSpace().String(),
-			Subject:  subjectDID,
-			Relation: relation,
-			Object:   space.AtSpace().String(),
+			Subject: subject,
+			Access:  accessNames(grant.Access),
+			Object:  space.AtSpace().String(),
 		})
 	}
 	return views, nil
 }
 
-// listSpaceRelationViews reads and filters the spaceRelation records
-// governing space.
+// listSpaceRelationViews reads the spaceRelation records governing space
+// whose access contains filter, if given. Records that are not valid
+// relations grant nothing and are left out.
 func listSpaceRelationViews(
 	s *services.Services,
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	params habitat.NetworkHabitatRelationshipListRelationsParams,
+	filter habitat_syntax.Access,
 ) ([]any, error) {
 	records, err := s.SpacesStore.ListRecords(
 		ctx,
@@ -178,25 +171,23 @@ func listSpaceRelationViews(
 	}
 	views := make([]any, 0, len(records))
 	for _, rec := range records {
+		grant, ok := relationspace.ParseRelation(rec.Collection, rec.Value)
+		if !ok {
+			continue
+		}
+		if filter != "" && !slices.Contains(grant.Access, filter) {
+			continue
+		}
 		subject, _ := rec.Value["subject"].(string)
-		subjectRole, _ := rec.Value["subjectRole"].(string)
-		relation, _ := rec.Value["relation"].(string)
-		// subjectDid only filters userRelation records; a spaceRelation's
-		// subject is a space, never a DID.
-		if params.SubjectDid != "" {
-			continue
-		}
-		if params.Relation != "" && relation != params.Relation {
-			continue
-		}
+		subjectAccess, _ := rec.Value["subjectAccess"].(string)
 		views = append(views, habitat.NetworkHabitatRelationshipListRelationsSpaceRelationView{
 			Uri: habitat_syntax.ConstructSpaceRecordURI(
 				space, rec.Owner, rec.Collection, rec.Rkey,
 			).AtSpace().String(),
-			Subject:     subject,
-			SubjectRole: subjectRole,
-			Relation:    relation,
-			Object:      space.AtSpace().String(),
+			Subject:       subject,
+			SubjectAccess: subjectAccess,
+			Access:        accessNames(grant.Access),
+			Object:        space.AtSpace().String(),
 		})
 	}
 	return views, nil

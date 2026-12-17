@@ -40,14 +40,14 @@ func SetSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	subjectAccess, err := roleCheck(input.SubjectRole)
+	subjectAccess, err := habitat_syntax.ParseAccess(input.SubjectAccess)
 	if err != nil {
-		httpx.WriteError(ctx, w, "InvalidRelation", err.Error(), http.StatusBadRequest)
+		httpx.WriteInvalidRequest(ctx, w, "failed to parse subjectAccess", err)
 		return
 	}
-	access, err := roleGrants(input.Relation)
+	access, err := habitat_syntax.ParseAccessList(input.Access)
 	if err != nil {
-		httpx.WriteError(ctx, w, "InvalidRelation", err.Error(), http.StatusBadRequest)
+		httpx.WriteInvalidRequest(ctx, w, "failed to parse access", err)
 		return
 	}
 	isSubjectCurrentlyOwner, err := s.AccessQueries.CheckSpace(
@@ -66,7 +66,7 @@ func SetSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Reque
 		httpx.WriteSpaceNotFound(ctx, w, err)
 		return
 	} else if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("add space role relation: %w", err))
+		httpx.WriteServerError(ctx, w, fmt.Errorf("add space relation: %w", err))
 		return
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK,
