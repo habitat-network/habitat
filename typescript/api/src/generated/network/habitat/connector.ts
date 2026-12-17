@@ -3,3 +3,4 @@
  */
 
 export * as reference from "./connector/reference.js";
+export * as slack from "./connector/slack.js";

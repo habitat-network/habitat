@@ -277,3 +277,100 @@ closed, and a message posted afterwards arrives by signed webhook. Passes.
     members space, which may include invites not yet accepted.
 46. **Records are listed by collection.** The explorer's channel view
     lists collections; the message text shows only one level down.
+
+## Slack (2026-12-17)
+
+47. **Slack's token type is not an Authorization scheme.** `oauth.v2.access`
+    answers `token_type: "bot"`, and the shared OAuth 2 helper sends the
+    token type as the scheme, so requests would carry `Authorization: bot
+xoxb-…`. The Slack provider always sends `Bearer`. The helper's
+    `AccessToken` (the token action) has the same flaw for Slack.
+48. **The signing secret belongs to the Slack app, not the workspace.**
+    It lives in the integration secret next to the client secret, so one
+    pear Slack app (flags `slack_connector_*`) verifies every workspace's
+    events. Slack signs `v0:<timestamp>:<body>`, not the body alone, so
+    the store's `HMACWebhook` helper does not fit; the provider also
+    refuses timestamps more than five minutes off, against replay.
+49. **Pear already has a Slack app, for the Slack MCP preset.** The
+    connector uses a separate one (bot scopes, Events API URL) because the
+    MCP app signs members in with user scopes. Open: whether one Slack app
+    could serve both.
+50. **Org OAuth connections need the member on the callback.** The store
+    refuses to finish an org flow from the state alone (otherwise anyone
+    holding a link could attach their workspace to someone else's
+    group). So the source redirects to the app, and the app, as the member,
+    calls `credential.completeConnection` with the redirect's query; pear
+    checks the caller started the flow. The redirect URI is the app's and
+    must be registered with the Slack app; pear passes it through.
+51. **The proxy needed the provider's host.** It read a `host` param that
+    only fakechat sets; it now asks the provider (`Store.ConnectionHosts`)
+    and proxies when there is exactly one literal host. A source with
+    several API hosts (Slack file downloads on `files.slack.com`) will need
+    the app to name the host.
+52. **Slack's host is a flag** (`slack_host`, default `slack.com`) so a
+    test bed can point the provider at a fake Slack.
+
+### From building the Slack connector package (`typescript/connectors/slack`)
+
+The package follows the reference connector (same lanes, staged readers,
+identity space) and is tested against an in-process fake Slack
+(`@habitat-network/connector-slack/testing`), 83 tests.
+
+53. **Slack's 2025 rate limits rule out one Habitat-wide Slack app.** For
+    commercially distributed apps not approved for the Marketplace,
+    `conversations.history` and `conversations.replies` are limited to one
+    call a minute and 15 messages a call (new installs from 2025-05-29,
+    existing installs from 2026-03-03). Internal, customer-built apps keep
+    the old limits. **Ruling:** each org registers its own internal Slack
+    app as an integration (client ID, client secret, signing secret);
+    pear's preset app (finding 48) stays for development. That also fixes
+    webhook routing (56): each org's app has its own Request URL, so the
+    per-group route works. Cost if wrong: admins do a Slack app setup step
+    a Marketplace listing would spare them.
+54. **Dead Slack tokens come back as HTTP 200.** `invalid_auth`,
+    `token_revoked` and `account_inactive` are `{ok:false}` with status 200,
+    so pear's proxy, which reacts to 401, never marks the connection
+    `needs_reauth`. The connector raises `SlackAuthError` (a
+    `ConnectionUnavailable`), which the queue retries into the dead-letter
+    queue. Needed: a provider hook in pear that reads the source's error
+    body, and a runner that pauses a group's work on
+    `ConnectionUnavailable` instead of spending retries.
+55. **Re-reading every event costs a history call per message.** Under 53's
+    limits for distributed apps it would be unworkable; with internal apps it
+    is affordable. Kept: handlers re-read. If needed, a verified
+    `message_changed` payload could be written directly, with the periodic
+    crawl as the correction.
+56. **One Slack app has one Request URL for every workspace.** With pear's
+    shared app, events would need a `team_id` → group registry, and the
+    route must answer within 3 s including pear's `verifyWebhook`. Per-org
+    apps (53) avoid the registry.
+57. **A bot sees only the channels it is in.** The connector mirrors
+    channels with `is_member` and deletes the space when the bot leaves;
+    admins `/invite` the app to each channel. `conversations.join` would
+    auto-join public channels but posts a visible join message, so it is
+    not done.
+58. **Thread replies are not mirrored.** They need a `conversations.replies`
+    call per thread. Slack sends no event when a parent's `reply_count`
+    changes, so a reply event re-reads its parent.
+59. **The atproto data model rejects floats.** Pear's `atdata` refuses
+    non-integer numbers, which Slack objects can contain (attachments,
+    unfurls). The connector writes them as decimal strings, the only change
+    from Slack's shape. The test kit's fake pear checks neither this nor
+    record key syntax; it should check both.
+60. **Public channels staged as `"all"` over-grant to guests.** Slack guests
+    see only the channels they are invited to, but a mapped guest becomes a
+    reader of every public channel. Open: stage "all but guests", or never
+    map guests (`suggestIdentities` maps them today). Deactivated users
+    keep access while their mapping stands.
+61. **Nothing mirrors channel metadata.** No connector writes a channel
+    record, so apps cannot show channel names. Proposal: a
+    `…slack.channel` record (rkey `self`) in each channel space holding
+    `conversations.info`.
+62. **Privacy is not in the channel id.** New private channels have `C…` ids;
+    only `is_private` tells. A public channel made private has no reliable
+    event, so the next access crawl corrects readers.
+63. **`conversations.list` filters after paging.** A page can be empty and
+    still have a cursor, and the last cursor is `""`.
+64. **`pnpm install --offline` re-pins unrelated packages.** Adding a
+    workspace package moved the app's workerd resolution; it had to be
+    reverted by hand.

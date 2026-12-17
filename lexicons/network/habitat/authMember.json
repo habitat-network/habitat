@@ -69,6 +69,22 @@
           "authority": "*",
           "collection": ["network.habitat.connector.reference.identity"],
           "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.slack.channel",
+          "authority": "*",
+          "collection": ["network.habitat.connector.slack.message"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.slack.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.slack.identity"],
+          "action": ["read"]
         }
       ]
     }

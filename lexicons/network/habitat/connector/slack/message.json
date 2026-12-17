@@ -1,0 +1,55 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.slack.message",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Slack message mirrored by the Slack connector: Slack's message object as conversations.history returns it, with any non-integer number kept as its decimal string. The record key is the message's ts. Fields not listed here (blocks, attachments, files, reactions, bot_profile, ...) are kept as Slack sends them.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["type", "ts"],
+        "properties": {
+          "type": { "type": "string", "description": "Always \"message\"." },
+          "subtype": {
+            "type": "string",
+            "description": "bot_message, thread_broadcast, channel_join, ... Absent for an ordinary message."
+          },
+          "ts": {
+            "type": "string",
+            "description": "The message's id within its channel, as \"<seconds>.<micros>\"."
+          },
+          "user": {
+            "type": "string",
+            "description": "The author's Slack user id. The connector's identity space maps it to a member."
+          },
+          "bot_id": { "type": "string" },
+          "team": { "type": "string" },
+          "text": { "type": "string" },
+          "thread_ts": {
+            "type": "string",
+            "description": "The thread's parent ts, on a parent or a broadcast reply."
+          },
+          "reply_count": { "type": "integer" },
+          "reply_users_count": { "type": "integer" },
+          "reply_users": { "type": "array", "items": { "type": "string" } },
+          "latest_reply": { "type": "string" },
+          "edited": { "type": "ref", "ref": "#edited" },
+          "blocks": { "type": "array", "items": { "type": "unknown" } },
+          "attachments": { "type": "array", "items": { "type": "unknown" } },
+          "files": { "type": "array", "items": { "type": "unknown" } },
+          "reactions": { "type": "array", "items": { "type": "unknown" } },
+          "bot_profile": { "type": "unknown" }
+        }
+      }
+    },
+    "edited": {
+      "type": "object",
+      "required": ["ts"],
+      "properties": {
+        "user": { "type": "string" },
+        "ts": { "type": "string" }
+      }
+    }
+  }
+}
