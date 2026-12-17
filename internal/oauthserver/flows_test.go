@@ -1,10 +1,15 @@
 package oauthserver
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 )
 
@@ -116,4 +121,42 @@ func TestFlowStoreZeroHintDeletes(t *testing.T) {
 
 	// Clearing a hint that was never saved is not an error.
 	require.NoError(t, f.saveHint(ctx, "none", "A", signInHint{}))
+}
+
+// failingGets is a keyval.Store whose reads fail, as when the database is
+// unreachable.
+type failingGets struct {
+	keyval.Store
+}
+
+func (failingGets) Get(context.Context, string, any) error {
+	return errors.New("database is down")
+}
+
+func (s failingGets) Namespace(ns string) keyval.Store {
+	return failingGets{s.Store.Namespace(ns)}
+}
+
+func TestFlowStoreReadErrorFailsClosedAndLogs(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	kv := keyval_testutil.New(t)
+	f := newFlowStore(failingGets{kv})
+	require.NoError(t, f.bind(t.Context(), "k", "A"))
+
+	require.False(t, f.owns(t.Context(), "k", "A"))
+	require.Contains(t, logs.String(), "database is down")
+}
+
+func TestFlowStoreMissingFlowDoesNotLog(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	f := newTestFlows(t)
+
+	require.False(t, f.owns(t.Context(), "k", "A"))
+	require.Empty(t, logs.String())
 }

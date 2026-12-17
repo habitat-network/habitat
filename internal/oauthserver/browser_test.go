@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
+	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/vite"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -656,4 +658,38 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		require.Equal(t, map[string]string{"handle": errHandleInvalid}, back.errors(t))
 		require.Empty(t, creator.created)
 	})
+}
+
+// unknownHandles is an identity.Directory that resolves nothing.
+type unknownHandles struct {
+	identity.Directory
+}
+
+func (unknownHandles) Lookup(context.Context, syntax.AtIdentifier) (*identity.Identity, error) {
+	return nil, identity.ErrHandleNotFound
+}
+
+func TestAuthorizeUnknownLoginHintShowsPlainMessage(t *testing.T) {
+	o, err := NewOAuthServer(
+		encrypt.TestKey,
+		&login.Router{Pds: login_testutil.NewPassthroughProvider(t)},
+		unknownHandles{pdsoauth.NewDummyDirectory("http://pds.url")},
+		dbtestutil.NewDB(t, Models()),
+		keyval_testutil.New(t),
+		noop.Meter{},
+		"https://habitat.example",
+		NewJWTBearerStore(),
+		nil,
+		nil,
+		nil,
+		"",
+	)
+	require.NoError(t, err)
+	b := newTestBrowser(t, newOAuthTestServer(t, o, nil))
+
+	page := b.get("/oauth/authorize?request_uri=any&disambiguation=nobody.example.com")
+
+	require.Equal(t, http.StatusBadRequest, page.status)
+	require.Contains(t, page.body, `"component":"Error"`)
+	require.Contains(t, page.body, msgAccountNotFound)
 }

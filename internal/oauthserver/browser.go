@@ -16,6 +16,23 @@ import (
 // or belongs to another browser.
 const msgRequestExpired = "This sign-in request expired. Go back to the app you came from and try again."
 
+// These reach people through the Error page or a form field, so they say what
+// went wrong in their terms rather than the server's.
+const (
+	// msgAccountNotFound is shown when an authorize request's login hint
+	// doesn't resolve to an account.
+	msgAccountNotFound = "We couldn't find that account. Check the handle and try again."
+	// msgClientMismatch is shown when an authorize request names a different
+	// app than the one that started it.
+	msgClientMismatch = "This sign-in request belongs to a different app. Go back to the app you came from and try again."
+	// msgHandleNotFound is the opensocial handle field's error for a handle
+	// that doesn't resolve.
+	msgHandleNotFound = "We couldn't find that handle. Check it and try again."
+	// msgNotAGroup is shown when a group sign-in reaches a server that can't
+	// look up groups.
+	msgNotAGroup = "This account isn't a group, so it can't sign in here."
+)
+
 // BrowserCSRFExcept lists the browser routes whose POSTs skip the CSRF check,
 // for webui.Options.CSRFExcept. RFC 6749 lets a client POST its authorization
 // request, so /oauth/authorize, the flow's entry point, must take POSTs from

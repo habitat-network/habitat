@@ -319,7 +319,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		o.normalizeLoopbackRedirect(ctx, r.Form)
 		did, err := o.resolveLoginHint(ctx, loginHint)
 		if err != nil {
-			return nil, "", web.Abortf(http.StatusBadRequest, "failed to resolve login hint")
+			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
 		}
 		requester, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
 		if err != nil {
@@ -345,7 +345,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 	if r.FormValue("disambiguation") != "" {
 		did, err := o.resolveLoginHint(ctx, r.FormValue("disambiguation"))
 		if err != nil {
-			return nil, "", web.Abortf(http.StatusBadRequest, "failed to resolve login hint")
+			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
 		}
 		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
 			return nil, "", web.Abortf(
@@ -359,7 +359,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 	}
 	if r.FormValue("client_id") != "" {
 		if r.FormValue("client_id") != requester.GetClient().GetID() {
-			return nil, "", web.Abortf(http.StatusBadRequest, "client_id mismatch")
+			return nil, "", web.Abortf(http.StatusBadRequest, msgClientMismatch)
 		}
 	}
 	if err := o.flows.bind(ctx, requestKey, r.Session().ID()); err != nil {
@@ -945,7 +945,7 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	if memberID == "" {
 		memberID, err = o.resolveLoginHint(ctx, form.Handle)
 		if err != nil {
-			return web.Invalid("handle", "failed to resolve handle")
+			return web.Invalid("handle", msgHandleNotFound)
 		}
 	}
 	if stop := o.requireGroupAuthorizer(ctx, orgDID, memberID); stop != nil {
@@ -974,7 +974,7 @@ func (o *OAuthServer) requireGroupAuthorizer(
 		return web.Abortf(http.StatusUnauthorized, "sign in with an admin account")
 	}
 	if o.groups == nil {
-		return web.Abortf(http.StatusUnauthorized, "not a group")
+		return web.Abortf(http.StatusUnauthorized, msgNotAGroup)
 	}
 	member, err := o.groups.IsMember(ctx, group, authorizer)
 	if err != nil {

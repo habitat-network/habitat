@@ -50,8 +50,16 @@ func putFlow[T any](ctx context.Context, kv keyval.Store, key, browser string, v
 // getFlow returns the value under key if it exists and belongs to browser.
 func getFlow[T any](ctx context.Context, kv keyval.Store, key, browser string) (T, bool) {
 	var rec flowRecord[T]
-	if err := kv.Get(ctx, key, &rec); err != nil || rec.Browser != browser {
-		var zero T
+	var zero T
+	if err := kv.Get(ctx, key, &rec); err != nil {
+		// A store failure counts as missing so the step fails closed, but is
+		// logged: unlike an expired flow, it isn't something the person did.
+		if !errors.Is(err, keyval.ErrNotFound) {
+			slog.WarnContext(ctx, "read sign-in flow", "error", err)
+		}
+		return zero, false
+	}
+	if rec.Browser != browser {
 		return zero, false
 	}
 	return rec.Value, true
