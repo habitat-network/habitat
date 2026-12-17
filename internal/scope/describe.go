@@ -16,7 +16,7 @@ import (
 type Description struct {
 	Scope string `json:"scope"`
 	// Resource is the scope's kind: "atproto", "transition", "include",
-	// "space", "rpc", "blob", "repo", "account" or "identity". It is empty
+	// "space", "rpc", "credential", "blob", "repo", "account" or "identity". It is empty
 	// for a scope that does not parse.
 	Resource    string            `json:"resource"`
 	NSID        string            `json:"nsid,omitempty"`

@@ -41,6 +41,9 @@ func TestScopeParseCredential(t *testing.T) {
 		"credential:github.com?action=write",
 		"credential:github.com?connection=",
 		"credential:github.com?foo=1",
+		"credential:github.com?connection=*",
+		"credential:github.com?connection=c1&connection=%2A",
+		"credential:GitHub.com",
 	} {
 		_, err := Parse(raw, credSelf)
 		require.ErrorIs(t, err, ErrMalformed, raw)
@@ -95,6 +98,20 @@ func TestScopeFormatCredentialRoundTrips(t *testing.T) {
 		got, err := ParseSet(formatted, credSelf)
 		require.NoError(t, err, formatted)
 		require.ElementsMatch(t, want.Scopes(), got.Scopes(), "%v -> %v", raws, formatted)
+	}
+}
+
+func TestScopeFormatCredentialRoundTripsCoverage(t *testing.T) {
+	for _, raws := range [][]string{
+		{"credential:github.com?action=proxy", "credential:github.com?action=proxy&connection=c1"},
+		{"credential:github.com?action=proxy&action=token", "credential:github.com?action=proxy&connection=c1"},
+	} {
+		want, err := ParseSet(raws, credSelf)
+		require.NoError(t, err)
+		got, err := ParseSet(Format(want.Scopes(), credSelf), credSelf)
+		require.NoError(t, err)
+		require.True(t, got.AllowsAll(want.Scopes()), raws)
+		require.True(t, want.AllowsAll(got.Scopes()), raws)
 	}
 }
 

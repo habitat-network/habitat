@@ -60,6 +60,9 @@ func parseCredential(generic *auth.GenericPermission) ([]Scope, error) {
 	if generic.Positional == "" {
 		return nil, fmt.Errorf("empty credential provider")
 	}
+	if generic.Positional != strings.ToLower(generic.Positional) {
+		return nil, fmt.Errorf("credential provider %q is not lowercase", generic.Positional)
+	}
 	var actions []CredentialAction
 	var connections []Selector
 	for key, values := range generic.Params {
@@ -76,6 +79,9 @@ func parseCredential(generic *auth.GenericPermission) ([]Scope, error) {
 			}
 		case "connection":
 			for _, v := range values {
+				if v == string(Any) {
+					return nil, fmt.Errorf("connection %q is not a connection ID", v)
+				}
 				if !slices.Contains(connections, Selector(v)) {
 					connections = append(connections, Selector(v))
 				}
