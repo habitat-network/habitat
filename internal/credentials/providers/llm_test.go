@@ -195,6 +195,8 @@ func TestLLMProviderSubmit(t *testing.T) {
 	require.Equal(t, credentials.Params{"baseUrl": "http://localhost:11434"}, params)
 	_, _, err = submit(ollama.New(), map[string]string{"apiKey": "k"})
 	require.Error(t, err)
+	_, _, err = submit(ollama.New(), map[string]string{"baseUrl": "nope"})
+	require.Error(t, err)
 }
 
 func TestLLMProviderIDsAndFields(t *testing.T) {
@@ -210,6 +212,14 @@ func TestLLMProviderIDsAndFields(t *testing.T) {
 			names[f.Name] = true
 		}
 		require.True(t, names["apiKey"], id)
+		for _, f := range fc.Fields() {
+			switch f.Name {
+			case "baseUrl":
+				require.Equal(t, id != "ollama", f.Optional, id)
+			case "apiKey":
+				require.Equal(t, id == "ollama", f.Optional, id)
+			}
+		}
 		require.Equal(t, id != "google", names["baseUrl"], id)
 	}
 }

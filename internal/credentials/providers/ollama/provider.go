@@ -29,9 +29,9 @@ func (provider) Hosts(params, _ credentials.Params) ([]credentials.HostRule, err
 
 // Fields is the base URL and an optional key.
 func (p provider) Fields() []credentials.Field {
-	return append(
-		[]credentials.Field{{Name: helpers.BaseURLParam, Label: "Base URL"}},
-		p.APIKey.Fields()...)
+	key := p.APIKey.Fields()
+	key[0].Optional = true
+	return append([]credentials.Field{{Name: helpers.BaseURLParam, Label: "Base URL"}}, key...)
 }
 
 // Submit stores the base URL in the params and the key, which may be empty.
