@@ -7,6 +7,7 @@ import * as atgrp from "internal/atgrp";
 import { AppEnv } from "@/server/effect/services";
 import { listInboxInvites } from "@/server/group/invites";
 import { Xrpc } from "@/server/xrpc/client";
+import { HabitatError } from "@/server/xrpc/errors";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { bodyOf, FakePear, nsidOf } from "./fakeGroup";
 import { fakeXrpc } from "./fakeXrpc";
@@ -107,6 +108,69 @@ describe("listing the member's invites", () => {
       assert.deepStrictEqual(readers, [MEMBER]);
       assert.isTrue(pear.requests.length > 0);
       assert.isTrue(pear.requests.every((r) => r.as === "user"));
+    }),
+  );
+
+  // A group that once invited the member stays a writer in their inbox
+  // after it is deleted, and its DID then no longer resolves. Its records
+  // can't be read, but the other groups' invites still list.
+  it.effect("skips a group whose invites can't be read", () =>
+    Effect.gen(function* () {
+      const GONE = "did:web:gone.example" as DidString;
+      const pear = new FakePear();
+      pear.other = (_req, nsid) =>
+        nsid === "com.atproto.space.createSpace"
+          ? Response.json({ error: "SpaceAlreadyExists" }, { status: 400 })
+          : undefined;
+      const credentials = SpaceCredentials.of({
+        asGroup: () => {
+          throw new Error("unused");
+        },
+        asUser: () => ({
+          listWriters: () =>
+            Effect.succeed([
+              { repo: GONE, data: {} },
+              { repo: ORG, data: {} },
+            ] as never),
+          records: (repo) => ({
+            get: () => Effect.die("unused"),
+            list: () =>
+              repo === GONE
+                ? Effect.fail(
+                    new HabitatError({
+                      nsid: "com.atproto.space.listRecords",
+                      error: "IdentityError",
+                      message: "could not resolve: DID not found",
+                      status: 0,
+                    }),
+                  )
+                : Effect.succeed([
+                    {
+                      uri: `${atgrp.inboxSpace(MEMBER)}/${repo}/${atgrp.INVITE_COLLECTION}/3inv`,
+                      rkey: "3inv",
+                      cid: "",
+                      value: {
+                        $type: atgrp.INVITE_COLLECTION,
+                        createdAt: "2026-12-01T00:00:00.000Z",
+                      },
+                    },
+                  ] as never),
+          }),
+          getBlob: () => Effect.die("unused"),
+        }),
+      });
+      const invites = yield* listInboxInvites(MEMBER).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            fakeXrpc(pear.handle),
+            Layer.succeed(SpaceCredentials, credentials),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(
+        invites.map((i) => [i.org, i.invite]),
+        [[ORG, "3inv"]],
+      );
     }),
   );
 });
