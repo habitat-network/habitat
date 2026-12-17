@@ -30,7 +30,6 @@ func serverFor(
 	t.Helper()
 	return handlers_testutil.NewTestServer(t,
 		handlers_testutil.WithDB(ts.DB),
-		handlers_testutil.WithFGA(ts.FGA),
 		handlers_testutil.WithSpaceStore(ts.SpaceStore),
 		handlers_testutil.WithVerifier(method, &authntest.Verifier{Caller: caller}),
 	)

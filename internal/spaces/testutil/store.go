@@ -15,7 +15,6 @@ import (
 	"gocloud.dev/blob/memblob"
 
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -31,7 +30,6 @@ func NewTestBlobStore(t *testing.T) spaces.BlobStore {
 }
 
 type testOptions struct {
-	fga       fgastore.Store
 	db        *gorm.DB
 	local     spaces.LocalIdentities
 	events    *spaceevents.Dispatcher
@@ -39,12 +37,6 @@ type testOptions struct {
 }
 
 type Option func(*testOptions)
-
-func WithFGA(fga fgastore.Store) Option {
-	return func(o *testOptions) {
-		o.fga = fga
-	}
-}
 
 func WithDB(db *gorm.DB) Option {
 	return func(o *testOptions) {
@@ -164,11 +156,7 @@ func (l LocalDIDs) LookupDID(
 func NewTestStore(t *testing.T, opts ...Option) *spaces.Store {
 	t.Helper()
 
-	fga, err := fgastore.NewMemory(t.Context())
-	require.NoError(t, err)
-
 	options := &testOptions{
-		fga:   fga,
 		db:    db_testutil.NewDB(t, spaces.Models()),
 		local: LocalDIDs{},
 	}

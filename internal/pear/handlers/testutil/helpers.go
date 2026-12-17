@@ -72,7 +72,7 @@ func NewTestServerAs(
 		WithVerifier(method, &authntest.Verifier{Caller: callerFor(did, method)}),
 	}
 	if ts != nil {
-		opts = append(opts, WithDB(ts.DB), WithFGA(ts.FGA), WithSpaceStore(ts.SpaceStore))
+		opts = append(opts, WithDB(ts.DB), WithSpaceStore(ts.SpaceStore))
 	}
 	return NewTestServer(t, opts...)
 }
@@ -120,5 +120,20 @@ func NewSpace(
 	)
 	require.NoError(t, err)
 	require.NoError(t, ts.MemberManager.AddMember(t.Context(), uri, Owner))
+	return uri
+}
+
+// NewRelationSpace creates a space owned by Org under relationspace's
+// policy, where relation records decide who holds what.
+func NewRelationSpace(
+	t *testing.T,
+	ts *TestServer,
+	spaceType syntax.NSID,
+	skey string,
+) habitat_syntax.SpaceURI {
+	t.Helper()
+	uri, err := ts.SpaceStore.CreateSpace(t.Context(), Org, spaceType,
+		habitat_syntax.SpaceKey(skey), spaces.Policy{Type: spaces.PolicyRelationSpace})
+	require.NoError(t, err)
 	return uri
 }

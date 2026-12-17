@@ -50,15 +50,15 @@ type Group struct {
 	Members []syntax.DID
 }
 
-// nothing is a host with no spaces and no relationship roles.
+// nothing is a host with no spaces and no relations.
 type nothing struct{}
 
 func (nothing) Authorize(context.Context, spacepolicy.Request) (spacepolicy.Decision, error) {
 	return spacepolicy.Decision{}, spaces.ErrSpaceNotFound
 }
 
-func (nothing) CheckUserHasSpaceRole(
-	context.Context, syntax.DID, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+func (nothing) Check(
+	context.Context, syntax.DID, habitat_syntax.Access, habitat_syntax.SpaceURI,
 ) (bool, error) {
 	return false, nil
 }

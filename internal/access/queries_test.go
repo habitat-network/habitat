@@ -354,6 +354,7 @@ func TestQueriesWithTxReadsUncommittedRows(t *testing.T) {
 			require.True(t, got)
 			return nil
 		}))
+		require.Same(t, q, q.WithTx(nil), "no transaction reads through q")
 	})
 }
 

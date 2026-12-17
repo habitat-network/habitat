@@ -23,26 +23,26 @@ func ResolveSpaces(s *services.Services, w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	caller, ok := roleHolder(
+	caller, ok := accessHolder(
 		s,
 		w,
 		r,
 		space,
-		habitat_syntax.SpaceRoleReader,
+		habitat_syntax.AccessRead,
 		handlers.AccountMethods...)
 	if !ok {
 		return
 	}
-	role := habitat_syntax.SpaceRoleReader
+	access := habitat_syntax.AccessRead
 	if params.Relation != "" {
 		var err error
-		role, err = parseSpaceRole(params.Relation)
+		access, err = roleCheck(params.Relation)
 		if err != nil {
 			httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
 			return
 		}
 	}
-	inheriting, err := s.PermStore.ListInheritingSpaces(ctx, space, role)
+	inheriting, err := s.AccessQueries.Inheriting(ctx, space, access)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("resolve spaces: %w", err))
 		return
@@ -50,7 +50,7 @@ func ResolveSpaces(s *services.Services, w http.ResponseWriter, r *http.Request)
 	// Only return spaces the caller is allowed to read.
 	out := make([]string, 0, len(inheriting))
 	for _, space := range inheriting {
-		readable, err := holdsRole(ctx, caller, space, habitat_syntax.SpaceRoleReader)
+		readable, err := holdsAccess(ctx, caller, space, habitat_syntax.AccessRead)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("check read permission: %w", err))
 			return

@@ -59,7 +59,8 @@ func grants(
 
 func TestConfigGrants(t *testing.T) {
 	store, _, space := newSpace(t)
-	registry, err := spacepolicy.NewRegistry(relationspace.New(fakeRoles{}, store))
+	// Projecting grants checks no access, so the policy needs no checker.
+	registry, err := spacepolicy.NewRegistry(relationspace.New(nil, store))
 	require.NoError(t, err)
 
 	putRelation(t, store, space, owner, habitat_syntax.UserRelationCollection, "a",
@@ -88,7 +89,7 @@ func TestConfigGrants(t *testing.T) {
 
 func TestConfigGrantsReadsThroughTx(t *testing.T) {
 	store, db, space := newSpace(t)
-	registry, err := spacepolicy.NewRegistry(relationspace.New(fakeRoles{}, store))
+	registry, err := spacepolicy.NewRegistry(relationspace.New(noAccess, store))
 	require.NoError(t, err)
 
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {

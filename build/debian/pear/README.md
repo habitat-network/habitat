@@ -94,7 +94,6 @@ SQLite on the persistent volume is fine for small installations. To use Postgres
 HABITAT_DB=postgres://pear:<password>@db.example.com:5432/pear?sslmode=require
 ```
 
-- The authorization store (OpenFGA) shares the same database; no extra setup is needed.
 - Create the database with `UTF8` encoding (`CREATE DATABASE pear ENCODING 'UTF8'`) if you can. Pear always connects with `client_encoding=UTF8`, so other encodings work too, but UTF8 avoids surprises with non-ASCII data.
 - If you connect through PgBouncer or another transaction-mode pooler, add `default_query_exec_mode=simple_protocol` to the connection string.
 
@@ -104,7 +103,7 @@ With the defaults, all persistent data lives in the `pear_data` Docker volume:
 
 | Path | Contents |
 |---|---|
-| `/data/repo.db`, `/data/repo.db.fga.db` | SQLite databases (app data and authorization store) |
+| `/data/repo.db` | SQLite database (older installs also have `/data/repo.db.fga.db`, read once by `pear migrate` and unused after) |
 | `/data/blobs/` | Uploaded blobs |
 | `/data/.secrets.env` | Auto-generated keys |
 

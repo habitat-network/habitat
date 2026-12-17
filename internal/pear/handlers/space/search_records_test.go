@@ -222,7 +222,6 @@ func TestServer_SearchRecords(t *testing.T) {
 		// Shares the first server's storage and index.
 		credTS := handlers_testutil.NewTestServer(t,
 			handlers_testutil.WithDB(ts.DB),
-			handlers_testutil.WithFGA(ts.FGA),
 			handlers_testutil.WithSpaceStore(ts.SpaceStore),
 			handlers_testutil.WithSearchIndex(ts.SearchIndex),
 			handlers_testutil.WithVerifier(
@@ -269,7 +268,6 @@ func TestServer_SearchRecords(t *testing.T) {
 		// Shares the first server's storage and index.
 		groupTS := handlers_testutil.NewTestServer(t,
 			handlers_testutil.WithDB(ts.DB),
-			handlers_testutil.WithFGA(ts.FGA),
 			handlers_testutil.WithHive(ts.Hive),
 			handlers_testutil.WithSpaceStore(ts.SpaceStore),
 			handlers_testutil.WithSearchIndex(ts.SearchIndex),

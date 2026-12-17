@@ -23,16 +23,16 @@ func ResolveRelations(s *services.Services, w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	_, ok = roleHolder(s, w, r, space, habitat_syntax.SpaceRoleReader, handlers.AccountMethods...)
+	_, ok = accessHolder(s, w, r, space, habitat_syntax.AccessRead, handlers.AccountMethods...)
 	if !ok {
 		return
 	}
-	role, err := parseSpaceRole(params.Relation)
+	access, err := roleCheck(params.Relation)
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
 		return
 	}
-	dids, err := s.PermStore.ListUserSubjects(ctx, space, role)
+	dids, err := s.AccessQueries.ListSubjects(ctx, space, access)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list subjects: %w", err))
 		return

@@ -128,7 +128,7 @@ func (c Service) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp)
 	return denied("service auth does not manage spaces")
 }
 
-// HoldRole implements [Caller].
+// HoldAccess implements [Caller].
 //
 // A group's DID is not refused here, unlike everywhere else. A group session
 // reaches the relationship methods through Atproto-Proxy, as the app's does
@@ -136,16 +136,16 @@ func (c Service) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp)
 // group, with the authorizer gone. Whether that session may have the token
 // was decided when it was signed ([GroupSession.MintServiceAuth]): the
 // receiver can no longer tell.
-func (c Service) HoldRole(
+func (c Service) HoldAccess(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	a habitat_syntax.Access,
 ) error {
 	access, err := c.access.ready()
 	if err != nil {
 		return err
 	}
-	return access.holdsRole(ctx, c.DID, space, role)
+	return access.holdsAccess(ctx, c.DID, space, a)
 }
 
 // GroupMember implements [Caller].

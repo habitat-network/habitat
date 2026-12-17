@@ -13,7 +13,6 @@ import (
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	relationshiphandler "github.com/habitat-network/habitat/internal/pear/handlers/relationship"
 	handlers_testutil "github.com/habitat-network/habitat/internal/pear/handlers/testutil"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 func TestServer_RelationshipErrors(t *testing.T) {
@@ -58,11 +57,9 @@ func TestServer_RelationshipErrors(t *testing.T) {
 func TestServer_DeleteRelationSuccess(t *testing.T) {
 	client := httpx_testutil.NewTestXRPCClient(t)
 	ts := handlers_testutil.NewOAuthServer(t, org)
-	space := handlers_testutil.NewSpace(t, ts, docsTp, "delete-relation")
+	space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "delete-relation")
 
-	uri, err := ts.PermStore.SetUserRelation(
-		t.Context(), alice, space, habitat_syntax.SpaceRoleReader,
-	)
+	uri, err := setUser(t, ts, space, alice, "reader")
 	require.NoError(t, err)
 
 	t.Run("deletes an existing relation", func(t *testing.T) {

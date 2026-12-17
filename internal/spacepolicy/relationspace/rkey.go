@@ -1,4 +1,4 @@
-package perms
+package relationspace
 
 import (
 	"crypto/sha256"
@@ -35,10 +35,9 @@ func userRelationRkey(did syntax.DID) syntax.RecordKey {
 }
 
 // spaceRelationRkey deterministically derives the record key for a
-// (subject, subjectRole) space-relation record
-func spaceRelationRkey(
-	subject habitat_syntax.SpaceURI,
-	subjectRole habitat_syntax.SpaceRole,
-) syntax.RecordKey {
-	return hashRkey("space", subject.String(), string(subjectRole))
+// (subject, subjectRole) space-relation record. subjectRole is the legacy
+// role the subject access stands for, so a record set before relations
+// listed access is replaced rather than joined by a second one.
+func spaceRelationRkey(subject habitat_syntax.SpaceURI, subjectRole string) syntax.RecordKey {
+	return hashRkey("space", subject.String(), subjectRole)
 }
