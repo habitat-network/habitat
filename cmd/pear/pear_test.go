@@ -95,11 +95,12 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 	flags := append(testFlags(t, dbDSN), "--port="+port)
 
 	// Deploys run pear migrate before pear serve, which doesn't migrate.
+	// Migrate gets no UI build: only serve builds the UI.
 	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
 	require.NoError(t, migrate.Run(ctx, append([]string{"pear", "migrate"}, flags...)))
 
 	cmd := &cli.Command{Flags: getFlags(), Commands: commands()}
-	args := append([]string{"pear", "serve"}, flags...)
+	args := append([]string{"pear", "serve", "--ui_public_dir=" + uiPublicDir(t)}, flags...)
 
 	// serve() blocks until ctx is cancelled; drive it on a goroutine and surface
 	// any startup error via the channel so a failed boot fails the test.
@@ -145,7 +146,6 @@ func testFlags(t *testing.T, dbDSN string) []string {
 		"--oauth_server_secret=" + key,
 		"--oauth_client_secret=" + key,
 		"--space_signing_key=" + signingKey.Multibase(),
-		"--ui_public_dir=" + uiPublicDir(t),
 	}
 }
 

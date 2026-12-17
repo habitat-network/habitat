@@ -180,11 +180,9 @@ type Services struct {
 	// gateways move onto it.
 	Credentials *credentials.Store
 
-	// UISessions stores the browser sign-in pages' server-side sessions.
+	// UISessions stores the browser sign-in pages' server-side sessions. The
+	// UI itself is built by server.Run, so only serve needs its build.
 	UISessions session.Store
-	// WebUI serves pear's pages under /ui/ and the browser half of the OAuth
-	// flows, as Laravel Kernel routes.
-	WebUI *webui.UI
 }
 
 // New builds pear's services from cfg, each from the ones above it. It starts
@@ -597,17 +595,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	)
 
 	s.UISessions = webui.KeyvalSessions(kv.Namespace("ui_sessions"), 30*time.Minute)
-	s.WebUI, err = webui.New(webui.Options{
-		DevServer:  cfg.UIDevProxy,
-		PublicDir:  cfg.UIPublicDir,
-		Sessions:   s.UISessions,
-		Routes:     s.OAuthServer.BrowserRoutes,
-		CSRFExcept: oauthserver.BrowserCSRFExcept,
-		Proxies:    cfg.TrustedProxies,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("setup UI: %w", err)
-	}
 
 	// Job workers, now that what they use is built. Webhook endpoints,
 	// external writers' PDSes and remote space authorities are all reached

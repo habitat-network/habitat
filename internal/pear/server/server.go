@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -12,8 +13,10 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pear/routes"
 	"github.com/habitat-network/habitat/internal/pear/services"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
 // Run serves pear on s.Config.Port, with s.Background() running beside it,
@@ -28,9 +31,24 @@ func Run(ctx context.Context, s *services.Services) error {
 		defer gauge.Record(context.Background(), 0)
 	}
 
+	// Built here rather than in services.New so that migrate and the tasks,
+	// which build services too, don't need the pear-pages build.
+	ui, err := webui.New(webui.Options{
+		DevServer:  s.Config.UIDevProxy,
+		PublicDir:  s.Config.UIPublicDir,
+		Sessions:   s.UISessions,
+		Routes:     s.OAuthServer.BrowserRoutes,
+		CSRFExcept: oauthserver.BrowserCSRFExcept,
+		Proxies:    s.Config.TrustedProxies,
+	})
+	if err != nil {
+		startupSpan.End()
+		return fmt.Errorf("setup UI: %w", err)
+	}
+
 	m := mux.NewRouter()
 	use(m, s)
-	routes.Register(m, s)
+	routes.Register(m, s, ui)
 	startupSpan.End()
 
 	srv := &http.Server{Handler: m, Addr: ":" + s.Config.Port}

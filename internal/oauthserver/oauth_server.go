@@ -495,6 +495,11 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	err = o.loginRouter.Exchange(ctx, signingIn, r.URL.Query(), hop.ProviderStateKey)
 	if errors.Is(err, login.ErrWrongAccount) {
 		o.metrics.callbackErr(ctx, err, "complete_login")
+		// The page only says which way it went wrong; the log keeps the
+		// accounts involved, as httpx.WriteUnauthorized did.
+		slog.WarnContext(
+			ctx, "unauthorized", "msg", "signed in with a different account", "err", err,
+		)
 		return web.Abortf(http.StatusUnauthorized, "signed in with a different account")
 	}
 	if err != nil {
