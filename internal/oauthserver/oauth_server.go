@@ -766,11 +766,6 @@ func (o *OAuthServer) finishAuthorize(
 		return web.Abortf(http.StatusInternalServerError, "failed to parse stored subject: %w", err)
 	}
 
-	// A rebuilt request starts with every requested scope granted; the
-	// session carries only the narrowed ones.
-	if ar, ok := requester.(*fosite.AuthorizeRequest); ok {
-		ar.GrantedScope = nil
-	}
 	for _, scope := range scopes {
 		requester.GrantScope(scope)
 	}

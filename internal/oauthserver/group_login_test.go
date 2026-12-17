@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/scope"
@@ -134,7 +136,7 @@ func TestGroupSessionCarriesItsAuthorizer(t *testing.T) {
 		ClientID: "https://client", Subject: testGroup.String(),
 		Authorizer: testMember.String(), Scopes: "atproto rpc:a",
 	}
-	rebuilt := record.toAuthorizeRequest(nil)
+	rebuilt := record.toAuthorizeRequest(nil, true)
 	require.Equal(t, testMember.String(), authorizerOf(rebuilt.GetSession()))
 
 	claims := (&session{Authorizer: testMember.String()}).GetJWTClaims().ToMapClaims()
@@ -142,4 +144,42 @@ func TestGroupSessionCarriesItsAuthorizer(t *testing.T) {
 
 	plain := (&session{Subject: "did:plc:person"}).GetJWTClaims().ToMapClaims()
 	require.NotContains(t, plain, authorizerClaim)
+}
+
+func TestSessionScopeIsWhatTheRolesGrant(t *testing.T) {
+	const (
+		kept    = "rpc:com.example.kept?aud=*"
+		dropped = "rpc:com.example.dropped?aud=*"
+	)
+	t.Run("a group session omits what its roles do not hold", func(t *testing.T) {
+		c := newCredentialConsent(
+			t,
+			fakeGroups{held: []string{"atproto", kept}},
+			nil,
+			kept,
+			dropped,
+		)
+		got := strings.Fields(c.grantedScope(t, nil))
+		require.Contains(t, got, kept)
+		require.NotContains(t, got, dropped)
+	})
+
+	t.Run("a personal session gets what it requested", func(t *testing.T) {
+		f := newBrowserFixture(t)
+		f.app = newTestClientApp(t, "atproto "+kept+" "+dropped)
+		flow := f.newFlow("client-state")
+		flow.config.ClientID = f.app.clientID()
+		flow.config.RedirectURL = f.app.redirectURI()
+		flow.config.Scopes = []string{"atproto", kept, dropped}
+		b := newTestBrowser(t, f.srv)
+		consent := b.get(
+			flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
+				"&login_hint=did:web:example.did.com",
+		)
+		require.Equal(t, consentPath, consent.url.Path, consent.body)
+		c := credentialConsent{f: f, b: b, flow: flow, request: requestOf(t, consent.url)}
+		got := strings.Fields(c.grantedScope(t, nil))
+		require.Contains(t, got, kept)
+		require.Contains(t, got, dropped)
+	})
 }

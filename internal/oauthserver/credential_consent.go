@@ -56,7 +56,8 @@ var errUnknownConnection = errors.New("oauthserver: connection not offered")
 
 // credentialEntry is what the consent page shows of one requested provider.
 type credentialEntry struct {
-	// Scope is the credential scope as requested.
+	// Scope is the first credential scope granted for the provider, which is
+	// the one requested unless the member's roles narrowed it.
 	Scope    string `json:"scope"`
 	Provider string `json:"provider"`
 	// Actions are the actions that can be granted.
@@ -94,7 +95,8 @@ var consentActions = []scope.CredentialAction{
 
 // grantedCredentials is the credential scopes granted for one provider.
 type grantedCredentials struct {
-	raw   string
+	raw   string   // the first scope granted
+	raws  []string // every scope granted, as written
 	perms []scope.Credential
 }
 
@@ -103,6 +105,20 @@ func (g grantedCredentials) allows(connection string, action scope.CredentialAct
 	return slices.ContainsFunc(g.perms, func(c scope.Credential) bool {
 		return c.Action == action &&
 			(c.Connection == scope.Any || string(c.Connection) == connection)
+	})
+}
+
+// allowsAny reports whether the granted scopes permit action on any
+// connection at all.
+func (g grantedCredentials) allowsAny(action scope.CredentialAction) bool {
+	return slices.ContainsFunc(g.perms, func(c scope.Credential) bool { return c.Action == action })
+}
+
+// asRequested reports whether the granted scopes name no connection and only
+// actions in actions, so are the scopes as the app requested them.
+func (g grantedCredentials) asRequested(actions []string) bool {
+	return !slices.ContainsFunc(g.perms, func(c scope.Credential) bool {
+		return c.Connection != scope.Any || !slices.Contains(actions, string(c.Action))
 	})
 }
 
@@ -138,6 +154,9 @@ func credentialsByProvider(scopes []string) ([]string, map[string]*grantedCreden
 				g = &grantedCredentials{raw: raw}
 				byProvider[provider] = g
 				order = append(order, provider)
+			}
+			if !slices.Contains(g.raws, raw) {
+				g.raws = append(g.raws, raw)
 			}
 			g.perms = append(g.perms, c)
 		}
@@ -253,12 +272,6 @@ func (o *OAuthServer) grantedEntry(
 	return entry, nil
 }
 
-// allowsAny reports whether the granted scopes permit action on any
-// connection at all.
-func (g grantedCredentials) allowsAny(action scope.CredentialAction) bool {
-	return slices.ContainsFunc(g.perms, func(c scope.Credential) bool { return c.Action == action })
-}
-
 // narrowCredentials rewrites granted's credential scopes from the member's
 // choices (provider to connection IDs; a provider absent from chosen has every
 // connection its entry lists). A provider whose entry is not ready, or has no
@@ -328,6 +341,9 @@ func narrowProvider(
 		return nil, nil
 	}
 	all := len(selected) == len(offered)
+	if all && g.asRequested(entry.Actions) {
+		return g.raws, nil
+	}
 	var perms []scope.Scope
 	for _, name := range entry.Actions {
 		action := scope.CredentialAction(name)

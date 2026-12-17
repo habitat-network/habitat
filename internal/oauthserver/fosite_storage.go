@@ -61,8 +61,18 @@ type requestRecord struct {
 // toAuthorizeRequest rebuilds the fosite.AuthorizeRequest this row was stored
 // from. The redirect URI is parsed rather than left in the form because
 // WriteAuthorizeResponse reads the struct field, not the form.
-func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.AuthorizeRequest {
+//
+// A pushed request has been granted nothing yet: its stored scopes are the
+// ones requested, and finishAuthorize grants the narrowed set. An issued
+// authorization code stores the scopes granted, so granted is true for it.
+func (r *requestRecord) toAuthorizeRequest(
+	client fosite.Client, granted bool,
+) *fosite.AuthorizeRequest {
 	scopes := fosite.Arguments(strings.Fields(r.Scopes))
+	var grantedScopes, sessionScopes fosite.Arguments
+	if granted {
+		grantedScopes, sessionScopes = scopes, scopes
+	}
 	var redirectURI *url.URL
 	redirectURI, _ = url.Parse(r.RedirectURI)
 	return &fosite.AuthorizeRequest{
@@ -77,10 +87,10 @@ func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.Authori
 				Subject:    r.Subject,
 				Authorizer: r.Authorizer,
 				ClientID:   r.ClientID,
-				Scopes:     scopes,
+				Scopes:     sessionScopes,
 			},
 			RequestedScope: scopes,
-			GrantedScope:   scopes,
+			GrantedScope:   grantedScopes,
 			Form: url.Values{
 				"code_challenge":        {r.CodeChallenge},
 				"code_challenge_method": {r.CodeChallengeMethod},
@@ -216,14 +226,15 @@ func (s *store) GetPARSession(
 	ctx context.Context,
 	requestURI string,
 ) (fosite.AuthorizeRequester, error) {
-	return s.getAuthorizeRequest(ctx, requestURI)
+	return s.getAuthorizeRequest(ctx, requestURI, false)
 }
 
 // getAuthorizeRequest rebuilds the AuthorizeRequest stored under key, as a
-// PAR session or an authorization code.
+// PAR session or (granted) an authorization code.
 func (s *store) getAuthorizeRequest(
 	ctx context.Context,
 	key string,
+	granted bool,
 ) (*fosite.AuthorizeRequest, error) {
 	var r requestRecord
 	if err := s.kv.Get(ctx, key, &r); err != nil {
@@ -233,7 +244,7 @@ func (s *store) getAuthorizeRequest(
 	if err != nil {
 		return nil, errors.Join(fosite.ErrNotFound, err)
 	}
-	return r.toAuthorizeRequest(client), nil
+	return r.toAuthorizeRequest(client, granted), nil
 }
 
 // UpdatePARSessionSubject rewrites the subject on a stored PAR session. A
@@ -431,7 +442,7 @@ func (s *store) GetAuthorizeCodeSession(
 	defer span.End()
 	span.SetAttributes(attribute.String("auth_signature", signature))
 
-	return s.getAuthorizeRequest(ctx, signature)
+	return s.getAuthorizeRequest(ctx, signature, true)
 }
 
 // InvalidateAuthorizeCodeSession implements oauth2.CoreStorage.
