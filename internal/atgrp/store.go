@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -14,6 +15,7 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -23,8 +25,14 @@ const (
 	RoleCollection         = "org.atgrp.role"
 	MembershipCollection   = "org.atgrp.membership"
 	ConfirmationCollection = "org.atgrp.confirmation"
-	AdminRole              = "admin"
-	MemberRole             = "member"
+	// MetadataSpaceType is Habitat's own space of records about the group
+	// and its members (key self): the group writes, every member reads.
+	MetadataSpaceType = "network.habitat.metadata"
+	// EmailCollection holds members' verified emails in the group's repo of
+	// its metadata space, keyed by member DID.
+	EmailCollection = "network.habitat.member.email"
+	AdminRole       = "admin"
+	MemberRole      = "member"
 )
 
 const adminSpacePermissions = "space:*?collection=*&manage=create&manage=update&manage=delete"
@@ -314,6 +322,102 @@ func (s *Store) Admit(ctx context.Context, group, member syntax.DID) error {
 	})
 }
 
+// MetadataSpace is group's metadata space.
+func MetadataSpace(group syntax.DID) habitat_syntax.SpaceURI {
+	return habitat_syntax.ConstructSpaceURI(group, MetadataSpaceType, "self")
+}
+
+// metadataPolicy lets every member read the metadata space; only the group,
+// its authority, writes there.
+var metadataPolicy = spaces.Policy{
+	Type: spaces.PolicyAtgrp,
+	Grants: []spaces.AtgrpGrant{
+		{Role: AdminRole, Read: true},
+		{Role: MemberRole, Read: true},
+	},
+}
+
+// ensureMetadataSpace creates group's metadata space if it has none yet:
+// groups made before it existed get it on first use. Run inside WithGroupTx.
+func (s *Store) ensureMetadataSpace(ctx context.Context, group syntax.DID) (habitat_syntax.SpaceURI, error) {
+	uri := MetadataSpace(group)
+	_, err := s.spaces.GetSpacePolicy(ctx, uri)
+	if errors.Is(err, spaces.ErrSpaceNotFound) {
+		return s.createSpace(ctx, group, MetadataSpaceType, "self", metadataPolicy)
+	}
+	return uri, err
+}
+
+// AdmitWithEmail admits member, as Admit does, and records email, which the
+// sign-in that admitted them verified, in the group's metadata space, where
+// members, and apps acting as the group, read it.
+func (s *Store) AdmitWithEmail(ctx context.Context, group, member syntax.DID, email string) error {
+	return s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
+		store := s.WithTx(tx)
+		if err := store.admit(ctx, group, member); err != nil {
+			return err
+		}
+		return store.putEmail(ctx, group, member, email)
+	})
+}
+
+// MemberEmail is member's verified email in group, or spaces.ErrRecordNotFound.
+func (s *Store) MemberEmail(ctx context.Context, group, member syntax.DID) (string, error) {
+	key, err := memberKey(group, member)
+	if err != nil {
+		return "", err
+	}
+	rec, err := s.spaces.GetRecord(ctx, MetadataSpace(group), group, EmailCollection, key)
+	if errors.Is(err, spaces.ErrSpaceNotFound) {
+		return "", spaces.ErrRecordNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	var email habitat.NetworkHabitatMemberEmail
+	if err := decodeRecord(rec.Value, EmailCollection, &email); err != nil {
+		return "", err
+	}
+	return email.Email, nil
+}
+
+// putEmail writes member's email record, replacing one for another address.
+func (s *Store) putEmail(ctx context.Context, group, member syntax.DID, email string) error {
+	key, err := memberKey(group, member)
+	if err != nil {
+		return err
+	}
+	email = strings.ToLower(email)
+	metadata, err := s.ensureMetadataSpace(ctx, group)
+	if err != nil {
+		return fmt.Errorf("metadata space: %w", err)
+	}
+	action := spaces.WriteCreate
+	existing, err := s.spaces.GetRecord(ctx, metadata, group, EmailCollection, key)
+	switch {
+	case err == nil:
+		var current habitat.NetworkHabitatMemberEmail
+		if err := decodeRecord(existing.Value, EmailCollection, &current); err == nil &&
+			current.Email == email {
+			return nil
+		}
+		action = spaces.WriteUpdate
+	case !errors.Is(err, spaces.ErrRecordNotFound):
+		return err
+	}
+	value, err := spaces.MarshalRecord(habitat.NetworkHabitatMemberEmail{
+		Email:     email,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = s.spaces.ApplyWrites(ctx, metadata, group, []spaces.Write{{
+		Action: action, Collection: EmailCollection, Rkey: key, Value: value,
+	}})
+	return err
+}
+
 func (s *Store) admit(ctx context.Context, group, member syntax.DID) error {
 	members := MembersSpace(group)
 	_, err := s.GetMembership(ctx, group, member)
@@ -386,13 +490,21 @@ func (s *Store) deleteMembership(ctx context.Context, group, member syntax.DID) 
 			return ErrLastAdmin
 		}
 	}
-	return s.spaces.DeleteRecord(
+	if err := s.spaces.DeleteRecord(
 		ctx,
 		members,
 		group,
 		MembershipCollection,
 		member.String(),
-	)
+	); err != nil {
+		return err
+	}
+	// The member's verified email leaves with them.
+	err = s.spaces.DeleteRecord(ctx, MetadataSpace(group), group, EmailCollection, member.String())
+	if errors.Is(err, spaces.ErrRecordNotFound) || errors.Is(err, spaces.ErrSpaceNotFound) {
+		return nil
+	}
+	return err
 }
 
 // DefaultRoles returns the roles an admitted member gets: those marked default,

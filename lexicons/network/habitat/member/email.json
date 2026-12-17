@@ -1,0 +1,23 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.member.email",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A member's email address, verified by the sign-in that admitted them to the group (an email-domain org). Written by the group into its network.habitat.metadata space, keyed by the member's DID, and deleted when they leave. Connectors match a source's accounts to members by it.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["email", "createdAt"],
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "description": "Lowercased."
+          },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

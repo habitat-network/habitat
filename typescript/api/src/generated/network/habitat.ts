@@ -17,6 +17,8 @@ export * as internal from "./habitat/internal.js";
 export * as listConnectedApps from "./habitat/listConnectedApps.js";
 export * as llm from "./habitat/llm.js";
 export * as mcp from "./habitat/mcp.js";
+export * as member from "./habitat/member.js";
+export * as metadata from "./habitat/metadata.js";
 export * as relationship from "./habitat/relationship.js";
 export * as relationspace from "./habitat/relationspace.js";
 export * as render from "./habitat/render.js";

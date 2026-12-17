@@ -109,6 +109,14 @@
           "collection": ["network.habitat.connector.slack.identity"],
           "action": ["create", "update", "delete"],
           "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.metadata",
+          "authority": "*",
+          "collection": ["network.habitat.member.email"],
+          "action": ["read"]
         }
       ]
     }

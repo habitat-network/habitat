@@ -87,6 +87,14 @@
           "authority": "*",
           "collection": ["network.habitat.connector.slack.identity"],
           "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.metadata",
+          "authority": "*",
+          "collection": ["network.habitat.member.email"],
+          "action": ["read"]
         }
       ]
     }

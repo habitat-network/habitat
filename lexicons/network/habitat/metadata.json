@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.metadata",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "Habitat's own records about the organization and its members, such as members' verified emails. One per organization (key self), owned by the group: only the group writes, every member reads.",
+      "key": "literal:self",
+      "title": "Organization metadata",
+      "collections": ["network.habitat.member.email"]
+    }
+  }
+}
