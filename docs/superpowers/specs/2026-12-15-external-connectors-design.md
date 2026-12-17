@@ -121,6 +121,9 @@ event and it can re-check accounts it had left out.
 
 - **Pause:** an admin pauses a connector. Its session stops working and
   every space of its types is closed to members until resumed.
+- **Pausing also stops credential use.** The credential store asks whether
+  an app is paused for the org before every use; nothing answers that yet,
+  and it is this item's to build.
 - **Remove:** the session is revoked. The admin chooses whether to keep the
   spaces (now static) or delete every space of the connector's types as a
   background job.
@@ -179,41 +182,101 @@ every use. The only session a connector keeps is its own OAuth session
 with pear as the group account, which is how it calls the credential store
 at all.
 
-**Status (2026-12-17).** Built on `claude/external-connectors-design` for
-the reference connector: `network.habitat.credential.{addConnection,
-listConnections, grant}` (called by a member) and `{proxy, verifyWebhook}`
-(called by an app's group session), with a test-only `fakechat` provider
-behind `HABITAT_CREDENTIAL_TEST_PROVIDERS`. The token action and
-app-requested connections are not built. For now the admin connects the
-source on the host app's own page, which calls `addConnection` and `grant`
-as that member; the pear page described below is still the target.
+**Access is a scope (2026-12-17).** Pear's credential scopes
+([design](./2026-12-17-credential-scopes-design.md), PR #1874) replace the
+per-app grant and the separate "connect" page this section used to
+describe. A connector is an OAuth app, so it asks for the source's
+credential the way it asks for spaces:
 
-- **Connecting the source.** The connector sends the admin to a pear page
-  naming the provider and the actions it needs. The admin connects the
-  source account there and approves the grant in one step. The connector
-  learns a connection ID and stores it in the group's state. The app
-  registered at the source (client secret, signing secret) is pear's preset
-  or the org's own; a connector vendor cannot supply one.
+```
+credential:slack.com?action=proxy&action=verify
+```
+
+- **The scope names the provider by its domain** (`slack.com`,
+  `github.com`), and the actions: `proxy`, `token`, `verify`. A connector
+  never asks for `manage`, `*` or a specific connection.
+- **Nothing is stored per connector.** What a connector may use is the scope
+  in its session, checked on every call against the current roles of the
+  member who authorized that session. There is no grant to make or revoke.
+- **Roles decide who can hand a credential over.** A role's credential
+  permissions are a `network.habitat.credential.rolePolicy` record. Admins
+  hold everything by default; members hold nothing. So a connector has to be
+  installed by an admin, or by a member whose role was given the provider.
+- **Consent is where the source gets connected.** The consent page lists each
+  requested provider. With no connection yet, a member who holds `manage`
+  connects one there (a provider sign-in or a key form) and returns to
+  consent. With several connections, the member ticks which ones the
+  connector gets; ticking all of them also covers connections added later.
+- **A credential the member cannot grant is left out, not refused.** Sign-in
+  still succeeds. The connector reads the scope it was given and, if the
+  credential is missing, shows "an admin needs to connect this" and sends an
+  admin through authorize again.
+- **The connector finds its connection by listing.** After consent it calls
+  `network.habitat.credential.listConnections`, which returns the
+  connections its session may use. One connection: use it. Several: the
+  admin picks on the connector's settings page. The ID is stored in the
+  group's state, as before.
+- **The app registered at the source is not set at consent.** Consent uses
+  the org's saved integration for the provider, or pear's preset. With
+  neither, consent says "set this provider up in settings first". For Slack,
+  where each org registers its own app, the admin saves the app's client ID
+  and secrets (an integration) before installing the connector.
+
+**What this changes for first-party connectors in the Habitat app.** They
+run on the app's one org session, so:
+
+- The app's org sign-in asks for every first-party connector's credential
+  scope up front. Providers nobody has set up are skipped at consent.
+- Adding a connector later means sending an admin through org sign-in again;
+  the new session replaces the old one. The app's "Connect Slack" button
+  becomes that sign-in. Saving the Slack app stays a settings step before it.
+- Credential calls are checked against the member who last signed the org
+  in. If that member loses the role or leaves, every connector's source
+  calls fail until an admin signs the org in again. That matches the
+  earlier decision that a connector may break when its admin leaves, but it
+  now also happens when a non-admin re-signs the org in: their session
+  holds no credential scopes.
+
+**Status (2026-12-17).** `claude/external-connectors-design` predates the
+scopes. It has `addConnection`, `startConnection`, `completeConnection`,
+`putIntegration` and `grant` called by a member, and `proxy` and
+`verifyWebhook` checked against a grant row. PR #1874 ships the grammar,
+role policies and consent; its use methods (`listConnections`, `proxy`,
+`getAccessToken`, `verifyWebhook`, checked by scope) are its phase 3 and
+not built. To move over:
+
+1. Rename providers to domains: `slack` → `slack.com`. The test provider
+   needs a domain too (`fakechat.habitat-e2e.dev`), since only domain IDs
+   can be requested.
+2. Drop `grant`, and check `proxy` and `verifyWebhook` by scope and live
+   roles instead of a grant row. The client ID the store records is already
+   in the group session token.
+3. Add the credential scopes to the app's org sign-in, and replace the app's
+   connect and callback pages with re-authorizing and `listConnections`.
+4. Keep `putIntegration`, allowed to a member holding `manage` for the
+   provider. The scopes design lists no method for saving an integration.
+5. Tell the admin, on the connector's page, when the session lacks the
+   scope or the call is refused for a role, apart from a source outage.
+
 - **Calling the source.** By default through the proxy
   (`network.habitat.credential.proxy`): the connector names the connection,
-  method, path and body, and pear adds the credential. Where the admin
-  granted it and the provider supports it, the connector may instead fetch
+  method, path and body, and pear adds the credential. Where its scope has
+  `action=token` and the provider supports it, the connector may instead fetch
   a short-lived access token (`getAccessToken`) and call the source
   directly, which keeps backfills off pear.
 - **Webhooks.** They still arrive at the connector. It sends the raw body
   and signature headers to `verifyWebhook` and enqueues the event only if
   pear answers valid.
-- **Auth.** These calls use the connector's existing group account session,
-  with the `rpc:network.habitat.credential.*` scopes added to what it
-  requests at install. Which connections it may use is the grant, not the
-  scope.
+- **Auth.** These calls use the connector's existing group account session.
+  The `credential:` scope is all they need; no `rpc:` scope is involved.
 - **A source needs a provider in pear.** Auth methods are Go code in pear,
   so a connector for a new source needs a provider there first, unless the
   source fits the admin-configurable `generic-api-key` provider. This
   narrows "anyone can build one": a third party can build a connector for
   any source pear has a provider for.
-- **Failures.** A connection in `needs_reauth` or `revoked`, or a revoked
-  grant, fails the call. The connector keeps the last known readers
+- **Failures.** A connection in `needs_reauth` or `revoked`, a session
+  without the scope, or an authorizer who no longer holds the role, fails
+  the call. The connector keeps the last known readers
   (rule 2), retries with backoff, and shows the state on its settings page.
   Pausing or removing the connector (P3) also ends its use of the
   connection.
@@ -221,7 +284,7 @@ as that member; the pear page described below is still the target.
 Consequences to plan for:
 
 - **Proxy-only sources send every source call through pear.** The token
-  grant exists only for credentials that expire, so a Slack bot token
+  action exists only for credentials that expire, so a Slack bot token
   without rotation is proxy only, and a first crawl of a large workspace
   runs through pear's proxy and its limits.
 - **Rate-limit responses pass through.** The proxy returns the source's
@@ -300,8 +363,9 @@ Object per group per connector for state. Third parties run theirs anywhere.
 webhook route (`/connectors/<name>/webhook/<group did>`) are bindings of
 `typescript/apps/app`, and its group object reaches pear through the app's
 existing group session (`GroupHost`) instead of an OAuth session of its own.
-The app is the connector's OAuth client, so the credential grant names the
-app's `client_id`. A connector is still a package (`typescript/connectors/*`)
+The app is the connector's OAuth client, so credential use is recorded
+under the app's `client_id`, and the credential scopes are the app's (see
+"Source credentials"). A connector is still a package (`typescript/connectors/*`)
 that a separate Worker could host; the SDK takes any Durable Object
 namespace and queue bindings.
 Platform limits quoted in plans must be checked against Cloudflare's current
@@ -378,7 +442,7 @@ the cron trigger and for health across groups.
 | Fill its quota with junk                                   | Change roles or memberships                                    |
 | Read every identity link in the group, if granted          | Add or change identity links                                   |
 | Stop syncing                                               | Keep access after an admin removes it                          |
-| Call the source as the connected account, within its grant | Read a refresh token, client secret, API key or signing secret |
+| Call the source as the connected account, within its scope | Read a refresh token, client secret, API key or signing secret |
 
 The first row is inherent: the group trusts the connector to copy the
 source's permissions correctly. Pause and removal are the remedy.
@@ -400,6 +464,16 @@ source's permissions correctly. Pause and removal are the remedy.
 2. Should the connector's group account session double as the credential
    consumer identity for webhook verification, which arrives with no user
    action and at high volume, or does `verifyWebhook` need its own limits?
+
+3. One org session carries the credential scopes of every first-party
+   connector, tied to whoever signed the org in last. Should hosted
+   connectors keep a session of their own per connector, authorized by the
+   admin who installed it, so a member re-signing the org in cannot cut
+   them off?
+4. A connector's scope without a named connection reaches every connection
+   of the provider, including later ones. An org with two Slack workspaces
+   connected gives a connector both unless the admin unticks one at consent.
+   Is that the default we want for connectors?
 
 ## Phasing
 

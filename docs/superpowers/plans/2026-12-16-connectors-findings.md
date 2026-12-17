@@ -445,3 +445,29 @@ Habitat, so they are out of scope.
     NSID is the space type. Real Slack's list and info objects differ in a
     few fields; the fake returns the same object from both, so the record
     can change shape between a crawl and an event.
+
+### Credential scopes (PR #1874, 2026-12-17)
+
+Design only; no code moved yet. The design doc's "Source credentials"
+section now follows the scopes design and lists the steps to move over.
+
+76. **The grant goes away.** A connector asks for
+    `credential:<provider domain>?action=…` at sign-in. Each use is checked
+    against the session's scope and the authorizer's live roles. The
+    branch's `grant` method and grant-row checks in `proxy` and
+    `verifyWebhook` are to be replaced, and its connect pages by consent.
+77. **Provider IDs become domains.** `slack` → `slack.com`. A provider
+    without a domain ID cannot be requested by an app, so the `fakechat`
+    test provider needs one.
+78. **Hosted connectors share the app's org session.** Credential checks
+    follow whoever signed the org in last. A non-admin re-signing the org in
+    leaves every connector without its credential until an admin does it
+    again. Open question 3 in the design.
+79. **Integrations are outside consent.** Slack needs the org's own app
+    saved first; the scopes design has no method for that, so the branch's
+    `putIntegration` stays, gated on `manage`.
+80. **The use methods are not in the PR.** `listConnections`, `proxy`,
+    `getAccessToken` and `verifyWebhook` by scope are its phase 3. The
+    branch's `proxy` and `verifyWebhook` are the nearest thing built.
+81. **Credential scopes cannot go in a permission set yet,** so the app
+    lists them directly in its scope, not in `authGroup`.

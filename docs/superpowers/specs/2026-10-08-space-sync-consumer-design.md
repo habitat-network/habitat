@@ -18,7 +18,7 @@ notifications.
   sessions, receives `notifyWrite` / `notifySpaceDeleted` over HTTP, and
   persists state durably.
 - **Scale:** tens of thousands of tracked spaces per process. Memory and timers
-  must scale with *active* spaces, not tracked ones.
+  must scale with _active_ spaces, not tracked ones.
 - **Location:** `typescript/internal/src/spaceSync/`, exported as the
   `internal/spaceSync` subpath of the `internal` workspace package.
 - **Concurrency:** Effect v4 (`effect@^4`), following
@@ -54,7 +54,7 @@ notifications.
 - The proposal's "light healing" (`listRecords` with `excludeValues` + diff +
   `getRecord`). Recovery always resets the repo via `getRepo`, because diffing
   needs the host's record index.
-- Client attestation *generation*. A host may supply an attestation hook; the
+- Client attestation _generation_. A host may supply an attestation hook; the
   library only forwards it.
 
 ## Architecture
@@ -80,17 +80,17 @@ notifications.
 
 ### Units
 
-| Unit | Kind | Responsibility |
-|---|---|---|
-| `Identity` | service, default layer | Resolve a DID to its PDS endpoint, `#atproto` key, and space host endpoint + space key (`#atproto_space_host` / `#atproto_space` with fallbacks to `#atproto_pds` / `#atproto`; a present-but-malformed entry is an error, not a fallback). Default layer uses `@atproto/identity`'s `IdResolver`. |
-| `DelegationSource` | service, **host-provided** | `issue(space) → Effect<string, CredentialError>`: returns a delegation token from `com.atproto.space.getDelegationToken` using whichever OAuth session the host chooses (e.g. authority first, then other members). Optional `attestation(space, aud)` hook returning a client-attestation JWT. |
-| `Credentials` | service | Bounded `Cache` keyed by space, TTL tied to the credential's `exp` (refresh 30 s before). On miss: fresh `P256Keypair`, `DelegationSource.issue`, `getSpaceCredential` to the authority's space host with the `atproto-space` HTTP signature over `("authorization")`. Exposes `get(space)` and `invalidate(space)`. |
-| `SpaceClient` | service | Signed XRPC calls: `listRepos`, `registerNotify`, `listRepoOps`, `getRepo` (streaming body), `getBlob`. Uses `@atproto/lex` `xrpc` with the generated `api` lexicon bindings and a signing `Agent` whose `fetchHandler` sets `Authorization: Atproto-Space <cred>`, `Atproto-Space-Audience` (repo DID for repo calls, authority DID for host calls) and the signature headers, and refuses redirects. Each call is `Effect.tryPromise` with the fiber's `AbortSignal`. Maps lex `XrpcFailure`s to `XrpcError` (or `CredentialError` for `SpaceDeleted`). |
-| `RepoSync` | internal module | Sync one repo (incremental, else recovery), deliver one batch to the sink, then persist repo state. |
-| `SpacePass` | internal module | One reconcile pass over a space (credential, registration, `listRepos` walk, repo fan-out, pruning, checkpoint). |
-| `SpaceSyncer` | service, public | Trigger intake, on-demand per-space fibers, scheduler, event `PubSub`. |
-| `SyncStore` | service, **host-provided** | Durable per-space and per-repo state. In-memory layer shipped for tests/ephemeral use. |
-| `SyncSink` | service, **host-provided** | Applies verified batches to the host's index. |
+| Unit               | Kind                       | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------ | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Identity`         | service, default layer     | Resolve a DID to its PDS endpoint, `#atproto` key, and space host endpoint + space key (`#atproto_space_host` / `#atproto_space` with fallbacks to `#atproto_pds` / `#atproto`; a present-but-malformed entry is an error, not a fallback). Default layer uses `@atproto/identity`'s `IdResolver`.                                                                                                                                                                                                                                                        |
+| `DelegationSource` | service, **host-provided** | `issue(space) → Effect<string, CredentialError>`: returns a delegation token from `com.atproto.space.getDelegationToken` using whichever OAuth session the host chooses (e.g. authority first, then other members). Optional `attestation(space, aud)` hook returning a client-attestation JWT.                                                                                                                                                                                                                                                           |
+| `Credentials`      | service                    | Bounded `Cache` keyed by space, TTL tied to the credential's `exp` (refresh 30 s before). On miss: fresh `P256Keypair`, `DelegationSource.issue`, `getSpaceCredential` to the authority's space host with the `atproto-space` HTTP signature over `("authorization")`. Exposes `get(space)` and `invalidate(space)`.                                                                                                                                                                                                                                      |
+| `SpaceClient`      | service                    | Signed XRPC calls: `listRepos`, `registerNotify`, `listRepoOps`, `getRepo` (streaming body), `getBlob`. Uses `@atproto/lex` `xrpc` with the generated `api` lexicon bindings and a signing `Agent` whose `fetchHandler` sets `Authorization: Atproto-Space <cred>`, `Atproto-Space-Audience` (repo DID for repo calls, authority DID for host calls) and the signature headers, and refuses redirects. Each call is `Effect.tryPromise` with the fiber's `AbortSignal`. Maps lex `XrpcFailure`s to `XrpcError` (or `CredentialError` for `SpaceDeleted`). |
+| `RepoSync`         | internal module            | Sync one repo (incremental, else recovery), deliver one batch to the sink, then persist repo state.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `SpacePass`        | internal module            | One reconcile pass over a space (credential, registration, `listRepos` walk, repo fan-out, pruning, checkpoint).                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `SpaceSyncer`      | service, public            | Trigger intake, on-demand per-space fibers, scheduler, event `PubSub`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `SyncStore`        | service, **host-provided** | Durable per-space and per-repo state. In-memory layer shipped for tests/ephemeral use.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `SyncSink`         | service, **host-provided** | Applies verified batches to the host's index.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 A Promise facade `createSpaceSyncer(options)` builds a `ManagedRuntime` from the
 layers and returns `{ watch, unwatch, notifyWrite, notifySpaceDeleted, getBlob,
@@ -165,13 +165,13 @@ Every input becomes `enqueue(space, trigger)`. If the space has no fiber in the
 `FiberMap`, one is forked; the fiber first acquires a permit from
 `Semaphore(maxActiveSpaces)`.
 
-| Trigger | Source | Effect |
-|---|---|---|
-| `Full` | `watch(space)`; scheduler when `lastFullPassAt` is older than `fullPassInterval` (default 6 h) | Insert `SpaceState` if new; pass walks `listRepos` from the start and prunes. |
-| `Maintenance` | scheduler (`nextDueAt <= now`) | Catch-up pass; renews registration if due. |
-| `CatchUp` | `notifyWrite` | Dropped up front if `spaceRev <= stored.spaceRev` or the space is not tracked; otherwise a catch-up pass from the stored checkpoint. The notification itself is never used as a checkpoint, so `prevSpaceRev` gaps and out-of-order delivery self-heal. |
-| `Delete` | `notifySpaceDeleted`, or `SpaceDeleted` from any call | Interrupt the fiber, `sink.apply(SpaceDeleted)`, `removeSpace`. |
-| `Unwatch` | `unwatch(space)` | Interrupt the fiber, `removeSpace`; no sink event. |
+| Trigger       | Source                                                                                         | Effect                                                                                                                                                                                                                                                  |
+| ------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Full`        | `watch(space)`; scheduler when `lastFullPassAt` is older than `fullPassInterval` (default 6 h) | Insert `SpaceState` if new; pass walks `listRepos` from the start and prunes.                                                                                                                                                                           |
+| `Maintenance` | scheduler (`nextDueAt <= now`)                                                                 | Catch-up pass; renews registration if due.                                                                                                                                                                                                              |
+| `CatchUp`     | `notifyWrite`                                                                                  | Dropped up front if `spaceRev <= stored.spaceRev` or the space is not tracked; otherwise a catch-up pass from the stored checkpoint. The notification itself is never used as a checkpoint, so `prevSpaceRev` gaps and out-of-order delivery self-heal. |
+| `Delete`      | `notifySpaceDeleted`, or `SpaceDeleted` from any call                                          | Interrupt the fiber, `sink.apply(SpaceDeleted)`, `removeSpace`.                                                                                                                                                                                         |
+| `Unwatch`     | `unwatch(space)`                                                                               | Interrupt the fiber, `removeSpace`; no sink event.                                                                                                                                                                                                      |
 
 The **scheduler** is a single fiber that, every `schedulerInterval` (default
 30 s), pages through `dueSpaces(now, pageSize)` and enqueues `Maintenance` or
@@ -215,17 +215,17 @@ Idle spaces therefore cost only their store rows.
    the same path supersede earlier ones in the batch).
 2. The final page must carry a commit; decode it with `Schema`.
 3. Require `verifyCommit(commit, { space, author: did, rev: commit.rev },
-   didKey)`, `state.matches(commit)`, and `commit.rev >= listedRepoRev`.
+didKey)`, `state.matches(commit)`, and `commit.rev >= listedRepoRev`.
 4. `uninterruptible(sink.apply(Ops) *> putRepo({ rev: commit.rev, ltHash }))`.
 
 **Recovery**: used when there is no stored state, `since` is unknown
 (`listRepoOps` error), there is no final commit, or any step 3 check fails.
 
 1. Stream `getRepo(space, repo)` into `verifyRepoCar(body, { space, author,
-   didKey })`. This verifies the commit and that the index matches its hash.
+didKey })`. This verifies the commit and that the index matches its hash.
 2. Require `commit.rev >= listedRepoRev`.
 3. `uninterruptible(sink.apply(Reset{ records }) *> putRepo({ rev, ltHash:
-   repo.setHash.state() }))`. The CAR reader is disposed via `Scope` whatever
+repo.setHash.state() }))`. The CAR reader is disposed via `Scope` whatever
    happens.
 
 `didKey` comes from `Identity` (the repo author's `#atproto` key).
@@ -241,14 +241,14 @@ All errors are `Schema.TaggedError`:
 - `SinkError`, `StoreError` (host ports)
 - `NotificationAuthError` (`verifyNotification`)
 
-| Situation | Behavior |
-|---|---|
-| Transport error / HTTP 5xx on an XRPC call | `Schedule.exponential("500 millis")` with jitter, 3 attempts, per call. |
-| `JwtExpired` / `CredentialRevoked` from a host | `Credentials.invalidate(space)`, re-mint, retry the call once. |
-| `SpaceDeleted` anywhere | Handled as the `Delete` trigger. |
-| `NotAuthorized` / `SpaceNotFound` / `NoDelegation` | Per the proposal this says nothing about the space: keep data, record `lastError`, back off. Unwatching is the host's decision. |
-| A single repo fails (`RepoSyncError`, `SinkError`, `XrpcError`) | The pass continues with other repos; the checkpoint rule in step 6 ensures the failed repo is retried. |
-| Whole pass fails | `failures++`, `lastError`, `nextDueAt = now + min(base * 2^failures, cap)` (defaults 30 s, 1 h). |
+| Situation                                                       | Behavior                                                                                                                        |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Transport error / HTTP 5xx on an XRPC call                      | `Schedule.exponential("500 millis")` with jitter, 3 attempts, per call.                                                         |
+| `JwtExpired` / `CredentialRevoked` from a host                  | `Credentials.invalidate(space)`, re-mint, retry the call once.                                                                  |
+| `SpaceDeleted` anywhere                                         | Handled as the `Delete` trigger.                                                                                                |
+| `NotAuthorized` / `SpaceNotFound` / `NoDelegation`              | Per the proposal this says nothing about the space: keep data, record `lastError`, back off. Unwatching is the host's decision. |
+| A single repo fails (`RepoSyncError`, `SinkError`, `XrpcError`) | The pass continues with other repos; the checkpoint rule in step 6 ensures the failed repo is retried.                          |
+| Whole pass fails                                                | `failures++`, `lastError`, `nextDueAt = now + min(base * 2^failures, cap)` (defaults 30 s, 1 h).                                |
 
 **Interruption:** `unwatch` and space deletion interrupt the space fiber.
 HTTP calls (via `AbortSignal`) and CAR streaming are interruptible. The
@@ -268,14 +268,14 @@ from `Identity`. Request bodies are decoded with `Schema` (bytes from
 
 ```ts
 interface SpaceSyncerConfig {
-  serviceDid: string            // our service identifier for registerNotify / aud checks
-  maxActiveSpaces: number       // default 64
-  repoConcurrency: number       // default 8
-  schedulerInterval: Duration   // default 30 s
-  fullPassInterval: Duration    // default 6 h
-  registrationRenewLead: Duration // default 1 h
-  backoff: { base: Duration; cap: Duration } // default 30 s / 1 h
-  credentialCacheCapacity: number // default 1024
+  serviceDid: string; // our service identifier for registerNotify / aud checks
+  maxActiveSpaces: number; // default 64
+  repoConcurrency: number; // default 8
+  schedulerInterval: Duration; // default 30 s
+  fullPassInterval: Duration; // default 6 h
+  registrationRenewLead: Duration; // default 1 h
+  backoff: { base: Duration; cap: Duration }; // default 30 s / 1 h
+  credentialCacheCapacity: number; // default 1024
 }
 ```
 

@@ -79,16 +79,16 @@ if a test fails): `space_create_space.go`, `memberspace_members.go`,
 with a group session.
 
 - [ ] **Step 1: Write the scenario test** `TestGroupSessionOwnsMemberspace`:
-  group session (admin authorizer, scope naming
-  `space:com.example.connector.channel?collection=com.example.connector.message&action=create&action=update&action=delete&manage=create&manage=update&manage=delete`)
-  creates `com.example.connector.channel/C1` with `{type: memberspace,
-  members: []}`; a second member reads nothing; `putMembers` adds them with
-  read; they read a record written by `applyWrites`; `removeMembers`; they
-  read nothing; `deleteSpace` succeeds.
+      group session (admin authorizer, scope naming
+      `space:com.example.connector.channel?collection=com.example.connector.message&action=create&action=update&action=delete&manage=create&manage=update&manage=delete`)
+      creates `com.example.connector.channel/C1` with `{type: memberspace,
+members: []}`; a second member reads nothing; `putMembers` adds them with
+      read; they read a record written by `applyWrites`; `removeMembers`; they
+      read nothing; `deleteSpace` succeeds.
 - [ ] **Step 2: Run it.** `go test ./internal/pearserver -run TestGroupSessionOwnsMemberspace -v`.
-  Record PASS/FAIL per call in the findings log.
+      Record PASS/FAIL per call in the findings log.
 - [ ] **Step 3: Fix only what fails**, keeping the rule that the session is
-  limited by its authorizer's live roles.
+      limited by its authorizer's live roles.
 - [ ] **Step 4: Add the Review Focus tests 1–3** and make them pass.
 - [ ] **Step 5: Commit.**
 
@@ -101,9 +101,9 @@ Same shape as Task 1 for `{type: relationspace}` with `setUserRelation`,
 has not landed, this task records the gap and stops.
 
 - [ ] Test `TestGroupSessionOwnsRelationspace`: folder space F (memberspace,
-  member A), file space X (relationspace) with `spaceRelation{subject: F,
-  subjectAccess: read, access: [read]}`; A reads X; removing A from F
-  removes A's read on X.
+      member A), file space X (relationspace) with `spaceRelation{subject: F,
+subjectAccess: read, access: [read]}`; A reads X; removing A from F
+      removes A's read on X.
 - [ ] Run, fix, commit.
 
 ### Task 3: Identity links as readable records
@@ -118,9 +118,9 @@ method, issuer?, attestedBy, createdAt}`, key = hash of the identity.
 A group session reads it with scope `space:network.habitat.identity?action=read`.
 
 - [ ] Write the host writer: on verified email sign-in, put a link record;
-  on member removal, nothing (owner: dangling is fine).
+      on member removal, nothing (owner: dangling is fine).
 - [ ] Test the read path with and without the scope (Review Focus 4) and
-  that `applyWrites` by any session into the space is refused.
+      that `applyWrites` by any session into the space is refused.
 - [ ] Commit.
 
 ### Task 4: Pause and remove a connector
@@ -131,11 +131,11 @@ A group session reads it with scope `space:network.habitat.identity?action=read`
 names)**.
 
 - [ ] Pause: mark the (group, client) grant paused; token validation refuses
-  its sessions with `ClientPaused`; every space whose type is in the
-  client's registered space types is closed (the closed flag from the
-  access-tables work) until resume.
+      its sessions with `ClientPaused`; every space whose type is in the
+      client's registered space types is closed (the closed flag from the
+      access-tables work) until resume.
 - [ ] Remove: revoke the client's sessions; with `deleteSpaces: true`,
-  enqueue a River job that deletes every space of the client's types in
-  batches of 500.
+      enqueue a River job that deletes every space of the client's types in
+      batches of 500.
 - [ ] Tests: Review Focus 5; removal deletes 1,200 spaces in three batches.
 - [ ] Commit.

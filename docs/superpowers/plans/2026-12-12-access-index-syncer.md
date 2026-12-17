@@ -42,31 +42,34 @@
 
 ## File Structure
 
-| Path | Responsibility |
-| --- | --- |
-| `internal/spaces/eventlog.go` (new) | `EventLog`: wake, wait, shared sequencing |
-| `internal/spaceevents/` (new) | event types and the `Dispatcher` |
-| `internal/syntax/relationship.go` | `Access` replaces `SpaceRole` |
-| `internal/spacepolicy/grant.go` (new) | `Grant`, `Subject` |
-| `internal/spacepolicy/relationspace/records.go` (new) | parse and write relation records |
-| `internal/access/models.go`, `projector.go` (new) | tables and `access.Projector` |
-| `internal/access/queries.go` (new) | `access.Queries` |
-| `internal/perms/`, `internal/fgastore/` | deleted |
-| `internal/search/indexer.go` | worker logic: `IndexRepo`, `RefreshAccess`, `PurgeSpace` |
-| `internal/search/jobs.go` (new) | job args, `Queue`, River workers |
+| Path                                                  | Responsibility                                           |
+| ----------------------------------------------------- | -------------------------------------------------------- |
+| `internal/spaces/eventlog.go` (new)                   | `EventLog`: wake, wait, shared sequencing                |
+| `internal/spaceevents/` (new)                         | event types and the `Dispatcher`                         |
+| `internal/syntax/relationship.go`                     | `Access` replaces `SpaceRole`                            |
+| `internal/spacepolicy/grant.go` (new)                 | `Grant`, `Subject`                                       |
+| `internal/spacepolicy/relationspace/records.go` (new) | parse and write relation records                         |
+| `internal/access/models.go`, `projector.go` (new)     | tables and `access.Projector`                            |
+| `internal/access/queries.go` (new)                    | `access.Queries`                                         |
+| `internal/perms/`, `internal/fgastore/`               | deleted                                                  |
+| `internal/search/indexer.go`                          | worker logic: `IndexRepo`, `RefreshAccess`, `PurgeSpace` |
+| `internal/search/jobs.go` (new)                       | job args, `Queue`, River workers                         |
 
 ---
 
 ### Task 1: One wake on the spaces store (done, PR #1842)
 
 **Files:**
+
 - Create: `internal/spaces/eventlog.go`, `internal/spaces/eventlog_test.go`
 - Modify: `internal/spaces/store.go` (`NewStore`), `internal/spaces/writes.go`, `writers.go`, `spaces.go`, `remote.go` (call `Wake` after commit)
 - Modify: `internal/spacestream/stream.go`, `snapshot.go` (use `EventLog`); delete `internal/spacestream/broadcaster.go`, `sequencer.go` and their tests
 - Modify: `internal/remotesync/remotesync.go` (`New` loses its `notifier` argument), `cmd/pear/components.go`, `internal/pearapp/pearapp.go`, `internal/spaces/testutil/store.go`
 
 **Interfaces:**
+
 - Produces:
+
 ```go
 // EventLog is what readers of the event log share in one process: a wake
 // after each commit, and one sequencing run for everyone who asks at once.
@@ -106,13 +109,16 @@ As built, where it differs from the text below: `RemoteWriteReported` carries `A
 Separable from the access work: it changes how the store tells others about a change. One behaviour changes on purpose: webhook, repo-update and remote-sync work is now queued durably and strictly after the outermost commit.
 
 **Files:**
+
 - Create: `internal/spaceevents/events.go`, `dispatcher.go`, `dispatcher_test.go`
 - Modify: `internal/spaces/store.go` (`NewStore`; delete `Notifier`, `Notifiers`), `repo_update.go` (delete `RepoUpdateQueue`, `RemoteSyncQueue` and their no-op types), `writes.go`, `writers.go`, `spaces.go`, `policy.go`, `remote.go`, `testutil/store.go`
 - Modify: `internal/notify` (the `Deliverer` and `testutil.TestNotifier` become listeners), `internal/repoupdate/sender.go`, `internal/remotesync/remotesync.go` (their `Queue` types become listeners), `internal/search/indexer.go` (the three `Notify*` methods become listener functions; nothing else changes until Task 7)
 - Modify: `cmd/pear/components.go`, `internal/pearserver/testutil/server.go`, every other `spaces.NewStore` caller
 
 **Interfaces:**
+
 - Produces:
+
 ```go
 package spaceevents
 
@@ -175,17 +181,18 @@ func (q *repoupdate.Queue) Listen(events *spaceevents.Dispatcher)
 func (q *remotesync.Queue) Listen(events *spaceevents.Dispatcher) // the type that holds QueueRemoteSync today
 func (x *search.Indexer) Listen(events *spaceevents.Dispatcher)   // until Task 7
 ```
+
 - The worker looks the topic up by name and calls a decode-and-run closure the topic registered when it was built; no reflection and no type assertion. An unknown topic name fails the job (it is retried, so an instance of the next release can take it).
 - Topic names and JSON field names are stored data: never rename one; add fields only.
 - Where the store emits (spec section 1, first table). Every `Emit` is inside the transaction of the change:
 
-| Today | Becomes |
-| --- | --- |
-| `repoUpdates.QueueRepoUpdate` in `applyWrites` (space hosted elsewhere) and `notifier.NotifyWrite` after it | one `RecordsWritten.Emit` for every local write, with `AuthorityElsewhere` set. `repoupdate.Queue` acts only when it is true; the deliverer and the indexer only when it is false |
-| `remoteSyncs.QueueRemoteSync` (two sites in `writers.go`) and `notifier.NotifyWrite` after `RegisterRemoteWrite` | `RemoteWriteReported.Emit` |
-| `notifier.NotifyWriterRemoved` | `WriterRemoved.Emit`, in the removal's transaction |
-| `notifier.NotifySpaceDeleted` | `SpaceDeleted.Emit`, in the delete transaction |
-| (nothing) | `SpaceCreated.Emit` in `CreateSpace`; `PolicyChanged.Emit` in `saveSpacePolicy`; `RemoteRecordsSynced.Emit` in `ApplyRemoteSync`. No listeners until Tasks 3, 5 and 7 |
+| Today                                                                                                            | Becomes                                                                                                                                                                           |
+| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repoUpdates.QueueRepoUpdate` in `applyWrites` (space hosted elsewhere) and `notifier.NotifyWrite` after it      | one `RecordsWritten.Emit` for every local write, with `AuthorityElsewhere` set. `repoupdate.Queue` acts only when it is true; the deliverer and the indexer only when it is false |
+| `remoteSyncs.QueueRemoteSync` (two sites in `writers.go`) and `notifier.NotifyWrite` after `RegisterRemoteWrite` | `RemoteWriteReported.Emit`                                                                                                                                                        |
+| `notifier.NotifyWriterRemoved`                                                                                   | `WriterRemoved.Emit`, in the removal's transaction                                                                                                                                |
+| `notifier.NotifySpaceDeleted`                                                                                    | `SpaceDeleted.Emit`, in the delete transaction                                                                                                                                    |
+| (nothing)                                                                                                        | `SpaceCreated.Emit` in `CreateSpace`; `PolicyChanged.Emit` in `saveSpacePolicy`; `RemoteRecordsSynced.Emit` in `ApplyRemoteSync`. No listeners until Tasks 3, 5 and 7             |
 
 - All four consumers register **async** listeners. Each does what its old method did, which is already "insert a job": `repoupdate.Queue` and the remote-sync queue insert their job with `jobs.Queue.Insert` (no longer `InsertTx`); the deliverer's `notifyWebhooks` already uses `Insert`.
 - The store keeps its direct `EventLog.Wake()` calls from Task 1 until Task 3 replaces them.
@@ -231,14 +238,17 @@ func TestStore_NoEventForAnEmptyWrite(t *testing.T)         // deleting a missin
 As built, where it differs from the text below: the listen pool reaches River through `jobs.WithListenPool` and comes from `db.ListenPool`; pear always listens on `--db`, which must not go through a transaction-mode pooler; the log listens on `RecordsWritten`, `RemoteRecordsSynced` and `SpaceDeleted`; `Sequence` wakes local readers itself when the head moves and `Wake` stays exported; `Store.SequencePending` reports events left locked and the log's listener fails on that so it is retried.
 
 **Files:**
+
 - Modify: `internal/jobs/jobs.go` (`newDriver`), `internal/db/db.go` (a `pgx` pool for `LISTEN`)
 - Modify: `internal/spaces/eventlog.go`, `events.go` (`SequenceEvents`), `store.go`, `writes.go`, `writers.go`, `spaces.go`, `remote.go` (remove the direct `Wake` calls)
 - Modify: `internal/spacestream/stream.go` (no `Sequence` in the loop, no poll timer; delete `WithPollInterval`, `DefaultPollInterval`), `cmd/pear/components.go`, `main.go`
 - Tests: `internal/jobs/jobs_test.go`, `internal/spaces/eventlog_test.go`, `eventlog_pg_test.go`, `internal/spacestream/stream_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 2 `spaceevents`.
 - Produces:
+
 ```go
 // internal/db
 // ListenPool returns a small pgx pool on gdb's database for LISTEN connections; nil on SQLite.
@@ -257,6 +267,7 @@ func (l *EventLog) Listen(events *spaceevents.Dispatcher)
 func (l *EventLog) Run(ctx context.Context, listen *pgxpool.Pool) error
 // Wake stays, unexported use only: Sequence calls it on SQLite when it numbered an event.
 ```
+
 - `SequenceEvents` on Postgres runs `SELECT pg_notify('space_events', <head>)` inside its transaction when it numbered at least one event. On SQLite the `EventLog` wakes its waiters itself after such a run.
 - The stream loop becomes: take `Wait()`, scan the log to its end, wait for the wake or ctx. It calls `Sequence` once when it starts (for the head a new subscriber begins at) and never again. `Snapshot` keeps its `Sequence` call.
 - `main.go` runs `EventLog.Run` in the errgroup.
@@ -290,13 +301,16 @@ func TestStream_DoesNotSequenceInLoop(t *testing.T)            // fake log count
 ### Task 4: `Access`, `Grant`, and what each policy grants
 
 **Files:**
+
 - Modify: `internal/syntax/relationship.go` (add `Access`; `SpaceRole` stays until Task 8)
 - Create: `internal/spacepolicy/grant.go`, `internal/spacepolicy/relationspace/records.go` + tests
 - Modify: `internal/spacepolicy/policy.go` (`Policy` gains `WithTx`, `Config` gains `Grants`), `registry.go` (`WithTx`), and `personalspace`, `memberspace`, `managedspace`, `atgrp`, `relationspace`
 - Modify: `internal/spacepolicy/policies/policies.go`, `cmd/pear/components.go` (relationspace needs the spaces store)
 
 **Interfaces:**
+
 - Produces:
+
 ```go
 // internal/syntax
 type Access string
@@ -330,24 +344,25 @@ func LegacyRoleGrants(role string) ([]habitat_syntax.Access, bool) // reader/wri
 func LegacyRoleCheck(role string) (habitat_syntax.Access, bool)    // reader→read, writer→create, manager→manage:update, owner→manage:delete
 func New(roles RoleChecker, records *spaces.Store) Policy
 ```
+
 - `ParseRelation` accepts the new shape (`access: [...]`, `subjectAccess`) and, until Task 9 removes it, the old one (`relation`, `subjectRole`) through the two `Legacy*` functions.
 - relationspace's `Grants` lists both relation collections in the **authority's** repo of the space only.
 
 - [ ] **Step 1: Write failing tests.** Table tests, one per policy, named `TestConfig_Grants`:
 
-| Policy | Input | Expected `Grants` |
-| --- | --- | --- |
-| personalspace | any | none |
-| managedspace | any | none |
-| memberspace | members a(read), b(read,write), c(listed, neither) | `User a:[read]`, `User b:[read,create,update,delete]` |
-| memberspace | `publicRead` | adds `Public:[read]` |
-| memberspace | `publicWrite`, member d(write false) | adds `Public:[create,update,delete]`; `WriteBlocked` = [d] |
-| atgrp | grants `{role: member, read}`, `{role: admin, read, write}` | `Role(group, member):[read]`, `Role(group, admin):[read,create,update,delete]` |
-| atgrp | `publicRead` | adds `Public:[read]` |
-| relationspace | records: userRelation(alice, access [read]), spaceRelation(space T, subjectAccess read, access [create]) | `User alice:[read]`, `Space(T, read):[create]` |
-| relationspace | a userRelation in a non-authority repo | none |
+| Policy        | Input                                                                                                    | Expected `Grants`                                                              |
+| ------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| personalspace | any                                                                                                      | none                                                                           |
+| managedspace  | any                                                                                                      | none                                                                           |
+| memberspace   | members a(read), b(read,write), c(listed, neither)                                                       | `User a:[read]`, `User b:[read,create,update,delete]`                          |
+| memberspace   | `publicRead`                                                                                             | adds `Public:[read]`                                                           |
+| memberspace   | `publicWrite`, member d(write false)                                                                     | adds `Public:[create,update,delete]`; `WriteBlocked` = [d]                     |
+| atgrp         | grants `{role: member, read}`, `{role: admin, read, write}`                                              | `Role(group, member):[read]`, `Role(group, admin):[read,create,update,delete]` |
+| atgrp         | `publicRead`                                                                                             | adds `Public:[read]`                                                           |
+| relationspace | records: userRelation(alice, access [read]), spaceRelation(space T, subjectAccess read, access [create]) | `User alice:[read]`, `Space(T, read):[create]`                                 |
+| relationspace | a userRelation in a non-authority repo                                                                   | none                                                                           |
 
-  Also `TestConfig_GrantsReadsThroughTx` for memberspace and relationspace (a member or record written in an open transaction is returned by `registry.WithTx(tx)` and not by the plain registry), and in `records_test.go`: `TestParseRelation_LegacyRoles` (each of the four roles for both collections maps per the spec's two tables), `TestParseRelation_Malformed` (missing subject, bad DID, unknown access, empty access, wrong collection → `false`), `TestParseAccess`.
+Also `TestConfig_GrantsReadsThroughTx` for memberspace and relationspace (a member or record written in an open transaction is returned by `registry.WithTx(tx)` and not by the plain registry), and in `records_test.go`: `TestParseRelation_LegacyRoles` (each of the four roles for both collections maps per the spec's two tables), `TestParseRelation_Malformed` (missing subject, bad DID, unknown access, empty access, wrong collection → `false`), `TestParseAccess`.
 
 - [ ] **Step 2: Run** `go test ./internal/syntax/ ./internal/spacepolicy/...`. Expected: FAIL.
 - [ ] **Step 3: Implement.** atgrp's `RoleSubject.Group` is `space.SpaceAuthority()`.
@@ -359,14 +374,17 @@ func New(roles RoleChecker, records *spaces.Store) Policy
 ### Task 5: Access tables and the projector
 
 **Files:**
+
 - Create: `internal/access/models.go`, `projector.go`, `projector_test.go`
 - Modify: `internal/spacepolicy/memberspace/store.go`
 - Modify: `cmd/pear/components.go`, `internal/pearapp/pearapp.go`, `cmd/pear/migrations/models.go`, `migrations.go` (`PearMigrationContext.Access`), `cmd/pear/tasks.go`
 - Create: generated SQL migration `access_tables`; Go migration `<ts>_backfill_space_grants.go` + test
 
 **Interfaces:**
+
 - Consumes: Task 4 `Registry.WithTx`, `Grants`, `WriteBlocked`.
 - Produces:
+
 ```go
 // internal/spacepolicy/memberspace
 func NewStore(db *gorm.DB, events *spaceevents.Dispatcher) *Store // emits PolicyChanged in the transaction of PutMember, an inserting AddMemberIfMissing, and DeleteMember
@@ -384,6 +402,7 @@ func NewProjector(spaces *spaces.Store, registry *spacepolicy.Registry,
 func (p *Projector) Listen(events *spaceevents.Dispatcher)
 func (p *Projector) ProjectAll(ctx context.Context, tx *gorm.DB) error
 ```
+
 - Consumes: Task 2 `spaceevents`. The projector filters `RecordsWritten` itself: it acts only when `Repo == Space.SpaceAuthority()` and a record's collection is `UserRelationCollection`, `SpaceRelationCollection`, `atgrp.MembershipCollection` or `atgrp.RoleCollection`.
 - The memberspace store's member writes must run in a transaction so the projection is atomic with them; wrap them in one where the store's handle is not already a transaction.
 - Row rules: spec section 4. The authority row is `(space, "*", user, authority)`. `Public` with read → one `public` row with access `read`; with writes → three `public` rows. `AccessChanged.Emit` is called (in the same transaction) only when the diff for the space is non-empty, and on `SpaceDeleted`. A change to `role_assignees` alone emits nothing.
@@ -419,10 +438,13 @@ func TestBackfillSpaceGrants(t *testing.T)                       // migration: t
 ### Task 6: `access.Queries`
 
 **Files:**
+
 - Create: `internal/access/queries.go`, `queries_test.go`
 
 **Interfaces:**
+
 - Produces:
+
 ```go
 type RoleRef struct{ Group syntax.DID; Role string }
 type Audience struct{ Public bool; Users []syntax.DID; Roles []RoleRef }
@@ -438,6 +460,7 @@ func (q *Queries) Downstream(ctx context.Context, space habitat_syntax.SpaceURI)
 func (q *Queries) Inheriting(ctx context.Context, space habitat_syntax.SpaceURI, a habitat_syntax.Access) ([]habitat_syntax.SpaceURI, error)
 func (q *Queries) Audience(ctx context.Context, space habitat_syntax.SpaceURI) (Audience, error)
 ```
+
 - Semantics: spec section 4 "Queries". Two shared recursive shapes:
   - **Backward** (from a space toward subjects): nodes `(space, access)` starting at the asked pair; step to `(subject space, detail)` for each `space` row at a node. A row is "at" node `(S, a)` when its space is S and its access is `a` or `*`.
   - **Forward** (from a user outward): start at every `(space, access)` the user holds directly (own row, public row not blocked, role row joined to `role_assignees`); step to `(g.space, g.access)` for each `space` row `g` whose subject is the node's space and whose `detail` is the node's access, or any detail when the node's access is `*`.
@@ -478,6 +501,7 @@ func TestQueries_Parity(t *testing.T)
 ### Task 7: Search on River jobs
 
 **Files:**
+
 - Create: `internal/search/jobs.go`, `jobs_test.go`
 - Modify: `internal/search/indexer.go` (rewrite), `search.go` (`Index` loses `Cursors`), `meilisearch.go`, `reindexer.go`, `telemetry.go`
 - Modify: `internal/spacepolicy/policy.go` and every `Config` (delete `Readers` and `Audience`), `enforcer.go` (delete `Readers`)
@@ -485,8 +509,10 @@ func TestQueries_Parity(t *testing.T)
 - Tests: `internal/search/indexer_test.go`, `reindexer_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 2 `spaceevents` (`RecordsWritten`, `RemoteRecordsSynced`, `SpaceDeleted`); Task 5 `AccessChanged`; Task 6 `Queries.Audience`, `Queries.Downstream`; `jobs.Queue.Insert`, `jobs.AddWorker`.
 - Produces:
+
 ```go
 // internal/search
 type IndexRepoArgs struct{ Space habitat_syntax.SpaceURI; Repo syntax.DID; Rev syntax.TID } // Kind "search_index_repo"
@@ -519,6 +545,7 @@ func AddWorkers(q *jobs.Queue, x *Indexer) // one river.Worker per job kind, eac
 // internal/pearserver/testutil
 func (s *TestServer) WaitForSearch(t *testing.T) // Task 2's jobs Drain: returns when no job, dispatch or search, is available, running, retryable or scheduled
 ```
+
 - One `IndexRepo` job per `RecordsWritten` and per `RemoteRecordsSynced`, with the event's `Rev`. That includes writes to spaces hosted elsewhere (`AuthorityElsewhere`): today the notifier skips them and the sweep indexes them later, and with the sweep gone the job is the only path.
 - Worker rules (spec section 5, "Jobs may run at the same time"):
   - `IndexRepo`: return nil if the stored cursor is at or past `rev`. Page `ListRepoOps` from the stored cursor, then from its own position, until a page is **empty** (not merely short). `ErrRevTooFar` → start the repo over. Documents are written with the audience read before the first page that has documents; after the last page, read the audience again and, if it differs, set the space's audience.
@@ -553,7 +580,8 @@ func TestPurgeSpace_DeletesDocumentsAndCursors(t *testing.T)
 func TestPurgeSpace_AfterRecreateRestoresNewDocuments(t *testing.T) // Review Focus 4: new space indexed, then the old purge runs → new documents present
 func TestReindexer_CatchesUpAfterSwap(t *testing.T)       // a write and an access change made during the rebuild are in the new index after Reindex returns
 ```
-  And one end-to-end test in `internal/pearserver` (Meilisearch test harness as the existing search tests use): a group member reads a doc space through a space relation and finds its record; remove their membership; the next search returns nothing, with no `WaitForSearch` in between (roles resolve at query time). Then remove the space relation, `WaitForSearch`, and a second member finds nothing.
+
+And one end-to-end test in `internal/pearserver` (Meilisearch test harness as the existing search tests use): a group member reads a doc space through a space relation and finds its record; remove their membership; the next search returns nothing, with no `WaitForSearch` in between (roles resolve at query time). Then remove the space relation, `WaitForSearch`, and a second member finds nothing.
 
 - [ ] **Step 2: Run** `go test ./internal/search/...`. Expected: FAIL.
 - [ ] **Step 4: Rewrite `Indexer`.** Delete the in-memory queue, sweep, `Listen` and the notify functions, `Run`, `CaughtUp`, `AccessSource`, `DependentSpaces`, `ReaderSource`, `NewAccessSource`, `accessCollections` and `changesAccess`. Keep `apply`, `document()`, blob text extraction and telemetry spans.
@@ -570,6 +598,7 @@ func TestReindexer_CatchesUpAfterSwap(t *testing.T)       // a write and an acce
 This is one change because every reader has to leave `perms` before it can be deleted.
 
 **Files:**
+
 - Modify: `internal/spacepolicy/relationspace/relationspace.go`, `records.go`; `internal/spacepolicy/authorities.go`, `lifecycle.go`, `policies/policies.go`
 - Modify: `internal/authn/caller.go`, `caller_group_session.go`, `validator.go`
 - Modify: `internal/spacepolicy/memberspace/manager/manager.go`; `internal/pearserver/relationship_*.go`, `space_migration.go`, `server.go`, `testutil/server.go`; `internal/spaces/testutil/store.go` (drop `WithFGA`)
@@ -578,8 +607,10 @@ This is one change because every reader has to leave `perms` before it can be de
 - Delete: `internal/perms/`, `internal/fgastore/`, `internal/syntax` `SpaceRole`
 
 **Interfaces:**
+
 - Consumes: Task 6 `Queries`.
 - Produces:
+
 ```go
 // relationspace: records only, deterministic rkeys kept (move perms/rkey.go here)
 func (p Policy) SetUserRelation(ctx context.Context, space habitat_syntax.SpaceURI, subject syntax.DID, a []habitat_syntax.Access) (habitat_syntax.SpaceRecordURI, error)
@@ -595,6 +626,7 @@ HoldAccess(ctx context.Context, space habitat_syntax.SpaceURI, a habitat_syntax.
 // migrations.PearMigrationContext gains
 LegacyFGA *gorm.DB // OpenFGA's tables: pear's own DB on Postgres, "<db>.fga.db" on SQLite; nil when absent
 ```
+
 - Mappings:
   - `relationspace.Config.Check`: `ActionRead` → `Check(read)`; `ActionWrite` → `CheckWrite`; `ActionManage` → `Check(manage:update)`.
   - `HostedAuthorities.IsAuthority`: the legacy owner check becomes `Check(manage:delete)`.
@@ -638,20 +670,22 @@ func TestCompleteMemberLists(t *testing.T)
 ### Task 9: Scope vocabulary in records and lexicons
 
 **Files:**
+
 - Modify: `lexicons/network/habitat/relationship/*.json` (all eleven), regenerate `api/habitat/relationship_*.go` (`go run ./cmd/lexgen`, per `lexgen.json`) and the TypeScript API (see `typescript/api/moon.yml` for the task)
 - Modify: `internal/pearserver/relationship_*.go`, `internal/spacepolicy/relationspace/records.go`
 - Create: Go migrations `<ts>_delete_memberspace_relation_mirror.go`, `<ts>_rewrite_relation_records.go` + tests
 
 **Interfaces:**
+
 - Lexicon fields:
 
-| Lexicon | Old | New |
-| --- | --- | --- |
-| `userRelation` record, `setUserRelation` input | `relation: string` | `access: string[]` (knownValues: the six `Access`), required, 1–6 unique items |
-| `spaceRelation` record, `setSpaceRelation` input | `subjectRole`, `relation` | `subjectAccess: string`, `access: string[]` |
-| `checkUserRelation`, `resolveRelations`, `resolveSpaces`, `listRelatedSpaces` params | `relation` | `access: string` (one `Access`) |
-| `checkSpaceRelation` params | `subjectRole`, `relation` | `subjectAccess`, `access` |
-| `listRelations` | `relation` filter and output field | `access` filter (one `Access`; matches records whose list contains it) and `access: string[]` output |
+| Lexicon                                                                              | Old                                | New                                                                                                  |
+| ------------------------------------------------------------------------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `userRelation` record, `setUserRelation` input                                       | `relation: string`                 | `access: string[]` (knownValues: the six `Access`), required, 1–6 unique items                       |
+| `spaceRelation` record, `setSpaceRelation` input                                     | `subjectRole`, `relation`          | `subjectAccess: string`, `access: string[]`                                                          |
+| `checkUserRelation`, `resolveRelations`, `resolveSpaces`, `listRelatedSpaces` params | `relation`                         | `access: string` (one `Access`)                                                                      |
+| `checkSpaceRelation` params                                                          | `subjectRole`, `relation`          | `subjectAccess`, `access`                                                                            |
+| `listRelations`                                                                      | `relation` filter and output field | `access` filter (one `Access`; matches records whose list contains it) and `access: string[]` output |
 
 - Produces: `ParseRelation` accepts only the new shape; `LegacyRoleGrants`/`LegacyRoleCheck` move into the migration file as unexported functions.
 
@@ -679,21 +713,31 @@ func TestRewriteRelationRecords(t *testing.T)
 ### Task 10: TypeScript callers
 
 **Files:**
+
 - Modify: `typescript/apps/app/src/server/fns/docs.ts`, `src/server/docs/comments.server.ts`, `src/server/docs/sink.ts`, `src/server/docs/docs.server.ts`, `src/db/docs.ts`, `src/db/schema.ts`
 - Create: `typescript/apps/app/src/server/docs/access.ts`
 - Tests: `test/comments.server.test.ts`, `test/docSink.test.ts`, `test/docAccess.test.ts`, `test/docsIndex.test.ts`
 
 **Interfaces:**
+
 - Produces, in `access.ts`:
+
 ```ts
-export type Access = "read" | "create" | "update" | "delete" | "manage:update" | "manage:delete";
+export type Access =
+  "read" | "create" | "update" | "delete" | "manage:update" | "manage:delete";
 export const READ: Access[] = ["read"];
 export const WRITE: Access[] = ["read", "create", "update", "delete"];
 export const MANAGE: Access[] = [...WRITE, "manage:update"];
 export const OWN: Access[] = [...MANAGE, "manage:delete"];
 // The single access that distinguishes each level, for checks and subjectAccess.
-export const holds = { read: "read", write: "create", manage: "manage:update", own: "manage:delete" } as const;
+export const holds = {
+  read: "read",
+  write: "create",
+  manage: "manage:update",
+  own: "manage:delete",
+} as const;
 ```
+
 - Replacements: `"reader"` → `READ` / `holds.read`; `"writer"` → `WRITE` / `holds.write`; `"manager"` → `MANAGE` / `holds.manage`; `"owner"` → `holds.own`. The docs index stores a record's `access` list; `relation === "writer"` tests become `access.includes("create")`. If `schema.ts` stores `relation` as a column, add a D1 migration that rewrites stored values with the same mapping.
 
 - [ ] **Step 1: Update the tests** to the new fields and values.
@@ -707,6 +751,7 @@ export const holds = { read: "read", write: "create", manage: "manage:update", o
 ### Task 11: Clean up and verify end to end
 
 **Files:**
+
 - Modify: `cmd/pear/tasks.go` (task `drop-legacy-fga`), `internal/access/doc.go`, `cmd/pear/migrations/README.md`
 - Modify: `e2e/tests/*.spec.ts` only where a permission change is followed by a **search** (poll with the harness's existing retry helper)
 
@@ -722,11 +767,11 @@ export const holds = { read: "read", write: "create", manage: "manage:update", o
 
 ## Spec coverage
 
-| Spec section | Task |
-| --- | --- |
-| 1 Events inside pear: dispatcher, dispatch job, sequencing and waking streams, River's listener | 1, 2, 3 |
-| 2 Relations as scopes | 4, 8, 9, 10 |
-| 3 What each policy grants | 4 |
-| 4 Access tables, projection, queries, removals | 5, 6, 8 |
-| 5 Search on River jobs | 7 |
-| Migrations 1–6 | 5, 8, 9, 11 |
+| Spec section                                                                                    | Task        |
+| ----------------------------------------------------------------------------------------------- | ----------- |
+| 1 Events inside pear: dispatcher, dispatch job, sequencing and waking streams, River's listener | 1, 2, 3     |
+| 2 Relations as scopes                                                                           | 4, 8, 9, 10 |
+| 3 What each policy grants                                                                       | 4           |
+| 4 Access tables, projection, queries, removals                                                  | 5, 6, 8     |
+| 5 Search on River jobs                                                                          | 7           |
+| Migrations 1–6                                                                                  | 5, 8, 9, 11 |

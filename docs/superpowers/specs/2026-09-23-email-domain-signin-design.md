@@ -6,7 +6,7 @@ Let users sign in to an opensocial org with a work email (Google OAuth) instead 
 
 ## Non-goals
 
-- Self-service *management* of an existing domain mapping (changing/removing it) — only creation is in scope.
+- Self-service _management_ of an existing domain mapping (changing/removing it) — only creation is in scope.
 - Any login method other than Google.
 - Per-org Google OAuth app credentials — Habitat brokers a single Google app instance-wide, same as today's `login.googleProvider`.
 - Any change to `internal/org` (deprecated) or to lexicon-level record shapes.
@@ -35,6 +35,7 @@ type memberEmail struct {
 ```
 
 `Store` methods:
+
 - `LookupDomain(ctx, domain string) (orgDID syntax.DID, loginMethod string, ok bool, err error)`
 - `GetDID(ctx, email string) (did syntax.DID, ok bool, err error)`
 - `GetEmail(ctx, did syntax.DID) (email string, ok bool, err error)`
@@ -83,6 +84,7 @@ Implementation mirrors `RequestJoin` (`internal/opensocial/invite.go:146`): with
 ## Create-org endpoint
 
 New lexicon `network.habitat.emaildomain.createOrg` (`{handle, domain}` → `{org: did}`), handled in `internal/pearserver` following the existing `CreateOrg` handler's shape (`internal/pearserver/opensocial_create_org.go:22`) but unauthenticated (no OAuth/service-auth check, no instance-admin gate), validates `handle` the same way, then:
+
 1. `opensocialStore.NewOrgWithoutCreator(ctx, handle)` → `orgDID`.
 2. `emailDomainStore.CreateDomainMapping(ctx, domain, orgDID, "google")`.
 
@@ -103,6 +105,7 @@ func ResolveEmailIdentity(
 ```
 
 Logic:
+
 1. `emailStore.GetDID(email)` — if found, `hive.LookupDID` that DID and return it (returning member, no writes).
 2. Else `emailStore.LookupDomain(domain)` — no match → `identity.ErrDIDNotFound` (not our concern; caller's existing "identifier not found" handling applies).
 3. Else (first-time signup, domain matches an org):
@@ -112,6 +115,7 @@ Logic:
    d. Return the new identity.
 
 Call sites:
+
 - `identity.Server.ResolveIdentity` / `ResolveHandle` (`internal/identity/server.go:228`, `:200`) — identifier parsing falls back to `ResolveEmailIdentity` on `ParseAtIdentifier` failure.
 - `oauthServer.resolveLoginHint` (`internal/oauthserver/oauth_server.go:355`) — same fallback, so a `login_hint`/`handle` form value that's actually an email resolves to a DID the same way a handle does today, including the mint-on-first-sight behavior. This is the mechanism that turns "user types their work email" into a `did` in the fosite session subject, upstream of any Google verification — matches the already-agreed behavior that provisioning happens inline at resolution time, not gated behind a prior OAuth round-trip.
 
@@ -161,6 +165,7 @@ Out of scope for this spec beyond noting the shape needed: the existing login fo
 ## Testing
 
 Per `go-tdd`/`go-conventions`: TDD for `emaildomain.Store`, `opensocial.Store.NewOrgWithoutCreator`/`ProvisionMember`, `identity.ResolveEmailIdentity`, the new `emaildomain.createOrg` handler, and the extended `org.LoginRouter`. Key cases:
+
 - Domain match, first sign-in → mints identity, provisions membership (role `admin`) + acceptance + `memberEmail` row, returns new identity.
 - Domain match, second sign-in (different email, same org) → provisions as role `member`.
 - Domain match, returning member → no writes, returns existing identity.

@@ -92,6 +92,7 @@ e2e/
 **Files:** Create `typescript/connectors/fake-source/{package.json,src/server.ts,src/store.ts,src/main.ts,test/server.test.ts}`; add to `pnpm-workspace.yaml`.
 
 **Interfaces — Produces (HTTP):**
+
 - Source API, bearer token per workspace:
   `GET /api/channels?cursor&limit` → `{channels: [{id, name, private}], nextCursor?}`;
   `GET /api/channels/:id` → channel or 404;
@@ -109,10 +110,10 @@ e2e/
   Types: `message.created|updated|deleted`, `channel.created|deleted|members_changed|privacy_changed`, `user.created`.
 
 - [ ] Tests (vitest, real HTTP on an ephemeral port): paging returns every
-  item exactly once with `limit=2`; a fault returns 429 with `Retry-After`
-  then recovers; a change posts a correctly signed webhook.
+      item exactly once with `limit=2`; a fault returns 429 with `Retry-After`
+      then recovers; a change posts a correctly signed webhook.
 - [ ] Implement with `node:http`, no dependencies. `main.ts` listens on
-  `PORT` (default 4000).
+      `PORT` (default 4000).
 - [ ] Commit.
 
 ### Task 2: SDK PearApi
@@ -120,29 +121,48 @@ e2e/
 **Files:** `sdk/src/pear.ts`, `sdk/test/pear.test.ts`.
 
 **Interfaces — Produces:**
+
 ```ts
-type Did = `did:${string}`; type SpaceUri = string;
-interface RecordPut { collection: string; rkey: string; value: Record<string, unknown> }
+type Did = `did:${string}`;
+type SpaceUri = string;
+interface RecordPut {
+  collection: string;
+  rkey: string;
+  value: Record<string, unknown>;
+}
 interface PearApi {
   createClosedSpace(spaceType: string, skey: string): Promise<SpaceUri>; // memberspace, members []; SpaceAlreadyExists → same uri
-  deleteSpace(space: SpaceUri): Promise<void>;                         // SpaceNotFound → ok
-  putRecords(space: SpaceUri, records: RecordPut[]): Promise<void>;     // applyWrites, batches of PUT_BATCH
-  deleteRecords(space: SpaceUri, keys: {collection: string; rkey: string}[]): Promise<void>;
+  deleteSpace(space: SpaceUri): Promise<void>; // SpaceNotFound → ok
+  putRecords(space: SpaceUri, records: RecordPut[]): Promise<void>; // applyWrites, batches of PUT_BATCH
+  deleteRecords(
+    space: SpaceUri,
+    keys: { collection: string; rkey: string }[],
+  ): Promise<void>;
   listMembers(space: SpaceUri): Promise<Did[]>;
-  setMembers(space: SpaceUri, readers: Did[]): Promise<void>;          // diff, putMembers/removeMembers in batches of 100
-  listRecords(space: SpaceUri, collection: string): Promise<{rkey: string; value: unknown}[]>;
+  setMembers(space: SpaceUri, readers: Did[]): Promise<void>; // diff, putMembers/removeMembers in batches of 100
+  listRecords(
+    space: SpaceUri,
+    collection: string,
+  ): Promise<{ rkey: string; value: unknown }[]>;
 }
-function createPearApi(fetchHandler: (path: string, init: RequestInit) => Promise<Response>, group: Did): PearApi
-class PearError extends Error { status: number; error: string }
+function createPearApi(
+  fetchHandler: (path: string, init: RequestInit) => Promise<Response>,
+  group: Did,
+): PearApi;
+class PearError extends Error {
+  status: number;
+  error: string;
+}
 ```
+
 `PUT_BATCH` is pear's `applyWrites` limit (read it from
 `internal/pearserver/space_apply_writes.go` and the lexicon); the space URI
 format sent is `at:space/...` as pear returns it.
 
 - [ ] Tests with a recording fetch: createClosedSpace sends
-  `{policy: {$type: memberspace policy, members: []}}` and maps
-  `SpaceAlreadyExists` to the constructed URI; setMembers computes add and
-  remove sets and batches 250 adds into 100/100/50.
+      `{policy: {$type: memberspace policy, members: []}}` and maps
+      `SpaceAlreadyExists` to the constructed URI; setMembers computes add and
+      remove sets and batches 250 adds into 100/100/50.
 - [ ] Implement; commit.
 
 ### Task 3: SDK GroupState
@@ -150,55 +170,73 @@ format sent is `at:space/...` as pear returns it.
 **Files:** `sdk/src/state.ts`, `sdk/test/state.test.ts` (Node `node:sqlite`).
 
 **Interfaces — Produces:**
+
 ```ts
-interface Sql { exec<T = Record<string, unknown>>(query: string, ...params: unknown[]): T[] }
+interface Sql {
+  exec<T = Record<string, unknown>>(query: string, ...params: unknown[]): T[];
+}
 class GroupState {
-  constructor(sql: Sql, now?: () => number)
-  getSetting<T>(key: string): T | undefined; setSetting(key: string, value: unknown): void;
-  remember(scope: string, key: string): void;           // known item, updated_at = now
+  constructor(sql: Sql, now?: () => number);
+  getSetting<T>(key: string): T | undefined;
+  setSetting(key: string, value: unknown): void;
+  remember(scope: string, key: string): void; // known item, updated_at = now
   forget(scope: string, key: string): void;
   isKnown(scope: string, key: string): boolean;
-  beginCrawl(scope: string): string;                    // crawl id; supersedes an older crawl of scope
-  markSeen(crawlId: string, keys: string[]): void;      // also remembers them
-  finishCrawl(crawlId: string): string[];               // known, unseen, updated before start; forgets them; [] if superseded
+  beginCrawl(scope: string): string; // crawl id; supersedes an older crawl of scope
+  markSeen(crawlId: string, keys: string[]): void; // also remembers them
+  finishCrawl(crawlId: string): string[]; // known, unseen, updated before start; forgets them; [] if superseded
   nextGeneration(key: string): number;
-  claimGeneration(key: string, gen: number): boolean;   // true once for the newest gen; false if a newer one was claimed
+  claimGeneration(key: string, gen: number): boolean; // true once for the newest gen; false if a newer one was claimed
 }
 ```
+
 - [ ] Tests: Review Focus 1 and 2; a superseded crawl's `finishCrawl` returns
-  `[]`; `markSeen` of 1,000 keys works in one call.
+      `[]`; `markSeen` of 1,000 keys works in one call.
 - [ ] Implement as the DO's SQLite schema (works unchanged on
-  `ctx.storage.sql`); commit.
+      `ctx.storage.sql`); commit.
 
 ### Task 4: SDK context, messages and queue runner
 
 **Files:** `sdk/src/context.ts`, `sdk/src/queue.ts`, `sdk/test/queue.test.ts`.
 
 **Interfaces — Produces:**
+
 ```ts
 type Lane = "access" | "content";
-interface Envelope<B = unknown> { group: Did; lane: Lane; body: B }
+interface Envelope<B = unknown> {
+  group: Did;
+  lane: Lane;
+  body: B;
+}
 type ContentPear = Omit<PearApi, "setMembers">;
-type AccessPear  = Omit<PearApi, "putRecords" | "deleteRecords">;
+type AccessPear = Omit<PearApi, "putRecords" | "deleteRecords">;
 interface GroupContext<L extends Lane = Lane> {
-  group: Did; lane: L;
+  group: Did;
+  lane: L;
   pear: L extends "access" ? AccessPear : ContentPear;
-  state: AsyncGroupState;                      // GroupState methods, async (DO RPC)
+  state: AsyncGroupState; // GroupState methods, async (DO RPC)
   enqueue(lane: Lane, body: unknown): Promise<void>;
 }
 interface Connector<B = unknown> {
   handleContent(ctx: GroupContext<"content">, body: B): Promise<void>;
   handleAccess(ctx: GroupContext<"access">, body: B): Promise<void>;
 }
-class RateLimited extends Error { retryAfterSeconds: number }
-function runBatch(batch: MessageBatch<Envelope>, contextFor: (e: Envelope) => GroupContext, connector: Connector): Promise<void>
+class RateLimited extends Error {
+  retryAfterSeconds: number;
+}
+function runBatch(
+  batch: MessageBatch<Envelope>,
+  contextFor: (e: Envelope) => GroupContext,
+  connector: Connector,
+): Promise<void>;
 ```
+
 Retry: `RateLimited` → `retry({delaySeconds: retryAfterSeconds})`; other
 errors → `retry({delaySeconds: min(2^attempts, 300)})`; success → `ack()`.
 Dead-lettering is the queue's `max_retries` + `dead_letter_queue`.
 
 - [ ] Tests with a fake `MessageBatch`: Review Focus 3; one failing message
-  does not fail its batch-mates.
+      does not fail its batch-mates.
 - [ ] Implement; commit.
 
 ### Task 5: Test kit
@@ -206,19 +244,29 @@ Dead-lettering is the queue's `max_retries` + `dead_letter_queue`.
 **Files:** `testkit/src/fake-pear.ts`, `testkit/src/harness.ts`, tests.
 
 **Interfaces — Produces:**
+
 ```ts
-class FakePear implements PearApi {          // one group's spaces
-  spaces: Map<SpaceUri, {type: string; readers: Set<Did>; records: Map<string, unknown>}>;
-  violations: string[];                      // rule breaches seen
-  forLane(lane: Lane): PearApi;              // records which lane made each call
+class FakePear implements PearApi {
+  // one group's spaces
+  spaces: Map<
+    SpaceUri,
+    { type: string; readers: Set<Did>; records: Map<string, unknown> }
+  >;
+  violations: string[]; // rule breaches seen
+  forLane(lane: Lane): PearApi; // records which lane made each call
 }
 class Harness {
-  constructor(connector: Connector, opts?: {group?: Did; shuffle?: boolean; seed?: number})
-  pear: FakePear; state: GroupState;
+  constructor(
+    connector: Connector,
+    opts?: { group?: Did; shuffle?: boolean; seed?: number },
+  );
+  pear: FakePear;
+  state: GroupState;
   enqueue(lane: Lane, body: unknown): void;
   drain(maxMessages?: number): Promise<void>; // runs both lanes; shuffle interleaves them randomly
 }
 ```
+
 Rule checks recorded in `violations`: a space created with readers;
 `setMembers` from the content lane; record writes from the access lane;
 readers containing a DID not returned by the harness' identity table.
@@ -239,6 +287,7 @@ message}`, `{t: "channel", channel}`.
 `{t: "channel.access", channel}`.
 
 Behaviour:
+
 - `crawl.channels` page: create closed space per channel, `markSeen`,
   enqueue `crawl.messages` and `channel.access` per channel, then the next
   page; on the last page `finishCrawl` and delete unseen channels' spaces.
@@ -258,8 +307,8 @@ Behaviour:
   credential-store connection.)
 
 - [ ] Tests: full crawl mirrors the fake source exactly; Review Focus 5;
-  edit/delete events; channel deletion removes the space; a 500 during
-  access sync leaves readers unchanged; no harness violations.
+      edit/delete events; channel deletion removes the space; a 500 during
+      access sync leaves readers unchanged; no harness violations.
 - [ ] Commit.
 
 ### Task 7: Reference connector Worker
@@ -280,7 +329,7 @@ the message collection, all record actions and
 `manage=create&manage=update&manage=delete`.
 
 - [ ] Smoke test under `wrangler dev`: client metadata served; a webhook
-  with a bad signature gets 401 (Review Focus 4); `/admin/.../sync` enqueues.
+      with a bad signature gets 401 (Review Focus 4); `/admin/.../sync` enqueues.
 - [ ] Commit.
 
 ### Task 8: End to end against pear
@@ -295,17 +344,17 @@ Playwright and passed 9/9. The compose version stays as written for CI.
 `e2e/tests/connector-reference.spec.ts`.
 
 - [ ] Add `fake-source` (node image running Task 1's server) and
-  `connector` (`wrangler dev --ip 0.0.0.0` with local queues and DOs), Caddy
-  host `connector.habitat-e2e.dev`, DNS alias for it.
+      `connector` (`wrangler dev --ip 0.0.0.0` with local queues and DOs), Caddy
+      host `connector.habitat-e2e.dev`, DNS alias for it.
 - [ ] Spec (serial): seed a workspace (olive's email mapped to her DID, two
-  channels, one private without olive); olive connects the connector to the
-  shared org through pear's consent page; set settings; sync; poll
-  `/admin/.../records` until both channel spaces and their messages are in
-  pear and the private channel's readers exclude olive; post, edit and
-  delete messages in the source and see the records change; add olive to the
-  private channel and see her become a reader.
+      channels, one private without olive); olive connects the connector to the
+      shared org through pear's consent page; set settings; sync; poll
+      `/admin/.../records` until both channel spaces and their messages are in
+      pear and the private channel's readers exclude olive; post, edit and
+      delete messages in the source and see the records change; add olive to the
+      private channel and see her become a reader.
 - [ ] Run `pnpm exec playwright test tests/connector-reference.spec.ts`
-  against the compose test bed; record results in the findings log.
+      against the compose test bed; record results in the findings log.
 - [ ] Commit.
 
 ### Task 9: Staged readers, source-shaped records, identity space
@@ -314,6 +363,7 @@ Not started. Implements the design's "Identities, staged readers and record
 shape" (findings 34). The `GroupState` storage exists.
 
 **Files:**
+
 - Modify: `typescript/connectors/reference/src/handlers.ts`,
   `src/worker.ts`, `test/handlers.test.ts`
 - Modify: `typescript/connectors/testkit/src/harness.ts` (allowed readers
@@ -321,37 +371,38 @@ shape" (findings 34). The `GroupState` storage exists.
 - Modify: `typescript/connectors/e2e/run.mjs`
 
 **Interfaces:**
+
 - Consumes: `GroupState.setIdentities(map): string[]`, `identities()`,
   `stageReaders(space, ids | "all")`, `stagedReaders(space)`,
   `stagedSpaces(ids)`, `dropStaged(space)`.
 - Produces: access bodies `{t: "identities.sync"}`, `{t: "channel.apply",
-  channel}`, `{t: "identities.access"}`; content body
+channel}`, `{t: "identities.access"}`; content body
   `{t: "identities.publish"}`; `IDENTITY_SPACE_TYPE =
-  "network.habitat.connector.reference.identities"`, `IDENTITY_COLLECTION =
-  "network.habitat.connector.reference.identity"` (rkey = source user id,
+"network.habitat.connector.reference.identities"`, `IDENTITY_COLLECTION =
+"network.habitat.connector.reference.identity"` (rkey = source user id,
   value `{sourceId, did}`).
 
 - [ ] Tests first: message records equal the source's message JSON plus
-  `$type` (no `authorDid`); a user mapped after a sync becomes a reader of
-  their private channels and of public ones with no source read of
-  channels or members (assert on the fetch log); an unmapped user loses
-  access; the identity space holds exactly the mapped accounts; a deleted
-  channel's staged list is dropped.
+      `$type` (no `authorDid`); a user mapped after a sync becomes a reader of
+      their private channels and of public ones with no source read of
+      channels or members (assert on the fetch log); an unmapped user loses
+      access; the identity space holds exactly the mapped accounts; a deleted
+      channel's staged list is dropped.
 - [ ] `channel.access`: stage the source's member ids (`"all"` for a public
-  channel), then set readers to `stagedReaders`.
+      channel), then set readers to `stagedReaders`.
 - [ ] `identities.sync` (access): read the source's user directory, join to
-  the email → DID setting, `setIdentities`; for each space in
-  `stagedSpaces(changed)` enqueue `channel.apply`; enqueue
-  `identities.publish` and `identities.access`.
+      the email → DID setting, `setIdentities`; for each space in
+      `stagedSpaces(changed)` enqueue `channel.apply`; enqueue
+      `identities.publish` and `identities.access`.
 - [ ] `channel.apply` (access): set readers to `stagedReaders`, no source
-  read; nothing if the channel is not known or nothing is staged.
+      read; nothing if the channel is not known or nothing is staged.
 - [ ] `identities.publish` (content): create the identity space, put one
-  record per mapping, delete records for accounts no longer mapped.
+      record per mapping, delete records for accounts no longer mapped.
 - [ ] Saving identities, `user.created` and the periodic sync enqueue
-  `identities.sync`; saving identities no longer starts a full crawl.
+      `identities.sync`; saving identities no longer starts a full crawl.
 - [ ] Request the identity space's scope alongside the channel scope.
 - [ ] e2e: map bob after the first sync and see him become a reader; read
-  the identity space's records.
+      the identity space's records.
 - [ ] Commit.
 
 ### Task 10: Source access through pear's credential store
@@ -361,53 +412,55 @@ token and verify methods). Implements the design's "Source credentials"
 (findings 36): the connector manages no source session.
 
 **Files:**
+
 - Create: `typescript/connectors/sdk/src/credentials.ts`,
   `sdk/test/credentials.test.ts`
 - Create (pear): `internal/credentials/providers/fakechat/provider.go`, a
   test-only provider for the fake source built from `helpers.APIKey`
   (bearer) and `helpers.HMACWebhook{Header: "X-Fake-Signature", Prefix:
-  "sha256="}`
+"sha256="}`
 - Modify: `sdk/src/group-object.ts` (drop `verifyWebhook` with a local
   secret), `reference/src/source.ts`, `src/handlers.ts`, `src/worker.ts`,
   `testkit/src/harness.ts`, `e2e/testbed.sh`, `e2e/run.mjs`
 
 **Interfaces:**
+
 - Produces, in the SDK:
   - `sourceFetch(connection: string, req: {method, path, query?, headers?,
-    body?}): Promise<Response>` calling
+body?}): Promise<Response>` calling
     `network.habitat.credential.proxy` with the group session. A 429 keeps
     its `Retry-After`, so `RateLimited.fromResponse` is unchanged.
   - `sourceToken(connection: string): Promise<{accessToken, expiresAt}>`
     calling `getAccessToken`, cached in memory until shortly before
     `expiresAt`; never written to storage.
   - `verifySourceWebhook(connection: string, raw: string, headers:
-    Headers): Promise<boolean>` calling `verifyWebhook`.
+Headers): Promise<boolean>` calling `verifyWebhook`.
   - `GroupContext.source`, a `FetchFn` bound to the group's connection, so
     handlers do not see the connection ID.
 - Consumes: setting `source = {connection, pageSize?}` (no `baseUrl`,
   `token` or `webhookSecret`).
 
 - [ ] Tests first (SDK, against a stub pear): proxy requests carry the
-  connection and never an `Authorization` header of the caller's; a 429 is
-  surfaced as `RateLimited` with the source's delay; `needs_reauth` and a
-  revoked grant surface as a typed error the queue retries with backoff;
-  `sourceToken` is refetched after expiry and is not in Durable Object
-  storage.
+      connection and never an `Authorization` header of the caller's; a 429 is
+      surfaced as `RateLimited` with the source's delay; `needs_reauth` and a
+      revoked grant surface as a typed error the queue retries with backoff;
+      `sourceToken` is refetched after expiry and is not in Durable Object
+      storage.
 - [ ] `SourceClient` takes the context's `source` fetch in place of a base
-  URL and token.
+      URL and token.
 - [ ] Webhook route: `verifySourceWebhook` in place of the local HMAC
-  check; 401 when pear answers invalid.
+      check; 401 when pear answers invalid.
 - [ ] Request `rpc:network.habitat.credential.proxy` and
-  `rpc:network.habitat.credential.verifyWebhook` with the space scopes.
+      `rpc:network.habitat.credential.verifyWebhook` with the space scopes.
 - [ ] Connect flow: after pear's OAuth callback, send the admin to pear's
-  connect-and-grant page for provider `fakechat`; store the returned
-  connection ID in `source`.
+      connect-and-grant page for provider `fakechat`; store the returned
+      connection ID in `source`.
 - [ ] Test kit: the harness's `source` fetch goes straight to the fake
-  source, and a second mode runs it through the same serialisation
-  boundary as the proxy (findings 31).
+      source, and a second mode runs it through the same serialisation
+      boundary as the proxy (findings 31).
 - [ ] Test bed: register `fakechat` and allow the fake source's loopback
-  host for external consumers behind a dev-only flag.
+      host for external consumers behind a dev-only flag.
 - [ ] e2e: the ten steps pass with no token or secret in connector
-  storage; revoke the grant in pear and see the next sync fail and readers
-  stay as they were.
+      storage; revoke the grant in pear and see the next sync fail and readers
+      stay as they were.
 - [ ] Commit.

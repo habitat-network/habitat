@@ -112,7 +112,7 @@ in place of today's in-memory queue and sweep.
 - `spaces.Store` appends every write to a compacted event table
   (`internal/spaces/events.go`): one row per record, pending until
   `SequenceEvents` numbers it after commit. `ListEvents(filter, cursor,
-  limit)` reads it in order. Kinds: `commit`, `remote_commit`,
+limit)` reads it in order. Kinds: `commit`, `remote_commit`,
   `space_deleted`.
 - `search.Indexer` is a `spaces.Notifier` with an in-memory queue, a
   per-repo `ListRepoOps` cursor stored in Meilisearch, and a five-minute
@@ -229,27 +229,27 @@ type Dispatcher struct {
 func New(queue *jobs.Queue) *Dispatcher
 ```
 
-| Event | Emitted by | Means |
-| ----- | ---------- | ----- |
-| `SpaceCreated{Space}` | `spaces.Store.CreateSpace` | a space exists |
-| `PolicyChanged{Space}` | the store on a policy save; `memberspace.Store` on a member-list write | the policy object, or state it reads, changed |
-| `SpaceDeleted{Space}` | `spaces.Store.DeleteSpace` | the space is gone |
-| `RecordsWritten{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev, AuthorityElsewhere, Records}` | the store's local write path | a repo here advanced |
-| `RemoteWriteReported{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev}` | the store, when an external writer's host reports a write or a writer is first seen | records are held elsewhere and not yet here |
-| `RemoteRecordsSynced{Space, Repo, Rev}` | `spaces.Store.ApplyRemoteSync` | an external writer's records were stored |
-| `WriterRemoved{Space, Repo, SpaceRev, PrevSpaceRev}` | `spaces.Store.RemoveWriter` | a repo left the writer set |
-| `AccessChanged{Space}` | `access.Projector` | a space's grant rows changed |
+| Event                                                                                         | Emitted by                                                                          | Means                                         |
+| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
+| `SpaceCreated{Space}`                                                                         | `spaces.Store.CreateSpace`                                                          | a space exists                                |
+| `PolicyChanged{Space}`                                                                        | the store on a policy save; `memberspace.Store` on a member-list write              | the policy object, or state it reads, changed |
+| `SpaceDeleted{Space}`                                                                         | `spaces.Store.DeleteSpace`                                                          | the space is gone                             |
+| `RecordsWritten{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev, AuthorityElsewhere, Records}` | the store's local write path                                                        | a repo here advanced                          |
+| `RemoteWriteReported{Space, Repo, Rev, Hash, SpaceRev, PrevSpaceRev}`                         | the store, when an external writer's host reports a write or a writer is first seen | records are held elsewhere and not yet here   |
+| `RemoteRecordsSynced{Space, Repo, Rev}`                                                       | `spaces.Store.ApplyRemoteSync`                                                      | an external writer's records were stored      |
+| `WriterRemoved{Space, Repo, SpaceRev, PrevSpaceRev}`                                          | `spaces.Store.RemoveWriter`                                                         | a repo left the writer set                    |
+| `AccessChanged{Space}`                                                                        | `access.Projector`                                                                  | a space's grant rows changed                  |
 
 Who listens:
 
-| Listener | Synchronous | Asynchronous |
-| -------- | ----------- | ------------ |
-| `access.Projector` (section 4) | `SpaceCreated`, `PolicyChanged`, `SpaceDeleted`, `RecordsWritten` | |
-| `spaces.EventLog` (below) | | every event that adds to the event log: `RecordsWritten`, `RemoteWriteReported`, `RemoteRecordsSynced`, `WriterRemoved`, `SpaceDeleted` |
-| `search.Queue` (section 5) | | `RecordsWritten`, `RemoteRecordsSynced`, `SpaceDeleted`, `AccessChanged` |
-| `repoupdate.Queue` | | `RecordsWritten` where `AuthorityElsewhere` |
-| `remotesync` queue | | `RemoteWriteReported` |
-| `notify.Deliverer` (webhooks) | | `RecordsWritten` unless `AuthorityElsewhere`, `RemoteWriteReported`, `WriterRemoved`, `SpaceDeleted` |
+| Listener                       | Synchronous                                                       | Asynchronous                                                                                                                            |
+| ------------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `access.Projector` (section 4) | `SpaceCreated`, `PolicyChanged`, `SpaceDeleted`, `RecordsWritten` |                                                                                                                                         |
+| `spaces.EventLog` (below)      |                                                                   | every event that adds to the event log: `RecordsWritten`, `RemoteWriteReported`, `RemoteRecordsSynced`, `WriterRemoved`, `SpaceDeleted` |
+| `search.Queue` (section 5)     |                                                                   | `RecordsWritten`, `RemoteRecordsSynced`, `SpaceDeleted`, `AccessChanged`                                                                |
+| `repoupdate.Queue`             |                                                                   | `RecordsWritten` where `AuthorityElsewhere`                                                                                             |
+| `remotesync` queue             |                                                                   | `RemoteWriteReported`                                                                                                                   |
+| `notify.Deliverer` (webhooks)  |                                                                   | `RecordsWritten` unless `AuthorityElsewhere`, `RemoteWriteReported`, `WriterRemoved`, `SpaceDeleted`                                    |
 
 The dispatch job:
 
@@ -356,30 +356,30 @@ River retries them, with backoff, until a new instance takes them.
 
 One vocabulary, `Access`:
 
-| Access          | Meaning (0016 "OAuth scopes")                              |
-| --------------- | ---------------------------------------------------------- |
-| `read`          | read the space                                             |
-| `create`        | create records (in the writer set)                         |
-| `update`        | update records                                             |
-| `delete`        | delete records                                             |
-| `manage:update` | `updateSpace`, `removeWriter`, the policy's admin methods  |
-| `manage:delete` | `deleteSpace`                                              |
+| Access          | Meaning (0016 "OAuth scopes")                             |
+| --------------- | --------------------------------------------------------- |
+| `read`          | read the space                                            |
+| `create`        | create records (in the writer set)                        |
+| `update`        | update records                                            |
+| `delete`        | delete records                                            |
+| `manage:update` | `updateSpace`, `removeWriter`, the policy's admin methods |
+| `manage:delete` | `deleteSpace`                                             |
 
 Records change shape. `relation` (one role) becomes `access` (a list):
 
 - `userRelation`: `{subject: did, access: [...]}`. One record per subject.
 - `spaceRelation`: `{subject: spaceURI, subjectAccess: <one Access>,
-  access: [...]}`. "Everyone holding `subjectAccess` on `subject` holds
+access: [...]}`. "Everyone holding `subjectAccess` on `subject` holds
   `access` here." One record per `(subject, subjectAccess)`.
 
 Old roles map to **(call)**:
 
-| Role    | Access                                                   |
-| ------- | -------------------------------------------------------- |
-| reader  | `read`                                                   |
-| writer  | `read`, `create`, `update`, `delete`                     |
-| manager | writer's, plus `manage:update`                           |
-| owner   | manager's, plus `manage:delete`                          |
+| Role    | Access                               |
+| ------- | ------------------------------------ |
+| reader  | `read`                               |
+| writer  | `read`, `create`, `update`, `delete` |
+| manager | writer's, plus `manage:update`       |
+| owner   | manager's, plus `manage:delete`      |
 
 There is no implied hierarchy in the model; a record lists what it grants.
 
@@ -423,13 +423,13 @@ type Grant struct {
 `UserSubject{DID}`, `PublicSubject{}`, `SpaceSubject{Space, Access}`,
 `RoleSubject{Group, Role}`.
 
-| Policy        | Grants                                                                                         |
-| ------------- | ---------------------------------------------------------------------------------------------- |
-| personalspace | none                                                                                           |
+| Policy        | Grants                                                                                                                                                                     |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| personalspace | none                                                                                                                                                                       |
 | memberspace   | per member: `read` if read; `create`,`update`,`delete` if write. `publicRead` → public `read`. `publicWrite` → public write access, except members listed with write false |
-| atgrp         | per grant: role subject with `read` and/or write access. `publicRead` → public `read`           |
-| relationspace | one per `userRelation` and `spaceRelation` record in the space                                  |
-| managedspace  | none. Access is an external call per request, so it cannot be listed                            |
+| atgrp         | per grant: role subject with `read` and/or write access. `publicRead` → public `read`                                                                                      |
+| relationspace | one per `userRelation` and `spaceRelation` record in the space                                                                                                             |
+| managedspace  | none. Access is an external call per request, so it cannot be listed                                                                                                       |
 
 `allowedApps` is not modelled. It depends on the request's client, as
 `Readers` already notes.
@@ -500,8 +500,7 @@ every change that can alter access:
 
 **Queries.** `access.Queries` is a concrete type (review 6.5) over the same
 database. Each method is one SQL statement; those that follow space
-subjects use `WITH RECURSIVE`, with `UNION` for cycles and a depth limit of
-25.
+subjects use `WITH RECURSIVE`, with `UNION` for cycles and a depth limit of 25.
 
 - `Check(user, access, space)` walks from the space toward the user: the
   set of (space, access) nodes reachable through space subjects, then
@@ -527,6 +526,7 @@ records through `spaces.Store`. The grant rows follow in the same
 transaction through the projector. Deterministic rkeys stay.
 
 Removed:
+
 - `internal/perms`, `internal/fgastore`, and the OpenFGA dependencies.
 - The memberspace mirror: `manager.putMember`'s relation writes,
   `BackfillMembers`, and the call in `space_migration.go`. This settles the
@@ -548,11 +548,11 @@ members space's policy grants, for any access.
 Three job kinds replace it, each queued by a listener on the event that
 causes it:
 
-| Job                    | Inserted                                                 | Work |
-| ---------------------- | -------------------------------------------------------- | ---- |
-| `IndexRepo{space, repo, rev}` | on `RecordsWritten` and `RemoteRecordsSynced` | index the repo's ops after its cursor |
-| `RefreshAccess{space}` | on `AccessChanged` | rewrite the audience of the space's documents, and of every space in `Queries.Downstream(space)` |
-| `PurgeSpace{space}`    | on `SpaceDeleted` | delete the space's documents and cursors |
+| Job                           | Inserted                                      | Work                                                                                             |
+| ----------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `IndexRepo{space, repo, rev}` | on `RecordsWritten` and `RemoteRecordsSynced` | index the repo's ops after its cursor                                                            |
+| `RefreshAccess{space}`        | on `AccessChanged`                            | rewrite the audience of the space's documents, and of every space in `Queries.Downstream(space)` |
+| `PurgeSpace{space}`           | on `SpaceDeleted`                             | delete the space's documents and cursors                                                         |
 
 `search.Queue` inserts them from asynchronous listeners (section 1), with
 `jobs.Queue.Insert`. It is not registered when Meilisearch is not
@@ -572,8 +572,8 @@ configured.
 **Jobs may run at the same time and in any order (call).** Nothing
 serialises two jobs for one repo or one space, on one pear or several, and
 River cannot be asked to (see Non-goals). Each worker is written to converge
-anyway, by one rule: *after its last write, a worker reads its source again,
-and repeats if the source moved.*
+anyway, by one rule: _after its last write, a worker reads its source again,
+and repeats if the source moved._
 
 - `IndexRepo` returns at once if the stored cursor is at or past the job's
   `rev`. Otherwise it pages `ListRepoOps` from the stored cursor, keeping its
