@@ -23,6 +23,8 @@
   - `inertia.Middleware.Version`, because otherwise it calls `vite.From`, which panics;
   - a `session.Store`, because the cookie driver needs `EncryptCookies` and so Laravel's encrypter;
   - the root view's script tags, because the `{{vite}}` template funcs need the app scope.
+- **`vite.From` is out of reach, but `*vite.Vite` is not.** `vite.From` reads the request scope through `go.laravel.com/internal/scope`, which only `laravel.New` can attach. `vite.Vite{PublicDir, BuildDir, HotFile, Cache}` is exported, and its `Tags`, `ReactRefresh` and `ManifestHash` methods read only the CSP nonce from `ctx`. So pear builds its own `*vite.Vite` and passes its output to the root view and to `inertia.Middleware.Version`.
+- **`*vite.Vite` reads from disk.** It uses `os.Stat`/`os.ReadFile` on `PublicDir/BuildDir/.vite/manifest.json` and on `HotFile`, with no `fs.FS`. Asset URLs are `"/" + BuildDir + "/" + file`. So the build must sit on disk at `<public>/ui/`, and pear stops embedding it.
 - **Leave SSR off.** It needs `vite.From`.
 - **A standard `http.Handler` mounted with `route.Handle` cannot reach the session.** Every handler that reads or writes flow state must be a Kernel route.
 - **Error pages.**
@@ -74,12 +76,13 @@
 8. **The login-hint cookie stays.** It keeps its own signing and domain, but `set` and `clear` return `*http.Cookie` for `res.WithCookie` instead of writing to `w`.
 9. **Dead pages are deleted, not ported.** `admin/login`, `admin/index` and `login/habitat` call endpoints no Go code serves (`/admin/*`, `network.habitat.admin.*`, `network.habitat.org.loginMember`), and nothing links to them.
 10. **Assets.**
-    - **Production:** Vite builds `internal/webui/dist` with `build.manifest: true`. The root view writes `<script>` and `<link>` tags from `dist/.vite/manifest.json`. The Inertia version is the manifest's SHA-256.
-    - **Development** (`--ui_dev_proxy` set): the root view loads `/ui/@vite/client`, the React refresh preamble and `/ui/src/main.tsx`. `/ui/` paths the Kernel doesn't route are reverse-proxied to the dev server, as they are today. The version is `"dev"`.
+    - **One `*vite.Vite`:** `&vite.Vite{PublicDir: <--ui_public_dir>, BuildDir: "ui", HotFile: <hot>, Cache: true}`. The root view writes `v.ReactRefresh(ctx)` then `v.Tags(ctx, "src/main.tsx")`.
+    - **Production:** Vite builds into `internal/webui/public/ui` with `build.manifest: true`. The image copies it to `/app/public/ui`, and `--ui_public_dir` defaults to `/app/public`. The Inertia version is `v.ManifestHash()`, read once in `New`; a missing manifest makes `New` fail. Other `/ui/` paths are served by `http.FileServer(http.Dir(<public>))`. The `//go:embed all:dist` and the committed `internal/webui/dist/.gitkeep` go away.
+    - **Development** (`--ui_dev_proxy` set): `New` writes a hot file containing `/ui` into a temp dir and points `HotFile` at it. `Tags` then emits `/ui/@vite/client` and `/ui/src/main.tsx`, and `ReactRefresh` imports `/ui/@react-refresh`. Those are same-origin paths, which the reverse proxy forwards to the dev server as it does today, so the browser never needs the dev server's own host. The version is `"dev"`; no manifest is read.
 
 ## Global Constraints
 
-- Pin `go.laravel.com v0.4.0` in `go.mod` (root module) and let `cmd/pear/go.mod` pick it up. Use only the packages `web`, `routing`, `middleware`, `session`, `inertia` and `config`. Never call `laravel.New`, `laravel.Run`, `vite.*`, `view.*` or `crypt.*`; they need the full-app scope and panic without it.
+- Pin `go.laravel.com v0.4.0` in `go.mod` (root module) and let `cmd/pear/go.mod` pick it up. Use only the packages `web`, `routing`, `middleware`, `session`, `inertia`, `config` and `vite` (the `*vite.Vite` type and its methods only). Never call `laravel.New`, `laravel.Run`, `vite.From`, `view.*` or `crypt.*`; they need the full-app scope and panic without it.
 - Keep public URLs exactly as they are: `/oauth/authorize`, `/oauth-callback` (registered with PDSes and Google), `/oauth/consent`, `/oauth/opensocial`, `/oauth/create-group`, `/mcp/oauth/authorize`, `/mcp/oauth/authorize/submit`, `/ui/login/{consent,opensocial,create-group,mcp,disambiguate}`.
 - Keep these user-visible strings, which the e2e harness (`e2e/harness/pages/memberLogin.ts`) and people rely on:
   - the MCP page's `alice.example.com` placeholder, "Continue" button and "Couldn't sign in with that handle. Check it and try again." error;
@@ -106,7 +109,7 @@
 internal/webui/
   webui.go          # New(Options) (*UI, error); UI.ServeHTTP, UI.Paths. Builds the Kernel, mounts assets.
   sessions.go       # KeyvalSessions(kv, lifetime) session.Store
-  views.go          # rootView (web.Views over html/template); assetTags from the manifest or dev server
+  views.go          # rootView (web.Views over html/template); asset tags from *vite.Vite
   app.html          # root view template (embedded)
   webui_test.go     # replaces the static-handler tests
 internal/oauthserver/
@@ -143,13 +146,13 @@ typescript/apps/pear-pages/
 **Interfaces:**
 - Consumes: `keyval.Store` (`Put`, `Get`, `Delete`, `ErrNotFound`).
 - Produces:
-  - `type Options struct { DevServer string; Sessions session.Store; Routes func(rt *routing.Router); Dist fs.FS }`. `Dist` defaults to the embedded `dist`; tests pass an `fstest.MapFS`.
+  - `type Options struct { DevServer string; PublicDir string; Sessions session.Store; Routes func(rt *routing.Router) }`. `PublicDir` holds the build at `PublicDir/ui`; it is ignored when `DevServer` is set. Tests pass a `t.TempDir()` holding `ui/.vite/manifest.json`.
   - `func New(opts Options) (*UI, error)`
-  - `func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request)`. Routed paths go to the Kernel. Other `/ui/` paths go to the embedded `dist` (production) or to the dev-server reverse proxy.
+  - `func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request)`. Routed paths go to the Kernel. Other `/ui/` paths go to `http.FileServer(http.Dir(PublicDir))` (production) or to the dev-server reverse proxy.
   - `func (u *UI) Paths() []string`: the URI of every route `opts.Routes` registered, for pear to mount.
   - `func KeyvalSessions(kv keyval.Store, lifetime time.Duration) session.Store`
   - Kernel config: `cfg.App.Name = "Habitat"`, `cfg.Session.Cookie = "pear_session"`, `Lifetime = 30*time.Minute`, `Secure` on, `HTTPOnly` on, `SameSite = http.SameSiteLaxMode`.
-  - Route group middleware, in order: `middleware.StartSession{Store: opts.Sessions}`, `middleware.ValidateCSRFToken{}`, `inertia.Middleware{Version: <manifest sha256 | "dev">, ErrorPage: "Error"}`.
+  - Route group middleware, in order: `middleware.StartSession{Store: opts.Sessions}`, `middleware.ValidateCSRFToken{}`, `inertia.Middleware{Version: <v.ManifestHash() | "dev">, ErrorPage: "Error"}`.
 
 - [ ] **Step 1: Add the dependency.** Run `go get go.laravel.com@v0.4.0` in the repo root. Expected: `go.mod` lists `go.laravel.com v0.4.0`.
 - [ ] **Step 2: Write failing tests in `webui_test.go`.** Each test builds a UI with `KeyvalSessions(keyval_testutil.New(t), 30*time.Minute)` and test routes:
@@ -166,8 +169,10 @@ typescript/apps/pear-pages/
   - `TestKernelGarbageSessionCookieStartsFresh`: `pear_session=not-a-real-id`, and separately `auth-session=<anything>` → 200.
   - `TestKernelAbortRendersErrorPage`: GET `/ui/login/fail` → 400 HTML whose page JSON has `"component":"Error"` and `"message":"This sign-in request expired."`.
   - `TestUIPathsListsRoutes`: `Paths()` contains `/ui/login/test` and `/ui/login/fail`.
-  - `TestUIServesEmbeddedAssets`: a `/ui/assets/x.js` file in a test FS is served with 200.
-  - `TestRootViewDevModeLoadsViteClient`: with `DevServer` set, the HTML contains `/ui/@vite/client` and `/ui/src/main.tsx`.
+  - `TestUIServesBuiltAssets`: `ui/assets/x.js` in the temp `PublicDir` is served at `/ui/assets/x.js` with 200.
+  - `TestRootViewWritesManifestTags`: the HTML contains `<script type="module" src="/ui/assets/main.js">`.
+  - `TestNewFailsWithoutManifest`: an empty `PublicDir` and no `DevServer` → `New` returns an error wrapping `vite.ErrNoManifest`.
+  - `TestRootViewDevModeLoadsViteClient`: with `DevServer` set and an empty `PublicDir`, the HTML contains `/ui/@react-refresh`, `/ui/@vite/client` and `/ui/src/main.tsx`, and the Inertia version is `"dev"`.
 - [ ] **Step 3: Run them to verify they fail.** Run `go test ./internal/webui/...`. Expected: compile errors (`New`, `Options`, `KeyvalSessions` undefined).
 - [ ] **Step 4: Implement `KeyvalSessions`** in `sessions.go`.
   - `Read` returns `nil, nil` on `keyval.ErrNotFound`.
@@ -175,16 +180,17 @@ typescript/apps/pear-pages/
   - `Destroy` ignores `ErrNotFound`.
 - [ ] **Step 5: Implement `views.go` and `app.html`.**
   - `rootView` implements `web.Views` (`Has` and `Render`) over a template parsed from embedded `app.html`. The template takes `.Head`, `.Body` and `.Data.assets`.
-  - `assetTags(dist fs.FS, devServer string) (template.HTML, string, error)` returns the tags and the Inertia version:
-    - **production:** the entry `src/main.tsx` from `.vite/manifest.json`, plus its `css` and `imports`, prefixed `/ui/`; the version is the hex SHA-256 of the manifest bytes;
-    - **dev:** the refresh preamble, `/ui/@vite/client` and `/ui/src/main.tsx`; the version is `"dev"`.
-
-  Pass the tags with `inertia.ViewData(r, "assets", tags)` from a small group middleware, or render them straight into the template at `New` time. A missing manifest in production is an error from `New`. Tests avoid that by passing `Options.Dist`.
+  - `newVite(publicDir, devServer string) (*vite.Vite, string, error)` returns the `*vite.Vite` and the Inertia version:
+    - **production:** `&vite.Vite{PublicDir: publicDir, BuildDir: "ui", HotFile: "", Cache: true}`; the version is `v.ManifestHash()`, and its error is returned;
+    - **dev:** the same with `HotFile` set to a temp file containing `/ui` (made with `os.MkdirTemp`); the version is `"dev"`.
+  - A group middleware computes `refresh := v.ReactRefresh(ctx)` and `tags, err := v.Tags(ctx, "src/main.tsx")` and passes them with `inertia.ViewData(r, "assets", refresh+"\n"+tags)`. A `Tags` error becomes `web.Abortf(500, ...)`.
+  - Don't parse the manifest or hash it in pear; `*vite.Vite` does both.
 - [ ] **Step 6: Implement `New`, `ServeHTTP` and `Paths`** in `webui.go`.
   - Build `routing.New()`, apply the group middleware above to everything `opts.Routes` registers, then call `rt.Handler()`.
   - Construct `&web.Kernel{Config: cfg, Handler: h, Views: rootView{...}}`.
   - Take `Paths` from `rt.Routes()`.
   - Keep the existing `httputil.NewSingleHostReverseProxy` for dev.
+  - Delete `//go:embed all:dist`, `internal/webui/dist/.gitkeep` and the `!internal/webui/dist/` lines in `.gitignore`; ignore `internal/webui/public/` instead.
 - [ ] **Step 7: Run the tests to verify they pass.** Run `go test ./internal/webui/...`. Expected: PASS.
 - [ ] **Step 8: Commit.**
   ```bash
@@ -291,7 +297,7 @@ This task moves every handler that used `sessionStore` in one step, because the 
 
     Each POST handler checks `owns` first. Field errors are `web.Invalid(field, message)`, with the messages from Global Constraints.
 
-- [ ] **Step 1: Add the test helper** in `browser_test.go`: `newBrowser(t, o *OAuthServer) http.Handler`. It returns `webui.New(webui.Options{Sessions: webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute), Routes: o.BrowserRoutes, Dist: fstest.MapFS{".vite/manifest.json": {Data: []byte(`{"src/main.tsx":{"file":"assets/main.js"}}`)}}})`. Wrap it so every request to a Kernel route has `Sec-Fetch-Site: same-origin` unless the test set one.
+- [ ] **Step 1: Add the test helper** in `browser_test.go`: `newBrowser(t, o *OAuthServer) http.Handler`. It returns `webui.New(webui.Options{Sessions: webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute), Routes: o.BrowserRoutes, PublicDir: dir})`, where `dir := t.TempDir()` holds `ui/.vite/manifest.json` with `{"src/main.tsx":{"file":"assets/main.js"}}`. Wrap it so every request to a Kernel route has `Sec-Fetch-Site: same-origin` unless the test set one.
 - [ ] **Step 2: Rewrite the end-to-end tests to drive the Kernel.** Every `httptest.NewTLSServer(...switch r.URL.Path...)` in `oauth_server_test.go`, `group_create_test.go`, `group_login_test.go` and `mcp_test.go` becomes a mux. In that mux, the browser paths go to `newBrowser(t, oauthServer)`, and `/oauth/par`, `/oauth/token`, metadata and `/resource` stay on their net/http handlers. Replace each page stand-in like this:
 
   | Today | After |
@@ -352,7 +358,8 @@ This task moves every handler that used `sessionStore` in one step, because the 
 - [ ] **Step 2: Run it to verify it fails.** Run `go test ./cmd/pear/ -run Startup`. Expected: FAIL; the consent page returns the old static `index.html` with status 200.
 - [ ] **Step 3: Wire it up.**
   - In `main.go`, delete the `HandleFunc` registrations for `/oauth-callback`, `/oauth/authorize`, `/oauth/consent`, `/oauth/opensocial`, `/oauth/create-group`, `MCPAuthorizePath` and `MCPAuthorizeSubmitPath`.
-  - Build `ui, err := webui.New(webui.Options{DevServer: cmd.String(fUiDevProxy), Sessions: app.UISessions, Routes: app.OAuthServer.BrowserRoutes})`.
+  - Build `ui, err := webui.New(webui.Options{DevServer: cmd.String(fUiDevProxy), PublicDir: cmd.String(fUiPublicDir), Sessions: app.UISessions, Routes: app.OAuthServer.BrowserRoutes})`.
+  - Add the flag `fUiPublicDir = "ui_public_dir"` to `flags.go`, default `/app/public`, with `getSources` like `fUiDevProxy`.
   - Mount it with `for _, p := range ui.Paths() { mux.Handle(p, ui) }`, then `mux.PathPrefix("/ui/").Handler(ui)`, at the spot where `uiHandler` is mounted today.
 - [ ] **Step 4: Run the tests to verify they pass.** Run `go test ./cmd/pear/...`. Expected: PASS.
 - [ ] **Step 5: Commit.**
@@ -390,11 +397,11 @@ This task moves every handler that used `sessionStore` in one step, because the 
 - [ ] **Step 2: Run them to verify they fail.** Run `pnpm --filter pear-pages exec vitest run`. Expected: FAIL (the modules don't exist).
 - [ ] **Step 3: Replace the app shell.**
   - `package.json`: add `@inertiajs/react` and remove `@tanstack/react-router`, `@tanstack/router-plugin`, `@tanstack/react-query`, `react-hook-form` and `zod` if nothing left imports them.
-  - `vite.config.ts`: remove `tanstackRouter()`, keep `base: "/ui/"`, set `build: { manifest: true, rollupOptions: { input: "src/main.tsx" } }` and keep the moon `--outDir`.
+  - `vite.config.ts`: remove `tanstackRouter()`, keep `base: "/ui/"`, set `build: { manifest: true, rollupOptions: { input: "src/main.tsx" } }`. In `moon.yml`, change `--outDir` to `$workspaceRoot/internal/webui/public/ui`.
   - `main.tsx`: `createInertiaApp`.
 - [ ] **Step 4: Port the five pages and `Error`** from `src/routes/login/*`, replacing `Route.useLoaderData()`/`fetch` with page props and forms as above. Keep all copy and layout.
 - [ ] **Step 5: Run the tests to verify they pass.** Run `pnpm --filter pear-pages exec vitest run && pnpm --filter pear-pages exec tsc --noEmit`. Expected: PASS, with no type errors.
-- [ ] **Step 6: Build into the embed.** Run `moon run pear-pages:build`. Expected: `internal/webui/dist/.vite/manifest.json` exists, with key `src/main.tsx`.
+- [ ] **Step 6: Build.** Run `moon run pear-pages:build`. Expected: `internal/webui/public/ui/.vite/manifest.json` exists, with key `src/main.tsx`.
 - [ ] **Step 7: Commit.**
   ```bash
   git add typescript/apps/pear-pages pnpm-workspace.yaml pnpm-lock.yaml
@@ -404,7 +411,7 @@ This task moves every handler that used `sessionStore` in one step, because the 
 ### Task 6: End-to-end, dev loop and docs
 
 **Files:**
-- Modify: `cmd/pear/Dockerfile` (the comment and copy step for `internal/webui/dist`, now including `.vite/manifest.json`), `docker-compose.yml` (the `pear-pages` service still runs `vite dev`; no change unless the port or base changes), `internal/webui/webui.go` package doc, `internal/oauthserver/README.md` (the session section), `typescript/apps/pear-pages/vite.config.ts` comment
+- Modify: `cmd/pear/Dockerfile` (the UI stage builds with `--outDir /app/public/ui`; drop the overlay into the Go build stage; the final stage adds `COPY --from=ui /app/public/ui /app/public/ui`; update the stage comments, which describe embedding), `docker-compose.yml` (the `pear-pages` service still runs `vite dev`; no change unless the port or base changes), `internal/webui/webui.go` package doc, `internal/oauthserver/README.md` (the session section), `typescript/apps/pear-pages/vite.config.ts` comment
 - Test: `e2e/tests/groups.spec.ts` (existing; run as-is)
 
 - [ ] **Step 1: Run the e2e member-login flow.** Run `moon run e2e:test -- tests/groups.spec.ts` (or the repo's documented e2e command). Expected: PASS without editing the harness; the placeholder, button and error strings are unchanged.
@@ -416,6 +423,7 @@ This task moves every handler that used `sessionStore` in one step, because the 
 - [ ] **Step 5: Commit.**
   ```bash
   git add cmd/pear/Dockerfile internal/webui internal/oauthserver/README.md typescript/apps/pear-pages/vite.config.ts
+  # also run: docker build -f cmd/pear/Dockerfile . and confirm /app/public/ui/.vite/manifest.json is in the image
   git commit -m "docs: describe the Laravel-backed UI, sessions and flow state"
   ```
 
