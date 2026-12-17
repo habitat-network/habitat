@@ -103,13 +103,13 @@ func (r *requestRecord) toAuthorizeRequest(
 
 // requestRecordFrom populates a requestRecord from a fosite.Requester.
 //
-// An issued authorization code stores the scopes that were granted, which a
-// group session narrows below those requested. A pushed request has granted
-// none yet, so it stores those requested.
-func requestRecordFrom(requester fosite.Requester) requestRecord {
+// An issued authorization code (granted) stores only the scopes that were
+// granted, which may be fewer than those requested, or none. A pushed request
+// has granted none yet, so it stores those requested.
+func requestRecordFrom(requester fosite.Requester, granted bool) requestRecord {
 	form := requester.GetRequestForm()
 	scopes := requester.GetGrantedScopes()
-	if len(scopes) == 0 {
+	if !granted {
 		scopes = requester.GetRequestedScopes()
 	}
 	return requestRecord{
@@ -218,7 +218,7 @@ func (s *store) CreatePARSession(
 	requestURI string,
 	request fosite.AuthorizeRequester,
 ) error {
-	return s.kv.Put(ctx, requestURI, requestRecordFrom(request), parSessionTTL)
+	return s.kv.Put(ctx, requestURI, requestRecordFrom(request, false), parSessionTTL)
 }
 
 // GetPARSession implements fosite.PARStorage.
@@ -427,7 +427,7 @@ func (s *store) CreateAuthorizeCodeSession(
 	return s.kv.Put(
 		ctx,
 		signature,
-		requestRecordFrom(requester),
+		requestRecordFrom(requester, true),
 		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
 	)
 }

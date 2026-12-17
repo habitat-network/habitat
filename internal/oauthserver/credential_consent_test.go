@@ -588,3 +588,27 @@ func TestConsentWritesNoGrantRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, grants)
 }
+
+func TestPersonalSessionTokenCarriesNoCredentialScope(t *testing.T) {
+	const requested = "credential:openai.com"
+	f := newBrowserFixture(t, WithCredentialProviders(fakeCredentialProviders{"openai.com": true}))
+	f.app = newTestClientApp(t, requested)
+	flow := f.newFlow("client-state")
+	flow.config.ClientID = f.app.clientID()
+	flow.config.RedirectURL = f.app.redirectURI()
+	flow.config.Scopes = []string{requested}
+	b := newTestBrowser(t, f.srv)
+
+	consent := b.get(
+		flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
+			"&handle=" + url.QueryEscape("did:web:example.did.com"),
+	)
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+	require.Equal(t, http.StatusOK, done.status, done.body)
+	require.Len(t, f.app.callbacks, 1)
+
+	tok := f.exchange(t, flow, f.app.callbacks[0].Get("code"))
+	scope, _ := tok.Extra("scope").(string)
+	require.NotContains(t, scope, credentialScopePrefix)
+}
