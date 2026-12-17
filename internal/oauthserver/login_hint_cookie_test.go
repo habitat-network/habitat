@@ -33,10 +33,7 @@ func TestLoginHintCookieRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	did := syntax.DID("did:web:example.did.com")
 
-	w := httptest.NewRecorder()
-	c.set(t.Context(), w, pdsoauth.NewDummyDirectory("http://pds.url"), did)
-	set := w.Result().Cookies()
-	require.Len(t, set, 1)
+	set := []*http.Cookie{c.set(t.Context(), pdsoauth.NewDummyDirectory("http://pds.url"), did)}
 	require.Equal(t, "habitat.example", set[0].Domain)
 	require.True(t, set[0].Secure)
 	require.False(t, set[0].HttpOnly, "apps must be able to read it from JS")
@@ -83,12 +80,9 @@ func TestLoginHintCookieRoundTrip(t *testing.T) {
 	})
 
 	t.Run("clear expires it on the same domain", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		c.clear(w)
-		cleared := w.Result().Cookies()
-		require.Len(t, cleared, 1)
-		require.Equal(t, "habitat.example", cleared[0].Domain)
-		require.Negative(t, cleared[0].MaxAge)
+		cleared := c.clear()
+		require.Equal(t, "habitat.example", cleared.Domain)
+		require.Negative(t, cleared.MaxAge)
 	})
 }
 
@@ -126,26 +120,14 @@ func TestOAuthServerRemembersLogin(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",
 	)
 	require.NoError(t, err)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-		case "/forget":
-			oauthServer.HandleForgetLogin(w, r)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
+	server := newOAuthTestServer(t, oauthServer, nil)
 	pds.RedirectURI = server.URL + "/oauth-callback"
 
 	clientApp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +147,7 @@ func TestOAuthServerRemembersLogin(t *testing.T) {
 	config := &oauth2.Config{
 		ClientID:    clientApp.URL + "/client-metadata.json",
 		RedirectURL: clientApp.URL + "/oauth-callback",
-		Endpoint:    oauth2.Endpoint{AuthURL: server.URL + "/authorize"},
+		Endpoint:    oauth2.Endpoint{AuthURL: server.URL + "/oauth/authorize"},
 	}
 	authorizeURL := func(extra string) string {
 		return config.AuthCodeURL(
@@ -203,7 +185,9 @@ func TestOAuthServerRemembersLogin(t *testing.T) {
 		require.NoError(t, err)
 		_ = resp.Body.Close()
 		require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-		return resp.Header.Get("Location")
+		loc, err := resp.Location()
+		require.NoError(t, err)
+		return loc.Path
 	}
 
 	require.NotEqual(
@@ -214,7 +198,7 @@ func TestOAuthServerRemembersLogin(t *testing.T) {
 	)
 	require.Equal(t, disambiguationPath, firstHop("&prompt=select_account"))
 
-	resp, err = client.Post(server.URL+"/forget", "", http.NoBody)
+	resp, err = client.Post(server.URL+"/oauth/forget-login", "", http.NoBody)
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	require.Equal(t, disambiguationPath, firstHop(""), "forgotten login should prompt again")

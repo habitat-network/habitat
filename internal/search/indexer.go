@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
+	"slices"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -13,7 +13,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/habitat-network/habitat/internal/spacepolicy"
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -28,504 +28,123 @@ type RepoSource interface {
 		after spaces.OpCursor,
 		limit int,
 	) (spaces.OpsPage, error)
+	ListSpaceRepos(ctx context.Context, space habitat_syntax.SpaceURI) ([]syntax.DID, error)
 	ListRepoHeads(ctx context.Context) ([]spaces.RepoHead, error)
 	CheckSpaceExists(ctx context.Context, uri habitat_syntax.SpaceString) (bool, error)
-	GetRecord(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-		owner syntax.DID,
-		collection syntax.NSID,
-		rkey syntax.RecordKey,
-	) (*spaces.Record, error)
 }
 
-// AccessSource is what the [Indexer] resolves read access with.
-type AccessSource interface {
-	// Readers lists who may read space under its policy. The space's
-	// authority is included.
-	Readers(ctx context.Context, space habitat_syntax.SpaceURI) (spacepolicy.Audience, error)
-	// ListDependentSpaces lists the spaces whose roles are granted, through
-	// spaceRelations, to holders of a role on space.
-	ListDependentSpaces(
+// AudienceSource is who can read a space and which spaces follow it.
+// [access.Queries] implements it.
+type AudienceSource interface {
+	Audience(ctx context.Context, space habitat_syntax.SpaceURI) (access.Audience, error)
+	Downstream(
 		ctx context.Context,
 		space habitat_syntax.SpaceURI,
 	) ([]habitat_syntax.SpaceURI, error)
-}
-
-// DependentSpaces is the part of [perms.Store] that finds the spaces whose
-// access follows another space's.
-type DependentSpaces interface {
-	ListDependentSpaces(
-		ctx context.Context,
-		space habitat_syntax.SpaceURI,
-	) ([]habitat_syntax.SpaceURI, error)
-}
-
-// ReaderSource lists a space's readers. [spacepolicy.Enforcer] implements it.
-type ReaderSource interface {
-	Readers(ctx context.Context, space habitat_syntax.SpaceURI) (spacepolicy.Audience, error)
-}
-
-type accessSource struct {
-	DependentSpaces
-	ReaderSource
-}
-
-// NewAccessSource returns an [AccessSource] that lists readers with readers
-// and dependents with dependents.
-func NewAccessSource(dependents DependentSpaces, readers ReaderSource) AccessSource {
-	return accessSource{DependentSpaces: dependents, ReaderSource: readers}
 }
 
 const (
-	// sweepInterval is how often [Indexer.Run] sweeps for repos the index is
-	// behind on.
-	sweepInterval = 5 * time.Minute
 	// opsPageSize is how many ops the indexer pulls per ListRepoOps call.
 	opsPageSize = 100
-	// maxJobLinks caps how many queueing spans one job links to, when many
-	// notifications collapse into it.
-	maxJobLinks = 32
+	// maxAccessRounds is how many times setting a space's audience reads it
+	// again after it moved, before giving up for the job to be retried.
+	maxAccessRounds = 3
 )
 
-// accessCollections are the collections whose records decide who may read a
-// space. A write to one of them changes the space's [Access].
-var accessCollections = map[syntax.NSID]bool{
-	habitat_syntax.UserRelationCollection:  true,
-	habitat_syntax.SpaceRelationCollection: true,
-}
+// errAudienceMoving is returned when a space's audience kept changing while
+// it was being set.
+var errAudienceMoving = errors.New("search: space audience kept changing")
 
-// Indexer keeps an [Index] in step with the records in the spaces store, as
-// another consumer of the spaces sync path: it is a [spaces.Notifier], and
-// on each notification pulls the repo's ops it hasn't indexed yet with
-// ListRepoOps. A periodic sweep catches up on repos whose notifications were
-// missed, such as writes made while pear was down, so it also builds the
-// index from scratch.
-//
-// Each document is indexed with its space's [Access]. When a write touches a
-// space's permission records, the indexer recomputes the Access of that space
-// and of every space that grants roles to its role holders, and rewrites
-// their documents.
-//
-// Notifications only mark a repo as pending, so they never block the write
-// that sent them. One goroutine, [Indexer.Run], does the indexing: a repo is
-// indexed by one goroutine at a time, so its ops are applied in order, and
-// repeated notifications for a repo that is still pending are collapsed.
-//
-// Each job runs in its own span, linked to the spans that queued it, such as
-// the store write that notified it. A job queued by a single write is also a
-// child of that write's span, so a request's trace continues to its records
-// being indexed; one that several writes collapsed into starts its own trace.
+// Indexer keeps an [Index] in step with the records in the spaces store and
+// with who may read them. Its methods are the work of the search jobs
+// ([AddWorkers]), which River runs after the change that queued them
+// commits, possibly at the same time and in any order. So each method reads
+// its source again after its last write and goes on if it moved: whatever
+// runs last leaves the index at current state.
 type Indexer struct {
-	index Index
+	index    Index
+	source   RepoSource
+	audience AudienceSource
 	// blobs, when set, supplies the content of blobs records reference; see
 	// [WithBlobs].
 	blobs BlobSource
-
-	mu      sync.Mutex
-	order   []job
-	pending map[job]*jobState
-	// running counts jobs popped from the queue that haven't finished.
-	running int
-	wake    chan struct{}
-}
-
-var _ spaces.Notifier = (*Indexer)(nil)
-
-// jobKind is what a [job] does to its space.
-type jobKind int
-
-const (
-	// jobIndexRepo indexes the job's repo.
-	jobIndexRepo jobKind = iota
-	// jobRefreshAccess recomputes the space's Access.
-	jobRefreshAccess
-	// jobDeleteSpace removes the space from the index.
-	jobDeleteSpace
-)
-
-// job is a unit of indexing work.
-type job struct {
-	kind  jobKind
-	space habitat_syntax.SpaceURI
-	// repo is only set for jobIndexRepo.
-	repo syntax.DID
-}
-
-// String names the kind, as recorded on spans and metrics.
-func (k jobKind) String() string {
-	switch k {
-	case jobIndexRepo:
-		return "index_repo"
-	case jobRefreshAccess:
-		return "refresh_access"
-	case jobDeleteSpace:
-		return "delete_space"
-	}
-	return "unknown"
-}
-
-// attributes are j's span attributes.
-func (j job) attributes() []attribute.KeyValue {
-	attrs := []attribute.KeyValue{jobKindKey.String(j.kind.String()), telemetry.Space(j.space)}
-	if j.repo != "" {
-		attrs = append(attrs, telemetry.Repo(j.repo))
-	}
-	return attrs
-}
-
-// jobState is what the queue keeps about a pending job.
-type jobState struct {
-	// queued is when the job was first queued.
-	queued time.Time
-	// links are the spans that queued the job, up to [maxJobLinks].
-	links []trace.Link
 }
 
 // IndexerOption configures an [Indexer].
 type IndexerOption func(*Indexer)
 
-// NewIndexer returns an Indexer that writes to index. Nothing is indexed
-// until [Indexer.Run] is called.
-func NewIndexer(index Index, opts ...IndexerOption) *Indexer {
-	x := &Indexer{
-		index:   index,
-		pending: map[job]*jobState{},
-		wake:    make(chan struct{}, 1),
-	}
+// NewIndexer returns an Indexer that writes to index, reading records from
+// source and audiences from audience.
+func NewIndexer(
+	index Index,
+	source RepoSource,
+	audience AudienceSource,
+	opts ...IndexerOption,
+) *Indexer {
+	x := &Indexer{index: index, source: source, audience: audience}
 	for _, opt := range opts {
 		opt(x)
 	}
 	return x
 }
 
-// NotifyWrite implements [spaces.Notifier] by queueing repo to be indexed.
-func (x *Indexer) NotifyWrite(
+// run runs a job's work in a span named for its kind.
+func run(
 	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	_ syntax.TID,
-	_ []byte,
-	_ syntax.TID,
-	_ syntax.TID,
-) {
-	x.enqueue(ctx, job{kind: jobIndexRepo, space: space, repo: repo})
-}
-
-// NotifyWriterRemoved implements [spaces.Notifier]. Removing a writer does not
-// change any indexed document, so it does nothing.
-func (x *Indexer) NotifyWriterRemoved(
-	context.Context,
-	habitat_syntax.SpaceURI,
-	syntax.DID,
-	syntax.TID,
-	syntax.TID,
-) {
-}
-
-// NotifySpaceDeleted implements [spaces.Notifier] by queueing space's
-// documents to be deleted.
-func (x *Indexer) NotifySpaceDeleted(ctx context.Context, space habitat_syntax.SpaceURI) {
-	x.enqueue(ctx, job{kind: jobDeleteSpace, space: space})
-}
-
-// enqueue queues j, linking it to the span in ctx, which queued it.
-func (x *Indexer) enqueue(ctx context.Context, j job) {
-	sc := trace.SpanContextFromContext(ctx)
-	x.mu.Lock()
-	st, collapsed := x.pending[j]
-	if !collapsed {
-		st = &jobState{queued: time.Now()}
-		x.pending[j] = st
-		x.order = append(x.order, j)
-	}
-	if sc.IsValid() && len(st.links) < maxJobLinks {
-		st.links = append(st.links, trace.Link{SpanContext: sc})
-	}
-	x.mu.Unlock()
-	// Mark on the queueing span that indexing follows, and whether this
-	// joined a job already queued, whose span then links back here.
-	trace.SpanFromContext(ctx).AddEvent("search.index.queued", trace.WithAttributes(
-		append(j.attributes(), attribute.Bool("habitat.search.job.collapsed", collapsed))...,
-	))
-	select {
-	case x.wake <- struct{}{}:
-	default:
-	}
-}
-
-// next pops the oldest pending job. A notification that arrives while the
-// job runs queues it again, so the repo's new ops are picked up after.
-func (x *Indexer) next() (job, *jobState, bool) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if len(x.order) == 0 {
-		return job{}, nil, false
-	}
-	j := x.order[0]
-	x.order = x.order[1:]
-	st := x.pending[j]
-	delete(x.pending, j)
-	x.running++
-	return j, st, true
-}
-
-// done marks a job popped by next as finished.
-func (x *Indexer) done() {
-	x.mu.Lock()
-	x.running--
-	x.mu.Unlock()
-}
-
-// idle reports whether no job is queued or running.
-func (x *Indexer) idle() bool {
-	return x.backlog() == 0
-}
-
-// backlog counts the jobs queued or running.
-func (x *Indexer) backlog() int {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	return len(x.order) + x.running
-}
-
-// CaughtUp reports whether the index holds every repo up to its head and no
-// space that was deleted, with nothing left to do: what a new index must
-// reach before searches move to it. When it hasn't, it queues what is left,
-// so an index that misses notifications, such as one a reindex builds,
-// catches up without waiting for the next sweep.
-func (x *Indexer) CaughtUp(ctx context.Context, source RepoSource) (bool, error) {
-	if !x.idle() {
-		return false, nil
-	}
-	stale, deleted, err := x.staleWork(ctx, source)
-	if err != nil {
-		return false, err
-	}
-	for _, j := range stale {
-		x.enqueue(ctx, j)
-	}
-	for _, space := range deleted {
-		x.enqueue(ctx, job{kind: jobDeleteSpace, space: space})
-	}
-	// The queue may have filled while the index was compared, but then the
-	// next check sees it.
-	return len(stale) == 0 && len(deleted) == 0 && x.idle(), nil
-}
-
-// Run indexes queued repos, reading records from source and permissions from
-// perms, until ctx is done. It sweeps on start and then every five minutes.
-// Indexing errors are logged and retried on the next notification or sweep,
-// so Run only returns ctx's error.
-func (x *Indexer) Run(ctx context.Context, source RepoSource, perms AccessSource) error {
-	m := getMetrics()
-	reg, err := m.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		o.ObserveInt64(m.queueSize, int64(x.backlog()))
-		return nil
-	}, m.queueSize)
-	if err != nil {
-		slog.WarnContext(ctx, "search: register indexer queue gauge failed", "err", err)
-	} else {
-		defer func() { _ = reg.Unregister() }()
-	}
-	ticker := time.NewTicker(sweepInterval)
-	defer ticker.Stop()
-	x.sweep(ctx, source)
-	for {
-		x.drain(ctx, source, perms)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-x.wake:
-		case <-ticker.C:
-			x.sweep(ctx, source)
-		}
-	}
-}
-
-// drain runs queued jobs until none are left or ctx is done.
-func (x *Indexer) drain(ctx context.Context, source RepoSource, perms AccessSource) {
-	for ctx.Err() == nil {
-		j, st, ok := x.next()
-		if !ok {
-			return
-		}
-		x.runJob(ctx, source, perms, j, st)
-	}
-}
-
-// runJob runs j in its own span, following the spans that queued it, and
-// logs its error, which the next notification or sweep retries.
-func (x *Indexer) runJob(
-	ctx context.Context,
-	source RepoSource,
-	perms AccessSource,
-	j job,
-	st *jobState,
-) {
-	m := getMetrics()
-	kind := metric.WithAttributes(jobKindKey.String(j.kind.String()))
-	wait := time.Since(st.queued)
-	m.queueWait.Record(ctx, wait.Seconds(), kind)
-
-	opts := []trace.SpanStartOption{
-		trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithLinks(st.links...),
-		trace.WithAttributes(append(j.attributes(),
-			attribute.Float64("habitat.search.queue_wait_s", wait.Seconds()),
-			attribute.Int("habitat.search.job.queued_by", len(st.links)),
-		)...),
-	}
-	// Indexing runs after the write's response, so it gets a trace of its own
-	// and only links back to the writes that queued it.
-	opts = append(opts, trace.WithNewRoot())
-	ctx, span := tracer.Start(ctx, "search.indexer "+j.kind.String(), opts...)
-	defer span.End()
-
+	kind string,
+	attrs []attribute.KeyValue,
+	work func(ctx context.Context) error,
+) (err error) {
+	ctx, span := tracer.Start(ctx, "search.indexer "+kind, trace.WithSpanKind(
+		trace.SpanKindConsumer), trace.WithAttributes(
+		append(attrs, jobKindKey.String(kind))...))
+	defer func() { telemetry.End(span, err) }()
 	start := time.Now()
-	var err error
-	switch j.kind {
-	case jobIndexRepo:
-		err = x.indexRepo(ctx, source, perms, j.space, j.repo)
-	case jobRefreshAccess:
-		err = x.refreshAccess(ctx, source, perms, j.space)
-	case jobDeleteSpace:
-		err = x.index.DeleteSpace(ctx, j.space)
-	}
-	x.done()
-	m.jobDuration.Record(ctx, secondsSince(start),
-		metric.WithAttributes(jobKindKey.String(j.kind.String()), outcome(err)))
-	if err != nil {
-		telemetry.RecordError(span, err)
-		slog.ErrorContext(ctx, "search indexing failed",
-			"job", j.kind.String(), "space", j.space, "repo", j.repo,
-			"queue_wait", wait, "err", err)
-	}
+	err = work(ctx)
+	getMetrics().jobDuration.Record(ctx, secondsSince(start),
+		metric.WithAttributes(jobKindKey.String(kind), outcome(err)))
+	return err
 }
 
-// sweep queues every repo the index is behind on, and the deletion of every
-// indexed space that no longer exists. It runs in a trace of its own, which
-// the jobs it queues link to.
-func (x *Indexer) sweep(ctx context.Context, source RepoSource) {
-	ctx, span := tracer.Start(ctx, "search.indexer sweep", trace.WithNewRoot())
-	defer span.End()
-	if err := x.queueStale(ctx, source); err != nil {
-		telemetry.RecordError(span, err)
-		slog.ErrorContext(ctx, "search index sweep failed", "err", err)
-	}
-}
-
-func (x *Indexer) queueStale(ctx context.Context, source RepoSource) error {
-	stale, deleted, err := x.staleWork(ctx, source)
-	if err != nil {
-		return err
-	}
-	trace.SpanFromContext(ctx).SetAttributes(
-		attribute.Int("habitat.search.stale_repos", len(stale)),
-		attribute.Int("habitat.search.deleted_spaces", len(deleted)),
-	)
-	if len(stale) > 0 || len(deleted) > 0 {
-		slog.InfoContext(ctx, "search: sweep queued work the index is behind on",
-			"stale_repos", len(stale), "deleted_spaces", len(deleted))
-	}
-	for _, j := range stale {
-		x.enqueue(ctx, j)
-	}
-	for _, space := range deleted {
-		x.enqueue(ctx, job{kind: jobDeleteSpace, space: space})
-	}
-	return nil
-}
-
-// staleWork returns a job for every repo the index is behind on, and every
-// indexed space that no longer exists.
-func (x *Indexer) staleWork(
+// IndexRepo indexes repo's ops in space from the index's cursor until a read
+// comes back empty. It returns at once if the cursor is at or past rev; an
+// empty rev always reads.
+func (x *Indexer) IndexRepo(
 	ctx context.Context,
-	source RepoSource,
-) ([]job, []habitat_syntax.SpaceURI, error) {
-	heads, err := source.ListRepoHeads(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	cursors, err := x.index.Cursors(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	type repoKey struct {
-		space habitat_syntax.SpaceURI
-		repo  syntax.DID
-	}
-	indexed := make(map[repoKey]spaces.OpCursor, len(cursors))
-	for _, c := range cursors {
-		indexed[repoKey{c.Space, c.Repo}] = spaces.OpCursor(c.Rev)
-	}
-	// A deleted space's records stay behind as tombstones, so its repos still
-	// have heads. Skip those, and delete the space if it was indexed.
-	exists := map[habitat_syntax.SpaceURI]bool{}
-	spaceExists := func(space habitat_syntax.SpaceURI) (bool, error) {
-		ok, checked := exists[space]
-		if checked {
-			return ok, nil
-		}
-		ok, err := source.CheckSpaceExists(ctx, space)
-		if err != nil {
-			return false, err
-		}
-		exists[space] = ok
-		return ok, nil
-	}
-	var stale []job
-	for _, h := range heads {
-		if indexed[repoKey{h.Space, h.Repo}].Covers(h.Rev) {
-			continue
-		}
-		ok, err := spaceExists(h.Space)
-		if err != nil {
-			return nil, nil, err
-		}
-		if ok {
-			stale = append(stale, job{kind: jobIndexRepo, space: h.Space, repo: h.Repo})
-		}
-	}
-	var deleted []habitat_syntax.SpaceURI
-	seen := map[habitat_syntax.SpaceURI]bool{}
-	for k := range indexed {
-		if seen[k.space] {
-			continue
-		}
-		seen[k.space] = true
-		ok, err := spaceExists(k.space)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !ok {
-			deleted = append(deleted, k.space)
-		}
-	}
-	return stale, deleted, nil
-}
-
-// indexRepo indexes repo's ops since its cursor, page by page, until it
-// reaches the repo's head.
-func (x *Indexer) indexRepo(
-	ctx context.Context,
-	source RepoSource,
-	perms AccessSource,
 	space habitat_syntax.SpaceURI,
 	repo syntax.DID,
+	rev syntax.TID,
 ) error {
-	stored, err := x.index.Cursor(ctx, space, repo)
-	if err != nil {
-		return err
-	}
-	// Positions the indexer saved itself, so they are taken as they are.
-	cursor := spaces.OpCursor(stored)
-	// Loaded on the first page with documents, and again after a page that
-	// changes it.
-	var access *Access
+	return run(ctx, "index_repo", []attribute.KeyValue{
+		telemetry.Space(space), telemetry.Repo(repo),
+	}, func(ctx context.Context) error {
+		stored, err := x.index.Cursor(ctx, space, repo)
+		if err != nil {
+			return err
+		}
+		// Positions the indexer saved itself, so they are taken as they are.
+		cursor := spaces.OpCursor(stored)
+		if rev != "" && cursor.Covers(rev) {
+			return nil
+		}
+		return x.indexFrom(ctx, space, repo, cursor)
+	})
+}
+
+// indexFrom indexes repo's ops in space after cursor, page by page, until a
+// page is empty. Documents are written with the audience read before the
+// first page that has any; if it moved by the end, the space's audience is
+// set again.
+func (x *Indexer) indexFrom(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	cursor spaces.OpCursor,
+) error {
+	var written *Access
 	for {
-		page, err := source.ListRepoOps(ctx, space, repo, cursor, opsPageSize)
-		if errors.Is(err, spaces.ErrRevTooFar) {
+		page, err := x.source.ListRepoOps(ctx, space, repo, cursor, opsPageSize)
+		if errors.Is(err, spaces.ErrRevTooFar) && cursor != "" {
 			// The cursor is ahead of the repo, which happens when a space is
 			// deleted and recreated with the same URI. Start the repo over.
 			cursor = ""
@@ -534,26 +153,17 @@ func (x *Indexer) indexRepo(
 		if err != nil {
 			return err
 		}
-		ops := page.Ops
-		if len(ops) == 0 {
-			return nil
+		if len(page.Ops) == 0 {
+			break
 		}
-		if changesAccess(ops) {
-			// Apply the new access to the space's existing documents, and to
-			// the spaces that inherit roles from it.
-			access = nil
-			if err := x.queueAccessRefresh(ctx, perms, space); err != nil {
-				return err
-			}
-		}
-		if access == nil && hasDocuments(ops) {
-			a, err := spaceAccess(ctx, perms, space)
+		if written == nil && hasDocuments(page.Ops) {
+			a, err := x.spaceAccess(ctx, space)
 			if err != nil {
 				return err
 			}
-			access = &a
+			written = &a
 		}
-		if err := x.apply(ctx, space, repo, ops, access); err != nil {
+		if err := x.apply(ctx, space, repo, page.Ops, written); err != nil {
 			return err
 		}
 		// Save the cursor only after the index write, so a crash in between
@@ -565,76 +175,179 @@ func (x *Indexer) indexRepo(
 		); err != nil {
 			return err
 		}
-		if len(ops) < opsPageSize {
-			return nil
-		}
 	}
-}
-
-// queueAccessRefresh queues recomputing the Access of space and of every
-// space that inherits roles from it.
-func (x *Indexer) queueAccessRefresh(
-	ctx context.Context,
-	perms AccessSource,
-	space habitat_syntax.SpaceURI,
-) error {
-	dependents, err := perms.ListDependentSpaces(ctx, space)
-	if err != nil {
-		return fmt.Errorf("list dependent spaces: %w", err)
+	if written == nil {
+		return nil
 	}
-	for _, s := range append([]habitat_syntax.SpaceURI{space}, dependents...) {
-		x.enqueue(ctx, job{kind: jobRefreshAccess, space: s})
-	}
-	return nil
-}
-
-// refreshAccess recomputes space's Access and rewrites its documents with it.
-func (x *Indexer) refreshAccess(
-	ctx context.Context,
-	source RepoSource,
-	perms AccessSource,
-	space habitat_syntax.SpaceURI,
-) error {
-	access, err := spaceAccess(ctx, perms, space)
+	now, err := x.spaceAccess(ctx, space)
 	if err != nil {
 		return err
 	}
-	return x.index.SetSpaceAccess(ctx, space, access)
+	if sameAccess(now, *written) {
+		return nil
+	}
+	// A refresh that ran while this wrote may have been overwritten.
+	return x.setAccess(ctx, space)
 }
 
-// spaceAccess resolves who may read space: the readers its policy lists,
-// and the holders of the group roles it grants read.
-func spaceAccess(
-	ctx context.Context,
-	perms AccessSource,
-	space habitat_syntax.SpaceURI,
-) (Access, error) {
-	audience, err := perms.Readers(ctx, space)
-	if errors.Is(err, spacepolicy.ErrSpaceDeleted) || errors.Is(err, spaces.ErrSpaceNotFound) {
-		return Access{}, nil
-	}
-	if err != nil {
-		return Access{}, fmt.Errorf("list readers: %w", err)
-	}
-	if audience.Public {
-		return Access{Public: true}, nil
-	}
-	access := Access{Principals: Principals{Users: audience.Users}}
-	for _, role := range audience.Roles {
-		access.CommunityRoles = append(access.CommunityRoles,
-			CommunityRole{Community: space.SpaceAuthority(), Role: role})
-	}
-	return access, nil
+// RefreshAccess sets the audience of space's documents, and of the documents
+// of every space whose access follows space's.
+func (x *Indexer) RefreshAccess(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	return run(ctx, "refresh_access", []attribute.KeyValue{telemetry.Space(space)},
+		func(ctx context.Context) error {
+			downstream, err := x.audience.Downstream(ctx, space)
+			if err != nil {
+				return fmt.Errorf("list downstream spaces: %w", err)
+			}
+			for _, s := range append([]habitat_syntax.SpaceURI{space}, downstream...) {
+				if err := x.setAccess(ctx, s); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 }
 
-// changesAccess reports whether ops write a permission record.
-func changesAccess(ops []spaces.Op) bool {
-	for _, op := range ops {
-		if accessCollections[op.Collection] {
-			return true
+// PurgeSpace removes space's documents and cursors. If a space exists at the
+// URI again, as one recreated after the deletion that queued this, its repos
+// are then indexed from the beginning.
+func (x *Indexer) PurgeSpace(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	return run(ctx, "purge_space", []attribute.KeyValue{telemetry.Space(space)},
+		func(ctx context.Context) error {
+			if err := x.index.DeleteSpace(ctx, space); err != nil {
+				return err
+			}
+			exists, err := x.source.CheckSpaceExists(ctx, space)
+			if err != nil || !exists {
+				return err
+			}
+			repos, err := x.source.ListSpaceRepos(ctx, space)
+			if err != nil {
+				return fmt.Errorf("list space repos: %w", err)
+			}
+			for _, repo := range repos {
+				if err := x.indexFrom(ctx, space, repo, ""); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+}
+
+// CatchUp brings the index to current state without any job: every repo from
+// its cursor, every space's audience, and no space that is gone. A reindex
+// runs it to build a new index and again after swapping it in, for the
+// changes whose jobs wrote to the old one.
+func (x *Indexer) CatchUp(ctx context.Context) error {
+	return run(ctx, "catch_up", nil, func(ctx context.Context) error {
+		heads, err := x.source.ListRepoHeads(ctx)
+		if err != nil {
+			return err
 		}
+		// exists caches whether each space seen still exists. A deleted
+		// space's records stay behind as tombstones, so its repos still have
+		// heads.
+		exists := map[habitat_syntax.SpaceURI]bool{}
+		check := func(space habitat_syntax.SpaceURI) (bool, error) {
+			if ok, checked := exists[space]; checked {
+				return ok, nil
+			}
+			ok, err := x.source.CheckSpaceExists(ctx, space)
+			if err != nil {
+				return false, err
+			}
+			exists[space] = ok
+			return ok, nil
+		}
+		for _, h := range heads {
+			ok, err := check(h.Space)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			if err := x.IndexRepo(ctx, h.Space, h.Repo, h.Rev); err != nil {
+				return err
+			}
+		}
+		for space, ok := range exists {
+			if !ok {
+				continue
+			}
+			if err := x.setAccess(ctx, space); err != nil {
+				return err
+			}
+		}
+		cursors, err := x.index.Cursors(ctx)
+		if err != nil {
+			return err
+		}
+		purged := map[habitat_syntax.SpaceURI]bool{}
+		for _, c := range cursors {
+			ok, err := check(c.Space)
+			if err != nil {
+				return err
+			}
+			if ok || purged[c.Space] {
+				continue
+			}
+			if err := x.index.DeleteSpace(ctx, c.Space); err != nil {
+				return err
+			}
+			purged[c.Space] = true
+		}
+		return nil
+	})
+}
+
+// setAccess sets space's documents to its audience, and reads the audience
+// again: while it moved, it sets it again, up to maxAccessRounds times.
+func (x *Indexer) setAccess(ctx context.Context, space habitat_syntax.SpaceURI) error {
+	a, err := x.spaceAccess(ctx, space)
+	if err != nil {
+		return err
 	}
-	return false
+	for range maxAccessRounds {
+		if err := x.index.SetSpaceAccess(ctx, space, a); err != nil {
+			return err
+		}
+		now, err := x.spaceAccess(ctx, space)
+		if err != nil {
+			return err
+		}
+		if sameAccess(now, a) {
+			return nil
+		}
+		a = now
+	}
+	return fmt.Errorf("%w: %s", errAudienceMoving, space)
+}
+
+// spaceAccess is who may read space's documents.
+func (x *Indexer) spaceAccess(ctx context.Context, space habitat_syntax.SpaceURI) (Access, error) {
+	audience, err := x.audience.Audience(ctx, space)
+	if err != nil {
+		return Access{}, fmt.Errorf("read audience: %w", err)
+	}
+	return accessOf(audience), nil
+}
+
+// accessOf is the [Access] of an audience. Roles stay roles, resolved for the
+// reader at query time.
+func accessOf(audience access.Audience) Access {
+	a := Access{Public: audience.Public, Principals: Principals{Users: audience.Users}}
+	for _, role := range audience.Roles {
+		a.CommunityRoles = append(a.CommunityRoles,
+			CommunityRole{Community: role.Group, Role: role.Role})
+	}
+	return a
+}
+
+// sameAccess reports whether a and b grant the same principals.
+func sameAccess(a, b Access) bool {
+	return a.Public == b.Public && slices.Equal(a.Users, b.Users) &&
+		slices.Equal(a.CommunityRoles, b.CommunityRoles)
 }
 
 // hasDocuments reports whether ops write a record that gets indexed.

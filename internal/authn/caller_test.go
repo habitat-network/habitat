@@ -8,19 +8,20 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
-	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/hive"
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -43,23 +44,23 @@ const (
 	configureMethod = syntax.NSID("network.habitat.llm.addConnection")
 )
 
-// fakeRoles is a [authn.SpaceRoleValidator] holding relationship roles in
+// fakeAccess is a [authn.SpaceAccessChecker] holding what relations grant in
 // memory.
-type fakeRoles map[fakeRole]bool
+type fakeAccess map[held]bool
 
-type fakeRole struct {
-	did   syntax.DID
-	space habitat_syntax.SpaceURI
-	role  habitat_syntax.SpaceRole
+type held struct {
+	did    syntax.DID
+	space  habitat_syntax.SpaceURI
+	access habitat_syntax.Access
 }
 
-func (f fakeRoles) CheckUserHasSpaceRole(
+func (f fakeAccess) Check(
 	_ context.Context,
 	did syntax.DID,
+	a habitat_syntax.Access,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
 ) (bool, error) {
-	return f[fakeRole{did, space, role}], nil
+	return f[held{did, space, a}], nil
 }
 
 // host is a pear host with one group and a few spaces, backed by real
@@ -68,7 +69,7 @@ type host struct {
 	groups   *atgrp.Store
 	access   *authn.Access
 	enforced *authn.Access // the same rules, with account scopes enforced
-	roles    fakeRoles
+	held     fakeAccess
 
 	group syntax.DID
 	// Spaces under the group's DID.
@@ -86,18 +87,14 @@ func setupHost(t *testing.T) host {
 	t.Helper()
 	ctx := t.Context()
 	db := pear_testutil.NewPearDB(t)
-	fga, err := fgastore.NewMemory(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fga.Close() })
-	store := spaces_testutil.NewTestStore(
-		t,
-		spaces_testutil.WithDB(db),
-		spaces_testutil.WithFGA(fga),
-	)
-	members := memberspace.NewStore(db)
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	queries := access.NewQueries(db)
+	members := memberspace.NewStore(db, nil)
 	groups := atgrp.NewStore(db, store)
 	_, enforcer, err := policies.NewHosted(
-		store, members, perms.NewStore(db, store, fga, nil), managedspace.Disabled{},
+		store, members,
+		func(tx *gorm.DB) relationspace.AccessChecker { return queries.WithTx(tx) },
+		managedspace.Disabled{},
 		groups, "did:web:host.example",
 	)
 	require.NoError(t, err)
@@ -131,7 +128,7 @@ func setupHost(t *testing.T) host {
 	}
 	require.NoError(t, groups.Leave(ctx, group, former))
 
-	h := host{groups: groups, group: group, roles: fakeRoles{}}
+	h := host{groups: groups, group: group, held: fakeAccess{}}
 	h.docs, err = groups.CreateSpace(ctx, group, docsType, "docs", spaces.Policy{
 		Type:   spaces.PolicyAtgrp,
 		Grants: []spaces.AtgrpGrant{{Role: atgrp.AdminRole, Read: true, Write: true}},
@@ -162,8 +159,8 @@ func setupHost(t *testing.T) host {
 	require.NoError(t, members.PutMember(ctx, h.personal, bob, readWrite))
 	require.NoError(t, members.PutMember(ctx, h.lent, group, readWrite))
 
-	h.access = authn.NewAccess(enforcer, h.roles, groups)
-	h.enforced = authn.NewAccess(enforcer, h.roles, groups, authn.EnforceAccountScopes())
+	h.access = authn.NewAccess(enforcer, h.held, groups)
+	h.enforced = authn.NewAccess(enforcer, h.held, groups, authn.EnforceAccountScopes())
 	return h
 }
 
@@ -395,14 +392,14 @@ func TestGroupSessionIsBoundedByItsAuthorizer(t *testing.T) {
 	})
 
 	t.Run("relationship roles", func(t *testing.T) {
-		for _, role := range []habitat_syntax.SpaceRole{
-			habitat_syntax.SpaceRoleReader, habitat_syntax.SpaceRoleWriter,
-			habitat_syntax.SpaceRoleManager,
+		for _, role := range []habitat_syntax.Access{
+			habitat_syntax.AccessRead, habitat_syntax.AccessCreate,
+			habitat_syntax.AccessManageUpdate,
 		} {
-			h.roles[fakeRole{h.group, h.inbox, role}] = true
+			h.held[held{h.group, h.inbox, role}] = true
 			hold := func(authorizer syntax.DID, scopes scope.Set) error {
 				return h.access.GroupSession(h.group, authorizer, scopes).
-					HoldRole(ctx, h.inbox, role)
+					HoldAccess(ctx, h.inbox, role)
 			}
 			require.NoError(t, hold(admin, full), role)
 			require.ErrorIs(t, hold(member, full), authn.ErrDenied, role)
@@ -412,7 +409,7 @@ func TestGroupSessionIsBoundedByItsAuthorizer(t *testing.T) {
 		require.ErrorIs(
 			t,
 			h.access.GroupSession(h.group, admin, full).
-				HoldRole(ctx, h.docs, habitat_syntax.SpaceRoleReader),
+				HoldAccess(ctx, h.docs, habitat_syntax.AccessRead),
 			authn.ErrDenied, "the group holds no role there",
 		)
 	})
@@ -516,9 +513,9 @@ func TestAccountIsDecidedBySpacePolicy(t *testing.T) {
 		require.ErrorIs(t, bare.ManageSpace(ctx, fresh, authn.ManageCreate), authn.ErrDenied)
 		require.ErrorIs(t, bare.GroupMember(ctx, h.group), authn.ErrDenied)
 		require.ErrorIs(t, bare.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
-		h.roles[fakeRole{h.group, h.inbox, habitat_syntax.SpaceRoleOwner}] = true
+		h.held[held{h.group, h.inbox, habitat_syntax.AccessManageDelete}] = true
 		require.ErrorIs(
-			t, bare.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleOwner), authn.ErrDenied,
+			t, bare.HoldAccess(ctx, h.inbox, habitat_syntax.AccessManageDelete), authn.ErrDenied,
 		)
 		// Elsewhere it is an ordinary account, as alice's policy admits it.
 		require.NoError(t, bare.ReadSpace(ctx, h.lent))
@@ -539,16 +536,16 @@ func TestAccountIsDecidedBySpacePolicy(t *testing.T) {
 	})
 
 	t.Run("relationship roles", func(t *testing.T) {
-		h.roles[fakeRole{bob, h.personal, habitat_syntax.SpaceRoleManager}] = true
+		h.held[held{bob, h.personal, habitat_syntax.AccessManageUpdate}] = true
 		require.NoError(
-			t, account(bob).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleManager),
+			t, account(bob).HoldAccess(ctx, h.personal, habitat_syntax.AccessManageUpdate),
 		)
 		require.ErrorIs(
-			t, account(bob).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleOwner),
+			t, account(bob).HoldAccess(ctx, h.personal, habitat_syntax.AccessManageDelete),
 			authn.ErrDenied,
 		)
 		require.ErrorIs(
-			t, account(outsider).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleManager),
+			t, account(outsider).HoldAccess(ctx, h.personal, habitat_syntax.AccessManageUpdate),
 			authn.ErrDenied,
 		)
 	})
@@ -952,12 +949,12 @@ func TestServiceIsTrustedAsItsAccountButNeverManages(t *testing.T) {
 		// But for relationship roles, which a group session reaches only
 		// through the proxy: there the group's DID holds what it holds.
 		require.ErrorIs(
-			t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
+			t, service.HoldAccess(ctx, h.inbox, habitat_syntax.AccessRead), authn.ErrDenied,
 		)
-		h.roles[fakeRole{h.group, h.inbox, habitat_syntax.SpaceRoleReader}] = true
-		require.NoError(t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleReader))
+		h.held[held{h.group, h.inbox, habitat_syntax.AccessRead}] = true
+		require.NoError(t, service.HoldAccess(ctx, h.inbox, habitat_syntax.AccessRead))
 		require.ErrorIs(
-			t, service.HoldRole(ctx, h.inbox, habitat_syntax.SpaceRoleManager), authn.ErrDenied,
+			t, service.HoldAccess(ctx, h.inbox, habitat_syntax.AccessManageUpdate), authn.ErrDenied,
 		)
 	})
 
@@ -972,13 +969,13 @@ func TestServiceIsTrustedAsItsAccountButNeverManages(t *testing.T) {
 		require.NoError(t, h.access.Service(admin).ReadSpace(ctx, h.docs))
 		require.ErrorIs(t, h.access.Service(member).ReadSpace(ctx, h.docs), authn.ErrDenied)
 
-		h.roles[fakeRole{bob, h.personal, habitat_syntax.SpaceRoleWriter}] = true
+		h.held[held{bob, h.personal, habitat_syntax.AccessCreate}] = true
 		require.NoError(
-			t, h.access.Service(bob).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleWriter),
+			t, h.access.Service(bob).HoldAccess(ctx, h.personal, habitat_syntax.AccessCreate),
 		)
 		require.ErrorIs(
 			t,
-			h.access.Service(outsider).HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleWriter),
+			h.access.Service(outsider).HoldAccess(ctx, h.personal, habitat_syntax.AccessCreate),
 			authn.ErrDenied,
 		)
 	})
@@ -1011,17 +1008,17 @@ func TestSpaceCredentialReadsOnlyItsOwnSpace(t *testing.T) {
 		require.NotErrorIs(t, err, authn.ErrCredentialMismatch, q.name)
 	}
 	require.ErrorIs(t, cred.ManageSpace(ctx, h.personal, authn.ManageCreate), authn.ErrDenied)
-	// It reads its space, so there it stands for the reader role and no other.
-	require.NoError(t, cred.HoldRole(ctx, h.personal, habitat_syntax.SpaceRoleReader))
+	// It reads its space, so there it holds read and nothing more.
+	require.NoError(t, cred.HoldAccess(ctx, h.personal, habitat_syntax.AccessRead))
 	require.ErrorIs(
-		t, cred.HoldRole(ctx, h.lent, habitat_syntax.SpaceRoleReader),
+		t, cred.HoldAccess(ctx, h.lent, habitat_syntax.AccessRead),
 		authn.ErrCredentialMismatch,
 	)
-	for _, role := range []habitat_syntax.SpaceRole{
-		habitat_syntax.SpaceRoleWriter, habitat_syntax.SpaceRoleManager,
-		habitat_syntax.SpaceRoleOwner,
+	for _, role := range []habitat_syntax.Access{
+		habitat_syntax.AccessCreate, habitat_syntax.AccessManageUpdate,
+		habitat_syntax.AccessManageDelete,
 	} {
-		err := cred.HoldRole(ctx, h.personal, role)
+		err := cred.HoldAccess(ctx, h.personal, role)
 		require.ErrorIs(t, err, authn.ErrDenied, role)
 		require.NotErrorIs(t, err, authn.ErrCredentialMismatch, role)
 	}
@@ -1087,7 +1084,7 @@ func TestCallerDeniesWithoutAccessRules(t *testing.T) {
 					t, caller.ManageSpace(ctx, space, authn.ManageCreate), authn.ErrDenied,
 				)
 				require.ErrorIs(
-					t, caller.HoldRole(ctx, space, habitat_syntax.SpaceRoleReader), authn.ErrDenied,
+					t, caller.HoldAccess(ctx, space, habitat_syntax.AccessRead), authn.ErrDenied,
 				)
 			}
 			_, err := caller.Reads(ctx)
@@ -1127,8 +1124,8 @@ func (failingRules) Authorize(
 	return spacepolicy.Decision{}, errRulesDown
 }
 
-func (failingRules) CheckUserHasSpaceRole(
-	context.Context, syntax.DID, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+func (failingRules) Check(
+	context.Context, syntax.DID, habitat_syntax.Access, habitat_syntax.SpaceURI,
 ) (bool, error) {
 	return false, errRulesDown
 }
@@ -1174,7 +1171,7 @@ func TestCallerReportsWhatItCouldNotDecide(t *testing.T) {
 		asked := map[string]error{
 			"read":   caller.ReadSpace(ctx, space),
 			"write":  caller.WriteRepo(ctx, space, subject),
-			"role":   caller.HoldRole(ctx, space, habitat_syntax.SpaceRoleReader),
+			"role":   caller.HoldAccess(ctx, space, habitat_syntax.AccessRead),
 			"member": caller.GroupMember(ctx, group),
 			"method": caller.GroupMethod(ctx, group, configureMethod),
 		}

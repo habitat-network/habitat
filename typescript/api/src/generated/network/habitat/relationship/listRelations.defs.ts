@@ -10,7 +10,7 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-export const $params = /*#__PURE__*/ l.params({"space":/*#__PURE__*/ l.string({"format":"uri"}),"subjectDid":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"did"})),"subjectType":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.enum(["user","space"])),"relation":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())});
+export const $params = /*#__PURE__*/ l.params({"space":/*#__PURE__*/ l.string({"format":"uri"}),"subjectDid":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"did"})),"subjectType":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.enum(["user","space"])),"access":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>())});
 
 export type $Params = l.InferOutput<typeof $params>;
 
@@ -19,7 +19,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"relations":/*#__PURE__*/ l.
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** List relationship records governing a space, optionally filtered by object, subject, subject type, or relation. Caller must have the reader role on the space. This is the interoperable read surface other apps use to understand the permission structure. */
+/** List relationship records governing a space, optionally filtered by subject, subject type, or access. Caller must hold read on the space. This is the interoperable read surface other apps use to understand the permission structure. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };
@@ -39,19 +39,24 @@ type UserRelationView = { $type?: "network.habitat.relationship.listRelations#us
   "uri":string;
 
   /**
-   * DID of the user the role is granted to.
+   * DID of the user granted access.
    */
-  "subject":l.DidString;"relation":string;
+  "subject":l.DidString;
 
   /**
-   * URI of the space the role is granted on.
+   * The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once.
+   */
+  "access":("read" | "create" | "update" | "delete" | "manage:update" | "manage:delete" | l.UnknownString)[];
+
+  /**
+   * URI of the space access is granted on.
    */
   "object":l.UriString };
 
 export type { UserRelationView };
 
 /** A user relation record together with its URI. */
-const userRelationView = /*#__PURE__*/ l.typedObject<UserRelationView>($nsid, "userRelationView", /*#__PURE__*/ l.object({"uri":/*#__PURE__*/ l.string(),"subject":/*#__PURE__*/ l.string({"format":"did"}),"relation":/*#__PURE__*/ l.string(),"object":/*#__PURE__*/ l.string({"format":"uri"})}));
+const userRelationView = /*#__PURE__*/ l.typedObject<UserRelationView>($nsid, "userRelationView", /*#__PURE__*/ l.object({"uri":/*#__PURE__*/ l.string(),"subject":/*#__PURE__*/ l.string({"format":"did"}),"access":/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(), {"minLength":1,"maxLength":6}),"object":/*#__PURE__*/ l.string({"format":"uri"})}));
 
 export { userRelationView };
 
@@ -64,23 +69,28 @@ type SpaceRelationView = { $type?: "network.habitat.relationship.listRelations#s
   "uri":string;
 
   /**
-   * URI of the subject space (or group-space) whose role-holders form the userset.
+   * URI of the subject space (or group-space) whose access holders are granted access.
    */
   "subject":l.UriString;
 
   /**
-   * The role held on the subject space, forming the userset.
+   * The access held on the subject space that selects the subjects: everyone holding it there is granted access here.
    */
-  "subjectRole":"owner" | "manager" | "writer" | "reader";"relation":string;
+  "subjectAccess":"read" | "create" | "update" | "delete" | "manage:update" | "manage:delete" | l.UnknownString;
 
   /**
-   * URI of the space the role is granted on.
+   * The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once.
+   */
+  "access":("read" | "create" | "update" | "delete" | "manage:update" | "manage:delete" | l.UnknownString)[];
+
+  /**
+   * URI of the space access is granted on.
    */
   "object":l.UriString };
 
 export type { SpaceRelationView };
 
 /** A space relation record together with its URI. */
-const spaceRelationView = /*#__PURE__*/ l.typedObject<SpaceRelationView>($nsid, "spaceRelationView", /*#__PURE__*/ l.object({"uri":/*#__PURE__*/ l.string(),"subject":/*#__PURE__*/ l.string({"format":"uri"}),"subjectRole":/*#__PURE__*/ l.enum(["owner","manager","writer","reader"]),"relation":/*#__PURE__*/ l.string(),"object":/*#__PURE__*/ l.string({"format":"uri"})}));
+const spaceRelationView = /*#__PURE__*/ l.typedObject<SpaceRelationView>($nsid, "spaceRelationView", /*#__PURE__*/ l.object({"uri":/*#__PURE__*/ l.string(),"subject":/*#__PURE__*/ l.string({"format":"uri"}),"subjectAccess":/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(),"access":/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(), {"minLength":1,"maxLength":6}),"object":/*#__PURE__*/ l.string({"format":"uri"})}));
 
 export { spaceRelationView };

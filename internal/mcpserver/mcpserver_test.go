@@ -17,15 +17,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/fgastore"
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -62,27 +63,23 @@ func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-// setupStores builds a spaces.Store and a perms.Store sharing the same
-// throwaway DB and an in-memory FGA store, mirroring how cmd/pear/main.go
-// wires them together.
-func setupStores(t *testing.T) (*spaces.Store, perms.Store) {
+// setupStores builds a spaces.Store and the access queries over the same
+// throwaway DB, as pear wires them together.
+func setupStores(t *testing.T) (*spaces.Store, *access.Queries) {
 	t.Helper()
 	db := pear_testutil.NewPearDB(t)
 	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	fga, err := fgastore.NewMemory(t.Context())
-	require.NoError(t, err)
-	permStore := perms.NewStore(db, spacesStore, fga, atgrp.NewStore(db, spacesStore))
-	return spacesStore, permStore
+	return spacesStore, access.NewQueries(db)
 }
 
-// enforcerFor returns the space policy enforcer over spacesStore and permStore.
-func enforcerFor(t *testing.T, spacesStore *spaces.Store, permStore perms.Store) SpaceAuthorizer {
+// enforcerFor returns the space policy enforcer over spacesStore and queries.
+func enforcerFor(t *testing.T, spacesStore *spaces.Store, queries *access.Queries) SpaceAuthorizer {
 	t.Helper()
 	db := db_testutil.NewDB(t, memberspace.Models())
 	_, enforcer, err := policies.NewHosted(
 		spacesStore,
-		memberspace.NewStore(db),
-		permStore,
+		memberspace.NewStore(db, nil),
+		func(tx *gorm.DB) relationspace.AccessChecker { return queries.WithTx(tx) },
 		managedspace.Disabled{},
 		atgrp.NewStore(db, spacesStore),
 		"did:web:pear.example.com",
@@ -121,7 +118,7 @@ func connectAs(
 
 func TestMCPServerGetRecordTool(t *testing.T) {
 	ctx := t.Context()
-	spacesStore, permStore := setupStores(t)
+	spacesStore, queries := setupStores(t)
 
 	owner := syntax.DID("did:plc:owner")
 	other := syntax.DID("did:plc:other")
@@ -145,7 +142,7 @@ func TestMCPServerGetRecordTool(t *testing.T) {
 	srv := New(
 		fakeTokens{},
 		spacesStore,
-		enforcerFor(t, spacesStore, permStore),
+		enforcerFor(t, spacesStore, queries),
 		nil,
 		nil,
 		newTestDirectory(),
@@ -333,7 +330,7 @@ func TestMCPServerInstructions(t *testing.T) {
 
 func TestMCPServerGetBlobTool(t *testing.T) {
 	ctx := t.Context()
-	spacesStore, permStore := setupStores(t)
+	spacesStore, queries := setupStores(t)
 	blobs := spaces_testutil.NewTestBlobStore(t)
 
 	owner := syntax.DID("did:plc:owner")
@@ -389,7 +386,7 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 	require.NoError(t, err)
 
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
 		nil, spaces.NewSpaceBlobs(spacesStore, blobs),
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -488,9 +485,9 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 }
 
 func TestMCPServerRejectsInvalidOrgPath(t *testing.T) {
-	spacesStore, permStore := setupStores(t)
+	spacesStore, queries := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -507,9 +504,9 @@ func TestMCPServerRejectsInvalidOrgPath(t *testing.T) {
 // atproto OAuth clients send their access token under the DPoP scheme; the
 // endpoint accepts it like a bearer token and still rejects unknown ones.
 func TestMCPServerAcceptsDPoPScheme(t *testing.T) {
-	spacesStore, permStore := setupStores(t)
+	spacesStore, queries := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -529,9 +526,9 @@ func TestMCPServerAcceptsDPoPScheme(t *testing.T) {
 }
 
 func TestMCPServerProtectedResourceMetadataIsPerOrg(t *testing.T) {
-	spacesStore, permStore := setupStores(t)
+	spacesStore, queries := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, permStore),
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)

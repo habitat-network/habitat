@@ -182,12 +182,12 @@ func (c Account) ManageSpace(
 	return c.scoped(access, rule.allowedBy(c.Scopes, space), op.String()+" on the space")
 }
 
-// HoldRole implements [Caller]. Relationship roles have no scope vocabulary,
-// so the token's scopes are not consulted.
-func (c Account) HoldRole(
+// HoldAccess implements [Caller]. Relations are not scoped by the token, so
+// its scopes are not consulted.
+func (c Account) HoldAccess(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	a habitat_syntax.Access,
 ) error {
 	access, err := c.access.ready()
 	if err != nil {
@@ -196,7 +196,7 @@ func (c Account) HoldRole(
 	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
 		return err
 	}
-	return access.holdsRole(ctx, c.DID, space, role)
+	return access.holdsAccess(ctx, c.DID, space, a)
 }
 
 // GroupMember implements [Caller].

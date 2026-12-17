@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -24,6 +25,9 @@ func New() Policy { return Policy{} }
 
 // Type implements [spacepolicy.Policy].
 func (Policy) Type() syntax.NSID { return Type }
+
+// WithTx implements [spacepolicy.Policy]. personalspace keeps no state.
+func (p Policy) WithTx(*gorm.DB) spacepolicy.Policy { return p }
 
 // Parse implements [spacepolicy.Policy]. personalspace has no configuration,
 // so any other fields are dropped.
@@ -43,12 +47,9 @@ func (Config) Check(context.Context, spacepolicy.Request) (spacepolicy.Decision,
 	return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 }
 
-// Readers implements [spacepolicy.Config]: only the authority reads.
-func (Config) Readers(
-	context.Context,
-	habitat_syntax.SpaceURI,
-) (spacepolicy.Audience, error) {
-	return spacepolicy.Audience{}, nil
+// Grants implements [spacepolicy.Config]: nobody but the authority.
+func (Config) Grants(context.Context, habitat_syntax.SpaceURI) ([]spacepolicy.Grant, error) {
+	return nil, nil
 }
 
 // MarshalJSON implements [spacepolicy.Config].

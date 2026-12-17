@@ -17,6 +17,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -56,6 +57,8 @@ type setup struct {
 	store Store
 	queue *jobs.Queue
 	d     *Deliverer
+	// events is the dispatcher d listens on.
+	events *spaceevents.Dispatcher
 }
 
 // newSetup returns a Deliverer whose deliveries a running queue works with a
@@ -64,11 +67,14 @@ func newSetup(t *testing.T, srv *httptest.Server) *setup {
 	t.Helper()
 	db := testutil.NewDB(t, Models())
 	require.NoError(t, jobs.Migrate(t.Context(), db))
-	s, err := NewStore(db)
-	require.NoError(t, err)
+	s := NewStore(db)
 	q, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
 	require.NoError(t, err)
 	jobs.AddWorker(q, NewSender(s, WithWebhookClient(srv.Client())))
+	// The Deliverer listens as it does in pear, for the tests that emit.
+	d := NewNotifier(s, q)
+	events := spaceevents.New(q)
+	d.Listen(events)
 
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -77,7 +83,7 @@ func newSetup(t *testing.T, srv *httptest.Server) *setup {
 		stop()
 		require.ErrorIs(t, <-done, context.Canceled)
 	})
-	return &setup{db: db, store: s, queue: q, d: NewNotifier(s, q)}
+	return &setup{db: db, store: s, queue: q, d: d, events: events}
 }
 
 func receive(t *testing.T, got <-chan webhookDelivery) webhookDelivery {
@@ -98,7 +104,10 @@ func TestNotifierDeliversWriteAndRemovalToWebhooks(t *testing.T) {
 		t.Context(), space, srv.URL, "tok", time.Now().Add(time.Hour),
 	))
 
-	s.d.NotifyWrite(t.Context(), space, repo, "3lrev", []byte{1}, "3lspacerev2", "3lspacerev1")
+	require.NoError(t, s.d.recordsWritten(t.Context(), spaceevents.RecordsWritten{
+		Space: space, Repo: repo, Rev: "3lrev", Hash: []byte{1},
+		SpaceRev: "3lspacerev2", PrevSpaceRev: "3lspacerev1",
+	}))
 	w := receive(t, got)
 	require.Equal(t, space.AtSpace().String(), w.Space)
 	require.Equal(t, "tok", w.Token)
@@ -106,7 +115,9 @@ func TestNotifierDeliversWriteAndRemovalToWebhooks(t *testing.T) {
 	require.Equal(t, repo.String(), w.Update["repo"])
 	require.Equal(t, "3lspacerev2", w.Update["spaceRev"])
 
-	s.d.NotifyWriterRemoved(t.Context(), space, repo, "3lspacerev3", "3lspacerev2")
+	require.NoError(t, s.d.writerRemoved(t.Context(), spaceevents.WriterRemoved{
+		Space: space, Repo: repo, SpaceRev: "3lspacerev3", PrevSpaceRev: "3lspacerev2",
+	}))
 	r := receive(t, got)
 	require.Equal(t, "com.atproto.space.defs#repoRemoved", r.Update["$type"])
 	require.Equal(t, "3lspacerev2", r.Update["prevSpaceRev"])
@@ -121,35 +132,46 @@ func TestNotifierDeliversWriteAndRemovalToWebhooks(t *testing.T) {
 	}
 }
 
-// A write made in a caller's transaction notifies before it commits; on SQLite
-// that transaction holds the write lock, which queueing must not wait on.
-func TestNotifierDoesNotWaitOnAnOpenTransaction(t *testing.T) {
+// The Deliverer hears of changes as a listener: an event emitted in a
+// committed transaction reaches the registered endpoints, and only the
+// events a syncer follows do.
+func TestNotifierListensForSpaceEvents(t *testing.T) {
 	srv, got := webhookReceiver(t)
 	s := newSetup(t, srv)
 	require.NoError(t, s.store.RegisterWebhook(
 		t.Context(), space, srv.URL, "tok", time.Now().Add(time.Hour),
 	))
+	clock := syntax.NewTIDClock(0)
+	rev, spaceRev, prevSpaceRev := clock.Next(), clock.Next(), clock.Next()
 
-	tx := s.db.Begin()
-	require.NoError(t, tx.Error)
-	other, err := NewStore(tx)
-	require.NoError(t, err)
-	require.NoError(t, other.RegisterWebhook(
-		t.Context(), space, srv.URL, "other", time.Now().Add(time.Hour),
-	), "the transaction holds the write lock")
+	require.NoError(t, s.db.Transaction(func(tx *gorm.DB) error {
+		// Neither a write to a space hosted elsewhere nor a report that
+		// moved nothing is a syncer's to follow.
+		if err := s.events.RecordsWritten.Emit(t.Context(), tx, spaceevents.RecordsWritten{
+			Space: space, Repo: repo, Rev: rev, AuthorityElsewhere: true,
+		}); err != nil {
+			return err
+		}
+		if err := s.events.RemoteWriteReported.Emit(
+			t.Context(), tx, spaceevents.RemoteWriteReported{Space: space, Repo: repo, Rev: rev},
+		); err != nil {
+			return err
+		}
+		return s.events.RemoteWriteReported.Emit(t.Context(), tx, spaceevents.RemoteWriteReported{
+			Space: space, Repo: repo, Rev: rev, Hash: []byte{1}, Advanced: true,
+			SpaceRev: spaceRev, PrevSpaceRev: prevSpaceRev,
+		})
+	}))
+	w := receive(t, got)
+	require.Equal(t, "com.atproto.space.defs#repoWrite", w.Update["$type"])
+	require.Equal(t, spaceRev.String(), w.Update["spaceRev"])
 
-	returned := make(chan struct{})
-	go func() {
-		s.d.NotifyWrite(t.Context(), space, repo, "3lrev", []byte{1}, "3lspacerev2", "3lspacerev1")
-		close(returned)
-	}()
-	select {
-	case <-returned:
-	case <-time.After(5 * time.Second):
-		t.Fatal("NotifyWrite waited on the open transaction")
-	}
-	require.NoError(t, tx.Commit().Error)
-	require.Equal(t, "tok", receive(t, got).Token)
+	require.NoError(t, s.db.Transaction(func(tx *gorm.DB) error {
+		return s.events.SpaceDeleted.Emit(t.Context(), tx, spaceevents.SpaceDeleted{Space: space})
+	}))
+	require.Equal(t,
+		"com.atproto.space.notifySpaceUpdate#spaceDeleted", receive(t, got).Update["$type"],
+		"the deletion is the next thing delivered: the other two events delivered nothing")
 }
 
 func TestNotifierRetriesAFailedDelivery(t *testing.T) {
@@ -159,7 +181,10 @@ func TestNotifierRetriesAFailedDelivery(t *testing.T) {
 		t.Context(), space, srv.URL, "tok", time.Now().Add(time.Hour),
 	))
 
-	s.d.NotifyWrite(t.Context(), space, repo, "3lrev", []byte{1}, "3lspacerev2", "3lspacerev1")
+	require.NoError(t, s.d.recordsWritten(t.Context(), spaceevents.RecordsWritten{
+		Space: space, Repo: repo, Rev: "3lrev", Hash: []byte{1},
+		SpaceRev: "3lspacerev2", PrevSpaceRev: "3lspacerev1",
+	}))
 	first, second := receive(t, got), receive(t, got)
 	require.Equal(t, first, second, "the same update, delivered again")
 }
@@ -171,7 +196,10 @@ func TestNotifierDropsARejectedDelivery(t *testing.T) {
 		t.Context(), space, srv.URL, "tok", time.Now().Add(time.Hour),
 	))
 
-	s.d.NotifyWrite(t.Context(), space, repo, "3lrev", []byte{1}, "3lspacerev2", "3lspacerev1")
+	require.NoError(t, s.d.recordsWritten(t.Context(), spaceevents.RecordsWritten{
+		Space: space, Repo: repo, Rev: "3lrev", Hash: []byte{1},
+		SpaceRev: "3lspacerev2", PrevSpaceRev: "3lspacerev1",
+	}))
 	receive(t, got)
 	require.Eventually(t, func() bool {
 		listed, err := s.queue.Client().JobList(t.Context(), river.NewJobListParams().
@@ -189,7 +217,10 @@ func TestNotifierSendsRegistrationExpiredOnceAfterExpiry(t *testing.T) {
 	))
 	s.d.now = func() time.Time { return now }
 
-	s.d.NotifyWrite(t.Context(), space, repo, "3lrev", nil, "3lspacerev2", "3lspacerev1")
+	require.NoError(t, s.d.recordsWritten(t.Context(), spaceevents.RecordsWritten{
+		Space: space, Repo: repo, Rev: "3lrev", Hash: nil,
+		SpaceRev: "3lspacerev2", PrevSpaceRev: "3lspacerev1",
+	}))
 	require.Equal(t,
 		"com.atproto.space.notifySpaceUpdate#registrationExpired", receive(t, got).Update["$type"])
 
@@ -198,8 +229,10 @@ func TestNotifierSendsRegistrationExpiredOnceAfterExpiry(t *testing.T) {
 		hooks, err := s.store.ListWebhooks(t.Context(), space)
 		return err == nil && len(hooks) == 1 && hooks[0].ExpiryNotified
 	}, 10*time.Second, 10*time.Millisecond)
-	s.d.NotifyWrite(t.Context(), space, repo, "3lrev2", nil, "3lspacerev3", "3lspacerev2")
-	s.d.queueing.Wait()
+	require.NoError(t, s.d.recordsWritten(t.Context(), spaceevents.RecordsWritten{
+		Space: space, Repo: repo, Rev: "3lrev2", Hash: nil,
+		SpaceRev: "3lspacerev3", PrevSpaceRev: "3lspacerev2",
+	}))
 	listed, err := s.queue.Client().JobList(t.Context(), river.NewJobListParams())
 	require.NoError(t, err)
 	require.Len(t, listed.Jobs, 1, "nothing more is queued for the lapsed registration")
@@ -212,7 +245,8 @@ func TestNotifierDeletionReachesLapsedWebhooks(t *testing.T) {
 		t.Context(), space, srv.URL, "tok", time.Now().Add(-time.Hour),
 	))
 
-	s.d.NotifySpaceDeleted(t.Context(), space)
+	require.NoError(t,
+		s.d.spaceDeleted(t.Context(), spaceevents.SpaceDeleted{Space: space}))
 	require.Equal(t,
 		"com.atproto.space.notifySpaceUpdate#spaceDeleted", receive(t, got).Update["$type"])
 }

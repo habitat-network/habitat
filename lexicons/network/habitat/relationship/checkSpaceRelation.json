@@ -4,40 +4,44 @@
     "defs": {
         "main": {
             "type": "query",
-            "description": "Check whether a space-role userset (all subjects holding subjectRole on another space) holds a role on space, resolving built-in role implications. Enables checking cross-space inheritance, e.g. whether spaceA's writers hold reader role on spaceB. Caller must have the reader role on space.",
+            "description": "Check whether the holders of subjectAccess on another space hold an access on space, directly or transitively through space relations. Enables checking cross-space inheritance, e.g. whether everyone who can create in spaceA can read spaceB. Caller must hold read on space.",
             "parameters": {
                 "type": "params",
                 "required": [
                     "subject",
-                    "subjectRole",
-                    "relation",
+                    "subjectAccess",
+                    "access",
                     "space"
                 ],
                 "properties": {
                     "subject": {
                         "type": "string",
                         "format": "uri",
-                        "description": "URI of the subject space (or group-space) whose role-holders form the userset to check."
+                        "description": "URI of the subject space (or group-space) whose access holders to check."
                     },
-                    "subjectRole": {
+                    "subjectAccess": {
                         "type": "string",
-                        "enum": [
-                            "owner",
-                            "manager",
-                            "writer",
-                            "reader"
+                        "knownValues": [
+                            "read",
+                            "create",
+                            "update",
+                            "delete",
+                            "manage:update",
+                            "manage:delete"
                         ],
-                        "description": "The role held on the subject space, forming the userset."
+                        "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here."
                     },
-                    "relation": {
+                    "access": {
                         "type": "string",
-                        "enum": [
-                            "owner",
-                            "manager",
-                            "writer",
-                            "reader"
+                        "knownValues": [
+                            "read",
+                            "create",
+                            "update",
+                            "delete",
+                            "manage:update",
+                            "manage:delete"
                         ],
-                        "description": "The role to check for on the space."
+                        "description": "The access to check for on the space."
                     },
                     "space": {
                         "type": "string",
@@ -56,7 +60,7 @@
                     "properties": {
                         "allowed": {
                             "type": "boolean",
-                            "description": "Whether the subject userset holds the role on the space."
+                            "description": "Whether the subject's access holders hold the access on the space."
                         }
                     }
                 }

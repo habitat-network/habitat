@@ -8,7 +8,6 @@
 x-dev-env: &devEnv
   HABITAT_DEBUG: 'true'
   HABITAT_PRETTY_LOGS: 'true'
-  HABITAT_SERVICE_NAME: atgrp_local
   # Kept bare: indigo's did:web resolver rejects hosts containing a port, so
   # HABITAT_DOMAIN (used for both https:// URLs and did:web:) must stay a
   # hostname. The browser-facing port goes in VITE_BASE_URL below.
@@ -30,6 +29,7 @@ x-dev-env: &devEnv
   # Throwaway dev keys (same values the old moon-based dev env used).
   HABITAT_SPACE_SIGNING_KEY: z42txZeYVsanuqfQUQ4eDQEaKC2X21LjDgVc3MPk9k32BVzd
   HABITAT_PDS_CRED_ENCRYPT_KEY: WRlpsucNQl8AVO1qNN+T+hzbVtYjdoF21QfF+0uDJSM=
+  HABITAT_CREDENTIAL_KEYSET: eyJwcmltYXJ5S2V5SWQiOjE0OTkyNjgxMzUsImtleSI6W3sia2V5RGF0YSI6eyJ0eXBlVXJsIjoidHlwZS5nb29nbGVhcGlzLmNvbS9nb29nbGUuY3J5cHRvLnRpbmsuWENoYUNoYTIwUG9seTEzMDVLZXkiLCJ2YWx1ZSI6IkdpQ0pzU2ZXUHBoKzhwL2JYa1E2b2liL0loTmtKcE1YMWlZUFlzQmlvSEVYdFE9PSIsImtleU1hdGVyaWFsVHlwZSI6IlNZTU1FVFJJQyJ9LCJzdGF0dXMiOiJFTkFCTEVEIiwia2V5SWQiOjE0OTkyNjgxMzUsIm91dHB1dFByZWZpeFR5cGUiOiJUSU5LIn1dfQ==
   HABITAT_OAUTH_SERVER_SECRET: KFLA79A/GPPsxz+y5kk7dLX2Nxxe7RM9Ik96rD2tO4c=
   HABITAT_OAUTH_CLIENT_SECRET: RL4fcDJiumyAEMJ5US0WWu/QKDallQAZ/2GJHz99d4Y=
 

@@ -1,36 +1,37 @@
-import { StrictMode } from "react";
-import ReactDOM from "react-dom/client";
-import { RouterProvider, createRouter } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { routeTree } from "./routeTree.gen";
+import { createInertiaApp, Head } from "@inertiajs/react";
+import { habitatLogoUrl } from "internal/brand";
+import type { ComponentType, ReactNode } from "react";
+import { BrandShell, pageTitle } from "./components/Brand";
 import "./styles.css";
-import { ErrorPage } from "./components/Brand";
 
-const queryClient = new QueryClient();
+// Every page module under ./pages, by path, loaded when a visit needs it.
+// pear names the page component with its path under pages/ (e.g.
+// "login/consent"; see internal/oauthserver/browser.go).
+const pages = import.meta.glob<{ default: ComponentType }>([
+  "./pages/**/*.tsx",
+  "!./pages/**/*.test.tsx",
+]);
 
-const router = createRouter({
-  routeTree,
-  basepath: "/ui",
-  defaultPreload: "intent",
-  scrollRestoration: true,
-  // A page that fails to load keeps the Habitat frame (routes/__root.tsx).
-  defaultErrorComponent: ErrorPage,
-});
-
-declare module "@tanstack/react-router" {
-  interface Register {
-    router: typeof router;
-  }
-}
-
-const rootElement = document.getElementById("app");
-if (rootElement && !rootElement.innerHTML) {
-  const root = ReactDOM.createRoot(rootElement);
-  root.render(
-    <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>
-    </StrictMode>,
+// Layout frames every page with the Habitat brand, so a person moving between
+// the app and pear's sign-in and consent steps stays in one product.
+function Layout({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <Head>
+        <link rel="icon" type="image/svg+xml" href={habitatLogoUrl} />
+      </Head>
+      <BrandShell>{children}</BrandShell>
+    </>
   );
 }
+
+void createInertiaApp({
+  title: pageTitle,
+  resolve: (name) => {
+    const page = pages[`./pages/${name}.tsx`];
+    if (!page) throw new Error(`pear-pages has no page ${name}`);
+    return page().then((module) => module.default);
+  },
+  layout: () => Layout,
+  strictMode: true,
+});

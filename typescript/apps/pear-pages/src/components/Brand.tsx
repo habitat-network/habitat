@@ -1,12 +1,11 @@
-import type { ErrorComponentProps } from "@tanstack/react-router";
 import { HabitatLogo } from "internal/brand";
 import { Button } from "internal/components/ui";
 import type { ReactNode } from "react";
 
 // pageTitle names a page the way every pear page's tab reads, e.g.
-// "Sign in · Habitat". Routes return it from head().
+// "Sign in · Habitat". main.tsx applies it to each page's <Head title>.
 export function pageTitle(title: string) {
-  return { meta: [{ title: `${title} · Habitat` }] };
+  return title ? `${title} · Habitat` : "Habitat";
 }
 
 // BrandShell frames every pear page: the Habitat mark above the page's own
@@ -48,15 +47,11 @@ function MessagePage({
 // ErrorPage is what a page shows when it can't load, e.g. a sign-in request
 // that expired. It keeps the brand frame instead of the router's bare
 // default.
-export function ErrorPage({ error }: ErrorComponentProps) {
+export function ErrorPage({ message }: { message?: string }) {
   return (
     <MessagePage
       title="Something went wrong"
-      message={
-        error instanceof Error && error.message
-          ? error.message
-          : "This page couldn't load."
-      }
+      message={message || "This page couldn't load."}
     >
       <p className="text-sm text-muted-foreground">
         Go back to the app you came from and try again.

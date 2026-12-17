@@ -23,6 +23,9 @@ exclude:
   paths:
     - \/mocks\/.*?$
     - ^cmd\/ # main.go's should be tested with integration tests, a separate pathway
+    # pear's wiring (building services, registering routes, serving) moved here
+    # from cmd/pear; TestStartup in cmd/pear runs it.
+    - ^internal/pear/(services|routes|server)/
     - .*\/server.go # Most of our servers are mostly pass throughs -- TODO, we should test them.
     - ^internal/telemetry # This is all setup, no logic
     - ^internal/utils
@@ -31,7 +34,9 @@ exclude:
     - testutil/
     - internal/search/searchtest # Test helper that starts Meilisearch
     - internal/keyval/keyvaltest # Test helper that starts Postgres
+    - internal/jobs/jobstest # Test helper that runs and drains a job queue
     - internal/mcpgateway/mcpgatewaytest # Test helper that fakes an OAuth MCP server
+    - internal/credentials/credtest # Test helper: a fake provider for credential store tests
     - api/
     # Each service names its GORM models in a `migrations` package, which the
     # tests that migrate with it already cover.

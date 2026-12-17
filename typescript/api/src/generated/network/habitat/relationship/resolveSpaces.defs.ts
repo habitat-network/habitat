@@ -10,7 +10,7 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-export const $params = /*#__PURE__*/ l.params({"space":/*#__PURE__*/ l.string({"format":"uri"}),"relation":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.withDefault(/*#__PURE__*/ l.enum(["owner","manager","writer","reader"]), "reader"))});
+export const $params = /*#__PURE__*/ l.params({"space":/*#__PURE__*/ l.string({"format":"uri"}),"access":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.withDefault(/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(), "read"))});
 
 export type $Params = l.InferOutput<typeof $params>;
 
@@ -19,7 +19,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"spaces":/*#__PURE__*/ l.arr
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** List the downstream spaces that inherit a role from a space: every space on which the holders of the role on the given space also hold that role, directly or transitively through chains of space relations and built-in role implications (owner implies manager implies writer implies reader). The queried space itself is not included. Caller must have the reader role on the space and is only returned spaces they have the reader role on. */
+/** List the downstream spaces that inherit an access from a space: every space on which the holders of the access on the given space are granted it too, directly or transitively through chains of space relations. The queried space itself is not included. Caller must hold read on the space and is only returned spaces they hold read on. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };

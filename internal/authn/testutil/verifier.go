@@ -36,7 +36,7 @@ func (v *Verifier) Authenticate(*http.Request) (authn.Caller, error) {
 }
 
 // AuthenticatesAs returns an [authn.Authenticator] that authenticates every
-// OAuth request as caller, for handlers outside pearserver that ask who is
+// OAuth request as caller, for handlers outside internal/pear/handlers that ask who is
 // calling. The caller answers against a host with no spaces, no relationship
 // roles and only the given groups.
 func AuthenticatesAs(caller authn.Caller, groups ...Group) *authn.Authenticator {
@@ -50,15 +50,15 @@ type Group struct {
 	Members []syntax.DID
 }
 
-// nothing is a host with no spaces and no relationship roles.
+// nothing is a host with no spaces and no relations.
 type nothing struct{}
 
 func (nothing) Authorize(context.Context, spacepolicy.Request) (spacepolicy.Decision, error) {
 	return spacepolicy.Decision{}, spaces.ErrSpaceNotFound
 }
 
-func (nothing) CheckUserHasSpaceRole(
-	context.Context, syntax.DID, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+func (nothing) Check(
+	context.Context, syntax.DID, habitat_syntax.Access, habitat_syntax.SpaceURI,
 ) (bool, error) {
 	return false, nil
 }

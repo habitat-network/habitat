@@ -20,11 +20,42 @@ type countingSequencer struct {
 	err     error
 }
 
-func (l *countingSequencer) SequenceEvents(context.Context) (EventSeq, error) {
+func (l *countingSequencer) SequencePending(context.Context) (Sequenced, error) {
 	n := l.runs.Add(1)
 	l.entered <- struct{}{}
 	<-l.release
-	return EventSeq(n), l.err
+	if l.err != nil {
+		return Sequenced{}, l.err
+	}
+	return Sequenced{Head: EventSeq(n)}, nil
+}
+
+// lockedSequencer reports pending events it couldn't number for its first
+// locked runs.
+type lockedSequencer struct {
+	locked int
+}
+
+func (l *lockedSequencer) SequencePending(context.Context) (Sequenced, error) {
+	if l.locked > 0 {
+		l.locked--
+		return Sequenced{Locked: true}, nil
+	}
+	return Sequenced{Head: 1}, nil
+}
+
+// Nothing polls the log, so an event a run had to leave pending is numbered
+// only if the listener that ran it is tried again: it fails until a run
+// leaves nothing behind.
+func TestEventLogListenerFailsWhileEventsAreLocked(t *testing.T) {
+	log := NewEventLog(&lockedSequencer{locked: 1})
+	require.ErrorIs(t, log.sequence(t.Context()), errEventsLocked)
+	require.NoError(t, log.sequence(t.Context()))
+
+	// Readers asking for the head are not failed by it.
+	log = NewEventLog(&lockedSequencer{locked: 1})
+	_, err := log.Sequence(t.Context())
+	require.NoError(t, err)
 }
 
 // Readers that wake together share a run, but none is served by a run that

@@ -17,7 +17,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/go-jose/go-jose/v3/jwt"
-	"github.com/gorilla/sessions"
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
@@ -30,40 +29,17 @@ import (
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
 	"github.com/ory/fosite/token/hmac"
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
 	"go.opentelemetry.io/otel/metric"
 	"gorm.io/gorm"
 )
 
 const (
-	// this is the cookie name.
-	// TODO: hardcoding this means that only one oauth flow per browser can be in progress at a time
-	sessionName = "auth-session"
-
 	disambiguationPath = "/ui/login/disambiguate"
 	consentPath        = "/ui/login/consent"
 	opensocialPath     = "/ui/login/opensocial"
 	createGroupPath    = "/ui/login/create-group"
-
-	// requestKeyCookie holds the opaque key of the in-flight authorization
-	// request row. It is what lets the callback find the request without
-	// trusting the `state` the PDS echoes back — that state belongs to
-	// pdsoauth's own OAuth flow, not to ours.
-	requestKeyCookie = "request_key"
-	// loginHopsCookie holds, keyed by the OAuth `state` each login-provider hop
-	// will echo back on its callback, the request key and provider state that
-	// hop belongs to. request_key only describes the most recent request, so
-	// without this a nested sign-in (e.g. the member's PDS login
-	// that pear runs against itself inside an opensocial org login) would
-	// overwrite the outer flow and the callback would resume the wrong request.
-	loginHopsCookie = "login_hops"
-	// loginProofCookie is set only after a provider authenticated the account.
-	loginProofCookie = "login_proof"
-	// signInHintCookie holds who the create-group and group sign-in pages
-	// prefill as the person signing in (see signInHint).
-	signInHintCookie = "sign_in_hint"
-	// createGroupFormCookie holds the create-group page's last submission
-	// (see createGroupForm).
-	createGroupFormCookie = "create_group_form"
 )
 
 // loginHop is the flow a provider redirect was started for.
@@ -77,51 +53,10 @@ type loginHop struct {
 	Create *pendingGroup `json:"c,omitempty"`
 }
 
-// saveLoginHop binds the provider's state to the outer request, its subject,
-// and, for group login, the expected personal account.
-func saveLoginHop(
-	session *sessions.Session,
-	state string,
-	hop loginHop,
-) error {
-	if state == "" {
-		return errors.New("login provider returned no state")
-	}
-	hops := loadLoginHops(session)
-	hops[state] = hop
-	b, err := json.Marshal(hops)
-	if err != nil {
-		return err
-	}
-	session.Values[loginHopsCookie] = string(b)
-	return nil
-}
-
-func takeLoginHop(session *sessions.Session, state string) (loginHop, bool) {
-	hops := loadLoginHops(session)
-	hop, ok := hops[state]
-	if state == "" || !ok || hop.Subject == "" {
-		return loginHop{}, false
-	}
-	delete(hops, state)
-	if b, err := json.Marshal(hops); err == nil {
-		session.Values[loginHopsCookie] = string(b)
-	}
-	return hop, true
-}
-
 type loginProof struct {
 	RequestKey string     `json:"r"`
 	Subject    syntax.DID `json:"s"`
 	Authorizer syntax.DID `json:"a,omitempty"`
-}
-
-func loadLoginHops(session *sessions.Session) map[string]loginHop {
-	hops := map[string]loginHop{}
-	if raw, ok := session.Values[loginHopsCookie].(string); ok {
-		_ = json.Unmarshal([]byte(raw), &hops)
-	}
-	return hops
 }
 
 // EmailIdentityResolver resolves a work email typed as a login hint to the
@@ -137,17 +72,20 @@ type OAuthServer struct {
 	// Metrics
 	metrics *metrics
 
-	provider    fosite.OAuth2Provider
+	provider fosite.OAuth2Provider
+	// config is the provider's configuration, which authorizeError reads as
+	// fosite's own error writer does.
+	config      *fosite.Config
 	loginRouter *login.Router      // Routes login flows by org login method
 	directory   identity.Directory // AT Protocol identity directory for handle resolution
 	storage     *store
 
-	// Cookie store for the request key and provider state across redirects
-	sessionStore sessions.Store
+	// flows holds the state of browser sign-ins in progress, per request.
+	flows *flowStore
 
 	// issuer origin (https URL, no path) the discovery metadata is built from.
 	issuer string
-	// groups serves Atmosphere Groups; nil when a server has none.
+	// groups serves Atmosphere Groups.
 	groups Groups
 	// groupCreator creates groups for prompt=create; nil turns it off.
 	groupCreator GroupCreator
@@ -156,7 +94,7 @@ type OAuthServer struct {
 	emailResolver EmailIdentityResolver
 
 	// loginHint remembers who last signed in, so a later authorize request
-	// without a login hint can skip the handle prompt (see HandleAuthorize).
+	// without a login hint can skip the handle prompt (see authorize).
 	loginHint *loginHintCookie
 }
 
@@ -174,8 +112,9 @@ type OAuthServer struct {
 //   - loginRouter: Routes login flows by DID service endpoint
 //   - directory: AT Protocol identity directory for resolving handles to DIDs
 //   - db: GORM database connection for storing OAuth sessions
-//   - kv: short-lived OAuth flow state (pushed requests, authorization codes);
-//     the caller passes a store already namespaced for this server
+//   - kv: short-lived OAuth flow state (pushed requests, authorization codes,
+//     and, under its own namespace, browser sign-ins in progress; see
+//     flowStore); the caller passes a store already namespaced for this server
 //   - issuer: this server's issuer origin (an https URL with no path), from
 //     which the endpoint URLs in the discovery metadata and the token endpoint
 //     URL (used to validate the "aud" claim of JWT Bearer assertions) are built
@@ -185,7 +124,7 @@ type OAuthServer struct {
 //     keeps it host-only
 //
 // loginRouter also drives the sign-in step for the MCP endpoints' handle
-// prompt (see HandleMCPAuthorizeSubmit): both endpoint sets authenticate the
+// prompt (see mcpAuthorizeSubmit): both endpoint sets authenticate the
 // user the same way, through whichever login method their org configures.
 //
 // Returns a configured OAuthServer ready to handle authorization requests.
@@ -242,15 +181,6 @@ func NewOAuthServer(
 		return nil, err
 	}
 
-	cookieStore := sessions.NewCookieStore(secret)
-	cookieStore.Options = &sessions.Options{
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteNoneMode,
-		MaxAge:   10 * 60,
-	}
-
 	return &OAuthServer{
 		metrics: oauthMetrics,
 		provider: compose.Compose(
@@ -264,8 +194,9 @@ func NewOAuthServer(
 			compose.RFC7523AssertionGrantFactory,
 			compose.PushedAuthorizeHandlerFactory,
 		),
+		config:        config,
 		loginRouter:   loginRouter,
-		sessionStore:  cookieStore,
+		flows:         newFlowStore(kv),
 		directory:     directory,
 		storage:       storage,
 		issuer:        issuer,
@@ -283,134 +214,109 @@ func fositeErrReason(err error) string {
 	return "unknown"
 }
 
-// HandleAuthorize processes OAuth 2.0 authorization requests from the client.
+// seeOther redirects within pear's own sign-in pages and to login providers,
+// with the status pear has always used for them.
+func seeOther(loc string) *web.Response {
+	return web.Redirect(loc).WithStatus(http.StatusSeeOther)
+}
+
+// authorize processes OAuth 2.0 authorization requests from the client.
 //
 // This handler initiates the authorization flow by:
 //  1. Validating the client's authorize request
 //  2. Resolving the user's atproto handle
 //  3. Initiating authorization with the user's PDS
-//  4. Storing the request context in a cookie session
+//  4. Binding the request to this browser's session in the flow store
 //  5. Redirecting to the PDS for user authentication
 //
 // The request must include a "handle" form parameter with the user's handle
 // (e.g., "alice.bsky.social").
 //
 // Returns an error if the authorization request is invalid or if any step in the
-// authorization process fails. OAuth-specific errors are written directly to the
-// response using the OAuth error format.
-func (o *OAuthServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
+// authorization process fails. OAuth-specific errors are returned in the OAuth
+// error format.
+func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 	ctx := r.Context()
-	session, err := o.sessionStore.Get(r, sessionName)
-	if err != nil {
-		o.metrics.authorizeErr(ctx, err, "get_cookie")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get cookie: %w", err))
-		return
-	}
-	requester, requestKey := o.retrieveAuthorizeRequest(w, r, session)
-	if requester == nil {
-		return
+	browser := r.Session().ID()
+	requester, requestKey, stop := o.retrieveAuthorizeRequest(r)
+	if stop != nil {
+		return stop
 	}
 	if asksToCreate(requester) && o.groupCreator != nil {
-		if err := saveSignInHint(session, o.signInHintFor(r, requester, "")); err != nil {
+		hint := o.signInHintFor(r.Request, requester, "")
+		if err := o.flows.saveHint(ctx, requestKey, browser, hint); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_hint")
-			httpx.WriteServerError(ctx, w, err)
-			return
+			return web.Abortf(http.StatusInternalServerError, "failed to save hint: %w", err)
 		}
-		// A new request starts with an empty form.
-		delete(session.Values, createGroupFormCookie)
-		if err := session.Save(r, w); err != nil {
-			o.metrics.authorizeErr(ctx, err, "save_cookie")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-			return
-		}
-		http.Redirect(w, r, createGroupPath, http.StatusSeeOther)
-		return
+		return seeOther(pagePath(createGroupPath, requestKey))
 	}
 	did := syntax.DID(requester.GetSession().GetSubject())
 	// No login hint: sign in as whoever last signed in through pear, unless the
 	// client asked for the account prompt.
 	usingRemembered := false
-	if remembered, ok := o.loginHint.read(r); did == "" && ok && !asksForAccount(requester) {
+	if remembered, ok := o.loginHint.read(
+		r.Request,
+	); did == "" && ok &&
+		!asksForAccount(requester) {
 		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, remembered.DID); err != nil {
 			o.metrics.authorizeErr(ctx, err, "update_subject")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
-			return
+			return web.Abortf(
+				http.StatusInternalServerError,
+				"failed to update PAR subject: %w",
+				err,
+			)
 		}
 		did = remembered.DID
 		usingRemembered = true
 	}
 	if did == "" {
-		if err := session.Save(r, w); err != nil {
-			o.metrics.authorizeErr(ctx, err, "save_cookie")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-			return
-		}
-		http.Redirect(w, r, disambiguationPath, http.StatusSeeOther)
-		return
+		return seeOther(pagePath(disambiguationPath, requestKey))
 	}
 	isGroupAccount, err := o.isGroupAccount(ctx, did)
 	if err != nil {
 		o.metrics.authorizeErr(ctx, err, "check_group_account")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group account: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to check group account: %w", err)
 	}
 	if isGroupAccount {
-		if err := saveSignInHint(session, o.signInHintFor(r, requester, did)); err != nil {
+		hint := o.signInHintFor(r.Request, requester, did)
+		if err := o.flows.saveHint(ctx, requestKey, browser, hint); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_hint")
-			httpx.WriteServerError(ctx, w, err)
-			return
+			return web.Abortf(http.StatusInternalServerError, "failed to save hint: %w", err)
 		}
-		if err := session.Save(r, w); err != nil {
-			o.metrics.authorizeErr(ctx, err, "save_cookie")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-			return
-		}
-		http.Redirect(w, r, opensocialPath, http.StatusSeeOther)
-		return
+		return seeOther(pagePath(opensocialPath, requestKey))
 	}
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
 	if err != nil && usingRemembered {
 		// The remembered account can't sign in anymore (e.g. it left its
 		// org): forget it and fall back to asking who the user is.
-		o.loginHint.clear(w)
-		if err := session.Save(r, w); err != nil {
-			o.metrics.authorizeErr(ctx, err, "save_cookie")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-			return
-		}
-		http.Redirect(w, r, disambiguationPath, http.StatusSeeOther)
-		return
+		return seeOther(pagePath(disambiguationPath, requestKey)).WithCookie(o.loginHint.clear())
 	}
 	if err != nil {
 		o.metrics.authorizeErr(ctx, err, "begin_login")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to begin login: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
 	}
-	if err := saveLoginHop(session, state, loginHop{
+	if err := o.flows.saveHop(ctx, state, browser, loginHop{
 		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
 	}); err != nil {
 		o.metrics.authorizeErr(ctx, err, "bind_login")
-		httpx.WriteServerError(ctx, w, err)
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
-	if err := session.Save(r, w); err != nil {
-		o.metrics.authorizeErr(ctx, err, "save_cookie")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-		return
-	}
+	o.metrics.authorizeSuccess(ctx)
 	// Redirect to the provider untouched: pdsoauth already put its own state
 	// inside the request it pushed to the PDS, and appending ours would be both
 	// ignored and ambiguous on the way back.
-	http.Redirect(w, r, redirect, http.StatusSeeOther)
-	o.metrics.authorizeSuccess(ctx)
+	return seeOther(redirect)
 }
 
+// retrieveAuthorizeRequest finds the authorization request r continues, and
+// its key, and binds the request to this browser's session so the latest
+// browser to start a request is the one that finishes it. A non-nil response
+// means stop.
 func (o *OAuthServer) retrieveAuthorizeRequest(
-	w http.ResponseWriter,
-	r *http.Request,
-	cookieSession *sessions.Session,
-) (fosite.AuthorizeRequester, string) {
+	r *web.Request,
+) (fosite.AuthorizeRequester, string, *web.Response) {
 	ctx := r.Context()
+	var requestKey string
 	if r.FormValue("response_type") == "code" {
 		// non-par authorize requests start with /oauth/authorize with a "code" response_type
 		loginHint := r.URL.Query().Get("login_hint")
@@ -420,51 +326,57 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		o.normalizeLoopbackRedirect(ctx, r.Form)
 		did, err := o.resolveLoginHint(ctx, loginHint)
 		if err != nil {
-			httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
-			return nil, ""
+			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
 		}
-		requester, err := o.provider.NewAuthorizeRequest(ctx, r)
+		requester, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
 		if err != nil {
-			o.provider.WriteAuthorizeError(ctx, w, requester, err)
-			return nil, ""
+			loc, res := o.authorizeError(ctx, requester, err)
+			return nil, "", leave(r, loc, res)
 		}
 		sess := newSession()
 		sess.SetSubject(did.String())
 		requester.SetSession(sess)
 		// for non-par, create a fake PAR session to persist it
-		uri := requester.GetID()
-		if err := o.storage.CreatePARSession(ctx, uri, requester); err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save request session: %w", err))
-			return nil, ""
+		requestKey = requester.GetID()
+		if err := o.storage.CreatePARSession(ctx, requestKey, requester); err != nil {
+			return nil, "", web.Abortf(
+				http.StatusInternalServerError, "failed to save request session: %w", err,
+			)
 		}
-		cookieSession.Values[requestKeyCookie] = uri
-	} else if r.FormValue("request_uri") != "" {
-		cookieSession.Values[requestKeyCookie] = r.URL.Query().Get("request_uri")
+	} else {
+		requestKey = r.URL.Query().Get("request_uri")
 	}
-	requestKey, _ := cookieSession.Values[requestKeyCookie].(string)
+	if requestKey == "" {
+		return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)
+	}
 	if r.FormValue("disambiguation") != "" {
 		did, err := o.resolveLoginHint(ctx, r.FormValue("disambiguation"))
 		if err != nil {
-			httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
-			return nil, ""
+			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
 		}
 		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
-			return nil, ""
+			return nil, "", web.Abortf(
+				http.StatusInternalServerError, "failed to update PAR subject: %w", err,
+			)
 		}
 	}
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
 	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to get request", err)
-		return nil, ""
+		return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	if r.FormValue("client_id") != "" {
 		if r.FormValue("client_id") != requester.GetClient().GetID() {
-			httpx.WriteInvalidRequest(ctx, w, "client_id mismatch", nil)
-			return nil, ""
+			return nil, "", web.Abortf(http.StatusBadRequest, msgClientMismatch)
 		}
 	}
-	return requester, requestKey
+	if err := o.flows.bind(ctx, requestKey, r.Session().ID()); err != nil {
+		return nil, "", web.Abortf(
+			http.StatusInternalServerError,
+			"failed to bind request: %w",
+			err,
+		)
+	}
+	return requester, requestKey, nil
 }
 
 // HandlePAR processes RFC 9126 Pushed Authorization Requests. The client POSTs
@@ -530,10 +442,10 @@ func (o *OAuthServer) resolveLoginHint(ctx context.Context, loginHint string) (s
 	return "", nil
 }
 
-// HandleCallback processes the OAuth callback from the user's PDS.
+// callback processes the OAuth callback from the user's PDS.
 //
 // This handler completes the authorization flow by:
-//  1. Retrieving the stored authorization request context from the cookie session
+//  1. Retrieving the stored authorization request context from the flow store
 //  2. Exchanging the authorization code for access and refresh tokens from the PDS
 //  3. Storing the tokens in the user session
 //  4. Generating an OAuth authorization response
@@ -545,41 +457,35 @@ func (o *OAuthServer) resolveLoginHint(ctx context.Context, loginHint string) (s
 //   - The session is invalid or expired
 //   - The authorization code exchange fails
 //   - The response cannot be generated
-func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
+func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	ctx := r.Context()
-
-	cookie, err := o.sessionStore.Get(r, sessionName)
-	if err != nil {
-		o.metrics.callbackErr(ctx, err, "get_cookie")
-		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
-		return
-	}
+	browser := r.Session().ID()
 
 	// Resume the flow this callback's state belongs to, which may not be the
-	// one request_key currently points at if a nested sign-in ran in between.
-	hop, ok := takeLoginHop(cookie, r.URL.Query().Get("state"))
+	// most recent one if a nested sign-in ran in between.
+	hop, ok := o.flows.takeHop(ctx, r.URL.Query().Get("state"), browser)
 	if !ok {
-		httpx.WriteInvalidRequest(ctx, w, "unknown or expired login state", nil)
-		return
+		return web.Abortf(http.StatusBadRequest, "unknown or expired login state")
 	}
 	requester, err := o.storage.GetPARSession(ctx, hop.RequestKey)
 	if err != nil || requester.GetSession().GetSubject() != hop.Subject.String() {
-		httpx.WriteInvalidRequest(ctx, w, "login no longer matches the authorization request", nil)
-		return
+		return web.Abortf(
+			http.StatusBadRequest,
+			"login no longer matches the authorization request",
+		)
 	}
 	if hop.Create != nil {
 		// The creator signed in: create their group, and authorize this
 		// request as the group through them.
-		requester, ok = o.completeGroupCreate(ctx, w, r, cookie, hop)
-		if !ok {
-			return
+		requester, res := o.completeGroupCreate(r, hop)
+		if requester == nil {
+			return res
 		}
-		o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, loginProof{
+		return o.continueToConsent(r, hop.RequestKey, requester, loginProof{
 			RequestKey: hop.RequestKey,
 			Subject:    syntax.DID(requester.GetSession().GetSubject()),
 			Authorizer: hop.GroupAuthorizer,
-		})
-		return
+		}).WithCookie(o.loginHint.set(ctx, o.directory, hop.GroupAuthorizer))
 	}
 	did := hop.Subject
 	proof := loginProof{RequestKey: hop.RequestKey, Subject: did}
@@ -587,17 +493,12 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	isGroupAccount, err := o.isGroupAccount(ctx, did)
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, "check_group_account")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group account: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to check group account: %w", err)
 	}
 	if isGroupAccount != (hop.GroupAuthorizer != "") {
-		httpx.WriteInvalidRequest(
-			ctx,
-			w,
-			"login type no longer matches the authorization request",
-			nil,
+		return web.Abortf(
+			http.StatusBadRequest, "login type no longer matches the authorization request",
 		)
-		return
 	}
 	// Whoever signs in does so the way they always do: the group's authorizer
 	// for a group, else the subject.
@@ -608,69 +509,56 @@ func (o *OAuthServer) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	err = o.loginRouter.Exchange(ctx, signingIn, r.URL.Query(), hop.ProviderStateKey)
 	if errors.Is(err, login.ErrWrongAccount) {
 		o.metrics.callbackErr(ctx, err, "complete_login")
-		httpx.WriteUnauthorized(ctx, w, "signed in with a different account", err)
-		return
+		// The page only says which way it went wrong; the log keeps the
+		// accounts involved, as httpx.WriteUnauthorized did.
+		slog.WarnContext(
+			ctx, "unauthorized", "msg", "signed in with a different account", "err", err,
+		)
+		return web.Abortf(http.StatusUnauthorized, "signed in with a different account")
 	}
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, "complete_login")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
 	}
 	if isGroupAccount {
 		proof.Authorizer = hop.GroupAuthorizer
-		if !o.requireGroupAuthorizer(ctx, w, did, proof.Authorizer) {
-			return
+		if stop := o.requireGroupAuthorizer(ctx, did, proof.Authorizer); stop != nil {
+			return stop
 		}
-	} else {
-		// The user just proved who they are: remember them for the next app.
-		// Skipped for opensocial org logins above, whose subject is the org,
-		// not the person (their own nested login sets it for them).
-		o.loginHint.set(ctx, w, o.directory, did)
+		return o.continueToConsent(r, hop.RequestKey, requester, proof)
 	}
-	o.continueToConsent(ctx, w, r, cookie, hop.RequestKey, requester, proof)
+	// The user just proved who they are: remember them for the next app.
+	// Skipped for opensocial org logins above, whose subject is the org,
+	// not the person (their own nested login sets it for them).
+	return o.continueToConsent(r, hop.RequestKey, requester, proof).
+		WithCookie(o.loginHint.set(ctx, o.directory, did))
 }
 
 // continueToConsent sends the user on to approve the request proof signed in
 // for, or finishes it at once when it asks for no scopes.
 func (o *OAuthServer) continueToConsent(
-	ctx context.Context,
-	w http.ResponseWriter,
-	r *http.Request,
-	cookie *sessions.Session,
+	r *web.Request,
 	requestKey string,
 	requester fosite.AuthorizeRequester,
 	proof loginProof,
-) {
+) *web.Response {
+	ctx := r.Context()
 	// Nothing for the user to approve: finish the flow immediately instead of
 	// bouncing through the consent page.
 	if len(requester.GetRequestedScopes()) == 0 {
-		if err := cookie.Save(r, w); err != nil {
-			o.metrics.callbackErr(ctx, err, "save_cookie")
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-			return
-		}
-		o.finishAuthorize(
-			ctx, w, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+		return o.finishAuthorize(
+			r, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
 		)
-		return
 	}
 
 	// Consent must use this request and the account just authenticated, not an
 	// account provided in the consent URL or a later parallel sign-in.
-	raw, err := json.Marshal(proof)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, err)
-		return
+	if err := o.flows.saveProof(ctx, r.Session().ID(), proof); err != nil {
+		o.metrics.callbackErr(ctx, err, "save_proof")
+		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
-	cookie.Values[requestKeyCookie] = requestKey
-	cookie.Values[loginProofCookie] = string(raw)
-	if err := cookie.Save(r, w); err != nil {
-		o.metrics.callbackErr(ctx, err, "save_cookie")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-		return
-	}
-	http.Redirect(w, r, consentPath, http.StatusSeeOther)
 	o.metrics.callbackSuccess()
+	return seeOther(pagePath(consentPath, requestKey))
 }
 
 // issuerFor returns the "iss" this server should identify itself as for an
@@ -679,7 +567,7 @@ func (o *OAuthServer) continueToConsent(
 // (see HandleMCPRegister) gets the MCP issuer, everything else (atproto
 // client-id metadata and JWT-bearer allow-listed clients) gets the atproto
 // one. The two endpoint sets otherwise share this exact same authorize/token
-// pipeline — see HandleCallback and HandleToken.
+// pipeline — see callback and HandleToken.
 func (o *OAuthServer) issuerFor(client fosite.Client) string {
 	if _, ok := client.(*dynamicClient); ok {
 		return o.MCPIssuer()
@@ -770,105 +658,86 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	o.provider.WriteAccessResponse(ctx, w, req, resp)
 }
 
-// HandleConsent serves the pending authorization request's details on GET
-// and processes the user's approval of the requested OAuth scopes on POST.
-// Both retrieve the stored authorization request via the request_key held in
-// the session cookie (the same one set by HandleAuthorize). The POST
-// additionally:
+// consent processes the user's approval of the requested OAuth scopes, sent
+// by the consent page's form for the request its request field names. It:
 //  1. Grants all requested scopes
-//  2. Creates and writes the OAuth authorization response, redirecting the
-//     user agent back to the client application with an authorization code.
-func (o *OAuthServer) HandleConsent(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, POST")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-
-	session, err := o.sessionStore.Get(r, sessionName)
+//  2. Creates the OAuth authorization response, redirecting the user agent
+//     back to the client application with an authorization code.
+func (o *OAuthServer) consent(r *web.Request) *web.Response {
+	form, err := r.Bind[requestForm]()
 	if err != nil {
-		o.metrics.callbackErr(ctx, err, "get_cookie")
-		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
-		return
+		return web.Fail(err)
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
-	raw, _ := session.Values[loginProofCookie].(string)
-	var proof loginProof
-	if json.Unmarshal([]byte(raw), &proof) != nil || proof.RequestKey != requestKey ||
-		proof.Subject == "" {
-		httpx.WriteUnauthorized(ctx, w, "complete sign-in before approving access", nil)
-		return
+	requestKey := form.Request
+	requester, stop := o.pageRequest(r, requestKey)
+	if stop != nil {
+		return stop
 	}
-	requester, err := o.storage.GetPARSession(ctx, requestKey)
-	if err != nil || requester.GetSession().GetSubject() != proof.Subject.String() {
-		httpx.WriteInvalidRequest(ctx, w, "login no longer matches the authorization request", nil)
-		return
+	proof, stop := o.consentProof(r, requestKey, requester)
+	if stop != nil {
+		return stop
 	}
-	if proof.Authorizer != "" &&
-		!o.requireGroupAuthorizer(ctx, w, proof.Subject, proof.Authorizer) {
-		return
-	}
-	scopes, ok := o.grantableScopes(
-		ctx, w, proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
-	)
-	if !ok {
-		return
-	}
-	if r.Method == http.MethodGet {
-		c, _ := requester.GetClient().(clientDisplay)
-		described, spaceTypes := scope.Describe(scopes)
-		httpx.WriteJSON(ctx, w, http.StatusOK, map[string]any{
-			"scopes":     scopes,
-			"described":  described,
-			"spaceTypes": spaceTypes,
-			"clientId":   requester.GetClient().GetID(),
-			"clientName": c.displayName(),
-			"clientUri":  c.displayURI(),
-			"logoUri":    c.logoURI(),
-			"tosUri":     c.tosURI(),
-			"policyUri":  c.policyURI(),
-		})
-
-		return
-	}
-	o.finishAuthorize(
-		ctx, w, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+	return o.finishAuthorize(
+		r, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
 	)
 }
 
-// finishAuthorize grants the requester's requested scopes and writes the
+// consentProof returns who signed in for requestKey in this browser, if they
+// still may approve it. A non-nil response means stop.
+func (o *OAuthServer) consentProof(
+	r *web.Request, requestKey string, requester fosite.AuthorizeRequester,
+) (loginProof, *web.Response) {
+	ctx := r.Context()
+	proof, ok := o.flows.proof(ctx, requestKey, r.Session().ID())
+	if !ok || proof.Subject == "" {
+		return loginProof{}, web.Abortf(
+			http.StatusUnauthorized,
+			"complete sign-in before approving access",
+		)
+	}
+	if requester.GetSession().GetSubject() != proof.Subject.String() {
+		return loginProof{}, web.Abortf(
+			http.StatusBadRequest, "login no longer matches the authorization request",
+		)
+	}
+	if proof.Authorizer != "" {
+		if stop := o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer); stop != nil {
+			return loginProof{}, stop
+		}
+	}
+	return proof, nil
+}
+
+// finishAuthorize grants the requester's requested scopes and returns the
 // fosite authorize response, redirecting the user agent back to the client
 // application with an authorization code. It deletes the underlying PAR
 // session, since the authorization request is now complete. issuer is the
 // "iss" parameter added to the response (RFC 9207): the atproto endpoints
 // pass o.issuer, the MCP endpoints o.MCPIssuer().
 func (o *OAuthServer) finishAuthorize(
-	ctx context.Context,
-	w http.ResponseWriter,
+	r *web.Request,
 	requestKey string,
 	requester fosite.AuthorizeRequester,
 	authorizer syntax.DID,
 	issuer string,
-) {
-	scopes, ok := o.grantableScopes(
-		ctx, w, syntax.DID(requester.GetSession().GetSubject()), authorizer,
+) *web.Response {
+	ctx := r.Context()
+	scopes, stop := o.grantableScopes(
+		ctx, syntax.DID(requester.GetSession().GetSubject()), authorizer,
 		requester.GetRequestedScopes(),
 	)
-	if !ok {
-		return
+	if stop != nil {
+		return stop
 	}
 	if err := o.storage.DeletePARSession(ctx, requestKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "delete_request")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to delete request: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to delete request: %w", err)
 	}
 
 	did, err := syntax.ParseDID(requester.GetSession().GetSubject())
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, "parse_did")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to parse stored subject: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to parse stored subject: %w", err)
 	}
 
 	for _, scope := range scopes {
@@ -883,12 +752,12 @@ func (o *OAuthServer) finishAuthorize(
 	})
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, fositeErrReason(err))
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to create response: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to create response: %w", err)
 	}
 	resp.AddParameter("iss", issuer)
-	o.provider.WriteAuthorizeResponse(ctx, w, requester, resp)
 	o.metrics.callbackSuccess()
+	loc, res := authorizeRedirect(requester, resp)
+	return leave(r, loc, res)
 }
 
 func logError(ctx context.Context, err error) {
@@ -921,11 +790,10 @@ func (o *OAuthServer) CanHandle(r *http.Request) bool {
 func (o *OAuthServer) Validate(
 	w http.ResponseWriter,
 	r *http.Request,
-	scopes ...string,
 ) (*authn.CredentialInfo, bool) {
 	ctx := r.Context()
 	token := tokenFromRequest(r)
-	credInfo, ok, err := o.ValidateRaw(ctx, token, scopes...)
+	credInfo, ok, err := o.ValidateRaw(ctx, token)
 	if err != nil || !ok {
 		// TODO: we should delegate the response to o.provider.WriteIntrospectionError(ctx, err)
 		// Unfortunately that was returning a 200 http response, so we write our own error here.
@@ -984,14 +852,12 @@ func tokenFromRequest(r *http.Request) string {
 func (o *OAuthServer) ValidateRaw(
 	ctx context.Context,
 	token string,
-	scopes ...string,
 ) (*authn.CredentialInfo, bool, error) {
 	_, ar, err := o.provider.IntrospectToken(
 		ctx,
 		token,
 		fosite.AccessToken,
 		newSession(),
-		scopes...,
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("invalid or expired token: %w", err)
@@ -1075,96 +941,71 @@ func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) 
 	httpx.WriteJSON(ctx, w, http.StatusOK, output)
 }
 
-func (o *OAuthServer) HandleOpensocial(w http.ResponseWriter, r *http.Request) {
+// groupOf returns the group a group sign-in request is for.
+func groupOf(requester fosite.AuthorizeRequester) syntax.DID {
+	return syntax.DID(requester.GetSession().GetSubject())
+}
+
+// opensocial takes the member signing in for a group from the opensocial
+// page, and sends them to sign in at their PDS.
+func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	ctx := r.Context()
-	session, err := o.sessionStore.Get(r, sessionName)
+	browser := r.Session().ID()
+	form, err := r.Bind[handleForm]()
 	if err != nil {
-		o.metrics.callbackErr(ctx, err, "get_cookie")
-		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
-		return
+		return web.Fail(err)
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
-	requester, err := o.storage.GetPARSession(ctx, requestKey)
-	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "unknown or expired authorization request", nil)
-		return
+	requestKey := form.Request
+	requester, stop := o.pageRequest(r, requestKey)
+	if stop != nil {
+		return stop
 	}
-	orgDID := syntax.DID(requester.GetSession().GetSubject())
-	if r.Method == http.MethodGet {
-		profile, err := o.groups.About(ctx, orgDID)
-		if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get profile: %w", err))
-			return
-		}
-
-		c, _ := requester.GetClient().(clientDisplay)
-		hint := loadSignInHint(session)
-		httpx.WriteJSON(ctx, w, http.StatusOK, map[string]any{
-			"orgProfile":  profile,
-			"clientName":  c.displayName(),
-			"clientUri":   c.displayURI(),
-			"logoUri":     c.logoURI(),
-			"member":      hint.Display,
-			"memberFixed": hint.Fixed,
-		})
-
-		return
-	}
+	orgDID := groupOf(requester)
 	// The client named the member signing in: that's who signs in.
-	memberID := loadSignInHint(session).DID
+	memberID := o.flows.hint(ctx, requestKey, browser).DID
 	if memberID == "" {
-		memberID, err = o.resolveLoginHint(ctx, r.FormValue("handle"))
+		// The page leaves the field optional in the browser so an empty
+		// submit lands here and gets a message beside the field, rather than
+		// the Error page requireGroupAuthorizer would show.
+		if strings.TrimSpace(form.Handle) == "" {
+			return web.Invalid("handle", "Enter your handle.")
+		}
+		memberID, err = o.resolveLoginHint(ctx, form.Handle)
 		if err != nil {
-			httpx.WriteInvalidRequest(ctx, w, "failed to resolve handle", err)
-			return
+			return web.Invalid("handle", msgHandleNotFound)
 		}
 	}
-	if !o.requireGroupAuthorizer(ctx, w, orgDID, memberID) {
-		return
+	if stop := o.requireGroupAuthorizer(ctx, orgDID, memberID); stop != nil {
+		return stop
 	}
 	redirectURL, state, providerStateKey, err := o.loginRouter.Authorize(ctx, memberID)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get authorize url: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to get authorize url: %w", err)
 	}
-	if err := saveLoginHop(session, state, loginHop{
+	if err := o.flows.saveHop(ctx, state, browser, loginHop{
 		RequestKey:       requestKey,
 		Subject:          orgDID,
 		GroupAuthorizer:  memberID,
 		ProviderStateKey: providerStateKey,
 	}); err != nil {
-		httpx.WriteServerError(ctx, w, err)
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
-	if err := session.Save(r, w); err != nil {
-		o.metrics.callbackErr(ctx, err, "save_cookie")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-		return
-	}
-
-	http.Redirect(w, r, redirectURL, http.StatusSeeOther)
+	return inertia.Location(redirectURL)
 }
 
 func (o *OAuthServer) requireGroupAuthorizer(
 	ctx context.Context,
-	w http.ResponseWriter,
 	group, authorizer syntax.DID,
-) bool {
+) *web.Response {
 	if authorizer == "" {
-		httpx.WriteUnauthorized(ctx, w, "sign in with an admin account", nil)
-		return false
-	}
-	if o.groups == nil {
-		httpx.WriteUnauthorized(ctx, w, "not a group", nil)
-		return false
+		return web.Abortf(http.StatusUnauthorized, "sign in with an admin account")
 	}
 	member, err := o.groups.IsMember(ctx, group, authorizer)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check membership: %w", err))
-		return false
+		return web.Abortf(http.StatusInternalServerError, "failed to check membership: %w", err)
 	}
 	if !member {
-		httpx.WriteUnauthorized(ctx, w, "not a member of this group", nil)
+		return web.Abortf(http.StatusUnauthorized, "not a member of this group")
 	}
-	return member
+	return nil
 }

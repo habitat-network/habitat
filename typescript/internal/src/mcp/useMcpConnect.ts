@@ -3,7 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { toast } from "../components/ui/toast";
 
 // The type of the message pear's MCP OAuth callback page posts to the window
-// that opened it (pearserver.mcpOAuthCallbackMessageType in Go).
+// that opened it (mcpOAuthCallbackMessageType in internal/pear/handlers/mcp).
 const OAUTH_CALLBACK_MESSAGE_TYPE = "habitat-mcp-oauth";
 
 // useMcpConnect connects the member to an oauth MCP server: it opens the

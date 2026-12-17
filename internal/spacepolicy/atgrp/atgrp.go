@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -47,6 +48,10 @@ func New(roles Roles) Policy { return Policy{roles: roles} }
 
 // Type implements [spacepolicy.Policy].
 func (Policy) Type() syntax.NSID { return Type }
+
+// WithTx implements [spacepolicy.Policy]. The policy's grants come from the
+// policy object alone; who holds each role is resolved elsewhere.
+func (p Policy) WithTx(*gorm.DB) spacepolicy.Policy { return p }
 
 // Parse implements [spacepolicy.Policy], validating the org.atgrp.policy
 // lexicon's limits: grants is required, has at most 100 entries and one per
@@ -151,17 +156,35 @@ func (c Config) grants(held []RoleID, action spacepolicy.Action) bool {
 	return false
 }
 
-// Readers implements [spacepolicy.Config]: anyone under publicRead, and the
-// holders of each role granted read.
-func (c Config) Readers(
-	context.Context,
-	habitat_syntax.SpaceURI,
-) (spacepolicy.Audience, error) {
-	audience := spacepolicy.Audience{Public: c.Lexicon.PublicRead}
+// Grants implements [spacepolicy.Config]: each role granted read or write
+// access, as a role of the group that is the space's authority, and anyone
+// under publicRead.
+func (c Config) Grants(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+) ([]spacepolicy.Grant, error) {
+	var grants []spacepolicy.Grant
 	for _, grant := range c.Lexicon.Grants {
+		var access []habitat_syntax.Access
 		if grant.Read {
-			audience.Roles = append(audience.Roles, grant.Role)
+			access = append(access, habitat_syntax.AccessRead)
 		}
+		if grant.Write {
+			access = append(access, habitat_syntax.WriteAccess...)
+		}
+		if len(access) == 0 {
+			continue
+		}
+		grants = append(grants, spacepolicy.Grant{
+			Subject: spacepolicy.RoleSubject{Group: space.SpaceAuthority(), Role: grant.Role},
+			Access:  access,
+		})
 	}
-	return audience, nil
+	if c.Lexicon.PublicRead {
+		grants = append(grants, spacepolicy.Grant{
+			Subject: spacepolicy.PublicSubject{},
+			Access:  []habitat_syntax.Access{habitat_syntax.AccessRead},
+		})
+	}
+	return grants, nil
 }

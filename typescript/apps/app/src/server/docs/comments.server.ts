@@ -21,6 +21,7 @@ import { query } from "@/server/effect/services";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
 import { DOCS_SPACE_TYPE, RELATION_SPACE_POLICY } from "./docs.server";
+import { type Access, holds, MANAGE, READ, WRITE } from "./access";
 
 // memberRecords is the member's own repo: their comments and replies.
 const memberRecords = (did: DidString) =>
@@ -76,47 +77,43 @@ function parseSpaceRef(uri: string): SpaceRef | undefined {
   }
 }
 
-// SpaceRole is the vocabulary network.habitat.relationship uses for the
-// roles a spaceRelation can grant or draw from.
-type SpaceRole = "reader" | "writer" | "manager";
-
 // SPACE_RELATIONS is the inheritance a doc and its comments space are
-// wired together with. Each entry reads "everyone holding subjectRole on
-// the subject space holds relation on the target space", and `reversed`
+// wired together with. Each entry reads "everyone holding subjectAccess on
+// the subject space is granted access on the target space", and `reversed`
 // says which of the two spaces is the subject: false is doc → comments,
 // true is comments → doc. A spaceRelation is a live userset, not a
-// snapshot of who held the role when it was written, so none of this
+// snapshot of who held the access when it was written, so none of this
 // needs re-syncing as people are added and removed.
 //
 // The first two make sharing the doc share its comments: its readers can
 // read them, its writers can write them, and revoking doc access revokes
 // comment access with it.
 //
-// The third is what a commenter *is* — someone granted writer on the
+// The third is what a commenter *is* — someone granted WRITE on the
 // comments space directly, who thereby reads the doc without a second
 // grant on the doc space to keep in sync (see shareDoc). It runs the
 // other way round, which is why the subject/target can't be implied.
 //
 // The fourth lets any doc editor add commenters: setUserRelation requires
-// manager on the space being granted on, and without this only the
+// manage:update on the space being granted on, and without this only the
 // comments space's creator (the doc owner) would hold that — even though
 // the same editor can already add editors and viewers to the doc itself.
 const SPACE_RELATIONS: {
-  subjectRole: SpaceRole;
-  relation: SpaceRole;
+  subjectAccess: Access;
+  access: Access[];
   reversed?: boolean;
 }[] = [
-  { subjectRole: "reader", relation: "reader" },
-  { subjectRole: "writer", relation: "writer" },
-  { subjectRole: "writer", relation: "reader", reversed: true },
-  { subjectRole: "manager", relation: "manager" },
+  { subjectAccess: holds.read, access: READ },
+  { subjectAccess: holds.write, access: WRITE },
+  { subjectAccess: holds.write, access: READ, reversed: true },
+  { subjectAccess: holds.manage, access: MANAGE },
 ];
 
 // ensureCommentsSpace creates a doc's comments space and its inheritance
 // from the doc space, and is safe to call repeatedly: creating a space that
 // already exists fails with SpaceAlreadyExists, and re-setting a relation
 // that already exists is a no-op write (setSpaceRelation is an upsert on
-// the same subject/role pair). Those expected outcomes are swallowed,
+// the same subject and subject access). Those expected outcomes are swallowed,
 // because every caller's real question is "is the space there now", not
 // "did this call create it". Anything else is logged: it doesn't stop the
 // caller (the putRecord/listRecords that follows is the real gate) but it
@@ -125,7 +122,7 @@ const SPACE_RELATIONS: {
 //
 // Both calls are made as the *doc owner*, not as the signed-in member.
 // createSpace anchors the space on the caller's own DID, and
-// setSpaceRelation requires manager on the comments space, which only its
+// setSpaceRelation requires manage:update on the comments space, which only its
 // owner has — so a non-owner being the first to comment on a doc shared
 // with them would otherwise fail both steps and leave them unable to
 // comment at all. A group's doc is owned by the group, so its comments space
@@ -162,21 +159,21 @@ export const ensureCommentsSpace = Effect.fn("ensureCommentsSpace")(function* (
   // read/write that follows is still the real gate.
   yield* Effect.forEach(
     SPACE_RELATIONS,
-    ({ subjectRole, relation, reversed }) => {
+    ({ subjectAccess, access, reversed }) => {
       const [subject, space] = reversed
         ? [spaceUri, doc.toString()]
         : [doc.toString(), spaceUri];
       return group
         .call(network.habitat.relationship.setSpaceRelation.main, {
-          body: { subject, subjectRole, relation, space },
+          body: { subject, subjectAccess, access, space },
         })
         .pipe(
           Effect.catch((error) =>
             Effect.logError("setting comments space relation failed", {
               subject,
-              subjectRole,
+              subjectAccess,
               space,
-              relation,
+              access,
               error,
             }),
           ),

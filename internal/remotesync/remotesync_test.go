@@ -31,6 +31,7 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	"github.com/habitat-network/habitat/internal/star"
@@ -307,18 +308,6 @@ func (k ownerKeys) PrivateKeyForDID(
 	return k.key, nil
 }
 
-// woken reports whether wake, taken from the store's event log before a sync,
-// was closed by it: the store wakes subscribe streams when it stores a
-// remote sync's records.
-func woken(wake <-chan struct{}) bool {
-	select {
-	case <-wake:
-		return true
-	default:
-		return false
-	}
-}
-
 type testEnv struct {
 	queue  *jobs.Queue
 	store  *spaces.Store
@@ -350,9 +339,11 @@ func setupSyncerWith(
 	require.NoError(t, jobs.Migrate(t.Context(), db))
 	queue, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
 	require.NoError(t, err)
+	events := spaceevents.New(queue)
+	NewQueue(queue).Listen(events)
 	store := spaces_testutil.NewTestStore(t,
 		spaces_testutil.WithDB(db),
-		spaces_testutil.WithRemoteSyncs(NewQueue(queue)),
+		spaces_testutil.WithEvents(events),
 	)
 	space, err := store.CreateSpace(
 		t.Context(),
@@ -408,7 +399,7 @@ func (e *testEnv) notifyWrite(t *testing.T) {
 // "<rkey> <op> <text>".
 func (e *testEnv) commits(t *testing.T) []string {
 	t.Helper()
-	_, err := e.store.SequenceEvents(t.Context())
+	_, err := e.store.SequencePending(t.Context())
 	require.NoError(t, err)
 	events, err := e.store.ListEvents(t.Context(), spaces.EventFilter{
 		Repos: []syntax.DID{member},
@@ -438,18 +429,14 @@ func TestSyncerFetchesExternalWriterRecords(t *testing.T) {
 	require.True(t, remote.Behind())
 
 	// The first fetch reads the whole oplog, across pages.
-	wake := env.store.Events().Wait()
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
 	require.Equal(t, []string{"a create one", "b create two", "c create three"}, env.commits(t))
-	require.True(t, woken(wake))
 	remote, err = env.store.GetRemoteRepo(ctx, env.space, member)
 	require.NoError(t, err)
 	require.False(t, remote.Behind())
 
 	// Up to date: nothing is fetched.
-	wake = env.store.Events().Wait()
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
-	require.False(t, woken(wake))
 
 	// Later writes are fetched from where the last fetch ended.
 	env.pds.put("a", "one, edited")
@@ -569,9 +556,7 @@ func TestSyncerIgnoresLocalWriters(t *testing.T) {
 	_, _, err := env.store.PutRecord(t.Context(), env.space, member, noteNSID, "a",
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "local"}))
 	require.NoError(t, err)
-	wake := env.store.Events().Wait()
 	require.NoError(t, env.syncer.Sync(t.Context(), env.space, member))
-	require.False(t, woken(wake))
 }
 
 func TestSyncerJobsFollowNotifications(t *testing.T) {
@@ -647,10 +632,8 @@ func TestSyncerDoesNotFollowRedirects(t *testing.T) {
 
 	env.pds.put("a", "one")
 	env.notifyWrite(t)
-	wake := env.store.Events().Wait()
 	require.Error(t, env.syncer.Sync(t.Context(), env.space, member))
 	require.Zero(t, redirected.Load())
-	require.False(t, woken(wake))
 }
 
 // With the client pear gives it by default, the Syncer does not call a PDS
@@ -670,11 +653,9 @@ func TestSyncerPublicClientRefusesPrivateAddress(t *testing.T) {
 
 	env.pds.put("a", "one")
 	env.notifyWrite(t)
-	wake := env.store.Events().Wait()
 	require.ErrorIs(t,
 		env.syncer.Sync(t.Context(), env.space, member), httpx.ErrNonPublicAddress)
 	require.Zero(t, requests.Load())
-	require.False(t, woken(wake))
 }
 
 // A full oplog, as pear serves: every op is listed, the ones whose version

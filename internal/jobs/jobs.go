@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver"
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
@@ -52,16 +53,14 @@ const defaultMaxWorkers = 50
 type Queue struct {
 	client  *river.Client[*sql.Tx]
 	workers *river.Workers
-	// workerCount is how many workers are registered: River can't start a
-	// client with none, so Run then has nothing to do.
-	workerCount int
 }
 
 type config struct {
 	pollInterval   time.Duration
-	logger         *slog.Logger
+	listenPool     *pgxpool.Pool
 	tracerProvider trace.TracerProvider
 	meterProvider  metric.MeterProvider
+	periodicJobs   []*river.PeriodicJob
 }
 
 // Option configures a [Queue].
@@ -73,20 +72,24 @@ type Option func(*config)
 // itself depends on q, such as a store that inserts its jobs.
 func AddWorker[T river.JobArgs](q *Queue, w river.Worker[T]) {
 	river.AddWorker(q.workers, w)
-	q.workerCount++
 }
 
-// WithPollInterval sets how often the queue looks for new jobs. Neither
-// driver pear uses gets Postgres LISTEN, so this bounds how long an inserted
-// job waits to start.
+// WithPollInterval sets how often the queue looks for new jobs. It bounds
+// how long a job inserted in a transaction waits to start where nothing
+// announces it: on SQLite, and on Postgres without [WithListenPool].
 func WithPollInterval(d time.Duration) Option {
 	return func(c *config) { c.pollInterval = d }
 }
 
-// WithLogger sets the logger River reports to. The default is slog.Default
-// at the time [New] is called.
-func WithLogger(l *slog.Logger) Option {
-	return func(c *config) { c.logger = l }
+// WithListenPool gives the queue, on Postgres, connections to LISTEN on, as
+// db.ListenPool returns, so a job starts as soon as its insert commits, on
+// whichever pear instance has a free worker, rather than at the next poll.
+// River announces at most one insert per queue every 100ms (its fetch
+// cooldown), so a job inserted just after another can still wait for the
+// poll.
+// A nil pool is ignored, as is any pool on SQLite.
+func WithListenPool(pool *pgxpool.Pool) Option {
+	return func(c *config) { c.listenPool = pool }
 }
 
 // WithTracerProvider sets where the queue's spans go. The default is
@@ -101,21 +104,58 @@ func WithMeterProvider(mp metric.MeterProvider) Option {
 	return func(c *config) { c.meterProvider = mp }
 }
 
+// WithPeriodicJob has the queue insert the job args returns every interval,
+// starting one interval after the queue starts. Only the queue elected leader
+// among those on the database inserts it, so pear instances sharing a
+// database insert it once between them. Its worker must be registered with
+// [AddWorker] before [Queue.Run].
+func WithPeriodicJob(interval time.Duration, args func() river.JobArgs) Option {
+	return func(c *config) {
+		c.periodicJobs = append(c.periodicJobs, river.NewPeriodicJob(
+			river.PeriodicInterval(interval),
+			func() (river.JobArgs, *river.InsertOpts) { return args(), nil },
+			&river.PeriodicJobOpts{RunOnStart: false},
+		))
+	}
+}
+
+// WithPeriodicJobOnStart is [WithPeriodicJob] for work that must run once
+// every period even when no queue leads for a whole period, as when pear
+// restarts or changes leader more often than that: the leader also inserts
+// the job when it starts leading. Its jobs are unique per period (River's
+// UniqueOpts.ByPeriod, periods aligned to the Unix epoch), so restarts within
+// one period insert it once. It runs at least once in every period in which a
+// queue leads.
+func WithPeriodicJobOnStart(period time.Duration, args func() river.JobArgs) Option {
+	return func(c *config) {
+		c.periodicJobs = append(c.periodicJobs, river.NewPeriodicJob(
+			river.PeriodicInterval(period),
+			func() (river.JobArgs, *river.InsertOpts) {
+				return args(), &river.InsertOpts{
+					UniqueOpts: river.UniqueOpts{ByPeriod: period},
+				}
+			},
+			&river.PeriodicJobOpts{RunOnStart: true},
+		))
+	}
+}
+
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
-	cfg := config{logger: slog.Default()}
+	var cfg config
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	driver, err := newDriver(gdb)
+	driver, err := newDriver(gdb, cfg.listenPool)
 	if err != nil {
 		return nil, err
 	}
 	workers := river.NewWorkers()
 	client, err := river.NewClient(driver, &river.Config{
-		Logger:            cfg.logger,
+		Logger:            slog.Default(),
 		FetchPollInterval: cfg.pollInterval,
 		Workers:           workers,
+		PeriodicJobs:      cfg.periodicJobs,
 		Middleware: []rivertype.Middleware{
 			otelriver.NewMiddleware(&otelriver.MiddlewareConfig{
 				// Links each job's work span to the span that inserted it,
@@ -165,13 +205,8 @@ func (q *Queue) InsertTx(
 }
 
 // Run works jobs until ctx ends, then stops, letting running jobs finish for
-// a few seconds before cancelling them. With no workers registered it only
-// waits for ctx.
+// a few seconds before cancelling them.
 func (q *Queue) Run(ctx context.Context) error {
-	if q.workerCount == 0 {
-		<-ctx.Done()
-		return context.Cause(ctx)
-	}
 	if err := q.client.Start(ctx); err != nil {
 		return fmt.Errorf("start job queue: %w", err)
 	}
@@ -193,7 +228,7 @@ func (q *Queue) Run(ctx context.Context) error {
 // pear is built with. River versions its schema itself, in its own
 // river_migration table, apart from pear's goose migrations.
 func Migrate(ctx context.Context, gdb *gorm.DB) error {
-	driver, err := newDriver(gdb)
+	driver, err := newDriver(gdb, nil)
 	if err != nil {
 		return err
 	}
@@ -217,14 +252,18 @@ func SQLTx(tx *gorm.DB) (*sql.Tx, error) {
 	return sqlTx, nil
 }
 
-// newDriver returns the River driver for gdb's dialect, on gdb's pool.
-func newDriver(gdb *gorm.DB) (riverdriver.Driver[*sql.Tx], error) {
+// newDriver returns the River driver for gdb's dialect, on gdb's pool. On
+// Postgres it listens for inserted jobs on listen, when that isn't nil.
+func newDriver(gdb *gorm.DB, listen *pgxpool.Pool) (riverdriver.Driver[*sql.Tx], error) {
 	sqlDB, err := gdb.DB()
 	if err != nil {
 		return nil, fmt.Errorf("jobs: database handle: %w", err)
 	}
 	switch db.DialectOf(gdb) {
 	case db.Postgres:
+		if listen != nil {
+			return riverdatabasesql.NewWithPgxListener(sqlDB, listen), nil
+		}
 		return riverdatabasesql.New(sqlDB), nil
 	case db.Sqlite:
 		return riversqlite.New(sqlDB), nil

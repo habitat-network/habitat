@@ -38,7 +38,7 @@ func TestEnforcerAdmitsGroupMembersByRole(t *testing.T) {
 
 	registry, err := policies.NewRegistry(policies.Deps{
 		Spaces:      repo,
-		Members:     memberspace.NewStore(db),
+		Members:     memberspace.NewStore(db, nil),
 		MemberHooks: spacepolicy.NoHooks{},
 		Managing:    managedspace.Disabled{},
 		Groups:      store,

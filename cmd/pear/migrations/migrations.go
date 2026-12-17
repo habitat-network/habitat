@@ -9,6 +9,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"github.com/habitat-network/habitat/internal/access"
 	"io/fs"
 
 	"gorm.io/gorm"
@@ -16,7 +17,6 @@ import (
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spaces"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // schemaMigrations holds the SQL migrations Atlas generates from [Models], one
@@ -36,25 +36,11 @@ type PearMigrationContext struct {
 	// Spaces is nil where no spaces store has been built, such as in tests
 	// that only need the schema, so migrations that use it must not run there.
 	Spaces *spaces.Store
-	// Relations returns pear's relationship store scoped to a transaction. It
-	// is nil wherever Spaces is. (A function, since the perms package's tests
-	// build their databases through this package.)
-	Relations func(tx *gorm.DB) Relations
-}
-
-// Relations is the part of pear's relationship store that migrations use.
-type Relations interface {
-	// RevokeSpaceRole removes the spaceRelation granting subject's
-	// subjectRole holders a role on object.
-	RevokeSpaceRole(
-		ctx context.Context,
-		subject habitat_syntax.SpaceURI,
-		subjectRole habitat_syntax.SpaceRole,
-		object habitat_syntax.SpaceURI,
-	) error
-	// UnsafeRevokeAllSpaceRoles removes every grant on space, for a space
-	// being deleted.
-	UnsafeRevokeAllSpaceRoles(ctx context.Context, space habitat_syntax.SpaceURI) error
+	// Access rebuilds the access tables. It is nil wherever Spaces is.
+	Access *access.Projector
+	// LegacyFGA holds the tables OpenFGA kept relationship tuples in before
+	// pear stopped using it (see [OpenLegacyFGA]); nil when there are none.
+	LegacyFGA *gorm.DB
 }
 
 type pearMigrationContextKey struct{}
@@ -78,27 +64,29 @@ func GetPearMigrationContext(ctx context.Context, tx *sql.Tx) (PearMigrationCont
 	if mc.Spaces != nil {
 		scoped.Spaces = mc.Spaces.WithTx(gormTx)
 	}
-	if mc.Relations != nil {
-		relations := mc.Relations(gormTx)
-		scoped.Relations = func(*gorm.DB) Relations { return relations }
+	scoped.Access = mc.Access
+	scoped.LegacyFGA = mc.LegacyFGA
+	if mc.LegacyFGA == mc.DB {
+		scoped.LegacyFGA = gormTx
 	}
 	return scoped, nil
 }
 
 // Run applies all of pear's pending migrations to mc.DB, in version order. Go
 // migrations register themselves with goose.AddMigrationContext and get mc
-// from their context with [GetPearMigrationContext]. River's job tables
-// follow, migrated by River itself to the version pear is built with.
+// from their context with [GetPearMigrationContext]. River's job tables come
+// first, migrated by River itself to the version pear is built with: a Go
+// migration that writes records dispatches space events, which insert jobs.
 func Run(ctx context.Context, mc PearMigrationContext) error {
 	sqlMigrations, err := dialectMigrations(db.DialectOf(mc.DB))
 	if err != nil {
 		return fmt.Errorf("load schema migrations: %w", err)
 	}
-	gooseCtx := context.WithValue(ctx, pearMigrationContextKey{}, mc)
-	if err := db.Up(gooseCtx, mc.DB, sqlMigrations); err != nil {
+	if err := jobs.Migrate(ctx, mc.DB); err != nil {
 		return err
 	}
-	return jobs.Migrate(ctx, mc.DB)
+	gooseCtx := context.WithValue(ctx, pearMigrationContextKey{}, mc)
+	return db.Up(gooseCtx, mc.DB, sqlMigrations)
 }
 
 // dialectMigrations returns the schema migrations for dialect.

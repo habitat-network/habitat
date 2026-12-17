@@ -101,7 +101,7 @@ satisfied by `spaces.Store`) and `RoleChecker` (`CheckUserHasSpaceRole`;
 satisfied by the permissions store).
 
 The HTTP handler lives in
-[`internal/pearserver/space_subscribe.go`](../pearserver/space_subscribe.go):
+[`internal/pear/handlers/space/subscribe.go`](../pear/handlers/space/subscribe.go):
 it parses the query, validates the credential, maps it to a `Reader` (turning
 an OAuth token's `scp` claim into a `spacescope.Limit`), calls `Prepare`, and
 hands off to `ServeWebSocket`.

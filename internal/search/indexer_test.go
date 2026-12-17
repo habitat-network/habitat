@@ -8,19 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/habitat-network/habitat/internal/atgrp"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
-	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
-	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
-	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
-
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
-	"github.com/habitat-network/habitat/internal/fgastore"
-	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/access"
+	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/jobs/jobstest"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -38,26 +34,12 @@ type fakeIndex struct {
 	mu      sync.Mutex
 	docs    map[habitat_syntax.SpaceRecordURI]Document
 	cursors map[RepoCursor]bool
-	// puts receives a value after each Put, for tests that index in the
-	// background.
-	puts chan struct{}
 }
 
 func newFakeIndex() *fakeIndex {
 	return &fakeIndex{
 		docs:    map[habitat_syntax.SpaceRecordURI]Document{},
 		cursors: map[RepoCursor]bool{},
-		puts:    make(chan struct{}, 1000),
-	}
-}
-
-// waitForPut blocks until the next Put.
-func (f *fakeIndex) waitForPut(t *testing.T) {
-	t.Helper()
-	select {
-	case <-f.puts:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for the index to be written")
 	}
 }
 
@@ -69,7 +51,6 @@ func (f *fakeIndex) Put(_ context.Context, docs ...Document) error {
 			f.docs[d.URI] = d
 		}
 	}
-	f.puts <- struct{}{}
 	return nil
 }
 
@@ -181,362 +162,419 @@ func (f *fakeIndex) access(t *testing.T, uri habitat_syntax.SpaceRecordURI) Acce
 	return d.Access
 }
 
-// indexerTest is an indexer over a fake index, fed by a spaces store that
-// notifies it, with a perms store over the same data.
-type indexerTest struct {
-	x      *Indexer
-	idx    *fakeIndex
-	store  *spaces.Store
-	perms  perms.Store
-	access AccessSource
-	db     *gorm.DB
+// hookedSource is the spaces store, with a hook that runs once, after the
+// next ListRepoOps read and before the caller sees its page.
+type hookedSource struct {
+	*spaces.Store
+	mu        sync.Mutex
+	lists     int
+	afterList func()
 }
 
-// setupIndexer returns an indexerTest. Nothing is indexed until the test
-// drains or sweeps.
-func setupIndexer(t *testing.T) *indexerTest {
-	t.Helper()
-	gdb := pear_testutil.NewPearDB(t)
-	fga, err := fgastore.NewMemory(t.Context())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fga.Close() })
-	idx := newFakeIndex()
-	x := NewIndexer(idx)
-	store := spaces_testutil.NewTestStore(t,
-		spaces_testutil.WithDB(gdb), spaces_testutil.WithFGA(fga), spaces_testutil.WithNotifier(x))
-	permStore := perms.NewStore(gdb, store, fga, atgrp.NewStore(gdb, store))
-	enforcer := testEnforcer(t, store, gdb, permStore)
-	return &indexerTest{
-		x:      x,
-		idx:    idx,
-		store:  store,
-		perms:  permStore,
-		access: NewAccessSource(permStore, enforcer),
-		db:     gdb,
+func (h *hookedSource) ListRepoOps(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+	after spaces.OpCursor,
+	limit int,
+) (spaces.OpsPage, error) {
+	page, err := h.Store.ListRepoOps(ctx, space, repo, after, limit)
+	h.mu.Lock()
+	h.lists++
+	hook := h.afterList
+	h.afterList = nil
+	h.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return page, err
+}
+
+func (h *hookedSource) listCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lists
+}
+
+// fakeAudience is an in-memory [AudienceSource], with a hook that runs once,
+// after the next Audience read and before the caller sees it.
+type fakeAudience struct {
+	mu         sync.Mutex
+	audiences  map[habitat_syntax.SpaceURI]access.Audience
+	downstream map[habitat_syntax.SpaceURI][]habitat_syntax.SpaceURI
+	// moves, when set, is called on every read and returns the audience to
+	// switch to, to model one that keeps changing.
+	moves     func(space habitat_syntax.SpaceURI) (access.Audience, bool)
+	afterRead func()
+}
+
+func newFakeAudience() *fakeAudience {
+	return &fakeAudience{
+		audiences:  map[habitat_syntax.SpaceURI]access.Audience{},
+		downstream: map[habitat_syntax.SpaceURI][]habitat_syntax.SpaceURI{},
 	}
 }
 
-// testEnforcer returns the enforcer for store's spaces, with relationspace
-// roles from permStore.
-func testEnforcer(
-	t *testing.T,
-	store *spaces.Store,
-	gdb *gorm.DB,
-	permStore perms.Store,
-) *spacepolicy.Enforcer {
-	t.Helper()
-	_, enforcer, err := policies.NewHosted(
-		store, memberspace.NewStore(gdb), permStore, managedspace.Disabled{},
-		atgrp.NewStore(gdb, store), "did:plc:host")
-	require.NoError(t, err)
-	return enforcer
+func (f *fakeAudience) set(space habitat_syntax.SpaceURI, a access.Audience) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.audiences[space] = a
 }
 
-// groupSpace creates a testOrg space with an org.atgrp policy, which, as when
-// a group creates one, is set after the space exists.
-func groupSpace(
-	t *testing.T, store *spaces.Store, skey habitat_syntax.SpaceKey, policy spaces.Policy,
-) habitat_syntax.SpaceURI {
+func (f *fakeAudience) Audience(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+) (access.Audience, error) {
+	f.mu.Lock()
+	got := f.audiences[space]
+	if f.moves != nil {
+		if next, ok := f.moves(space); ok {
+			f.audiences[space] = next
+		}
+	}
+	hook := f.afterRead
+	f.afterRead = nil
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return got, nil
+}
+
+func (f *fakeAudience) Downstream(
+	_ context.Context,
+	space habitat_syntax.SpaceURI,
+) ([]habitat_syntax.SpaceURI, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.downstream[space], nil
+}
+
+// indexerTest is an indexer over a fake index and a fake audience, reading
+// records from a spaces store whose events queue its jobs, as pear runs it.
+type indexerTest struct {
+	t        *testing.T
+	queue    *jobs.Queue
+	events   *spaceevents.Dispatcher
+	x        *Indexer
+	idx      *fakeIndex
+	store    *spaces.Store
+	source   *hookedSource
+	audience *fakeAudience
+	db       *gorm.DB
+}
+
+func setupIndexer(t *testing.T) *indexerTest {
 	t.Helper()
-	uri, err := store.CreateSpace(
-		t.Context(), testOrg, testType, skey, spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
+	gdb := pear_testutil.NewPearDB(t)
+	queue, err := jobs.New(gdb, jobs.WithPollInterval(100*time.Millisecond))
 	require.NoError(t, err)
-	require.NoError(t, spaces.SetGroupSpacePolicy(t.Context(), store, uri, policy))
+	events := spaceevents.New(queue)
+	store := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithDB(gdb), spaces_testutil.WithEvents(events))
+	idx := newFakeIndex()
+	source := &hookedSource{Store: store}
+	audience := newFakeAudience()
+	x := NewIndexer(idx, source, audience)
+	NewQueue(queue).Listen(events)
+	AddWorkers(queue, x)
+	jobstest.Run(t, queue)
+	return &indexerTest{
+		t: t, queue: queue, events: events, x: x, idx: idx, store: store,
+		source: source, audience: audience, db: gdb,
+	}
+}
+
+// drain runs every job: the dispatch jobs of the store's events, and the
+// search jobs they insert.
+func (it *indexerTest) drain() { jobstest.Drain(it.t, it.queue) }
+
+func (it *indexerTest) space(skey habitat_syntax.SpaceKey) habitat_syntax.SpaceURI {
+	it.t.Helper()
+	uri, err := it.store.CreateSpace(it.t.Context(), testOrg, testType, skey,
+		spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(it.t, err)
 	return uri
 }
 
-func (it *indexerTest) drain(ctx context.Context) {
-	it.x.drain(ctx, it.store, it.access)
-}
-
-func put(t *testing.T, store *spaces.Store, space habitat_syntax.SpaceURI, rkey, text string) {
+func put(
+	t *testing.T,
+	store *spaces.Store,
+	space habitat_syntax.SpaceURI,
+	rkey, text string,
+) syntax.TID {
 	t.Helper()
 	_, _, err := store.PutRecord(t.Context(), space, testRepo, testColl, syntax.RecordKey(rkey),
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": text}))
 	require.NoError(t, err)
+	return head(t, store, space)
 }
 
 func recordURI(space habitat_syntax.SpaceURI, rkey string) habitat_syntax.SpaceRecordURI {
 	return habitat_syntax.ConstructSpaceRecordURI(space, testRepo, testColl, syntax.RecordKey(rkey))
 }
 
-func TestIndexerFollowsWritesAndDeletes(t *testing.T) {
-	it := setupIndexer(t)
-	ctx := t.Context()
-	space, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"a",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
+func head(t *testing.T, store *spaces.Store, space habitat_syntax.SpaceURI) syntax.TID {
+	t.Helper()
+	heads, err := store.ListRepoHeads(t.Context())
 	require.NoError(t, err)
-
-	put(t, it.store, space, "k1", "first draft")
-	put(t, it.store, space, "k2", "second note")
-	it.drain(ctx)
-	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
-		recordURI(space, "k1"): "first draft",
-		recordURI(space, "k2"): "second note",
-	}, it.idx.texts())
-
-	put(t, it.store, space, "k1", "final draft")
-	require.NoError(t, it.store.DeleteRecord(ctx, space, testRepo, testColl, "k2"))
-	it.drain(ctx)
-	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
-		recordURI(space, "k1"): "final draft",
-	}, it.idx.texts())
-
-	require.NoError(t, it.store.DeleteSpace(ctx, space))
-	it.drain(ctx)
-	require.Empty(t, it.idx.texts())
-	cursors, err := it.idx.Cursors(ctx)
-	require.NoError(t, err)
-	require.Empty(t, cursors)
-}
-
-func TestIndexerSkipsRecordsWithoutText(t *testing.T) {
-	it := setupIndexer(t)
-	ctx := t.Context()
-	space, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"a",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-
-	put(t, it.store, space, "k1", "has text")
-	put(t, it.store, space, "k2", "later cleared")
-	put(t, it.store, space, "k3", "")
-	it.drain(ctx)
-	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
-		recordURI(space, "k1"): "has text",
-		recordURI(space, "k2"): "later cleared",
-	}, it.idx.texts())
-
-	// A record that loses its text leaves the index.
-	put(t, it.store, space, "k2", "")
-	it.drain(ctx)
-	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
-		recordURI(space, "k1"): "has text",
-	}, it.idx.texts())
-}
-
-func TestIndexerPagesThroughRepo(t *testing.T) {
-	it := setupIndexer(t)
-	ctx := t.Context()
-	space, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"a",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-
-	writes := make([]spaces.Write, opsPageSize+5)
-	for i := range writes {
-		writes[i] = spaces.Write{
-			Action:     spaces.WriteCreate,
-			Collection: testColl,
-			Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "note"}),
+	for _, h := range heads {
+		if h.Space == space && h.Repo == testRepo {
+			return h.Rev
 		}
 	}
-	_, err = it.store.ApplyWrites(ctx, space, testRepo, writes)
-	require.NoError(t, err)
-	it.drain(ctx)
-	require.Len(t, it.idx.texts(), len(writes))
+	t.Fatalf("no head for %s", space)
+	return ""
 }
 
-func TestIndexerSkipsReservedCollections(t *testing.T) {
+func TestIndexRepoPutsAndDeletesDocuments(t *testing.T) {
 	it := setupIndexer(t)
-	ctx := t.Context()
-	space, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"a",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-
-	_, _, err = it.store.PutRecord(ctx, space, testRepo, habitat_syntax.AppAccessCollection, "app",
-		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "not searchable"}))
-	require.NoError(t, err)
-	_, err = it.perms.SetUserRelation(ctx, "did:plc:bob", space, habitat_syntax.SpaceRoleReader)
-	require.NoError(t, err)
-	put(t, it.store, space, "k1", "searchable")
-	it.drain(ctx)
+	space := it.space("a")
+	put(t, it.store, space, "k1", "hello world")
+	put(t, it.store, space, "k2", "goodbye")
+	it.drain()
 	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
-		recordURI(space, "k1"): "searchable",
+		recordURI(space, "k1"): "hello world",
+		recordURI(space, "k2"): "goodbye",
+	}, it.idx.texts())
+
+	require.NoError(t, it.store.DeleteRecord(t.Context(), space, testRepo, testColl, "k2"))
+	put(t, it.store, space, "k3", "")
+	it.drain()
+	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
+		recordURI(space, "k1"): "hello world",
+	}, it.idx.texts(), "deleted, and a record with no text is not a document")
+}
+
+func TestIndexRepoSkipsReservedCollections(t *testing.T) {
+	it := setupIndexer(t)
+	space := it.space("a")
+	_, _, err := it.store.PutRecord(t.Context(), space, testRepo,
+		habitat_syntax.SpaceRelationCollection, "r",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "not a document"}))
+	require.NoError(t, err)
+	put(t, it.store, space, "k1", "a note")
+	it.drain()
+	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
+		recordURI(space, "k1"): "a note",
 	}, it.idx.texts())
 }
 
-func TestIndexerIndexesAccess(t *testing.T) {
+func TestIndexRepoReturnsEarlyWhenCursorPastRev(t *testing.T) {
 	it := setupIndexer(t)
-	ctx := t.Context()
-	space, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"doc",
-		spaces.Policy{Type: spaces.PolicyRelationSpace},
-	)
-	require.NoError(t, err)
-	team, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"team",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-	put(t, it.store, space, "k1", "plans")
-	it.drain(ctx)
-	doc := recordURI(space, "k1")
-	// The owner reads its own space.
-	require.Equal(t, Access{Principals: Principals{Users: []syntax.DID{testOrg}}},
-		it.idx.access(t, doc))
-
-	t.Run("a userRelation adds a reader", func(t *testing.T) {
-		_, err := it.perms.SetUserRelation(
-			ctx,
-			"did:plc:bob",
-			space,
-			habitat_syntax.SpaceRoleReader,
-		)
-		require.NoError(t, err)
-		it.drain(ctx)
-		require.ElementsMatch(t, []syntax.DID{testOrg, "did:plc:bob"},
-			it.idx.access(t, doc).Users)
-	})
-
-	t.Run("a spaceRelation's users are flattened", func(t *testing.T) {
-		_, err := it.perms.SetSpaceRoleRelation(
-			ctx, team, habitat_syntax.SpaceRoleWriter, space, habitat_syntax.SpaceRoleReader)
-		require.NoError(t, err)
-		it.drain(ctx)
-		// Joining the team gives read access to the space.
-		_, err = it.perms.SetUserRelation(
-			ctx,
-			"did:plc:carol",
-			team,
-			habitat_syntax.SpaceRoleWriter,
-		)
-		require.NoError(t, err)
-		it.drain(ctx)
-		require.ElementsMatch(t, []syntax.DID{testOrg, "did:plc:bob", "did:plc:carol"},
-			it.idx.access(t, doc).Users)
-	})
-
-	t.Run("revoking removes the reader", func(t *testing.T) {
-		require.NoError(t, it.perms.RevokeUser(ctx, "did:plc:bob", space))
-		it.drain(ctx)
-		require.ElementsMatch(t, []syntax.DID{testOrg, "did:plc:carol"},
-			it.idx.access(t, doc).Users)
-	})
-
-	t.Run("an org.atgrp policy adds the group roles it grants read", func(t *testing.T) {
-		groupSpace := groupSpace(t, it.store, "group", spaces.Policy{
-			Type: spaces.PolicyAtgrp,
-			Grants: []spaces.AtgrpGrant{
-				{Role: "staff", Read: true},
-				{Role: "board", Read: true, Write: true},
-				{Role: "guest", Write: true},
-			},
-		})
-		put(t, it.store, groupSpace, "k1", "hello")
-		it.drain(ctx)
-		require.Equal(t, []CommunityRole{
-			{Community: testOrg, Role: "staff"}, {Community: testOrg, Role: "board"},
-		}, it.idx.access(t, recordURI(groupSpace, "k1")).CommunityRoles)
-	})
-
-	t.Run("a public-read org.atgrp space is public", func(t *testing.T) {
-		public := groupSpace(t, it.store, "public", spaces.Policy{
-			Type:       spaces.PolicyAtgrp,
-			PublicRead: true,
-			Grants:     []spaces.AtgrpGrant{{Role: "staff", Read: true}},
-		})
-		put(t, it.store, public, "k1", "hello")
-		it.drain(ctx)
-		require.Equal(t, Access{Public: true}, it.idx.access(t, recordURI(public, "k1")))
-	})
+	space := it.space("a")
+	rev := put(t, it.store, space, "k1", "hello")
+	it.drain()
+	before := it.source.listCount()
+	require.NoError(t, it.x.IndexRepo(t.Context(), space, testRepo, rev))
+	require.Equal(t, before, it.source.listCount(), "no ops were read")
 }
 
-func TestIndexerSweepCatchesUp(t *testing.T) {
+func TestIndexRepoReadsUntilEmptyPage(t *testing.T) {
+	it := setupIndexer(t)
+	space := it.space("a")
+	put(t, it.store, space, "k1", "hello")
+	before := it.source.listCount()
+	require.NoError(t, it.x.IndexRepo(t.Context(), space, testRepo, ""))
+	// One page with the op, short of a full page, and then an empty one.
+	require.Equal(t, before+2, it.source.listCount())
+	require.Contains(t, it.idx.texts(), recordURI(space, "k1"))
+}
+
+// Worker A reads k1's put; before A writes, k1 is deleted and worker B runs to
+// completion. A then writes its stale page, reads on, and ends with k1 gone.
+func TestIndexRepoStalePutThenDelete(t *testing.T) {
 	it := setupIndexer(t)
 	ctx := t.Context()
-	space, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"a",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-	gone, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"gone",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
-	put(t, it.store, space, "k1", "kept")
-	put(t, it.store, gone, "k1", "deleted with its space")
-	it.drain(ctx)
-	require.Len(t, it.idx.texts(), 2)
+	space := it.space("a")
+	putRev := put(t, it.store, space, "k1", "soon deleted")
+	it.source.afterList = func() {
+		require.NoError(t, it.store.DeleteRecord(ctx, space, testRepo, testColl, "k1"))
+		require.NoError(t, it.x.IndexRepo(ctx, space, testRepo, head(t, it.store, space)))
+		require.NotContains(t, it.idx.texts(), recordURI(space, "k1"))
+	}
+	require.NoError(t, it.x.IndexRepo(ctx, space, testRepo, putRev))
+	require.NotContains(t, it.idx.texts(), recordURI(space, "k1"))
+}
 
-	// Changes whose notifications never reach the indexer, as when pear
-	// stopped before indexing them.
-	unnotified := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(it.db))
-	put(t, unnotified, space, "k2", "missed")
-	require.NoError(t, unnotified.DeleteSpace(ctx, gone))
-	it.drain(ctx)
-	require.Len(t, it.idx.texts(), 2)
+// The audience changes after worker A read it, and a refresh runs; A then
+// puts its documents with the old audience, and ends with the new one.
+func TestIndexRepoAudienceChangedDuringWrite(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	space := it.space("a")
+	old := access.Audience{Users: []syntax.DID{"did:plc:old"}}
+	updated := access.Audience{Users: []syntax.DID{"did:plc:new"}}
+	it.audience.set(space, old)
+	put(t, it.store, space, "k1", "hello")
+	it.audience.afterRead = func() {
+		it.audience.set(space, updated)
+		require.NoError(t, it.x.RefreshAccess(ctx, space))
+	}
+	require.NoError(t, it.x.IndexRepo(ctx, space, testRepo, ""))
+	require.Equal(t, Access{Principals: Principals{Users: updated.Users}},
+		it.idx.access(t, recordURI(space, "k1")))
+}
 
-	it.x.sweep(ctx, it.store)
-	it.drain(ctx)
+func TestIndexRepoRevTooFarStartsOver(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	space := it.space("a")
+	put(t, it.store, space, "k1", "hello")
+	// A cursor ahead of the repo, as a space deleted and recreated leaves.
+	ahead := syntax.NewTID(time.Now().Add(time.Hour).UnixMicro(), 0)
+	require.NoError(t, it.idx.SetCursor(ctx,
+		RepoCursor{Space: space, Repo: testRepo, Rev: string(ahead)}))
+	require.NoError(t, it.x.IndexRepo(ctx, space, testRepo, ""))
+	require.Contains(t, it.idx.texts(), recordURI(space, "k1"))
+	cursor, err := it.idx.Cursor(ctx, space, testRepo)
+	require.NoError(t, err)
+	require.True(t, spaces.OpCursor(cursor).Covers(head(t, it.store, space)))
+}
+
+func TestRefreshAccessSpaceAndDownstream(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	a, b, c := it.space("a"), it.space("b"), it.space("c")
+	for _, s := range []habitat_syntax.SpaceURI{a, b, c} {
+		put(t, it.store, s, "k1", "hello")
+	}
+	it.drain()
+	reader := access.Audience{Users: []syntax.DID{"did:plc:reader"}}
+	for _, s := range []habitat_syntax.SpaceURI{a, b, c} {
+		it.audience.set(s, reader)
+	}
+	it.audience.downstream[a] = []habitat_syntax.SpaceURI{b, c}
+	require.NoError(t, it.x.RefreshAccess(ctx, a))
+	for _, s := range []habitat_syntax.SpaceURI{a, b, c} {
+		require.Equal(t, Access{Principals: Principals{Users: reader.Users}},
+			it.idx.access(t, recordURI(s, "k1")), s)
+	}
+}
+
+func TestRefreshAccessRepeatsWhenAudienceMoves(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	space := it.space("a")
+	put(t, it.store, space, "k1", "hello")
+	it.drain()
+
+	// It moves once after the first read: the refresh catches up with it.
+	settled := access.Audience{Users: []syntax.DID{"did:plc:settled"}}
+	it.audience.afterRead = func() { it.audience.set(space, settled) }
+	require.NoError(t, it.x.RefreshAccess(ctx, space))
+	require.Equal(t, Access{Principals: Principals{Users: settled.Users}},
+		it.idx.access(t, recordURI(space, "k1")))
+
+	// It never settles: the refresh gives up, so River retries it.
+	n := 0
+	it.audience.moves = func(habitat_syntax.SpaceURI) (access.Audience, bool) {
+		n++
+		return access.Audience{Users: []syntax.DID{syntax.DID(fmt.Sprintf("did:plc:u%d", n))}}, true
+	}
+	require.Error(t, it.x.RefreshAccess(ctx, space))
+}
+
+func TestRefreshAccessKeepsRolesAsCommunityRoles(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	space := it.space("a")
+	put(t, it.store, space, "k1", "hello")
+	it.drain()
+	it.audience.set(space, access.Audience{
+		Public: true,
+		Users:  []syntax.DID{testOrg},
+		Roles:  []access.RoleRef{{Group: "did:plc:group", Role: "member"}},
+	})
+	require.NoError(t, it.x.RefreshAccess(ctx, space))
+	require.Equal(t, Access{
+		Public: true,
+		Principals: Principals{
+			Users:          []syntax.DID{testOrg},
+			CommunityRoles: []CommunityRole{{Community: "did:plc:group", Role: "member"}},
+		},
+	}, it.idx.access(t, recordURI(space, "k1")))
+}
+
+func TestPurgeSpaceDeletesDocumentsAndCursors(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	space := it.space("a")
+	put(t, it.store, space, "k1", "hello")
+	it.drain()
+	require.NotEmpty(t, it.idx.texts())
+	require.NoError(t, it.store.DeleteSpace(ctx, space))
+	it.drain()
+	require.Empty(t, it.idx.texts())
+	cursor, err := it.idx.Cursor(ctx, space, testRepo)
+	require.NoError(t, err)
+	require.Empty(t, cursor)
+}
+
+// A space deleted and recreated at the same URI: the new space is indexed,
+// and then the old space's purge runs. The new documents stay.
+func TestPurgeSpaceAfterRecreateRestoresNewDocuments(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	space := it.space("a")
+	put(t, it.store, space, "old", "old note")
+	require.NoError(t, it.x.IndexRepo(ctx, space, testRepo, ""))
+	require.NoError(t, it.store.DeleteSpace(ctx, space))
+	require.Equal(t, space, it.space("a"))
+	put(t, it.store, space, "new", "new note")
+	require.NoError(t, it.x.IndexRepo(ctx, space, testRepo, ""))
+	require.NoError(t, it.x.PurgeSpace(ctx, space))
 	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
-		recordURI(space, "k1"): "kept",
-		recordURI(space, "k2"): "missed",
+		recordURI(space, "new"): "new note",
 	}, it.idx.texts())
-
-	// Once caught up, a sweep finds nothing to do.
-	it.x.sweep(ctx, it.store)
-	_, _, pending := it.x.next()
-	require.False(t, pending)
 }
 
-func TestIndexerRunIndexesUntilCancelled(t *testing.T) {
+// The oplog holds every op, so one page can write a record several times.
+// Only its last state is indexed: an earlier version must not be put, and
+// must not delete the document either.
+func TestIndexRepoAppliesARecordsLastOpInAPage(t *testing.T) {
 	it := setupIndexer(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	space, err := it.store.CreateSpace(
-		ctx,
-		testOrg,
-		testType,
-		"a",
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	ctx := t.Context()
+	space := it.space("a")
+	put(t, it.store, space, "k1", "first draft")
+	put(t, it.store, space, "k1", "final draft")
+	put(t, it.store, space, "k2", "written")
+	require.NoError(t, it.store.DeleteRecord(ctx, space, testRepo, testColl, "k2"))
+	put(t, it.store, space, "k2", "written again")
+	put(t, it.store, space, "k3", "short lived")
+	require.NoError(t, it.store.DeleteRecord(ctx, space, testRepo, testColl, "k3"))
+	require.NoError(t, it.x.IndexRepo(ctx, space, testRepo, ""))
+	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
+		recordURI(space, "k1"): "final draft",
+		recordURI(space, "k2"): "written again",
+	}, it.idx.texts())
+}
+
+func TestCatchUpIndexesWhatTheJobsMissed(t *testing.T) {
+	it := setupIndexer(t)
+	ctx := t.Context()
+	space := it.space("a")
+	gone := it.space("gone")
+	put(t, it.store, space, "k1", "hello")
+	put(t, it.store, gone, "k1", "bye")
+	it.drain()
+	// A fresh index, as a reindex builds, and a space deleted meanwhile.
+	fresh := newFakeIndex()
+	require.NoError(
+		t,
+		fresh.Put(ctx, Document{URI: recordURI(gone, "k1"), Space: gone, Text: "bye"}),
 	)
-	require.NoError(t, err)
-	// Written before Run starts, so only the startup sweep finds it.
-	put(t, it.store, space, "k1", "before")
+	require.NoError(t, fresh.SetCursor(ctx, RepoCursor{Space: gone, Repo: testRepo, Rev: "x"}))
+	require.NoError(t, it.store.DeleteSpace(ctx, gone))
+	reader := access.Audience{Users: []syntax.DID{"did:plc:reader"}}
+	it.audience.set(space, reader)
 
-	done := make(chan error, 1)
-	go func() { done <- it.x.Run(ctx, it.store, it.access) }()
-	it.idx.waitForPut(t)
-	require.Len(t, it.idx.texts(), 1)
-
-	put(t, it.store, space, "k2", "after")
-	it.idx.waitForPut(t)
-	require.Len(t, it.idx.texts(), 2)
-
-	cancel()
-	require.ErrorIs(t, <-done, context.Canceled)
+	require.NoError(t, NewIndexer(fresh, it.source, it.audience).CatchUp(ctx))
+	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
+		recordURI(space, "k1"): "hello",
+	}, fresh.texts())
+	require.Equal(t, Access{Principals: Principals{Users: reader.Users}},
+		fresh.access(t, recordURI(space, "k1")))
 }
 
 func TestIndexerIndexesBlobContent(t *testing.T) {
@@ -591,7 +629,7 @@ func TestIndexerIndexesBlobContent(t *testing.T) {
 		upload("application/ld+json", `{"name":"ldword"}`),
 		upload("image/png", "not indexed"),
 	)
-	it.drain(ctx)
+	it.drain()
 	text := it.idx.texts()[recordURI(space, "k1")]
 	require.Contains(t, text, "note")
 	require.Contains(t, text, "plain words")
@@ -616,7 +654,7 @@ func TestIndexerIndexesBlobContent(t *testing.T) {
 			"size":     5,
 		}
 		putBlobs("k2", big, missing)
-		it.drain(ctx)
+		it.drain()
 		require.Equal(t, "note", it.idx.texts()[recordURI(space, "k2")])
 	})
 }
@@ -657,33 +695,4 @@ func TestTextFromPDF(t *testing.T) {
 	require.Contains(t, textFromPDF(t.Context(), []byte(minimalPDF("hello pdf"))), "hello pdf")
 	require.Empty(t, textFromPDF(t.Context(), []byte("%PDF-1.4 garbage")))
 	require.Empty(t, textFromPDF(t.Context(), nil))
-}
-
-// The oplog holds every op, so one page can write a record several times.
-// Only its last state is indexed: an earlier version must not be put, and
-// must not delete the document either.
-func TestIndexerAppliesARecordsLastOpInAPage(t *testing.T) {
-	it := setupIndexer(t)
-	ctx := t.Context()
-	space, err := it.store.CreateSpace(
-		ctx, testOrg, testType, "a", spaces.Policy{Type: spaces.PolicyMemberSpace})
-	require.NoError(t, err)
-
-	put(t, it.store, space, "k1", "first draft")
-	put(t, it.store, space, "k1", "final draft")
-	put(t, it.store, space, "k2", "written")
-	require.NoError(t, it.store.DeleteRecord(ctx, space, testRepo, testColl, "k2"))
-	put(t, it.store, space, "k2", "written again")
-	put(t, it.store, space, "k3", "short lived")
-	require.NoError(t, it.store.DeleteRecord(ctx, space, testRepo, testColl, "k3"))
-	it.drain(ctx)
-	require.Equal(t, map[habitat_syntax.SpaceRecordURI]string{
-		recordURI(space, "k1"): "final draft",
-		recordURI(space, "k2"): "written again",
-	}, it.idx.texts())
-
-	// The cursor covers the head, so the sweep finds nothing to do.
-	stale, _, err := it.x.staleWork(ctx, it.store)
-	require.NoError(t, err)
-	require.Empty(t, stale)
 }

@@ -9,41 +9,37 @@ import (
 	"gorm.io/gorm"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/emaildomain"
-	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/hive"
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
-// Wired as pear wires it (see cmd/pear's setupComponents): the inbox is a real
+// Wired as pear wires it (see services.New in internal/pear/services): the inbox is a real
 // space under the real inbox policy, created in the transaction that mints.
 func TestEmailResolverMintsARealInbox(t *testing.T) {
 	ctx := t.Context()
 	db := pear_testutil.NewPearDB(t)
-	fga, err := fgastore.NewMemory(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fga.Close() })
-	store := spaces_testutil.NewTestStore(
-		t, spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga),
-	)
-	permStore := perms.NewStore(db, store, fga, nil)
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	queries := access.NewQueries(db)
 	registry, _, err := policies.NewHosted(
-		store, memberspace.NewStore(db), permStore, managedspace.Disabled{},
+		store, memberspace.NewStore(db, nil),
+		func(tx *gorm.DB) relationspace.AccessChecker { return queries.WithTx(tx) },
+		managedspace.Disabled{},
 		atgrp.NewStore(db, store), "did:web:host.example",
 	)
 	require.NoError(t, err)
-	lifecycle := spacepolicy.NewLifecycle(db, store, registry, perms.SpaceCleanup(permStore))
+	lifecycle := spacepolicy.NewLifecycle(db, store, registry)
 	h, err := hive.NewHive("example.com", "pear.example.com", db)
 	require.NoError(t, err)
-	emailStore, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	emailStore := emaildomain.NewStore(db)
 	resolver := NewEmailResolver(db, emailStore, h)
 	resolver.Spaces = func(tx *gorm.DB) SpaceCreator { return lifecycle.WithTx(tx) }
 

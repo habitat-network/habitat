@@ -32,15 +32,18 @@ var (
 type fakeLog struct {
 	mu     sync.Mutex
 	events []spaces.Event
+	// sequenced counts the sequencing runs.
+	sequenced int
 }
 
-func (l *fakeLog) SequenceEvents(context.Context) (spaces.EventSeq, error) {
+func (l *fakeLog) SequencePending(context.Context) (spaces.Sequenced, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.sequenced++
 	if len(l.events) == 0 {
-		return 0, nil
+		return spaces.Sequenced{}, nil
 	}
-	return l.events[len(l.events)-1].EventSeq(), nil
+	return spaces.Sequenced{Head: l.events[len(l.events)-1].EventSeq()}, nil
 }
 
 func (l *fakeLog) ListEvents(
@@ -211,8 +214,12 @@ func setupStream(
 	}
 }
 
-func notify(b *spaces.EventLog) {
-	b.Wake()
+// notify numbers the log's events through b, as the event log does after a
+// change, which wakes the streams waiting on it.
+func notify(t *testing.T, b *spaces.EventLog) {
+	t.Helper()
+	_, err := b.Sequence(t.Context())
+	require.NoError(t, err)
 	synctest.Wait()
 }
 
@@ -237,17 +244,17 @@ func TestStreamReplaysThenFollowsAuthorizedSpaces(t *testing.T) {
 
 		log.add(spaceA, "4")
 		log.add(spaceB, "5")
-		notify(broadcaster)
+		notify(t, broadcaster)
 		require.Equal(t, []string{"commit 4 4"}, summary(conn.take()))
 
 		// Losing access stops the flow, and regaining it resumes it.
 		roles.set(spaceA, false)
 		log.add(spaceA, "6")
-		notify(broadcaster)
+		notify(t, broadcaster)
 		require.Empty(t, conn.take())
 		roles.set(spaceA, true)
 		log.add(spaceA, "7")
-		notify(broadcaster)
+		notify(t, broadcaster)
 		require.Equal(t, []string{"commit 7 7"}, summary(conn.take()))
 
 		require.ErrorIs(t, stop(), context.Canceled)
@@ -290,7 +297,7 @@ func TestStreamCursor(t *testing.T) {
 					Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
 				})
 				log.add(spaceA, "3")
-				notify(broadcaster)
+				notify(t, broadcaster)
 				require.Equal(t, tt.want, summary(conn.take()))
 				require.ErrorIs(t, stop(), context.Canceled)
 			})
@@ -298,21 +305,47 @@ func TestStreamCursor(t *testing.T) {
 	}
 }
 
-func TestStreamPollsWithoutWake(t *testing.T) {
+func TestStreamDeliversWithoutPolling(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		log := &fakeLog{}
 		roles := &fakeRoles{readable: map[habitat_syntax.SpaceURI]bool{spaceA: true}}
-		conn, stop := setupStream(t, log, roles, spaces.NewEventLog(log), Subscription{
+		events := spaces.NewEventLog(log)
+		conn, stop := setupStream(t, log, roles, events, Subscription{
 			Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
-		}, WithPollInterval(time.Second))
+		})
 
-		// A write another pear instance made: no wake reaches this one.
+		// The stream has no timer: an event is delivered when the log wakes
+		// it, however long that takes, and not before.
 		log.add(spaceA, "1")
+		time.Sleep(24 * time.Hour)
 		synctest.Wait()
 		require.Empty(t, conn.take())
-		time.Sleep(time.Second)
-		synctest.Wait()
+		notify(t, events)
 		require.Equal(t, []string{"commit 1 1"}, summary(conn.take()))
+		require.ErrorIs(t, stop(), context.Canceled)
+	})
+}
+
+func TestStreamDoesNotSequenceInLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &fakeLog{}
+		roles := &fakeRoles{readable: map[habitat_syntax.SpaceURI]bool{spaceA: true}}
+		events := spaces.NewEventLog(log)
+		conn, stop := setupStream(t, log, roles, events, Subscription{
+			Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}},
+		})
+		for _, rkey := range []syntax.RecordKey{"1", "2", "3"} {
+			log.add(spaceA, rkey)
+			// A wake alone, as one announced by another pear instance is.
+			events.Wake()
+			synctest.Wait()
+		}
+		require.Equal(t,
+			[]string{"commit 1 1", "commit 2 2", "commit 3 3"}, summary(conn.take()))
+		log.mu.Lock()
+		sequenced := log.sequenced
+		log.mu.Unlock()
+		require.Equal(t, 1, sequenced, "a stream numbers events once, as it starts")
 		require.ErrorIs(t, stop(), context.Canceled)
 	})
 }

@@ -28,7 +28,7 @@ func newPublisherFixture(t *testing.T) *publisherFixture {
 	t.Helper()
 	db := pear_testutil.NewPearDB(t)
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	members := memberspace.NewStore(db)
+	members := memberspace.NewStore(db, nil)
 	return &publisherFixture{
 		db: db, spaces: store, members: members,
 		publisher: memberspace.NewPublisher(store, members),

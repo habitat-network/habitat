@@ -6,7 +6,7 @@ import "encoding/json"
 
 // NetworkHabitatRelationshipListRelationsParams represents the input parameters for network.habitat.relationship.listRelations
 type NetworkHabitatRelationshipListRelationsParams struct {
-	Relation    string `json:"relation,omitempty"`
+	Access      string `json:"access,omitempty"`
 	Space       string `json:"space"`
 	SubjectDid  string `json:"subjectDid,omitempty"`
 	SubjectType string `json:"subjectType,omitempty"`
@@ -19,12 +19,12 @@ type NetworkHabitatRelationshipListRelationsOutput struct {
 
 // NetworkHabitatRelationshipListRelationsSpaceRelationView represents a spaceRelationView object
 type NetworkHabitatRelationshipListRelationsSpaceRelationView struct {
-	LexiconTypeID string `json:"$type"`
-	Object        string `json:"object"`
-	Relation      string `json:"relation"`
-	Subject       string `json:"subject"`
-	SubjectRole   string `json:"subjectRole"`
-	Uri           string `json:"uri"`
+	LexiconTypeID string   `json:"$type"`
+	Access        []string `json:"access"`
+	Object        string   `json:"object"`
+	Subject       string   `json:"subject"`
+	SubjectAccess string   `json:"subjectAccess"`
+	Uri           string   `json:"uri"`
 }
 
 // MarshalJSON sets $type to "network.habitat.relationship.listRelations#spaceRelationView" before encoding.
@@ -36,11 +36,11 @@ func (t NetworkHabitatRelationshipListRelationsSpaceRelationView) MarshalJSON() 
 
 // NetworkHabitatRelationshipListRelationsUserRelationView represents a userRelationView object
 type NetworkHabitatRelationshipListRelationsUserRelationView struct {
-	LexiconTypeID string `json:"$type"`
-	Object        string `json:"object"`
-	Relation      string `json:"relation"`
-	Subject       string `json:"subject"`
-	Uri           string `json:"uri"`
+	LexiconTypeID string   `json:"$type"`
+	Access        []string `json:"access"`
+	Object        string   `json:"object"`
+	Subject       string   `json:"subject"`
+	Uri           string   `json:"uri"`
 }
 
 // MarshalJSON sets $type to "network.habitat.relationship.listRelations#userRelationView" before encoding.

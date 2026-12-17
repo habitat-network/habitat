@@ -4,8 +4,8 @@ package habitat
 
 // NetworkHabitatRelationshipResolveSpacesParams represents the input parameters for network.habitat.relationship.resolveSpaces
 type NetworkHabitatRelationshipResolveSpacesParams struct {
-	Relation string `json:"relation,omitempty"`
-	Space    string `json:"space"`
+	Access string `json:"access,omitempty"`
+	Space  string `json:"space"`
 }
 
 // NetworkHabitatRelationshipResolveSpacesOutput represents the output for network.habitat.relationship.resolveSpaces

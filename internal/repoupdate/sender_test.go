@@ -23,6 +23,7 @@ import (
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/repoupdate"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -116,7 +117,8 @@ func newSetup(t *testing.T, status int, hosted bool, opts ...spaces_testutil.Opt
 	}
 	queued := &spaces_testutil.RepoUpdateLog{}
 	store := spaces_testutil.NewTestStore(
-		t, append([]spaces_testutil.Option{spaces_testutil.WithRepoUpdates(queued)}, opts...)...,
+		t,
+		append([]spaces_testutil.Option{spaces_testutil.WithListener(queued.Listen)}, opts...)...,
 	)
 	return &setup{
 		store:  store,
@@ -252,9 +254,11 @@ func TestQueueSendsCommittedWrites(t *testing.T) {
 	})
 	key, err := atcrypto.GeneratePrivateKeyP256()
 	require.NoError(t, err)
+	events := spaceevents.New(q)
+	repoupdate.NewQueue(q).Listen(events)
 	store := spaces_testutil.NewTestStore(t,
 		spaces_testutil.WithDB(db),
-		spaces_testutil.WithRepoUpdates(repoupdate.NewQueue(q)),
+		spaces_testutil.WithEvents(events),
 	)
 	jobs.AddWorker(q, repoupdate.New(store, dir, keyring{group: key}, host.server.Client()))
 

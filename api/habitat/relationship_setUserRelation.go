@@ -4,9 +4,9 @@ package habitat
 
 // NetworkHabitatRelationshipSetUserRelationInput represents the input for network.habitat.relationship.setUserRelation
 type NetworkHabitatRelationshipSetUserRelationInput struct {
-	Relation string `json:"relation"`
-	Space    string `json:"space"`
-	Subject  string `json:"subject"`
+	Access  []string `json:"access"`
+	Space   string   `json:"space"`
+	Subject string   `json:"subject"`
 }
 
 // NetworkHabitatRelationshipSetUserRelationOutput represents the output for network.habitat.relationship.setUserRelation

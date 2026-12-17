@@ -45,13 +45,17 @@ func newFakeConnectedServers() *fakeConnectedServers {
 	}
 }
 
-// connect connects member to orgID's server name at url, sending headers.
+// connect connects member to orgID's server name at url, sending token as a
+// bearer token if it isn't empty, as the credential store's transport does.
 func (f *fakeConnectedServers) connect(
 	member syntax.DID, orgID syntax.DID, name mcpgateway.ServerName, url string,
-	headers map[string]string,
+	token string,
 ) {
 	f.servers[member] = append(f.servers[member], &mcpgateway.Server{OrgID: orgID, Name: name})
-	f.downstream[serverKey{orgID, name}] = &mcpgateway.Downstream{URL: url, Headers: headers}
+	f.downstream[serverKey{orgID, name}] = &mcpgateway.Downstream{
+		URL:    url,
+		Client: &http.Client{Transport: bearerTransport{token: token}},
+	}
 }
 
 func (f *fakeConnectedServers) ListConnectedServers(
@@ -138,11 +142,11 @@ func newConnectedServerTestServer(
 	servers mcpgateway.ConnectedServers,
 ) *httptest.Server {
 	t.Helper()
-	spacesStore, permStore := setupStores(t)
+	spacesStore, queries := setupStores(t)
 	srv := New(
 		fakeTokens{},
 		spacesStore,
-		enforcerFor(t, spacesStore, permStore),
+		enforcerFor(t, spacesStore, queries),
 		servers,
 		nil,
 		newTestDirectory(),
@@ -171,7 +175,7 @@ func TestMCPServerToolsList_MergesConnectedServerTools(t *testing.T) {
 
 	fake := newFakeMCPServer(t)
 	servers := newFakeConnectedServers()
-	servers.connect(caller, testOrg, "cloudflare", fake.URL, nil)
+	servers.connect(caller, testOrg, "cloudflare", fake.URL, "")
 	httpServer := newConnectedServerTestServer(t, servers)
 
 	session, err := connectAs(t, ctx, httpServer.URL, caller.String())
@@ -189,8 +193,8 @@ func TestMCPServerToolsList_SkipsUnreachableConnectedServer(t *testing.T) {
 
 	fake := newFakeMCPServer(t)
 	servers := newFakeConnectedServers()
-	servers.connect(caller, testOrg, "cloudflare", fake.URL, nil)
-	servers.connect(caller, testOrg, "broken", fake.URL, nil)
+	servers.connect(caller, testOrg, "cloudflare", fake.URL, "")
+	servers.connect(caller, testOrg, "broken", fake.URL, "")
 	servers.unreachable["broken"] = errors.New("token refresh failed")
 	httpServer := newConnectedServerTestServer(t, servers)
 
@@ -220,7 +224,7 @@ func TestMCPServerToolsCall_ProxiesToConnectedServer(t *testing.T) {
 
 	fake := newFakeMCPServer(t)
 	servers := newFakeConnectedServers()
-	servers.connect(caller, testOrg, "cloudflare", fake.URL, nil)
+	servers.connect(caller, testOrg, "cloudflare", fake.URL, "")
 	httpServer := newConnectedServerTestServer(t, servers)
 
 	session, err := connectAs(t, ctx, httpServer.URL, caller.String())
@@ -253,8 +257,7 @@ func TestMCPServerTools_OAuthServer(t *testing.T) {
 	protected := newFakeMCPServer(t, "Bearer secret")
 
 	servers := newFakeConnectedServers()
-	servers.connect(caller, testOrg, "linear", protected.URL,
-		map[string]string{"Authorization": "Bearer secret"})
+	servers.connect(caller, testOrg, "linear", protected.URL, "secret")
 	httpServer := newConnectedServerTestServer(t, servers)
 
 	session, err := connectAs(t, ctx, httpServer.URL, caller.String())
@@ -278,12 +281,9 @@ func TestMCPServerTools_ScopedToEndpointOrg(t *testing.T) {
 	ours := newFakeMCPServer(t, "Bearer ours")
 	theirs := newFakeMCPServer(t, "Bearer theirs")
 	servers := newFakeConnectedServers()
-	servers.connect(caller, otherOrg, "github", theirs.URL,
-		map[string]string{"Authorization": "Bearer theirs"})
-	servers.connect(caller, otherOrg, "slack", theirs.URL,
-		map[string]string{"Authorization": "Bearer theirs"})
-	servers.connect(caller, testOrg, "github", ours.URL,
-		map[string]string{"Authorization": "Bearer ours"})
+	servers.connect(caller, otherOrg, "github", theirs.URL, "theirs")
+	servers.connect(caller, otherOrg, "slack", theirs.URL, "theirs")
+	servers.connect(caller, testOrg, "github", ours.URL, "ours")
 	httpServer := newConnectedServerTestServer(t, servers)
 
 	session, err := connectAs(t, ctx, httpServer.URL, caller.String())
@@ -319,7 +319,7 @@ func TestMCPServerToolsCall_PassesThroughArgumentsAndToolErrors(t *testing.T) {
 
 	fake := newFakeMCPServer(t)
 	servers := newFakeConnectedServers()
-	servers.connect(caller, testOrg, "cloudflare", fake.URL, nil)
+	servers.connect(caller, testOrg, "cloudflare", fake.URL, "")
 	httpServer := newConnectedServerTestServer(t, servers)
 
 	session, err := connectAs(t, ctx, httpServer.URL, caller.String())
@@ -353,7 +353,7 @@ func TestMCPServerToolsCall_UnreachableConnectedServer(t *testing.T) {
 
 	fake := newFakeMCPServer(t)
 	servers := newFakeConnectedServers()
-	servers.connect(caller, testOrg, "linear", fake.URL, nil)
+	servers.connect(caller, testOrg, "linear", fake.URL, "")
 	servers.unreachable["linear"] = mcpgateway.ErrNotConnected
 	httpServer := newConnectedServerTestServer(t, servers)
 
@@ -375,7 +375,7 @@ func TestMCPServerToolsList_KeepsServerOrder(t *testing.T) {
 	servers := newFakeConnectedServers()
 	names := []mcpgateway.ServerName{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}
 	for _, name := range names {
-		servers.connect(caller, testOrg, name, newFakeMCPServer(t).URL, nil)
+		servers.connect(caller, testOrg, name, newFakeMCPServer(t).URL, "")
 	}
 	httpServer := newConnectedServerTestServer(t, servers)
 

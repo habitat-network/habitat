@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -35,15 +36,44 @@ type Entry struct {
 
 // Store keeps memberspaces' member lists in the database. It implements
 // [Members].
+//
+// A member list is part of its space's policy, so each change to one emits
+// PolicyChanged in the change's transaction.
 type Store struct {
-	db *gorm.DB
+	db     *gorm.DB
+	events *spaceevents.Dispatcher
 }
 
-// NewStore returns a member store over db.
-func NewStore(db *gorm.DB) *Store { return &Store{db: db} }
+// NewStore returns a member store over db that announces changes on events,
+// or on a dispatcher with no listeners when events is nil.
+func NewStore(db *gorm.DB, events *spaceevents.Dispatcher) *Store {
+	if events == nil {
+		events = spaceevents.New(nil)
+	}
+	return &Store{db: db, events: events}
+}
 
 // WithTx returns a store whose statements run on tx.
-func (s *Store) WithTx(tx *gorm.DB) *Store { return &Store{db: tx} }
+func (s *Store) WithTx(tx *gorm.DB) *Store { return &Store{db: tx, events: s.events} }
+
+// change runs write in a transaction and, if it changed a row, announces
+// that the space's policy changed.
+func (s *Store) change(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	write func(tx *gorm.DB) (int64, error),
+) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		n, err := write(tx)
+		if err != nil || n == 0 {
+			return err
+		}
+		return s.events.PolicyChanged.Emit(ctx, tx, spaceevents.PolicyChanged{Space: space})
+	})
+}
+
+// InTx implements [Members].
+func (s *Store) InTx(tx *gorm.DB) Members { return s.WithTx(tx) }
 
 // GetMember implements [Members].
 func (s *Store) GetMember(
@@ -89,18 +119,25 @@ func (s *Store) PutMember(
 	did syntax.DID,
 	member Member,
 ) error {
-	err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{
-			{Name: "space_owner"}, {Name: "space_type"}, {Name: "space_skey"}, {Name: "did"},
-		},
-		DoUpdates: clause.AssignmentColumns([]string{"read", "write"}),
-	}).Create(&memberRow{
-		SpaceRef: habitat_syntax.ToModel(space), Did: did, Read: member.Read, Write: member.Write,
-	}).Error
-	if err != nil {
-		return fmt.Errorf("put member: %w", err)
-	}
-	return nil
+	return s.change(ctx, space, func(tx *gorm.DB) (int64, error) {
+		res := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{
+				{Name: "space_owner"}, {Name: "space_type"}, {Name: "space_skey"}, {Name: "did"},
+			},
+			DoUpdates: clause.AssignmentColumns([]string{"read", "write"}),
+		}).Create(&memberRow{
+			SpaceRef: habitat_syntax.ToModel(
+				space,
+			),
+			Did:   did,
+			Read:  member.Read,
+			Write: member.Write,
+		})
+		if res.Error != nil {
+			return 0, fmt.Errorf("put member: %w", res.Error)
+		}
+		return res.RowsAffected, nil
+	})
 }
 
 // AddMemberIfMissing adds did to the space's members unless it is one already,
@@ -111,13 +148,20 @@ func (s *Store) AddMemberIfMissing(
 	did syntax.DID,
 	member Member,
 ) error {
-	err := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&memberRow{
-		SpaceRef: habitat_syntax.ToModel(space), Did: did, Read: member.Read, Write: member.Write,
-	}).Error
-	if err != nil {
-		return fmt.Errorf("add member: %w", err)
-	}
-	return nil
+	return s.change(ctx, space, func(tx *gorm.DB) (int64, error) {
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&memberRow{
+			SpaceRef: habitat_syntax.ToModel(
+				space,
+			),
+			Did:   did,
+			Read:  member.Read,
+			Write: member.Write,
+		})
+		if res.Error != nil {
+			return 0, fmt.Errorf("add member: %w", res.Error)
+		}
+		return res.RowsAffected, nil
+	})
 }
 
 // DeleteMember removes did from the space's members. A DID that isn't a member
@@ -127,15 +171,17 @@ func (s *Store) DeleteMember(
 	space habitat_syntax.SpaceURI,
 	did syntax.DID,
 ) error {
-	err := s.db.WithContext(ctx).Scopes(habitat_syntax.InSpace(space)).
-		Where("did = ?", did).Delete(&memberRow{}).Error
-	if err != nil {
-		return fmt.Errorf("delete member: %w", err)
-	}
-	return nil
+	return s.change(ctx, space, func(tx *gorm.DB) (int64, error) {
+		res := tx.Scopes(habitat_syntax.InSpace(space)).Where("did = ?", did).Delete(&memberRow{})
+		if res.Error != nil {
+			return 0, fmt.Errorf("delete member: %w", res.Error)
+		}
+		return res.RowsAffected, nil
+	})
 }
 
-// DeleteSpace removes every member of the space.
+// DeleteSpace removes every member of the space. It announces nothing: it
+// runs as the space is deleted or leaves memberspace, which announce that.
 func (s *Store) DeleteSpace(ctx context.Context, space habitat_syntax.SpaceURI) error {
 	err := s.db.WithContext(ctx).Scopes(habitat_syntax.InSpace(space)).
 		Delete(&memberRow{}).Error

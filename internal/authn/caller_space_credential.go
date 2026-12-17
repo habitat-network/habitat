@@ -95,14 +95,14 @@ func (c SpaceCredential) ManageSpace(context.Context, habitat_syntax.SpaceURI, M
 	return c.refuse("manage spaces")
 }
 
-// HoldRole implements [Caller]. A credential reads its own space, so there
-// it stands for the reader role, which lets a service syncing the space
-// read who holds what in it. It holds no other role.
-func (c SpaceCredential) HoldRole(
-	ctx context.Context, space habitat_syntax.SpaceURI, role habitat_syntax.SpaceRole,
+// HoldAccess implements [Caller]. A credential reads its own space, so there
+// it holds read, which lets a service syncing the space read who holds what
+// in it. It holds nothing else.
+func (c SpaceCredential) HoldAccess(
+	ctx context.Context, space habitat_syntax.SpaceURI, a habitat_syntax.Access,
 ) error {
-	if role != habitat_syntax.SpaceRoleReader {
-		return c.refuse("hold the " + string(role) + " role")
+	if a != habitat_syntax.AccessRead {
+		return c.refuse("hold " + string(a))
 	}
 	return c.ReadSpace(ctx, space)
 }

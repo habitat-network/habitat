@@ -16,8 +16,7 @@ import (
 // member-email subtests rely on the mapping created by "domain mapping".
 func TestStore(t *testing.T) {
 	db := pear_testutil.NewPearDB(t)
-	s, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	s := emaildomain.NewStore(db)
 	org := syntax.DID("did:web:acme.example.com")
 	alice := syntax.DID("did:web:alice.example.com")
 	aliceEmail := emaildomain.Email("alice@acme.com")

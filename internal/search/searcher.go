@@ -71,7 +71,6 @@ type Searcher struct {
 	communities CommunitySource
 	records     RecordGetter
 	collections CollectionSource
-	everyone    syntax.DID
 }
 
 // SearcherOption configures a [Searcher].
@@ -83,13 +82,6 @@ type SearcherOption func(*Searcher)
 // collection from every org.
 func WithCollections(src CollectionSource) SearcherOption {
 	return func(s *Searcher) { s.collections = src }
-}
-
-// WithEveryoneOrg also searches the records of the everyone org, the default
-// org every user belongs to, in the same query as the org being searched. Its
-// collections are limited the same way as any org's.
-func WithEveryoneOrg(did syntax.DID) SearcherOption {
-	return func(s *Searcher) { s.everyone = did }
 }
 
 // NewSearcher returns a Searcher over index, resolving callers' community
@@ -125,7 +117,7 @@ func (s *Searcher) Search(ctx context.Context, caller syntax.DID, q Query) (_ Pa
 	trace.SpanFromContext(ctx).SetAttributes(
 		attribute.Int("habitat.search.reader.community_roles", len(reader.CommunityRoles)),
 	)
-	return s.scoped(ctx, q, true)
+	return s.scoped(ctx, q)
 }
 
 // SearchSpaces runs q over q.Spaces without checking who may read them, for
@@ -138,7 +130,7 @@ func (s *Searcher) SearchSpaces(ctx context.Context, q Query) (_ Page, err error
 	if q.Org == "" && len(q.Spaces) == 1 {
 		q.Org = q.Spaces[0].SpaceAuthority()
 	}
-	return s.scoped(ctx, q, false)
+	return s.scoped(ctx, q)
 }
 
 // startSearch starts the span of a search in mode, and returns the function
@@ -172,9 +164,8 @@ func (s *Searcher) startSearch(
 
 // scoped runs q limited to the collections surfaced for q.Org: the defaults
 // plus those its admins configured. A collection filter in q narrows that
-// further. With includeEveryone, the everyone org's records are searched too,
-// within its own collections.
-func (s *Searcher) scoped(ctx context.Context, q Query, includeEveryone bool) (Page, error) {
+// further.
+func (s *Searcher) scoped(ctx context.Context, q Query) (Page, error) {
 	if s.collections == nil {
 		return s.search(ctx, q)
 	}
@@ -185,27 +176,10 @@ func (s *Searcher) scoped(ctx context.Context, q Query, includeEveryone bool) (P
 	if err != nil {
 		return Page{}, err
 	}
-	var also []Scope
-	if includeEveryone && s.everyone != "" && s.everyone != q.Org {
-		everyone, err := s.allowedCollections(ctx, s.everyone, q.Collections)
-		if err != nil {
-			return Page{}, err
-		}
-		if len(everyone) > 0 {
-			also = []Scope{{Org: s.everyone, Collections: everyone}}
-		}
-	}
 	if len(allowed) == 0 {
-		if len(also) == 0 {
-			return Page{}, nil
-		}
-		// Only the everyone org has anything to search: make it the primary
-		// scope.
-		q.Org, q.Collections = also[0].Org, also[0].Collections
-		return s.search(ctx, q)
+		return Page{}, nil
 	}
 	q.Collections = allowed
-	q.Also = also
 	return s.search(ctx, q)
 }
 
@@ -230,8 +204,9 @@ func (s *Searcher) allowedCollections(
 }
 
 // reader returns caller's principals: themselves, and their roles in each
-// group they belong to. Readers granted through spaceRelations are
-// already flattened to users in the index.
+// group they belong to. A document is indexed with the users and roles that
+// read its space, through space relations too, so roles resolve here, at
+// query time.
 func (s *Searcher) reader(ctx context.Context, caller syntax.DID) (Reader, error) {
 	reader := Reader{Users: []syntax.DID{caller}}
 	memberSpaces, err := s.communities.MemberSpaces(ctx, caller)

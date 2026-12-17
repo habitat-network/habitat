@@ -41,7 +41,7 @@ func upDeleteLegacyGroups(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	if mc.Spaces == nil || mc.Relations == nil {
+	if mc.Spaces == nil {
 		return nil
 	}
 	return deleteLegacyGroups(ctx, mc)
@@ -64,8 +64,7 @@ func (r legacyRecordRow) space() habitat_syntax.SpaceURI {
 }
 
 func deleteLegacyGroups(ctx context.Context, mc PearMigrationContext) error {
-	relations := mc.Relations(mc.DB)
-	revoked, err := revokeLegacyRelations(ctx, mc, relations)
+	revoked, err := revokeLegacyRelations(ctx, mc)
 	if err != nil {
 		return err
 	}
@@ -99,10 +98,8 @@ func deleteLegacyGroups(ctx context.Context, mc PearMigrationContext) error {
 		return fmt.Errorf("list legacy spaces: %w", err)
 	}
 	for _, row := range spaces {
+		// Deleting the space deletes its records, and with them its grants.
 		space := row.space()
-		if err := relations.UnsafeRevokeAllSpaceRoles(ctx, space); err != nil {
-			return fmt.Errorf("revoke grants on %s: %w", space, err)
-		}
 		if err := mc.Spaces.DeleteSpace(ctx, space); err != nil {
 			return fmt.Errorf("delete %s: %w", space, err)
 		}
@@ -114,12 +111,10 @@ func deleteLegacyGroups(ctx context.Context, mc PearMigrationContext) error {
 
 // revokeLegacyRelations removes every spaceRelation whose subject is a legacy
 // members space, and returns how many it removed.
-func revokeLegacyRelations(
-	ctx context.Context, mc PearMigrationContext, relations Relations,
-) (int, error) {
+func revokeLegacyRelations(ctx context.Context, mc PearMigrationContext) (int, error) {
 	var rows []legacyRecordRow
 	if err := mc.DB.WithContext(ctx).Table("space_records").
-		Select("space_owner", "space_type", "space_skey", "repo", "value_json").
+		Select("space_owner", "space_type", "space_skey", "repo", "rkey", "value_json").
 		Where("collection = ?", habitat_syntax.SpaceRelationCollection).
 		Where("deleted_at IS NULL").
 		Find(&rows).Error; err != nil {
@@ -131,8 +126,7 @@ func revokeLegacyRelations(
 			continue
 		}
 		var relation struct {
-			Subject     string `json:"subject"`
-			SubjectRole string `json:"subjectRole"`
+			Subject string `json:"subject"`
 		}
 		if err := json.Unmarshal(row.ValueJSON, &relation); err != nil {
 			continue
@@ -141,9 +135,8 @@ func revokeLegacyRelations(
 		if err != nil || subject.SpaceType() != syntax.NSID(legacySpaceTypes[0]) {
 			continue
 		}
-		if err := relations.RevokeSpaceRole(
-			ctx, subject, habitat_syntax.SpaceRole(relation.SubjectRole), row.space(),
-		); err != nil {
+		if err := mc.Spaces.DeleteRecord(ctx, row.space(), syntax.DID(row.Repo),
+			habitat_syntax.SpaceRelationCollection, row.Rkey); err != nil {
 			return 0, fmt.Errorf("revoke %s's relation on %s: %w", subject, row.space(), err)
 		}
 		revoked++

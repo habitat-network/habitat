@@ -111,27 +111,24 @@ func (c *loginHintCookie) cookie(value string, maxAge time.Duration) *http.Cooki
 	}
 }
 
-// set remembers did (and its handle, if dir resolves one) as the signed-in
-// user. Handle resolution is best effort: a DID alone is still a usable hint.
+// set returns the cookie that remembers did (and its handle, if dir resolves
+// one) as the signed-in user. Handle resolution is best effort: a DID alone
+// is still a usable hint.
 func (c *loginHintCookie) set(
 	ctx context.Context,
-	w http.ResponseWriter,
 	dir identity.Directory,
 	did syntax.DID,
-) {
+) *http.Cookie {
 	login := rememberedLogin{DID: did, IssuedAt: c.now().Unix()}
 	if dir != nil {
 		if id, err := dir.LookupDID(ctx, did); err == nil && !id.Handle.IsInvalidHandle() {
 			login.Handle = id.Handle.String()
 		}
 	}
-	b, err := json.Marshal(login)
-	if err != nil {
-		// Marshaling a struct of strings can't fail; nothing to remember if it did.
-		return
-	}
+	// Marshaling a struct of strings can't fail.
+	b, _ := json.Marshal(login)
 	payload := base64.RawURLEncoding.EncodeToString(b)
-	http.SetCookie(w, c.cookie(payload+"."+c.sign(payload), loginHintCookieMaxAge))
+	return c.cookie(payload+"."+c.sign(payload), loginHintCookieMaxAge)
 }
 
 // read returns the login remembered in r's login-hint cookie, if r carries one
@@ -162,11 +159,11 @@ func (c *loginHintCookie) read(r *http.Request) (rememberedLogin, bool) {
 	return login, true
 }
 
-// clear expires the login-hint cookie.
-func (c *loginHintCookie) clear(w http.ResponseWriter) {
+// clear returns the cookie that expires the login-hint cookie.
+func (c *loginHintCookie) clear() *http.Cookie {
 	ck := c.cookie("", 0)
 	ck.MaxAge = -1
-	http.SetCookie(w, ck)
+	return ck
 }
 
 // asksForAccount reports whether the authorize request asked the user to pick
@@ -185,6 +182,6 @@ func asksForAccount(requester fosite.AuthorizeRequester) bool {
 // flows that go through pear. Apps on the cookie's domain can also clear it
 // themselves from JavaScript, since it isn't HttpOnly.
 func (o *OAuthServer) HandleForgetLogin(w http.ResponseWriter, r *http.Request) {
-	o.loginHint.clear(w)
+	http.SetCookie(w, o.loginHint.clear())
 	w.WriteHeader(http.StatusNoContent)
 }

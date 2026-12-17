@@ -60,13 +60,25 @@ func newPingServer(t *testing.T) *httptest.Server {
 	return httpServer
 }
 
-func TestWithSessionSendsHeaders(t *testing.T) {
+// bearerTransport sends every request with "Bearer secret", as the
+// credential store's transport sends a member's token.
+type bearerTransport struct{}
+
+func (bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer secret")
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// secretClient authorizes its requests to a ping server.
+var secretClient = &http.Client{Transport: bearerTransport{}}
+
+func TestWithSessionUsesClient(t *testing.T) {
 	httpServer := newPingServer(t)
 	server := &mcpgateway.Server{Name: "docs"}
 	servers := oneServer{downstream: &mcpgateway.Downstream{
-		URL:     httpServer.URL,
-		Headers: map[string]string{"Authorization": "Bearer secret"},
-		Client:  httpServer.Client(),
+		URL:    httpServer.URL,
+		Client: secretClient,
 	}}
 	var res *mcp.CallToolResult
 	err := mcpgateway.WithSession(t.Context(), servers, "did:plc:alice", server,
@@ -82,7 +94,7 @@ func TestWithSessionSendsHeaders(t *testing.T) {
 		"did:plc:alice", server,
 		func(context.Context, *mcp.ClientSession) error { return nil },
 	)
-	require.Error(t, err, "without the headers the server refuses the session")
+	require.Error(t, err, "without the client the server refuses the session")
 }
 
 // The session's context keeps the caller's cancellation and trace span, but
@@ -90,8 +102,8 @@ func TestWithSessionSendsHeaders(t *testing.T) {
 func TestWithSessionContext(t *testing.T) {
 	httpServer := newPingServer(t)
 	servers := oneServer{downstream: &mcpgateway.Downstream{
-		URL:     httpServer.URL,
-		Headers: map[string]string{"Authorization": "Bearer secret"},
+		URL:    httpServer.URL,
+		Client: secretClient,
 	}}
 	type key struct{}
 	spanCtx := trace.NewSpanContext(trace.SpanContextConfig{

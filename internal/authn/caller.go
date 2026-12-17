@@ -69,11 +69,9 @@ type Caller interface {
 	RemoveFromRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error
 	// ManageSpace asks to perform op on space itself.
 	ManageSpace(ctx context.Context, space habitat_syntax.SpaceURI, op ManageOp) error
-	// HoldRole asks whether the caller holds the relationship role on space,
-	// for relationspace's own methods.
-	HoldRole(
-		ctx context.Context, space habitat_syntax.SpaceURI, role habitat_syntax.SpaceRole,
-	) error
+	// HoldAccess asks whether the caller holds a on space, as relations
+	// grant it, for relationspace's own methods.
+	HoldAccess(ctx context.Context, space habitat_syntax.SpaceURI, a habitat_syntax.Access) error
 	// GroupMember asks whether the caller acts for a current member of group.
 	GroupMember(ctx context.Context, group syntax.DID) error
 	// GroupMethod asks to call method, one of the methods a group grants its
@@ -131,14 +129,14 @@ func (f fixedLimit) ReadAccess(
 	return f.limit.ReadAccess(space), nil
 }
 
-// SpaceRoleValidator checks relationship roles, for relationspace's own
-// methods. [perms.Store] implements it.
-type SpaceRoleValidator interface {
-	CheckUserHasSpaceRole(
+// SpaceAccessChecker reports what a user holds on a space, for
+// relationspace's own methods. [access.Queries] implements it.
+type SpaceAccessChecker interface {
+	Check(
 		ctx context.Context,
-		did syntax.DID,
+		user syntax.DID,
+		a habitat_syntax.Access,
 		space habitat_syntax.SpaceURI,
-		role habitat_syntax.SpaceRole,
 	) (bool, error)
 }
 
@@ -253,7 +251,7 @@ type Groups interface {
 // relationship roles and the groups of this host. Each [Caller] holds one.
 type Access struct {
 	policies      SpaceAuthorizer
-	roles         SpaceRoleValidator
+	spaceAccess   SpaceAccessChecker
 	groups        Groups
 	accountScopes bool
 }
@@ -272,17 +270,17 @@ func EnforceAccountScopes() utils.Opt[Access] {
 	return func(a *Access) { a.accountScopes = true }
 }
 
-// NewAccess checks callers against policies for spaces, roles for
-// relationship roles and groups for Atmosphere Groups. All three are
+// NewAccess checks callers against policies for spaces, spaceAccess for
+// what relations grant and groups for Atmosphere Groups. All three are
 // required: callers of an Access missing one are denied everything.
 func NewAccess(
 	policies SpaceAuthorizer,
-	roles SpaceRoleValidator,
+	spaceAccess SpaceAccessChecker,
 	groups Groups,
 	opts ...utils.Opt[Access],
 ) *Access {
 	access := utils.ResolveOptions(
-		Access{policies: policies, roles: roles, groups: groups}, opts,
+		Access{policies: policies, spaceAccess: spaceAccess, groups: groups}, opts,
 	)
 	return &access
 }
@@ -316,7 +314,7 @@ var errUnbound = fmt.Errorf("%w: caller is not bound to this host's access rules
 
 // ready returns a when callers can be checked against it.
 func (a *Access) ready() (*Access, error) {
-	if a == nil || a.policies == nil || a.roles == nil || a.groups == nil {
+	if a == nil || a.policies == nil || a.spaceAccess == nil || a.groups == nil {
 		return nil, errUnbound
 	}
 	return a, nil
@@ -401,22 +399,22 @@ func (a *Access) notGroup(ctx context.Context, did syntax.DID) error {
 	return nil
 }
 
-// holdsRole checks did's relationship role on space.
-func (a *Access) holdsRole(
+// holdsAccess checks that did holds access on space.
+func (a *Access) holdsAccess(
 	ctx context.Context,
 	did syntax.DID,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	access habitat_syntax.Access,
 ) error {
 	if did == "" {
 		return denied("caller identifies no account")
 	}
-	ok, err := a.roles.CheckUserHasSpaceRole(ctx, did, space, role)
+	ok, err := a.spaceAccess.Check(ctx, did, access, space)
 	if err != nil {
-		return notFound(fmt.Errorf("check space role: %w", err))
+		return notFound(fmt.Errorf("check space access: %w", err))
 	}
 	if !ok {
-		return denied("%s does not hold the %s role on the space", did, role)
+		return denied("%s does not hold %s on the space", did, access)
 	}
 	return nil
 }

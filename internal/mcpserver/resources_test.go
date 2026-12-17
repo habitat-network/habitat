@@ -57,7 +57,7 @@ func connectToFakes(t *testing.T, names ...string) *mcp.ClientSession {
 	caller := syntax.DID("did:plc:caller")
 	servers := newFakeConnectedServers()
 	for _, name := range names {
-		servers.connect(caller, testOrg, mcpgateway.ServerName(name), newFakeMCPServer(t).URL, nil)
+		servers.connect(caller, testOrg, mcpgateway.ServerName(name), newFakeMCPServer(t).URL, "")
 	}
 	httpServer := newConnectedServerTestServer(t, servers)
 	session, err := connectAs(t, t.Context(), httpServer.URL, caller.String())

@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
 )
@@ -100,9 +101,12 @@ func (s *Store) CreateSpace(
 			Delete(&spaceEvent{}).Error; err != nil {
 			return err
 		}
-		return tx.
+		if err := tx.
 			Scopes(spaceWhere(uri)).
-			Delete(&deletedSpace{}).Error
+			Delete(&deletedSpace{}).Error; err != nil {
+			return err
+		}
+		return s.dispatch.SpaceCreated.Emit(ctx, tx, spaceevents.SpaceCreated{Space: uri})
 	})
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return "", ErrSpaceAlreadyExists
@@ -160,6 +164,21 @@ func (s *Store) ListSpaces(
 	uris := make([]habitat_syntax.SpaceURI, len(rows))
 	for i, row := range rows {
 		uris[i] = row.SpaceRef.URI()
+	}
+	return uris, nil
+}
+
+// AllSpaces returns every space stored here, written to or not, in no
+// particular order. It is for rebuilding state derived from all of them.
+func (s *Store) AllSpaces(ctx context.Context) ([]habitat_syntax.SpaceURI, error) {
+	var rows []space
+	if err := s.db.WithContext(ctx).Select("owner", "type", "skey").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list spaces: %w", err)
+	}
+	uris := make([]habitat_syntax.SpaceURI, len(rows))
+	for i, row := range rows {
+		uris[i] = habitat_syntax.ConstructSpaceURI(row.Owner, row.Type, row.Skey)
 	}
 	return uris, nil
 }
@@ -340,7 +359,7 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 		}
 
 		// Keep a tombstone so the space answers SpaceDeleted from now on.
-		return tx.Clauses(clause.OnConflict{
+		if err := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{
 				{Name: "owner"}, {Name: "type"}, {Name: "skey"},
 			},
@@ -350,13 +369,13 @@ func (s *Store) DeleteSpace(ctx context.Context, uri habitat_syntax.SpaceURI) (e
 			Type:      uri.SpaceType(),
 			Skey:      uri.SpaceKey(),
 			DeletedAt: time.Now(),
-		}).Error
+		}).Error; err != nil {
+			return err
+		}
+		return s.dispatch.SpaceDeleted.Emit(ctx, tx, spaceevents.SpaceDeleted{Space: uri})
 	})
 	if err != nil {
 		return err
 	}
-	// Tell registered syncers the space is gone; see notify.Deliverer.
-	s.notifier.NotifySpaceDeleted(ctx, uri)
-	s.events.Wake()
 	return nil
 }

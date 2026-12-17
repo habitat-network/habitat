@@ -4,40 +4,49 @@
     "defs": {
         "main": {
             "type": "record",
-            "description": "A relationship record granting a role to all subjects holding subjectRole on subject (a space userset) on object, which is the space this record is written into. Enables cross-space inheritance, e.g. spaceA's writers as writers of spaceB. The object is always the space this record is written into; groups are spaces too, so granting a role to a group's members on a group-space is just an ordinary space relation. Owned by the org repo within the space it governs so authorized app users can manage it and other apps can read the permission structure.",
+            "description": "A relationship record granting access on the space it is written into to every subject holding subjectAccess on subject, another space. Enables cross-space inheritance, e.g. everyone who can create in spaceA can read spaceB. Groups are spaces too, so granting access to a group's members is just an ordinary space relation. Owned by the space authority's repo within the space it governs so authorized app users can manage it and other apps can read the permission structure.",
             "key": "tid",
             "record": {
                 "type": "object",
                 "required": [
                     "subject",
-                    "subjectRole",
-                    "relation"
+                    "subjectAccess",
+                    "access"
                 ],
                 "properties": {
                     "subject": {
                         "type": "string",
                         "format": "uri",
-                        "description": "URI of the subject space (or group-space) whose role-holders form the userset."
+                        "description": "URI of the subject space (or group-space) whose access holders are granted access."
                     },
-                    "subjectRole": {
-                        "type": "string",
-                        "enum": [
-                            "owner",
-                            "manager",
-                            "writer",
-                            "reader"
-                        ],
-                        "description": "The role held on the subject space, forming the userset."
-                    },
-                    "relation": {
+                    "subjectAccess": {
                         "type": "string",
                         "knownValues": [
-                            "owner",
-                            "manager",
-                            "writer",
-                            "reader"
+                            "read",
+                            "create",
+                            "update",
+                            "delete",
+                            "manage:update",
+                            "manage:delete"
                         ],
-                        "description": "Role granted on the object space (owner|manager|writer|reader)."
+                        "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here."
+                    },
+                    "access": {
+                        "type": "array",
+                        "minLength": 1,
+                        "maxLength": 6,
+                        "items": {
+                            "type": "string",
+                            "knownValues": [
+                                "read",
+                                "create",
+                                "update",
+                                "delete",
+                                "manage:update",
+                                "manage:delete"
+                            ]
+                        },
+                        "description": "The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once."
                     },
                     "createdAt": {
                         "type": "string",

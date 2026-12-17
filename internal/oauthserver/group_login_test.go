@@ -3,7 +3,6 @@ package oauthserver
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -57,25 +56,20 @@ func TestGrantableScopesNarrowsGroupSessions(t *testing.T) {
 	requested := []string{"atproto", "rpc:a", "rpc:b"}
 
 	t.Run("a group session gets what its authorizer holds", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		scopes, ok := o.grantableScopes(t.Context(), w, testGroup, testMember, requested)
-		require.True(t, ok)
+		scopes, stop := o.grantableScopes(t.Context(), testGroup, testMember, requested)
+		require.Nil(t, stop)
 		require.Equal(t, []string{"atproto", "rpc:a"}, scopes)
 	})
 
 	t.Run("it is refused when nothing requested remains", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		_, ok := o.grantableScopes(
-			t.Context(), w, testGroup, testMember, []string{"rpc:b"},
-		)
-		require.False(t, ok)
-		require.Equal(t, http.StatusUnauthorized, w.Code)
+		_, stop := o.grantableScopes(t.Context(), testGroup, testMember, []string{"rpc:b"})
+		require.NotNil(t, stop)
+		require.Equal(t, http.StatusUnauthorized, stop.Status)
 	})
 
 	t.Run("any other session gets what it requested", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		scopes, ok := o.grantableScopes(t.Context(), w, "did:plc:person", "", requested)
-		require.True(t, ok)
+		scopes, stop := o.grantableScopes(t.Context(), "did:plc:person", "", requested)
+		require.Nil(t, stop)
 		require.Equal(t, requested, scopes)
 	})
 }

@@ -8,8 +8,9 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
@@ -80,13 +81,15 @@ func (p allowPolicy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
 	return cfg, nil
 }
 
+func (p allowPolicy) WithTx(*gorm.DB) spacepolicy.Policy { return p }
+
 func (c allowConfig) Type() syntax.NSID { return c.typ }
 
-func (c allowConfig) Readers(
+func (c allowConfig) Grants(
 	context.Context,
 	habitat_syntax.SpaceURI,
-) (spacepolicy.Audience, error) {
-	return spacepolicy.Audience{Users: []syntax.DID{"did:plc:reader"}}, nil
+) ([]spacepolicy.Grant, error) {
+	return nil, nil
 }
 
 func (c allowConfig) MarshalJSON() ([]byte, error) {
@@ -253,15 +256,16 @@ func TestAuthorizeRequiresActor(t *testing.T) {
 
 // The production dependencies satisfy the policies' interfaces.
 var (
-	_ spacepolicy.PolicySource  = (*spaces.Store)(nil)
-	_ relationspace.RoleChecker = perms.Store(nil)
+	_ spacepolicy.PolicySource    = (*spaces.Store)(nil)
+	_ spacepolicy.AccessChecker   = (*access.Queries)(nil)
+	_ relationspace.AccessChecker = (*access.Queries)(nil)
 )
 
 func TestAllPoliciesRegister(t *testing.T) {
 	reg, err := spacepolicy.NewRegistry(
 		personalspace.New(),
 		memberspace.New(nil, spacepolicy.NoHooks{}),
-		relationspace.New(nil),
+		relationspace.New(nil, nil),
 		atgrp.New(nil),
 	)
 	require.NoError(t, err)
@@ -273,16 +277,4 @@ func TestAllPoliciesRegister(t *testing.T) {
 	}
 	_, err = reg.Parse(json.RawMessage(`{"$type":"com.atproto.managedspace.policy"}`))
 	require.ErrorIs(t, err, spacepolicy.ErrUnsupportedPolicy, "managedspace isn't implemented yet")
-}
-
-func TestEnforcerReadersAddsTheAuthority(t *testing.T) {
-	src := fakeSource{raw: map[habitat_syntax.SpaceURI]json.RawMessage{
-		space: json.RawMessage(`{"$type":"com.example.test.policy","allow":[0]}`),
-	}}
-	got, err := newEnforcer(t, src).Readers(t.Context(), space)
-	require.NoError(t, err)
-	require.Equal(t, []syntax.DID{"did:plc:reader", authority}, got.Users)
-
-	_, err = newEnforcer(t, fakeSource{}).Readers(t.Context(), space)
-	require.Error(t, err)
 }
