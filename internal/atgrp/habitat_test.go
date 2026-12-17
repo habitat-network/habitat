@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 func TestStoreAllowsMethod(t *testing.T) {
@@ -119,4 +120,37 @@ func TestGrantBuiltinMethodsAddsAdminCredentialPolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, policies[AdminRole])
 	require.Contains(t, policies, AdminRole)
+}
+
+// An admin role written while role policies had their own methods still
+// names them. They are served by nothing now: the role loads, can still be
+// edited, and the permission grants nothing else.
+func TestStoreRetiredMethodPermissionIsInert(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	ctx := t.Context()
+	retired := RPCPermission(
+		"network.habitat.credential.putRolePolicy",
+		"network.habitat.credential.deleteRolePolicy",
+		"network.habitat.credential.listRolePolicies",
+	)
+	putTestRole(t, repo, AdminRole, atgrp_api.OrgAtgrpRole{
+		DisplayName: "Admin",
+		CanAssign:   []string{wildcard},
+		Permissions: append(adminPermissions(), retired),
+	})
+
+	access, err := s.LoadAccess(ctx, testGroup, creator)
+	require.NoError(t, err)
+	require.Contains(t, access.Roles, AdminRole)
+	allowed, err := s.AllowsMethod(ctx, testGroup, creator, "network.habitat.llm.addConnection")
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.True(t, allowsCredential(t, s, creator, "adp.com", "c1", scope.CredentialManage))
+
+	require.NoError(t, runGroupWrites(t, s, creator, []string{memberAdminScope},
+		roleWrite(t, AdminRole, atgrp_api.OrgAtgrpRole{
+			DisplayName: "Administrators",
+			CanAssign:   []string{wildcard},
+			Permissions: append(adminPermissions(), retired),
+		})))
 }
