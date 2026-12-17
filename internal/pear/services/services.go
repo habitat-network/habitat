@@ -27,8 +27,12 @@ import (
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
+	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
+	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/decisions"
 	"github.com/habitat-network/habitat/internal/did"
@@ -518,7 +522,10 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
 	// public hosts, except for pear's own consumers, which use outbound.
-	credentialRegistry, err := credentials.NewRegistry(genericapikey.New(), mcp.New())
+	credentialRegistry, err := credentials.NewRegistry(
+		genericapikey.New(), mcp.New(),
+		openai.New(), anthropic.New(), google.New(), ollama.New(),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential providers: %w", err)
 	}
