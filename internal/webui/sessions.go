@@ -40,7 +40,22 @@ func (s keyvalSessions) Read(ctx context.Context, id string) ([]byte, error) {
 	return payload, nil
 }
 
-func (s keyvalSessions) Write(ctx context.Context, id string, payload []byte, _ session.Write) error {
+func (s keyvalSessions) Write(ctx context.Context, id string, payload []byte, write session.Write) error {
+	if write.Existing {
+		// session.Store's contract: a session that was there when the request
+		// started but has since been destroyed (such as by a concurrent
+		// sign-out) must stay destroyed. The read and the Put are not atomic,
+		// since keyval has no conditional update, but the window is one
+		// request's save, and losing that race only keeps a session the
+		// visitor already held.
+		var stored []byte
+		if err := s.kv.Get(ctx, id, &stored); err != nil {
+			if errors.Is(err, keyval.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+	}
 	return s.kv.Put(ctx, id, payload, s.lifetime)
 }
 
