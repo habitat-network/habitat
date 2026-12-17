@@ -52,6 +52,32 @@ type oauth2Flow struct {
 	Verifier string `cbor:"verifier"`
 }
 
+// ClientSecret reads the client secret from an integration's Secret, a CBOR
+// map with the key "client_secret". An absent secret is a public client: "".
+func ClientSecret(in credentials.IntegrationConfig) (string, error) {
+	if len(in.Secret) == 0 {
+		return "", nil
+	}
+	var m map[string]string
+	if err := cbor.Unmarshal(in.Secret, &m); err != nil {
+		return "", errors.New("oauth2: integration secret is not a CBOR map")
+	}
+	return m[clientSecretKey], nil
+}
+
+// EncodeClientSecret is the integration Secret holding secret as ClientSecret
+// reads it. An empty secret is a public client: nil.
+func EncodeClientSecret(secret string) (credentials.IntegrationSecret, error) {
+	if secret == "" {
+		return nil, nil
+	}
+	b, err := cbor.Marshal(map[string]string{clientSecretKey: secret})
+	if err != nil {
+		return nil, fmt.Errorf("oauth2: encode client secret: %w", err)
+	}
+	return b, nil
+}
+
 func (o OAuth2) config(
 	in credentials.IntegrationConfig,
 	redirectURI string,
@@ -70,13 +96,11 @@ func (o OAuth2) config(
 			AuthStyle: o.AuthStyle,
 		},
 	}
-	if len(in.Secret) > 0 {
-		var m map[string]string
-		if err := cbor.Unmarshal(in.Secret, &m); err != nil {
-			return nil, errors.New("oauth2: integration secret is not a CBOR map")
-		}
-		cfg.ClientSecret = m[clientSecretKey]
+	secret, err := ClientSecret(in)
+	if err != nil {
+		return nil, err
 	}
+	cfg.ClientSecret = secret
 	return cfg, nil
 }
 
@@ -133,9 +157,9 @@ func (o OAuth2) Complete(
 	}
 	tok, err := cfg.Exchange(withClient(ctx, in.Client), code, opts...)
 	if err != nil {
-		return credentials.Credential{}, nil, scrub(err)
+		return credentials.Credential{}, nil, ScrubOAuth2Error(err)
 	}
-	cred, err := credentialFromToken(tok, "")
+	cred, err := OAuth2Credential(tok, "")
 	return cred, nil, err
 }
 
@@ -146,7 +170,7 @@ func (o OAuth2) Refresh(
 	client *http.Client,
 	src credentials.Source,
 ) (credentials.Credential, error) {
-	old, err := decodeToken(src.Credential)
+	old, err := DecodeOAuth2Token(src.Credential)
 	if err != nil {
 		return credentials.Credential{}, err
 	}
@@ -165,7 +189,7 @@ func (o OAuth2) Refresh(
 	})
 	tok, err := ts.Token()
 	if err != nil {
-		err = scrub(err)
+		err = ScrubOAuth2Error(err)
 		var oe *OAuth2Error
 		if errors.As(err, &oe) && oe.Code == "invalid_grant" {
 			return credentials.Credential{}, fmt.Errorf(
@@ -176,7 +200,7 @@ func (o OAuth2) Refresh(
 		}
 		return credentials.Credential{}, err
 	}
-	return credentialFromToken(tok, old.RefreshToken)
+	return OAuth2Credential(tok, old.RefreshToken)
 }
 
 // AccessToken returns the current access token, its type and expiry.
@@ -184,7 +208,7 @@ func (o OAuth2) AccessToken(
 	_ context.Context,
 	src credentials.Source,
 ) (string, string, time.Time, error) {
-	t, err := decodeToken(src.Credential)
+	t, err := DecodeOAuth2Token(src.Credential)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
@@ -193,7 +217,7 @@ func (o OAuth2) AccessToken(
 
 // Authorize sets "Authorization: <TokenType> <AccessToken>".
 func (o OAuth2) Authorize(req *http.Request, src credentials.Source) error {
-	t, err := decodeToken(src.Credential)
+	t, err := DecodeOAuth2Token(src.Credential)
 	if err != nil {
 		return err
 	}
@@ -211,7 +235,8 @@ func tokenType(t OAuth2Token) string {
 	return t.TokenType
 }
 
-func decodeToken(c credentials.Credential) (OAuth2Token, error) {
+// DecodeOAuth2Token decodes a credential whose Data is an OAuth2Token.
+func DecodeOAuth2Token(c credentials.Credential) (OAuth2Token, error) {
 	var t OAuth2Token
 	if err := cbor.Unmarshal(c.Data, &t); err != nil {
 		return OAuth2Token{}, errors.New("oauth2: credential data is not an OAuth2Token")
@@ -219,7 +244,9 @@ func decodeToken(c credentials.Credential) (OAuth2Token, error) {
 	return t, nil
 }
 
-func credentialFromToken(tok *oauth2.Token, oldRefresh string) (credentials.Credential, error) {
+// OAuth2Credential is the credential for tok, keeping oldRefresh when tok has
+// no refresh token.
+func OAuth2Credential(tok *oauth2.Token, oldRefresh string) (credentials.Credential, error) {
 	rt := tok.RefreshToken
 	if rt == "" {
 		rt = oldRefresh
@@ -242,10 +269,10 @@ func withClient(ctx context.Context, c *http.Client) context.Context {
 	return context.WithValue(ctx, oauth2.HTTPClient, c)
 }
 
-// scrub replaces an error from the oauth2 package, whose text can include the
+// ScrubOAuth2Error replaces an error from the oauth2 package, whose text can include the
 // response body, with one carrying only the error code. A cancelled context
 // stays detectable.
-func scrub(err error) error {
+func ScrubOAuth2Error(err error) error {
 	var re *oauth2.RetrieveError
 	if errors.As(err, &re) {
 		code := re.ErrorCode

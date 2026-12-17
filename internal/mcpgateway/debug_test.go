@@ -13,9 +13,8 @@ func TestDebug(t *testing.T) {
 	httpServer := newPingServer(t)
 	server := &mcpgateway.Server{Name: "docs"}
 	servers := oneServer{downstream: &mcpgateway.Downstream{
-		URL:     httpServer.URL,
-		Headers: map[string]string{"Authorization": "Bearer secret"},
-		Client:  httpServer.Client(),
+		URL:    httpServer.URL,
+		Client: secretClient,
 	}}
 
 	t.Run("lists tools", func(t *testing.T) {

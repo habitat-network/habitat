@@ -140,7 +140,7 @@ func TestGetContext(t *testing.T) {
 	caller := syntax.DID("did:plc:caller")
 	fake := newFakeMCPServer(t)
 	servers := newFakeConnectedServers()
-	servers.connect(caller, testOrg, "cloudflare", fake.URL, nil)
+	servers.connect(caller, testOrg, "cloudflare", fake.URL, "")
 
 	t.Run("ranks every source's results together and suggests tools", func(t *testing.T) {
 		recordData, err := json.Marshal(search.RecordData{
@@ -226,7 +226,7 @@ func TestCallTool(t *testing.T) {
 	caller := syntax.DID("did:plc:caller")
 	fake := newFakeMCPServer(t)
 	servers := newFakeConnectedServers()
-	servers.connect(caller, testOrg, "cloudflare", fake.URL, nil)
+	servers.connect(caller, testOrg, "cloudflare", fake.URL, "")
 	httpServer := newContextTestServer(t, servers)
 	session, err := connectAs(t, ctx, httpServer.URL, caller.String())
 	require.NoError(t, err)

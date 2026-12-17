@@ -104,5 +104,17 @@ func migrate(ctx context.Context, _ *cli.Command, s *services.Services) (err err
 	}
 	// Only now do the access tables exist; the backfill migration filled them.
 	s.Access.Listen()
+	// MCP servers' clients and members' tokens were stored, encrypted with
+	// the credential key, before the credential store; copy them into it.
+	// This is repeatable, so it runs with every migration until a later
+	// release drops the legacy columns and vault entries.
+	if err := s.MCPGatewayStore.MoveLegacyCredentials(ctx, s.Config.CredentialKey); err != nil {
+		return fmt.Errorf("move legacy mcp credentials: %w", err)
+	}
+	// LLM connections' API keys were stored the same way, in api_key_enc; the
+	// move is repeatable too.
+	if err := s.LLMStore.MoveLegacyKeys(ctx, s.Config.CredentialKey); err != nil {
+		return fmt.Errorf("move legacy llm keys: %w", err)
+	}
 	return nil
 }

@@ -1,10 +1,9 @@
-package mcpgateway
+package helpers
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
@@ -12,7 +11,40 @@ import (
 	"golang.org/x/oauth2"
 )
 
-func TestTokenAuthMethod(t *testing.T) {
+func TestDiscoverMCPOAuthRejectsInvalidURL(t *testing.T) {
+	_, _, err := DiscoverMCPOAuth(
+		t.Context(), nil, "file:///etc/passwd", "https://pear.example.com/cb", nil,
+	)
+	require.ErrorIs(t, err, ErrMCPOAuthDiscovery)
+}
+
+func TestMCPOAuthEndpointsConfigRoundTrip(t *testing.T) {
+	want := MCPOAuthEndpoints{
+		Resource:              "https://mcp.example.com/mcp",
+		Issuer:                "https://auth.example.com",
+		AuthURL:               "https://auth.example.com/authorize",
+		TokenURL:              "https://auth.example.com/token",
+		IssParameterSupported: true,
+		AuthStyle:             oauth2.AuthStyleInHeader,
+		Scopes:                []string{"read", "write", "offline_access"},
+	}
+	params := want.Config()
+	params["url"] = "https://mcp.example.com/mcp" // unknown keys are ignored
+	got, err := MCPOAuthEndpointsFrom(params)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	empty, err := MCPOAuthEndpointsFrom(nil)
+	require.NoError(t, err)
+	require.Equal(t, MCPOAuthEndpoints{}, empty)
+
+	_, err = MCPOAuthEndpointsFrom(map[string]string{"auth_style": "x"})
+	require.Error(t, err)
+	_, err = MCPOAuthEndpointsFrom(map[string]string{"iss_parameter_supported": "maybe"})
+	require.Error(t, err)
+}
+
+func TestMCPOAuthTokenAuthMethod(t *testing.T) {
 	for _, tc := range []struct {
 		methods []string
 		want    string
@@ -30,7 +62,7 @@ func TestTokenAuthMethod(t *testing.T) {
 	require.Equal(t, oauth2.AuthStyleAutoDetect, authMethodStyle("private_key_jwt"))
 }
 
-func TestProtectedResourceMetadataURLs(t *testing.T) {
+func TestMCPOAuthProtectedResourceMetadataURLs(t *testing.T) {
 	challenges := []oauthex.Challenge{{
 		Scheme: "bearer",
 		Params: map[string]string{"resource_metadata": "https://as.example.com/prm"},
@@ -48,7 +80,7 @@ func TestProtectedResourceMetadataURLs(t *testing.T) {
 	}, protectedResourceMetadataURLs(challenges, "https://mcp.example.com/v1/mcp"))
 }
 
-func TestProtectedResourceMetadataFallsBackToServerRoot(t *testing.T) {
+func TestMCPOAuthProtectedResourceMetadataFallsBackToServerRoot(t *testing.T) {
 	// Nothing answers at 127.0.0.1:1, so no metadata is found and the server
 	// is taken to be its own authorization server (MCP 2025-03-26).
 	prm := protectedResourceMetadata(t.Context(), oauth2.NewClient(t.Context(), nil), nil,
@@ -57,48 +89,8 @@ func TestProtectedResourceMetadataFallsBackToServerRoot(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:1/mcp?x=1", prm.Resource)
 }
 
-func TestDiscoverOAuthRejectsInvalidURL(t *testing.T) {
-	_, err := discoverOAuth(
-		t.Context(),
-		nil,
-		"file:///etc/passwd",
-		"https://pear.example.com/cb",
-		nil,
-	)
-	require.ErrorIs(t, err, ErrInvalidServerURL)
-}
-
-func TestServerURLPattern(t *testing.T) {
-	for u, want := range map[string]bool{
-		"https://mcp.example.com":         true,
-		"https://mcp.example.com/mcp?x=1": true,
-		"http://localhost:8080/mcp":       true,
-		"https://u:p@mcp.example.com/mcp": false,
-		"ftp://mcp.example.com":           false,
-		"https:///mcp":                    false,
-		"https://mcp.example.com/a b":     false,
-	} {
-		require.Equal(t, want, serverURLPattern.MatchString(u), u)
-	}
-}
-
-func TestAuthorizationURLRequestsRefreshToken(t *testing.T) {
-	cfg := &oauthConfig{
-		Resource: "https://mcp.example.com",
-		AuthURL:  "https://auth.example.com/authorize",
-		ClientID: "client",
-	}
-	u, err := url.Parse(cfg.authorizationURL("https://pear.example.com/cb", "state", "verifier"))
-	require.NoError(t, err)
-	q := u.Query()
-	require.Equal(t, "offline", q.Get("access_type"))
-	require.Equal(t, "consent", q.Get("prompt"))
-	require.Equal(t, "https://mcp.example.com", q.Get("resource"))
-	require.Equal(t, "S256", q.Get("code_challenge_method"))
-}
-
 // Grafana Cloud serves /mcp/<stack> but publishes the resource /mcp.
-func TestProtectedResourceMetadataAcceptsEnclosingResource(t *testing.T) {
+func TestMCPOAuthProtectedResourceMetadataAcceptsEnclosingResource(t *testing.T) {
 	var srv *httptest.Server
 	handler := func(resource string, as []string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {

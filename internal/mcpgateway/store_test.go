@@ -7,11 +7,15 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
-	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/mcpgateway/mcpgatewaytest"
@@ -42,22 +46,54 @@ func (fakeOrgs) MemberSpaces(
 	}, nil
 }
 
-type testStore struct {
-	mcpgateway.Store
-	kv keyval.Store
+// fakeMembers is fakeOrgs as credentials.Membership.
+type fakeMembers struct{}
+
+func (fakeMembers) IsMember(_ context.Context, o, did syntax.DID) (bool, error) {
+	return o == org && did != nobody, nil
 }
 
-func newStore(t *testing.T) testStore {
+type testStore struct {
+	mcpgateway.Store
+	db    *gorm.DB
+	creds *credentials.Store
+}
+
+func newStore(t *testing.T, opts ...mcpgateway.Option) testStore {
 	t.Helper()
-	kv := keyval_testutil.New(t)
-	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
+	return newStoreWithPresets(t, nil, opts...)
+}
+
+// newStoreWithPresets returns a store whose credential store holds apps.
+func newStoreWithPresets(
+	t *testing.T,
+	apps map[credentials.PresetID]credentials.PresetApp,
+	opts ...mcpgateway.Option,
+) testStore {
+	t.Helper()
+	db := db_testutil.NewDB(t, append(mcpgateway.Models(), credentials.Models()...))
+	creds := newCredentials(t, db, apps)
+	s, err := mcpgateway.NewStore(db, creds, fakeOrgs{}, http.DefaultClient, callbackURL, opts...)
 	require.NoError(t, err)
-	s, err := mcpgateway.NewStore(
-		db_testutil.NewDB(t, mcpgateway.Models()),
-		encKV, encrypt.TestKey, fakeOrgs{}, http.DefaultClient, callbackURL,
+	return testStore{Store: s, db: db, creds: creds}
+}
+
+func newCredentials(
+	t *testing.T,
+	db *gorm.DB,
+	apps map[credentials.PresetID]credentials.PresetApp,
+) *credentials.Store {
+	t.Helper()
+	reg, err := credentials.NewRegistry(mcp.New())
+	require.NoError(t, err)
+	creds, err := credentials.NewStore(
+		db, encrypt.TestSealer(t), keyval_testutil.NewEncrypted(t), reg,
+		credentials.WithPresetSecrets(apps),
+		credentials.WithMembership(fakeMembers{}),
 	)
 	require.NoError(t, err)
-	return testStore{Store: s, kv: kv}
+	t.Cleanup(func() { require.NoError(t, creds.Close()) })
+	return creds
 }
 
 // connect runs did through authorizing with server's OAuth server name.
@@ -77,39 +113,52 @@ func connect(
 	)
 }
 
-func TestNewStoreValidation(t *testing.T) {
-	kv := keyval_testutil.New(t)
-	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
+// echo calls the fake's echo tool on server name as did, through WithSession.
+func echo(
+	t *testing.T,
+	s mcpgateway.Store,
+	did syntax.DID,
+	name mcpgateway.ServerName,
+) error {
+	t.Helper()
+	server := &mcpgateway.Server{OrgID: org, Name: name}
+	return mcpgateway.WithSession(t.Context(), s, did, server,
+		func(ctx context.Context, session *gomcp.ClientSession) error {
+			res, err := session.CallTool(ctx, &gomcp.CallToolParams{
+				Name: mcpgatewaytest.ToolName, Arguments: map[string]any{"text": "hi"},
+			})
+			if err != nil {
+				return err
+			}
+			require.Equal(t, []gomcp.Content{&gomcp.TextContent{Text: "hi"}}, res.Content)
+			return nil
+		})
+}
+
+// connected reports whether ListServers shows did connected to server name.
+func connected(t *testing.T, s mcpgateway.Store, did syntax.DID, name mcpgateway.ServerName) bool {
+	t.Helper()
+	listed, err := s.ListServers(t.Context(), org, did)
 	require.NoError(t, err)
-	db := db_testutil.NewDB(t, mcpgateway.Models())
-	_, err = mcpgateway.NewStore(
-		db,
-		encKV,
-		[]byte("short"),
-		fakeOrgs{},
-		http.DefaultClient,
-		callbackURL,
-	)
+	for _, l := range listed {
+		if l.Server.Name == name {
+			return l.Connected
+		}
+	}
+	require.FailNow(t, "no server", name)
+	return false
+}
+
+func TestNewStoreValidation(t *testing.T) {
+	db := db_testutil.NewDB(t, append(mcpgateway.Models(), credentials.Models()...))
+	creds := newCredentials(t, db, nil)
+	_, err := mcpgateway.NewStore(db, nil, fakeOrgs{}, http.DefaultClient, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(
-		db,
-		encKV,
-		encrypt.TestKey,
-		nil,
-		http.DefaultClient,
-		callbackURL,
-	)
+	_, err = mcpgateway.NewStore(db, creds, nil, http.DefaultClient, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(db, encKV, encrypt.TestKey, fakeOrgs{}, nil, callbackURL)
+	_, err = mcpgateway.NewStore(db, creds, fakeOrgs{}, nil, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(
-		db,
-		encKV,
-		encrypt.TestKey,
-		fakeOrgs{},
-		http.DefaultClient,
-		"/cb",
-	)
+	_, err = mcpgateway.NewStore(db, creds, fakeOrgs{}, http.DefaultClient, "/cb")
 	require.Error(t, err)
 }
 
@@ -220,8 +269,7 @@ func TestManualServer(t *testing.T) {
 	d, err := s.Downstream(t.Context(), alice, org, "docs")
 	require.NoError(t, err)
 	require.Equal(t, "https://docs.example.com/mcp", d.URL)
-	require.Empty(t, d.Headers)
-	require.NotNil(t, d.Client)
+	require.Same(t, http.DefaultClient, d.Client)
 
 	// Its URL can change.
 	newURL, desc := "https://docs2.example.com/mcp", "New docs"
@@ -242,8 +290,8 @@ func TestManualServer(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, connected)
 
-	require.NoError(t, s.RemoveServer(t.Context(), org, "docs"))
-	require.ErrorIs(t, s.RemoveServer(t.Context(), org, "docs"), mcpgateway.ErrServerNotFound)
+	require.NoError(t, s.RemoveServer(t.Context(), org, "docs", ""))
+	require.ErrorIs(t, s.RemoveServer(t.Context(), org, "docs", ""), mcpgateway.ErrServerNotFound)
 	_, err = s.UpdateServer(t.Context(), org, "docs", mcpgateway.ServerUpdate{})
 	require.ErrorIs(t, err, mcpgateway.ErrServerNotFound)
 	_, err = s.Downstream(t.Context(), alice, org, "docs")
@@ -289,7 +337,12 @@ func TestOAuthServerConnectFlow(t *testing.T) {
 	d, err := s.Downstream(t.Context(), alice, org, "linear")
 	require.NoError(t, err)
 	require.Equal(t, fake.URL, d.URL)
-	require.Contains(t, d.Headers["Authorization"], "Bearer at-")
+	require.NoError(t, echo(t, s, alice, "linear"))
+	// The client sends alice's token itself, and follows no redirect.
+	req, err := http.NewRequest(http.MethodGet, fake.URL, http.NoBody)
+	require.NoError(t, err)
+	require.ErrorIs(t, d.Client.CheckRedirect(req, nil), http.ErrUseLastResponse)
+	require.ErrorIs(t, echo(t, s, bob, "linear"), mcpgateway.ErrNotConnected)
 
 	// An OAuth server's URL is fixed.
 	other := "https://other.example.com/mcp"
@@ -341,9 +394,12 @@ func TestCompleteAuthorizationRejectsBadResponses(t *testing.T) {
 	err = s.CompleteAuthorization(t.Context(), state, "wrong-code", fake.Issuer)
 	require.ErrorIs(t, err, mcpgateway.ErrAuthorizationFailed)
 
+	// A failed completion leaves alice unconnected.
+	require.False(t, connected(t, s, alice, "linear"))
+
 	// Removing the server while a member authorizes voids the authorization.
 	state, code = start()
-	require.NoError(t, s.RemoveServer(t.Context(), org, "linear"))
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear", ""))
 	err = s.CompleteAuthorization(t.Context(), state, code, fake.Issuer)
 	require.ErrorIs(t, err, mcpgateway.ErrServerNotFound)
 }
@@ -359,14 +415,98 @@ func TestRemovedServerTokensAreNotReused(t *testing.T) {
 	}
 	add()
 	connect(t, s, fake, alice, "linear")
-	require.NoError(t, s.RemoveServer(t.Context(), org, "linear"))
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear", ""))
+
+	// Her connection went with it.
+	conns, err := s.creds.ListConnections(t.Context(), org, alice)
+	require.NoError(t, err)
+	require.Empty(t, conns)
 
 	// Re-added under the same name, alice must connect again.
 	add()
-	listed, err := s.ListServers(t.Context(), org, alice)
-	require.NoError(t, err)
-	require.False(t, listed[0].Connected)
+	require.False(t, connected(t, s, alice, "linear"))
 	_, err = s.Downstream(t.Context(), alice, org, "linear")
+	require.ErrorIs(t, err, mcpgateway.ErrNotConnected)
+	connect(t, s, fake, alice, "linear")
+	require.True(t, connected(t, s, alice, "linear"))
+	require.NoError(t, echo(t, s, alice, "linear"))
+
+	// Removing a token server removes its members' connections too.
+	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "github", Preset: mcpgateway.PresetGitHub,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "github", "ghp_alice"))
+	require.NoError(t, s.RemoveServer(t.Context(), org, "github", ""))
+	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "github", Preset: mcpgateway.PresetGitHub,
+	})
+	require.NoError(t, err)
+	require.False(t, connected(t, s, alice, "github"))
+	// The OAuth server's connection is untouched.
+	require.True(t, connected(t, s, alice, "linear"))
+}
+
+func TestStoreCompleteAuthorizationTwiceFails(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s := newStore(t)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.NoError(t, err)
+	authURL, err := s.StartAuthorization(t.Context(), alice, org, "linear")
+	require.NoError(t, err)
+	q := fake.Authorize(t, authURL)
+	require.NoError(
+		t, s.CompleteAuthorization(t.Context(), q.Get("state"), q.Get("code"), q.Get("iss")),
+	)
+	err = s.CompleteAuthorization(t.Context(), q.Get("state"), q.Get("code"), q.Get("iss"))
+	require.ErrorIs(t, err, mcpgateway.ErrAuthorizationNotFound)
+	require.True(t, connected(t, s, alice, "linear"))
+
+	// Signing in again replaces the connection rather than adding one.
+	connect(t, s, fake, alice, "linear")
+	conns, err := s.creds.ListConnections(t.Context(), org, alice)
+	require.NoError(t, err)
+	require.Len(t, conns, 1)
+	require.NoError(t, echo(t, s, alice, "linear"))
+}
+
+// A refresh token the authorization server rejects shows the member as not
+// connected, rather than as an error, until they sign in again.
+func TestStoreInvalidGrantShowsDisconnected(t *testing.T) {
+	fake := mcpgatewaytest.New(t, mcpgatewaytest.WithAccessTokenTTL(30*time.Second))
+	s := newStore(t)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.NoError(t, err)
+	connect(t, s, fake, alice, "linear")
+
+	fake.RevokeRefreshTokens()
+	require.Error(t, echo(t, s, alice, "linear"))
+	require.False(t, connected(t, s, alice, "linear"))
+	listed, err := s.ListConnectedServers(t.Context(), alice, org)
+	require.NoError(t, err)
+	require.Empty(t, listed)
+	_, err = s.Downstream(t.Context(), alice, org, "linear")
+	require.ErrorIs(t, err, mcpgateway.ErrNotConnected)
+
+	// Signing in again reconnects her.
+	connect(t, s, fake, alice, "linear")
+	require.True(t, connected(t, s, alice, "linear"))
+	require.NoError(t, echo(t, s, alice, "linear"))
+}
+
+// A member who isn't in the org can't use a connection they hold.
+func TestStoreDownstreamDeniedIsNotConnected(t *testing.T) {
+	s := newStore(t)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "github", Preset: mcpgateway.PresetGitHub,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.ConnectWithToken(t.Context(), nobody, org, "github", "ghp_nobody"))
+	_, err = s.Downstream(t.Context(), nobody, org, "github")
 	require.ErrorIs(t, err, mcpgateway.ErrNotConnected)
 }
 
@@ -380,22 +520,13 @@ func TestDownstreamRefreshesExpiringTokens(t *testing.T) {
 	require.NoError(t, err)
 	connect(t, s, fake, alice, "linear")
 
-	first, err := s.Downstream(t.Context(), alice, org, "linear")
-	require.NoError(t, err)
-	require.Equal(t, 1, fake.Refreshes)
+	require.NoError(t, echo(t, s, alice, "linear"))
+	first := fake.RefreshCount()
+	require.Positive(t, first)
 	// The rotated refresh token was stored, so the next refresh works too.
-	second, err := s.Downstream(t.Context(), alice, org, "linear")
-	require.NoError(t, err)
-	require.Equal(t, 2, fake.Refreshes)
-	require.NotEqual(t, first.Headers["Authorization"], second.Headers["Authorization"])
-
-	// A revoked grant disconnects alice.
-	fake.RevokeRefreshTokens()
-	_, err = s.Downstream(t.Context(), alice, org, "linear")
-	require.ErrorIs(t, err, mcpgateway.ErrNotConnected)
-	listed, err := s.ListServers(t.Context(), org, alice)
-	require.NoError(t, err)
-	require.False(t, listed[0].Connected)
+	require.NoError(t, echo(t, s, alice, "linear"))
+	require.Greater(t, fake.RefreshCount(), first)
+	require.True(t, connected(t, s, alice, "linear"))
 }
 
 func TestPreregisteredClient(t *testing.T) {
@@ -413,6 +544,7 @@ func TestPreregisteredClient(t *testing.T) {
 	})
 	require.NoError(t, err)
 	connect(t, s, fake, alice, "linear")
+	require.NoError(t, echo(t, s, alice, "linear"))
 }
 
 func TestTokenServer(t *testing.T) {
@@ -445,7 +577,18 @@ func TestTokenServer(t *testing.T) {
 	require.True(t, listed[0].Connected)
 	d, err := s.Downstream(t.Context(), alice, org, "github")
 	require.NoError(t, err)
-	require.Equal(t, map[string]string{"Authorization": "Bearer ghp_alice"}, d.Headers)
+	require.Equal(t, "https://api.githubcopilot.com/mcp/", d.URL)
+	// The client sends alice's token, and only to the server's host.
+	resp, err := d.Client.Get("https://elsewhere.example.com/")
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	require.ErrorIs(t, err, credentials.ErrHostNotAllowed)
+	// A new token replaces hers.
+	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "github", "ghp_alice2"))
+	conns, err := s.creds.ListConnections(t.Context(), org, alice)
+	require.NoError(t, err)
+	require.Len(t, conns, 1)
 
 	// Tokens are per member.
 	listed, err = s.ListServers(t.Context(), org, bob)
@@ -472,15 +615,18 @@ func TestDownstreamConcurrentRefreshes(t *testing.T) {
 	errs := make(chan error, callers)
 	for range callers {
 		go func() {
-			_, err := s.Downstream(t.Context(), alice, org, "linear")
-			errs <- err
+			server := &mcpgateway.Server{OrgID: org, Name: "linear"}
+			errs <- mcpgateway.WithSession(t.Context(), s, alice, server,
+				func(ctx context.Context, session *gomcp.ClientSession) error {
+					_, err := session.ListTools(ctx, nil)
+					return err
+				})
 		}()
 	}
 	for range callers {
 		require.NoError(t, <-errs)
 	}
-	_, err = s.Downstream(t.Context(), alice, org, "linear")
-	require.NoError(t, err)
+	require.NoError(t, echo(t, s, alice, "linear"))
 }
 
 // A refresh the authorization server fails without rejecting the grant (an
@@ -494,17 +640,15 @@ func TestDownstreamRefreshOutageKeepsConnection(t *testing.T) {
 	require.NoError(t, err)
 	connect(t, s, fake, alice, "linear")
 
+	// The access token hasn't expired, so it's still used.
 	fake.FailTokenRequests(true)
+	require.NoError(t, echo(t, s, alice, "linear"))
+	require.True(t, connected(t, s, alice, "linear"))
 	_, err = s.Downstream(t.Context(), alice, org, "linear")
-	require.Error(t, err)
-	require.NotErrorIs(t, err, mcpgateway.ErrNotConnected)
-	listed, err := s.ListServers(t.Context(), org, alice)
 	require.NoError(t, err)
-	require.True(t, listed[0].Connected)
 
 	fake.FailTokenRequests(false)
-	_, err = s.Downstream(t.Context(), alice, org, "linear")
-	require.NoError(t, err)
+	require.NoError(t, echo(t, s, alice, "linear"))
 }
 
 // Members only reach the servers of orgs they belong to, one org at a time.
@@ -527,4 +671,184 @@ func TestListConnectedServersIsPerOrg(t *testing.T) {
 	connected, err = s.ListConnectedServers(t.Context(), alice, other)
 	require.NoError(t, err)
 	require.Empty(t, connected)
+}
+
+// integration returns org's integration for server name, which must exist.
+func (s testStore) integration(t *testing.T, name string) credentials.Integration {
+	t.Helper()
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	for _, in := range list {
+		if in.Name == "mcp:"+name {
+			return in
+		}
+	}
+	require.FailNow(t, "no integration", name)
+	return credentials.Integration{}
+}
+
+// rowColumns reads server name's integration_id and legacy client columns.
+func (s testStore) rowColumns(
+	t *testing.T,
+	name string,
+) (integrationID, clientID, secretEnc string) {
+	t.Helper()
+	row := s.db.Raw(
+		"SELECT integration_id, oauth_client_id, oauth_client_secret_enc "+
+			"FROM mcp_servers WHERE org_did = ? AND name = ?", org, name,
+	).Row()
+	require.NoError(t, row.Scan(&integrationID, &clientID, &secretEnc))
+	return integrationID, clientID, secretEnc
+}
+
+func TestStoreAddServerStoresClientAsIntegration(t *testing.T) {
+	fake := mcpgatewaytest.New(t, mcpgatewaytest.WithoutDCR())
+	s := newStore(t)
+	clientID := fake.RegisterClient(callbackURL)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+		ClientID: clientID, ClientSecret: "shh",
+	})
+	require.NoError(t, err)
+
+	in := s.integration(t, "linear")
+	require.Equal(t, mcp.ID, in.Provider)
+	require.Equal(t, clientID, in.ClientID)
+	require.True(t, in.HasSecret)
+	require.Empty(t, in.Preset)
+	require.Equal(t, fake.URL, in.Config["url"])
+	ep, err := helpers.MCPOAuthEndpointsFrom(in.Config)
+	require.NoError(t, err)
+	require.Equal(t, fake.Issuer, ep.Issuer)
+	require.Equal(t, ep.Scopes, in.Scopes)
+
+	integrationID, legacyClientID, secretEnc := s.rowColumns(t, "linear")
+	require.Equal(t, string(in.ID), integrationID)
+	require.Empty(t, legacyClientID)
+	require.Empty(t, secretEnc)
+
+	// Members sign in with the integration's client.
+	connect(t, s, fake, alice, "linear")
+
+	// A dynamically registered public client stores no secret.
+	dcr := mcpgatewaytest.New(t)
+	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "dcr", URL: dcr.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, s.integration(t, "dcr").ClientID)
+
+	// Token and manual servers have no integration.
+	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "github", Preset: mcpgateway.PresetGitHub,
+	})
+	require.NoError(t, err)
+	integrationID, _, _ = s.rowColumns(t, "github")
+	require.Empty(t, integrationID)
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+}
+
+// An OAuth server whose row can't be stored leaves no integration behind.
+func TestStoreAddServerRowFailureDeletesIntegration(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s := newStore(t)
+	require.NoError(t, s.db.Exec(
+		"CREATE TRIGGER no_servers BEFORE INSERT ON mcp_servers "+
+			"BEGIN SELECT RAISE(ABORT, 'no'); END",
+	).Error)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.Error(t, err)
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	require.Empty(t, list)
+}
+
+func TestStoreRemoveServerDeletesIntegration(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s := newStore(t)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.NoError(t, err)
+	in := s.integration(t, "linear")
+	// A member connection on the integration is removed with it.
+	_, err = s.creds.ImportConnection(t.Context(), credentials.ConnectInput{
+		Org: org, Member: alice, Provider: mcp.ID, Integration: in.ID,
+		Name: "mcp:linear", Params: credentials.Params{"url": fake.URL}, Actor: alice,
+	}, credentials.Credential{Data: []byte("x")})
+	require.NoError(t, err)
+
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear", ""))
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	require.Empty(t, list)
+	conns, err := s.creds.ListIntegrationConnections(t.Context(), org, in.ID)
+	require.NoError(t, err)
+	require.Empty(t, conns)
+	require.ErrorIs(t, s.RemoveServer(t.Context(), org, "linear", ""), mcpgateway.ErrServerNotFound)
+}
+
+// A connection named for a server but on another integration, as a sign-in
+// completed while its server was removed leaves, neither counts as connected
+// nor stops the member signing in again.
+func TestStoreStaleConnectionIsReplaced(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s := newStore(t)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.NoError(t, err)
+	_, err = s.creds.ImportConnection(t.Context(), credentials.ConnectInput{
+		Org: org, Member: alice, Provider: mcp.ID, Name: "mcp:github",
+		Params: credentials.Params{"url": "https://api.githubcopilot.com/mcp/"}, Actor: alice,
+		Integration: s.integration(t, "linear").ID,
+	}, credentials.Credential{Data: []byte("x")})
+	require.NoError(t, err)
+	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "github", Preset: mcpgateway.PresetGitHub,
+	})
+	require.NoError(t, err)
+
+	require.False(t, connected(t, s, alice, "github"))
+	_, err = s.Downstream(t.Context(), alice, org, "github")
+	require.ErrorIs(t, err, mcpgateway.ErrNotConnected)
+	require.ErrorIs(
+		t, s.DisconnectServer(t.Context(), alice, org, "github"), mcpgateway.ErrNotConnected,
+	)
+
+	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "github", "ghp_alice"))
+	require.True(t, connected(t, s, alice, "github"))
+	conns, err := s.creds.ListConnections(t.Context(), org, alice)
+	require.NoError(t, err)
+	require.Len(t, conns, 1)
+}
+
+func TestServerManagementAuditEventsNameTheActor(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s := newStore(t)
+	admin := syntax.DID("did:plc:admin")
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth, Actor: admin,
+	})
+	require.NoError(t, err)
+	connect(t, s, fake, alice, "linear")
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear", admin))
+
+	evs, err := s.creds.ListEvents(t.Context(), org, "", 0, time.Time{})
+	require.NoError(t, err)
+	actors := map[string]syntax.DID{}
+	for _, e := range evs {
+		if e.Action == "integration_create" || e.Action == "integration_delete" ||
+			e.Action == "disconnect" {
+			require.Equal(t, admin, e.Actor, e.Action)
+			actors[e.Action] = e.Actor
+		}
+	}
+	require.Contains(t, actors, "integration_create")
+	require.Contains(t, actors, "integration_delete")
+	require.Contains(t, actors, "disconnect")
 }

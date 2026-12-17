@@ -188,3 +188,16 @@ func TestOAuth2CompleteProviderError(t *testing.T) {
 }
 
 var _ = oauth2.AuthStyleInParams
+
+func TestEncodeClientSecretRoundTrip(t *testing.T) {
+	secret, err := helpers.EncodeClientSecret("shh")
+	require.NoError(t, err)
+	got, err := helpers.ClientSecret(credentials.IntegrationConfig{Secret: secret})
+	require.NoError(t, err)
+	require.Equal(t, "shh", got)
+
+	// A public client has no secret.
+	secret, err = helpers.EncodeClientSecret("")
+	require.NoError(t, err)
+	require.Nil(t, secret)
+}
