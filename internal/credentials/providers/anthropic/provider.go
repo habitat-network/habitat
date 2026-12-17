@@ -8,7 +8,7 @@ import (
 )
 
 // ID is the provider ID.
-const ID credentials.ProviderID = "anthropic"
+const ID credentials.ProviderID = "anthropic.com"
 
 // provider takes an optional baseUrl param; without one it uses the default
 // API host.

@@ -30,6 +30,10 @@ import (
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
+	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
 )
 
 // Provider is the API pear calls a connection's model through.
@@ -273,9 +277,19 @@ func NewStore(db *gorm.DB, creds *credentials.Store, newModel ModelFactory) (*St
 }
 
 // credentialProvider is the credential store provider holding a Provider's
-// connections' keys, which share its ID.
+// connections' keys. It is "" for an unknown Provider.
 func credentialProvider(p Provider) credentials.ProviderID {
-	return credentials.ProviderID(p)
+	switch p {
+	case ProviderOpenAI:
+		return openai.ID
+	case ProviderAnthropic:
+		return anthropic.ID
+	case ProviderGoogle:
+		return google.ID
+	case ProviderOllama:
+		return ollama.ID
+	}
+	return ""
 }
 
 // credentialName is the name of a connection's credential in its org.
