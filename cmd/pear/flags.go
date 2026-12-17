@@ -61,6 +61,7 @@ var (
 	fSlackHost               = "slack_host"
 	fGitHubWebHost           = "github_web_host"
 	fGitHubAPIHost           = "github_api_host"
+	fDriveHost               = "drive_host"
 	fDecisionsURL            = "decisions_url"
 	fDecisionsAPIKey         = "decisions_api_key"
 	fDecisionsModel          = "decisions_model"
@@ -303,6 +304,11 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fGitHubAPIHost),
 		},
 		&cli.StringFlag{
+			Name:    fDriveHost,
+			Usage:   "Host of a fake Google serving Drive's OAuth pages, token endpoint and APIs, in test beds. Unset uses Google's own hosts",
+			Sources: getSources(fDriveHost),
+		},
+		&cli.StringFlag{
 			Name:    fDecisionsURL,
 			Usage:   "URL of the Jev-format decision endpoint (POST .../systemone) pear uses for tool selection, used as given: https://<resource>.services.ai.azure.com/providers/microsoft/v1/systemone for Azure Foundry, http://localhost:11434/v1/systemone for Ollama. Shared by all orgs. If unset, decisions are unavailable.",
 			Sources: getSources(fDecisionsURL),
@@ -420,6 +426,7 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			Web: cmd.String(fGitHubWebHost),
 			API: cmd.String(fGitHubAPIHost),
 		},
+		DriveHost:        cmd.String(fDriveHost),
 		MCPTextOverrides: cmd.Bool(fMCPTextOverrides),
 		Decisions: services.Decisions{
 			URL:    cmd.String(fDecisionsURL),

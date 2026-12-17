@@ -29,6 +29,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/drive"
 	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
@@ -432,6 +433,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		APIHost: cmp.Or(cfg.GitHub.API, github.DefaultAPIHost),
 		Now:     time.Now,
 	}))
+	providers = append(providers, drive.New(drive.Config{Host: cfg.DriveHost}))
 	if cfg.CredentialTestProviders {
 		providers = append(providers, fakechat.New())
 	}

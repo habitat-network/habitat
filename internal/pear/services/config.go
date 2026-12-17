@@ -73,6 +73,9 @@ type Config struct {
 	SlackConnector SlackApp
 	// GitHub is where the github credential provider finds GitHub.
 	GitHub GitHubHosts
+	// DriveHost, if set, is a fake Google serving the drive credential
+	// provider's OAuth pages and APIs. Unset means Google's own hosts.
+	DriveHost string
 	// MCPTextOverrides serves the MCP server's tool text overrides.
 	MCPTextOverrides bool
 	// Decisions picks MCP tools with a model when URL is set.
