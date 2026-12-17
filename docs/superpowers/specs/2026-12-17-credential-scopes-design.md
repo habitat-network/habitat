@@ -63,7 +63,7 @@ control, and an app never sees a secret or needs a separate "connect" page.
    checked against it and against the authorizer's current roles. This is
    how `space:` scopes work. Costs: a connection added later for a provider is
    usable by every app holding the un-narrowed scope, and "which apps can use
-   this connection" is answered from the OAuth server's stored scopes, not a
+   this connection" is answered from the org's app-access records, not a
    grant table.
 2. **Provider in the scope, connection bound by a stored grant.** The first
    draft. Per-connection app lists and revocation for free, but a second
@@ -205,9 +205,8 @@ Changes to `internal/oauthserver`, in the order a request meets them.
    - the access token, a stateless JWT carrying the scopes;
    - the refresh record in the OAuth server's keyval (client, subject,
      authorizer, scopes), one per refresh token;
-   - the `ConnectedApp` row (org, client ID, scopes), overwritten at each
-     sign-in;
-   - the app-access record in the members space (`RecordAppAccess`).
+   - the app-access record in the org's members space (`RecordAppAccess`:
+     client ID and scopes), overwritten at each sign-in.
 
    No rows in the credential store's grant table.
 
@@ -286,12 +285,11 @@ shipped, so nothing migrates.
 - `network.habitat.credential.startConnection`, `connectWithForm`,
   `disconnect`, `listOrgConnections`: allowed to a member whose roles hold
   `manage` for the connection's provider. Admins hold it by default.
-- "Which apps can use this connection" is computed from the org's
-  `ConnectedApp` rows: every app whose stored scopes cover the connection.
-  `network.habitat.listConnectedApps` already returns these scopes, so the
-  credential ones appear there with no change. The row holds the most recent
-  sign-in's scopes, so with several members' sessions it is a display, not
-  the enforcement source; enforcement reads the token.
+- "Which apps can use this connection" is computed from the org's app-access
+  records (`network.habitat.space.appAccess` in the members space): every app
+  whose recorded scopes cover the connection. The record holds the most
+  recent sign-in's scopes, so with several members' sessions it is a display,
+  not the enforcement source; enforcement reads the token.
 - MCP and LLM gateway methods keep their own `rpc:` rules.
 
 ## Revocation
