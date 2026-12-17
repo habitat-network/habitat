@@ -44,6 +44,7 @@ func adminPermissions() []string {
 var (
 	ErrInvalidRecord = errors.New("invalid Atmosphere Groups record")
 	ErrLastAdmin     = errors.New("last group administrator")
+	ErrRoleNotFound  = errors.New("atgrp: role not found")
 )
 
 // Store manages a group's role and membership records. It doesn't fall back
@@ -159,7 +160,15 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 			Rkey: syntax.RecordKey(creator), Value: membership,
 		})
 	}
-	_, err := s.spaces.ApplyWrites(ctx, MembersSpace(group), group, writes)
+	policy, err := newCredentialRolePolicy([]string{AdminCredentialPolicy})
+	if err != nil {
+		return err
+	}
+	writes = append(writes, spaces.Write{
+		Action: spaces.WriteCreate, Collection: CredentialRolePolicyCollection,
+		Rkey: syntax.RecordKey(AdminRole), Value: policy,
+	})
+	_, err = s.spaces.ApplyWrites(ctx, MembersSpace(group), group, writes)
 	return err
 }
 

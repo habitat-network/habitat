@@ -306,6 +306,8 @@ func (s *Store) HasRecoveryMember(ctx context.Context, group syntax.DID) (bool, 
 
 func checkRecordLocation(space habitat_syntax.SpaceURI, collection syntax.NSID) error {
 	switch collection {
+	case CredentialRolePolicyCollection:
+		// Only pear writes these, as the group, and never through a session.
 	case RoleCollection, MembershipCollection, "org.atgrp.rule":
 		if space == MembersSpace(space.SpaceAuthority()) {
 			return nil

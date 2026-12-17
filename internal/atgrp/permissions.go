@@ -21,7 +21,7 @@ func groupPermissions(group syntax.DID, scopes []string) scope.Set {
 }
 
 // parseGroupScope parses a permission written into a role or space policy.
-// Groups grant space: and rpc: permissions, directly or by include:.
+// Groups grant space:, rpc: and credential: permissions, directly or by include:.
 func parseGroupScope(group syntax.DID, raw string) ([]scope.Scope, error) {
 	parsed, err := scope.Parse(raw, group)
 	if err != nil {
@@ -29,7 +29,7 @@ func parseGroupScope(group syntax.DID, raw string) ([]scope.Scope, error) {
 	}
 	for _, s := range parsed {
 		switch s.(type) {
-		case scope.Space, scope.RPC:
+		case scope.Space, scope.RPC, scope.Credential:
 		default:
 			return nil, fmt.Errorf("%w %q: not a group permission", scope.ErrMalformed, raw)
 		}
@@ -61,6 +61,9 @@ func offeredToSessions(s scope.Scope) bool {
 			return s.Action == scope.ActionUpdate
 		}
 		return true
+	case scope.Credential:
+		// Managing credentials is for members acting as themselves.
+		return s.Action != scope.CredentialManage
 	default:
 		return false
 	}

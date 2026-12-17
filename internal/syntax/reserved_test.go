@@ -25,3 +25,10 @@ func TestGroupConfigurationSpaceTypes(t *testing.T) {
 	require.True(t, habitat_syntax.ReservedCollections.Contains("org.atgrp.space"))
 	require.True(t, habitat_syntax.ReservedCollections.Contains("com.atproto.space.policy"))
 }
+
+func TestRolePolicyCollectionIsReserved(t *testing.T) {
+	require.True(
+		t,
+		habitat_syntax.ReservedCollections.Contains(habitat_syntax.CredentialRolePolicyCollection),
+	)
+}
