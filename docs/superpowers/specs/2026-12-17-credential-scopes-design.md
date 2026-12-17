@@ -25,8 +25,9 @@ control, and an app never sees a secret or needs a separate "connect" page.
 
 - A `credential:` scope kind, parsed, described and enforced alongside
   `space:` and `rpc:`.
-- No server-side grant storage for apps. As with `space:` scopes, the scope
-  in the session and the authorizer's live roles are the whole authorization.
+- No credential-specific grant storage for apps. As with `space:` scopes, the
+  scope the OAuth server already stores with the session, plus the
+  authorizer's live roles, is the whole authorization.
 - Credentials named by domain, with an optional narrowing to specific
   connections; the default is every connection at the domain.
 - A habitat record type that says which credential permissions each role
@@ -63,8 +64,8 @@ control, and an app never sees a secret or needs a separate "connect" page.
    checked against it and against the authorizer's current roles. This is
    how `space:` scopes work. Costs: a connection added later at a domain is
    usable by every app holding the un-narrowed scope, and "which apps can use
-   this connection" is answered from the app-access records, not a grant
-   table.
+   this connection" is answered from the OAuth server's stored scopes, not a
+   grant table.
 2. **Provider in the scope, connection bound by a stored grant.** The first
    draft. Per-connection app lists and revocation for free, but a second
    source of truth beside the scope, and state that `space:` scopes do
@@ -192,10 +193,16 @@ Changes to `internal/oauthserver`, in the order a request meets them.
    token response's `scope` tells the app what it got. **(call)** An app that
    cannot work without a credential checks the returned scope and sends a
    manager through authorize again.
-6. **What is stored.** Only what is stored for any scope today: the granted
-   scope strings in the session, and the app-access record
-   (`RecordAppAccess`) in the members space for display. No rows in the
-   credential store.
+6. **What is stored.** Only what the OAuth server stores for any scope
+   today, with the credential scopes among the rest:
+   - the access token, a stateless JWT carrying the scopes;
+   - the refresh record in the OAuth server's keyval (client, subject,
+     authorizer, scopes), one per refresh token;
+   - the `ConnectedApp` row (org, client ID, scopes), overwritten at each
+     sign-in;
+   - the app-access record in the members space (`RecordAppAccess`).
+
+   No rows in the credential store's grant table.
 
 ### Connecting during consent
 
@@ -278,8 +285,12 @@ shipped, so nothing migrates.
 - `network.habitat.credential.startConnection`, `connectWithForm`,
   `disconnect`, `listOrgConnections`: allowed to a member whose roles hold
   `manage` for the connection's domain. Admins hold it by default.
-- "Which apps can use this connection" is computed from the app-access
-  records: every app whose recorded scopes cover the connection.
+- "Which apps can use this connection" is computed from the org's
+  `ConnectedApp` rows: every app whose stored scopes cover the connection.
+  `network.habitat.listConnectedApps` already returns these scopes, so the
+  credential ones appear there with no change. The row holds the most recent
+  sign-in's scopes, so with several members' sessions it is a display, not
+  the enforcement source; enforcement reads the token.
 - MCP and LLM gateway methods keep their own `rpc:` rules.
 
 ## Revocation
@@ -288,8 +299,8 @@ shipped, so nothing migrates.
   ends its sessions' use of credentials with everything else.
 - To take one credential away from one app, a member signs the app in again
   and narrows or unticks it; the new session replaces the old scope. There
-  is no per-connection revoke. **(call)** This is the cost of storing
-  nothing; it matches data scopes.
+  is no per-connection revoke. **(call)** This is the cost of having no
+  grant table; it matches data scopes.
 - Changing a role policy, or the authorizer leaving or losing the role, takes
   effect on the next request (check 3). Access returns when a member who may
   grant it signs the app in.
