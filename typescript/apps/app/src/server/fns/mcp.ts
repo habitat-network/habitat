@@ -2,10 +2,8 @@ import { createServerFn } from "@tanstack/react-start";
 import { network } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
-import { currentMember } from "@/server/effect/services";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv } from "@/server/effect/services";
 import { orgMcpUrl } from "@/server/mcp";
 import { Xrpc } from "@/server/xrpc/client";
 
@@ -270,30 +268,3 @@ export const searchGroup = createServerFn({ method: "POST" })
       } satisfies SearchPage;
     }),
   );
-
-// listConnectedApps lists the apps the member has authorized to act for
-// them.
-export const listConnectedApps = createServerFn({ method: "GET" }).handler(() =>
-  runEffect(
-    "connections.apps",
-    Effect.gen(function* () {
-      const did = yield* currentMember;
-      const xrpc = yield* Xrpc;
-      // Apps are authorized where the member signs in. A member on another
-      // PDS authorizes them there, so the instance has none to list (and
-      // would answer a call proxied through their PDS with a 401, which
-      // would sign them out).
-      const env = yield* AppEnv;
-      const { issuer } = yield* xrpc.asUser(did).status;
-      if (
-        issuer &&
-        new URL(issuer).origin !== new URL(env.APP_HABITAT_URL).origin
-      )
-        return [];
-      const { apps } = yield* xrpc
-        .asUser(did)
-        .atHost.call(network.habitat.listConnectedApps.main);
-      return apps;
-    }),
-  ),
-);

@@ -156,10 +156,6 @@ func TestStoreRefreshTokenSessionRoundTrip(t *testing.T) {
 	require.Equal(t, []string{"a", "b"}, gotSession.Scopes)
 	require.WithinDuration(t, expiresAt, gotSession.RefreshTokenExpiresAt, time.Second)
 
-	var app ConnectedApp
-	require.NoError(t, store.db.First(&app, "subject = ?", "did:plc:one").Error)
-	require.Equal(t, "a b", app.Scopes)
-
 	require.NoError(t, store.RotateRefreshToken(ctx, "request-id", "rt-sig"))
 	_, err = store.GetRefreshTokenSession(ctx, "rt-sig", nil)
 	require.ErrorIs(t, err, fosite.ErrNotFound)
