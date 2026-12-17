@@ -56,7 +56,7 @@ func (provider) Hosts(params, _ credentials.Params) ([]credentials.HostRule, err
 
 // Authorize sets "Authorization: <type> <access token>".
 func (provider) Authorize(req *http.Request, src credentials.Source) error {
-	t, err := decodeToken(src.Credential)
+	t, err := helpers.DecodeOAuth2Token(src.Credential)
 	if err != nil {
 		return err
 	}
@@ -70,14 +70,6 @@ func (provider) Authorize(req *http.Request, src credentials.Source) error {
 // tokenType normalises a token type as oauth2.Token.Type does.
 func tokenType(t string) string {
 	return (&oauth2.Token{TokenType: t}).Type()
-}
-
-func decodeToken(c credentials.Credential) (helpers.OAuth2Token, error) {
-	var t helpers.OAuth2Token
-	if err := cbor.Unmarshal(c.Data, &t); err != nil {
-		return helpers.OAuth2Token{}, errors.New("mcp: credential data is not an OAuth2Token")
-	}
-	return t, nil
 }
 
 // settings is an integration's OAuth endpoints and client.
@@ -94,20 +86,20 @@ func newSettings(in credentials.IntegrationConfig, redirectURI string) (settings
 	if ep.AuthURL == "" || ep.TokenURL == "" {
 		return settings{}, errors.New("mcp: integration has no oauth endpoints")
 	}
+	scopes := in.Scopes
+	if len(scopes) == 0 {
+		scopes = ep.Scopes
+	}
 	cfg := &oauth2.Config{
 		ClientID: in.ClientID,
 		Endpoint: oauth2.Endpoint{
 			AuthURL: ep.AuthURL, TokenURL: ep.TokenURL, AuthStyle: ep.AuthStyle,
 		},
 		RedirectURL: redirectURI,
-		Scopes:      in.Scopes,
+		Scopes:      scopes,
 	}
-	if len(in.Secret) > 0 {
-		var m map[string]string
-		if err := cbor.Unmarshal(in.Secret, &m); err != nil {
-			return settings{}, errors.New("mcp: integration secret is not a CBOR map")
-		}
-		cfg.ClientSecret = m["client_secret"]
+	if cfg.ClientSecret, err = helpers.ClientSecret(in); err != nil {
+		return settings{}, err
 	}
 	return settings{ep: ep, cfg: cfg}, nil
 }
@@ -178,9 +170,9 @@ func (provider) Complete(
 		oauth2.SetAuthURLParam("resource", st.ep.Resource),
 	)
 	if err != nil {
-		return credentials.Credential{}, nil, scrub(err)
+		return credentials.Credential{}, nil, helpers.ScrubOAuth2Error(err)
 	}
-	cred, err := credentialFromToken(tok, "")
+	cred, err := helpers.OAuth2Credential(tok, "")
 	return cred, nil, err
 }
 
@@ -209,7 +201,7 @@ func (provider) Refresh(
 	client *http.Client,
 	src credentials.Source,
 ) (credentials.Credential, error) {
-	old, err := decodeToken(src.Credential)
+	old, err := helpers.DecodeOAuth2Token(src.Credential)
 	if err != nil {
 		return credentials.Credential{}, err
 	}
@@ -286,7 +278,7 @@ func (provider) Refresh(
 	if tr.ExpiresIn > 0 {
 		tok.Expiry = time.Now().Add(time.Duration(tr.ExpiresIn) * time.Second)
 	}
-	return credentialFromToken(tok, old.RefreshToken)
+	return helpers.OAuth2Credential(tok, old.RefreshToken)
 }
 
 // Fields is a personal access token, for servers that don't use OAuth.
@@ -309,46 +301,4 @@ func (provider) Submit(
 		return credentials.Credential{}, nil, err
 	}
 	return credentials.Credential{Data: data}, nil, nil
-}
-
-func credentialFromToken(tok *oauth2.Token, oldRefresh string) (credentials.Credential, error) {
-	rt := tok.RefreshToken
-	if rt == "" {
-		// The authorization server didn't rotate it, so it's still good.
-		rt = oldRefresh
-	}
-	data, err := cbor.Marshal(helpers.OAuth2Token{
-		AccessToken:  tok.AccessToken,
-		TokenType:    tok.Type(),
-		RefreshToken: rt,
-	})
-	if err != nil {
-		return credentials.Credential{}, err
-	}
-	return credentials.Credential{Data: data, ExpiresAt: tok.Expiry}, nil
-}
-
-// scrub replaces an error from the oauth2 package, whose text can include the
-// response body, with one carrying only the error code. A cancelled context
-// stays detectable.
-func scrub(err error) error {
-	var re *oauth2.RetrieveError
-	if errors.As(err, &re) {
-		code := re.ErrorCode
-		if !credentials.ValidOAuth2ErrorCode(code) {
-			code = ""
-		}
-		status := 0
-		if re.Response != nil {
-			status = re.Response.StatusCode
-		}
-		return &credentials.OAuth2Error{Code: code, StatusCode: status}
-	}
-	switch {
-	case errors.Is(err, context.Canceled):
-		return fmt.Errorf("mcp: token request failed: %w", context.Canceled)
-	case errors.Is(err, context.DeadlineExceeded):
-		return fmt.Errorf("mcp: token request failed: %w", context.DeadlineExceeded)
-	}
-	return &credentials.OAuth2Error{}
 }

@@ -285,6 +285,15 @@ func TestMCPProviderHostsRequiresURL(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestMCPProviderBeginUsesDiscoveredScopes(t *testing.T) {
+	f := setup(t, func(ni *credentials.NewIntegration) { ni.Scopes = nil })
+	authURL, err := f.store.StartConnection(t.Context(), f.connectInput(), redirectURI)
+	require.NoError(t, err)
+	u, err := url.Parse(authURL)
+	require.NoError(t, err)
+	require.Equal(t, "read offline_access", u.Query().Get("scope"))
+}
+
 func TestMCPProviderBeginNeedsEndpoints(t *testing.T) {
 	rc, ok := mcpprovider.New().(credentials.RedirectConnector)
 	require.True(t, ok)
