@@ -1,34 +1,37 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { DidString } from "@atproto/syntax";
-import { network } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { AppEnv } from "@/server/effect/services";
 import { requireCan } from "@/server/group/access";
-import { clientMetadata } from "@/server/oauth";
-import { Xrpc } from "@/server/xrpc/client";
+import { connectorStates } from "@/server/connectors/setup";
 
 // Connectors the app hosts, which mirror an outside source into the group's
-// spaces. Only the reference connector, over the fake chat source, exists
-// so far (src/server/connectors/reference.ts).
+// spaces: Slack (./slackConnector.ts) and the reference connector over the
+// fake chat source (src/server/connectors/reference.ts).
 //
-// Adding one is three steps, made by an admin:
-// 1. a connection in pear's credential store, holding the source's API key
-//    and webhook secret (network.habitat.credential.addConnection, as the
-//    member);
-// 2. a grant of that connection to this app, the consumer, for the proxy
-//    and webhook checks (network.habitat.credential.grant);
-// 3. the connector's own setup: its group object names the connection, the
-//    group joins the periodic crawl, and the first crawl starts.
-//
-// The connector never sees the key: pear adds it to each source request.
+// An admin turns them on by authorizing the group (startGroupConnect with
+// returnTo "connectors"): the group's session asks for each connector's
+// credential scope, and at pear's consent page the admin picks the
+// connection each one uses, or connects the source there (the reference
+// chat's host, API key and webhook secret go into pear's form). Back here,
+// the app starts every connector the session grants
+// (src/server/connectors/setup.ts). The connector never sees the source's
+// key: pear adds it to each source request.
 //
 // Linking identities: the source's users are mapped to members by hand
-// here, since pear tells the group no member's email.
+// here, on top of the email matches.
 
-const PROVIDER = "fakechat";
-const CONNECTION_NAME = "Reference chat";
+// getConnectors is each connector's state in the group.
+export const getConnectors = createServerFn({ method: "GET" })
+  .validator(orgInput())
+  .handler(
+    orgFn("connectors.list", function* ({ did, org }) {
+      yield* requireCan(did, org, "configureConnectors");
+      return { connectors: yield* connectorStates(org) };
+    }),
+  );
 
 export interface SourceUserView {
   id: string;
@@ -37,6 +40,7 @@ export interface SourceUserView {
 }
 
 export interface ReferenceConnectorView {
+  // added: the connector runs in the group.
   added: boolean;
   connection: string | null;
   // Where the source should send its webhooks.
@@ -115,69 +119,6 @@ export const getReferenceConnector = createServerFn({ method: "GET" })
     }),
   );
 
-export const addReferenceConnector = createServerFn({ method: "POST" })
-  .validator(
-    orgInput({
-      host: Schema.String,
-      apiKey: Schema.String,
-      webhookSecret: Schema.String,
-    }),
-  )
-  .handler(
-    orgFn("connectors.reference.add", function* ({ did, org }, data) {
-      yield* requireCan(did, org, "configureConnectors");
-      const host = data.host.trim();
-      if (!host || !data.apiKey || !data.webhookSecret) {
-        return yield* new BadRequest({
-          message:
-            "The source's host, API key and webhook secret are all needed.",
-        });
-      }
-      const env = yield* AppEnv;
-      const consumer = clientMetadata(env.APP_BASE_URL).client_id;
-      if (!consumer) {
-        return yield* new BadRequest({ message: "The app has no client_id." });
-      }
-      const pear = (yield* Xrpc).asUser(did).atHost;
-      const { connection } = yield* pear.call(
-        network.habitat.credential.addConnection.main,
-        {
-          body: {
-            org,
-            provider: PROVIDER,
-            name: CONNECTION_NAME,
-            fields: [
-              { name: "host", value: host },
-              { name: "apiKey", value: data.apiKey },
-              { name: "webhookSecret", value: data.webhookSecret },
-            ],
-          },
-        },
-      );
-      yield* pear.call(network.habitat.credential.grant.main, {
-        body: {
-          org,
-          connection: connection.id,
-          consumer,
-          actions: ["proxy", "verify"],
-        },
-      });
-      const { mod } = yield* connectorObjects();
-      yield* reach("setting up the connector", async () => {
-        await mod
-          .referenceGroup(env, org)
-          .setSetting("source", { connection: connection.id });
-        await mod.referenceRegistry(env).addGroup(org);
-        await mod.enqueueReference(env, org, mod.crawlStart());
-      });
-      yield* Effect.logInfo("added the reference connector", {
-        org,
-        connection: connection.id,
-      });
-      return { connection: connection.id };
-    }),
-  );
-
 export const linkReferenceIdentities = createServerFn({ method: "POST" })
   .validator(
     orgInput({
@@ -194,7 +135,7 @@ export const linkReferenceIdentities = createServerFn({ method: "POST" })
         ))
       ) {
         return yield* new BadRequest({
-          message: "Add the connector before linking its users.",
+          message: "Start the connector before linking its users.",
         });
       }
       const map: Record<string, DidString> = { ...data.identities };

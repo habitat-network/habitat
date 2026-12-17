@@ -113,17 +113,16 @@ export interface GroupCapabilities extends atgrp.Capabilities {
   // Add, update and remove the group's MCP servers: the role grants rpc:
   // permission for Habitat's MCP configuration methods.
   configureMcp: boolean;
-  // configureConnectors: add a connector and link the source's users to
-  // members (the credential store's methods).
+  // configureConnectors: turn the group's connectors on and link the
+  // source's users to members. Connectors run on the group's one session,
+  // which only an admin authorizes (requireGroupAdmin), and pear narrows
+  // its connector scopes to what that admin's roles may grant.
   configureConnectors: boolean;
 }
 
 // MCP_CONFIGURE_METHOD stands for the MCP configuration methods, which the
 // admin role grants together (internal/atgrp MCPConfigureMethods in pear).
 const MCP_CONFIGURE_METHOD = "network.habitat.mcp.addServer";
-// CONNECTORS_CONFIGURE_METHOD stands for the credential store's methods,
-// which configurePermission (internal/atgrp/habitat.go) grants together.
-const CONNECTORS_CONFIGURE_METHOD = "network.habitat.credential.addConnection";
 
 export function groupCapabilities(
   org: string,
@@ -133,8 +132,7 @@ export function groupCapabilities(
     ...atgrp.capabilities(org, a),
     configureMcp:
       a.member && a.permissions.allowsRpc(MCP_CONFIGURE_METHOD, "*"),
-    configureConnectors:
-      a.member && a.permissions.allowsRpc(CONNECTORS_CONFIGURE_METHOD, "*"),
+    configureConnectors: a.member && isGroupAdmin(org, a),
   };
 }
 

@@ -1,0 +1,113 @@
+// The connectors the app hosts, and the credential scopes each needs.
+//
+// A connector reaches its source only through pear's credential proxy, with
+// the group's own session. That session carries a credential: scope per
+// connector (credential:<provider>?action=...), requested when an admin
+// authorizes the group. Pear narrows the scopes to what the authorizing
+// admin's roles may grant, and lets them pick or connect the connection at
+// consent, so the session that comes back can run fewer connectors than
+// asked for. The app reads the granted scope to tell which connectors run.
+//
+// Which connectors a deployment runs is configuration (APP_CONNECTORS):
+// pear refuses a sign-in that names a provider it doesn't offer, and the
+// reference connector's fake source exists only in the e2e test bed.
+
+export type ConnectorId = "slack" | "reference";
+
+// Action is a credential action a connector uses: proxy calls to the
+// source, verify the source's webhooks.
+export type Action = "proxy" | "verify" | "token";
+
+export interface ConnectorSpec {
+  readonly id: ConnectorId;
+  readonly name: string;
+  // provider is pear's credential provider ID, a domain.
+  readonly provider: string;
+  readonly actions: readonly Action[];
+}
+
+const CATALOG: readonly ConnectorSpec[] = [
+  {
+    id: "slack",
+    name: "Slack",
+    provider: "slack.com",
+    actions: ["proxy", "verify"],
+  },
+  {
+    id: "reference",
+    name: "Reference chat",
+    provider: "fakechat.test",
+    actions: ["proxy", "verify"],
+  },
+];
+
+export function connectorSpec(id: ConnectorId): ConnectorSpec {
+  const spec = CATALOG.find((c) => c.id === id);
+  if (!spec) throw new Error(`unknown connector ${id}`);
+  return spec;
+}
+
+// enabledConnectors is the connectors a comma-separated list names, in the
+// catalog's order. Unknown names are skipped.
+export function enabledConnectors(list: string): ConnectorSpec[] {
+  const names = new Set(list.split(",").map((s) => s.trim()));
+  return CATALOG.filter((c) => names.has(c.id));
+}
+
+// connectorScope is the credential scope a connector asks for. It names no
+// connection: the admin picks one at consent.
+export function connectorScope(spec: ConnectorSpec): string {
+  return `credential:${spec.provider}?${spec.actions.map((a) => `action=${a}`).join("&")}`;
+}
+
+export function connectorScopes(specs: readonly ConnectorSpec[]): string[] {
+  return specs.map(connectorScope);
+}
+
+const CREDENTIAL_PREFIX = "credential:";
+
+// grantedCredentials reads a session's scope: the actions granted for each
+// provider, whichever connections they're limited to. A credential scope
+// with no action grants proxy, as pear reads it.
+export function grantedCredentials(
+  scope: string | undefined,
+): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const entry of (scope ?? "").split(" ")) {
+    if (!entry.startsWith(CREDENTIAL_PREFIX)) continue;
+    const rest = entry.slice(CREDENTIAL_PREFIX.length);
+    const q = rest.indexOf("?");
+    const provider = q < 0 ? rest : rest.slice(0, q);
+    const actions = new URLSearchParams(q < 0 ? "" : rest.slice(q + 1)).getAll(
+      "action",
+    );
+    const set = out.get(provider) ?? new Set<string>();
+    for (const a of actions.length ? actions : ["proxy"]) set.add(a);
+    out.set(provider, set);
+  }
+  return out;
+}
+
+// covers reports whether a session with scope can run spec: it holds every
+// action the connector uses on its provider.
+export function covers(
+  scope: string | undefined,
+  spec: ConnectorSpec,
+): boolean {
+  const held = grantedCredentials(scope).get(spec.provider);
+  return !!held && spec.actions.every((a) => held.has(a));
+}
+
+// keepPrevious is the connectors the previous session runs that the next
+// one can't. Any means the next session is narrower where it matters, and
+// the app keeps the previous one: a narrower session never replaces a
+// working one.
+export function keepPrevious(
+  previous: string | undefined,
+  next: string | undefined,
+  specs: readonly ConnectorSpec[],
+): ConnectorId[] {
+  return specs
+    .filter((s) => covers(previous, s) && !covers(next, s))
+    .map((s) => s.id);
+}

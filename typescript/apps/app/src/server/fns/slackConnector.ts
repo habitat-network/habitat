@@ -6,28 +6,25 @@ import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { AppEnv } from "@/server/effect/services";
 import { requireCan } from "@/server/group/access";
-import { clientMetadata } from "@/server/oauth";
 import { Xrpc } from "@/server/xrpc/client";
 import type { SourceUserView } from "@/server/fns/connectors";
 
 // The Slack connector's setup (src/server/connectors/slack.ts), made by an
-// admin in four steps:
+// admin in two steps:
 // 1. the group's own Slack app, an internal app the admin creates at
-//    api.slack.com with this page's Request URL and redirect URL, saved as
-//    a credential integration (network.habitat.credential.putIntegration):
-//    its client secret and signing secret go to pear. Each group brings its
-//    own app because Slack limits distributed apps' history reads to one a
-//    minute (findings doc, 53);
-// 2. installing that app into the workspace: pear builds Slack's install
-//    page (startConnection), Slack redirects back to this app's callback
-//    route, and the same admin finishes it (completeConnection);
-// 3. a grant of the connection to this app, for the proxy and the Events
-//    API signature checks;
-// 4. the connector's setup and first crawl.
+//    api.slack.com with this page's Request URL and pear's redirect URL,
+//    saved as a credential integration
+//    (network.habitat.credential.putIntegration, which needs the manage
+//    action on slack.com): its client secret and signing secret go to pear.
+//    Each group brings its own app because Slack limits distributed apps'
+//    history reads to one a minute (findings doc, 53);
+// 2. authorizing the group with the connectors' scopes (./connectors.ts):
+//    at pear's consent page the admin installs that app into the workspace,
+//    Slack sends them back to pear, and once the group's session grants
+//    slack.com the app starts the connector and its first crawl.
 
-const PROVIDER = "slack";
+const PROVIDER = "slack.com";
 const INTEGRATION_NAME = "Slack app";
-const CONNECTION_NAME = "Slack";
 
 export interface SlackConnectorView {
   // The group's Slack app, once saved.
@@ -60,8 +57,10 @@ const reach = <A>(what: string, call: () => Promise<A>) =>
       }),
   });
 
-const redirectUrl = (base: string, org: string): `${string}:${string}` =>
-  `${base}/g/${encodeURIComponent(org)}/connectors/slack/callback` as `${string}:${string}`;
+// redirectUrl is where Slack sends the admin back after installing the app:
+// pear, which finishes the connection during consent.
+const redirectUrl = (habitat: string) =>
+  `${habitat.replace(/\/+$/, "")}/oauth/credential-callback`;
 
 export const getSlackConnector = createServerFn({ method: "GET" })
   .validator(orgInput())
@@ -91,7 +90,7 @@ export const getSlackConnector = createServerFn({ method: "GET" })
         connected,
         connection: source?.connection ?? null,
         requestUrl: `${env.APP_BASE_URL}/connectors/slack/webhook/${org}`,
-        redirectUrl: redirectUrl(env.APP_BASE_URL, org),
+        redirectUrl: redirectUrl(env.APP_HABITAT_URL),
         users: [],
         usersError: null,
         identities: connected
@@ -160,81 +159,6 @@ export const saveSlackApp = createServerFn({ method: "POST" })
     }),
   );
 
-// startSlackConnection returns Slack's install page for the group's app.
-export const startSlackConnection = createServerFn({ method: "POST" })
-  .validator(orgInput())
-  .handler(
-    orgFn("connectors.slack.start", function* ({ did, org }) {
-      yield* requireCan(did, org, "configureConnectors");
-      const env = yield* AppEnv;
-      const pear = (yield* Xrpc).asUser(did).atHost;
-      const { integrations } = yield* pear.call(
-        network.habitat.credential.listIntegrations.main,
-        { params: { org } },
-      );
-      const app = integrations.find(
-        (i) => i.provider === PROVIDER && i.name === INTEGRATION_NAME,
-      );
-      if (!app) {
-        return yield* new BadRequest({ message: "Save the Slack app first." });
-      }
-      const { authorizationUrl } = yield* pear.call(
-        network.habitat.credential.startConnection.main,
-        {
-          body: {
-            org,
-            provider: PROVIDER,
-            name: CONNECTION_NAME,
-            integration: app.id,
-            redirectUri: redirectUrl(env.APP_BASE_URL, org),
-          },
-        },
-      );
-      return { authorizationUrl };
-    }),
-  );
-
-// completeSlackConnection finishes the install with Slack's redirect, grants
-// the connection to this app and starts the first crawl.
-export const completeSlackConnection = createServerFn({ method: "POST" })
-  .validator(orgInput({ callback: Schema.String }))
-  .handler(
-    orgFn("connectors.slack.complete", function* ({ did, org }, data) {
-      yield* requireCan(did, org, "configureConnectors");
-      const env = yield* AppEnv;
-      const consumer = clientMetadata(env.APP_BASE_URL).client_id;
-      if (!consumer) {
-        return yield* new BadRequest({ message: "The app has no client_id." });
-      }
-      const pear = (yield* Xrpc).asUser(did).atHost;
-      const { connection } = yield* pear.call(
-        network.habitat.credential.completeConnection.main,
-        { body: { org, callback: data.callback.replace(/^\?/, "") } },
-      );
-      yield* pear.call(network.habitat.credential.grant.main, {
-        body: {
-          org,
-          connection: connection.id,
-          consumer,
-          actions: ["proxy", "verify"],
-        },
-      });
-      const { mod } = yield* slackModule();
-      yield* reach("setting up the connector", async () => {
-        await mod
-          .slackGroup(env, org)
-          .setSetting("source", { connection: connection.id });
-        await mod.slackRegistry(env).addGroup(org);
-        await mod.enqueueSlack(env, org, mod.slackCrawlStart());
-      });
-      yield* Effect.logInfo("connected Slack", {
-        org,
-        connection: connection.id,
-      });
-      return { connection: connection.id };
-    }),
-  );
-
 export const linkSlackIdentities = createServerFn({ method: "POST" })
   .validator(orgInput({ identities: Schema.Record(Schema.String, Did) }))
   .handler(
@@ -247,7 +171,7 @@ export const linkSlackIdentities = createServerFn({ method: "POST" })
         ))
       ) {
         return yield* new BadRequest({
-          message: "Connect Slack before linking its users.",
+          message: "Start the Slack connector before linking its users.",
         });
       }
       const map: Record<string, DidString> = { ...data.identities };

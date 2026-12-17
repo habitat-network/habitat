@@ -1,8 +1,14 @@
-import { getReferenceConnector } from "@/server/fns/connectors";
+import { getConnectors, getReferenceConnector } from "@/server/fns/connectors";
 import { getSlackConnector } from "@/server/fns/slackConnector";
 import { serverFnQueryOptions } from "./serverFn";
 
-// The reference connector's setup in a group: whether it is added, the
+// Each connector's state in a group: running, granted with no connection,
+// or not authorized.
+export const connectorsQuery = serverFnQueryOptions(getConnectors, {
+  queryKey: ({ org }) => ["connectors", "list", org],
+});
+
+// The reference connector's setup in a group: whether it runs, the
 // source's users and how they are linked to members.
 export const referenceConnectorQuery = serverFnQueryOptions(
   getReferenceConnector,

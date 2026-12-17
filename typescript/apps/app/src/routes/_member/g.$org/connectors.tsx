@@ -4,38 +4,40 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import {
-  Badge,
-  Button,
-  Field,
-  FieldDescription,
-  FieldLabel,
-  Input,
-  toast,
-} from "internal/components/ui";
-import { useForm } from "react-hook-form";
+import { Badge, toast } from "internal/components/ui";
+import { z } from "zod";
 import {
   EmptyState,
   PageBody,
   PageHeader,
 } from "@/components/shell/PageHeader";
-import { referenceConnectorQuery } from "@/lib/queries/connectors";
+import {
+  connectorsQuery,
+  referenceConnectorQuery,
+} from "@/lib/queries/connectors";
+import type { ConnectorsNotice } from "@/server/fns/auth";
 import { groupQuery } from "@/lib/queries/groups";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
 import { SlackConnector } from "@/components/connectors/SlackConnector";
+import { AuthorizeConnectors } from "@/components/connectors/AuthorizeConnectors";
 import {
-  addReferenceConnector,
   linkReferenceIdentities,
   type ReferenceConnectorView,
 } from "@/server/fns/connectors";
 
 // Connectors: outside sources mirrored into the group's spaces, with the
 // source's own access: Slack, and the reference connector over the fake
-// chat source. The page is dev-only while connectors are in development. An admin adds it with the
-// source's API key and webhook secret, which go to pear's credential store,
-// and then links the source's users to members.
+// chat source. The page is dev-only while connectors are in development.
+// An admin turns them on by authorizing the group with their credential
+// scopes (connecting the sources at pear's consent page), then links the
+// source's users to members. completeOAuth comes back here with what it
+// couldn't do (kept, missing).
 
 export const Route = createFileRoute("/_member/g/$org/connectors")({
+  validateSearch: z.object({
+    kept: z.string().optional(),
+    missing: z.string().optional(),
+  }),
   loader: ({ context, params }) =>
     context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
   component: ConnectorsPage,
@@ -43,6 +45,7 @@ export const Route = createFileRoute("/_member/g/$org/connectors")({
 
 function ConnectorsPage() {
   const { org } = Route.useParams();
+  const notice = Route.useSearch();
   const { data: group } = useSuspenseQuery(groupQuery({ org }));
 
   return (
@@ -53,10 +56,7 @@ function ConnectorsPage() {
       />
       <PageBody>
         {group.can.configureConnectors ? (
-          <div className="flex flex-col gap-12">
-            <SlackConnector org={org} />
-            <ReferenceConnector org={org} />
-          </div>
+          <ConnectorSections org={org} notice={notice} />
         ) : (
           <EmptyState title="Connectors are managed by admins">
             Your roles don't let you configure this group's connectors.
@@ -67,6 +67,29 @@ function ConnectorsPage() {
   );
 }
 
+// ConnectorSections shows the connectors this deployment runs.
+function ConnectorSections({
+  org,
+  notice,
+}: {
+  org: string;
+  notice: ConnectorsNotice;
+}) {
+  const { data } = useSuspenseQuery(connectorsQuery({ org }));
+  const has = (id: string) => data.connectors.some((c) => c.id === id);
+  return (
+    <div className="flex flex-col gap-12">
+      <AuthorizeConnectors
+        org={org}
+        connectors={data.connectors}
+        notice={notice}
+      />
+      {has("slack") && <SlackConnector org={org} />}
+      {has("reference") && <ReferenceConnector org={org} />}
+    </div>
+  );
+}
+
 function ReferenceConnector({ org }: { org: string }) {
   const { data } = useSuspenseQuery(referenceConnectorQuery({ org }));
   return (
@@ -74,99 +97,24 @@ function ReferenceConnector({ org }: { org: string }) {
       <div className="flex items-center gap-2">
         <h2 className="text-lg font-medium">Reference chat</h2>
         {data.added ? (
-          <Badge data-testid="connector-status">Added</Badge>
+          <Badge data-testid="connector-status">Running</Badge>
         ) : (
           <Badge variant="outline" data-testid="connector-status">
-            Not added
+            Not running
           </Badge>
         )}
       </div>
       {data.added ? (
         <AddedConnector org={org} view={data} />
       ) : (
-        <AddConnectorForm org={org} />
+        <p className="text-muted-foreground text-sm">
+          Authorize the connectors above, and connect the reference chat on
+          Habitat's consent page with the source's host, API key and webhook
+          secret. They're kept in Habitat's credential store; the connector
+          never sees them.
+        </p>
       )}
     </section>
-  );
-}
-
-interface AddValues {
-  host: string;
-  apiKey: string;
-  webhookSecret: string;
-}
-
-function AddConnectorForm({ org }: { org: string }) {
-  const queryClient = useQueryClient();
-  const { register, handleSubmit } = useForm<AddValues>({
-    defaultValues: { host: "", apiKey: "", webhookSecret: "" },
-  });
-  const add = useMutation({
-    mutationFn: (v: AddValues) =>
-      addReferenceConnector({ data: { org, ...v } }),
-    onSuccess: () => {
-      toast.add({
-        type: "success",
-        title: "Connector added",
-        description: "Its first sync has started.",
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["connectors", "reference", org],
-      });
-    },
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't save",
-        description: e.message,
-      }),
-  });
-  return (
-    <form
-      className="flex max-w-lg flex-col gap-4"
-      onSubmit={handleSubmit((v) => add.mutate(v))}
-    >
-      <Field>
-        <FieldLabel htmlFor="connector-host">Source host</FieldLabel>
-        <Input
-          id="connector-host"
-          placeholder="chat.example.com"
-          {...register("host", { required: true })}
-        />
-        <FieldDescription>
-          The source's API host, without https://.
-        </FieldDescription>
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="connector-api-key">API key</FieldLabel>
-        <Input
-          id="connector-api-key"
-          type="password"
-          autoComplete="off"
-          {...register("apiKey", { required: true })}
-        />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="connector-webhook-secret">
-          Webhook secret
-        </FieldLabel>
-        <Input
-          id="connector-webhook-secret"
-          type="password"
-          autoComplete="off"
-          {...register("webhookSecret", { required: true })}
-        />
-        <FieldDescription>
-          Both secrets are kept in Habitat's credential store; the connector
-          never sees them.
-        </FieldDescription>
-      </Field>
-      <div>
-        <Button type="submit" disabled={add.isPending}>
-          Add connector
-        </Button>
-      </div>
-    </form>
   );
 }
 

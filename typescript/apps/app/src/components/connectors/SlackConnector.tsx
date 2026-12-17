@@ -18,13 +18,13 @@ import { slackConnectorQuery } from "@/lib/queries/connectors";
 import {
   linkSlackIdentities,
   saveSlackApp,
-  startSlackConnection,
   type SlackConnectorView,
 } from "@/server/fns/slackConnector";
 
 // The Slack connector: the admin creates an internal Slack app for the
-// workspace, saves its credentials here (they go to pear), installs it, and
-// links the workspace's users to members.
+// workspace, saves its credentials here (they go to pear), installs it on
+// pear's consent page while authorizing the connectors, and links the
+// workspace's users to members.
 export function SlackConnector({ org }: { org: string }) {
   const { data } = useSuspenseQuery(slackConnectorQuery({ org }));
   return (
@@ -32,10 +32,10 @@ export function SlackConnector({ org }: { org: string }) {
       <div className="flex items-center gap-2">
         <h2 className="text-lg font-medium">Slack</h2>
         {data.connected ? (
-          <Badge data-testid="slack-status">Connected</Badge>
+          <Badge data-testid="slack-status">Running</Badge>
         ) : (
           <Badge variant="outline" data-testid="slack-status">
-            Not connected
+            Not running
           </Badge>
         )}
       </div>
@@ -54,7 +54,12 @@ export function SlackConnector({ org }: { org: string }) {
       ) : (
         <>
           <SlackAppForm org={org} saved={data.app?.clientId ?? null} />
-          {data.app && <ConnectSlack org={org} />}
+          {data.app && (
+            <p className="text-muted-foreground text-sm">
+              Then authorize the connectors above and install the app into your
+              workspace on Habitat's consent page.
+            </p>
+          )}
         </>
       )}
     </section>
@@ -141,27 +146,6 @@ function SlackAppForm({ org, saved }: { org: string; saved: string | null }) {
         </Button>
       </div>
     </form>
-  );
-}
-
-function ConnectSlack({ org }: { org: string }) {
-  const start = useMutation({
-    mutationFn: () => startSlackConnection({ data: { org } }),
-    onSuccess: ({ authorizationUrl }) =>
-      window.location.assign(authorizationUrl),
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't connect",
-        description: e.message,
-      }),
-  });
-  return (
-    <div>
-      <Button onClick={() => start.mutate()} disabled={start.isPending}>
-        Connect Slack
-      </Button>
-    </div>
   );
 }
 

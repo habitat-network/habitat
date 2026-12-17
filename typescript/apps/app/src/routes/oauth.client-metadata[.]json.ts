@@ -7,7 +7,7 @@ import { clientMetadata } from "@/server/oauth";
 export const Route = createFileRoute("/oauth/client-metadata.json")({
   server: {
     handlers: {
-      GET: () => Response.json(clientMetadata(env.APP_BASE_URL)),
+      GET: () => Response.json(clientMetadata(env)),
     },
   },
 });

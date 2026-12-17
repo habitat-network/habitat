@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import {
+  connectorScopes,
+  covers,
+  enabledConnectors,
+  grantedCredentials,
+  keepPrevious,
+} from "@/server/connectors/catalog";
+
+const slack = enabledConnectors("slack")[0]!;
+const both = enabledConnectors("slack, reference");
+
+describe("enabledConnectors", () => {
+  it("reads the list, ignoring blanks and unknown names", () => {
+    expect(
+      enabledConnectors(" slack ,, nope,reference").map((c) => c.id),
+    ).toEqual(["slack", "reference"]);
+    expect(enabledConnectors("")).toEqual([]);
+  });
+});
+
+describe("connectorScopes", () => {
+  it("asks for each connector's provider and actions", () => {
+    expect(connectorScopes(both)).toEqual([
+      "credential:slack.com?action=proxy&action=verify",
+      "credential:fakechat.test?action=proxy&action=verify",
+    ]);
+  });
+});
+
+describe("grantedCredentials", () => {
+  it("joins the actions granted for a provider, in one entry or several", () => {
+    const granted = grantedCredentials(
+      "atproto credential:slack.com?action=proxy rpc:x?aud=* credential:slack.com?action=verify&connection=c1",
+    );
+    expect(granted.get("slack.com")).toEqual(new Set(["proxy", "verify"]));
+  });
+
+  it("treats a credential scope with no action as proxy", () => {
+    expect(grantedCredentials("credential:slack.com").get("slack.com")).toEqual(
+      new Set(["proxy"]),
+    );
+  });
+
+  it("is empty for a scope with no credential entries", () => {
+    expect(grantedCredentials("atproto include:x").size).toBe(0);
+    expect(grantedCredentials(undefined).size).toBe(0);
+  });
+});
+
+describe("covers", () => {
+  it("needs every action the connector asks for", () => {
+    expect(
+      covers("credential:slack.com?action=proxy&action=verify", slack),
+    ).toBe(true);
+    expect(covers("credential:slack.com?action=proxy", slack)).toBe(false);
+    expect(
+      covers("credential:fakechat.test?action=proxy&action=verify", slack),
+    ).toBe(false);
+  });
+});
+
+describe("keepPrevious", () => {
+  const full =
+    "atproto credential:slack.com?action=proxy&action=verify credential:fakechat.test?action=proxy&action=verify";
+
+  it("keeps a session that runs a connector the new one can't", () => {
+    expect(
+      keepPrevious(
+        full,
+        "atproto credential:slack.com?action=proxy&action=verify",
+        both,
+      ),
+    ).toEqual(["reference"]);
+  });
+
+  it("replaces it when the new one runs at least as much", () => {
+    expect(keepPrevious(full, full, both)).toEqual([]);
+    expect(keepPrevious("atproto", full, both)).toEqual([]);
+    expect(keepPrevious(undefined, "atproto", both)).toEqual([]);
+  });
+});
