@@ -34,5 +34,5 @@ func reindex(ctx context.Context, _ *cli.Command, s *services.Services) error {
 		search.WithReindexIndexOptions(cfg.IndexOptions()...),
 		search.WithReindexIndexerOptions(search.WithBlobs(s.BlobStore)),
 	)
-	return r.Reindex(ctx, s.SpacesStore, s.SearchAccess())
+	return r.Reindex(ctx, s.SpacesStore, s.AccessQueries)
 }

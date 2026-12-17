@@ -204,8 +204,9 @@ func (s *Searcher) allowedCollections(
 }
 
 // reader returns caller's principals: themselves, and their roles in each
-// group they belong to. Readers granted through spaceRelations are
-// already flattened to users in the index.
+// group they belong to. A document is indexed with the users and roles that
+// read its space, through space relations too, so roles resolve here, at
+// query time.
 func (s *Searcher) reader(ctx context.Context, caller syntax.DID) (Reader, error) {
 	reader := Reader{Users: []syntax.DID{caller}}
 	memberSpaces, err := s.communities.MemberSpaces(ctx, caller)
