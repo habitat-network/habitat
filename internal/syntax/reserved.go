@@ -9,6 +9,11 @@ import (
 // grant records are written into. See ReservedCollections.
 const AppAccessCollection syntax.NSID = "network.habitat.space.appAccess"
 
+// CredentialRolePolicyCollection holds, for each role of a group, the
+// credential: permissions it grants. It is not reserved: members write it
+// through the group's record writes, as they write the role records beside it.
+const CredentialRolePolicyCollection syntax.NSID = "network.habitat.credential.rolePolicy"
+
 const (
 	AtgrpMetaSpaceType    syntax.NSID = "org.atgrp.meta"
 	AtgrpMembersSpaceType syntax.NSID = "org.atgrp.members"

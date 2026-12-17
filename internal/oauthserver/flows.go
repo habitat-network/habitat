@@ -43,6 +43,8 @@ func proofKey(requestKey string) string { return "proof:" + requestKey }
 func hintKey(requestKey string) string  { return "hint:" + requestKey }
 func bindKey(requestKey string) string  { return "bind:" + requestKey }
 
+func credentialStateKey(state string) string { return "cred:" + state }
+
 func putFlow[T any](ctx context.Context, kv keyval.Store, key, browser string, v T) error {
 	return kv.Put(ctx, key, flowRecord[T]{Browser: browser, Value: v}, flowTTL)
 }
@@ -137,4 +139,54 @@ func (f *flowStore) saveHint(ctx context.Context, requestKey, browser string, h 
 func (f *flowStore) hint(ctx context.Context, requestKey, browser string) signInHint {
 	h, _ := getFlow[signInHint](ctx, f.kv, hintKey(requestKey), browser)
 	return h
+}
+
+// credentialFlow is a credential connection a member started at a provider
+// during consent.
+type credentialFlow struct {
+	RequestKey string `json:"r"`
+	Provider   string `json:"p"`
+	// Used is set once the provider's redirect has come back, so a reload of
+	// it is not taken for a new one.
+	Used bool `json:"u,omitempty"`
+}
+
+// saveCredentialState remembers that the browser started a connection of
+// provider for requestKey, which the provider's redirect returns as state.
+func (f *flowStore) saveCredentialState(
+	ctx context.Context, browser, requestKey, state, provider string,
+) error {
+	if state == "" {
+		return errors.New("credential provider returned no state")
+	}
+	return putFlow(ctx, f.kv, credentialStateKey(state), browser,
+		credentialFlow{RequestKey: requestKey, Provider: provider})
+}
+
+// credentialState returns the connection state names, if this browser started
+// it, and marks it used: the first call returns it with Used false, later
+// ones with Used true.
+func (f *flowStore) credentialState(
+	ctx context.Context, browser, state string,
+) (credentialFlow, bool) {
+	if state == "" {
+		return credentialFlow{}, false
+	}
+	var rec flowRecord[credentialFlow]
+	if err := f.kv.Consume(ctx, credentialStateKey(state), &rec); err != nil {
+		return credentialFlow{}, false
+	}
+	// Put it back: used if its owner is the one asking, so a reload finds it;
+	// as it was otherwise, so a foreign tab that learned the state can't
+	// burn the owner's.
+	owner := rec.Browser == browser
+	kept := rec
+	kept.Value.Used = rec.Value.Used || owner
+	if err := f.kv.Put(ctx, credentialStateKey(state), kept, flowTTL); err != nil {
+		slog.WarnContext(ctx, "keep credential state", "error", err)
+	}
+	if !owner {
+		return credentialFlow{}, false
+	}
+	return rec.Value, true
 }

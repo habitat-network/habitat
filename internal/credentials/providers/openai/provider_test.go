@@ -91,7 +91,7 @@ func TestProviderSubmit(t *testing.T) {
 
 func TestProviderIDAndFields(t *testing.T) {
 	p := openai.New()
-	require.Equal(t, credentials.ProviderID("openai"), p.ID())
+	require.Equal(t, credentials.ProviderID("openai.com"), p.ID())
 	fc, ok := p.(credentials.FormConnector)
 	require.True(t, ok)
 	fields := map[string]credentials.Field{}

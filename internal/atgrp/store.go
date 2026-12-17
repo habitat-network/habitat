@@ -159,7 +159,15 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 			Rkey: syntax.RecordKey(creator), Value: membership,
 		})
 	}
-	_, err := s.spaces.ApplyWrites(ctx, MembersSpace(group), group, writes)
+	policy, err := newCredentialRolePolicy([]string{AdminCredentialPolicy})
+	if err != nil {
+		return err
+	}
+	writes = append(writes, spaces.Write{
+		Action: spaces.WriteCreate, Collection: CredentialRolePolicyCollection,
+		Rkey: syntax.RecordKey(AdminRole), Value: policy,
+	})
+	_, err = s.spaces.ApplyWrites(ctx, MembersSpace(group), group, writes)
 	return err
 }
 

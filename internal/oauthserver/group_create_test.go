@@ -24,6 +24,7 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 // The dummy directory resolves every handle to this DID.
@@ -59,6 +60,12 @@ func (f *fakeCreator) IsGroup(_ context.Context, did syntax.DID) (bool, error) {
 
 func (f *fakeCreator) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
 	return actor == testCreator && len(f.created) > 0, nil
+}
+
+func (*fakeCreator) AllowsCredential(
+	context.Context, syntax.DID, syntax.DID, string, string, scope.CredentialAction,
+) (bool, error) {
+	return false, nil
 }
 
 func (*fakeCreator) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {

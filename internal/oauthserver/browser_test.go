@@ -305,7 +305,7 @@ type browserFixture struct {
 	app *testClientApp
 }
 
-func newBrowserFixture(t *testing.T) browserFixture {
+func newBrowserFixture(t *testing.T, opts ...Option) browserFixture {
 	t.Helper()
 	pds := login_testutil.NewPassthroughProvider(t)
 	o, err := NewOAuthServer(
@@ -321,6 +321,7 @@ func newBrowserFixture(t *testing.T) browserFixture {
 		nil,
 		nil,
 		"",
+		opts...,
 	)
 	require.NoError(t, err)
 	srv := newOAuthTestServer(t, o, nil)

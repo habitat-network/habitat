@@ -8,7 +8,7 @@ import (
 )
 
 // ID is the provider ID.
-const ID credentials.ProviderID = "openai"
+const ID credentials.ProviderID = "openai.com"
 
 // provider takes an optional baseUrl param; without one it uses the default
 // API host.

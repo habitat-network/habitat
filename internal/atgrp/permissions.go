@@ -20,7 +20,24 @@ func groupPermissions(group syntax.DID, scopes []string) scope.Set {
 	return scope.Granted(scopes, group)
 }
 
-// parseGroupScope parses a permission written into a role or space policy.
+// withoutCredentials drops credential: scopes from scopes. A role's or space
+// policy's own permissions never grant them: only a role's
+// network.habitat.credential.rolePolicy record does.
+func withoutCredentials(scopes []scope.Scope) []scope.Scope {
+	var out []scope.Scope
+	for _, s := range scopes {
+		switch s.(type) {
+		case scope.Credential:
+		default:
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// parseGroupScope parses a permission written into a role or space policy,
+// which can't hold credential: scopes (see [withoutCredentials]); requested
+// scopes are parsed with [groupPermissions].
 // Groups grant space: and rpc: permissions, directly or by include:.
 func parseGroupScope(group syntax.DID, raw string) ([]scope.Scope, error) {
 	parsed, err := scope.Parse(raw, group)
@@ -61,6 +78,9 @@ func offeredToSessions(s scope.Scope) bool {
 			return s.Action == scope.ActionUpdate
 		}
 		return true
+	case scope.Credential:
+		// Managing credentials is for members acting as themselves.
+		return s.Action != scope.CredentialManage
 	default:
 		return false
 	}

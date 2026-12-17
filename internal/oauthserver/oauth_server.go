@@ -94,6 +94,13 @@ type OAuthServer struct {
 	// loginHint remembers who last signed in, so a later authorize request
 	// without a login hint can skip the handle prompt (see authorize).
 	loginHint *loginHintCookie
+
+	// credentialProviders says which providers an app may request credential
+	// scopes for; nil allows none.
+	credentialProviders CredentialProviders
+	// credentials lists the connections consent offers; nil grants no
+	// credential scope.
+	credentials Credentials
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -120,6 +127,7 @@ type OAuthServer struct {
 //   - loginHintDomain: the Domain the signed-in user's login-hint cookie is
 //     scoped to so sibling apps can read it (see LoginHintCookieName); empty
 //     keeps it host-only
+//   - opts: optional settings, such as [WithCredentialProviders]
 //
 // loginRouter also drives the sign-in step for the MCP endpoints' handle
 // prompt (see mcpAuthorizeSubmit): both endpoint sets authenticate the
@@ -139,6 +147,7 @@ func NewOAuthServer(
 	groupCreator GroupCreator,
 	emailResolver EmailIdentityResolver,
 	loginHintDomain CookieDomain,
+	opts ...Option,
 ) (*OAuthServer, error) {
 	config := &fosite.Config{
 		GlobalSecret:               secret,
@@ -179,7 +188,7 @@ func NewOAuthServer(
 		return nil, err
 	}
 
-	return &OAuthServer{
+	o := &OAuthServer{
 		metrics: oauthMetrics,
 		provider: compose.Compose(
 			config,
@@ -202,7 +211,11 @@ func NewOAuthServer(
 		groupCreator:  groupCreator,
 		emailResolver: emailResolver,
 		loginHint:     loginHint,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(o)
+	}
+	return o, nil
 }
 
 func fositeErrReason(err error) string {
@@ -331,6 +344,10 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 			loc, res := o.authorizeError(ctx, requester, err)
 			return nil, "", leave(r, loc, res)
 		}
+		if err := o.checkCredentialScopes(requester.GetRequestedScopes()); err != nil {
+			loc, res := o.authorizeError(ctx, requester, err)
+			return nil, "", leave(r, loc, res)
+		}
 		sess := newSession()
 		sess.SetSubject(did.String())
 		requester.SetSession(sess)
@@ -406,6 +423,10 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	sess.SetSubject(did.String())
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
+		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
+		return
+	}
+	if err := o.checkCredentialScopes(req.GetRequestedScopes()); err != nil {
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
@@ -545,7 +566,7 @@ func (o *OAuthServer) continueToConsent(
 	// bouncing through the consent page.
 	if len(requester.GetRequestedScopes()) == 0 {
 		return o.finishAuthorize(
-			r, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+			r, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()), nil,
 		)
 	}
 
@@ -677,6 +698,7 @@ func (o *OAuthServer) consent(r *web.Request) *web.Response {
 	}
 	return o.finishAuthorize(
 		r, requestKey, requester, proof.Authorizer, o.issuerFor(requester.GetClient()),
+		form.Credentials,
 	)
 }
 
@@ -711,19 +733,25 @@ func (o *OAuthServer) consentProof(
 // application with an authorization code. It deletes the underlying PAR
 // session, since the authorization request is now complete. issuer is the
 // "iss" parameter added to the response (RFC 9207): the atproto endpoints
-// pass o.issuer, the MCP endpoints o.MCPIssuer().
+// pass o.issuer, the MCP endpoints o.MCPIssuer(). chosen is the connections
+// the member ticked for each credential provider; see [narrowCredentials].
 func (o *OAuthServer) finishAuthorize(
 	r *web.Request,
 	requestKey string,
 	requester fosite.AuthorizeRequester,
 	authorizer syntax.DID,
 	issuer string,
+	chosen map[string][]string,
 ) *web.Response {
 	ctx := r.Context()
-	scopes, stop := o.grantableScopes(
-		ctx, syntax.DID(requester.GetSession().GetSubject()), authorizer,
-		requester.GetRequestedScopes(),
+	subject := syntax.DID(requester.GetSession().GetSubject())
+	grantable, stop := o.grantableScopes(
+		ctx, subject, authorizer, requester.GetRequestedScopes(),
 	)
+	if stop != nil {
+		return stop
+	}
+	scopes, stop := o.narrowedScopes(ctx, subject, authorizer, grantable, chosen)
 	if stop != nil {
 		return stop
 	}
@@ -756,6 +784,44 @@ func (o *OAuthServer) finishAuthorize(
 	o.metrics.callbackSuccess()
 	loc, res := authorizeRedirect(requester, resp)
 	return leave(r, loc, res)
+}
+
+// narrowedScopes is the scopes a session carries once the member's choice of
+// connections is applied to g's credential scopes. A non-nil response means
+// stop: the choice named a connection the member was not offered, or nothing
+// remains to grant.
+func (o *OAuthServer) narrowedScopes(
+	ctx context.Context,
+	subject, authorizer syntax.DID,
+	g grantable,
+	chosen map[string][]string,
+) ([]string, *web.Response) {
+	entries, err := o.credentialEntries(ctx, subject, authorizer, g)
+	if err != nil {
+		return nil, web.Abortf(
+			http.StatusInternalServerError,
+			"failed to list credentials: %w",
+			err,
+		)
+	}
+	scopes, err := narrowCredentials(g.Granted, entries, chosen)
+	if errors.Is(err, errUnknownConnection) {
+		return nil, web.Abortf(http.StatusBadRequest, "choose from the connections offered")
+	}
+	if err != nil {
+		return nil, web.Abortf(
+			http.StatusInternalServerError,
+			"failed to narrow credentials: %w",
+			err,
+		)
+	}
+	if len(scopes) == 0 && len(g.Granted) > 0 {
+		return nil, web.Abortf(
+			http.StatusUnauthorized,
+			"your roles grant none of the requested access",
+		)
+	}
+	return scopes, nil
 }
 
 func logError(ctx context.Context, err error) {
