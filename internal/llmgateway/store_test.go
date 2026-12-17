@@ -640,3 +640,36 @@ func TestStoreModelSurfacesProviderError(t *testing.T) {
 	err = chat(t, s, org, "gpt")
 	require.ErrorContains(t, err, "Incorrect API key provided")
 }
+
+// A connection whose credential was deleted behind its back gets a new one
+// when its key is replaced.
+func TestStoreUpdateKeyReplacesMissingCredential(t *testing.T) {
+	org := syntax.DID("did:web:a.example.com")
+	s := newHTTPStore(t)
+	up := newUpstream(t)
+	_, err := s.Add(t.Context(), org, llmgateway.NewConnection{
+		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "sk-old",
+		BaseURL: up.URL + "/v1", Actor: admin,
+	})
+	require.NoError(t, err)
+	var credID string
+	require.NoError(t, s.db.Raw("SELECT credential_id FROM llm_connections").Scan(&credID).Error)
+	require.NoError(t, s.creds.DeleteConnection(
+		t.Context(), org, credentials.ConnectionID(credID), admin,
+	))
+
+	newKey := "sk-new"
+	_, err = s.Update(t.Context(), org, "gpt", llmgateway.ConnectionUpdate{
+		APIKey: &newKey, Actor: admin,
+	})
+	require.NoError(t, err)
+	require.NoError(t, chat(t, s, org, "gpt"))
+	require.Equal(t, "Bearer sk-new", up.lastAuth())
+
+	conns, err := s.creds.ListConnections(t.Context(), org, "")
+	require.NoError(t, err)
+	require.Len(t, conns, 1)
+	grants, err := s.creds.ListGrants(t.Context(), org, conns[0].ID)
+	require.NoError(t, err)
+	require.Len(t, grants, 1)
+}

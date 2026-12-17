@@ -535,6 +535,16 @@ func (s *Store) Update(
 		_, err := s.connectCredential(
 			ctx, org, id, row.Provider, baseURL, *update.APIKey, row.CredentialID, update.Actor,
 		)
+		if errors.Is(err, credentials.ErrNotFound) {
+			// The row names a credential that is gone: connect afresh, as for
+			// a connection that has none.
+			if err = s.deleteOrphanCredentials(ctx, org, id, update.Actor); err != nil {
+				return nil, err
+			}
+			row.CredentialID, err = s.connectCredential(
+				ctx, org, id, row.Provider, baseURL, *update.APIKey, "", update.Actor,
+			)
+		}
 		if err != nil {
 			return nil, err
 		}
