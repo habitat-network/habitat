@@ -5,6 +5,7 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/decisions"
 	"github.com/habitat-network/habitat/internal/did"
@@ -526,8 +528,21 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), google.New(), ollama.New(),
 	}
+	slackHost := cmp.Or(cfg.SlackConnector.Host, slack.DefaultHost)
+	providers = append(providers, slack.New(slack.Config{Host: slackHost, Now: time.Now}))
 	if cfg.CredentialTestProviders {
 		providers = append(providers, fakechat.New())
+	}
+	// Connections with no integration of their own use pear's apps.
+	presets := map[credentials.ProviderID]credentials.IntegrationConfig{}
+	if cfg.SlackConnector.ClientID != "" {
+		secret, err := slack.EncodeSecret(cfg.SlackConnector.Secret, cfg.SlackConnector.SigningSecret)
+		if err != nil {
+			return nil, err
+		}
+		presets[slack.ID] = credentials.IntegrationConfig{
+			ClientID: cfg.SlackConnector.ClientID, Secret: secret,
+		}
 	}
 	external := httpx.NewPublicClient()
 	if cfg.AllowPrivateNets {
@@ -545,6 +560,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		credentials.WithMembership(s.Groups),
 		credentials.WithHTTPClients(external, outbound),
 		credentials.WithPresetSecrets(presetApps),
+		credentials.WithPresets(presets),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential store: %w", err)

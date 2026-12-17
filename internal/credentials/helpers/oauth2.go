@@ -31,6 +31,9 @@ type OAuth2 struct {
 	AuthStyle         oauth2.AuthStyle
 	AuthParams        map[string]string
 	PKCE              bool
+	// TokenParams, if set, reads the connection's params from the token
+	// response (for example the account a token belongs to).
+	TokenParams func(tok *oauth2.Token) credentials.Params
 }
 
 // OAuth2Token is the secret part of an OAuth 2 connection.
@@ -160,7 +163,14 @@ func (o OAuth2) Complete(
 		return credentials.Credential{}, nil, ScrubOAuth2Error(err)
 	}
 	cred, err := OAuth2Credential(tok, "")
-	return cred, nil, err
+	if err != nil {
+		return credentials.Credential{}, nil, err
+	}
+	var params credentials.Params
+	if o.TokenParams != nil {
+		params = o.TokenParams(tok)
+	}
+	return cred, params, nil
 }
 
 // Refresh gets a new access token. It keeps the old refresh token when the

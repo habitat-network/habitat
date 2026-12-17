@@ -10,6 +10,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"go.laravel.com/web"
 
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/mcpserver"
 	"github.com/habitat-network/habitat/internal/pear/services"
@@ -53,6 +54,10 @@ var (
 	fMCPGoogleSecret         = "mcp_google_client_secret"
 	fMCPSlackID              = "mcp_slack_client_id"
 	fMCPSlackSecret          = "mcp_slack_client_secret"
+	fSlackConnectorID        = "slack_connector_client_id"
+	fSlackConnectorSecret    = "slack_connector_client_secret"
+	fSlackConnectorSigning   = "slack_connector_signing_secret"
+	fSlackHost               = "slack_host"
 	fDecisionsURL            = "decisions_url"
 	fDecisionsAPIKey         = "decisions_api_key"
 	fDecisionsModel          = "decisions_model"
@@ -262,6 +267,27 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fMCPSlackSecret),
 		},
 		&cli.StringFlag{
+			Name:    fSlackConnectorID,
+			Usage:   "OAuth client ID of the Slack app connectors install into workspaces (the slack credential provider's preset), shared by all orgs. Unset leaves Slack connections without an app",
+			Sources: getSources(fSlackConnectorID),
+		},
+		&cli.StringFlag{
+			Name:    fSlackConnectorSecret,
+			Usage:   "OAuth client secret of the Slack connector app",
+			Sources: getSources(fSlackConnectorSecret),
+		},
+		&cli.StringFlag{
+			Name:    fSlackConnectorSigning,
+			Usage:   "Signing secret of the Slack connector app, which verifies its Events API requests",
+			Sources: getSources(fSlackConnectorSigning),
+		},
+		&cli.StringFlag{
+			Name:    fSlackHost,
+			Usage:   "Host serving Slack's OAuth pages and Web API. A fake Slack's host in test beds",
+			Value:   slack.DefaultHost,
+			Sources: getSources(fSlackHost),
+		},
+		&cli.StringFlag{
 			Name:    fDecisionsURL,
 			Usage:   "URL of the Jev-format decision endpoint (POST .../systemone) pear uses for tool selection, used as given: https://<resource>.services.ai.azure.com/providers/microsoft/v1/systemone for Azure Foundry, http://localhost:11434/v1/systemone for Ollama. Shared by all orgs. If unset, decisions are unavailable.",
 			Sources: getSources(fDecisionsURL),
@@ -366,6 +392,14 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 		MCPSlack: services.OAuthApp{
 			ClientID: cmd.String(fMCPSlackID),
 			Secret:   cmd.String(fMCPSlackSecret),
+		},
+		SlackConnector: services.SlackApp{
+			OAuthApp: services.OAuthApp{
+				ClientID: cmd.String(fSlackConnectorID),
+				Secret:   cmd.String(fSlackConnectorSecret),
+			},
+			SigningSecret: cmd.String(fSlackConnectorSigning),
+			Host:          cmd.String(fSlackHost),
 		},
 		MCPTextOverrides: cmd.Bool(fMCPTextOverrides),
 		Decisions: services.Decisions{

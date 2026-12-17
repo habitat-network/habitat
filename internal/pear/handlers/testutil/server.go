@@ -30,6 +30,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/fedsearch"
@@ -138,6 +139,13 @@ func WithVerifier(method authn.ValidatorMethod, verifier authn.Verifier) utils.O
 		o.verifiers[method] = verifier
 	}
 }
+
+// The Slack app test servers connect Slack workspaces with.
+const (
+	SlackClientID      = "slack-client"
+	SlackClientSecret  = "slack-client-secret"
+	SlackSigningSecret = "slack-signing-secret"
+)
 
 // WithCredentialClient sends the requests apps make through the credential
 // store with c, so tests can point a provider's host at an httptest server.
@@ -331,9 +339,17 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	credentialRegistry, err := credentials.NewRegistry(
 		mcp.New(), openai.New(), anthropic.New(), google.New(), ollama.New(),
 		genericapikey.New(), fakechat.New(),
+		slack.New(slack.Config{Host: slack.DefaultHost, Now: time.Now}),
 	)
 	require.NoError(t, err)
-	credentialOpts := []credentials.Option{credentials.WithMembership(groups)}
+	slackSecret, err := slack.EncodeSecret(SlackClientSecret, SlackSigningSecret)
+	require.NoError(t, err)
+	credentialOpts := []credentials.Option{
+		credentials.WithMembership(groups),
+		credentials.WithPresets(map[credentials.ProviderID]credentials.IntegrationConfig{
+			slack.ID: {ClientID: SlackClientID, Secret: slackSecret},
+		}),
+	}
 	if ts.credentialClient != nil {
 		credentialOpts = append(credentialOpts,
 			credentials.WithHTTPClients(ts.credentialClient, ts.credentialClient))

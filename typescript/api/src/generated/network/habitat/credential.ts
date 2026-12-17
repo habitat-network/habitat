@@ -3,8 +3,10 @@
  */
 
 export * as addConnection from "./credential/addConnection.js";
+export * as completeConnection from "./credential/completeConnection.js";
 export * as defs from "./credential/defs.js";
 export * as grant from "./credential/grant.js";
 export * as listConnections from "./credential/listConnections.js";
 export * as proxy from "./credential/proxy.js";
+export * as startConnection from "./credential/startConnection.js";
 export * as verifyWebhook from "./credential/verifyWebhook.js";

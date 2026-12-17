@@ -99,18 +99,18 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "path must start with a single /", nil)
 		return
 	}
-	conn, err := s.Credentials.GetConnection(ctx, use.Org, use.Connection)
+	hosts, err := s.Credentials.ConnectionHosts(ctx, use.Org, use.Connection)
 	if err != nil {
 		writeUseError(w, r, "proxy", err)
 		return
 	}
-	// The provider's single host. A provider whose hosts are a pattern would
-	// need the app to name the host; none does yet.
-	host := conn.Params["host"]
-	if host == "" {
+	// The provider's single host. A provider with several hosts, or a
+	// pattern, would need the app to name the host; none does yet.
+	if len(hosts) != 1 || strings.Contains(string(hosts[0]), "*") {
 		httpx.WriteNotSupported(ctx, w, "the connection's provider has no single host to proxy to")
 		return
 	}
+	host := string(hosts[0])
 	transport, err := s.Credentials.Transport(ctx, use)
 	if err != nil {
 		writeUseError(w, r, "proxy", err)

@@ -44,6 +44,16 @@ func newSource(t *testing.T) (*source, *http.Client) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		src.lastAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/oauth.v2.access" {
+			// Slack's token endpoint.
+			if r.FormValue("code") != "good" || r.FormValue("client_id") != handlers_testutil.SlackClientID {
+				_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_code"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"access_token":"xoxb-1","token_type":"bot",` +
+				`"bot_user_id":"UBOT","team":{"id":"T1","name":"Acme"}}`))
+			return
+		}
 		w.Header().Set("Set-Cookie", "session=1")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"path":"` + r.URL.Path + `","q":"` + r.URL.RawQuery + `"}`))

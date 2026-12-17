@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/credentials"
@@ -149,4 +150,88 @@ func connectionToAPI(c credentials.Connection, grants []credentials.Grant) habit
 		})
 	}
 	return out
+}
+
+// StartConnection implements network.habitat.credential.startConnection.
+func StartConnection(s *services.Services, w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, member, ok := handlers.GroupHostCaller(s, w, r)
+	if !ok {
+		return
+	}
+	var input habitat.NetworkHabitatCredentialStartConnectionInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
+		return
+	}
+	org, ok := httpx.ParseDIDInput(ctx, w, input.Org, "org")
+	if !ok {
+		return
+	}
+	if !handlers.RequireGroupMethod(w, r, caller, org, "network.habitat.credential.startConnection") {
+		return
+	}
+	redirect, err := url.Parse(input.RedirectUri)
+	if err != nil || redirect.Scheme != "https" || redirect.Host == "" {
+		httpx.WriteInvalidRequest(ctx, w, "start connection", errors.New("redirectUri must be an https URL"))
+		return
+	}
+	authURL, err := s.Credentials.StartConnection(ctx, credentials.ConnectInput{
+		Org:      org,
+		Provider: credentials.ProviderID(input.Provider),
+		Name:     input.Name,
+		Actor:    member,
+	}, input.RedirectUri)
+	if err != nil {
+		// An unknown provider, or one that connects without a redirect.
+		httpx.WriteInvalidRequest(ctx, w, "start connection", err)
+		return
+	}
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatCredentialStartConnectionOutput{
+		AuthorizationUrl: authURL,
+	})
+}
+
+// CompleteConnection implements network.habitat.credential.completeConnection.
+// The store checks that the caller is the member who started the flow.
+func CompleteConnection(s *services.Services, w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, member, ok := handlers.GroupHostCaller(s, w, r)
+	if !ok {
+		return
+	}
+	var input habitat.NetworkHabitatCredentialCompleteConnectionInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
+		return
+	}
+	org, ok := httpx.ParseDIDInput(ctx, w, input.Org, "org")
+	if !ok {
+		return
+	}
+	if !handlers.RequireGroupMethod(w, r, caller, org, "network.habitat.credential.completeConnection") {
+		return
+	}
+	callback, err := url.ParseQuery(input.Callback)
+	if err != nil {
+		httpx.WriteInvalidRequest(ctx, w, "complete connection", err)
+		return
+	}
+	conn, err := s.Credentials.CompleteConnection(ctx, member, callback.Get("state"), callback)
+	switch {
+	case errors.Is(err, credentials.ErrDenied):
+		httpx.WriteError(ctx, w, "Forbidden", "this connection was started by someone else", http.StatusForbidden)
+		return
+	case err != nil:
+		// An unknown or expired state, or the source refused.
+		httpx.WriteInvalidRequest(ctx, w, "complete connection", err)
+		return
+	}
+	if conn.Org != org {
+		httpx.WriteInvalidRequest(ctx, w, "complete connection", errors.New("the connection is another group's"))
+		return
+	}
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatCredentialCompleteConnectionOutput{
+		Connection: connectionToAPI(conn, nil),
+	})
 }

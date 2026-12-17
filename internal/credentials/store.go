@@ -509,6 +509,23 @@ func (s *Store) GetConnection(
 	return row.connection()
 }
 
+// ConnectionHosts is the hosts a connection's credential may be sent to.
+func (s *Store) ConnectionHosts(
+	ctx context.Context,
+	org syntax.DID,
+	id ConnectionID,
+) ([]HostRule, error) {
+	row, err := s.getRow(ctx, org, id)
+	if err != nil {
+		return nil, err
+	}
+	p, src, err := s.loadSource(ctx, row)
+	if err != nil {
+		return nil, err
+	}
+	return p.Hosts(src.Params, src.Integration.Config)
+}
+
 // ListConnections lists member's connections in org; member "" lists the
 // org's own.
 func (s *Store) ListConnections(

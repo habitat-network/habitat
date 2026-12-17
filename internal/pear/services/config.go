@@ -69,6 +69,8 @@ type Config struct {
 	// Slack MCP server presets with.
 	MCPGoogle OAuthApp
 	MCPSlack  OAuthApp
+	// SlackConnector is the Slack app connectors install into workspaces.
+	SlackConnector SlackApp
 	// MCPTextOverrides serves the MCP server's tool text overrides.
 	MCPTextOverrides bool
 	// Decisions picks MCP tools with a model when URL is set.
@@ -122,3 +124,13 @@ func (c Config) Origin() string { return "https://" + c.Domain }
 
 // HostDID is pear's own DID.
 func (c Config) HostDID() syntax.DID { return syntax.DID("did:web:" + c.Domain) }
+
+// SlackApp is the Slack app connections to Slack workspaces are made with,
+// and where Slack is.
+type SlackApp struct {
+	OAuthApp
+	// SigningSecret verifies the app's Events API requests.
+	SigningSecret string
+	// Host serves Slack's OAuth pages and Web API.
+	Host string
+}
