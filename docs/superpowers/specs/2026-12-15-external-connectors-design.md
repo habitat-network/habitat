@@ -249,26 +249,27 @@ run on the app's one org session, so:
 - A member who cannot grant the credentials signing the org in does not
   replace the session the connectors run on (the rule above).
 
-**Status (2026-12-17).** `claude/external-connectors-design` predates the
-scopes. It has `addConnection`, `startConnection`, `completeConnection`,
-`putIntegration` and `grant` called by a member, and `proxy` and
-`verifyWebhook` checked against a grant row. PR #1874 ships the grammar,
-role policies and consent; its use methods (`listConnections`, `proxy`,
-`getAccessToken`, `verifyWebhook`, checked by scope) are its phase 3 and
-not built. To move over:
+**Status (2026-12-17): implemented** on `claude/external-connectors-design`,
+on top of PR #1874:
 
-1. Rename providers to domains: `slack` → `slack.com`. The test provider
-   needs a domain too (`fakechat.habitat-e2e.dev`), since only domain IDs
-   can be requested.
-2. Drop `grant`, and check `proxy` and `verifyWebhook` by scope and live
-   roles instead of a grant row. The client ID the store records is already
-   in the group session token.
-3. Add the credential scopes to the app's org sign-in, and replace the app's
-   connect and callback pages with re-authorizing and `listConnections`.
-4. Keep `putIntegration`, allowed to a member holding `manage` for the
-   provider. The scopes design lists no method for saving an integration.
-5. Tell the admin, on the connector's page, when the session lacks the
-   scope or the call is refused for a role, apart from a source outage.
+1. Providers are domains: `slack.com`, and the test provider
+   `fakechat.test`.
+2. `grant`, `addConnection`, `startConnection` and `completeConnection`
+   are gone. `proxy` and `verifyWebhook` check the session's scope and the
+   authorizer's live roles; `listConnections` returns the connections the
+   app's org session may use, with the actions allowed on each.
+3. The app's group sign-in, and its registered client metadata, carry the
+   credential scope of each connector the deployment runs
+   (`APP_CONNECTORS`; pear refuses a provider it does not offer). Back at
+   the callback the app reads the granted scope: if it runs fewer
+   connectors than the session it replaces, the old session is put back;
+   otherwise each granted connector with a usable connection starts. The
+   connectors page shows each one's state (running, no connection, not
+   authorized) and an "Authorize connectors" button.
+4. `putIntegration` and `listIntegrations` need `manage` on the provider.
+5. The page names what the last authorization could not grant. A refused
+   call for a lost role surfaces as the connector's source error, not yet
+   as its own state.
 
 - **Calling the source.** By default through the proxy
   (`network.habitat.credential.proxy`): the connector names the connection,

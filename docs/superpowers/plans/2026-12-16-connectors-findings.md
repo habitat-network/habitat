@@ -448,8 +448,9 @@ Habitat, so they are out of scope.
 
 ### Credential scopes (PR #1874, 2026-12-17)
 
-Design only; no code moved yet. The design doc's "Source credentials"
-section now follows the scopes design and lists the steps to move over.
+Built on top of #1874 (merged into this branch); the design doc's "Source
+credentials" status lists what moved. Findings 76–81 were written before
+the code; 82 onward come from building it.
 
 76. **The grant goes away.** A connector asks for
     `credential:<provider domain>?action=…` at sign-in. Each use is checked
@@ -473,3 +474,47 @@ section now follows the scopes design and lists the steps to move over.
     branch's `proxy` and `verifyWebhook` are the nearest thing built.
 81. **Credential scopes cannot go in a permission set yet,** so the app
     lists them directly in its scope, not in `authGroup`.
+
+### Moving the connectors onto credential scopes (2026-12-17)
+
+82. **The app picks its connectors by configuration.** Pear refuses a
+    sign-in naming a provider it doesn't offer, and the reference
+    connector's `fakechat.test` exists only with test providers. So the
+    scopes the app asks for (and registers in its client metadata) come from
+    `APP_CONNECTORS`: `slack` in production, `slack,reference` in the e2e
+    bed. A deployment that lists a connector its pear lacks can't sign the
+    group in at all.
+83. **"Narrower" is decided per connector.** The app compares the old and
+    new session's credential scopes against each connector's needed actions.
+    A new session that runs every connector the old one ran replaces it,
+    even if it is narrower elsewhere (fewer connections ticked, other
+    scopes). The session-wide space scopes aren't compared: only an admin
+    may authorize the group, and admins hold them.
+84. **Keeping the old session overwrites the new one in the store.** The
+    new session's tokens stay valid at pear until they expire, unused. The
+    app doesn't revoke them yet; doing so needs a revoke that can't touch
+    the session being kept.
+85. **The previous session is read through the pending OAuth state.** The
+    callback stores the new session before the app sees it, so the app
+    reads the pending request's state (it names the group) and the group's
+    current session before running the callback.
+86. **The connection is chosen by listing.** After authorizing, the app
+    lists the connections its session may use (with their allowed actions)
+    and keeps the one a running connector already uses while it is still
+    listed, otherwise the first. Picking among several is not on the page
+    yet: the admin narrows at consent by unticking.
+87. **Configuring connectors means being a group admin** in the app
+    (`isGroupAdmin`), since the connectors run on the group's one session
+    and only an admin authorizes it. Saving the Slack app additionally needs
+    `manage` on `slack.com`, which pear checks.
+88. **The e2e specs use a group of their own.** Authorizing replaces the
+    group's session, which the shared org's other tests rely on, and the
+    two specs would race each other's authorizations under `fullyParallel`.
+89. **The e2e sandbox's pear image had a stale pear-pages build.** The
+    consent page showed the credential scopes under "Other access" with no
+    "Connected accounts" until the pages were rebuilt into the image. CI
+    builds them fresh, so only a local test bed can hit this.
+90. **Not covered end to end:** the kept-session path (an admin whose role
+    policy lacks a provider). Its decision is unit-tested
+    (`test/connectorCatalog.test.ts`); an e2e case needs a role policy edit
+    in the test.

@@ -1,6 +1,5 @@
 import { test, expect } from "../harness/fixtures";
 import { CHALK_ORIGIN } from "../harness/pear";
-import { storageStateFor } from "../harness/state";
 
 const fakeSource = process.env.E2E_FAKE_SOURCE_ADDRESS;
 
@@ -9,20 +8,22 @@ test.skip(
   "needs the compose test bed (serves the app, the PDS and the fake source)",
 );
 
-// An admin adds the reference connector in the Habitat app, which mirrors
-// the fake chat source (compose.yaml `fake-source`) into the group:
+// An admin turns on the reference connector in the Habitat app, which
+// mirrors the fake chat source (compose.yaml `fake-source`) into the group:
 //
-// - the source's API key and webhook secret go to pear's credential store,
-//   and the app (the connector's host) is granted the connection, so every
-//   source request goes through pear's proxy;
+// - authorizing the connectors signs the app in as the group again with the
+//   connectors' credential scopes; on pear's consent page the admin
+//   connects the source, whose API key and webhook secret go to pear's
+//   credential store, so every source request goes through pear's proxy
+//   with the group's session;
 // - the first crawl writes each channel as a space owned by the group, its
 //   messages as records shaped like the source's API response;
 // - linking a source user to a member gives that member the channels the
 //   source lets the user read, from the readers the crawl staged;
 // - a message posted afterwards arrives by signed webhook.
 //
-// olive is the shared org's admin, signed in by the setup projects.
-test.use({ storageState: storageStateFor("olive") });
+// The group is the test's own, created by olive: authorizing replaces the
+// group's session, which the shared org's other tests rely on.
 
 const SPACE_TYPE = "network.habitat.connector.reference.channel";
 const MESSAGE = "network.habitat.connector.reference.message";
@@ -42,14 +43,13 @@ async function admin<T>(method: string, path: string, body?: unknown) {
   return (await res.json()) as T;
 }
 
-test("an admin adds the reference connector and its records show up in the org", async ({
-  page,
-  chalk,
-  org,
-  pdsAccounts,
+test("an admin connects the reference chat and its records show up in the org", async ({
+  accounts,
+  createOrg,
 }) => {
-  test.setTimeout(180_000);
-  const olive = pdsAccounts.olive;
+  test.setTimeout(240_000);
+  const { page, app: chalk, account: olive } = await accounts.as("olive");
+  const org = await createOrg();
 
   // A workspace whose users are olive and someone who isn't in the group.
   const ws = await admin<{ workspaceId: string; token: string }>(
@@ -125,20 +125,35 @@ test("an admin adds the reference connector and its records show up in the org",
     }).toPass({ timeout: 60_000, intervals: [1_000, 2_000, 3_000] });
   }
 
-  await test.step("add the connector with the source's credentials", async () => {
+  await test.step("authorize the connectors and connect the source at consent", async () => {
     await chalk.openGroup(org.did, "connectors");
     await expect(
       page.getByRole("heading", { level: 1, name: "Connectors" }),
     ).toBeVisible();
-    await expect(page.getByTestId("connector-status")).toHaveText("Not added");
-    const section = page.getByTestId("reference-connector");
-    await section.getByLabel("Source host").fill("fakechat.habitat-e2e.dev");
-    await section.getByLabel("API key").fill(ws.token);
-    await section.getByLabel("Webhook secret").fill(WEBHOOK_SECRET);
-    await section.getByRole("button", { name: "Add connector" }).click();
-    await expect(page.getByTestId("connector-status")).toHaveText("Added", {
-      timeout: 15_000,
+    await expect(page.getByTestId("connector-status")).toHaveText(
+      "Not running",
+    );
+    await chalk.authorizeConnectors(olive, async ({ provider }) => {
+      const source = provider("fakechat.test");
+      await source
+        .getByLabel("Source host (e.g. chat.example.com)")
+        .fill("fakechat.habitat-e2e.dev");
+      await source.getByLabel("API key").fill(ws.token);
+      await source.getByLabel("Webhook signing secret").fill(WEBHOOK_SECRET);
+      await source
+        .getByRole("button", { name: "Connect", exact: true })
+        .click();
+      // Connected: the row names its connection instead of the form.
+      await expect(source.getByLabel("API key")).toHaveCount(0);
     });
+    await expect(page.getByTestId("connector-reference")).toContainText(
+      "Running",
+    );
+    // Slack has no app saved in this group, so it isn't running, and the
+    // page says so.
+    await expect(page.getByTestId("connectors-missing")).toContainText("Slack");
+    const section = page.getByTestId("reference-connector");
+    await expect(page.getByTestId("connector-status")).toHaveText("Running");
     // The app lists the source's users through pear's proxy.
     await expect(
       section.getByRole("cell", { name: "Olive Source", exact: true }),

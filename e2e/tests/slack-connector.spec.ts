@@ -1,6 +1,5 @@
 import { test, expect } from "../harness/fixtures";
-import { CHALK_ORIGIN } from "../harness/pear";
-import { storageStateFor } from "../harness/state";
+import { CHALK_ORIGIN, PEAR_ORIGIN } from "../harness/pear";
 
 const fakeSlack = process.env.E2E_FAKE_SLACK_ADDRESS;
 
@@ -14,9 +13,10 @@ test.skip(
 //
 // - the group's own Slack app (client ID, client secret, signing secret) is
 //   saved in pear's credential store as an integration;
-// - "Connect Slack" sends the browser to Slack's install page, which
-//   redirects back to the app, where the admin finishes the connection;
-//   the workspace's bot token stays in pear;
+// - authorizing the connectors signs the app in as the group again with
+//   the connectors' credential scopes; on pear's consent page "Connect"
+//   sends the browser to Slack's install page, which redirects back to
+//   pear, and the workspace's bot token stays there;
 // - the first crawl mirrors the channels the bot is in as group spaces and
 //   their messages, thread replies and the channel itself as records
 //   shaped like Slack's;
@@ -24,7 +24,9 @@ test.skip(
 //   lets that user read;
 // - a message or reply posted afterwards arrives as a signed Events API
 //   request.
-test.use({ storageState: storageStateFor("olive") });
+//
+// The group is the test's own, created by olive: authorizing replaces the
+// group's session, which the shared org's other tests rely on.
 
 // The fake Slack's app, as compose.yaml configures it.
 const SLACK_APP = {
@@ -52,13 +54,12 @@ async function slack<T>(method: string, path: string, body?: unknown) {
 }
 
 test("an admin connects Slack and its channels show up in the org", async ({
-  page,
-  chalk,
-  org,
-  pdsAccounts,
+  accounts,
+  createOrg,
 }) => {
-  test.setTimeout(180_000);
-  const olive = pdsAccounts.olive;
+  test.setTimeout(240_000);
+  const { page, app: chalk, account: olive } = await accounts.as("olive");
+  const org = await createOrg();
 
   // A workspace whose users are olive and someone who isn't in the group.
   const oliveUser = await slack<{ id: string }>("POST", "/admin/users", {
@@ -122,15 +123,17 @@ test("an admin connects Slack and its channels show up in the org", async ({
 
   await test.step("save the group's Slack app", async () => {
     await chalk.openGroup(org.did, "connectors");
-    await expect(section.getByTestId("slack-status")).toHaveText(
-      "Not connected",
-    );
+    await expect(section.getByTestId("slack-status")).toHaveText("Not running");
     // The URLs the admin enters in the Slack app's settings.
     const requestUrl = await section
       .getByTestId("slack-request-url")
       .textContent();
     expect(requestUrl).toBe(
       `${CHALK_ORIGIN}/connectors/slack/webhook/${org.did}`,
+    );
+    // Slack sends the admin back to pear, which finishes the install.
+    await expect(section.getByTestId("slack-redirect-url")).toHaveText(
+      `${PEAR_ORIGIN}/oauth/credential-callback`,
     );
     await slack("PUT", "/admin/events-url", { url: requestUrl });
 
@@ -141,11 +144,24 @@ test("an admin connects Slack and its channels show up in the org", async ({
     await expect(page.getByText("Slack app saved")).toBeVisible();
   });
 
-  await test.step("install it into the workspace", async () => {
-    // Slack's install page approves at once and redirects back to the app.
-    await section.getByRole("button", { name: "Connect Slack" }).click();
-    await page.waitForURL(/\/connectors$/, { timeout: 30_000 });
-    await expect(section.getByTestId("slack-status")).toHaveText("Connected", {
+  await test.step("authorize the connectors and install the app at consent", async () => {
+    await chalk.authorizeConnectors(olive, async ({ page, provider }) => {
+      // Slack's install page approves at once and redirects back to pear's
+      // consent page, where the workspace is now a connection.
+      await provider("slack.com")
+        .getByRole("button", { name: "Connect", exact: true })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: "Connected accounts" }),
+      ).toBeVisible({ timeout: 30_000 });
+      await expect(
+        provider("slack.com").getByRole("button", {
+          name: "Connect",
+          exact: true,
+        }),
+      ).toHaveCount(0);
+    });
+    await expect(section.getByTestId("slack-status")).toHaveText("Running", {
       timeout: 15_000,
     });
     // The app lists the workspace's users through pear's proxy.

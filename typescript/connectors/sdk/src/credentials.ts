@@ -1,8 +1,9 @@
 // The connector's way to its source: through pear's credential store
 // (network.habitat.credential.*), as the group. The connector names a
-// connection the group's admin made and granted to it; pear adds the
-// credential, so the connector never holds a source token or signing
-// secret. See docs/superpowers/specs/2026-12-15-external-connectors-design.md,
+// connection the group's session may use: its credential scope grants the
+// provider, and the roles of the admin who authorized it still allow it.
+// Pear adds the credential, so the connector never holds a source token or
+// signing secret. See docs/superpowers/specs/2026-12-15-external-connectors-design.md,
 // "Source credentials".
 
 import { PearError, type FetchHandler } from "./pear.ts";
@@ -37,7 +38,8 @@ export interface SourceResponse {
 
 /**
  * Pear refused the use: the connection is missing, not active (it needs the
- * admin to reconnect it), or not granted to this app. Retrying later is right:
+ * admin to reconnect it), or outside what the group's session or its
+ * authorizer's roles allow. Retrying later is right:
  * an admin can fix any of these.
  */
 export class ConnectionUnavailable extends Error {
