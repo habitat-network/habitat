@@ -31,6 +31,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
 	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
@@ -426,6 +427,11 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	}
 	slackHost := cmp.Or(cfg.SlackConnector.Host, slack.DefaultHost)
 	providers = append(providers, slack.New(slack.Config{Host: slackHost, Now: time.Now}))
+	providers = append(providers, github.New(github.Config{
+		WebHost: cmp.Or(cfg.GitHub.Web, github.DefaultWebHost),
+		APIHost: cmp.Or(cfg.GitHub.API, github.DefaultAPIHost),
+		Now:     time.Now,
+	}))
 	if cfg.CredentialTestProviders {
 		providers = append(providers, fakechat.New())
 	}

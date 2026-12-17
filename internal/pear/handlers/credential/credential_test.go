@@ -26,9 +26,9 @@ import (
 )
 
 const (
-	app      = "https://app.example.com/oauth/client-metadata.json"
-	host     = "chat.example.com"
-	secret   = "s3cret"
+	app    = "https://app.example.com/oauth/client-metadata.json"
+	host   = "chat.example.com"
+	secret = "s3cret"
 	// orgSlackApp is the client ID of an org's own Slack app.
 	orgSlackApp = "org-slack-app"
 )

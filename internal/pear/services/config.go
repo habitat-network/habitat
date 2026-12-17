@@ -71,6 +71,8 @@ type Config struct {
 	MCPSlack  OAuthApp
 	// SlackConnector is the Slack app connectors install into workspaces.
 	SlackConnector SlackApp
+	// GitHub is where the github credential provider finds GitHub.
+	GitHub GitHubHosts
 	// MCPTextOverrides serves the MCP server's tool text overrides.
 	MCPTextOverrides bool
 	// Decisions picks MCP tools with a model when URL is set.
@@ -79,6 +81,14 @@ type Config struct {
 	Search Search
 	// Rerank reranks federated search results with Cohere when APIKey is set.
 	Rerank Rerank
+}
+
+// GitHubHosts are GitHub's web and API hosts: github.com and
+// api.github.com, or a fake in test beds. Each group brings its own GitHub
+// App (an integration), so pear holds no app of its own.
+type GitHubHosts struct {
+	Web string
+	API string
 }
 
 // OAuthApp is an OAuth client registered with another service.

@@ -10,6 +10,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"go.laravel.com/web"
 
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/mcpserver"
@@ -58,6 +59,8 @@ var (
 	fSlackConnectorSecret    = "slack_connector_client_secret"
 	fSlackConnectorSigning   = "slack_connector_signing_secret"
 	fSlackHost               = "slack_host"
+	fGitHubWebHost           = "github_web_host"
+	fGitHubAPIHost           = "github_api_host"
 	fDecisionsURL            = "decisions_url"
 	fDecisionsAPIKey         = "decisions_api_key"
 	fDecisionsModel          = "decisions_model"
@@ -288,6 +291,18 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fSlackHost),
 		},
 		&cli.StringFlag{
+			Name:    fGitHubWebHost,
+			Usage:   "Host serving GitHub's app install pages. A fake GitHub's host in test beds",
+			Value:   github.DefaultWebHost,
+			Sources: getSources(fGitHubWebHost),
+		},
+		&cli.StringFlag{
+			Name:    fGitHubAPIHost,
+			Usage:   "Host serving GitHub's REST API. A fake GitHub's host in test beds",
+			Value:   github.DefaultAPIHost,
+			Sources: getSources(fGitHubAPIHost),
+		},
+		&cli.StringFlag{
 			Name:    fDecisionsURL,
 			Usage:   "URL of the Jev-format decision endpoint (POST .../systemone) pear uses for tool selection, used as given: https://<resource>.services.ai.azure.com/providers/microsoft/v1/systemone for Azure Foundry, http://localhost:11434/v1/systemone for Ollama. Shared by all orgs. If unset, decisions are unavailable.",
 			Sources: getSources(fDecisionsURL),
@@ -400,6 +415,10 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			},
 			SigningSecret: cmd.String(fSlackConnectorSigning),
 			Host:          cmd.String(fSlackHost),
+		},
+		GitHub: services.GitHubHosts{
+			Web: cmd.String(fGitHubWebHost),
+			API: cmd.String(fGitHubAPIHost),
 		},
 		MCPTextOverrides: cmd.Bool(fMCPTextOverrides),
 		Decisions: services.Decisions{
