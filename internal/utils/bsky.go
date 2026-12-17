@@ -14,23 +14,7 @@ const (
 	// PublicAppView is Bluesky's public AppView, which serves anyone's
 	// profile and social graph without authentication.
 	PublicAppView = "https://public.api.bsky.app"
-	host          = PublicAppView
 )
-
-func FetchFollowers(ctx context.Context, did syntax.DID) ([]syntax.DID, error) {
-	client := atclient.NewAPIClient(host)
-
-	output, err := bsky.GraphGetFollowers(ctx, client, did.String(), "", 0, "")
-	if err != nil {
-		return nil, err
-	}
-
-	followers := xslices.Map(output.Followers, func(a *bsky.ActorDefs_ProfileView) syntax.DID {
-		return syntax.DID(a.Did)
-	})
-
-	return followers, nil
-}
 
 // maxBskyProfilesPerCall is app.bsky.actor.getProfiles' own limit on the
 // number of actors accepted in a single request.

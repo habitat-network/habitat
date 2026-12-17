@@ -36,9 +36,6 @@ type Groups interface {
 // isGroupAccount reports whether did is a group, so signs in through one of
 // its members rather than directly.
 func (o *OAuthServer) isGroupAccount(ctx context.Context, did syntax.DID) (bool, error) {
-	if o.groups == nil {
-		return false, nil
-	}
 	return o.groups.IsGroup(ctx, did)
 }
 
@@ -51,7 +48,7 @@ func (o *OAuthServer) grantableScopes(
 	subject, authorizer syntax.DID,
 	requested []string,
 ) ([]string, bool) {
-	if o.groups == nil || authorizer == "" || len(requested) == 0 {
+	if authorizer == "" || len(requested) == 0 {
 		return requested, true
 	}
 	isGroup, err := o.groups.IsGroup(ctx, subject)

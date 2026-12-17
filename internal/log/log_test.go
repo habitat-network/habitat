@@ -11,7 +11,7 @@ import (
 )
 
 func TestLog(t *testing.T) {
-	New(WithLevel("debug"), WithStdout(true))
+	New(WithStdout(true))
 }
 
 func TestTraceHandlerAddsSpanIDs(t *testing.T) {

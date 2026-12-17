@@ -53,15 +53,11 @@ const defaultMaxWorkers = 50
 type Queue struct {
 	client  *river.Client[*sql.Tx]
 	workers *river.Workers
-	// workerCount is how many workers are registered: River can't start a
-	// client with none, so Run then has nothing to do.
-	workerCount int
 }
 
 type config struct {
 	pollInterval   time.Duration
 	listenPool     *pgxpool.Pool
-	logger         *slog.Logger
 	tracerProvider trace.TracerProvider
 	meterProvider  metric.MeterProvider
 	periodicJobs   []*river.PeriodicJob
@@ -76,7 +72,6 @@ type Option func(*config)
 // itself depends on q, such as a store that inserts its jobs.
 func AddWorker[T river.JobArgs](q *Queue, w river.Worker[T]) {
 	river.AddWorker(q.workers, w)
-	q.workerCount++
 }
 
 // WithPollInterval sets how often the queue looks for new jobs. It bounds
@@ -95,12 +90,6 @@ func WithPollInterval(d time.Duration) Option {
 // A nil pool is ignored, as is any pool on SQLite.
 func WithListenPool(pool *pgxpool.Pool) Option {
 	return func(c *config) { c.listenPool = pool }
-}
-
-// WithLogger sets the logger River reports to. The default is slog.Default
-// at the time [New] is called.
-func WithLogger(l *slog.Logger) Option {
-	return func(c *config) { c.logger = l }
 }
 
 // WithTracerProvider sets where the queue's spans go. The default is
@@ -153,7 +142,7 @@ func WithPeriodicJobOnStart(period time.Duration, args func() river.JobArgs) Opt
 
 // New returns a Queue on gdb's database. Nothing is worked until [Queue.Run].
 func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
-	cfg := config{logger: slog.Default()}
+	var cfg config
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -163,7 +152,7 @@ func New(gdb *gorm.DB, opts ...Option) (*Queue, error) {
 	}
 	workers := river.NewWorkers()
 	client, err := river.NewClient(driver, &river.Config{
-		Logger:            cfg.logger,
+		Logger:            slog.Default(),
 		FetchPollInterval: cfg.pollInterval,
 		Workers:           workers,
 		PeriodicJobs:      cfg.periodicJobs,
@@ -216,13 +205,8 @@ func (q *Queue) InsertTx(
 }
 
 // Run works jobs until ctx ends, then stops, letting running jobs finish for
-// a few seconds before cancelling them. With no workers registered it only
-// waits for ctx.
+// a few seconds before cancelling them.
 func (q *Queue) Run(ctx context.Context) error {
-	if q.workerCount == 0 {
-		<-ctx.Done()
-		return context.Cause(ctx)
-	}
 	if err := q.client.Start(ctx); err != nil {
 		return fmt.Errorf("start job queue: %w", err)
 	}

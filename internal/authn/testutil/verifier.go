@@ -36,7 +36,7 @@ func (v *Verifier) Authenticate(*http.Request) (authn.Caller, error) {
 }
 
 // AuthenticatesAs returns an [authn.Authenticator] that authenticates every
-// OAuth request as caller, for handlers outside pearserver that ask who is
+// OAuth request as caller, for handlers outside internal/pear/handlers that ask who is
 // calling. The caller answers against a host with no spaces, no relationship
 // roles and only the given groups.
 func AuthenticatesAs(caller authn.Caller, groups ...Group) *authn.Authenticator {

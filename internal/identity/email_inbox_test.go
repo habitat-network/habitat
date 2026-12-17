@@ -22,7 +22,7 @@ import (
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
-// Wired as pear wires it (see cmd/pear's setupComponents): the inbox is a real
+// Wired as pear wires it (see services.New in internal/pear/services): the inbox is a real
 // space under the real inbox policy, created in the transaction that mints.
 func TestEmailResolverMintsARealInbox(t *testing.T) {
 	ctx := t.Context()
@@ -42,8 +42,7 @@ func TestEmailResolverMintsARealInbox(t *testing.T) {
 	lifecycle := spacepolicy.NewLifecycle(db, store, registry, perms.SpaceCleanup(permStore))
 	h, err := hive.NewHive("example.com", "pear.example.com", db)
 	require.NoError(t, err)
-	emailStore, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	emailStore := emaildomain.NewStore(db)
 	resolver := NewEmailResolver(db, emailStore, h)
 	resolver.Spaces = func(tx *gorm.DB) SpaceCreator { return lifecycle.WithTx(tx) }
 

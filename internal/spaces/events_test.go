@@ -27,7 +27,7 @@ var (
 // listAll sequences and returns every event in the log matching filter.
 func listAll(t *testing.T, s *spaces.Store, filter spaces.EventFilter) []spaces.Event {
 	t.Helper()
-	_, err := s.SequenceEvents(t.Context())
+	_, err := s.SequencePending(t.Context())
 	require.NoError(t, err)
 	events, err := s.ListEvents(t.Context(), filter, 0, 1000)
 	require.NoError(t, err)
@@ -77,7 +77,8 @@ func TestEventsLogFollowsWrites(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	head, err := s.SequenceEvents(ctx)
+	run, err := s.SequencePending(ctx)
+	head := run.Head
 	require.NoError(t, err)
 	require.Zero(t, head, "an empty log has head 0")
 
@@ -89,12 +90,13 @@ func TestEventsLogFollowsWrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, events)
 
-	head, err = s.SequenceEvents(ctx)
+	run, err = s.SequencePending(ctx)
+	head = run.Head
 	require.NoError(t, err)
 	require.EqualValues(t, 2, head)
-	again, err := s.SequenceEvents(ctx)
+	again, err := s.SequencePending(ctx)
 	require.NoError(t, err)
-	require.Equal(t, head, again, "sequencing with nothing pending leaves the head")
+	require.Equal(t, head, again.Head, "sequencing with nothing pending leaves the head")
 
 	events, err = s.ListEvents(ctx, spaces.EventFilter{}, 0, 100)
 	require.NoError(t, err)
@@ -174,10 +176,11 @@ func TestEventsSpaceDeleted(t *testing.T) {
 	)
 	require.NoError(t, err)
 	putNote(t, s, space, alice, noteCollection, "a", "one")
-	_, err = s.SequenceEvents(ctx)
+	_, err = s.SequencePending(ctx)
 	require.NoError(t, err)
 
-	head, err := s.SequenceEvents(ctx)
+	run, err := s.SequencePending(ctx)
+	head := run.Head
 	require.NoError(t, err)
 
 	// The deletion supersedes the events of the space's records.

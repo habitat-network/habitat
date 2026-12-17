@@ -118,17 +118,6 @@ func Allow() Decision { return Decision{Allowed: true} }
 // Deny returns a denying [Decision] for reason.
 func Deny(reason DenyReason) Decision { return Decision{Reason: reason} }
 
-// Audience is who may read a space.
-type Audience struct {
-	// Public is set when anyone may read.
-	Public bool
-	// Users are the accounts that may read, besides the space's authority.
-	Users []syntax.DID
-	// Roles are the roles in the space's authority, an org.atgrp group, whose
-	// holders may read.
-	Roles []string
-}
-
 // Policy is one policy $type. It parses that type's policy objects into a
 // [Config], which makes the decisions.
 type Policy interface {
@@ -154,11 +143,6 @@ type Config interface {
 	// Check decides req. The [Enforcer] has already admitted the space's
 	// authority, so Check is never asked about the authority's own account.
 	Check(ctx context.Context, req Request) (Decision, error)
-	// Readers lists who may read space, apart from the authority, for
-	// consumers that filter by audience (search) rather than ask per request.
-	// It answers [Config.Check]'s ActionRead for accounts, without the
-	// allowedApps limit, which depends on the request's client.
-	Readers(ctx context.Context, space habitat_syntax.SpaceURI) (Audience, error)
 	// Grants lists who the policy gives access to space, apart from the
 	// authority. It is the whole policy, stored so that access can be listed
 	// and checked without asking the policy, except where the policy decides

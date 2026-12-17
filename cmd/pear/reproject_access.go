@@ -5,6 +5,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"gorm.io/gorm"
+
+	"github.com/habitat-network/habitat/internal/pear/services"
 )
 
 // reprojectAccessCommand rebuilds the access tables from every space's policy,
@@ -15,12 +17,12 @@ func reprojectAccessCommand() *cli.Command {
 	return &cli.Command{
 		Name:   "reproject-access",
 		Usage:  "Rebuild the access tables from every space's current policy and records",
-		Action: taskAction(reprojectAccess),
+		Action: withTaskServices(reprojectAccess),
 	}
 }
 
-func reprojectAccess(ctx context.Context, _ *cli.Command, env taskEnv) error {
-	return env.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return env.Projector.ProjectAll(ctx, tx)
+func reprojectAccess(ctx context.Context, _ *cli.Command, s *services.Services) error {
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.Access.ProjectAll(ctx, tx)
 	})
 }

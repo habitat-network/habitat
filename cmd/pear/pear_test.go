@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
-	"github.com/habitat-network/habitat/internal/encrypt"
-	"github.com/habitat-network/habitat/internal/pearapp"
 	"github.com/stretchr/testify/require"
 	tc "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/urfave/cli/v3"
+
+	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/pear/services"
 )
 
 func TestStartup_Sqlite(t *testing.T) {
@@ -143,32 +144,40 @@ func testFlags(t *testing.T, dbDSN string) []string {
 	}
 }
 
-// buildComponents runs setupComponents with flags and passes the App to use.
-func buildComponents(t *testing.T, flags []string, use func(*pearapp.App)) error {
+// buildServices builds pear's services from flags and passes them to use.
+func buildServices(t *testing.T, flags []string, use func(*services.Services)) error {
 	t.Helper()
 	cmd := &cli.Command{
 		Flags: getFlags(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			app, err := setupComponents(ctx, cmd)
+			cfg, err := configFromFlags(cmd)
 			if err != nil {
 				return err
 			}
-			defer func() { require.NoError(t, app.Close()) }()
-			use(app)
+			s, err := services.New(ctx, cfg)
+			if err != nil {
+				return err
+			}
+			defer func() { require.NoError(t, s.Close()) }()
+			use(s)
 			return nil
 		},
 	}
 	return cmd.Run(t.Context(), append([]string{"pear"}, flags...))
 }
 
-func TestSetupComponentsBuildsCredentialStore(t *testing.T) {
+func TestServicesBuildCredentialStore(t *testing.T) {
 	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
-	require.NoError(t, buildComponents(t, testFlags(t, dsn), func(app *pearapp.App) {
-		require.NotNil(t, app.Credentials)
+	flags := testFlags(t, dsn)
+	// services.New needs the schema pear migrate creates.
+	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, migrate.Run(t.Context(), append([]string{"pear", "migrate"}, flags...)))
+	require.NoError(t, buildServices(t, flags, func(s *services.Services) {
+		require.NotNil(t, s.Credentials)
 	}))
 }
 
-func TestSetupComponentsInvalidCredentialKeyset(t *testing.T) {
+func TestConfigInvalidCredentialKeyset(t *testing.T) {
 	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
 	for name, value := range map[string]string{
 		"not base64":     "n0t-base64-5ecret!!",
@@ -179,8 +188,8 @@ func TestSetupComponentsInvalidCredentialKeyset(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// The last value of a repeated flag wins.
 			flags := append(testFlags(t, dsn), "--credential_keyset="+value)
-			err := buildComponents(t, flags, func(*pearapp.App) {
-				t.Fatal("components built with an invalid keyset")
+			err := buildServices(t, flags, func(*services.Services) {
+				t.Fatal("services built with an invalid keyset")
 			})
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "credential_keyset")
