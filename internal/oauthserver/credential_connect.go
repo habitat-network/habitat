@@ -253,7 +253,8 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 }
 
 // credentialFailed sends the member back to consent with what went wrong.
-// values are what they submitted, which no message may repeat.
+// values are what they submitted, which neither the message nor the log may
+// repeat.
 func (o *OAuthServer) credentialFailed(
 	r *web.Request, requestKey, provider string, values map[string]string, err error,
 ) *web.Response {
@@ -264,7 +265,8 @@ func (o *OAuthServer) credentialFailed(
 		// A provider's own words about the form, such as "api key is required".
 		msg = redact(words, values)
 	}
-	slog.WarnContext(r.Context(), "connect credential", "provider", provider, "error", err)
+	slog.WarnContext(r.Context(), "connect credential",
+		"provider", provider, "error", redact(err.Error(), values))
 	r.Session().Flash(credentialErrorKey, credentialError{Provider: provider, Message: msg})
 	return seeOther(pagePath(consentPath, requestKey))
 }

@@ -1,9 +1,11 @@
 package oauthserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -94,6 +96,10 @@ func TestCredentialConnectFormError(t *testing.T) {
 		formErrs: []error{errors.New("credentials: submit form: api key is required sk-secret")},
 	}
 	c := newConnectConsent(t, true, st, apiKeyOption)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	res := c.connect(t, c.b, map[string]any{
 		"request": c.request, "provider": "openai.com",
@@ -101,6 +107,8 @@ func TestCredentialConnectFormError(t *testing.T) {
 	})
 	require.Equal(t, http.StatusSeeOther, res.status, res.body)
 	require.NotContains(t, res.body, "sk-secret")
+	require.Contains(t, logs.String(), "api key is required", "the failure is logged")
+	require.NotContains(t, logs.String(), "sk-secret")
 
 	page := c.b.visit(res.header.Get("Location"))
 	var got struct{ Provider, Message string }
@@ -261,6 +269,19 @@ func TestCredentialCallbackAfterRequestExpired(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, res.status, res.body)
 	require.Contains(t, res.body, "This sign-in request expired.")
 	require.Len(t, st.completes, 1, "the connection is kept")
+
+	t.Run("not for a member who has since left the org", func(t *testing.T) {
+		st := &fakeConnectState{startURL: "https://idp.example/auth?state=s1"}
+		c := newConnectConsent(t, true, st, redirectOption)
+		c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+		require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+		c.f.o.groups = fakeGroups{member: "did:plc:someone-else", manage: true}
+
+		res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+		require.Equal(t, http.StatusBadRequest, res.status, res.body)
+		require.Contains(t, res.body, "This sign-in request expired.")
+		require.Empty(t, st.completes)
+	})
 }
 
 func TestCredentialConnectRedirectUsesAtprotoCallbackForMCPClient(t *testing.T) {
