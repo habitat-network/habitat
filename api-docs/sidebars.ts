@@ -6,7 +6,6 @@ const hiddenGroups = new Set([
   "network.habitat.clique",
   "network.habitat.permissions",
   "network.habitat.internal",
-  "network.habitat.listConnectedApps",
   "network.habitat.docs",
 ]);
 

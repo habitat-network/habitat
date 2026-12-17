@@ -12,12 +12,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/go-jose/go-jose/v3/jwt"
-	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/emaildomain"
@@ -895,50 +893,6 @@ func (o *OAuthServer) HandleAuthServerMetadata(w http.ResponseWriter, r *http.Re
 // Metadata document at /.well-known/oauth-protected-resource.
 func (o *OAuthServer) HandleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(r.Context(), w, http.StatusOK, buildProtectedResourceMetadata(o.issuer))
-}
-
-func (o *OAuthServer) ListConnectedApps(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	credInfo, ok := o.Validate(w, r)
-	if !ok {
-		return
-	}
-
-	var rows []ConnectedApp
-	err := o.storage.db.WithContext(ctx).
-		Where("subject = ?", credInfo.Subject).
-		Find(&rows).Error
-	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to list connected apps: %w", err))
-		return
-	}
-
-	var output habitat.NetworkHabitatListConnectedAppsOutput
-	output.Apps = make([]habitat.NetworkHabitatListConnectedAppsApp, 0, len(rows))
-	for _, row := range rows {
-		fositeClient, err := o.storage.GetClient(ctx, row.ClientID)
-		if err != nil {
-			slog.WarnContext(
-				ctx,
-				"failed to fetch client metadata",
-				"err",
-				err,
-				"clientID",
-				row.ClientID,
-			)
-			continue
-		}
-
-		c, _ := fositeClient.(clientDisplay)
-		output.Apps = append(output.Apps, habitat.NetworkHabitatListConnectedAppsApp{
-			ClientID:  row.ClientID,
-			ClientUri: c.displayURI(),
-			LastUsed:  row.UpdatedAt.Format(time.RFC3339Nano),
-			Name:      c.displayName(),
-			LogoUri:   c.logoURI(),
-		})
-	}
-	httpx.WriteJSON(ctx, w, http.StatusOK, output)
 }
 
 // groupOf returns the group a group sign-in request is for.
