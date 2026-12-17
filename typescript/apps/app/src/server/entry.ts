@@ -9,14 +9,37 @@ import startEntry from "@tanstack/react-start/server-entry";
 import { isRunRequest } from "@/lib/apps";
 
 export { DocRoom } from "./docs/rooms/docRoom";
+import * as reference from "./connectors/reference";
+
+export {
+  ReferenceConnectorGroup,
+  ReferenceConnectorRegistry,
+} from "./connectors/reference";
 export { GroupHost } from "./hosts/groupHost";
 export { UserHost } from "./hosts/userHost";
 
 // Requests to the run domain are Apps (src/server/apps/runner.ts), never
 // the Habitat app: each app is answered by its own code, on its own origin.
+// Source webhooks for the connectors the app hosts (src/server/connectors/)
+// are answered before Start sees them: they carry no session.
 export default {
-  fetch: (request, env) =>
-    isRunRequest(new URL(request.url), env.APP_RUN_DOMAIN)
-      ? import("./apps/runner").then((runner) => runner.runApp(request, env))
-      : startEntry.fetch(request),
+  fetch: async (request, env) => {
+    const url = new URL(request.url);
+    if (isRunRequest(url, env.APP_RUN_DOMAIN)) {
+      const runner = await import("./apps/runner");
+      return runner.runApp(request, env);
+    }
+    if (reference.isReferenceWebhook(url)) {
+      return reference.handleReferenceWebhook(request, env);
+    }
+    return startEntry.fetch(request);
+  },
+  queue: async (batch, env) => {
+    if (!(await reference.handleReferenceQueue(batch, env))) {
+      throw new Error(`no consumer for queue ${batch.queue}`);
+    }
+  },
+  scheduled: async (_controller, env) => {
+    await reference.crawlReferenceGroups(env);
+  },
 } satisfies ExportedHandler<Env>;

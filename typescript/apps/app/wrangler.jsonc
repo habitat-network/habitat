@@ -17,8 +17,52 @@
       { "name": "DOC", "class_name": "DocRoom" },
       { "name": "USER_HOST", "class_name": "UserHost" },
       { "name": "GROUP_HOST", "class_name": "GroupHost" },
+      // The reference connector (src/server/connectors/reference.ts): one
+      // object per group that added it, holding the connector's state, and
+      // a singleton listing those groups for the cron trigger.
+      {
+        "name": "REFERENCE_CONNECTOR",
+        "class_name": "ReferenceConnectorGroup",
+      },
+      {
+        "name": "REFERENCE_CONNECTOR_REGISTRY",
+        "class_name": "ReferenceConnectorRegistry",
+      },
     ],
   },
+  // The reference connector's two lanes: access work sets readers, content
+  // work writes records. Each retries with backoff and dead-letters after
+  // max_retries (docs/superpowers/specs/2026-12-15-external-connectors-design.md).
+  "queues": {
+    "producers": [
+      {
+        "binding": "REFERENCE_CONNECTOR_ACCESS",
+        "queue": "connector-reference-access",
+      },
+      {
+        "binding": "REFERENCE_CONNECTOR_CONTENT",
+        "queue": "connector-reference-content",
+      },
+    ],
+    "consumers": [
+      {
+        "queue": "connector-reference-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-reference-access-dlq",
+      },
+      {
+        "queue": "connector-reference-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-reference-content-dlq",
+      },
+    ],
+  },
+  // The connectors' periodic crawl, which reconciles what webhooks missed.
+  "triggers": { "crons": ["*/30 * * * *"] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DocRoom"] },
     { "tag": "v2", "new_sqlite_classes": ["OrgStream"] },
@@ -31,6 +75,13 @@
       "new_sqlite_classes": ["UserHost"],
       "renamed_classes": [{ "from": "OrgStream", "to": "GroupHost" }],
       "deleted_classes": ["SessionHost"],
+    },
+    {
+      "tag": "v5",
+      "new_sqlite_classes": [
+        "ReferenceConnectorGroup",
+        "ReferenceConnectorRegistry",
+      ],
     },
   ],
   "d1_databases": [

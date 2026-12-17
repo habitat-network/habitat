@@ -11,7 +11,7 @@ import type {
   GroupContext,
   Lane,
 } from "./context.ts";
-import { fromRpcError, groupStub, type ConnectorEnv, type ConnectorGroup } from "./group-object.ts";
+import { fromRpcError, groupStubIn, type ConnectorGroup } from "./group-object.ts";
 import { sourceFetch, type SourceResponse } from "./credentials.ts";
 import type { Did } from "./pear.ts";
 import type { AsyncGroupState } from "./state.ts";
@@ -135,12 +135,12 @@ export function stubPear<L extends Lane>(
  * The GroupContext for an envelope in a Worker: state and pear go to the
  * group's Durable Object, enqueue to the lane's queue. Pass it to runBatch.
  */
-export function workerContext<B>(
-  env: ConnectorEnv,
+export function workerContext<B, G extends ConnectorGroup>(
+  groups: DurableObjectNamespace<G>,
   queues: LaneQueues<B>,
 ): (e: Envelope) => GroupContext {
   return (envelope) => {
-    const stub = groupStub(env, envelope.group);
+    const stub = groupStubIn(groups, envelope.group) as unknown as GroupStub;
     return {
       group: envelope.group,
       lane: envelope.lane,

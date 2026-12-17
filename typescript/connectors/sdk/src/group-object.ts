@@ -101,9 +101,7 @@ export function fromRpcError(err: unknown): unknown {
  * (oauth-group.ts); one hosted in an app that already holds the group's
  * session (typescript/apps/app's GroupHost) sends through that.
  */
-export abstract class ConnectorGroup<
-  E extends ConnectorEnv = ConnectorEnv,
-> extends DurableObject<E> {
+export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   protected readonly did: Did;
   protected readonly state: GroupState;
   private readonly guarded: AccessPear;
@@ -308,8 +306,8 @@ export abstract class ConnectorGroup<
 /** Pending authorizations older than this are dropped (as internal/oauthClient's). */
 export const STATE_TTL_MS = 60 * 60 * 1000;
 
-export class ConnectorRegistry extends DurableObject<ConnectorEnv> {
-  constructor(ctx: DurableObjectState, env: ConnectorEnv) {
+export class ConnectorRegistry<E = unknown> extends DurableObject<E> {
+  constructor(ctx: DurableObjectState, env: E) {
     super(ctx, env);
     const sql = this.ctx.storage.sql;
     sql.exec(`CREATE TABLE IF NOT EXISTS connector_oauth_state (
@@ -380,10 +378,20 @@ export class ConnectorRegistry extends DurableObject<ConnectorEnv> {
   }
 }
 
+/** The bindings of a Worker that runs one connector under the SDK's names. */
 export function groupStub(env: ConnectorEnv, group: Did) {
-  return env.GROUP.get(env.GROUP.idFromName(group));
+  return groupStubIn(env.GROUP, group);
 }
 
 export function registryStub(env: ConnectorEnv) {
-  return env.REGISTRY.get(env.REGISTRY.idFromName("registry"));
+  return registryStubIn(env.REGISTRY);
+}
+
+/** A group's object in a namespace of any binding name (a host app's). */
+export function groupStubIn<G extends ConnectorGroup>(groups: DurableObjectNamespace<G>, group: Did) {
+  return groups.get(groups.idFromName(group));
+}
+
+export function registryStubIn<R extends ConnectorRegistry>(registries: DurableObjectNamespace<R>) {
+  return registries.get(registries.idFromName("registry"));
 }

@@ -198,7 +198,7 @@ function admin(store: Store, req: IncomingMessage, parts: string[], body: any): 
   throw new HttpError(404, "not found");
 }
 
-export async function startFakeSource(opts: { port?: number } = {}): Promise<FakeSource> {
+export async function startFakeSource(opts: { port?: number; host?: string } = {}): Promise<FakeSource> {
   const store = new Store();
   const server = createServer(async (req, res) => {
     try {
@@ -230,7 +230,7 @@ export async function startFakeSource(opts: { port?: number } = {}): Promise<Fak
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(opts.port ?? 0, "127.0.0.1", () => resolve());
+    server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => resolve());
   });
   const port = (server.address() as AddressInfo).port;
   return {

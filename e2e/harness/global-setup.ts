@@ -36,5 +36,7 @@ export default async function globalSetup() {
   if (pear.pdsAddress) process.env.E2E_PDS_ADDRESS = pear.pdsAddress;
   if (pear.jetstreamSpacesAddress)
     process.env.E2E_JETSTREAM_SPACES_ADDRESS = pear.jetstreamSpacesAddress;
+  if (pear.fakeSourceAddress)
+    process.env.E2E_FAKE_SOURCE_ADDRESS = pear.fakeSourceAddress;
   return () => pear.stop();
 }

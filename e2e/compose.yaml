@@ -40,6 +40,9 @@ services:
       # The app's space syncer registers for notifications at its own origin,
       # which is on this private network.
       HABITAT_ALLOW_PRIVATE_NETWORKS: "true"
+      # The fake chat provider in the credential store, which the reference
+      # connector's source (`fake-source`) is reached through.
+      HABITAT_CREDENTIAL_TEST_PROVIDERS: "true"
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]
@@ -83,6 +86,26 @@ services:
     depends_on:
       pear: { condition: service_started }
 
+  # The fake chat source the reference connector mirrors
+  # (typescript/connectors/fake-source): its API at
+  # https://fakechat.habitat-e2e.dev, which pear's credential proxy calls with
+  # the connection's API key, and an unauthenticated admin API the tests seed
+  # it through (published port). It sends signed webhooks to the app.
+  fake-source:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "src/main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4000"
+      # Webhooks go to the app through caddy, with the test bed's certificate.
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+    ports: ["4000"]
+    dns: [10.231.17.53]
+    volumes:
+      - ../typescript/connectors/fake-source:/src:ro
+      - ./certs:/certs:ro
+
   caddy:
     image: caddy:2-alpine
     ports: ["443"]
@@ -102,6 +125,7 @@ services:
         aliases:
           - habitat-e2e.dev
           - chalk.habitat-e2e.dev
+          - fakechat.habitat-e2e.dev
           - pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev

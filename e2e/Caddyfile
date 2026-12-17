@@ -19,6 +19,13 @@ https://chalk.habitat-e2e.dev {
 	reverse_proxy chalk:5181
 }
 
+# The fake chat source (compose.yaml `fake-source`), which pear's credential
+# proxy calls for the reference connector.
+https://fakechat.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-source:4000
+}
+
 # Apps deployed in the Habitat app, each on its own subdomain; the app's
 # worker runs them (APP_RUN_DOMAIN in compose.yaml).
 https://*.apps.habitat-e2e.dev {
