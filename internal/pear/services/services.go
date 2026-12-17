@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -32,7 +31,6 @@ import (
 	"github.com/habitat-network/habitat/internal/did"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/fedsearch"
-	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -47,7 +45,6 @@ import (
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/remotesync"
 	"github.com/habitat-network/habitat/internal/repoupdate"
 	"github.com/habitat-network/habitat/internal/reranker"
@@ -60,6 +57,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
 	"github.com/habitat-network/habitat/internal/webui"
@@ -122,7 +120,8 @@ type Services struct {
 	// tables.
 	AccessQueries *access.Queries
 	Provisioner   *atgrp.Provisioner
-	PermStore     perms.Store
+	// Relations writes relationspace's relation records.
+	Relations relationspace.Policy
 	// Enforcer decides access to every space under the space's policy.
 	Enforcer      *spacepolicy.Enforcer
 	MemberManager *manager.Manager
@@ -213,10 +212,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	s.DB, err = db.New(cfg.DB)
 	if err != nil {
 		return nil, fmt.Errorf("setup database: %w", err)
-	}
-	fga, err := openFGA(ctx, cfg.DB)
-	if err != nil {
-		return nil, fmt.Errorf("setup fga store: %w", err)
 	}
 	// Requires the migrations (run by `pear migrate`) to have created the
 	// table, so a store that would fail every Put fails here instead.
@@ -329,10 +324,14 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// Groups, permissions and space policies
 	s.Groups = atgrp.NewStore(s.DB, s.SpacesStore)
 	s.Provisioner = atgrp.NewProvisioner(s.DB, s.SpacesStore, s.Hive)
-	s.PermStore = perms.NewStore(s.DB, s.SpacesStore, fga, s.Groups)
+	s.AccessQueries = access.NewQueries(s.DB)
+	accessIn := func(tx *gorm.DB) relationspace.AccessChecker {
+		return s.AccessQueries.WithTx(tx)
+	}
+	s.Relations = relationspace.New(accessIn, s.SpacesStore)
 	memberStore := memberspace.NewStore(s.DB, s.SpaceEvents)
 	policyRegistry, enforcer, err := policies.NewHosted(
-		s.SpacesStore, memberStore, s.PermStore,
+		s.SpacesStore, memberStore, accessIn,
 		managedspace.NewClient(s.DefaultDir, s.Hive, httpx.NewPublicClient()),
 		s.Groups,
 		cfg.HostDID(),
@@ -347,14 +346,11 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// Services.Access.
 	s.Access = access.NewProjector(s.SpacesStore, policyRegistry,
 		func(tx *gorm.DB) access.GroupRoles { return s.Groups.WithTx(tx) }, s.SpaceEvents)
-	s.AccessQueries = access.NewQueries(s.DB)
 	s.MemberManager = manager.NewManager(
-		s.DB, s.SpacesStore, s.PermStore, memberStore,
+		s.DB, s.SpacesStore, memberStore,
 		memberspace.NewPublisher(s.SpacesStore, memberStore),
 	)
-	s.SpaceLifecycle = spacepolicy.NewLifecycle(
-		s.DB, s.SpacesStore, policyRegistry, perms.SpaceCleanup(s.PermStore),
-	)
+	s.SpaceLifecycle = spacepolicy.NewLifecycle(s.DB, s.SpacesStore, policyRegistry)
 	s.SpaceStream = spacestream.NewServer(s.SpacesStore, s.Enforcer, s.SpacesStore.Events())
 
 	// Sign-in: pear's OAuth client to members' PDSes, the login providers,
@@ -443,7 +439,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		kv.Namespace("space_credential_revoked"),
 	)
 	s.Authenticator = authn.NewAuthenticator(
-		authn.NewAccess(s.Enforcer, s.PermStore, s.Groups),
+		authn.NewAccess(s.Enforcer, s.AccessQueries, s.Groups),
 		s.OAuthServer,
 		authn.NewServiceAuthMethod(s.HiveDir, cfg.HostDID(), cfg.Origin()),
 		authn.NewSpaceCredentialAuthMethod(s.HiveDir, s.CredentialRevocations),
@@ -640,28 +636,3 @@ func (s *Services) Close() error {
 // result of a federated search carries: plenty for an agent, as connected
 // apps' results carry up to 2000 characters.
 const fedSearchSnippetLength = 300
-
-// openFGA opens the FGA store on the main Postgres database, or, when the
-// main store is SQLite, on a separate SQLite file beside it.
-func openFGA(ctx context.Context, dsn string) (fgastore.Store, error) {
-	if db.ParseDialect(dsn) == db.Postgres {
-		dsn, err := db.EnsureUTF8ClientEncoding(dsn)
-		if err != nil {
-			return nil, err
-		}
-		fga, err := fgastore.NewPostgres(ctx, dsn)
-		if err != nil {
-			return nil, fmt.Errorf("setup fga store with postgres: %w", err)
-		}
-		return fga, nil
-	}
-	// A separate file avoids lock conflicts between mattn/go-sqlite3 (used
-	// by GORM) and modernc.org/sqlite (used by OpenFGA). OpenFGA takes a
-	// plain path, not the sqlite:// URL internal/db does.
-	fgaPath := strings.TrimPrefix(dsn, "sqlite://") + ".fga.db"
-	fga, err := fgastore.NewSQLite(ctx, fgaPath)
-	if err != nil {
-		return nil, fmt.Errorf("setup fga sqlite store %q: %w", fgaPath, err)
-	}
-	return fga, nil
-}

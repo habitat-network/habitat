@@ -58,11 +58,7 @@ func newLifecycle(t *testing.T, calls *[]string) (*spacepolicy.Lifecycle, *space
 		stateful{allowPolicy{typ: other}, recorder{calls}},
 	)
 	require.NoError(t, err)
-	cleanup := func(context.Context, *gorm.DB, habitat_syntax.SpaceURI) error {
-		*calls = append(*calls, "cleanup")
-		return nil
-	}
-	return spacepolicy.NewLifecycle(db, store, registry, cleanup), store
+	return spacepolicy.NewLifecycle(db, store, registry), store
 }
 
 func policy(typ string) spaces.Policy { return spaces.Policy{Type: typ} }
@@ -101,7 +97,7 @@ func TestLifecycleRunsThePolicysHooks(t *testing.T) {
 
 	calls = nil
 	require.NoError(t, lifecycle.Delete(ctx, uri))
-	require.Equal(t, []string{"discard", "cleanup"}, calls)
+	require.Equal(t, []string{"discard"}, calls)
 	exists, err := store.CheckSpaceExists(ctx, uri)
 	require.NoError(t, err)
 	require.False(t, exists)
@@ -147,7 +143,7 @@ func TestLifecycleCreateFailsWhenAHookFails(t *testing.T) {
 		failing{allowPolicy{typ: syntax.NSID(spaces.PolicyPersonalSpace)}},
 	)
 	require.NoError(t, err)
-	lifecycle := spacepolicy.NewLifecycle(db, store, registry, nil)
+	lifecycle := spacepolicy.NewLifecycle(db, store, registry)
 
 	uri, err := lifecycle.Create(
 		t.Context(), authority, "com.example.space", "s", policy(spaces.PolicyPersonalSpace))

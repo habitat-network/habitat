@@ -43,8 +43,11 @@ func NewQueries(db *gorm.DB) *Queries {
 }
 
 // WithTx returns queries that read through tx, so they see its uncommitted
-// rows.
+// rows. A nil tx returns q.
 func (q *Queries) WithTx(tx *gorm.DB) *Queries {
+	if tx == nil {
+		return q
+	}
 	return &Queries{db: tx}
 }
 

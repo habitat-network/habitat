@@ -30,42 +30,38 @@ func SetSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	caller, ok := roleHolder(
+	caller, ok := accessHolder(
 		s,
 		w,
 		r,
 		space,
-		habitat_syntax.SpaceRoleManager,
+		habitat_syntax.AccessManageUpdate,
 		handlers.AccountMethods...)
 	if !ok {
 		return
 	}
-	subjectRole, err := parseSpaceRole(input.SubjectRole)
+	subjectAccess, err := roleCheck(input.SubjectRole)
 	if err != nil {
 		httpx.WriteError(ctx, w, "InvalidRelation", err.Error(), http.StatusBadRequest)
 		return
 	}
-	role, err := parseSpaceRole(input.Relation)
+	access, err := roleGrants(input.Relation)
 	if err != nil {
 		httpx.WriteError(ctx, w, "InvalidRelation", err.Error(), http.StatusBadRequest)
 		return
 	}
-	isSubjectCurrentlyOwner, err := s.PermStore.CheckSpaceRelationHasSpaceRole(
-		ctx,
-		subject,
-		subjectRole,
-		space,
-		habitat_syntax.SpaceRoleOwner,
+	isSubjectCurrentlyOwner, err := s.AccessQueries.CheckSpace(
+		ctx, subject, subjectAccess, habitat_syntax.AccessManageDelete, space,
 	)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check subject is owner: %w", err))
 		return
 	}
-	refusal := ownerChange(role, isSubjectCurrentlyOwner)
+	refusal := ownerChange(access, isSubjectCurrentlyOwner)
 	if !authorizeOwnerChange(s, ctx, w, caller, space, refusal) {
 		return
 	}
-	uri, err := s.PermStore.SetSpaceRoleRelation(ctx, subject, subjectRole, space, role)
+	uri, err := s.Relations.SetSpaceRelation(ctx, space, subject, subjectAccess, access)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
 		return

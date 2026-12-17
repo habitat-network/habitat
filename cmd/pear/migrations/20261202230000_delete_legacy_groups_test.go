@@ -5,11 +5,8 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/fgastore"
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -27,19 +24,8 @@ func TestDeleteLegacyGroups(t *testing.T) {
 	// The column has been dropped since (20261208061635).
 	require.NoError(t, d.Exec(`ALTER TABLE space_records ADD COLUMN deleted_at datetime`).Error)
 
-	fga, err := fgastore.NewMemory(ctx)
-	require.NoError(t, err)
-	store := spaces_testutil.NewTestStore(
-		t,
-		spaces_testutil.WithDB(d),
-		spaces_testutil.WithFGA(fga),
-	)
-	permStore := perms.NewStore(d, store, fga, nil)
-	mc := PearMigrationContext{
-		DB:        d,
-		Spaces:    store,
-		Relations: func(tx *gorm.DB) Relations { return permStore.WithTx(tx) },
-	}
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
+	mc := PearMigrationContext{DB: d, Spaces: store}
 
 	group := syntax.DID("did:plc:legacygroup")
 	relationPolicy := spaces.Policy{Type: spaces.PolicyRelationSpace}
@@ -77,9 +63,11 @@ func TestDeleteLegacyGroups(t *testing.T) {
 			"$type": "network.habitat.docs.markdown", "content": "keep me",
 		}))
 	require.NoError(t, err)
-	_, err = permStore.SetSpaceRoleRelation(
-		ctx, legacy, habitat_syntax.SpaceRoleReader, docs, habitat_syntax.SpaceRoleReader,
-	)
+	_, _, err = store.PutRecord(ctx, docs, group, habitat_syntax.SpaceRelationCollection,
+		"legacy", spaces_testutil.MustMarshalRecord(t, map[string]any{
+			"$type":   habitat_syntax.SpaceRelationCollection,
+			"subject": legacy.String(), "subjectRole": "reader", "relation": "reader",
+		}))
 	require.NoError(t, err)
 
 	for range 2 {
@@ -95,9 +83,7 @@ func TestDeleteLegacyGroups(t *testing.T) {
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
 	_, err = store.GetRecord(ctx, docs, group, "network.habitat.docs.markdown", "plan")
 	require.NoError(t, err)
-	shared, err := permStore.CheckSpaceRelationHasSpaceRole(
-		ctx, legacy, habitat_syntax.SpaceRoleReader, docs, habitat_syntax.SpaceRoleReader,
-	)
-	require.NoError(t, err)
-	require.False(t, shared, "the legacy members no longer share the space")
+	_, err = store.GetRecord(ctx, docs, group, habitat_syntax.SpaceRelationCollection, "legacy")
+	require.ErrorIs(t, err, spaces.ErrRecordNotFound,
+		"the legacy members no longer share the space")
 }

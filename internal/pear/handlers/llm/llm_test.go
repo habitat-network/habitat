@@ -182,7 +182,6 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 	// Rebuild with fake models over the same stores.
 	ts = handlers_testutil.NewTestServer(t,
 		handlers_testutil.WithDB(ts.DB),
-		handlers_testutil.WithFGA(ts.FGA),
 		handlers_testutil.WithSpaceStore(ts.SpaceStore),
 		handlers_testutil.WithVerifier(
 			authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
@@ -261,7 +260,6 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 		var offered []string
 		calling := handlers_testutil.NewTestServer(t,
 			handlers_testutil.WithDB(ts.DB),
-			handlers_testutil.WithFGA(ts.FGA),
 			handlers_testutil.WithSpaceStore(ts.SpaceStore),
 			handlers_testutil.WithVerifier(
 				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
@@ -290,7 +288,6 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 		var offered []string
 		calling := handlers_testutil.NewTestServer(t,
 			handlers_testutil.WithDB(ts.DB),
-			handlers_testutil.WithFGA(ts.FGA),
 			handlers_testutil.WithSpaceStore(ts.SpaceStore),
 			handlers_testutil.WithVerifier(
 				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
@@ -325,7 +322,6 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 	t.Run("streams a reply the provider didn't stream", func(t *testing.T) {
 		quiet := handlers_testutil.NewTestServer(t,
 			handlers_testutil.WithDB(ts.DB),
-			handlers_testutil.WithFGA(ts.FGA),
 			handlers_testutil.WithSpaceStore(ts.SpaceStore),
 			handlers_testutil.WithVerifier(
 				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
@@ -353,7 +349,6 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 	t.Run("upstream failures are bad gateway errors", func(t *testing.T) {
 		failing := handlers_testutil.NewTestServer(t,
 			handlers_testutil.WithDB(ts.DB),
-			handlers_testutil.WithFGA(ts.FGA),
 			handlers_testutil.WithSpaceStore(ts.SpaceStore),
 			handlers_testutil.WithVerifier(
 				authn.ValidatorMethodOAuth, &authntest.Verifier{Caller: authn.Account{DID: admin}},
@@ -421,7 +416,6 @@ func TestServerLlmOpenAICompatibleAPIAuth(t *testing.T) {
 	t.Run("an unauthenticated caller is refused", func(t *testing.T) {
 		unauthed := handlers_testutil.NewTestServer(t,
 			handlers_testutil.WithDB(ts.DB),
-			handlers_testutil.WithFGA(ts.FGA),
 			handlers_testutil.WithSpaceStore(ts.SpaceStore),
 			handlers_testutil.WithVerifier(
 				authn.ValidatorMethodOAuth, &authntest.Verifier{Err: authn.ErrInvalidCredential},

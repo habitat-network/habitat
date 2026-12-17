@@ -42,10 +42,6 @@ func (NoHooks) Discard(context.Context, *gorm.DB, habitat_syntax.SpaceURI) error
 // exists.
 var ErrSpaceAlreadyExists = errors.New("space already exists")
 
-// SpaceCleanup removes state about a deleted space that no policy owns, such
-// as the relationships recorded for it.
-type SpaceCleanup func(ctx context.Context, tx *gorm.DB, space habitat_syntax.SpaceURI) error
-
 // Lifecycle creates, re-policies and deletes spaces. It is the same for every
 // policy: the space's policy does the policy-specific work through its
 // [Hooks].
@@ -53,24 +49,18 @@ type Lifecycle struct {
 	db       *gorm.DB
 	spaces   *spaces.Store
 	registry *Registry
-	cleanup  SpaceCleanup
 }
 
 // NewLifecycle returns a Lifecycle that stores spaces in store and runs the
-// hooks of the policies in registry. cleanup runs when a space is deleted.
-func NewLifecycle(
-	db *gorm.DB,
-	store *spaces.Store,
-	registry *Registry,
-	cleanup SpaceCleanup,
-) *Lifecycle {
-	return &Lifecycle{db: db, spaces: store, registry: registry, cleanup: cleanup}
+// hooks of the policies in registry.
+func NewLifecycle(db *gorm.DB, store *spaces.Store, registry *Registry) *Lifecycle {
+	return &Lifecycle{db: db, spaces: store, registry: registry}
 }
 
 // WithTx returns a copy of the lifecycle whose operations run on tx, so they
 // commit or roll back with it.
 func (l *Lifecycle) WithTx(tx *gorm.DB) *Lifecycle {
-	return &Lifecycle{db: tx, spaces: l.spaces, registry: l.registry, cleanup: l.cleanup}
+	return &Lifecycle{db: tx, spaces: l.spaces, registry: l.registry}
 }
 
 // Create creates a space owned by authority under policy.
@@ -144,11 +134,6 @@ func (l *Lifecycle) Delete(ctx context.Context, uri habitat_syntax.SpaceURI) err
 		}
 		if err := store.DeleteSpace(ctx, uri); err != nil {
 			return fmt.Errorf("delete space: %w", err)
-		}
-		if l.cleanup != nil {
-			if err := l.cleanup(ctx, tx, uri); err != nil {
-				return fmt.Errorf("clean up space: %w", err)
-			}
 		}
 		return nil
 	})

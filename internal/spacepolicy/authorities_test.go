@@ -11,16 +11,16 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// ownerRoles grants the owner role to each listed DID on every space.
-type ownerRoles map[syntax.DID]bool
+// owners grants manage:delete to each listed DID on every space.
+type owners map[syntax.DID]bool
 
-func (o ownerRoles) CheckUserHasSpaceRole(
+func (o owners) Check(
 	_ context.Context,
 	did syntax.DID,
+	a habitat_syntax.Access,
 	_ habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
 ) (bool, error) {
-	return role == habitat_syntax.SpaceRoleOwner && o[did], nil
+	return a == habitat_syntax.AccessManageDelete && o[did], nil
 }
 
 func TestHostedAuthorities(t *testing.T) {
@@ -28,7 +28,7 @@ func TestHostedAuthorities(t *testing.T) {
 	creator := syntax.DID("did:plc:creator")
 	hosted := habitat_syntax.ConstructSpaceURI(host, "com.example.space", "a")
 	owned := habitat_syntax.ConstructSpaceURI(authority, "com.example.space", "a")
-	auth := spacepolicy.NewHostedAuthorities(host, ownerRoles{creator: true})
+	auth := spacepolicy.NewHostedAuthorities(host, owners{creator: true})
 	tests := []struct {
 		name  string
 		space habitat_syntax.SpaceURI

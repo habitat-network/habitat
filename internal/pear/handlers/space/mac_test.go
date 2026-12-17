@@ -62,7 +62,6 @@ func TestServer_SpaceMACs(t *testing.T) {
 	cred := &authntest.Verifier{}
 	credTS := handlers_testutil.NewTestServer(t,
 		handlers_testutil.WithDB(ts.DB),
-		handlers_testutil.WithFGA(ts.FGA),
 		handlers_testutil.WithHive(ts.Hive),
 		handlers_testutil.WithHostKey(ts.HostKey),
 		handlers_testutil.WithSpaceStore(store),

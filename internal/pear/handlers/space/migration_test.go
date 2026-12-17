@@ -14,6 +14,7 @@ import (
 	spacehandler "github.com/habitat-network/habitat/internal/pear/handlers/space"
 	handlers_testutil "github.com/habitat-network/habitat/internal/pear/handlers/testutil"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -183,7 +184,8 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	_, err = ts.PermStore.SetUserRelation(t.Context(), owner, uri, habitat_syntax.SpaceRoleOwner)
+	ownerAccess, _ := relationspace.LegacyRoleGrants("owner")
+	_, err = ts.Relations.SetUserRelation(t.Context(), uri, owner, ownerAccess)
 	require.NoError(t, err)
 	policy := spaces.Policy{Type: spaces.PolicyMemberSpace, PublicRead: true}
 	require.NoError(t, ts.SpaceStore.SetSpacePolicy(t.Context(), uri, policy))

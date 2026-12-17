@@ -29,17 +29,7 @@ func TestBackfillSpaceGrants(t *testing.T) {
 	require.NoError(t, Run(ctx, PearMigrationContext{DB: d}))
 	// The store announces to no one, as before the projector was wired.
 	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
-	groups := atgrp.NewStore(d, store)
-	registry, err := policies.NewRegistry(policies.Deps{
-		Spaces:      store,
-		Members:     memberspace.NewStore(d, nil),
-		MemberHooks: spacepolicy.NoHooks{},
-		Managing:    managedspace.Disabled{},
-		Groups:      groups,
-	})
-	require.NoError(t, err)
-	projector := access.NewProjector(store, registry,
-		func(tx *gorm.DB) access.GroupRoles { return groups.WithTx(tx) }, nil)
+	projector := newProjector(t, d, store)
 
 	const owner, reader = syntax.DID("did:plc:owner"), syntax.DID("did:plc:reader")
 	space, err := store.CreateSpace(ctx, owner, "com.example.docs", "a",
@@ -60,6 +50,22 @@ func TestBackfillSpaceGrants(t *testing.T) {
 		"* did:plc:owner",
 		"read did:plc:reader",
 	}, grantRows(t, d))
+}
+
+// newProjector builds the access projector over d and store, as pear does.
+func newProjector(t *testing.T, d *gorm.DB, store *spaces.Store) *access.Projector {
+	t.Helper()
+	groups := atgrp.NewStore(d, store)
+	registry, err := policies.NewRegistry(policies.Deps{
+		Spaces:      store,
+		Members:     memberspace.NewStore(d, nil),
+		MemberHooks: spacepolicy.NoHooks{},
+		Managing:    managedspace.Disabled{},
+		Groups:      groups,
+	})
+	require.NoError(t, err)
+	return access.NewProjector(store, registry,
+		func(tx *gorm.DB) access.GroupRoles { return groups.WithTx(tx) }, nil)
 }
 
 func grantRows(t *testing.T, d *gorm.DB) []string {

@@ -36,9 +36,8 @@ func WithHostKey(key atcrypto.PrivateKey) Option {
 	}
 }
 
-// newTestDelegator builds a DelegationTokenVerifier backed by a fresh
-// perms.Store, letting individual tests override the directory, permission
-// store, or host key.
+// newTestDelegator builds a DelegationTokenVerifier, letting individual
+// tests override the directory or host key.
 func newTestDelegator(t *testing.T, opts ...Option) *authn.DelegationTokenVerifier {
 	t.Helper()
 	options := &testDelegatorOptions{
@@ -57,9 +56,8 @@ func TestDelegationTokenVerifier(t *testing.T) {
 	userPubKey, _ := userKey.PublicKey()
 	dir := identity.NewMockDirectory()
 	dir.Insert(*did.Web("pear.com").AtprotoKey(userPubKey.Multibase()).Build())
-	// Owned by a different DID than the acting user below, so that
-	// perms.Store's implicit space-owner grant doesn't mask the
-	// "no permission" cases.
+	// Owned by a different DID than the acting user below, so that the
+	// authority's implicit grant doesn't mask the "no permission" cases.
 	space := habitat_syntax.SpaceURI("at:space/did:web:space-owner.com/com.test.space/abc")
 	user := syntax.DID("did:web:pear.com")
 

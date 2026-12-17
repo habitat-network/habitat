@@ -16,6 +16,7 @@ import (
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	relationshiphandler "github.com/habitat-network/habitat/internal/pear/handlers/relationship"
 	handlers_testutil "github.com/habitat-network/habitat/internal/pear/handlers/testutil"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -35,7 +36,7 @@ func TestServer_Relationship(t *testing.T) {
 			t.Context(),
 			org,
 			spaceType,
-			habitat_syntax.SpaceKey(skey), spaces.Policy{Type: spaces.PolicyMemberSpace},
+			habitat_syntax.SpaceKey(skey), spaces.Policy{Type: spaces.PolicyRelationSpace},
 		)
 		require.NoError(t, err)
 		return uri
@@ -55,8 +56,11 @@ func TestServer_Relationship(t *testing.T) {
 			require.Equal(t, http.StatusOK, code)
 			require.NotEmpty(t, out.Uri)
 
-			allowed, err := ts.PermStore.CheckUserHasSpaceRole(
-				t.Context(), alice, space, habitat_syntax.SpaceRoleReader,
+			allowed, err := ts.AccessQueries.Check(
+				t.Context(),
+				alice,
+				habitat_syntax.AccessRead,
+				space,
 			)
 			require.NoError(t, err)
 			require.True(t, allowed)
@@ -119,10 +123,8 @@ func TestServer_Relationship(t *testing.T) {
 			require.Equal(t, http.StatusOK, code)
 			require.NotEmpty(t, out.Uri)
 
-			allowed, err := ts.PermStore.CheckSpaceRelationHasSpaceRole(
-				t.Context(),
-				group, habitat_syntax.SpaceRoleReader,
-				space, habitat_syntax.SpaceRoleWriter,
+			allowed, err := ts.AccessQueries.CheckSpace(
+				t.Context(), group, habitat_syntax.AccessRead, habitat_syntax.AccessCreate, space,
 			)
 			require.NoError(t, err)
 			require.True(t, allowed)
@@ -161,25 +163,11 @@ func TestServer_Relationship(t *testing.T) {
 	t.Run("list relations", func(t *testing.T) {
 		group := newSpace(t, groupTp, "lr-team")
 		space := newSpace(t, docsTp, "lr-doc")
-		_, err := ts.PermStore.SetUserRelation(
-			t.Context(),
-			alice,
-			space,
-			habitat_syntax.SpaceRoleReader,
-		)
+		_, err := setUser(t, ts, space, alice, "reader")
 		require.NoError(t, err)
-		_, err = ts.PermStore.SetUserRelation(
-			t.Context(),
-			bob,
-			space,
-			habitat_syntax.SpaceRoleWriter,
-		)
+		_, err = setUser(t, ts, space, bob, "writer")
 		require.NoError(t, err)
-		_, err = ts.PermStore.SetSpaceRoleRelation(
-			t.Context(),
-			group, habitat_syntax.SpaceRoleReader,
-			space, habitat_syntax.SpaceRoleReader,
-		)
+		_, err = setSpace(t, ts, space, "reader", group, "reader")
 		require.NoError(t, err)
 
 		t.Run("lists all relations", func(t *testing.T) {
@@ -239,12 +227,7 @@ func TestServer_Relationship(t *testing.T) {
 
 	t.Run("check user relation", func(t *testing.T) {
 		space := newSpace(t, docsTp, "cur-doc")
-		_, err := ts.PermStore.SetUserRelation(
-			t.Context(),
-			alice,
-			space,
-			habitat_syntax.SpaceRoleReader,
-		)
+		_, err := setUser(t, ts, space, alice, "reader")
 		require.NoError(t, err)
 
 		t.Run("allows a granted reader", func(t *testing.T) {
@@ -280,11 +263,7 @@ func TestServer_Relationship(t *testing.T) {
 	t.Run("check space relation", func(t *testing.T) {
 		group := newSpace(t, groupTp, "csr-team")
 		space := newSpace(t, docsTp, "csr-doc")
-		_, err := ts.PermStore.SetSpaceRoleRelation(
-			t.Context(),
-			group, habitat_syntax.SpaceRoleReader,
-			space, habitat_syntax.SpaceRoleWriter,
-		)
+		_, err := setSpace(t, ts, space, "reader", group, "writer")
 		require.NoError(t, err)
 
 		var out habitat.NetworkHabitatRelationshipCheckSpaceRelationOutput
@@ -302,12 +281,7 @@ func TestServer_Relationship(t *testing.T) {
 
 	t.Run("resolve relations", func(t *testing.T) {
 		space := newSpace(t, docsTp, "rr-doc")
-		_, err := ts.PermStore.SetUserRelation(
-			t.Context(),
-			alice,
-			space,
-			habitat_syntax.SpaceRoleReader,
-		)
+		_, err := setUser(t, ts, space, alice, "reader")
 		require.NoError(t, err)
 
 		var out habitat.NetworkHabitatRelationshipResolveRelationsOutput
@@ -324,19 +298,11 @@ func TestServer_Relationship(t *testing.T) {
 		source := newSpace(t, docsTp, "lis-source")
 		mid := newSpace(t, docsTp, "lis-mid")
 		leaf := newSpace(t, docsTp, "lis-leaf")
-		_, err := ts.PermStore.SetUserRelation(
-			t.Context(), alice, source, habitat_syntax.SpaceRoleReader)
+		_, err := setUser(t, ts, source, alice, "reader")
 		require.NoError(t, err)
-		_, err = ts.PermStore.SetSpaceRoleRelation(
-			t.Context(),
-			source,
-			habitat_syntax.SpaceRoleReader,
-			mid,
-			habitat_syntax.SpaceRoleReader,
-		)
+		_, err = setSpace(t, ts, mid, "reader", source, "reader")
 		require.NoError(t, err)
-		_, err = ts.PermStore.SetSpaceRoleRelation(
-			t.Context(), mid, habitat_syntax.SpaceRoleReader, leaf, habitat_syntax.SpaceRoleReader)
+		_, err = setSpace(t, ts, leaf, "reader", mid, "reader")
 		require.NoError(t, err)
 
 		var out habitat.NetworkHabitatRelationshipResolveSpacesOutput
@@ -355,12 +321,7 @@ func TestServer_Relationship(t *testing.T) {
 
 	t.Run("list related spaces", func(t *testing.T) {
 		space := newSpace(t, docsTp, "lrs-doc")
-		_, err := ts.PermStore.SetUserRelation(
-			t.Context(),
-			alice,
-			space,
-			habitat_syntax.SpaceRoleReader,
-		)
+		_, err := setUser(t, ts, space, alice, "reader")
 		require.NoError(t, err)
 
 		var out habitat.NetworkHabitatRelationshipListRelatedSpacesOutput
@@ -380,8 +341,8 @@ func TestServer_ListRelatedSpaces_FiltersUnreadable(t *testing.T) {
 	// bob can see his own access via the DID param but only spaces bob can read
 	// are returned. bob is a reader of the space, so it is returned.
 	ts := handlers_testutil.NewOAuthServer(t, bob)
-	space := handlers_testutil.NewSpace(t, ts, docsTp, "lrsb-doc")
-	_, err := ts.PermStore.SetUserRelation(t.Context(), bob, space, habitat_syntax.SpaceRoleReader)
+	space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "lrsb-doc")
+	_, err := setUser(t, ts, space, bob, "reader")
 	require.NoError(t, err)
 
 	var out habitat.NetworkHabitatRelationshipListRelatedSpacesOutput
@@ -396,7 +357,7 @@ func TestServer_ListRelatedSpaces_FiltersUnreadable(t *testing.T) {
 
 func TestServer_Unauthenticated(t *testing.T) {
 	ts := handlers_testutil.NewOAuthServer(t, org)
-	space := handlers_testutil.NewSpace(t, ts, docsTp, "unauth-doc")
+	space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "unauth-doc")
 	failTS := handlers_testutil.NewTestServer(t, handlers_testutil.WithVerifier(
 		authn.ValidatorMethodOAuth, &authntest.Verifier{Err: authn.ErrNoCredential},
 	))
@@ -416,7 +377,7 @@ func TestServer_Unauthenticated(t *testing.T) {
 func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 	t.Run("caller is not space owner but subject is", func(t *testing.T) {
 		ts := handlers_testutil.NewOAuthServer(t, alice)
-		space := handlers_testutil.NewSpace(t, ts, docsTp, "awc-org")
+		space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "awc-org")
 		makeManager(t, ts, space, alice)
 
 		var out struct{}
@@ -428,11 +389,11 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
-		require.True(t, holds(t, ts, space, org, habitat_syntax.SpaceRoleOwner))
+		require.True(t, holds(t, ts, space, org, "owner"))
 	})
 	t.Run("caller is not space owner but role is", func(t *testing.T) {
 		ts := handlers_testutil.NewOAuthServer(t, alice)
-		space := handlers_testutil.NewSpace(t, ts, docsTp, "awc-role")
+		space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "awc-role")
 		makeManager(t, ts, space, alice)
 
 		var out struct{}
@@ -447,7 +408,7 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 	})
 	t.Run("caller is space owner but subject isn't", func(t *testing.T) {
 		ts := handlers_testutil.NewOAuthServer(t, org)
-		space := handlers_testutil.NewSpace(t, ts, docsTp, "awc-subject")
+		space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "awc-subject")
 
 		var out habitat.NetworkHabitatRelationshipSetUserRelationOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
@@ -461,7 +422,7 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 	})
 	t.Run("caller and subject are space owner", func(t *testing.T) {
 		ts := handlers_testutil.NewOAuthServer(t, org)
-		space := handlers_testutil.NewSpace(t, ts, docsTp, "awc-owner")
+		space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "awc-owner")
 
 		var out habitat.NetworkHabitatRelationshipSetUserRelationOutput
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
@@ -475,7 +436,7 @@ func TestServer_SetUserRelation_authorizeCanWrite(t *testing.T) {
 	})
 	t.Run("caller and subject are not space owner", func(t *testing.T) {
 		ts := handlers_testutil.NewOAuthServer(t, alice)
-		space := handlers_testutil.NewSpace(t, ts, docsTp, "awc-nonowner")
+		space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "awc-nonowner")
 		makeManager(t, ts, space, alice)
 
 		var out habitat.NetworkHabitatRelationshipSetUserRelationOutput
@@ -498,9 +459,7 @@ func makeManager(
 	did syntax.DID,
 ) {
 	t.Helper()
-	_, err := ts.PermStore.SetUserRelation(
-		t.Context(), did, space, habitat_syntax.SpaceRoleManager,
-	)
+	_, err := setUser(t, ts, space, did, "manager")
 	require.NoError(t, err)
 }
 
@@ -509,12 +468,46 @@ func holds(
 	ts *handlers_testutil.TestServer,
 	space habitat_syntax.SpaceURI,
 	did syntax.DID,
-	role habitat_syntax.SpaceRole,
+	role string,
 ) bool {
 	t.Helper()
-	ok, err := ts.PermStore.CheckUserHasSpaceRole(t.Context(), did, space, role)
+	a, ok := relationspace.LegacyRoleCheck(role)
+	require.True(t, ok, role)
+	held, err := ts.AccessQueries.Check(t.Context(), did, a, space)
 	require.NoError(t, err)
-	return ok
+	return held
+}
+
+// setUser relates did to space in role, as setUserRelation does.
+func setUser(
+	t *testing.T,
+	ts *handlers_testutil.TestServer,
+	space habitat_syntax.SpaceURI,
+	did syntax.DID,
+	role string,
+) (habitat_syntax.SpaceRecordURI, error) {
+	t.Helper()
+	access, ok := relationspace.LegacyRoleGrants(role)
+	require.True(t, ok, role)
+	return ts.Relations.SetUserRelation(t.Context(), space, did, access)
+}
+
+// setSpace relates holders of subjectRole on subject to space in role, as
+// setSpaceRelation does.
+func setSpace(
+	t *testing.T,
+	ts *handlers_testutil.TestServer,
+	space habitat_syntax.SpaceURI,
+	subjectRole string,
+	subject habitat_syntax.SpaceURI,
+	role string,
+) (habitat_syntax.SpaceRecordURI, error) {
+	t.Helper()
+	subjectAccess, ok := relationspace.LegacyRoleCheck(subjectRole)
+	require.True(t, ok, subjectRole)
+	access, ok := relationspace.LegacyRoleGrants(role)
+	require.True(t, ok, role)
+	return ts.Relations.SetSpaceRelation(t.Context(), space, subject, subjectAccess, access)
 }
 
 // The relationship methods answer the caller's own roles: nobody reads or
@@ -525,10 +518,8 @@ func TestServer_RelationshipMethodsNeedTheCallersRole(t *testing.T) {
 		t, handlers_testutil.WithVerifier(authn.ValidatorMethodOAuth, caller),
 	)
 	as := func(did syntax.DID) { caller.Caller = authn.Account{DID: did} }
-	space := handlers_testutil.NewSpace(t, ts, docsTp, "roles")
-	_, err := ts.PermStore.SetUserRelation(
-		t.Context(), alice, space, habitat_syntax.SpaceRoleReader,
-	)
+	space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "roles")
+	_, err := setUser(t, ts, space, alice, "reader")
 	require.NoError(t, err)
 	client := httpx_testutil.NewTestXRPCClient(t)
 	query := url.Values{
@@ -555,7 +546,7 @@ func TestServer_RelationshipMethodsNeedTheCallersRole(t *testing.T) {
 	as(alice)
 	require.Equal(t, http.StatusOK, check(), "a reader reads the roles")
 	require.Equal(t, http.StatusBadRequest, set(alice, "manager"), "and changes none")
-	require.False(t, holds(t, ts, space, alice, habitat_syntax.SpaceRoleManager))
+	require.False(t, holds(t, ts, space, alice, "manager"))
 	as(org)
 	require.Equal(t, http.StatusOK, set(bob, "writer"), "the owner")
 }
@@ -568,20 +559,14 @@ func TestServer_DeleteRelationNeedsOwnerToRemoveAnOwner(t *testing.T) {
 		t, handlers_testutil.WithVerifier(authn.ValidatorMethodOAuth, caller),
 	)
 	as := func(did syntax.DID) { caller.Caller = authn.Account{DID: did} }
-	space := handlers_testutil.NewSpace(t, ts, docsTp, "owners")
-	team := handlers_testutil.NewSpace(t, ts, groupTp, "owners-team")
+	space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "owners")
+	team := handlers_testutil.NewRelationSpace(t, ts, groupTp, "owners-team")
 	makeManager(t, ts, space, alice)
-	ownerRelation, err := ts.PermStore.SetUserRelation(
-		t.Context(), bob, space, habitat_syntax.SpaceRoleOwner,
-	)
+	ownerRelation, err := setUser(t, ts, space, bob, "owner")
 	require.NoError(t, err)
-	teamOwns, err := ts.PermStore.SetSpaceRoleRelation(
-		t.Context(), team, habitat_syntax.SpaceRoleReader, space, habitat_syntax.SpaceRoleOwner,
-	)
+	teamOwns, err := setSpace(t, ts, space, "reader", team, "owner")
 	require.NoError(t, err)
-	writerRelation, err := ts.PermStore.SetUserRelation(
-		t.Context(), "did:plc:writer", space, habitat_syntax.SpaceRoleWriter,
-	)
+	writerRelation, err := setUser(t, ts, space, "did:plc:writer", "writer")
 	require.NoError(t, err)
 	remove := func(uri habitat_syntax.SpaceRecordURI) int {
 		var out struct{}
@@ -597,14 +582,14 @@ func TestServer_DeleteRelationNeedsOwnerToRemoveAnOwner(t *testing.T) {
 	as(alice)
 	require.Equal(t, http.StatusBadRequest, remove(ownerRelation), "a manager removing an owner")
 	require.Equal(t, http.StatusBadRequest, remove(teamOwns))
-	require.True(t, holds(t, ts, space, bob, habitat_syntax.SpaceRoleOwner))
+	require.True(t, holds(t, ts, space, bob, "owner"))
 	require.Equal(t, http.StatusOK, remove(writerRelation), "a manager removing a writer")
-	require.False(t, holds(t, ts, space, "did:plc:writer", habitat_syntax.SpaceRoleWriter))
+	require.False(t, holds(t, ts, space, "did:plc:writer", "writer"))
 
 	as(org)
 	require.Equal(t, http.StatusOK, remove(ownerRelation), "an owner removing an owner")
 	require.Equal(t, http.StatusOK, remove(teamOwns))
-	require.False(t, holds(t, ts, space, bob, habitat_syntax.SpaceRoleOwner))
+	require.False(t, holds(t, ts, space, bob, "owner"))
 }
 
 // The app shares a group's doc as the group through Atproto-Proxy, so the
@@ -617,7 +602,7 @@ func TestServer_GroupSetsRelationsThroughTheProxy(t *testing.T) {
 			authn.ValidatorMethodServiceAuth, &authntest.Verifier{Caller: authn.Service{DID: org}},
 		),
 	)
-	space := handlers_testutil.NewSpace(t, ts, docsTp, "proxied")
+	space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "proxied")
 	var out habitat.NetworkHabitatRelationshipSetUserRelationOutput
 	require.Equal(t, http.StatusOK, httpx_testutil.NewTestXRPCClient(t).Procedure(
 		ts.Handler(relationshiphandler.SetUserRelation),
@@ -626,7 +611,7 @@ func TestServer_GroupSetsRelationsThroughTheProxy(t *testing.T) {
 		},
 		&out,
 	))
-	require.True(t, holds(t, ts, space, alice, habitat_syntax.SpaceRoleManager))
+	require.True(t, holds(t, ts, space, alice, "manager"))
 }
 
 // noCredential is a verifier for a method the request does not use.
@@ -648,11 +633,9 @@ func TestServer_ListRelationsWithASpaceCredential(t *testing.T) {
 		handlers_testutil.WithVerifier(authn.ValidatorMethodServiceAuth, noCredential{}),
 		handlers_testutil.WithVerifier(authn.ValidatorMethodSpaceCredential, cred),
 	)
-	space := handlers_testutil.NewSpace(t, ts, docsTp, "synced")
-	other := handlers_testutil.NewSpace(t, ts, docsTp, "unsynced")
-	_, err := ts.PermStore.SetUserRelation(
-		t.Context(), alice, space, habitat_syntax.SpaceRoleReader,
-	)
+	space := handlers_testutil.NewRelationSpace(t, ts, docsTp, "synced")
+	other := handlers_testutil.NewRelationSpace(t, ts, docsTp, "unsynced")
+	_, err := setUser(t, ts, space, alice, "reader")
 	require.NoError(t, err)
 	cred.Caller = authn.SpaceCredential{Space: space}
 	client := httpx_testutil.NewTestXRPCClient(t)

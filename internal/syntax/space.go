@@ -149,8 +149,8 @@ func (s SpaceURI) AtSpace() SpaceURI {
 
 // Legacy returns the URI in the pre-0016 format ("ats://<did>/<type>/<skey>").
 // It is used where an encoding must stay byte-compatible with data written
-// before the 0016 migration — notably FGA object keys, whose stored tuples are
-// keyed on the URI string (see fgastore.SpaceObjectKey). URIs that aren't
+// before the 0016 migration — notably the object keys of the legacy OpenFGA
+// tuples, which are keyed on the URI string. URIs that aren't
 // valid space URIs are returned unchanged.
 func (s SpaceURI) Legacy() SpaceURI {
 	ref, ok := s.ref()
