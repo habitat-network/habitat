@@ -7,7 +7,7 @@ tasks:
   build:
     args:
       - --outDir
-      - $workspaceRoot/internal/webui/dist
+      - $workspaceRoot/internal/webui/public/ui
     deps:
       - typescript/internal:build
     options:

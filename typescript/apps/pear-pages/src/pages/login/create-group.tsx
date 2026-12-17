@@ -1,3 +1,4 @@
+import { Head, useForm } from "@inertiajs/react";
 import {
   Button,
   Field,
@@ -7,15 +8,11 @@ import {
   Input,
   Textarea,
 } from "internal/components/ui";
-import { pageTitle } from "@/components/Brand";
-import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import type { FormEvent } from "react";
+import { fieldError, useFieldErrors } from "@/components/errors";
 
-// FormError is why pear sent the form back instead of on to sign in: a
-// problem with one field, or with the form as a whole when field is empty.
-type FormError = { field?: string; message: string };
-
-type CreateGroupInfo = {
+type Props = {
+  request: string;
   clientName: string;
   clientUri: string;
   logoUri: string;
@@ -25,15 +22,6 @@ type CreateGroupInfo = {
   // Set when the app named the creator: they can't change it, and pear
   // signs in that account.
   creatorFixed?: boolean;
-  // What was submitted last, when pear sent the form back (or the creator
-  // came back to it from signing in).
-  form?: {
-    displayName: string;
-    handle: string;
-    description: string;
-    creator: string;
-  };
-  error?: FormError;
 };
 
 // Create-group page. pear's authorization endpoint redirects here when an
@@ -42,29 +30,35 @@ type CreateGroupInfo = {
 // same endpoint checks the handle is free and sends them to sign in; only
 // once they have does it create the group with them as its admin and hand
 // the app a session for it. A taken or invalid handle, before or after
-// signing in, brings them back here with the form as they left it and the
-// problem shown on its field.
-export const Route = createFileRoute("/login/create-group")({
-  head: () => pageTitle("Create a group"),
-  loader: async (): Promise<CreateGroupInfo> => {
-    const res = await fetch("/oauth/create-group");
-    if (!res.ok) throw new Error("This sign-in request has expired");
-    return (await res.json()) as CreateGroupInfo;
-  },
-  component: CreateGroupPage,
-});
-
-function CreateGroupPage() {
-  const { clientName, clientUri, logoUri, creator, creatorFixed, form, error } =
-    Route.useLoaderData();
-  const [submitting, setSubmitting] = useState(false);
-  const [handle] = useState("");
+// signing in, brings them back here with the problem shown on its field
+// (or, under "form", for the form as a whole).
+export default function CreateGroupPage({
+  request,
+  clientName,
+  clientUri,
+  logoUri,
+  creator,
+  creatorFixed,
+}: Props) {
+  const form = useForm({
+    request,
+    displayName: "",
+    handle: "",
+    description: "",
+    creator: creator ?? "",
+  });
+  const errors = useFieldErrors(form);
+  const hasErrors = Object.values(errors).some(Boolean);
   const client = clientName || clientUri;
-  const errorFor = (field: string) =>
-    error && error.field === field ? [error] : undefined;
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    form.post("/oauth/create-group");
+  };
 
   return (
     <div className="flex w-full max-w-md flex-col gap-4">
+      <Head title="Create a group" />
       <div className="flex items-center gap-2">
         {logoUri && <img src={logoUri} alt="" className="h-8 w-8 rounded" />}
         <p className="font-medium">
@@ -82,44 +76,40 @@ function CreateGroupPage() {
         to host your group and manages members and access. You can move to
         another provider at any time.
       </p>
-      <form
-        method="POST"
-        action="/oauth/create-group"
-        onSubmit={() => setSubmitting(true)}
-      >
-        {/* Not disabled while submitting: a disabled fieldset's fields
-            are left out of the form data the browser sends. */}
+      <form onSubmit={onSubmit}>
         <fieldset className="flex flex-col gap-4">
-          <Field data-invalid={!!errorFor("displayName")}>
+          <Field data-invalid={!!errors.displayName}>
             <FieldLabel htmlFor="displayName">Group name</FieldLabel>
             <Input
               id="displayName"
               name="displayName"
               required
-              autoFocus={!error}
-              defaultValue={form?.displayName ?? ""}
-              aria-invalid={!!errorFor("displayName")}
+              autoFocus={!hasErrors}
+              value={form.data.displayName}
+              onChange={(e) => form.setData("displayName", e.target.value)}
+              aria-invalid={!!errors.displayName}
             />
-            <FieldError errors={errorFor("displayName")} />
+            <FieldError errors={fieldError(errors.displayName)} />
           </Field>
-          <Field data-invalid={!!errorFor("handle")}>
+          <Field data-invalid={!!errors.handle}>
             <FieldLabel htmlFor="handle">Group handle</FieldLabel>
             <Input
               id="handle"
               name="handle"
               required
               pattern="[a-zA-Z0-9][a-zA-Z0-9\-]*"
-              autoFocus={error?.field === "handle"}
-              defaultValue={form?.handle ?? ""}
-              aria-invalid={!!errorFor("handle")}
+              autoFocus={!!errors.handle}
+              value={form.data.handle}
+              onChange={(e) => form.setData("handle", e.target.value)}
+              aria-invalid={!!errors.handle}
             />
-            {errorFor("handle") ? (
-              <FieldError errors={errorFor("handle")} />
+            {errors.handle ? (
+              <FieldError errors={fieldError(errors.handle)} />
             ) : (
               <FieldDescription>
                 Letters, digits and dashes. This shows up as{" "}
                 <span className="whitespace-nowrap">
-                  {handle.trim() || "my-group"}.id.habitat.network
+                  {form.data.handle.trim() || "my-group"}.id.habitat.network
                 </span>
               </FieldDescription>
             )}
@@ -129,10 +119,11 @@ function CreateGroupPage() {
             <Textarea
               id="description"
               name="description"
-              defaultValue={form?.description ?? ""}
+              value={form.data.description}
+              onChange={(e) => form.setData("description", e.target.value)}
             />
           </Field>
-          <Field data-invalid={!!errorFor("creator")}>
+          <Field data-invalid={!!errors.creator}>
             <FieldLabel htmlFor="creator">Your handle</FieldLabel>
             <p className="text-sm text-muted-foreground">
               You'll be the group's admin. Sign in with your AT Protocol handle.
@@ -141,13 +132,12 @@ function CreateGroupPage() {
               id="creator"
               name="creator"
               placeholder="alice.example.com"
-              defaultValue={
-                creatorFixed ? creator : (form?.creator ?? creator ?? "")
-              }
+              value={creatorFixed ? (creator ?? "") : form.data.creator}
+              onChange={(e) => form.setData("creator", e.target.value)}
               readOnly={creatorFixed}
               className={creatorFixed ? "text-muted-foreground" : undefined}
-              autoFocus={error?.field === "creator"}
-              aria-invalid={!!errorFor("creator")}
+              autoFocus={!!errors.creator}
+              aria-invalid={!!errors.creator}
               required
             />
             {creatorFixed && (
@@ -155,11 +145,11 @@ function CreateGroupPage() {
                 The account you're signed in to {client} with.
               </FieldDescription>
             )}
-            <FieldError errors={errorFor("creator")} />
+            <FieldError errors={fieldError(errors.creator)} />
           </Field>
-          {error && !error.field && <FieldError errors={[error]} />}
-          <Button type="submit" disabled={submitting}>
-            {submitting ? "Continuing..." : "Create group"}
+          <FieldError errors={fieldError(errors.form)} />
+          <Button type="submit" disabled={form.processing}>
+            {form.processing ? "Continuing..." : "Create group"}
           </Button>
         </fieldset>
       </form>

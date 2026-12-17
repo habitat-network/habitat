@@ -1,3 +1,4 @@
+import { Head } from "@inertiajs/react";
 import {
   Badge,
   Button,
@@ -9,7 +10,6 @@ import {
   CollapsibleTrigger,
   Separator,
 } from "internal/components/ui";
-import { pageTitle } from "@/components/Brand";
 import { ScopeAccordion } from "@/components/ScopeAccordion";
 import {
   fallbackDescribed,
@@ -18,11 +18,13 @@ import {
   type DescribedScope,
   type SpaceTypes,
 } from "@/components/scopes";
-import { createFileRoute } from "@tanstack/react-router";
 import { ChevronDown, ShieldAlert, UserRound } from "lucide-react";
 import { useMemo, useState } from "react";
 
-type ConsentInfo = {
+type Props = {
+  request: string;
+  // The session's CSRF token, which the native form posts as _token.
+  csrfToken: string;
   scopes: string[];
   // described and spaceTypes resolve the scopes for display; see
   // scope.Describe.
@@ -36,16 +38,6 @@ type ConsentInfo = {
   policyUri: string;
 };
 
-export const Route = createFileRoute("/login/consent")({
-  head: () => pageTitle("Authorize access"),
-  loader: async (): Promise<ConsentInfo> => {
-    const res = await fetch("/oauth/consent");
-    if (!res.ok) throw new Error("Failed to load consent request");
-    return (await res.json()) as ConsentInfo;
-  },
-  component: ConsentPage,
-});
-
 // hostname pulls out just the domain of a URL for display, falling back to
 // the raw string if it isn't a valid absolute URL (e.g. a bare client_id).
 function hostname(uri: string): string | undefined {
@@ -56,18 +48,19 @@ function hostname(uri: string): string | undefined {
   }
 }
 
-function ConsentPage() {
-  const {
-    scopes,
-    described,
-    spaceTypes,
-    clientId,
-    clientName,
-    clientUri,
-    logoUri,
-    tosUri,
-    policyUri,
-  } = Route.useLoaderData();
+export default function ConsentPage({
+  request,
+  csrfToken,
+  scopes,
+  described,
+  spaceTypes,
+  clientId,
+  clientName,
+  clientUri,
+  logoUri,
+  tosUri,
+  policyUri,
+}: Props) {
   const [showDetails, setShowDetails] = useState(false);
   const describedScopes = described ?? fallbackDescribed(scopes);
   const sections = useMemo(
@@ -82,6 +75,7 @@ function ConsentPage() {
 
   return (
     <div className="flex w-full max-w-md flex-col gap-4">
+      <Head title="Authorize access" />
       <h1 className="text-2xl font-semibold">Authorize access</h1>
 
       <Card>
@@ -188,7 +182,12 @@ function ConsentPage() {
         </CardContent>
       </Card>
 
+      {/* A native form, not an Inertia visit: fosite answers the POST with
+          a redirect to the app (or an error page), which an XHR can't
+          follow. */}
       <form method="POST" action="/oauth/consent">
+        <input type="hidden" name="_token" value={csrfToken} />
+        <input type="hidden" name="request" value={request} />
         <fieldset className="flex flex-col gap-4">
           <Button type="submit">Authorize</Button>
         </fieldset>
