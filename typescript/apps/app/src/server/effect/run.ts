@@ -1,5 +1,6 @@
 import { redirect } from "@tanstack/react-router";
 import { Cause, Effect, Exit, Layer, ManagedRuntime, Option } from "effect";
+import { nameServerFnSpan } from "@/server/serverFnSpan";
 import { useAppSession, type AppSessionData } from "@/server/session";
 import { type AppError, userMessage } from "./errors";
 import {
@@ -15,7 +16,8 @@ import { CurrentSession } from "./services";
 // and runHandler run them on one runtime per isolate, with:
 //
 // - logging: every log line carries the function's name and the signed-in
-//   member, and a span with its duration. Production logs are one JSON
+//   member, and a span with its duration. A server function call's trace
+//   takes the function's name too (@/server/serverFnSpan). Production logs are one JSON
 //   object per line, which Workers Logs indexes field by field.
 // - error handling: expected failures (./errors.ts) become a redirect to
 //   /login, a sign-out, or an Error whose message the page shows; anything
@@ -103,6 +105,7 @@ export async function runEffect<A>(
   name: string,
   effect: Program<A>,
 ): Promise<A> {
+  nameServerFnSpan(name);
   const { exit, cookie } = await execute(name, effect);
   if (Exit.isSuccess(exit)) return exit.value;
   const error = Cause.findErrorOption(exit.cause);
