@@ -48,7 +48,7 @@ func (s *Store) ApplyGroupWrites(
 		for _, role := range plan.deletedRoles {
 			// A role's policy goes with it, so a role made later under the
 			// same ID starts with none.
-			if err := tx2.DeleteCredentialRolePolicy(ctx, group, role); err != nil {
+			if err := tx2.deleteCredentialRolePolicy(ctx, group, role); err != nil {
 				return err
 			}
 		}

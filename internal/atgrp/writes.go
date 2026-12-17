@@ -11,6 +11,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	habitat_api "github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -79,12 +80,14 @@ func (s *Store) AuthorizeGroupRecordWrites(
 		if err := checkRecordLocation(space, write.Collection); err != nil {
 			return plan, err
 		}
-		if write.Collection != RoleCollection && write.Collection != MembershipCollection {
+		if write.Collection != RoleCollection && write.Collection != MembershipCollection &&
+			write.Collection != CredentialRolePolicyCollection {
 			continue
 		}
 		path := [2]string{write.Collection.String(), write.Rkey.String()}
 		if seen[path] {
-			return plan, fmt.Errorf("%w: duplicate role or membership write", ErrInvalidRecord)
+			return plan, fmt.Errorf(
+				"%w: duplicate role, role policy or membership write", ErrInvalidRecord)
 		}
 		seen[path] = true
 		if write.Collection == RoleCollection && write.Action == spaces.WriteCreate {
@@ -100,6 +103,10 @@ func (s *Store) AuthorizeGroupRecordWrites(
 			plan.ChangedRoles = true
 			if write.Action == spaces.WriteDelete {
 				plan.deletedRoles = append(plan.deletedRoles, write.Rkey.String())
+			}
+		case CredentialRolePolicyCollection:
+			if err := check.rolePolicy(ctx, write); err != nil {
+				return plan, err
 			}
 		case MembershipCollection:
 			member, err := check.membership(ctx, write)
@@ -306,9 +313,7 @@ func (s *Store) HasRecoveryMember(ctx context.Context, group syntax.DID) (bool, 
 
 func checkRecordLocation(space habitat_syntax.SpaceURI, collection syntax.NSID) error {
 	switch collection {
-	case CredentialRolePolicyCollection:
-		// Only pear writes these, as the group, and never through a session.
-	case RoleCollection, MembershipCollection, "org.atgrp.rule":
+	case RoleCollection, MembershipCollection, CredentialRolePolicyCollection, "org.atgrp.rule":
 		if space == MembersSpace(space.SpaceAuthority()) {
 			return nil
 		}
@@ -474,6 +479,73 @@ func (c recordWriteCheck) canDefaultPolicyGrants(ctx context.Context, id string)
 			return nil
 		},
 	)
+}
+
+// rolePolicy checks a write of a role's credential policy as a write of the
+// role itself is checked: the authorizer must be able to assign the role, and
+// can add only credential permissions they hold. An entry the policy already
+// had, or one narrower than it, may stay, as a role's permissions may.
+// Providers are not checked against those this host knows: a policy naming
+// another grants nothing, and an app's request for it is refused anyway.
+func (c recordWriteCheck) rolePolicy(ctx context.Context, write spaces.Write) error {
+	id := write.Rkey.String()
+	if !ValidRoleID(id) {
+		return fmt.Errorf("%w: invalid role ID %q", ErrInvalidRecord, id)
+	}
+	if !c.actor.CanAssignRole(id) {
+		return fmt.Errorf("%w: authorizer cannot change role %q", ErrWriteForbidden, id)
+	}
+	if write.Action == spaces.WriteDelete {
+		// Even for a role that is gone, to clear away what it left.
+		return nil
+	}
+	if !c.createdRoles[id] {
+		_, err := c.store.getRole(ctx, c.group, id)
+		if errors.Is(err, spaces.ErrRecordNotFound) {
+			return fmt.Errorf("%w: no role %q for the policy", ErrInvalidRecord, id)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	var after habitat_api.NetworkHabitatCredentialRolePolicy
+	if err := decodeWrite(write, &after); err != nil {
+		return err
+	}
+	// An absent list is refused, not read as an empty policy, which would
+	// revoke every credential of the role.
+	if after.Permissions == nil {
+		return fmt.Errorf("%w: missing role policy permissions", ErrInvalidRecord)
+	}
+	if err := validCredentialPermissions(c.group, after.Permissions); err != nil {
+		return err
+	}
+	var before []string
+	if write.Action == spaces.WriteUpdate {
+		var err error
+		before, err = c.store.storedCredentialPolicy(ctx, c.group, id)
+		if err != nil {
+			return err
+		}
+	}
+	oldScopes, _ := credentialScopes(c.group, before, false)
+	old := scope.Set{}.With(oldScopes...)
+	for _, raw := range after.Permissions {
+		if slices.Contains(before, raw) {
+			continue
+		}
+		requested, err := credentialScopes(c.group, []string{raw}, true)
+		if err != nil {
+			return err
+		}
+		for _, want := range requested {
+			if !old.Allows(want) && !c.actor.Permissions.Allows(want) {
+				return fmt.Errorf(
+					"%w: policy adds a permission the authorizer lacks", ErrWriteForbidden)
+			}
+		}
+	}
+	return nil
 }
 
 // membership checks a write of did's membership. An update changes their

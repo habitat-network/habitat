@@ -26,8 +26,10 @@ func TestGroupConfigurationSpaceTypes(t *testing.T) {
 	require.True(t, habitat_syntax.ReservedCollections.Contains("com.atproto.space.policy"))
 }
 
-func TestRolePolicyCollectionIsReserved(t *testing.T) {
-	require.True(
+// Role policies are written like the role records beside them, through the
+// group's record writes, so they are not reserved.
+func TestRolePolicyCollectionIsNotReserved(t *testing.T) {
+	require.False(
 		t,
 		habitat_syntax.ReservedCollections.Contains(habitat_syntax.CredentialRolePolicyCollection),
 	)

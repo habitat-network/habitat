@@ -103,23 +103,21 @@ func TestGrantBuiltinMethodsAddsAdminCredentialPolicy(t *testing.T) {
 	ctx := t.Context()
 	require.NoError(t, repo.DeleteRecord(
 		ctx, MembersSpace(testGroup), testGroup, CredentialRolePolicyCollection, AdminRole))
-	policies, err := s.ListCredentialRolePolicies(ctx, testGroup)
-	require.NoError(t, err)
-	require.Empty(t, policies)
+	_, ok := storedPolicy(t, repo, AdminRole)
+	require.False(t, ok)
 
 	for range 2 {
 		require.NoError(t, s.GrantBuiltinMethods(ctx, testGroup))
 	}
-	policies, err = s.ListCredentialRolePolicies(ctx, testGroup)
-	require.NoError(t, err)
-	require.Equal(t, []string{AdminCredentialPolicy}, policies[AdminRole])
+	got, ok := storedPolicy(t, repo, AdminRole)
+	require.True(t, ok)
+	require.Equal(t, []string{AdminCredentialPolicy}, got)
 
-	require.NoError(t, s.PutCredentialRolePolicy(ctx, testGroup, AdminRole, []string{}))
+	putTestPolicy(t, repo, AdminRole)
 	require.NoError(t, s.GrantBuiltinMethods(ctx, testGroup))
-	policies, err = s.ListCredentialRolePolicies(ctx, testGroup)
-	require.NoError(t, err)
-	require.Empty(t, policies[AdminRole])
-	require.Contains(t, policies, AdminRole)
+	got, ok = storedPolicy(t, repo, AdminRole)
+	require.True(t, ok)
+	require.Empty(t, got)
 }
 
 // An admin role written while role policies had their own methods still
