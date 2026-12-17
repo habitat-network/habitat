@@ -52,6 +52,8 @@ func parse(raw string, self syntax.DID) ([]Scope, error) {
 	}
 	switch generic.Resource {
 	case "space", "rpc", "include":
+	case "credential":
+		return parseCredential(generic)
 	default:
 		return nil, fmt.Errorf("%w %q", ErrUnsupported, generic.Resource)
 	}

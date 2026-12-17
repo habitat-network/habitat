@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/auth"
@@ -23,6 +24,17 @@ type Description struct {
 	Detail      string            `json:"detail,omitempty"`
 	Description string            `json:"description,omitempty"`
 	Permissions []auth.Permission `json:"permissions,omitempty"`
+	// Credential is set for a credential: scope.
+	Credential *CredentialDescription `json:"credential,omitempty"`
+}
+
+// CredentialDescription is what a credential: scope grants: the actions it
+// allows on a provider's credentials, for the named connections or, with none,
+// all of them.
+type CredentialDescription struct {
+	Provider    string   `json:"provider"`
+	Actions     []string `json:"actions"`
+	Connections []string `json:"connections"`
 }
 
 // SpaceType is the display text of a space type bundled with Habitat.
@@ -69,6 +81,9 @@ func describe(raw string) Description {
 		d.Resource = "transition"
 		return d
 	}
+	if generic, err := auth.ParseGenericScope(raw); err == nil && generic.Resource == "credential" {
+		return describeCredential(d, raw, generic)
+	}
 	perm, err := auth.ParsePermissionString(raw)
 	if err != nil {
 		return d
@@ -87,6 +102,29 @@ func describe(raw string) Description {
 	for _, entry := range set.Permissions {
 		d.Permissions = append(d.Permissions, fromSchema(entry, perm.Audience))
 	}
+	return d
+}
+
+func describeCredential(d Description, raw string, generic *auth.GenericPermission) Description {
+	parsed, err := Parse(raw, "")
+	if err != nil {
+		return d
+	}
+	c := &CredentialDescription{
+		Provider:    generic.Positional,
+		Actions:     []string{},
+		Connections: []string{},
+	}
+	for _, s := range parsed {
+		cred := s.(Credential)
+		if !slices.Contains(c.Actions, string(cred.Action)) {
+			c.Actions = append(c.Actions, string(cred.Action))
+		}
+		if cred.Connection != Any && !slices.Contains(c.Connections, string(cred.Connection)) {
+			c.Connections = append(c.Connections, string(cred.Connection))
+		}
+	}
+	d.Resource, d.Title, d.Credential = "credential", c.Provider, c
 	return d
 }
 

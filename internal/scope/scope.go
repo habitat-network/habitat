@@ -17,7 +17,8 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// Scope is one operation a permission grants: a [Space] or an [RPC].
+// Scope is one operation a permission grants: a [Space], an [RPC] or a
+// [Credential].
 type Scope interface{ isScope() }
 
 // Selector is one selector of a scope: a concrete value, or [Any].
@@ -105,6 +106,9 @@ func Covers(granted, wanted Scope) bool {
 	case RPC:
 		w, ok := wanted.(RPC)
 		return ok && g.Method.covers(w.Method) && g.Aud.covers(w.Aud)
+	case Credential:
+		w, ok := wanted.(Credential)
+		return ok && g.covers(w)
 	default:
 		return false
 	}
@@ -180,6 +184,17 @@ func intersect(a, b Scope) (Scope, bool) {
 			return nil, false
 		}
 		out = RPC{Method: method, Aud: aud}
+	case Credential:
+		y, ok := b.(Credential)
+		if !ok || x.Action != y.Action {
+			return nil, false
+		}
+		provider, okProvider := meet(x.Provider, y.Provider)
+		connection, okConnection := meet(x.Connection, y.Connection)
+		if !okProvider || !okConnection {
+			return nil, false
+		}
+		out = Credential{Provider: provider, Action: x.Action, Connection: connection}
 	default:
 		return nil, false
 	}
