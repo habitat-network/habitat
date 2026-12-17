@@ -738,13 +738,14 @@ func (o *OAuthServer) finishAuthorize(
 	issuer string,
 ) *web.Response {
 	ctx := r.Context()
-	scopes, stop := o.grantableScopes(
+	grantable, stop := o.grantableScopes(
 		ctx, syntax.DID(requester.GetSession().GetSubject()), authorizer,
 		requester.GetRequestedScopes(),
 	)
 	if stop != nil {
 		return stop
 	}
+	scopes := grantable.Granted
 	if err := o.storage.DeletePARSession(ctx, requestKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "delete_request")
 		return web.Abortf(http.StatusInternalServerError, "failed to delete request: %w", err)

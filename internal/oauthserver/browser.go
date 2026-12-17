@@ -140,12 +140,13 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	scopes, stop := o.grantableScopes(
+	grantable, stop := o.grantableScopes(
 		r.Context(), proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
 	)
 	if stop != nil {
 		return stop
 	}
+	scopes := grantable.Granted
 	c := display(requester)
 	described, spaceTypes := scope.Describe(scopes)
 	return inertia.Render("login/consent", inertia.Props{

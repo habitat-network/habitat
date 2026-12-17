@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"fmt"
 	"github.com/ory/fosite"
+	"slices"
 	"strings"
 
 	"github.com/habitat-network/habitat/internal/credentials"
@@ -48,6 +49,25 @@ func validateCredentialScopes(providers CredentialProviders, requested []string)
 		}
 	}
 	return nil
+}
+
+// credentialProviders returns the providers a credential scope names, or none
+// if raw is not a credential scope or does not parse.
+func credentialProviders(raw string) []string {
+	if !strings.HasPrefix(raw, credentialScopePrefix) {
+		return nil
+	}
+	parsed, err := scope.Parse(raw, scopeStrategySelf)
+	if err != nil {
+		return nil
+	}
+	var providers []string
+	for _, p := range parsed {
+		if c, ok := p.(scope.Credential); ok && !slices.Contains(providers, string(c.Provider)) {
+			providers = append(providers, string(c.Provider))
+		}
+	}
+	return providers
 }
 
 // checkCredentialScopes is [validateCredentialScopes] for an authorization
