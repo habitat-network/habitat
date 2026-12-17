@@ -45,20 +45,19 @@ type legacyEntry struct {
 // integration, and every member's vault token for a server whose row it was
 // issued for becomes their connection. It only copies, leaving the legacy
 // columns and vault entries for the previous revision. Rows already moved,
-// and members already connected, are skipped, so it's idempotent. A server
-// that fails is logged and the rest still move; the failures are returned
-// together.
+// and members already connected, are skipped, so it's idempotent. A server or
+// token that fails to move is logged and skipped, so one bad legacy row can't
+// block every migration: its members sign in again. It returns an error only
+// when the move can't run at all.
 func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) error {
 	var rows []serverRow
 	if err := s.db.WithContext(ctx).Order("org_did, name").Find(&rows).Error; err != nil {
 		return fmt.Errorf("list mcp servers: %w", err)
 	}
-	var errs []error
-	fail := func(row *serverRow, err error) {
+	skip := func(row *serverRow, err error) {
 		// Errors name no secret or token, only what failed.
-		slog.WarnContext(ctx, "move legacy mcp credentials",
+		slog.WarnContext(ctx, "skipping legacy mcp credentials that failed to move",
 			"org", row.OrgDID, "server", row.Name, "error", err)
-		errs = append(errs, fmt.Errorf("mcp server %q of %s: %w", row.Name, row.OrgDID, err))
 	}
 	byKey := make(map[string]*serverRow, len(rows))
 	for i := range rows {
@@ -68,7 +67,7 @@ func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) err
 			continue
 		}
 		if err := s.moveLegacyClient(ctx, row, legacyKey); err != nil {
-			fail(row, err)
+			skip(row, err)
 		}
 	}
 
@@ -79,8 +78,7 @@ func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) err
 		Where("namespace = ? AND expires_at > ?", legacyTokensNamespace, time.Now()).
 		Order("key").
 		Find(&entries).Error; err != nil {
-		errs = append(errs, fmt.Errorf("list legacy mcp tokens: %w", err))
-		return errors.Join(errs...)
+		return fmt.Errorf("list legacy mcp tokens: %w", err)
 	}
 	for _, e := range entries {
 		orgServer, did, ok := splitLegacyKey(e.Key)
@@ -94,10 +92,10 @@ func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) err
 			continue
 		}
 		if err := s.moveLegacyToken(ctx, row, did, e.Value, legacyKey); err != nil {
-			fail(row, err)
+			skip(row, err)
 		}
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // splitLegacyKey splits a vault key "org|server|did" into "org|server" and

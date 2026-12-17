@@ -333,8 +333,9 @@ func TestMoveLegacyCredentialsMarksPresetClients(t *testing.T) {
 	require.NoError(t, echoAs(t, s, legacyAlice, "slack"))
 }
 
-// One server's failure doesn't stop the others, and names the server.
-func TestMoveLegacyCredentialsContinuesPastFailure(t *testing.T) {
+// A server or token that fails to move is skipped, not an error, so it can't
+// block migrations, and the others still move.
+func TestMoveLegacyCredentialsSkipsFailures(t *testing.T) {
 	fake := mcpgatewaytest.New(t)
 	s, db := newTestStore(t, nil)
 	broken := legacyOAuthRow(t, fake, "broken", "", "")
@@ -352,14 +353,15 @@ func TestMoveLegacyCredentialsContinuesPastFailure(t *testing.T) {
 		[]byte(`"garbage"`), time.Now().Add(time.Hour),
 	).Error)
 
-	err := s.MoveLegacyCredentials(t.Context(), encrypt.TestKey)
-	require.ErrorContains(t, err, `"broken"`)
-	require.ErrorContains(t, err, legacyOrg.String())
-	require.NotContains(t, err.Error(), "s3cret")
+	require.NoError(t, s.MoveLegacyCredentials(t.Context(), encrypt.TestKey))
 
 	require.True(t, isConnected(t, s, legacyAlice, "linear"))
 	require.False(t, isConnected(t, s, legacyAlice, "broken"))
 	stillBroken, err := s.getRow(t.Context(), legacyOrg, "broken")
 	require.NoError(t, err)
 	require.Empty(t, stillBroken.IntegrationID)
+	require.Equal(t, broken.OAuth, stillBroken.OAuth)
+	require.Equal(t, broken.OAuthClientSecretEnc, stillBroken.OAuthClientSecretEnc)
+	require.False(t, isConnected(t, s, legacyBob, "linear"))
+	require.EqualValues(t, 3, countRows(t, db, "key_values"))
 }
