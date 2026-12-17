@@ -415,6 +415,15 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		}
 		slog.InfoContext(ctx, "google login provider enabled")
 	}
+	// The providers an app may request credentials of at sign-in are the ones
+	// the credential store serves.
+	credentialRegistry, err := credentials.NewRegistry(
+		genericapikey.New(), mcp.New(),
+		openai.New(), anthropic.New(), google.New(), ollama.New(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("setup credential providers: %w", err)
+	}
 	// The MCP endpoints sign users in through these same providers (see
 	// OAuthServer.mcpAuthorizeSubmit), landing back at the one
 	// /oauth-callback they are registered with.
@@ -432,6 +441,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		s.Provisioner,
 		s.EmailResolver,
 		oauthserver.CookieDomain(cfg.LoginHintCookieDomain),
+		oauthserver.WithCredentialProviders(credentialRegistry),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup oauth server: %w", err)
@@ -520,13 +530,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
 	// public hosts, except for pear's own consumers, which use outbound.
-	credentialRegistry, err := credentials.NewRegistry(
-		genericapikey.New(), mcp.New(),
-		openai.New(), anthropic.New(), google.New(), ollama.New(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("setup credential providers: %w", err)
-	}
 	s.Credentials, err = credentials.NewStore(
 		s.DB,
 		cfg.CredentialSealer,

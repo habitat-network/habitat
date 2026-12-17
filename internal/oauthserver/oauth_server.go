@@ -94,6 +94,10 @@ type OAuthServer struct {
 	// loginHint remembers who last signed in, so a later authorize request
 	// without a login hint can skip the handle prompt (see authorize).
 	loginHint *loginHintCookie
+
+	// credentialProviders says which providers an app may request credential
+	// scopes for; nil allows none.
+	credentialProviders CredentialProviders
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -120,6 +124,7 @@ type OAuthServer struct {
 //   - loginHintDomain: the Domain the signed-in user's login-hint cookie is
 //     scoped to so sibling apps can read it (see LoginHintCookieName); empty
 //     keeps it host-only
+//   - opts: optional settings, such as [WithCredentialProviders]
 //
 // loginRouter also drives the sign-in step for the MCP endpoints' handle
 // prompt (see mcpAuthorizeSubmit): both endpoint sets authenticate the
@@ -139,6 +144,7 @@ func NewOAuthServer(
 	groupCreator GroupCreator,
 	emailResolver EmailIdentityResolver,
 	loginHintDomain CookieDomain,
+	opts ...Option,
 ) (*OAuthServer, error) {
 	config := &fosite.Config{
 		GlobalSecret:               secret,
@@ -179,7 +185,7 @@ func NewOAuthServer(
 		return nil, err
 	}
 
-	return &OAuthServer{
+	o := &OAuthServer{
 		metrics: oauthMetrics,
 		provider: compose.Compose(
 			config,
@@ -202,7 +208,11 @@ func NewOAuthServer(
 		groupCreator:  groupCreator,
 		emailResolver: emailResolver,
 		loginHint:     loginHint,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(o)
+	}
+	return o, nil
 }
 
 func fositeErrReason(err error) string {
@@ -331,6 +341,10 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 			loc, res := o.authorizeError(ctx, requester, err)
 			return nil, "", leave(r, loc, res)
 		}
+		if err := o.checkCredentialScopes(requester.GetRequestedScopes()); err != nil {
+			loc, res := o.authorizeError(ctx, requester, err)
+			return nil, "", leave(r, loc, res)
+		}
 		sess := newSession()
 		sess.SetSubject(did.String())
 		requester.SetSession(sess)
@@ -406,6 +420,10 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	sess.SetSubject(did.String())
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
+		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
+		return
+	}
+	if err := o.checkCredentialScopes(req.GetRequestedScopes()); err != nil {
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
