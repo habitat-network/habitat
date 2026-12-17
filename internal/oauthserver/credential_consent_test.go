@@ -372,11 +372,20 @@ func newCredentialConsent(
 ) credentialConsent {
 	t.Helper()
 	groups.member = testCreator
-	f := newBrowserFixture(t,
+	return startCredentialConsent(t, testGroup, []Option{
 		WithCredentialProviders(fakeCredentialProviders{"openai.com": true}),
 		WithCredentials(creds),
 		func(o *OAuthServer) { o.groups = groups },
-	)
+	}, requested...)
+}
+
+// startCredentialConsent signs testCreator in to org on a server built with
+// opts, for an app that asks for requested, up to the consent page.
+func startCredentialConsent(
+	t *testing.T, org syntax.DID, opts []Option, requested ...string,
+) credentialConsent {
+	t.Helper()
+	f := newBrowserFixture(t, opts...)
 	scopes := append([]string{"atproto"}, requested...)
 	f.app = newTestClientApp(t, strings.Join(scopes, " "))
 	flow := f.newFlow("client-state")
@@ -387,7 +396,7 @@ func newCredentialConsent(
 
 	landed := b.get(
 		flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
-			"&handle=" + url.QueryEscape(testGroup.String()),
+			"&handle=" + url.QueryEscape(org.String()),
 	)
 	require.Equal(t, opensocialPath, landed.url.Path, landed.body)
 	request := requestOf(t, landed.url)
@@ -556,27 +565,41 @@ func TestConsentRefusesAnAppWhoseOnlyAccessIsNotSetUp(t *testing.T) {
 	require.Empty(t, c.f.app.callbacks)
 }
 
-func TestConsentWritesNoGrantRows(t *testing.T) {
-	db := db_testutil.NewDB(t, credentials.Models())
+// newCredentialStore is a real credential store that knows the openai
+// provider.
+func newCredentialStore(t *testing.T) *credentials.Store {
+	t.Helper()
 	reg, err := credentials.NewRegistry(openai.New())
 	require.NoError(t, err)
 	store, err := credentials.NewStore(
-		db,
+		db_testutil.NewDB(t, credentials.Models()),
 		encrypt.TestSealer(t),
 		keyval_testutil.NewEncrypted(t),
 		reg,
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	return store
+}
+
+// connectOpenAI connects an openai.com key named name for org, and returns
+// the connection's ID.
+func connectOpenAI(t *testing.T, store *credentials.Store, org syntax.DID, name string) string {
+	t.Helper()
 	made, err := store.ConnectWithForm(
 		t.Context(),
 		credentials.ConnectInput{
-			Org: testGroup, Provider: openai.ID, Name: "gpt", Actor: testCreator,
+			Org: org, Provider: openai.ID, Name: name, Actor: testCreator,
 		},
 		map[string]string{"apiKey": "sk-secret"},
 	)
 	require.NoError(t, err)
-	id := string(made.ID)
+	return string(made.ID)
+}
+
+func TestConsentWritesNoGrantRows(t *testing.T) {
+	store := newCredentialStore(t)
+	id := connectOpenAI(t, store, testGroup, "gpt")
 
 	const requested = "credential:openai.com?action=proxy"
 	c := newCredentialConsent(t,
@@ -584,7 +607,7 @@ func TestConsentWritesNoGrantRows(t *testing.T) {
 	got := c.grantedScope(t, map[string][]string{"openai.com": {id}})
 	require.Contains(t, strings.Fields(got), requested)
 
-	grants, err := store.ListGrants(t.Context(), testGroup, made.ID)
+	grants, err := store.ListGrants(t.Context(), testGroup, credentials.ConnectionID(id))
 	require.NoError(t, err)
 	require.Empty(t, grants)
 }
