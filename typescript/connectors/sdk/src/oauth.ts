@@ -26,7 +26,7 @@ import {
   trimTrailingSlashes,
 } from "internal/oauthClient";
 import type { Did } from "./pear.ts";
-import { groupStub, registryStub, type ConnectorEnv } from "./group-object.ts";
+import { registryStub, type ConnectorEnv } from "./group-object.ts";
 import type { OAuthConnectorGroup } from "./oauth-group.ts";
 
 /** What a connector that is its own OAuth client of pear needs besides OAuthConnectorEnv. */

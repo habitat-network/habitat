@@ -89,6 +89,35 @@
         {
           "type": "permission",
           "resource": "space",
+          "spaceType": "network.habitat.connector.github.repo",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.github.repository",
+            "network.habitat.connector.github.issue",
+            "network.habitat.connector.github.pull",
+            "network.habitat.connector.github.comment"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.github.team",
+          "authority": "*",
+          "collection": ["network.habitat.connector.github.team"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.github.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.github.identity"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
           "spaceType": "network.habitat.metadata",
           "authority": "*",
           "collection": ["network.habitat.member.email"],

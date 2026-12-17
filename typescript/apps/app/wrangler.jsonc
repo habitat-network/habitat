@@ -34,6 +34,12 @@
         "name": "SLACK_CONNECTOR_REGISTRY",
         "class_name": "SlackConnectorRegistry",
       },
+      // The GitHub connector (src/server/connectors/github.ts), likewise.
+      { "name": "GITHUB_CONNECTOR", "class_name": "GitHubConnectorGroup" },
+      {
+        "name": "GITHUB_CONNECTOR_REGISTRY",
+        "class_name": "GitHubConnectorRegistry",
+      },
     ],
   },
   // Each connector's two lanes: access work sets readers, content
@@ -56,6 +62,14 @@
       {
         "binding": "SLACK_CONNECTOR_CONTENT",
         "queue": "connector-slack-content",
+      },
+      {
+        "binding": "GITHUB_CONNECTOR_ACCESS",
+        "queue": "connector-github-access",
+      },
+      {
+        "binding": "GITHUB_CONNECTOR_CONTENT",
+        "queue": "connector-github-content",
       },
     ],
     "consumers": [
@@ -87,6 +101,20 @@
         "max_retries": 10,
         "dead_letter_queue": "connector-slack-content-dlq",
       },
+      {
+        "queue": "connector-github-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-github-access-dlq",
+      },
+      {
+        "queue": "connector-github-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-github-content-dlq",
+      },
     ],
   },
   // The connectors' periodic crawl, which reconciles what webhooks missed.
@@ -114,6 +142,10 @@
     {
       "tag": "v6",
       "new_sqlite_classes": ["SlackConnectorGroup", "SlackConnectorRegistry"],
+    },
+    {
+      "tag": "v7",
+      "new_sqlite_classes": ["GitHubConnectorGroup", "GitHubConnectorRegistry"],
     },
   ],
   "d1_databases": [

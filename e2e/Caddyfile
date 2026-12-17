@@ -33,6 +33,13 @@ https://fakeslack.habitat-e2e.dev {
 	reverse_proxy fake-slack:4100
 }
 
+# The fake GitHub (compose.yaml `fake-github`): the App's install page, which
+# the browser visits, and the App and REST APIs, which pear calls.
+https://fakegithub.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-github:4200
+}
+
 # Apps deployed in the Habitat app, each on its own subdomain; the app's
 # worker runs them (APP_RUN_DOMAIN in compose.yaml).
 https://*.apps.habitat-e2e.dev {

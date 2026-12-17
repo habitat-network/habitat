@@ -46,6 +46,10 @@ services:
       # The Slack provider's OAuth pages and Web API are the fake Slack's
       # (`fake-slack`).
       HABITAT_SLACK_HOST: fakeslack.habitat-e2e.dev
+      # The GitHub provider's install page and API are the fake GitHub's
+      # (`fake-github`), both on one host.
+      HABITAT_GITHUB_WEB_HOST: fakegithub.habitat-e2e.dev
+      HABITAT_GITHUB_API_HOST: fakegithub.habitat-e2e.dev
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]
@@ -80,7 +84,7 @@ services:
       APP_PLC_URL: https://plc.habitat-e2e.dev
       # Both connectors: pear offers the reference connector's fake source
       # (fakechat.test) only in the test bed.
-      APP_CONNECTORS: slack,reference
+      APP_CONNECTORS: slack,github,reference
       # The worker (workerd) and node trust the test bed's self-signed certificate,
       # which serves pear, the PDS and the PLC directory.
       SSL_CERT_FILE: /certs/cert.pem
@@ -136,6 +140,30 @@ services:
       - ../typescript/connectors/slack/src:/src:ro
       - ./certs:/certs:ro
 
+  # A fake GitHub (typescript/connectors/github/src/testing/server.ts) for
+  # the GitHub connector: the App's install page, the App API pear's
+  # provider calls and the REST API at https://fakegithub.habitat-e2e.dev,
+  # and an admin API (this port, published) that changes the organization
+  # and delivers the webhooks, signed with the secret below, to the URL the
+  # test sets. GET /admin/app gives the App's private key, which the test
+  # saves as the group's GitHub App with the rest.
+  fake-github:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4200"
+      GITHUB_CLIENT_ID: Iv1.e2egithubclient
+      GITHUB_APP_SLUG: habitat-e2e
+      GITHUB_WEBHOOK_SECRET: e2e-github-webhook-secret
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+    ports: ["4200"]
+    dns: [10.231.17.53]
+    volumes:
+      - ../typescript/connectors/github/src:/src:ro
+      - ./certs:/certs:ro
+
   caddy:
     image: caddy:2-alpine
     ports: ["443"]
@@ -157,6 +185,7 @@ services:
           - chalk.habitat-e2e.dev
           - fakechat.habitat-e2e.dev
           - fakeslack.habitat-e2e.dev
+          - fakegithub.habitat-e2e.dev
           - pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev
@@ -306,13 +335,18 @@ volumes:
 
 networks:
   default:
-    # Fixed addresses for caddy and the wildcard DNS (see `dns`).
+    # Fixed addresses for caddy and the wildcard DNS (see `dns`). Docker
+    # doesn't keep fixed addresses from the containers it numbers itself, so
+    # those get the upper half: with enough services, one would take
+    # caddy's.
     ipam:
       config:
         - subnet: 10.231.17.0/24
+          ip_range: 10.231.17.128/25
   # Only caddy, the DNS and jetstream-spaces (see there). Any range outside
   # the reserved ones works: nothing on it is reached from outside the test bed.
   sync:
     ipam:
       config:
         - subnet: 11.231.17.0/24
+          ip_range: 11.231.17.128/25

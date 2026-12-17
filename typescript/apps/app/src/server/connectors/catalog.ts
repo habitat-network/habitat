@@ -12,7 +12,7 @@
 // pear refuses a sign-in that names a provider it doesn't offer, and the
 // reference connector's fake source exists only in the e2e test bed.
 
-export type ConnectorId = "slack" | "reference";
+export type ConnectorId = "slack" | "github" | "reference";
 
 // Action is a credential action a connector uses: proxy calls to the
 // source, verify the source's webhooks.
@@ -31,6 +31,12 @@ const CATALOG: readonly ConnectorSpec[] = [
     id: "slack",
     name: "Slack",
     provider: "slack.com",
+    actions: ["proxy", "verify"],
+  },
+  {
+    id: "github",
+    name: "GitHub",
+    provider: "github.com",
     actions: ["proxy", "verify"],
   },
   {

@@ -483,8 +483,10 @@ source's permissions correctly. Pause and removal are the remedy.
 1. **Platform:** access tables land (already planned), then P1 and P2.
 2. **SDK, test kit and a reference connector** against a fake source, on
    Workers, Queues and Durable Objects.
-3. **Slack**, then **GitHub**, then **Drive** (first user of relations),
-   then **Notion**.
+3. **Slack**, then **GitHub**, then **Drive**, then **Notion**. Slack and
+   GitHub are built (findings 91–103 for GitHub). GitHub turned out to be
+   the first user of relations: a repository's space relates to its teams'
+   memberspaces.
 4. **P3** before any connector is offered to a real group. **P4** as volume
    requires.
 5. **Credential store.** Its phase 4 (external proxy, token and verify)

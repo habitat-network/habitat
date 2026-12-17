@@ -92,6 +92,10 @@ export interface PearInstance {
    * host:port of the fake Slack's admin API (compose test bed only).
    */
   fakeSlackAddress?: string;
+  /**
+   * host:port of the fake GitHub's admin API (compose test bed only).
+   */
+  fakeGitHubAddress?: string;
   stop(): Promise<void>;
 }
 
@@ -149,6 +153,7 @@ export async function startPear(): Promise<PearInstance> {
       jetstreamSpacesAddress: process.env.JETSTREAM_SPACES_ADDRESS,
       fakeSourceAddress: process.env.FAKE_SOURCE_ADDRESS,
       fakeSlackAddress: process.env.FAKE_SLACK_ADDRESS,
+      fakeGitHubAddress: process.env.FAKE_GITHUB_ADDRESS,
       stop: async () => {},
     };
   }
@@ -187,6 +192,7 @@ async function startCompose(): Promise<PearInstance> {
     .withWaitStrategy("caddy-1", Wait.forListeningPorts())
     .withWaitStrategy("fake-source-1", Wait.forListeningPorts())
     .withWaitStrategy("fake-slack-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-github-1", Wait.forListeningPorts())
     .withWaitStrategy(
       "jetstream-spaces-1",
       Wait.forHttp("/xrpc/network.bsky.jetstream.spaces.getStatus", 3002),
@@ -201,6 +207,7 @@ async function startCompose(): Promise<PearInstance> {
       "jetstream-spaces",
       "fake-source",
       "fake-slack",
+      "fake-github",
     ]);
   } catch (err) {
     // `up` leaves what it started behind when it fails.
@@ -222,6 +229,7 @@ async function startCompose(): Promise<PearInstance> {
   const jetstreamSpaces = started.getContainer("jetstream-spaces-1");
   const fakeSource = started.getContainer("fake-source-1");
   const fakeSlack = started.getContainer("fake-slack-1");
+  const fakeGitHub = started.getContainer("fake-github-1");
   return {
     address: `${pear.getHost()}:${pear.getMappedPort(8000)}`,
     tlsAddress: `${caddy.getHost()}:${caddy.getMappedPort(443)}`,
@@ -231,6 +239,7 @@ async function startCompose(): Promise<PearInstance> {
     jetstreamSpacesAddress: `${jetstreamSpaces.getHost()}:${jetstreamSpaces.getMappedPort(3002)}`,
     fakeSourceAddress: `${fakeSource.getHost()}:${fakeSource.getMappedPort(4000)}`,
     fakeSlackAddress: `${fakeSlack.getHost()}:${fakeSlack.getMappedPort(4100)}`,
+    fakeGitHubAddress: `${fakeGitHub.getHost()}:${fakeGitHub.getMappedPort(4200)}`,
     stop: async () => {
       // E2E_PEAR_LOGS=1 prints pear's logs; a comma-separated list of service
       // names (e.g. "pear,pds,plc") prints those. (Container.logs() follows the

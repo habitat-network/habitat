@@ -518,3 +518,74 @@ the code; 82 onward come from building it.
     policy lacks a provider). Its decision is unit-tested
     (`test/connectorCatalog.test.ts`); an e2e case needs a role policy edit
     in the test.
+
+### GitHub (2026-12-17)
+
+91. **Each org registers its own GitHub App,** as with Slack. A GitHub App
+    has one webhook URL and one Setup URL, so a shared App would need one
+    endpoint that routes every org's deliveries by installation id, and
+    pear would need the App's private key as a preset rather than per org.
+    Per-org Apps keep both on the group's own integration and URL.
+92. **The App's slug is stored as a secret.** `putIntegration` has a client
+    ID and secrets but no field for plain configuration, and Begin needs
+    the slug to build `github.com/apps/<slug>/installations/new`. The slug
+    is not secret; an integration `config` map would be the right home.
+93. **Pear trusts the `installation_id` the Setup URL brings back.** GitHub
+    sends it unsigned. Pear checks it with the App's JWT (GET
+    `/app/installations/{id}` must answer, so it is the App's own
+    installation), but an admin could hand over another installation of
+    the same App. With an org's own App the only other installations are
+    ones that org's admins made. A shared App would have to bind the
+    installation to the state, through GitHub's OAuth-during-install flow.
+94. **Repositories are relationspaces, teams memberspaces.** A team's
+    readers are its members; a repository grants read to each team with
+    access through a space relation, so team membership changes touch one
+    space instead of every repository. This is the connectors' first use of
+    relations (`setReadRelations` in the SDK). Pear's relationspace policy
+    checks access at read time, so a member added to a team reads its
+    repositories without the repositories being touched. Relation record
+    keys are derived from the subject, so setting a subject's relation
+    replaces its earlier one.
+95. **Relations name only teams that already have a space.** Content work
+    creates team spaces. Pear accepts a space relation whose subject space
+    doesn't exist (it grants nothing until it does), but the connector keeps
+    to spaces it made, and the fake pear flags any other. A new team
+    triggers an access crawl once its space exists, so repositories pick up
+    its relation then.
+96. **Who reads a private repository, approximated:** organization owners,
+    direct collaborators and teams with access. Outside collaborators added
+    through a team are covered by the team. A base permission other than
+    `none` makes every organization member a reader (staged by member id,
+    not "all", so a mapped outside collaborator doesn't gain it). Enterprise
+    `internal` visibility is treated as private. GitHub sends no webhook
+    for a base permission change; the next sync picks it up.
+97. **The App needs organization read permissions:** members (for owners,
+    members and teams) and administration (for the base permission). Without
+    them GitHub answers 403, which the client reads as the connection
+    needing an admin.
+98. **Identities match by public email only.** An installation token can't
+    read members' private emails, so most GitHub users won't match and the
+    admin links them by hand. Matching reads each member's profile (one
+    request per member per sync), which costs rate limit on large orgs.
+99. **A transferred issue is not followed.** GitHub answers the old
+    repository's issue with a redirect to the new one, which `fetch`
+    follows, so the record could be rewritten from the other repository.
+    The connector should check `repository_url` (or refuse redirects in the
+    client); not done yet.
+100. **The repository crawl re-reads the org per private repository** (base
+     permission, owners). Fine for small orgs; a per-sync cache would save
+     requests on large ones.
+101. **Each connector's space types go in two permission sets.** The group
+     session creates and writes them (`authGroup`: action and manage), and
+     members read them (`authMember`: read). Pear embeds these sets
+     (`lexicons/atgrp.go`) to check sessions, so a new connector needs a pear
+     release as well as the published sets. The e2e run caught both: the
+     crawl was refused creating the space, then the explorer was refused
+     reading it.
+102. **Relation writes need manage on the space,** which the `authGroup`
+     space permission already grants (manage update); the relation records'
+     own collections need no scope.
+103. **The e2e bed's network numbered a container onto caddy's fixed
+     address** once the fake GitHub was added: Docker doesn't keep fixed
+     addresses from the containers it numbers itself. The networks now
+     number from the upper half of each subnet (`ip_range`).

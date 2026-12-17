@@ -40,5 +40,7 @@ export default async function globalSetup() {
     process.env.E2E_FAKE_SOURCE_ADDRESS = pear.fakeSourceAddress;
   if (pear.fakeSlackAddress)
     process.env.E2E_FAKE_SLACK_ADDRESS = pear.fakeSlackAddress;
+  if (pear.fakeGitHubAddress)
+    process.env.E2E_FAKE_GITHUB_ADDRESS = pear.fakeGitHubAddress;
   return () => pear.stop();
 }

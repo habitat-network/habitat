@@ -10,12 +10,17 @@ import { isRunRequest } from "@/lib/apps";
 
 export { DocRoom } from "./docs/rooms/docRoom";
 import * as reference from "./connectors/reference";
+import * as github from "./connectors/github";
 import * as slack from "./connectors/slack";
 
 export {
   ReferenceConnectorGroup,
   ReferenceConnectorRegistry,
 } from "./connectors/reference";
+export {
+  GitHubConnectorGroup,
+  GitHubConnectorRegistry,
+} from "./connectors/github";
 export {
   SlackConnectorGroup,
   SlackConnectorRegistry,
@@ -40,12 +45,16 @@ export default {
     if (slack.isSlackWebhook(url)) {
       return slack.handleSlackWebhook(request, env);
     }
+    if (github.isGitHubWebhook(url)) {
+      return github.handleGitHubWebhook(request, env);
+    }
     return startEntry.fetch(request);
   },
   queue: async (batch, env) => {
     if (
       !(await reference.handleReferenceQueue(batch, env)) &&
-      !(await slack.handleSlackQueue(batch, env))
+      !(await slack.handleSlackQueue(batch, env)) &&
+      !(await github.handleGitHubQueue(batch, env))
     ) {
       throw new Error(`no consumer for queue ${batch.queue}`);
     }
@@ -53,5 +62,6 @@ export default {
   scheduled: async (_controller, env) => {
     await reference.crawlReferenceGroups(env);
     await slack.crawlSlackGroups(env);
+    await github.crawlGitHubGroups(env);
   },
 } satisfies ExportedHandler<Env>;

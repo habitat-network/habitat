@@ -110,6 +110,22 @@ const runnerFor = (env: Env, id: ConnectorId) =>
         },
       };
     }
+    if (id === "github") {
+      const m = await import("./github");
+      return {
+        connection: async (org) =>
+          (
+            (await m.githubGroup(env, org).getSetting("source")) as
+              { connection?: string } | undefined
+          )?.connection,
+        running: (org) => m.githubRegistry(env).hasGroup(org),
+        start: async (org, connection) => {
+          await m.githubGroup(env, org).setSetting("source", { connection });
+          await m.githubRegistry(env).addGroup(org);
+          await m.enqueueGitHub(env, org, m.githubCrawlStart());
+        },
+      };
+    }
     const m = await import("./reference");
     return {
       connection: async (org) =>

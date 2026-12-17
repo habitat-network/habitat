@@ -17,6 +17,12 @@ describe("enabledConnectors", () => {
     ).toEqual(["slack", "reference"]);
     expect(enabledConnectors("")).toEqual([]);
   });
+
+  it("asks GitHub for its own App's installation through github.com", () => {
+    expect(connectorScopes(enabledConnectors("github"))).toEqual([
+      "credential:github.com?action=proxy&action=verify",
+    ]);
+  });
 });
 
 describe("connectorScopes", () => {

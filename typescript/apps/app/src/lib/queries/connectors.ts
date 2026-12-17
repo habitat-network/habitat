@@ -1,4 +1,5 @@
 import { getConnectors, getReferenceConnector } from "@/server/fns/connectors";
+import { getGitHubConnector } from "@/server/fns/githubConnector";
 import { getSlackConnector } from "@/server/fns/slackConnector";
 import { serverFnQueryOptions } from "./serverFn";
 
@@ -18,4 +19,9 @@ export const referenceConnectorQuery = serverFnQueryOptions(
 // The Slack connector's setup in a group.
 export const slackConnectorQuery = serverFnQueryOptions(getSlackConnector, {
   queryKey: ({ org }) => ["connectors", "slack", org],
+});
+
+// The GitHub connector's setup in a group.
+export const githubConnectorQuery = serverFnQueryOptions(getGitHubConnector, {
+  queryKey: ({ org }) => ["connectors", "github", org],
 });

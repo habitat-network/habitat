@@ -18,6 +18,7 @@ import {
 import type { ConnectorsNotice } from "@/server/fns/auth";
 import { groupQuery } from "@/lib/queries/groups";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
+import { GitHubConnector } from "@/components/connectors/GitHubConnector";
 import { SlackConnector } from "@/components/connectors/SlackConnector";
 import { AuthorizeConnectors } from "@/components/connectors/AuthorizeConnectors";
 import {
@@ -26,7 +27,7 @@ import {
 } from "@/server/fns/connectors";
 
 // Connectors: outside sources mirrored into the group's spaces, with the
-// source's own access: Slack, and the reference connector over the fake
+// source's own access: Slack, GitHub, and the reference connector over the fake
 // chat source. The page is dev-only while connectors are in development.
 // An admin turns them on by authorizing the group with their credential
 // scopes (connecting the sources at pear's consent page), then links the
@@ -85,6 +86,7 @@ function ConnectorSections({
         notice={notice}
       />
       {has("slack") && <SlackConnector org={org} />}
+      {has("github") && <GitHubConnector org={org} />}
       {has("reference") && <ReferenceConnector org={org} />}
     </div>
   );
