@@ -83,16 +83,28 @@ func (c SpaceCredential) WriteRepo(context.Context, habitat_syntax.SpaceURI, syn
 	return c.refuse("write")
 }
 
+// RemoveFromRepo implements [Caller].
+func (c SpaceCredential) RemoveFromRepo(
+	context.Context, habitat_syntax.SpaceURI, syntax.DID,
+) error {
+	return c.refuse("write")
+}
+
 // ManageSpace implements [Caller].
 func (c SpaceCredential) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp) error {
 	return c.refuse("manage spaces")
 }
 
-// HoldRole implements [Caller].
-func (c SpaceCredential) HoldRole(
-	context.Context, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
+// HoldAccess implements [Caller]. A credential reads its own space, so there
+// it holds read, which lets a service syncing the space read who holds what
+// in it. It holds nothing else.
+func (c SpaceCredential) HoldAccess(
+	ctx context.Context, space habitat_syntax.SpaceURI, a habitat_syntax.Access,
 ) error {
-	return c.refuse("hold roles")
+	if a != habitat_syntax.AccessRead {
+		return c.refuse("hold " + string(a))
+	}
+	return c.ReadSpace(ctx, space)
 }
 
 // GroupMember implements [Caller].
@@ -103,4 +115,9 @@ func (c SpaceCredential) GroupMember(context.Context, syntax.DID) error {
 // GroupMethod implements [Caller].
 func (c SpaceCredential) GroupMethod(context.Context, syntax.DID, syntax.NSID) error {
 	return c.refuse("call group methods")
+}
+
+// MintServiceAuth implements [Caller].
+func (c SpaceCredential) MintServiceAuth(context.Context, string, syntax.NSID) error {
+	return c.refuse("have service auth signed")
 }

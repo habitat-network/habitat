@@ -176,6 +176,7 @@ const refusals: Record<keyof GroupCapabilities, string> = {
   editConfig: "Your roles don't let you change this group's settings.",
   editRoles: "Your roles don't let you edit this group's roles.",
   assignRoles: "Your roles don't let you change members' roles.",
+  removeMembers: "Your roles don't let you remove members.",
   invite: "Your roles don't let you invite people to this group.",
   createSpaces: "Your roles don't let you create spaces in this group.",
   configureMcp: "Your roles don't let you configure this group's MCP servers.",

@@ -39,7 +39,7 @@ type pendingGroup struct {
 // The create-group page shows these field errors as they are.
 const (
 	errHandleTaken   = "That handle is taken. Try another one."
-	errHandleInvalid = "Use letters, digits and dashes only, starting with a letter or digit."
+	errHandleInvalid = "Use up to 32 letters and digits only."
 )
 
 // asksToCreate reports whether the client asked to create a group: the
@@ -190,9 +190,10 @@ func (o *OAuthServer) signInHintFor(
 }
 
 // validGroupHandle is the group handle CreateGroup takes: one lowercase
-// label, which hive puts under its domain.
+// label, which hive puts under its domain. It has no hyphen, which is what
+// joins a member's name to its group's in the member's handle.
 func validGroupHandle(handle string) bool {
-	if handle == "" || strings.Contains(handle, ".") {
+	if handle == "" || strings.ContainsAny(handle, ".-") {
 		return false
 	}
 	_, err := syntax.ParseHandle(handle + ".example")

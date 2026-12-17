@@ -28,7 +28,7 @@ func TestEventsPostgresTailMissesNothing(t *testing.T) {
 	require.NoError(t, db.Migrate(t.Context(), d, nil, spaces.Models()))
 	// The default test notifier isn't safe for concurrent writers.
 	s := spaces_testutil.NewTestStore(t,
-		spaces_testutil.WithDB(d), spaces_testutil.WithNotifier(spaces.Notifiers{}))
+		spaces_testutil.WithDB(d))
 	ctx := t.Context()
 
 	const writers, writesEach = 4, 25
@@ -65,7 +65,7 @@ func TestEventsPostgresTailMissesNothing(t *testing.T) {
 					return
 				default:
 				}
-				_, err := s.SequenceEvents(ctx)
+				_, err := s.SequencePending(ctx)
 				require.NoError(t, err)
 			}
 		})
@@ -105,7 +105,7 @@ func TestEventsPostgresTailMissesNothing(t *testing.T) {
 	}
 	close(done)
 	<-writing
-	_, err := s.SequenceEvents(ctx)
+	_, err := s.SequencePending(ctx)
 	require.NoError(t, err)
 	read()
 
@@ -152,4 +152,36 @@ func TestEventsPostgresExternalWritersRecords(t *testing.T) {
 	d := keyvaltest.NewDB(t)
 	require.NoError(t, db.Migrate(t.Context(), d, nil, spaces.Models()))
 	testExternalWritersRecords(t, spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d)))
+}
+
+// A pending event whose row another transaction holds is skipped, not waited
+// for, and the run says so: if that transaction rolls back nothing else
+// would come back for the event.
+func TestEventsPostgresReportsLockedPendingEvents(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts Postgres")
+	}
+	d := keyvaltest.NewDB(t)
+	require.NoError(t, db.Migrate(t.Context(), d, nil, spaces.Models()))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(d))
+	ctx := t.Context()
+	space := createSpace(t, s, "locked")
+	putNote(t, s, space, alice, noteCollection, "a", "one")
+
+	// As a second write to the same record holds it before rolling back.
+	holder := d.Begin()
+	require.NoError(t, holder.Error)
+	t.Cleanup(func() { holder.Rollback() })
+	require.NoError(t, holder.Exec(`SELECT 1 FROM space_events WHERE seq = 0 FOR UPDATE`).Error)
+
+	run, err := s.SequencePending(ctx)
+	require.NoError(t, err)
+	require.True(t, run.Locked, "the held event is reported, not silently left")
+	require.Empty(t, sequencedEvents(t, s))
+
+	require.NoError(t, holder.Rollback().Error)
+	run, err = s.SequencePending(ctx)
+	require.NoError(t, err)
+	require.False(t, run.Locked)
+	require.Len(t, sequencedEvents(t, s), 1)
 }

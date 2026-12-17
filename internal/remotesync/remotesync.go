@@ -41,12 +41,12 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/httpsig"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
@@ -114,8 +114,9 @@ type SyncArgs struct {
 // Kind implements [river.JobArgs].
 func (SyncArgs) Kind() string { return "remote_sync" }
 
-// Queue queues fetches as [SyncArgs] jobs on a [jobs.Queue]. It implements
-// spaces.RemoteSyncQueue.
+// Queue queues fetches as [SyncArgs] jobs on a [jobs.Queue]. It hears of
+// external writers' reports as a listener of space events; see
+// [Queue.Listen].
 type Queue struct {
 	jobs *jobs.Queue
 }
@@ -124,15 +125,18 @@ type Queue struct {
 // registered with jobs.AddWorker before anything is queued.
 func NewQueue(q *jobs.Queue) *Queue { return &Queue{jobs: q} }
 
-// QueueRemoteSync inserts the fetch's job in tx.
-func (q *Queue) QueueRemoteSync(
-	ctx context.Context,
-	tx *gorm.DB,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-) error {
-	_, err := q.jobs.InsertTx(ctx, tx, SyncArgs{Space: space, Repo: repo}, nil)
-	return err
+// Listen registers q for reports of external writers' heads: after each is
+// committed, q queues a fetch of the writer's records. The event is in the
+// transaction that records the report, so a committed head is never left
+// unfetched. A report that moved nothing queues a fetch too, in case an
+// earlier one gave up; one that finds the writer caught up does nothing. The
+// listener's name is stored in jobs: never rename it.
+func (q *Queue) Listen(events *spaceevents.Dispatcher) {
+	events.RemoteWriteReported.Async("remotesync",
+		func(ctx context.Context, e spaceevents.RemoteWriteReported) error {
+			_, err := q.jobs.Insert(ctx, SyncArgs{Space: e.Space, Repo: e.Repo}, nil)
+			return err
+		})
 }
 
 // Syncer fetches external writers' records. It is the River worker for
@@ -140,12 +144,11 @@ func (q *Queue) QueueRemoteSync(
 type Syncer struct {
 	river.WorkerDefaults[SyncArgs]
 
-	store    Store
-	dir      identity.Directory
-	keys     OwnerKeys
-	hostKey  atcrypto.PrivateKey
-	httpc    *http.Client
-	notifier spaces.Notifier
+	store   Store
+	dir     identity.Directory
+	keys    OwnerKeys
+	hostKey atcrypto.PrivateKey
+	httpc   *http.Client
 	// bindKey is the P-256 key the syncer's space credentials are bound to
 	// (cnf.kid): every request presenting one is signed with it.
 	bindKey *atcrypto.PrivateKeyP256
@@ -195,15 +198,14 @@ func (k *keyedMutex) lock(key writerKey) func() {
 
 // New returns a Syncer storing into store. It resolves writers' PDSes and
 // keys with dir, signs space credentials with the owner's key from keys, or
-// with hostKey for spaces the host itself owns (as authorizeSpaceSync does),
-// and tells notifier of every write it stores, so subscribe streams wake.
+// with hostKey for spaces the host itself owns (as authorizeSpaceSync does).
+// The store wakes subscribe streams itself when it stores a sync's records.
 func New(
 	store Store,
 	dir identity.Directory,
 	keys OwnerKeys,
 	hostKey atcrypto.PrivateKey,
 	httpc *http.Client,
-	notifier spaces.Notifier,
 ) (*Syncer, error) {
 	bindKey, err := atcrypto.GeneratePrivateKeyP256()
 	if err != nil {
@@ -221,7 +223,6 @@ func New(
 		keys:     keys,
 		hostKey:  hostKey,
 		httpc:    &client,
-		notifier: notifier,
 		bindKey:  bindKey,
 		fetching: &keyedMutex{locks: map[writerKey]*keyedLock{}},
 	}, nil
@@ -288,11 +289,7 @@ func (s *Syncer) Sync(
 		return nil
 	}
 	span.SetAttributes(attribute.Int("habitat.ops", len(result.Ops)))
-	if err := s.store.ApplyRemoteSync(ctx, space, repo, result); err != nil {
-		return err
-	}
-	s.notifier.NotifyWrite(ctx, space, repo, result.Rev, result.State.Sum(), "", "")
-	return nil
+	return s.store.ApplyRemoteSync(ctx, space, repo, result)
 }
 
 // reader prepares the requests for repo's ops in space: its PDS, its KEM
@@ -420,9 +417,7 @@ func (r *repoReader) fetch(
 		if fetched > maxOps {
 			return spaces.RemoteSync{}, fmt.Errorf("more than %d ops to fetch", maxOps)
 		}
-		if commit != nil {
-			head = commit
-		}
+		head = commit
 		if page.Cursor == "" || len(page.Ops) == 0 {
 			break
 		}
@@ -432,10 +427,6 @@ func (r *repoReader) fetch(
 		// A version said to be replaced, with no op that replaces it.
 		return spaces.RemoteSync{}, fmt.Errorf(
 			"%w: %d records have no current value", ErrInvalidOps, len(skipped))
-	}
-	if head == nil {
-		// The oplog's head was never reached: the repo has no commit yet.
-		return result, nil
 	}
 	if !head.Matches(&result.State) {
 		return spaces.RemoteSync{}, ErrInvalidOps

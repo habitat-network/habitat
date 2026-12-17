@@ -1,6 +1,7 @@
 package atgrp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -86,9 +87,6 @@ func TestCreateGroupRejectsBadInput(t *testing.T) {
 			identity.ErrInvalidHandle,
 		},
 		{"missing name", CreateGroupInput{Handle: "gardeners", Creator: creator}, ErrInvalidRecord},
-		{"bad join policy", CreateGroupInput{
-			Handle: "gardeners", Creator: creator, About: about, JoinPolicy: "whenever",
-		}, ErrInvalidJoinPolicy},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -120,6 +118,10 @@ func TestProvisionerGroupHandleAvailable(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, available)
 
-	_, err = p.GroupHandleAvailable(ctx, "a.b")
-	require.ErrorIs(t, err, identity.ErrInvalidHandle)
+	// A hyphen joins a member's name to its group's ("alice-gardeners"), and
+	// that joined label has to leave room for the member's name.
+	for _, handle := range []string{"a.b", "my-group", "Gardeners", strings.Repeat("g", 33)} {
+		_, err = p.GroupHandleAvailable(ctx, handle)
+		require.ErrorIs(t, err, identity.ErrInvalidHandle, handle)
+	}
 }

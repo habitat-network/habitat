@@ -3,6 +3,7 @@ package hive
 import (
 	"context"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -23,7 +24,18 @@ func TestMintIdentity(t *testing.T) {
 	id, err := h.MintIdentity(context.Background(), "alice", "org")
 	require.NoError(t, err)
 	require.Regexp(t, regexp.MustCompile(`did:web:.*\.example\.com`), id.DID.String())
-	require.Equal(t, "alice.org.example.com", id.Handle.String())
+	require.Equal(t, "alice-org.example.com", id.Handle.String())
+}
+
+// A member's handle is one label under the hive's domain, so a single-level
+// wildcard certificate covers it. It has to fit DNS's 63-character label.
+func TestMintIdentity_LabelTooLong(t *testing.T) {
+	h := newTestHive(t, "example.com", "pear.example.com")
+	org := strings.Repeat("o", 40)
+	_, err := h.MintIdentity(context.Background(), strings.Repeat("a", 22), org)
+	require.NoError(t, err)
+	_, err = h.MintIdentity(context.Background(), strings.Repeat("a", 23), org)
+	require.ErrorIs(t, err, identity.ErrInvalidHandle)
 }
 
 func TestMintIdentity_InvalidHandle(t *testing.T) {
@@ -46,16 +58,16 @@ func TestLookupHandle(t *testing.T) {
 	id, err := h.MintIdentity(context.Background(), "alice", "org")
 	require.NoError(t, err)
 
-	fetchedID, err := h.LookupHandle(context.Background(), syntax.Handle("alice.org.example.com"))
+	fetchedID, err := h.LookupHandle(context.Background(), syntax.Handle("alice-org.example.com"))
 	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("alice.org.example.com"), fetchedID.Handle)
+	require.Equal(t, syntax.Handle("alice-org.example.com"), fetchedID.Handle)
 	require.Equal(t, id.DID, fetchedID.DID)
 }
 
 func TestLookupHandle_NotFound(t *testing.T) {
 	h := newTestHive(t, "example.com", "pear.example.com")
 
-	_, err := h.LookupHandle(context.Background(), syntax.Handle("nobody.org.example.com"))
+	_, err := h.LookupHandle(context.Background(), syntax.Handle("nobody-org.example.com"))
 	require.ErrorIs(t, err, identity.ErrHandleNotFound)
 }
 
@@ -63,7 +75,7 @@ func TestLookupHandle_WrongDomain(t *testing.T) {
 	h := newTestHive(t, "example.com", "pear.example.com")
 	_, err := h.MintIdentity(context.Background(), "alice", "org")
 	require.NoError(t, err)
-	_, err = h.LookupHandle(context.Background(), syntax.Handle("alice.org.other.com"))
+	_, err = h.LookupHandle(context.Background(), syntax.Handle("alice-org.other.com"))
 	require.ErrorIs(t, err, identity.ErrHandleNotFound)
 }
 
@@ -73,7 +85,7 @@ func TestLookupDID(t *testing.T) {
 	_, err := h.MintIdentity(context.Background(), "alice", "org")
 	require.NoError(t, err)
 
-	ident, err := h.LookupHandle(context.Background(), syntax.Handle("alice.org.example.com"))
+	ident, err := h.LookupHandle(context.Background(), syntax.Handle("alice-org.example.com"))
 	require.NoError(t, err)
 
 	ident2, err := h.LookupDID(context.Background(), ident.DID)

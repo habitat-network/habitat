@@ -85,7 +85,7 @@ type OAuthServer struct {
 
 	// issuer origin (https URL, no path) the discovery metadata is built from.
 	issuer string
-	// groups serves Atmosphere Groups; nil when a server has none.
+	// groups serves Atmosphere Groups.
 	groups Groups
 	// groupCreator creates groups for prompt=create; nil turns it off.
 	groupCreator GroupCreator
@@ -486,28 +486,31 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 			http.StatusBadRequest, "login type no longer matches the authorization request",
 		)
 	}
+	// Whoever signs in does so the way they always do: the group's authorizer
+	// for a group, else the subject.
+	signingIn := did
 	if isGroupAccount {
-		loginID, _, err := o.loginRouter.Pds.Exchange(ctx, r.URL.Query(), hop.ProviderStateKey)
-		if err != nil {
-			o.metrics.callbackErr(ctx, err, "complete_login")
-			return web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
-		}
-		if loginID != hop.GroupAuthorizer.String() {
-			return web.Abortf(http.StatusUnauthorized, "PDS authenticated a different account")
-		}
+		signingIn = hop.GroupAuthorizer
+	}
+	err = o.loginRouter.Exchange(ctx, signingIn, r.URL.Query(), hop.ProviderStateKey)
+	if errors.Is(err, login.ErrWrongAccount) {
+		o.metrics.callbackErr(ctx, err, "complete_login")
+		return web.Abortf(http.StatusUnauthorized, "signed in with a different account")
+	}
+	if err != nil {
+		o.metrics.callbackErr(ctx, err, "complete_login")
+		return web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
+	}
+	if isGroupAccount {
 		proof.Authorizer = hop.GroupAuthorizer
 		if stop := o.requireGroupAuthorizer(ctx, did, proof.Authorizer); stop != nil {
 			return stop
 		}
 		return o.continueToConsent(r, hop.RequestKey, requester, proof)
 	}
-	if err := o.loginRouter.Exchange(ctx, did, r.URL.Query(), hop.ProviderStateKey); err != nil {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		return web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
-	}
 	// The user just proved who they are: remember them for the next app.
 	// Skipped for opensocial org logins above, whose subject is the org,
-	// not the person (their own nested PDS login sets it for them).
+	// not the person (their own nested login sets it for them).
 	return o.continueToConsent(r, hop.RequestKey, requester, proof).
 		WithCookie(o.loginHint.set(ctx, o.directory, did))
 }
@@ -749,10 +752,7 @@ func logError(ctx context.Context, err error) {
 	}
 }
 
-var (
-	_ authn.Method   = (*OAuthServer)(nil)
-	_ authn.Verifier = (*OAuthServer)(nil)
-)
+var _ authn.Verifier = (*OAuthServer)(nil)
 
 func (o *OAuthServer) CanHandle(r *http.Request) bool {
 	token, err := jwt.ParseSigned(tokenFromRequest(r))
@@ -762,15 +762,16 @@ func (o *OAuthServer) CanHandle(r *http.Request) bool {
 	return r.Header.Get("Habitat-Auth-Method") == "oauth"
 }
 
-// Validate validates the given token and writes an error response to w if validation fails
+// Validate validates the request's access token and writes an error response
+// to w if validation fails. It serves the OAuth server's own endpoints; XRPC
+// handlers authenticate through [OAuthServer.Authenticate].
 func (o *OAuthServer) Validate(
 	w http.ResponseWriter,
 	r *http.Request,
-	scopes ...string,
 ) (*authn.CredentialInfo, bool) {
 	ctx := r.Context()
 	token := tokenFromRequest(r)
-	credInfo, ok, err := o.ValidateRaw(ctx, token, scopes...)
+	credInfo, ok, err := o.ValidateRaw(ctx, token)
 	if err != nil || !ok {
 		// TODO: we should delegate the response to o.provider.WriteIntrospectionError(ctx, err)
 		// Unfortunately that was returning a 200 http response, so we write our own error here.
@@ -825,18 +826,16 @@ func tokenFromRequest(r *http.Request) string {
 	return tokenStr
 }
 
-// ValidateRaw validates the given token and writes an error response to w if validation fails
+// ValidateRaw validates the given token and returns what it carries.
 func (o *OAuthServer) ValidateRaw(
 	ctx context.Context,
 	token string,
-	scopes ...string,
 ) (*authn.CredentialInfo, bool, error) {
 	_, ar, err := o.provider.IntrospectToken(
 		ctx,
 		token,
 		fosite.AccessToken,
 		newSession(),
-		scopes...,
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("invalid or expired token: %w", err)
@@ -957,7 +956,7 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	if stop := o.requireGroupAuthorizer(ctx, orgDID, memberID); stop != nil {
 		return stop
 	}
-	redirectURL, state, providerStateKey, err := o.loginRouter.Pds.Authorize(ctx, memberID.String())
+	redirectURL, state, providerStateKey, err := o.loginRouter.Authorize(ctx, memberID)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to get authorize url: %w", err)
 	}
@@ -978,9 +977,6 @@ func (o *OAuthServer) requireGroupAuthorizer(
 ) *web.Response {
 	if authorizer == "" {
 		return web.Abortf(http.StatusUnauthorized, "sign in with an admin account")
-	}
-	if o.groups == nil {
-		return web.Abortf(http.StatusUnauthorized, msgNotAGroup)
 	}
 	member, err := o.groups.IsMember(ctx, group, authorizer)
 	if err != nil {

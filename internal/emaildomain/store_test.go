@@ -16,8 +16,7 @@ import (
 // member-email subtests rely on the mapping created by "domain mapping".
 func TestStore(t *testing.T) {
 	db := pear_testutil.NewPearDB(t)
-	s, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	s := emaildomain.NewStore(db)
 	org := syntax.DID("did:web:acme.example.com")
 	alice := syntax.DID("did:web:alice.example.com")
 	aliceEmail := emaildomain.Email("alice@acme.com")
@@ -75,6 +74,26 @@ func TestStore(t *testing.T) {
 
 		err = s.Provision(t.Context(), aliceEmail, org, "did:web:alice2.example.com")
 		require.ErrorIs(t, err, emaildomain.ErrEmailProvisioned)
+	})
+
+	t.Run("email without an org", func(t *testing.T) {
+		carol := syntax.DID("did:web:carol.example.com")
+		require.NoError(t, s.Provision(t.Context(), "carol@gmail.com", "", carol))
+
+		// It signs in with Google, and joins no org by doing so.
+		method, ok, err := s.GetLoginMethod(t.Context(), carol)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, emaildomain.LoginMethodGoogle, method)
+
+		_, ok, err = s.GetOrgDID(t.Context(), carol)
+		require.NoError(t, err)
+		require.False(t, ok)
+
+		gotOrg, ok, err := s.GetOrgDID(t.Context(), alice)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, org, gotOrg)
 	})
 
 	t.Run("transaction rolls back", func(t *testing.T) {

@@ -45,13 +45,13 @@ docker compose up -d
 curl http://localhost:8000/health   # -> ok
 ```
 
-On first run, the server automatically generates the four keys it needs and saves them to the persistent volume at `/data/.secrets.env`. You will see log lines like:
+On first run, the server automatically generates the five keys it needs and saves them to the persistent volume at `/data/.secrets.env`. You will see log lines like:
 
 ```
 [pear] generated HABITAT_PDS_CRED_ENCRYPT_KEY and saved to /data/.secrets.env
 ```
 
-These keys are reloaded from the volume on every restart and are never regenerated unless you delete the volume. **Back them up**: without them, stored PDS credentials cannot be decrypted, and your server's DID document changes.
+These keys are reloaded from the volume on every restart and are never regenerated unless you delete the volume. **Back them up**: without them, stored PDS and third-party credentials cannot be decrypted, and your server's DID document changes.
 
 ## Updates
 
@@ -74,16 +74,16 @@ All settings are environment variables in your `.env` file. Each corresponds to 
 | `HABITAT_PORT` | no | `8000` | Port the server listens on (and is published on the host) |
 | `HABITAT_DB` | no | `sqlite:///data/repo.db` | Database connection string: `sqlite:///path/to/file.db` or `postgres://…` (see [Postgres](#postgres)) |
 | `HABITAT_BLOB_BUCKET` | no | `file:///data/blobs` | Blob storage: `file:///dir`, `s3://bucket?region=…`, or `gs://bucket` |
-| `HABITAT_HTTPSCERTS` | no | — | Directory containing `fullchain.pem` and `privkey.pem`. Leave unset if TLS is handled by a reverse proxy (recommended) |
 | `HABITAT_GOOGLE_CLIENT_ID` / `HABITAT_GOOGLE_CLIENT_SECRET` | no | — | Enable Google Sign-In as a login method. Redirect URI: `https://<HABITAT_DOMAIN>/oauth-callback` |
 | `HABITAT_DEBUG` | no | `false` | Enable verbose request logging |
 | `PEAR_TAG` | no | the release version | Image tag to run (see [Updates](#updates)) |
 | `HABITAT_PDS_CRED_ENCRYPT_KEY` | auto-generated | — | 32-byte base64 encryption key for stored PDS credentials |
+| `HABITAT_CREDENTIAL_KEYSET` | auto-generated | — | Base64 Tink keyset that encrypts stored third-party credentials. Rotate with `go run ./cmd/keygen -rotate-keyset <current>`, which adds a key and makes it primary in one step: deploy the rotated keyset to every pear instance before relying on the new key, since an instance still on the old keyset cannot open what the new key seals. Pear re-encrypts stored values with the new key daily; keep the old key in the keyset until that has run |
 | `HABITAT_OAUTH_SERVER_SECRET` | auto-generated | — | 32-byte base64 secret for the OAuth server |
 | `HABITAT_OAUTH_CLIENT_SECRET` | auto-generated | — | 32-byte base64 secret for the OAuth client |
 | `HABITAT_SPACE_SIGNING_KEY` | auto-generated | — | Multibase-encoded P-256 private key this server signs space commits with; published in its DID document |
 
-You can override the auto-generated keys by setting them in `.env`, e.g. when migrating an existing installation. To generate them yourself, run `go run ./cmd/keygen` (secrets) or `go run ./cmd/keygen -p256` (signing key) from a checkout of this repo.
+You can override the auto-generated keys by setting them in `.env`, e.g. when migrating an existing installation. To generate them yourself, run `go run ./cmd/keygen` (secrets) `go run ./cmd/keygen -keyset` (credential keyset) or `go run ./cmd/keygen -p256` (signing key) from a checkout of this repo.
 
 The image also accepts every other `pear` flag as an environment variable; run `docker compose run --rm pear --help` to list them.
 
@@ -95,7 +95,6 @@ SQLite on the persistent volume is fine for small installations. To use Postgres
 HABITAT_DB=postgres://pear:<password>@db.example.com:5432/pear?sslmode=require
 ```
 
-- The authorization store (OpenFGA) shares the same database; no extra setup is needed.
 - Create the database with `UTF8` encoding (`CREATE DATABASE pear ENCODING 'UTF8'`) if you can. Pear always connects with `client_encoding=UTF8`, so other encodings work too, but UTF8 avoids surprises with non-ASCII data.
 - If you connect through PgBouncer or another transaction-mode pooler, add `default_query_exec_mode=simple_protocol` to the connection string.
 
@@ -105,7 +104,7 @@ With the defaults, all persistent data lives in the `pear_data` Docker volume:
 
 | Path | Contents |
 |---|---|
-| `/data/repo.db`, `/data/repo.db.fga.db` | SQLite databases (app data and authorization store) |
+| `/data/repo.db` | SQLite database (older installs also have `/data/repo.db.fga.db`, read once by `pear migrate` and unused after) |
 | `/data/blobs/` | Uploaded blobs |
 | `/data/.secrets.env` | Auto-generated keys |
 
@@ -129,7 +128,7 @@ docker run --rm -v pear_pear_data:/data -v "$(pwd)":/backup debian:bookworm-slim
 
 ## Reverse proxy
 
-Run pear behind a reverse proxy (Caddy, nginx, Traefik) that handles TLS. Point the proxy at `localhost:8000` (or your `HABITAT_PORT`) and leave `HABITAT_HTTPSCERTS` unset. The server must be reachable at `https://<HABITAT_DOMAIN>`, because PDS OAuth callbacks and DID resolution depend on it.
+Run pear behind a reverse proxy (Caddy, nginx, Traefik) that handles TLS. Point the proxy at `localhost:8000` (or your `HABITAT_PORT`). The server must be reachable at `https://<HABITAT_DOMAIN>`, because PDS OAuth callbacks and DID resolution depend on it.
 
 Example `Caddyfile`:
 
@@ -138,6 +137,8 @@ pear.example.com {
     reverse_proxy localhost:8000
 }
 ```
+
+Every organization and member pear hosts also gets an identity on a subdomain of `HABITAT_DOMAIN` (or of `HABITAT_HIVE_DOMAIN`, if you set it): `did:web:<id>.pear.example.com` for the DID document, and `<org>.pear.example.com` or `<member>-<org>.pear.example.com` for the handle. For other AT Protocol services to resolve them, point a wildcard DNS record (`*.pear.example.com`) at the same proxy and have it serve a wildcard certificate for that name. All of these are exactly one label below the domain, so a single wildcard certificate covers them.
 
 ## Building from source
 

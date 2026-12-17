@@ -30,10 +30,6 @@ services:
       # Also accepts s3://bucket?region=... or gs://bucket.
       HABITAT_BLOB_BUCKET: ${HABITAT_BLOB_BUCKET:-file:///data/blobs}
 
-      # Optional: directory containing TLS certs (fullchain.pem + privkey.pem).
-      # Leave unset if TLS is terminated upstream (e.g. by a reverse proxy like nginx).
-      HABITAT_HTTPSCERTS: ${HABITAT_HTTPSCERTS:-}
-
       # Optional: enable Google Sign-In as a login method.
       HABITAT_GOOGLE_CLIENT_ID: ${HABITAT_GOOGLE_CLIENT_ID:-}
       HABITAT_GOOGLE_CLIENT_SECRET: ${HABITAT_GOOGLE_CLIENT_SECRET:-}
@@ -41,10 +37,11 @@ services:
       # Optional: verbose request logging.
       HABITAT_DEBUG: ${HABITAT_DEBUG:-false}
 
-      # The four keys below are auto-generated on first run and saved to
+      # The five keys below are auto-generated on first run and saved to
       # /data/.secrets.env inside the volume. You can override them by setting
       # these env vars explicitly (e.g. in a .env file next to this compose file).
       HABITAT_PDS_CRED_ENCRYPT_KEY: ${HABITAT_PDS_CRED_ENCRYPT_KEY:-}
+      HABITAT_CREDENTIAL_KEYSET: ${HABITAT_CREDENTIAL_KEYSET:-}
       HABITAT_OAUTH_SERVER_SECRET: ${HABITAT_OAUTH_SERVER_SECRET:-}
       HABITAT_OAUTH_CLIENT_SECRET: ${HABITAT_OAUTH_CLIENT_SECRET:-}
       HABITAT_SPACE_SIGNING_KEY: ${HABITAT_SPACE_SIGNING_KEY:-}

@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
 )
@@ -182,12 +183,17 @@ func (s *Store) ApplyRemoteSync(
 				return err
 			}
 		}
-		return tx.Save(&spaceRemoteSync{
+		if err := tx.Save(&spaceRemoteSync{
 			SpaceRef: habitat_syntax.ToModel(space),
 			Repo:     repo,
 			Rev:      sync.Rev,
 			State:    sync.State.State(),
-		}).Error
+		}).Error; err != nil {
+			return err
+		}
+		return s.dispatch.RemoteRecordsSynced.Emit(ctx, tx, spaceevents.RemoteRecordsSynced{
+			Space: space, Repo: repo, Rev: sync.Rev,
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("apply remote sync: %w", err)

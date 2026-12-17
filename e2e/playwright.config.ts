@@ -1,10 +1,18 @@
 import { defineConfig } from "@playwright/test";
 
 // Pear is started once per run by globalSetup (see harness/global-setup.ts) and
-// every test shares it. Tests stay isolated by creating their own orgs through
-// the fixtures in harness/fixtures.ts instead of resetting the instance.
+// every test shares it. The work every test would otherwise repeat happens
+// once, in setup projects the tests depend on
+// (https://playwright.dev/docs/test-projects#dependencies):
+//
+//   accounts  signs every PDS account in to the app and saves its browser
+//             state (setup/accounts.setup.ts)
+//   org       creates the shared org as olive (setup/org.setup.ts)
+//   e2e       the tests (tests/), which reuse both: harness/state.ts
+//
+// Running a single spec still runs the setup projects first. A test that needs
+// an org of its own makes one with the `createOrg` fixture.
 export default defineConfig({
-  testDir: "./tests",
   globalSetup: "./harness/global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
@@ -19,4 +27,14 @@ export default defineConfig({
     // Optional: use a system Chromium instead of the one `playwright install` fetches.
     launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
   },
+  projects: [
+    { name: "accounts", testDir: "./setup", testMatch: "accounts.setup.ts" },
+    {
+      name: "org",
+      testDir: "./setup",
+      testMatch: "org.setup.ts",
+      dependencies: ["accounts"],
+    },
+    { name: "e2e", testDir: "./tests", dependencies: ["org"] },
+  ],
 });

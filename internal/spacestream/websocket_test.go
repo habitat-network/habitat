@@ -25,7 +25,7 @@ func setupWebSocket(
 ) (*websocket.Conn, <-chan error) {
 	t.Helper()
 	server := NewServer(log, &fakeRoles{readable: map[habitat_syntax.SpaceURI]bool{spaceA: true}},
-		NewBroadcaster())
+		spaces.NewEventLog(log))
 	result := make(chan error, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		result <- server.ServeWebSocket(w, r, sub)
@@ -95,7 +95,7 @@ func TestServeWebSocketSendsExpiry(t *testing.T) {
 }
 
 func TestServeWebSocketRequiresUpgrade(t *testing.T) {
-	server := NewServer(&fakeLog{}, &fakeRoles{}, NewBroadcaster())
+	server := NewServer(&fakeLog{}, &fakeRoles{}, spaces.NewEventLog(&fakeLog{}))
 	w := httptest.NewRecorder()
 	err := server.ServeWebSocket(w, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
 		Subscription{Reader: UserReader{DID: alice, Scope: fixed{scope.Unrestricted{}}}})

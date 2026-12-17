@@ -28,9 +28,6 @@ const (
 	// msgHandleNotFound is the opensocial handle field's error for a handle
 	// that doesn't resolve.
 	msgHandleNotFound = "We couldn't find that handle. Check it and try again."
-	// msgNotAGroup is shown when a group sign-in reaches a server that can't
-	// look up groups.
-	msgNotAGroup = "This account isn't a group, so it can't sign in here."
 )
 
 // BrowserCSRFExcept lists the browser routes whose POSTs skip the CSRF check,
@@ -176,9 +173,6 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 	requestKey, requester, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
-	}
-	if o.groups == nil {
-		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	profile, err := o.groups.About(ctx, groupOf(requester))
 	if err != nil {

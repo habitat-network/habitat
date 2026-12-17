@@ -55,19 +55,33 @@ type Caller interface {
 	// WriteRepo asks to write records to repo in space. It is the check
 	// before a write: rules that depend on the records themselves belong to
 	// the write path.
+	//
+	// A space with no row here is hosted elsewhere: this host only keeps the
+	// caller's repo in it, and the space's own host, which holds its policy,
+	// decides whether to take that repo. So no policy is asked for such a
+	// space, and the caller is checked alone. A space that exists nowhere
+	// looks the same here, and the write itself answers it.
 	WriteRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error
+	// RemoveFromRepo asks to delete records from repo in space. An account
+	// takes its own records out of a space whether or not the space still
+	// lets it write, so the space's policy is not asked: only whether the
+	// caller may act for the repo's account there.
+	RemoveFromRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error
 	// ManageSpace asks to perform op on space itself.
 	ManageSpace(ctx context.Context, space habitat_syntax.SpaceURI, op ManageOp) error
-	// HoldRole asks whether the caller holds the relationship role on space,
-	// for relationspace's own methods.
-	HoldRole(
-		ctx context.Context, space habitat_syntax.SpaceURI, role habitat_syntax.SpaceRole,
-	) error
+	// HoldAccess asks whether the caller holds a on space, as relations
+	// grant it, for relationspace's own methods.
+	HoldAccess(ctx context.Context, space habitat_syntax.SpaceURI, a habitat_syntax.Access) error
 	// GroupMember asks whether the caller acts for a current member of group.
 	GroupMember(ctx context.Context, group syntax.DID) error
 	// GroupMethod asks to call method, one of the methods a group grants its
 	// roles through rpc: permissions, for group.
 	GroupMethod(ctx context.Context, group syntax.DID, method syntax.NSID) error
+	// MintServiceAuth asks to have this host sign service auth as the
+	// caller's account, addressed to aud for the method lxm, as the service
+	// proxy and getServiceAuth do. An empty lxm asks for a token good for
+	// any method. Only an OAuth session is signed for.
+	MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error
 
 	// Subject is the account the caller acts as, whose repo it writes: the
 	// person, the group of a group session, or the service's DID. A space
@@ -113,6 +127,23 @@ func (f fixedLimit) ReadAccess(
 	_ context.Context, space habitat_syntax.SpaceURI,
 ) (scope.Read, error) {
 	return f.limit.ReadAccess(space), nil
+}
+
+// SpaceAccessChecker reports what a user holds on a space, for
+// relationspace's own methods. [access.Queries] implements it.
+type SpaceAccessChecker interface {
+	Check(
+		ctx context.Context,
+		user syntax.DID,
+		a habitat_syntax.Access,
+		space habitat_syntax.SpaceURI,
+	) (bool, error)
+}
+
+// SpaceAuthorizer decides access to a space under its policy.
+// [spacepolicy.Enforcer] implements it.
+type SpaceAuthorizer interface {
+	Authorize(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error)
 }
 
 // ManageOp is an operation on a space itself.
@@ -220,7 +251,7 @@ type Groups interface {
 // relationship roles and the groups of this host. Each [Caller] holds one.
 type Access struct {
 	policies      SpaceAuthorizer
-	roles         SpaceRoleValidator
+	spaceAccess   SpaceAccessChecker
 	groups        Groups
 	accountScopes bool
 }
@@ -239,17 +270,17 @@ func EnforceAccountScopes() utils.Opt[Access] {
 	return func(a *Access) { a.accountScopes = true }
 }
 
-// NewAccess checks callers against policies for spaces, roles for
-// relationship roles and groups for Atmosphere Groups. All three are
+// NewAccess checks callers against policies for spaces, spaceAccess for
+// what relations grant and groups for Atmosphere Groups. All three are
 // required: callers of an Access missing one are denied everything.
 func NewAccess(
 	policies SpaceAuthorizer,
-	roles SpaceRoleValidator,
+	spaceAccess SpaceAccessChecker,
 	groups Groups,
 	opts ...utils.Opt[Access],
 ) *Access {
 	access := utils.ResolveOptions(
-		Access{policies: policies, roles: roles, groups: groups}, opts,
+		Access{policies: policies, spaceAccess: spaceAccess, groups: groups}, opts,
 	)
 	return &access
 }
@@ -283,7 +314,7 @@ var errUnbound = fmt.Errorf("%w: caller is not bound to this host's access rules
 
 // ready returns a when callers can be checked against it.
 func (a *Access) ready() (*Access, error) {
-	if a == nil || a.policies == nil || a.roles == nil || a.groups == nil {
+	if a == nil || a.policies == nil || a.spaceAccess == nil || a.groups == nil {
 		return nil, errUnbound
 	}
 	return a, nil
@@ -327,6 +358,21 @@ func (a *Access) policy(
 	return nil
 }
 
+// writePolicy asks space's policy whether the account did may write there,
+// and asks nothing for a space with no row here (see [Caller.WriteRepo]). A
+// deleted space is still [ErrSpaceNotFound].
+func (a *Access) writePolicy(
+	ctx context.Context,
+	did syntax.DID,
+	space habitat_syntax.SpaceURI,
+) error {
+	err := a.policy(ctx, did, space, spacepolicy.ActionWrite)
+	if errors.Is(err, spaces.ErrSpaceNotFound) {
+		return nil
+	}
+	return err
+}
+
 // notGroupAuthority denies did acting as the authority of space when did is
 // a group: a group acts only through a session one of its members
 // authorized, never as its bare account.
@@ -353,22 +399,22 @@ func (a *Access) notGroup(ctx context.Context, did syntax.DID) error {
 	return nil
 }
 
-// holdsRole checks did's relationship role on space.
-func (a *Access) holdsRole(
+// holdsAccess checks that did holds access on space.
+func (a *Access) holdsAccess(
 	ctx context.Context,
 	did syntax.DID,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	access habitat_syntax.Access,
 ) error {
 	if did == "" {
 		return denied("caller identifies no account")
 	}
-	ok, err := a.roles.CheckUserHasSpaceRole(ctx, did, space, role)
+	ok, err := a.spaceAccess.Check(ctx, did, access, space)
 	if err != nil {
-		return notFound(fmt.Errorf("check space role: %w", err))
+		return notFound(fmt.Errorf("check space access: %w", err))
 	}
 	if !ok {
-		return denied("%s does not hold the %s role on the space", did, role)
+		return denied("%s does not hold %s on the space", did, access)
 	}
 	return nil
 }
@@ -402,4 +448,23 @@ func (a *Access) method(ctx context.Context, group, actor syntax.DID, method syn
 		return denied("the roles %s holds do not grant %s", actor, method)
 	}
 	return nil
+}
+
+// rpcTo is the rpc: operation of calling lxm at aud, the audience of a
+// service auth token: a service's DID, with or without the fragment naming
+// which of its services. An empty lxm is every method.
+func rpcTo(aud string, lxm syntax.NSID) scope.RPC {
+	method := scope.Selector(lxm)
+	if lxm == "" {
+		method = scope.Any
+	}
+	return scope.RPC{Method: method, Aud: scope.Selector(aud)}
+}
+
+// rpcName names the call [rpcTo] describes, for a denial.
+func rpcName(aud string, lxm syntax.NSID) string {
+	if lxm == "" {
+		return "any method at " + aud
+	}
+	return lxm.String() + " at " + aud
 }

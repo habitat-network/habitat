@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 	"github.com/habitat-network/habitat/internal/telemetry"
 )
@@ -129,9 +130,7 @@ func (s *Store) RemoveWriter(
 	} else if !ok {
 		return ErrSpaceNotFound
 	}
-	var prevSpaceRev, spaceRev syntax.TID
-	removed := false
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockRepo(tx, uri, repo); err != nil {
 			return err
 		}
@@ -142,23 +141,19 @@ func (s *Store) RemoveWriter(
 		} else if err != nil {
 			return fmt.Errorf("load repo: %w", err)
 		}
-		prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, uri)
+		prevSpaceRev, spaceRev, err := s.advanceSpaceRev(tx, uri)
 		if err != nil {
 			return err
 		}
-		removed = true
-		return tx.Model(&spaceRepo{}).
+		if err := tx.Model(&spaceRepo{}).
 			Scopes(habitat_syntax.InSpace(uri)).Where("repo = ?", repo).
-			Updates(map[string]any{"removed": true, "space_rev": spaceRev}).Error
+			Updates(map[string]any{"removed": true, "space_rev": spaceRev}).Error; err != nil {
+			return err
+		}
+		return s.dispatch.WriterRemoved.Emit(ctx, tx, spaceevents.WriterRemoved{
+			Space: uri, Repo: repo, SpaceRev: spaceRev, PrevSpaceRev: prevSpaceRev,
+		})
 	})
-	if err != nil {
-		return err
-	}
-	if removed {
-		// Best-effort: tell registered syncers, as a write does.
-		s.notifier.NotifyWriterRemoved(ctx, uri, repo, spaceRev, prevSpaceRev)
-	}
-	return nil
 }
 
 // listRepos lists repos written after since, in ascending space revision.
@@ -241,8 +236,6 @@ func (s *Store) RegisterRemoteWrite(
 		return ErrSpaceNotFound
 	}
 
-	var prevSpaceRev, spaceRev syntax.TID
-	stale := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockRepo(tx, uri, repo); err != nil {
 			return err
@@ -250,35 +243,28 @@ func (s *Store) RegisterRemoteWrite(
 		// Revs are TIDs, which sort lexically in time order. A notification
 		// at or behind the repo's tracked rev is late or replayed: ignore it
 		// rather than roll the repo back, per the spaces proposal.
+		report := spaceevents.RemoteWriteReported{Space: uri, Repo: repo, Rev: rev, Hash: hash}
 		var current spaceRepo
 		err := tx.Scopes(habitat_syntax.InSpace(uri)).Where("repo = ?", repo).First(&current).Error
-		if err == nil && current.Rev >= rev {
-			stale = true
-		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("load repo: %w", err)
-		} else {
-			prevSpaceRev, spaceRev, err = s.advanceSpaceRev(tx, uri)
+		} else if err != nil || current.Rev < rev {
+			report.Advanced = true
+			report.PrevSpaceRev, report.SpaceRev, err = s.advanceSpaceRev(tx, uri)
 			if err != nil {
 				return err
 			}
-			if err := saveWriter(tx, uri, repo, hash, rev, spaceRev); err != nil {
+			if err := saveWriter(tx, uri, repo, hash, rev, report.SpaceRev); err != nil {
 				return err
 			}
 		}
-		if err := s.remoteSyncs.QueueRemoteSync(ctx, tx, uri, repo); err != nil {
-			return fmt.Errorf("queue remote sync: %w", err)
-		}
-		return nil
+		// A stale report is announced too: it moves nothing, but whoever
+		// fetches the writer's records tries again on it.
+		return s.dispatch.RemoteWriteReported.Emit(ctx, tx, report)
 	})
 	if err != nil {
 		return fmt.Errorf("register remote write: %w", err)
 	}
-	if stale {
-		return nil
-	}
-
-	// Best-effort: forward to registered syncers, same as a local write.
-	s.notifier.NotifyWrite(ctx, uri, repo, rev, hash, spaceRev, prevSpaceRev)
 	return nil
 }
 
@@ -327,8 +313,13 @@ func (s *Store) ImportWriters(
 			); err != nil {
 				return fmt.Errorf("save writer %s: %w", w.DID, err)
 			}
-			if err := s.remoteSyncs.QueueRemoteSync(ctx, tx, uri, w.DID); err != nil {
-				return fmt.Errorf("queue remote sync %s: %w", w.DID, err)
+			// Not an advance: the archive carries the writer at the revisions
+			// it already had, so syncers have nothing new to follow, but its
+			// records are still to be fetched.
+			if err := s.dispatch.RemoteWriteReported.Emit(ctx, tx, spaceevents.RemoteWriteReported{
+				Space: uri, Repo: w.DID, Rev: w.RepoRev, Hash: w.Data,
+			}); err != nil {
+				return fmt.Errorf("announce writer %s: %w", w.DID, err)
 			}
 			newest = max(newest, w.SpaceRev)
 		}
@@ -340,4 +331,20 @@ func (s *Store) ImportWriters(
 			Scopes(spaceWhere(uri)).Where("rev < ?", newest).
 			Update("rev", newest).Error
 	})
+}
+
+// ListSpaceRepos returns the DIDs of the repos in the space's writer set.
+func (s *Store) ListSpaceRepos(
+	ctx context.Context,
+	uri habitat_syntax.SpaceURI,
+) ([]syntax.DID, error) {
+	repos, err := s.ListRepos(ctx, uri)
+	if err != nil {
+		return nil, err
+	}
+	dids := make([]syntax.DID, 0, len(repos))
+	for _, r := range repos {
+		dids = append(dids, r.DID)
+	}
+	return dids, nil
 }

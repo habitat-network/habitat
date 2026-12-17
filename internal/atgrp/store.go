@@ -30,13 +30,14 @@ const (
 const adminSpacePermissions = "space:*?collection=*&manage=create&manage=update&manage=delete"
 
 // adminPermissions are the admin role's group-wide permissions: everything in
-// every group space, member management, and Habitat's own configuration
-// methods.
+// every group space, member management, and Habitat's own methods, both
+// those that configure the group and those every member may call.
 func adminPermissions() []string {
 	return []string{
 		adminSpacePermissions,
 		"include:org.atgrp.authManageMembers",
-		RPCPermission(append(append([]string{}, ConfigureMethods...), MCPConfigureMethods...)...),
+		configurePermission(),
+		memberPermission(),
 	}
 }
 
@@ -131,7 +132,11 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 			CanAssign:   []string{wildcard},
 			Permissions: adminPermissions(),
 		}},
-		{MemberRole, atgrp_api.OrgAtgrpRole{DisplayName: "Member", Default: true}},
+		{MemberRole, atgrp_api.OrgAtgrpRole{
+			DisplayName: "Member",
+			Default:     true,
+			Permissions: []string{memberPermission()},
+		}},
 	}
 	writes := make([]spaces.Write, 0, len(builtins)+1)
 	for _, builtin := range builtins {
@@ -516,6 +521,25 @@ func (s *Store) hasRecoveryMember(
 		}
 	}
 	return false, nil
+}
+
+// Members returns everyone group holds a membership record for, confirmed
+// or not, in no particular order.
+func (s *Store) Members(ctx context.Context, group syntax.DID) ([]syntax.DID, error) {
+	collection := syntax.NSID(MembershipCollection)
+	records, err := s.spaces.ListRecords(ctx, MembersSpace(group), group, &collection)
+	if err != nil {
+		return nil, fmt.Errorf("list memberships: %w", err)
+	}
+	members := make([]syntax.DID, 0, len(records))
+	for _, record := range records {
+		member, err := syntax.ParseDID(record.Rkey.String())
+		if err != nil || member == group {
+			continue
+		}
+		members = append(members, member)
+	}
+	return members, nil
 }
 
 // MemberSpaces returns the members space of every group member belongs to:

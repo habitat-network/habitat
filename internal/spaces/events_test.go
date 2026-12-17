@@ -2,13 +2,18 @@ package spaces_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/jobs"
+	"github.com/habitat-network/habitat/internal/jobs/jobstest"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -22,7 +27,7 @@ var (
 // listAll sequences and returns every event in the log matching filter.
 func listAll(t *testing.T, s *spaces.Store, filter spaces.EventFilter) []spaces.Event {
 	t.Helper()
-	_, err := s.SequenceEvents(t.Context())
+	_, err := s.SequencePending(t.Context())
 	require.NoError(t, err)
 	events, err := s.ListEvents(t.Context(), filter, 0, 1000)
 	require.NoError(t, err)
@@ -72,7 +77,8 @@ func TestEventsLogFollowsWrites(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	head, err := s.SequenceEvents(ctx)
+	run, err := s.SequencePending(ctx)
+	head := run.Head
 	require.NoError(t, err)
 	require.Zero(t, head, "an empty log has head 0")
 
@@ -84,12 +90,13 @@ func TestEventsLogFollowsWrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, events)
 
-	head, err = s.SequenceEvents(ctx)
+	run, err = s.SequencePending(ctx)
+	head = run.Head
 	require.NoError(t, err)
 	require.EqualValues(t, 2, head)
-	again, err := s.SequenceEvents(ctx)
+	again, err := s.SequencePending(ctx)
 	require.NoError(t, err)
-	require.Equal(t, head, again, "sequencing with nothing pending leaves the head")
+	require.Equal(t, head, again.Head, "sequencing with nothing pending leaves the head")
 
 	events, err = s.ListEvents(ctx, spaces.EventFilter{}, 0, 100)
 	require.NoError(t, err)
@@ -169,10 +176,11 @@ func TestEventsSpaceDeleted(t *testing.T) {
 	)
 	require.NoError(t, err)
 	putNote(t, s, space, alice, noteCollection, "a", "one")
-	_, err = s.SequenceEvents(ctx)
+	_, err = s.SequencePending(ctx)
 	require.NoError(t, err)
 
-	head, err := s.SequenceEvents(ctx)
+	run, err := s.SequencePending(ctx)
+	head := run.Head
 	require.NoError(t, err)
 
 	// The deletion supersedes the events of the space's records.
@@ -464,4 +472,128 @@ func TestEventsRecreateAfterDelete(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Ops, 3)
 	require.False(t, page.Ops[2].Prev.Defined(), "the delete left no version to replace")
+}
+
+// woken reports whether wait, taken from the store's EventLog before a
+// change, has been closed by it.
+func woken(wait <-chan struct{}) bool {
+	select {
+	case <-wait:
+		return true
+	default:
+		return false
+	}
+}
+
+// newListeningStore returns a store whose event log sequences on the store's
+// own events, as pear runs it, with the queue those are dispatched on. The
+// queue is running.
+func newListeningStore(t *testing.T) (*spaces.Store, *gorm.DB, *jobs.Queue) {
+	t.Helper()
+	db := db_testutil.NewDB(t, spaces.Models())
+	require.NoError(t, jobs.Migrate(t.Context(), db))
+	q, err := jobs.New(db, jobs.WithPollInterval(100*time.Millisecond))
+	require.NoError(t, err)
+	events := spaceevents.New(q)
+	s := spaces_testutil.NewTestStore(t,
+		spaces_testutil.WithDB(db), spaces_testutil.WithEvents(events))
+	s.Events().Listen(events)
+	jobstest.Run(t, q)
+	return s, db, q
+}
+
+// sequencedEvents lists the events in the log without sequencing it first.
+func sequencedEvents(t *testing.T, s *spaces.Store) []spaces.Event {
+	t.Helper()
+	events, err := s.ListEvents(t.Context(), spaces.EventFilter{}, 0, 1000)
+	require.NoError(t, err)
+	return events
+}
+
+func TestEventLogListenerSequencesAfterCommit(t *testing.T) {
+	s, _, q := newListeningStore(t)
+	space := createSpace(t, s, "listen")
+	external := syntax.DID("did:plc:external")
+	rev := syntax.NewTIDClock(0).Next()
+
+	// Each change that adds an event is numbered, and readers woken, with
+	// nobody asking for it.
+	wait := s.Events().Wait()
+	putNote(t, s, space, alice, noteCollection, "a", "one")
+	jobstest.Drain(t, q)
+	require.True(t, woken(wait))
+	require.Len(t, sequencedEvents(t, s), 1)
+
+	require.NoError(t, s.RegisterRemoteWrite(t.Context(), space, external, rev, []byte("digest")))
+	jobstest.Drain(t, q)
+	wait = s.Events().Wait()
+	require.NoError(t, s.ApplyRemoteSync(t.Context(), space, external, spaces.RemoteSync{
+		Ops:     []spaces.RemoteOp{remoteNote(t, rev, "x", "one")},
+		Rev:     rev,
+		Rebuild: true,
+	}))
+	jobstest.Drain(t, q)
+	require.True(t, woken(wait))
+	require.Len(t, sequencedEvents(t, s), 2)
+
+	wait = s.Events().Wait()
+	require.NoError(t, s.DeleteSpace(t.Context(), space))
+	jobstest.Drain(t, q)
+	require.True(t, woken(wait))
+	require.Equal(t, []string{"deleted " + string(space)}, commitKeys(t, sequencedEvents(t, s)))
+
+	// A WithTx copy shares the log.
+	require.Same(t, s.Events(), s.WithTx(nil).Events())
+}
+
+// A write inside a transaction its caller owns, as a space's creation
+// through spacepolicy.Lifecycle is, is not looked for until that commits.
+func TestEventLogCallerOwnedTransaction(t *testing.T) {
+	s, db, q := newListeningStore(t)
+	space := createSpace(t, s, "owned")
+	jobstest.Drain(t, q)
+
+	wait := s.Events().Wait()
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	_, _, err := s.WithTx(tx).PutRecord(t.Context(), space, alice, noteCollection, "a",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "one"}))
+	require.NoError(t, err)
+	var visible int64
+	require.NoError(t, db.Table("river_job").
+		Where("state NOT IN ?", []string{"completed"}).Count(&visible).Error)
+	require.Zero(t, visible, "nothing is dispatched before the caller commits")
+	require.False(t, woken(wait))
+
+	require.NoError(t, tx.Commit().Error)
+	jobstest.Drain(t, q)
+	require.True(t, woken(wait))
+	require.Equal(t,
+		[]string{string(alice) + " " + string(noteCollection) + "/a create"},
+		commitKeys(t, sequencedEvents(t, s)))
+}
+
+func TestEventLogNoWakeWhenNothingNumbered(t *testing.T) {
+	s := spaces_testutil.NewTestStore(t)
+	space := createSpace(t, s, "quiet")
+	putNote(t, s, space, alice, noteCollection, "a", "one")
+
+	wait := s.Events().Wait()
+	head, err := s.Events().Sequence(t.Context())
+	require.NoError(t, err)
+	require.True(t, woken(wait), "numbering an event wakes readers")
+
+	wait = s.Events().Wait()
+	again, err := s.Events().Sequence(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, head, again)
+	require.False(t, woken(wait))
+}
+
+func createSpace(t *testing.T, s *spaces.Store, skey syntax.RecordKey) habitat_syntax.SpaceURI {
+	t.Helper()
+	space, err := s.CreateSpace(
+		t.Context(), orgID, groupType, skey, spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+	return space
 }

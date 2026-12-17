@@ -72,7 +72,7 @@ func TestEmailDirectoryLookupEmailMints(t *testing.T) {
 
 	ident, err := dir.LookupEmail(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("alice.acme.example.com"), ident.Handle)
+	require.Equal(t, syntax.Handle("alice-acme.example.com"), ident.Handle)
 	// Minting alone must not enroll the identity in the org.
 	require.Equal(t, 0, f.memberships(t))
 }
@@ -83,7 +83,7 @@ func TestEmailDirectoryLookupIdentifierEmail(t *testing.T) {
 
 	ident, err := dir.LookupIdentifier(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("alice.acme.example.com"), ident.Handle)
+	require.Equal(t, syntax.Handle("alice-acme.example.com"), ident.Handle)
 }
 
 func TestEmailDirectoryLookupEmailUnknownDomain(t *testing.T) {

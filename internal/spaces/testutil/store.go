@@ -15,8 +15,7 @@ import (
 	"gocloud.dev/blob/memblob"
 
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/fgastore"
-	"github.com/habitat-network/habitat/internal/notify/testutil"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -31,21 +30,13 @@ func NewTestBlobStore(t *testing.T) spaces.BlobStore {
 }
 
 type testOptions struct {
-	fga         fgastore.Store
-	db          *gorm.DB
-	notifier    spaces.Notifier
-	local       spaces.LocalIdentities
-	repoUpdates spaces.RepoUpdateQueue
-	remoteSyncs spaces.RemoteSyncQueue
+	db        *gorm.DB
+	local     spaces.LocalIdentities
+	events    *spaceevents.Dispatcher
+	listeners []func(*spaceevents.Dispatcher)
 }
 
 type Option func(*testOptions)
-
-func WithFGA(fga fgastore.Store) Option {
-	return func(o *testOptions) {
-		o.fga = fga
-	}
-}
 
 func WithDB(db *gorm.DB) Option {
 	return func(o *testOptions) {
@@ -53,9 +44,21 @@ func WithDB(db *gorm.DB) Option {
 	}
 }
 
-func WithNotifier(notifier spaces.Notifier) Option {
+// WithEvents sets the dispatcher the store announces its changes on. The
+// default is one with no job queue, which only synchronous listeners can
+// use; pass one built on a queue to run asynchronous listeners.
+func WithEvents(events *spaceevents.Dispatcher) Option {
 	return func(o *testOptions) {
-		o.notifier = notifier
+		o.events = events
+	}
+}
+
+// WithListener registers listeners on the store's dispatcher: listen is
+// called with it before the store is built. Pass the Listen method of a
+// recorder such as [RepoUpdateLog].
+func WithListener(listen func(*spaceevents.Dispatcher)) Option {
+	return func(o *testOptions) {
+		o.listeners = append(o.listeners, listen)
 	}
 }
 
@@ -66,84 +69,70 @@ func WithLocalIdentities(local spaces.LocalIdentities) Option {
 	}
 }
 
-// WithRepoUpdates sets where the store queues notifyRepoUpdate for writes to
-// spaces hosted elsewhere. The default drops them.
-func WithRepoUpdates(q spaces.RepoUpdateQueue) Option {
-	return func(o *testOptions) {
-		o.repoUpdates = q
-	}
-}
-
-// WithRemoteSyncs sets where the store queues fetches of external writers'
-// records. The default fetches nothing.
-func WithRemoteSyncs(q spaces.RemoteSyncQueue) Option {
-	return func(o *testOptions) {
-		o.remoteSyncs = q
-	}
-}
-
-// RepoUpdate is a notifyRepoUpdate a [RepoUpdateLog] was asked to queue.
+// RepoUpdate is a notifyRepoUpdate a [RepoUpdateLog] saw was due.
 type RepoUpdate struct {
 	Space habitat_syntax.SpaceURI
 	Repo  syntax.DID
 	Rev   syntax.TID
 }
 
-// RepoUpdateLog is a [spaces.RepoUpdateQueue] that records what it is asked
-// to queue, whether or not the transaction commits.
+// RepoUpdateLog records the writes to spaces hosted elsewhere, each of which
+// the space's authority is to be told of, as package repoupdate does. It
+// listens synchronously, so it records whether or not the transaction
+// commits, and a test needs no job queue.
 type RepoUpdateLog struct {
 	mu      sync.Mutex
 	updates []RepoUpdate
 }
 
-// QueueRepoUpdate implements [spaces.RepoUpdateQueue].
-func (l *RepoUpdateLog) QueueRepoUpdate(
-	_ context.Context,
-	_ *gorm.DB,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	rev syntax.TID,
-) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.updates = append(l.updates, RepoUpdate{Space: space, Repo: repo, Rev: rev})
-	return nil
+// Listen registers l on events.
+func (l *RepoUpdateLog) Listen(events *spaceevents.Dispatcher) {
+	events.RecordsWritten.Sync(
+		func(_ context.Context, _ *gorm.DB, e spaceevents.RecordsWritten) error {
+			if !e.AuthorityElsewhere {
+				return nil
+			}
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.updates = append(l.updates, RepoUpdate{Space: e.Space, Repo: e.Repo, Rev: e.Rev})
+			return nil
+		})
 }
 
-// Updates returns the updates queued so far, oldest first.
+// Updates returns the updates seen so far, oldest first.
 func (l *RepoUpdateLog) Updates() []RepoUpdate {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.updates)
 }
 
-// RemoteSync is a fetch a [RemoteSyncLog] was asked to queue.
+// RemoteSync is a fetch a [RemoteSyncLog] saw was due.
 type RemoteSync struct {
 	Space habitat_syntax.SpaceURI
 	Repo  syntax.DID
 }
 
-// RemoteSyncLog is a [spaces.RemoteSyncQueue] that records what it is asked
-// to queue, whether or not the transaction commits.
+// RemoteSyncLog records the reports of external writers' heads, each of
+// which is followed by a fetch of the writer's records, as package
+// remotesync does. It listens synchronously, so it records whether or not
+// the transaction commits, and a test needs no job queue.
 type RemoteSyncLog struct {
 	mu    sync.Mutex
 	syncs []RemoteSync
 }
 
-// QueueRemoteSync implements [spaces.RemoteSyncQueue].
-func (l *RemoteSyncLog) QueueRemoteSync(
-	_ context.Context,
-	_ *gorm.DB,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.syncs = append(l.syncs, RemoteSync{Space: space, Repo: repo})
-	return nil
+// Listen registers l on events.
+func (l *RemoteSyncLog) Listen(events *spaceevents.Dispatcher) {
+	events.RemoteWriteReported.Sync(
+		func(_ context.Context, _ *gorm.DB, e spaceevents.RemoteWriteReported) error {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.syncs = append(l.syncs, RemoteSync{Space: e.Space, Repo: e.Repo})
+			return nil
+		})
 }
 
-// Syncs returns the fetches queued so far, oldest first.
+// Syncs returns the fetches seen so far, oldest first.
 func (l *RemoteSyncLog) Syncs() []RemoteSync {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -167,23 +156,22 @@ func (l LocalDIDs) LookupDID(
 func NewTestStore(t *testing.T, opts ...Option) *spaces.Store {
 	t.Helper()
 
-	fga, err := fgastore.NewMemory(t.Context())
-	require.NoError(t, err)
-
 	options := &testOptions{
-		fga:      fga,
-		db:       db_testutil.NewDB(t, spaces.Models()),
-		notifier: &testutil.TestNotifier{},
-		local:    LocalDIDs{},
+		db:    db_testutil.NewDB(t, spaces.Models()),
+		local: LocalDIDs{},
 	}
 
 	for _, o := range opts {
 		o(options)
 	}
+	if options.events == nil {
+		options.events = spaceevents.New(nil)
+	}
+	for _, listen := range options.listeners {
+		listen(options.events)
+	}
 
-	return spaces.NewStore(options.db, options.notifier, options.local, options.repoUpdates,
-		options.remoteSyncs,
-	)
+	return spaces.NewStore(options.db, options.local, options.events)
 }
 
 // MustMarshalRecord validates and encodes value the way a real PutRecord

@@ -94,10 +94,29 @@ func (c Service) WriteRepo(
 	if c.DID == "" || repo != c.DID {
 		return denied("a service writes only its own repo")
 	}
-	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
+	// A group writes only through a session one of its members authorized,
+	// in its own spaces and in anyone else's.
+	if err := access.notGroup(ctx, c.DID); err != nil {
 		return err
 	}
-	return access.policy(ctx, c.DID, space, spacepolicy.ActionWrite)
+	return access.writePolicy(ctx, c.DID, space)
+}
+
+// RemoveFromRepo implements [Caller]. A service deletes only from its own
+// DID's repo.
+func (c Service) RemoveFromRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" || repo != c.DID {
+		return denied("a service deletes only from its own repo")
+	}
+	return access.notGroup(ctx, c.DID)
 }
 
 // ManageSpace implements [Caller]. Spaces are managed only through OAuth
@@ -109,20 +128,24 @@ func (c Service) ManageSpace(context.Context, habitat_syntax.SpaceURI, ManageOp)
 	return denied("service auth does not manage spaces")
 }
 
-// HoldRole implements [Caller].
-func (c Service) HoldRole(
+// HoldAccess implements [Caller].
+//
+// A group's DID is not refused here, unlike everywhere else. A group session
+// reaches the relationship methods through Atproto-Proxy, as the app's does
+// to share a doc, so it arrives as service auth this host signed for the
+// group, with the authorizer gone. Whether that session may have the token
+// was decided when it was signed ([GroupSession.MintServiceAuth]): the
+// receiver can no longer tell.
+func (c Service) HoldAccess(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	a habitat_syntax.Access,
 ) error {
 	access, err := c.access.ready()
 	if err != nil {
 		return err
 	}
-	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
-		return err
-	}
-	return access.holdsRole(ctx, c.DID, space, role)
+	return access.holdsAccess(ctx, c.DID, space, a)
 }
 
 // GroupMember implements [Caller].
@@ -141,4 +164,13 @@ func (c Service) GroupMethod(ctx context.Context, group syntax.DID, method synta
 		return err
 	}
 	return access.method(ctx, group, c.DID, method)
+}
+
+// MintServiceAuth implements [Caller]. Service auth is not exchanged for
+// more service auth.
+func (c Service) MintServiceAuth(context.Context, string, syntax.NSID) error {
+	if _, err := c.access.ready(); err != nil {
+		return err
+	}
+	return denied("service auth is signed only for an OAuth session")
 }

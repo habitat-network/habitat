@@ -1,18 +1,12 @@
 package authn
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"net/http"
-
-	"github.com/habitat-network/habitat/internal/httpx"
 )
 
-// rejectionKind is how the response-writing Validate methods answer a
-// rejected credential. It keeps their responses what they were before
-// verification was separated from answering.
+// rejectionKind is how a rejected credential is answered (see
+// authnhttp.WriteError).
 type rejectionKind int
 
 const (
@@ -71,38 +65,6 @@ func Reason(err error) string {
 		return ""
 	}
 	return rejected.msg
-}
-
-// writeVerifyError answers err, from verifying a credential, on w as the
-// Validate methods always have.
-func writeVerifyError(ctx context.Context, w http.ResponseWriter, err error) {
-	rejected, ok := errors.AsType[*rejection](err)
-	if !ok {
-		httpx.WriteServerError(ctx, w, err)
-		return
-	}
-	if rejected.name != "" {
-		slog.WarnContext(
-			ctx,
-			"unauthorized",
-			"name",
-			rejected.name,
-			"msg",
-			rejected.msg,
-			"err",
-			rejected.cause,
-		)
-		httpx.WriteError(ctx, w, rejected.name, rejected.msg, http.StatusUnauthorized)
-		return
-	}
-	switch rejected.kind {
-	case rejectInvalidRequest:
-		httpx.WriteInvalidRequest(ctx, w, rejected.msg, rejected.cause)
-	case rejectRevoked:
-		httpx.WriteError(ctx, w, "CredentialRevoked", rejected.msg, http.StatusUnauthorized)
-	case rejectUnauthorized:
-		httpx.WriteUnauthorized(ctx, w, rejected.msg, rejected.cause)
-	}
 }
 
 // ErrorName is the XRPC error name err's credential is refused with, when

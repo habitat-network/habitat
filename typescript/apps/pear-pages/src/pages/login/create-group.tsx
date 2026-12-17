@@ -97,7 +97,8 @@ export default function CreateGroupPage({
               id="handle"
               name="handle"
               required
-              pattern="[a-zA-Z0-9][a-zA-Z0-9\-]*"
+              pattern="[a-zA-Z0-9]+"
+              maxLength={32}
               autoFocus={!!errors.handle}
               value={form.data.handle}
               onChange={(e) => form.setData("handle", e.target.value)}
@@ -107,9 +108,9 @@ export default function CreateGroupPage({
               <FieldError errors={fieldError(errors.handle)} />
             ) : (
               <FieldDescription>
-                Letters, digits and dashes. This shows up as{" "}
+                Letters and digits. This shows up as{" "}
                 <span className="whitespace-nowrap">
-                  {form.data.handle.trim() || "my-group"}.id.habitat.network
+                  {form.data.handle.trim() || "mygroup"}.id.habitat.network
                 </span>
               </FieldDescription>
             )}

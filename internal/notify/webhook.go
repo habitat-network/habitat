@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -104,21 +104,18 @@ func postJSON(
 // expiry and nothing after, unless includeLapsed is set, which a deletion
 // notice is: it reaches lapsed registrations too.
 //
-// The jobs are inserted in the background: a write made inside a caller's
-// transaction notifies before that transaction commits, and on SQLite an
-// insert would wait on its write lock. Queueing is best-effort: a syncer that
-// misses an update sees the gap in spaceRev at its next one.
+// It runs after the change it reports is committed. A syncer that misses an
+// update sees the gap in spaceRev at its next one.
 func (d *Deliverer) notifyWebhooks(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	spaceRev syntax.TID,
 	update any,
 	includeLapsed bool,
-) {
+) error {
 	hooks, err := d.store.ListWebhooks(ctx, space)
 	if err != nil {
-		slog.ErrorContext(ctx, "notify: list webhooks", "err", err, "space", space)
-		return
+		return fmt.Errorf("notify: list webhooks of %s: %w", space, err)
 	}
 	var deliveries []DeliveryArgs
 	for _, h := range hooks {
@@ -135,8 +132,7 @@ func (d *Deliverer) notifyWebhooks(
 		}
 		raw, err := json.Marshal(payload)
 		if err != nil {
-			slog.ErrorContext(ctx, "notify: marshal notifySpaceUpdate", "err", err)
-			return
+			return fmt.Errorf("notify: marshal notifySpaceUpdate: %w", err)
 		}
 		deliveries = append(deliveries, DeliveryArgs{
 			Space:        space,
@@ -146,33 +142,21 @@ func (d *Deliverer) notifyWebhooks(
 			ExpiryNotice: expiryNotice,
 		})
 	}
-	if len(deliveries) == 0 {
-		return
-	}
-	// Queueing outlives the originating request, so drop ctx's cancellation
-	// while keeping its trace context.
-	ctx = context.WithoutCancel(ctx)
-	d.queueing.Go(func() {
-		for _, args := range deliveries {
-			if _, err := d.jobs.Insert(ctx, args, nil); err != nil {
-				slog.ErrorContext(ctx, "notify: queue notifySpaceUpdate",
-					"err", err, "endpoint", args.Endpoint)
-			}
+	for _, args := range deliveries {
+		if _, err := d.jobs.Insert(ctx, args, nil); err != nil {
+			return fmt.Errorf("notify: queue notifySpaceUpdate for %s: %w", args.Endpoint, err)
 		}
-	})
+	}
+	return nil
 }
 
-// NotifyWriterRemoved tells registered endpoints a repo was removed from the
+// writerRemoved tells registered endpoints a repo was removed from the
 // space's writer set, with the revisions the removal was sequenced at.
-func (d *Deliverer) NotifyWriterRemoved(
-	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-	repo syntax.DID,
-	spaceRev syntax.TID,
-	prevSpaceRev syntax.TID,
-) {
-	d.notifyWebhooks(ctx, space, spaceRev, comatproto.ComAtprotoSpaceDefsRepoRemoved{
-		Repo: repo.String(), SpaceRev: spaceRev.String(), PrevSpaceRev: prevSpaceRev.String(),
+func (d *Deliverer) writerRemoved(ctx context.Context, e spaceevents.WriterRemoved) error {
+	return d.notifyWebhooks(ctx, e.Space, e.SpaceRev, comatproto.ComAtprotoSpaceDefsRepoRemoved{
+		Repo:         e.Repo.String(),
+		SpaceRev:     e.SpaceRev.String(),
+		PrevSpaceRev: e.PrevSpaceRev.String(),
 	}, false)
 }
 

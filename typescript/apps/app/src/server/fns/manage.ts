@@ -193,6 +193,49 @@ export const assignRoles = createServerFn({ method: "POST" })
     }),
   );
 
+// removeMember ejects a member: it deletes their membership record as the
+// group, which takes them off the roster and out of the writers of the
+// group's spaces. Every role they hold must be one the remover's roles may
+// assign (atgrp spec), and pear refuses removing the group's last admin.
+// Their own confirmation stays in their repo; without a membership it puts
+// them on no roster. To remove yourself, leave the group instead.
+export const removeMember = createServerFn({ method: "POST" })
+  .validator(orgInput({ member: Schema.String }))
+  .handler(
+    orgFn("members.remove", function* ({ did, org }, { member }) {
+      if (member === did) {
+        return yield* new BadRequest({
+          message: "To remove yourself, leave the group instead.",
+        });
+      }
+      const access = yield* requireCan(did, org, "removeMembers");
+      const current = (yield* roster(did, org)).find((m) => m.did === member);
+      if (!current) {
+        return yield* new BadRequest({ message: "They aren't in the group" });
+      }
+      yield* requireAssignable(access, current.roles);
+      const group = yield* groupRepo(org);
+      yield* group
+        .delete(atgrpLex.atgrp.membership.main, {
+          space: atgrp.membersSpace(org),
+          rkey: member,
+        })
+        .pipe(
+          Effect.mapError((e) =>
+            e._tag === "HabitatError" &&
+            e.status === 400 &&
+            e.detail?.includes("last group administrator")
+              ? new BadRequest({
+                  message:
+                    "They're the group's last admin. Make someone else an admin first.",
+                })
+              : e,
+          ),
+        );
+      yield* Effect.logInfo("removed member", { org, member });
+    }),
+  );
+
 // --- Roles & access ---------------------------------------------------------
 
 export interface RolesPayload {

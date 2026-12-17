@@ -114,13 +114,37 @@ func (c Account) WriteRepo(
 	if c.DID == "" || repo != c.DID {
 		return denied("an account writes only its own repo")
 	}
-	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
+	// A group writes only through a session one of its members authorized,
+	// in its own spaces and in anyone else's.
+	if err := access.notGroup(ctx, c.DID); err != nil {
 		return err
 	}
-	if err := access.policy(ctx, c.DID, space, spacepolicy.ActionWrite); err != nil {
+	if err := access.writePolicy(ctx, c.DID, space); err != nil {
 		return err
 	}
 	return c.scoped(access, c.Scopes.WritesIn(space), "writing in the space")
+}
+
+// RemoveFromRepo implements [Caller]. An account deletes only from its own
+// repo.
+func (c Account) RemoveFromRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" || repo != c.DID {
+		return denied("an account deletes only from its own repo")
+	}
+	// A group writes only through a session one of its members authorized,
+	// in its own spaces and in anyone else's.
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.WritesIn(space), "deleting from the space")
 }
 
 // ManageSpace implements [Caller]. An account creates spaces only under its
@@ -158,12 +182,12 @@ func (c Account) ManageSpace(
 	return c.scoped(access, rule.allowedBy(c.Scopes, space), op.String()+" on the space")
 }
 
-// HoldRole implements [Caller]. Relationship roles have no scope vocabulary,
-// so the token's scopes are not consulted.
-func (c Account) HoldRole(
+// HoldAccess implements [Caller]. Relations are not scoped by the token, so
+// its scopes are not consulted.
+func (c Account) HoldAccess(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	a habitat_syntax.Access,
 ) error {
 	access, err := c.access.ready()
 	if err != nil {
@@ -172,7 +196,7 @@ func (c Account) HoldRole(
 	if err := access.notGroupAuthority(ctx, c.DID, space); err != nil {
 		return err
 	}
-	return access.holdsRole(ctx, c.DID, space, role)
+	return access.holdsAccess(ctx, c.DID, space, a)
 }
 
 // GroupMember implements [Caller].
@@ -198,4 +222,21 @@ func (c Account) GroupMethod(ctx context.Context, group syntax.DID, method synta
 		c.Scopes.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}),
 		"calling "+method.String(),
 	)
+}
+
+// MintServiceAuth implements [Caller]. An account is signed for in its own
+// name. A group's account is not: service auth as a group is signed only for
+// a session one of its members authorized.
+func (c Account) MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.DID == "" {
+		return denied("caller identifies no account")
+	}
+	if err := access.notGroup(ctx, c.DID); err != nil {
+		return err
+	}
+	return c.scoped(access, c.Scopes.Allows(rpcTo(aud, lxm)), "calling "+rpcName(aud, lxm))
 }

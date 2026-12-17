@@ -64,25 +64,85 @@ const config: Config = {
       {
         // Pages moved in the docs reorganization. Each old path, and its old
         // `.mdx` form, redirects to the page's new home.
-        redirects: Object.entries({
-          "/docs/space-proxy/getting-started": "/docs/quickstart",
-          "/docs/rebac": "/docs/concepts/permissions",
-          "/docs/rebac/getting-started": "/docs/concepts/permissions",
-          "/docs/rebac/records": "/docs/concepts/permissions",
-          "/docs/rebac/endpoints": "/docs/concepts/permissions",
-          "/docs/rebac/compatibility": "/docs/concepts/permissions",
-          "/docs/opensocial/intro": "/docs/concepts/groups-and-roles",
-          "/docs/building/intro": "/docs/concepts",
-          "/docs/building/auth": "/docs/concepts/identity",
-          "/docs/building/data": "/docs/concepts/data-model",
-          "/docs/building/sync": "/docs/concepts/sync",
-          "/docs/building/permissions": "/docs/concepts/permissions",
-          "/docs/building/agents": "/docs/coding-agents",
-          "/docs/guides/developers": "/docs/build/collaborative-apps",
-          "/docs/guides/organizations": "/docs/build/internal-tools",
-          "/docs/guides/communities": "/docs/communities",
-          "/docs/guides/self-hosting": "/docs/self-hosting",
-        }).map(([from, to]) => ({ from: [from, `${from}.mdx`], to })),
+        redirects: [
+          ...Object.entries({
+            "/docs": "/docs/api",
+            "/docs/start": "/docs/api",
+            "/docs/getting-started": "/docs/quickstart",
+            "/docs/space-proxy": "/docs/architecture",
+            "/docs/space-proxy/overview": "/docs/architecture",
+            "/docs/space-proxy/endpoints": "/docs/api",
+            "/docs/arch/overview": "/docs/architecture",
+            "/docs/arch/ods": "/docs/architecture",
+            "/docs/arch/repositories": "/docs/architecture",
+            "/docs/building/forwarding": "/docs/architecture",
+            "/docs/building/orgs": "/docs/concepts/groups-and-roles",
+            "/docs/building/pear": "/docs/concepts/permissions",
+            "/docs/specs/pear": "/docs/concepts/permissions",
+            "/docs/specs/cliques": "/docs/concepts/groups-and-roles",
+            "/docs/space-proxy/getting-started": "/docs/quickstart",
+            "/docs/rebac": "/docs/concepts/permissions",
+            "/docs/rebac/getting-started": "/docs/concepts/permissions",
+            "/docs/rebac/records": "/docs/concepts/permissions",
+            "/docs/rebac/endpoints": "/docs/concepts/permissions",
+            "/docs/rebac/compatibility": "/docs/concepts/permissions",
+            "/docs/opensocial/intro": "/docs/concepts/groups-and-roles",
+            "/docs/building/intro": "/docs/concepts",
+            "/docs/building/auth": "/docs/concepts/identity",
+            "/docs/building/data": "/docs/concepts/data-model",
+            "/docs/building/sync": "/docs/concepts/sync",
+            "/docs/building/permissions": "/docs/concepts/permissions",
+            "/docs/building/agents": "/docs/coding-agents",
+            "/docs/guides/developers": "/docs/build/collaborative-apps",
+            "/docs/guides/organizations": "/docs/build/internal-tools",
+            "/docs/guides/communities": "/docs/communities",
+            "/docs/guides/self-hosting": "/docs/self-hosting",
+          }).map(([from, to]) => ({ from: [from, `${from}.mdx`], to })),
+          // API reference pages for endpoints that were renamed. Endpoints
+          // that were removed outright are left to 404.
+          ...Object.entries({
+            "com-atproto-memberspace-put-member":
+              "com-atproto-memberspace-put-members",
+            "com-atproto-memberspace-remove-member":
+              "com-atproto-memberspace-remove-members",
+            ...Object.fromEntries(
+              [
+                "apply-writes",
+                "create-space",
+                "delete-record",
+                "delete-space",
+                "get-blob",
+                "get-delegation-token",
+                "get-latest-commit",
+                "get-record",
+                "get-repo",
+                "list-records",
+                "list-repo-ops",
+                "list-spaces",
+                "put-record",
+              ].map((op) => [
+                `network-habitat-space-${op}`,
+                `com-atproto-space-${op}`,
+              ]),
+            ),
+            ...Object.fromEntries(
+              [
+                "create-record",
+                "delete-record",
+                "get-blob",
+                "get-record",
+                "list-records",
+                "put-record",
+              ].map((op) => [
+                `network-habitat-repo-${op}`,
+                `com-atproto-space-${op}`,
+              ]),
+            ),
+          }).map(([from, to]) => ({
+            from: `/docs/api/${from}`,
+            to: `/docs/api/${to}`,
+          })),
+        ],
         // Slugs used to carry a `.mdx` extension into the public URL. Anything
         // already linking to the old form — the blog, Discord, a crawler's
         // index — must keep working. Derived from the built routes rather than

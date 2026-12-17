@@ -66,8 +66,7 @@ func newEmailOrg(t *testing.T) (*emaildomain.Store, *atgrp.Store, syntax.DID) {
 		},
 	)
 	require.NoError(t, err)
-	emailStore, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	emailStore := emaildomain.NewStore(db)
 	require.NoError(t, emailStore.CreateDomainMapping(
 		t.Context(), "acme.com", orgDID, emaildomain.LoginMethodGoogle,
 	))
@@ -184,17 +183,45 @@ func TestLoginRouterEmailDomainWithoutGroups(t *testing.T) {
 	require.NoError(t, router.Exchange(t.Context(), alice, url.Values{}, ""))
 }
 
+// A personal email's identity belongs to no org: it signs in with Google and
+// is admitted nowhere.
+func TestLoginRouterPersonalEmail(t *testing.T) {
+	emailStore, groups, orgDID := newEmailOrg(t)
+	alice := syntax.DID("did:web:alice.example.com")
+	require.NoError(t, emailStore.Provision(t.Context(), "alice@gmail.com", "", alice))
+
+	google := &stubProvider{loginID: "alice@gmail.com"}
+	router := &login.Router{
+		Pds: &stubProvider{}, Google: google, EmailStore: emailStore, Groups: groups,
+	}
+
+	_, _, _, err := router.Authorize(t.Context(), alice)
+	require.NoError(t, err)
+	require.Equal(t, "alice@gmail.com", google.loginHint)
+	require.NoError(t, router.Exchange(t.Context(), alice, url.Values{}, ""))
+	require.Equal(t, 1, google.exchanges)
+
+	member, err := groups.IsMember(t.Context(), orgDID, alice)
+	require.NoError(t, err)
+	require.False(t, member)
+
+	// Only the owner of the email may sign in as it.
+	google.loginID = "mallory@gmail.com"
+	require.ErrorContains(
+		t, router.Exchange(t.Context(), alice, url.Values{}, ""), "login id mismatch",
+	)
+}
+
 func TestLoginRouterEmailStoreError(t *testing.T) {
 	// A database without the email tables makes GetLoginMethod fail.
-	brokenStore, err := emaildomain.NewStore(db_testutil.NewDB(t))
-	require.NoError(t, err)
+	brokenStore := emaildomain.NewStore(db_testutil.NewDB(t))
 
 	router := &login.Router{
 		Pds:        &stubProvider{},
 		Google:     &stubProvider{},
 		EmailStore: brokenStore,
 	}
-	_, _, _, err = router.Authorize(t.Context(), syntax.DID("did:web:alice.example.com"))
+	_, _, _, err := router.Authorize(t.Context(), syntax.DID("did:web:alice.example.com"))
 	require.ErrorContains(t, err, "get email login method")
 	err = router.Exchange(t.Context(), syntax.DID("did:web:alice.example.com"), url.Values{}, "")
 	require.ErrorContains(t, err, "get email login method")
@@ -225,6 +252,13 @@ func TestLoginRouterPDSFallback(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, unknown.String(), pds.loginHint)
 		require.NoError(t, router.Exchange(t.Context(), unknown, url.Values{}, key))
+	})
+
+	t.Run("the PDS signing in someone else is refused", func(t *testing.T) {
+		pds := &stubProvider{loginID: "did:web:mallory.example.com"}
+		router := &login.Router{Pds: pds}
+		err := router.Exchange(t.Context(), unknown, url.Values{}, "")
+		require.ErrorIs(t, err, login.ErrWrongAccount)
 	})
 
 	t.Run("pds exchange failure is wrapped", func(t *testing.T) {

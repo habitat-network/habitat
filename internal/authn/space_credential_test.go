@@ -83,10 +83,10 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 			},
 		}).SignedString(hostKey)
 		require.NoError(t, err)
-		credInfo, ok := authn.NewSpaceCredentialAuthMethod(dir, newRevocations(t)).
-			Validate(httptest.NewRecorder(), newAuthenticatedRequest(token))
-		require.False(t, ok)
-		require.Nil(t, credInfo)
+		caller, err := authn.NewSpaceCredentialAuthMethod(dir, newRevocations(t)).
+			Authenticate(newAuthenticatedRequest(token))
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
+		require.Nil(t, caller)
 	})
 
 	t.Run("atproto", func(t *testing.T) {
@@ -99,19 +99,18 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 		require.NoError(t, err)
 		r := presentCredential(t, "/", token, key, "did:web:pear.com")
 		require.True(t, method.CanHandle(r))
-		credInfo, ok := method.Validate(httptest.NewRecorder(), r)
+		caller, err := method.Authenticate(r)
+		require.NoError(t, err)
+		credential, ok := caller.(authn.SpaceCredential)
 		require.True(t, ok)
-		require.Equal(t, credInfo.Space.String(), "at:space/did:web:pear.com/com.test.space/abc")
-		require.Empty(t, credInfo.Subject)
-		require.Equal(t, authn.ValidatorMethodSpaceCredential, credInfo.Method)
+		require.Equal(t, "at:space/did:web:pear.com/com.test.space/abc", credential.Space.String())
+		_, identified := caller.Subject()
+		require.False(t, identified)
 	})
 
 	t.Run("no token", func(t *testing.T) {
-		_, ok := method.Validate(
-			httptest.NewRecorder(),
-			httptest.NewRequest("GET", "/", http.NoBody),
-		)
-		require.False(t, ok)
+		_, err := method.Authenticate(httptest.NewRequest("GET", "/", http.NoBody))
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
 	})
 
 	t.Run("invalid signature", func(t *testing.T) {
@@ -122,9 +121,9 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 		)
 		r := newAuthenticatedRequest(token)
 		require.True(t, method.CanHandle(r))
-		credInfo, ok := method.Validate(httptest.NewRecorder(), r)
-		require.False(t, ok)
-		require.Nil(t, credInfo)
+		caller, err := method.Authenticate(r)
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
+		require.Nil(t, caller)
 	})
 
 	t.Run("issuer mismatch", func(t *testing.T) {
@@ -143,9 +142,9 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 		}).SignedString(hostKey)
 		r := newAuthenticatedRequest(token)
 		require.True(t, method.CanHandle(r))
-		credInfo, ok := method.Validate(httptest.NewRecorder(), r)
-		require.False(t, ok)
-		require.Nil(t, credInfo)
+		caller, err := method.Authenticate(r)
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
+		require.Nil(t, caller)
 	})
 
 	const space = "at:space/did:web:pear.com/com.test.space/abc"
@@ -185,10 +184,8 @@ func TestSpaceCredentialAuthMethod(t *testing.T) {
 			},
 		}).SignedString(hostKey)
 		require.NoError(t, err)
-		_, ok := method.Validate(
-			httptest.NewRecorder(), presentCredential(t, "/", token, key, "did:web:pear.com"),
-		)
-		require.True(t, ok)
+		_, err = method.Authenticate(presentCredential(t, "/", token, key, "did:web:pear.com"))
+		require.NoError(t, err)
 	})
 }
 
@@ -222,55 +219,48 @@ func TestSpaceCredentialAuthMethod_KeyBinding(t *testing.T) {
 	t.Run("signed by bound key", func(t *testing.T) {
 		r := signed(syncerKey, "did:web:pear.com")
 		require.True(t, method.CanHandle(r))
-		info, ok := method.Validate(httptest.NewRecorder(), r)
+		caller, err := method.Authenticate(r)
+		require.NoError(t, err)
+		credential, ok := caller.(authn.SpaceCredential)
 		require.True(t, ok)
-		require.Equal(t, space, info.Space)
-		require.Equal(t, "did:web:pear.com", info.Audience)
+		require.Equal(t, space, credential.Space)
+		require.Equal(t, "did:web:pear.com", credential.Audience)
 	})
 
 	t.Run("unsigned bound credential rejected", func(t *testing.T) {
-		_, ok := method.Validate(httptest.NewRecorder(), newAuthenticatedRequest(bound))
-		require.False(t, ok)
+		_, err := method.Authenticate(newAuthenticatedRequest(bound))
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
 	})
 
 	t.Run("unbound credential rejected", func(t *testing.T) {
 		unbound, err := utils.SpaceCredential(hostKey, space)
 		require.NoError(t, err)
 		r := presentCredential(t, "/", unbound, syncerKey, "did:web:pear.com")
-		_, ok := method.Validate(httptest.NewRecorder(), r)
-		require.False(t, ok)
+		_, err = method.Authenticate(r)
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
 	})
 
 	t.Run("audience is the repo for repo methods", func(t *testing.T) {
 		const target = "/xrpc/com.atproto.space.getRepo?repo=did:plc:alice"
-		info, ok := method.Validate(
-			httptest.NewRecorder(),
+		caller, err := method.Authenticate(
 			presentCredential(t, target, bound, syncerKey, "did:plc:alice"),
 		)
-		require.True(t, ok)
-		require.Equal(t, "did:plc:alice", info.Audience)
+		require.NoError(t, err)
+		require.Equal(t, "did:plc:alice", caller.(authn.SpaceCredential).Audience)
 	})
 
 	t.Run("signed for another audience rejected", func(t *testing.T) {
 		const target = "/xrpc/com.atproto.space.getRepo?repo=did:plc:alice"
 		for _, audience := range []string{"did:web:pear.com", "did:plc:bob"} {
-			w := httptest.NewRecorder()
-			_, ok := method.Validate(w, presentCredential(t, target, bound, syncerKey, audience))
-			require.False(t, ok, audience)
-			require.Equal(t, http.StatusUnauthorized, w.Code, audience)
+			_, err := method.Authenticate(presentCredential(t, target, bound, syncerKey, audience))
+			require.ErrorIs(t, err, authn.ErrInvalidCredential, audience)
+			require.NotErrorIs(t, err, authn.ErrMalformedCredential, audience)
 		}
 		// A host method addresses the space authority.
-		_, ok := method.Validate(
-			httptest.NewRecorder(),
-			presentCredential(
-				t,
-				"/xrpc/com.atproto.space.listRepos",
-				bound,
-				syncerKey,
-				"did:plc:alice",
-			),
-		)
-		require.False(t, ok)
+		_, err := method.Authenticate(presentCredential(
+			t, "/xrpc/com.atproto.space.listRepos", bound, syncerKey, "did:plc:alice",
+		))
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
 	})
 
 	t.Run("revoked credential rejected", func(t *testing.T) {
@@ -281,11 +271,8 @@ func TestSpaceCredentialAuthMethod_KeyBinding(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, revocations.Revoke(t.Context(), space, []string{claims["jti"].(string)}))
 
-		w := httptest.NewRecorder()
-		_, ok := method.Validate(w, signed(syncerKey, "did:web:pear.com"))
-		require.False(t, ok)
-		require.Equal(t, http.StatusUnauthorized, w.Code)
-		require.Contains(t, w.Body.String(), "CredentialRevoked")
+		_, err = method.Authenticate(signed(syncerKey, "did:web:pear.com"))
+		require.ErrorIs(t, err, authn.ErrCredentialRevoked)
 
 		// Revocation is per space: the same jti elsewhere is unaffected.
 		other, err := revocations.IsRevoked(
@@ -298,7 +285,7 @@ func TestSpaceCredentialAuthMethod_KeyBinding(t *testing.T) {
 	t.Run("signed by other key rejected", func(t *testing.T) {
 		other, err := atcrypto.GeneratePrivateKeyP256()
 		require.NoError(t, err)
-		_, ok := method.Validate(httptest.NewRecorder(), signed(other, "did:web:pear.com"))
-		require.False(t, ok)
+		_, err = method.Authenticate(signed(other, "did:web:pear.com"))
+		require.ErrorIs(t, err, authn.ErrInvalidCredential)
 	})
 }

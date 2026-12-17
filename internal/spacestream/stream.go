@@ -12,8 +12,9 @@
 //     versions are not kept.
 //   - Streams are pull-based, as in Jetstream: each reads the log from its
 //     own cursor, so a slow reader just falls behind and there is no
-//     per-stream buffer. A stream at the head waits on a [Broadcaster] wake
-//     from the store, or a poll tick for writes made by other pear instances.
+//     per-stream buffer. A stream at the head waits on a [spaces.EventLog]
+//     wake, which comes when events are numbered, by this pear instance or
+//     another. Streams neither poll the log nor number its events.
 //   - Unlike public data, every event is authorized for its subscriber as it
 //     is delivered. A user (OAuth or service auth) receives events from the
 //     spaces they currently hold the reader role on, rechecked page by page, so
@@ -51,7 +52,6 @@ import (
 
 // Source is the part of [spaces.Store] streams read the event log from.
 type Source interface {
-	SequenceEvents(ctx context.Context) (spaces.EventSeq, error)
 	ListEvents(
 		ctx context.Context,
 		filter spaces.EventFilter,
@@ -120,22 +120,15 @@ var ErrCredentialMismatch = errors.New("spaces filter excludes the credential's 
 // errExpired is the cause of a stream's context ending at ExpiresAt.
 var errExpired = errors.New("credential expired")
 
-const (
-	// DefaultPageSize is how many events a stream reads from the log at once.
-	DefaultPageSize = 100
-	// DefaultPollInterval is how often a stream at the head rereads the log
-	// without a wake, for writes made by another pear instance.
-	DefaultPollInterval = 2 * time.Second
-)
+// DefaultPageSize is how many events a stream reads from the log at once.
+const DefaultPageSize = 100
 
 // Server runs subscribe streams over the event log.
 type Server struct {
-	source       Source
-	sequencer    *sequencer
-	roles        Authorizer
-	broadcaster  *Broadcaster
-	pageSize     int
-	pollInterval time.Duration
+	source   Source
+	roles    Authorizer
+	events   *spaces.EventLog
+	pageSize int
 }
 
 // Option configures a [Server].
@@ -146,27 +139,21 @@ func WithPageSize(n int) Option {
 	return func(s *Server) { s.pageSize = n }
 }
 
-// WithPollInterval sets how often a stream at the head rereads the log
-// without a wake.
-func WithPollInterval(d time.Duration) Option {
-	return func(s *Server) { s.pollInterval = d }
-}
-
-// NewServer returns a Server reading source, authorizing users against roles,
-// and woken by broadcaster, which must be notified of the store's writes.
+// NewServer returns a Server reading source, authorizing users against roles.
+// events is the log's [spaces.EventLog], the store's Events: it wakes streams
+// at the head when events are numbered, and tells a new stream where the
+// head is.
 func NewServer(
 	source Source,
 	roles Authorizer,
-	broadcaster *Broadcaster,
+	events *spaces.EventLog,
 	opts ...Option,
 ) *Server {
 	s := &Server{
-		source:       source,
-		sequencer:    &sequencer{source: source},
-		roles:        roles,
-		broadcaster:  broadcaster,
-		pageSize:     DefaultPageSize,
-		pollInterval: DefaultPollInterval,
+		source:   source,
+		roles:    roles,
+		events:   events,
+		pageSize: DefaultPageSize,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -213,7 +200,8 @@ func (s *Server) Run(ctx context.Context, conn Conn, sub Subscription) error {
 }
 
 func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
-	head, err := s.sequencer.sequence(ctx)
+	// The one time a stream numbers events: for the head it starts at.
+	head, err := s.events.Sequence(ctx)
 	if err != nil {
 		return fmt.Errorf("sequence events: %w", err)
 	}
@@ -239,17 +227,10 @@ func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
 		}
 	}
 
-	poll := time.NewTicker(s.pollInterval)
-	defer poll.Stop()
 	for {
-		// Taken before reading, so a write during the read still wakes us.
-		wake := s.broadcaster.Wait()
-		// Called for its side effect: it numbers events written since the
-		// last run, which ListEvents only returns once numbered. Streams
-		// woken by the same write share one run.
-		if _, err := s.sequencer.sequence(ctx); err != nil {
-			return fmt.Errorf("sequence events: %w", err)
-		}
+		// Taken before reading, so events numbered during the read still
+		// wake us.
+		wake := s.events.Wait()
 		// Scan to the end of the log as it is now, then wait for more.
 		next, _, err = s.scan(ctx, sub, scanRange{From: next, To: math.MaxInt64},
 			func(event spaces.Event) (bool, error) {
@@ -266,7 +247,6 @@ func (s *Server) run(ctx context.Context, conn Conn, sub Subscription) error {
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case <-wake:
-		case <-poll.C:
 		}
 	}
 }

@@ -10,7 +10,7 @@ title: Set up permissions
 
 In this example we create a space for a design document, give one teammate access to it directly, and let everyone on the eng team in through their group space. By the end, the doc has an ACL that says *"Alice can write here, and anyone on eng can read it"* — and adding someone to eng later gets them in without touching the document's space.
 
-Every call goes to `https://pear.habitat.network/xrpc/{nsid}` and carries a bearer token — a Habitat [OAuth](/docs/concepts/identity#oauth) access token for identities Habitat hosts, or a service auth token from the user's PDS. The examples below use `$TOKEN` for whichever you have.
+Every call goes to `https://pear.habitat.network/xrpc/{nsid}` and carries a bearer token — a Habitat [OAuth](/docs/concepts/identity#oauth) access token for identities Habitat hosts, or a service auth token from the user's PDS. The exception is `createSpace`, which only accepts an OAuth token. The examples below use `$TOKEN` for whichever you have.
 
 ## 1. Create a space
 
@@ -20,14 +20,14 @@ First, the space the document lives in. Spaces are created with `com.atproto.spa
 curl -X POST https://pear.habitat.network/xrpc/com.atproto.space.createSpace \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{ "type": "network.habitat.document", "policy": { "$type": "network.habitat.relationspace.policy" } }'
+  -d '{ "spaceType": "network.habitat.document", "policy": { "$type": "network.habitat.relationspace.policy" } }'
 ```
 
 ```json
-{ "uri": "at://did:web:pear.habitat.network/space/network.habitat.document/3lbf2kqhx7c2n" }
+{ "space": "at://did:plc:creator/space/network.habitat.document/3lbf2kqhx7c2n" }
 ```
 
-The returned URI is the created under the Habitat space host (`did:web:pear.habitat.network`).
+The returned `space` is the new space's URI. Its authority is the DID of the account that created it, here `did:plc:creator`.
 
 ## 2. Add a specific user
 
@@ -38,14 +38,14 @@ curl -X POST https://pear.habitat.network/xrpc/network.habitat.relationship.setU
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-        "space": "at://did:web:pear.habitat.network/space/network.habitat.document/3lbf2kqhx7c2n",
+        "space": "at://did:plc:creator/space/network.habitat.document/3lbf2kqhx7c2n",
         "subject": "did:plc:alice",
         "relation": "writer"
       }'
 ```
 
 ```json
-{ "uri": "at://did:web:pear.habitat.network/space/network.habitat.document/3lbf2kqhx7c2n/did:web:pear.habitat.network/network.habitat.relationship.userRelation/<rkey>" }
+{ "uri": "at://did:plc:creator/space/network.habitat.document/3lbf2kqhx7c2n/did:plc:creator/network.habitat.relationship.userRelation/<rkey>" }
 ```
 
 The response URI is the [`userRelation` record](../concepts/permissions.mdx#userrelation) the grant was written as — pass it to `deleteRelation` to revoke. The call is an upsert keyed by the subject, so calling it again with `"relation": "reader"` [replaces the grant](../concepts/permissions.mdx#one-role-per-subject) rather than adding a second one.
@@ -61,8 +61,8 @@ curl -X POST https://pear.habitat.network/xrpc/network.habitat.relationship.setS
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-        "space": "at://did:web:pear.habitat.network/space/network.habitat.document/3lbf2kqhx7c2n",
-        "subject": "at://did:web:pear.habitat.network/space/network.habitat.group/eng",
+        "space": "at://did:plc:creator/space/network.habitat.document/3lbf2kqhx7c2n",
+        "subject": "at://did:plc:creator/space/network.habitat.group/eng",
         "subjectRole": "reader",
         "relation": "reader"
       }'
@@ -77,7 +77,7 @@ Two grants are in place now — Alice on the doc, and the eng team on the doc �
 ```bash
 curl -G https://pear.habitat.network/xrpc/network.habitat.relationship.resolveRelations \
   -H "Authorization: Bearer $TOKEN" \
-  --data-urlencode "space=at://did:web:pear.habitat.network/space/network.habitat.document/3lbf2kqhx7c2n" \
+  --data-urlencode "space=at://did:plc:creator/space/network.habitat.document/3lbf2kqhx7c2n" \
   --data-urlencode "relation=reader"
 ```
 
@@ -104,7 +104,7 @@ curl -G https://pear.habitat.network/xrpc/network.habitat.relationship.listRelat
 ```json
 {
   "spaces": [
-    "at://did:web:pear.habitat.network/space/network.habitat.document/3lbf2kqhx7c2n"
+    "at://did:plc:creator/space/network.habitat.document/3lbf2kqhx7c2n"
   ]
 }
 ```

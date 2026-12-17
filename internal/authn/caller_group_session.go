@@ -164,7 +164,32 @@ func (c GroupSession) WriteRepo(
 	if !held.WritesIn(space) {
 		return c.insufficient("writing in the space")
 	}
-	return access.policy(ctx, c.Group, space, spacepolicy.ActionWrite)
+	return access.writePolicy(ctx, c.Group, space)
+}
+
+// RemoveFromRepo implements [Caller]. A group session deletes only from the
+// group's repo, and only where its token and its authorizer's roles both
+// allow writing. Which records it may delete is checked with the write.
+func (c GroupSession) RemoveFromRepo(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	repo syntax.DID,
+) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" || repo != c.Group {
+		return denied("a group session deletes only from the group's repo")
+	}
+	held, err := c.permissions(ctx, access, space)
+	if err != nil {
+		return err
+	}
+	if !held.WritesIn(space) {
+		return c.insufficient("deleting from the space")
+	}
+	return nil
 }
 
 // ManageSpace implements [Caller]. A group session creates spaces only under
@@ -201,13 +226,13 @@ func (c GroupSession) ManageSpace(
 	return access.policy(ctx, c.Group, space, rule.action)
 }
 
-// HoldRole implements [Caller]. The group must hold the relationship role,
-// and the session must be allowed what the role is for: reading for a
-// reader, writing for a writer, and updating the space for the rest.
-func (c GroupSession) HoldRole(
+// HoldAccess implements [Caller]. The group must hold a, and the session must
+// be allowed what a is for: reading for read, writing for the write access,
+// and updating or deleting the space for manage:update and manage:delete.
+func (c GroupSession) HoldAccess(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	a habitat_syntax.Access,
 ) error {
 	access, err := c.access.ready()
 	if err != nil {
@@ -218,18 +243,20 @@ func (c GroupSession) HoldRole(
 		return err
 	}
 	var allowed bool
-	switch role {
-	case habitat_syntax.SpaceRoleReader:
+	switch a {
+	case habitat_syntax.AccessRead:
 		allowed = held.ReadAccess(space) == scope.ReadAll
-	case habitat_syntax.SpaceRoleWriter:
-		allowed = held.WritesIn(space)
-	default:
+	case habitat_syntax.AccessManageUpdate:
 		allowed = held.AllowsManage(space, scope.ActionUpdate)
+	case habitat_syntax.AccessManageDelete:
+		allowed = held.AllowsManage(space, scope.ActionDelete)
+	default:
+		allowed = held.WritesIn(space)
 	}
 	if !allowed {
-		return c.insufficient("acting as " + string(role) + " of the space")
+		return c.insufficient("holding " + string(a) + " on the space")
 	}
-	return access.holdsRole(ctx, c.Group, space, role)
+	return access.holdsAccess(ctx, c.Group, space, a)
 }
 
 // GroupMember implements [Caller]. The session acts for a member of its own
@@ -264,6 +291,29 @@ func (c GroupSession) GroupMethod(
 	}
 	if !held.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}) {
 		return c.insufficient("calling " + method.String())
+	}
+	return nil
+}
+
+// MintServiceAuth implements [Caller]. The session is signed for as its
+// group only for a call both its token and its authorizer's current roles
+// allow, as an rpc: permission for lxm at aud. A group grants its roles the
+// methods its sessions call as the group, such as the relationship methods,
+// the same way it grants its own.
+func (c GroupSession) MintServiceAuth(ctx context.Context, aud string, lxm syntax.NSID) error {
+	access, err := c.access.ready()
+	if err != nil {
+		return err
+	}
+	if c.Group == "" {
+		return denied("the group session names no group")
+	}
+	held, err := c.permissions(ctx, access, "")
+	if err != nil {
+		return err
+	}
+	if !held.Allows(rpcTo(aud, lxm)) {
+		return c.insufficient("calling " + rpcName(aud, lxm))
 	}
 	return nil
 }

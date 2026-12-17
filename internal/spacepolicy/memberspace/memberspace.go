@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -35,6 +36,8 @@ type Members interface {
 		space habitat_syntax.SpaceURI,
 		did syntax.DID,
 	) (Member, bool, error)
+	// InTx returns the member list read through tx.
+	InTx(tx *gorm.DB) Members
 }
 
 // Policy is the memberspace [spacepolicy.Policy].
@@ -51,6 +54,12 @@ func New(members Members, hooks spacepolicy.Hooks) Policy {
 
 // Type implements [spacepolicy.Policy].
 func (Policy) Type() syntax.NSID { return Type }
+
+// WithTx implements [spacepolicy.Policy]: the member lists are read through
+// tx.
+func (p Policy) WithTx(tx *gorm.DB) spacepolicy.Policy {
+	return Policy{Hooks: p.Hooks, members: p.members.InTx(tx)}
+}
 
 // Parse implements [spacepolicy.Policy].
 func (p Policy) Parse(raw json.RawMessage) (spacepolicy.Config, error) {
@@ -130,24 +139,47 @@ func (c Config) checkMember(
 	return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 }
 
-// Readers implements [spacepolicy.Config]: anyone under publicRead, otherwise
-// the members with read.
-func (c Config) Readers(
+// Grants implements [spacepolicy.Config]: each member's read and write
+// access, anyone's read under publicRead, and anyone's write under
+// publicWrite except the members listed without it.
+func (c Config) Grants(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-) (spacepolicy.Audience, error) {
-	if c.Lexicon.PublicRead {
-		return spacepolicy.Audience{Public: true}, nil
-	}
+) ([]spacepolicy.Grant, error) {
 	entries, err := c.members.ListMembers(ctx, space)
 	if err != nil {
-		return spacepolicy.Audience{}, fmt.Errorf("list members: %w", err)
+		return nil, fmt.Errorf("list members: %w", err)
 	}
-	var users []syntax.DID
+	var grants []spacepolicy.Grant
+	var noWrite []syntax.DID
 	for _, e := range entries {
+		var access []habitat_syntax.Access
 		if e.Read {
-			users = append(users, e.DID)
+			access = append(access, habitat_syntax.AccessRead)
+		}
+		if e.Write {
+			access = append(access, habitat_syntax.WriteAccess...)
+		} else {
+			noWrite = append(noWrite, e.DID)
+		}
+		if len(access) > 0 {
+			grants = append(grants, spacepolicy.Grant{
+				Subject: spacepolicy.UserSubject{DID: e.DID}, Access: access,
+			})
 		}
 	}
-	return spacepolicy.Audience{Users: users}, nil
+	if c.Lexicon.PublicRead {
+		grants = append(grants, spacepolicy.Grant{
+			Subject: spacepolicy.PublicSubject{},
+			Access:  []habitat_syntax.Access{habitat_syntax.AccessRead},
+		})
+	}
+	if c.Lexicon.PublicWrite {
+		grants = append(grants, spacepolicy.Grant{
+			Subject: spacepolicy.PublicSubject{},
+			Access:  habitat_syntax.WriteAccess,
+			Except:  noWrite,
+		})
+	}
+	return grants, nil
 }

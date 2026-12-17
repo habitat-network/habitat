@@ -29,7 +29,6 @@ app.local.habitat.network:{$HABITAT_DEV_PORT} {
 	}
 }
 
-*.*.pear.local.habitat.network:{$HABITAT_DEV_PORT},
 *.pear.local.habitat.network:{$HABITAT_DEV_PORT},
 pear.local.habitat.network:{$HABITAT_DEV_PORT} {
 	reverse_proxy pear:8000
@@ -45,5 +44,10 @@ home.local.habitat.network:{$HABITAT_DEV_PORT} {
 
 grafana.local.habitat.network:{$HABITAT_DEV_PORT} {
 	reverse_proxy lgtm:3000
+	tls internal
+}
+
+riverui.local.habitat.network:{$HABITAT_DEV_PORT} {
+	reverse_proxy riverui:8080
 	tls internal
 }

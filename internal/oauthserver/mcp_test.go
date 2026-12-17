@@ -60,7 +60,7 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		noop.Meter{},
 		mcpTestOrigin,
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",

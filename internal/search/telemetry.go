@@ -43,14 +43,13 @@ type metrics struct {
 	// observable ones register with.
 	meter metric.Meter
 
-	queueSize    metric.Int64ObservableGauge
-	queueWait    metric.Float64Histogram
-	jobDuration  metric.Float64Histogram
-	indexLag     metric.Float64Histogram
-	records      metric.Int64Counter
-	taskDuration metric.Float64Histogram
-	taskQueued   metric.Float64Histogram
-	query        metric.Float64Histogram
+	jobDuration   metric.Float64Histogram
+	jobsDiscarded metric.Int64Counter
+	indexLag      metric.Float64Histogram
+	records       metric.Int64Counter
+	taskDuration  metric.Float64Histogram
+	taskQueued    metric.Float64Histogram
+	query         metric.Float64Histogram
 }
 
 var getMetrics = sync.OnceValue(func() *metrics {
@@ -70,15 +69,12 @@ var getMetrics = sync.OnceValue(func() *metrics {
 	}
 	m := &metrics{meter: meter}
 	var err error
-	m.queueSize, err = meter.Int64ObservableGauge("search.indexer.queue.size",
-		metric.WithUnit("{job}"),
-		metric.WithDescription("indexing jobs queued or running"))
-	check(err)
-	m.queueWait, err = meter.Float64Histogram("search.indexer.queue.wait",
-		seconds("time an indexing job waited in the queue before it ran")...)
-	check(err)
 	m.jobDuration, err = meter.Float64Histogram("search.indexer.job.duration",
 		seconds("time an indexing job took to run")...)
+	check(err)
+	m.jobsDiscarded, err = meter.Int64Counter("habitat.search.jobs_discarded",
+		metric.WithUnit("{job}"),
+		metric.WithDescription("search jobs that failed their last attempt"))
 	check(err)
 	m.indexLag, err = meter.Float64Histogram("search.indexer.lag",
 		seconds("time from a record's write to its being searchable")...)

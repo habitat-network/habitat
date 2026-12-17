@@ -1,8 +1,11 @@
 package identity
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -10,6 +13,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
@@ -19,10 +23,52 @@ import (
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
+
+// fakeInboxes records the spaces an EmailResolver creates.
+type fakeInboxes struct {
+	mu      sync.Mutex
+	created []habitat_syntax.SpaceURI
+	policy  spaces.Policy
+	err     error
+}
+
+func (f *fakeInboxes) Create(
+	_ context.Context,
+	authority syntax.DID,
+	spaceType syntax.NSID,
+	skey habitat_syntax.SpaceKey,
+	policy spaces.Policy,
+) (habitat_syntax.SpaceURI, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return "", f.err
+	}
+	uri := habitat_syntax.ConstructSpaceURI(authority, spaceType, skey)
+	f.created = append(f.created, uri)
+	f.policy = policy
+	return uri, nil
+}
+
+// spaceCreatorFunc adapts a function to SpaceCreator.
+type spaceCreatorFunc func(did syntax.DID, typ syntax.NSID, policy spaces.Policy) error
+
+func (f spaceCreatorFunc) Create(
+	_ context.Context,
+	authority syntax.DID,
+	spaceType syntax.NSID,
+	skey habitat_syntax.SpaceKey,
+	policy spaces.Policy,
+) (habitat_syntax.SpaceURI, error) {
+	return habitat_syntax.ConstructSpaceURI(authority, spaceType, skey),
+		f(authority, spaceType, policy)
+}
 
 type emailFixture struct {
 	resolver   *EmailResolver
+	inboxes    *fakeInboxes
 	emailStore *emaildomain.Store
 	groups     *atgrp.Store
 	spaces     *spaces.Store
@@ -38,8 +84,7 @@ func newEmailFixture(t *testing.T) emailFixture {
 	h, err := hive.NewHive("example.com", "pear.example.com", db)
 	require.NoError(t, err)
 	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
-	emailStore, err := emaildomain.NewStore(db)
-	require.NoError(t, err)
+	emailStore := emaildomain.NewStore(db)
 	org, err := atgrp.NewProvisioner(db, spacesStore, h).CreateGroup(
 		t.Context(), atgrp.CreateGroupInput{
 			Handle: "acme", About: atgrp_api.OrgAtgrpAbout{DisplayName: "acme"},
@@ -49,8 +94,12 @@ func newEmailFixture(t *testing.T) emailFixture {
 	require.NoError(t, emailStore.CreateDomainMapping(
 		t.Context(), "acme.com", org, emaildomain.LoginMethodGoogle,
 	))
+	inboxes := &fakeInboxes{}
+	resolver := NewEmailResolver(db, emailStore, h)
+	resolver.Spaces = func(*gorm.DB) SpaceCreator { return inboxes }
 	return emailFixture{
-		resolver:   NewEmailResolver(db, emailStore, h),
+		resolver:   resolver,
+		inboxes:    inboxes,
 		emailStore: emailStore,
 		groups:     atgrp.NewStore(db, spacesStore),
 		spaces:     spacesStore,
@@ -77,7 +126,7 @@ func TestEmailResolverMintsWithoutOrgMembership(t *testing.T) {
 	f := newEmailFixture(t)
 	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("alice.acme.example.com"), ident.Handle)
+	require.Equal(t, syntax.Handle("alice-acme.example.com"), ident.Handle)
 
 	member, err := f.groups.IsMember(t.Context(), f.org, ident.DID)
 	require.NoError(t, err)
@@ -127,6 +176,68 @@ func TestEmailResolverUnknownDomain(t *testing.T) {
 	require.False(t, ok)
 }
 
+// A personal email belongs to no org, but still has an identity as soon as
+// anyone asks about it, so it can be invited before its owner ever signs in.
+func TestEmailResolverPersonalEmail(t *testing.T) {
+	f := newEmailFixture(t)
+	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@gmail.com")
+	require.NoError(t, err)
+	require.Equal(t, syntax.Handle("alice-gmail.example.com"), ident.Handle)
+
+	did, ok, err := f.emailStore.GetDID(t.Context(), "alice@gmail.com")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, ident.DID, did)
+
+	// It joins no org by signing in.
+	_, ok, err = f.emailStore.GetOrgDID(t.Context(), ident.DID)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, 0, f.memberships(t))
+
+	again, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@gmail.com")
+	require.NoError(t, err)
+	require.Equal(t, ident.DID, again.DID)
+}
+
+// Groups write invites into the invitee's inbox, so a minted identity gets
+// one at once: its owner may not sign in until long after they are invited.
+func TestEmailResolverCreatesInbox(t *testing.T) {
+	for _, email := range []emaildomain.Email{"alice@acme.com", "alice@gmail.com"} {
+		t.Run(string(email), func(t *testing.T) {
+			f := newEmailFixture(t)
+			ident, err := f.resolver.ResolveEmailIdentity(t.Context(), email)
+			require.NoError(t, err)
+			require.Equal(
+				t, []habitat_syntax.SpaceURI{atgrp.InboxSpace(ident.DID)}, f.inboxes.created,
+			)
+			require.True(t, atgrp.IsInboxPolicy(f.inboxes.policy))
+
+			// Only minting creates it.
+			_, err = f.resolver.ResolveEmailIdentity(t.Context(), email)
+			require.NoError(t, err)
+			require.Len(t, f.inboxes.created, 1)
+		})
+	}
+}
+
+// An identity whose inbox couldn't be created is not left behind without
+// one: the lookup fails, and the next one mints again.
+func TestEmailResolverInboxFailureMintsNothing(t *testing.T) {
+	f := newEmailFixture(t)
+	f.inboxes.err = errors.New("no inbox")
+	_, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@gmail.com")
+	require.ErrorContains(t, err, "no inbox")
+	_, ok, err := f.emailStore.GetDID(t.Context(), "alice@gmail.com")
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	f.inboxes.err = nil
+	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@gmail.com")
+	require.NoError(t, err)
+	require.Equal(t, syntax.Handle("alice-gmail.example.com"), ident.Handle)
+}
+
 func TestEmailResolverHandleCollision(t *testing.T) {
 	f := newEmailFixture(t)
 	alice, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@acme.com")
@@ -135,7 +246,7 @@ func TestEmailResolverHandleCollision(t *testing.T) {
 	other, err := f.resolver.ResolveEmailIdentity(t.Context(), "a.lice@acme.com")
 	require.NoError(t, err)
 	require.NotEqual(t, alice.DID, other.DID)
-	require.Regexp(t, `^alice[0-9a-f]{8}\.acme\.example\.com$`, other.Handle.String())
+	require.Regexp(t, `^alice[0-9a-f]{8}-acme\.example\.com$`, other.Handle.String())
 }
 
 func TestEmailResolverConcurrentSameEmail(t *testing.T) {
@@ -186,7 +297,7 @@ func TestResolveIdentityEmail(t *testing.T) {
 		&out,
 	)
 	require.Equal(t, http.StatusOK, code)
-	require.Equal(t, "alice.acme.example.com", out.Handle)
+	require.Equal(t, "alice-acme.example.com", out.Handle)
 	// Resolving the identity alone must not enroll it in the org.
 	member, err := f.groups.IsMember(t.Context(), f.org, syntax.DID(out.Did))
 	require.NoError(t, err)
@@ -232,4 +343,26 @@ func TestResolveIdentityEmailDisabled(t *testing.T) {
 	_, ok, err := f.emailStore.GetDID(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+// A member's handle is one DNS label, "<name>-<org>", so the name derived
+// from a long email is cut to what the org's handle leaves, with room for the
+// suffix a second member of the same name gets.
+func TestMintMemberIdentityFitsLabel(t *testing.T) {
+	f := newEmailFixture(t)
+	org := strings.Repeat("o", 32)
+	email, err := emaildomain.ParseEmail(strings.Repeat("a", 60) + "@acme.com")
+	require.NoError(t, err)
+
+	first, err := mintMemberIdentity(t.Context(), f.hive, email, org)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("a", 22)+"-"+org+".example.com", first.Handle.String())
+
+	second, err := mintMemberIdentity(t.Context(), f.hive, email, org)
+	require.NoError(t, err)
+	label, _, _ := strings.Cut(second.Handle.String(), ".")
+	require.Len(t, label, hive.MaxLabelLen)
+
+	_, err = mintMemberIdentity(t.Context(), f.hive, email, strings.Repeat("o", 60))
+	require.Error(t, err)
 }

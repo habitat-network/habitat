@@ -70,8 +70,8 @@ type store struct {
 
 var _ Store = &store{}
 
-func NewStore(db *gorm.DB) (*store, error) {
-	return &store{db: db}, nil
+func NewStore(db *gorm.DB) Store {
+	return &store{db: db}
 }
 
 func (s *store) RegisterWebhook(
@@ -133,8 +133,6 @@ func (s *store) MarkWebhookExpiryNotified(ctx context.Context, w Webhook) error 
 	return nil
 }
 
-// time p was read: matching retry_at leaves alone a row another worker claimed
-// or a later deletion re-queued.
 // Models returns the GORM models this package persists. Their tables are
 // created by db.Migrate.
 func Models() []any {

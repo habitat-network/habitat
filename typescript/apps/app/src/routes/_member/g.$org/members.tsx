@@ -23,7 +23,9 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
+  DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   Field,
   FieldError,
@@ -40,7 +42,7 @@ import {
   TabsTrigger,
   toast,
 } from "internal/components/ui";
-import { MailPlus, MoreVertical } from "lucide-react";
+import { MailPlus, MoreVertical, UserMinus } from "lucide-react";
 import { useState } from "react";
 import {
   EmptyState,
@@ -57,14 +59,15 @@ import {
 import {
   assignRoles,
   inviteMember,
+  removeMember,
   revokeInvite,
   type MemberView,
   type RoleView,
 } from "@/server/fns/manage";
 
 // Members: the group's roster and its outstanding invites. pear checks
-// every change (invite, role.assign); the page only hides controls the
-// member's roles don't grant.
+// every change (invite, role.assign, removal); the page only hides controls
+// the member's roles don't grant.
 
 export const Route = createFileRoute("/_member/g/$org/members")({
   validateSearch: z.object({ tab: z.enum(["members", "invites"]).optional() }),
@@ -96,6 +99,17 @@ function MembersPage() {
   const { data: invites } = useSuspenseQuery(groupInvitesQuery({ org }));
   const { data: roles } = useSuspenseQuery(rolesQuery({ org }));
   const { can } = group;
+  // The roles the signed-in member may assign: removing someone takes every
+  // role they hold, so it needs each one here as well as can.removeMembers.
+  const assignable = new Set(
+    (roles?.roles ?? [])
+      .filter((r) => group.myRoles.includes(r.id))
+      .flatMap((r) => r.canAssign),
+  );
+  const canRemove = (m: MemberView) =>
+    can.removeMembers &&
+    m.did !== member.did &&
+    (assignable.has("*") || m.roles.every((r) => assignable.has(r)));
 
   return (
     <>
@@ -146,6 +160,7 @@ function MembersPage() {
                       isMe={m.did === member.did}
                       roles={roles?.roles ?? []}
                       canAssign={can.assignRoles}
+                      canRemove={canRemove(m)}
                     />
                   ))}
                 </TableBody>
@@ -232,14 +247,17 @@ function MemberRow({
   isMe,
   roles,
   canAssign,
+  canRemove,
 }: {
   org: string;
   member: MemberView;
   isMe: boolean;
   roles: RoleView[];
   canAssign: boolean;
+  canRemove: boolean;
 }) {
   const queryClient = useQueryClient();
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const invalidate = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["members", org] }),
@@ -297,7 +315,7 @@ function MemberRow({
         {member.updatedAt ? dateFormat.format(new Date(member.updatedAt)) : "—"}
       </TableCell>
       <TableCell className="pr-5 text-right">
-        {canAssign && (
+        {(canAssign || canRemove) && (
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -311,23 +329,104 @@ function MemberRow({
               <MoreVertical />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-48">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Roles</DropdownMenuLabel>
-                {roles.map((r) => (
-                  <DropdownMenuCheckboxItem
-                    key={r.id}
-                    checked={member.roles.includes(r.id)}
-                    onCheckedChange={() => toggle(r.id)}
-                  >
-                    {r.name}
-                  </DropdownMenuCheckboxItem>
-                ))}
-              </DropdownMenuGroup>
+              {canAssign && (
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>Roles</DropdownMenuLabel>
+                  {roles.map((r) => (
+                    <DropdownMenuCheckboxItem
+                      key={r.id}
+                      checked={member.roles.includes(r.id)}
+                      onCheckedChange={() => toggle(r.id)}
+                    >
+                      {r.name}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuGroup>
+              )}
+              {canAssign && canRemove && <DropdownMenuSeparator />}
+              {canRemove && (
+                <DropdownMenuItem
+                  variant="destructive"
+                  onClick={() => setConfirmRemove(true)}
+                >
+                  <UserMinus />
+                  Remove from group
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
+        {canRemove && (
+          <RemoveMemberDialog
+            org={org}
+            member={member}
+            name={name}
+            open={confirmRemove}
+            onOpenChange={setConfirmRemove}
+            onRemoved={invalidate}
+          />
+        )}
       </TableCell>
     </TableRow>
+  );
+}
+
+// RemoveMemberDialog confirms removing member from the group before it's
+// done: they lose access to the group's spaces and need a new invite to
+// come back.
+function RemoveMemberDialog({
+  org,
+  member,
+  name,
+  open,
+  onOpenChange,
+  onRemoved,
+}: {
+  org: string;
+  member: MemberView;
+  name: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onRemoved: () => Promise<unknown>;
+}) {
+  const remove = useMutation({
+    mutationFn: () => removeMember({ data: { org, member: member.did } }),
+    onSuccess: async () => {
+      await onRemoved();
+      toast.add({ type: "success", title: `Removed ${name}` });
+      onOpenChange(false);
+    },
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't remove member",
+        description: e.message,
+      }),
+  });
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Remove {name}?</DialogTitle>
+          <DialogDescription>
+            They'll lose access to the group and its spaces. To come back,
+            they'll need a new invite.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <DialogClose render={<Button type="button" variant="outline" />}>
+            Cancel
+          </DialogClose>
+          <Button
+            variant="destructive"
+            disabled={remove.isPending}
+            onClick={() => remove.mutate()}
+          >
+            Remove
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

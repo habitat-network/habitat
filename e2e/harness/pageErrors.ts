@@ -6,12 +6,22 @@ import { expect, type Page } from "@playwright/test";
  * Call `expectNone()` after each step so a failure names the page it happened on.
  */
 export class PageErrors {
+  // The browser asks every origin for /favicon.ico on its own; the app, pear
+  // and the PDS have none, and that is not what the tests are about. It shows
+  // on a test's first page load, which used to come after sign-in's reset.
+  private static browserOwn(url: string) {
+    return URL.parse(url)?.pathname === "/favicon.ico";
+  }
+
   private errors: string[] = [];
   private pending: Promise<void>[] = [];
 
   constructor(private readonly page: Page) {
     page.on("console", (msg) => {
-      if (msg.type() === "error") {
+      if (
+        msg.type() === "error" &&
+        !PageErrors.browserOwn(msg.location().url)
+      ) {
         this.errors.push(
           `console.error: ${msg.text()} (${msg.location().url})`,
         );
@@ -29,7 +39,7 @@ export class PageErrors {
       );
     });
     page.on("response", (res) => {
-      if (res.status() < 400) return;
+      if (res.status() < 400 || PageErrors.browserOwn(res.url())) return;
       // The body usually says why, so keep it with the report.
       this.pending.push(
         res

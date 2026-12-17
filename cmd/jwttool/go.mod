@@ -2,7 +2,7 @@ module github.com/habitat-network/habitat/cmd/jwttool
 
 go 1.27
 
-require github.com/bluesky-social/indigo v0.0.0-20261126035822-0cd86484540e
+require github.com/bluesky-social/indigo v0.0.0-20261204211442-b198a45c3726
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect

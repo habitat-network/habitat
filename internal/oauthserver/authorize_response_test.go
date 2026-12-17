@@ -47,7 +47,7 @@ func newParityServer(t *testing.T) *OAuthServer {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",

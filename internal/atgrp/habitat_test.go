@@ -32,6 +32,13 @@ func TestStoreAllowsMethod(t *testing.T) {
 		{"an admin configures MCP servers", creator, "network.habitat.mcp.addServer", true},
 		{"an admin holds no unrelated method", creator, "com.example.unrelated", false},
 		{"a plain member configures nothing", plain, "network.habitat.llm.addConnection", false},
+		{"a plain member uses what is configured", plain, "network.habitat.mcp.listServers", true},
+		{"a plain member lists LLM connections", plain, "network.habitat.llm.listConnections", true},
+		{
+			"a plain member calls the relationship methods",
+			plain, "network.habitat.relationship.setUserRelation", true,
+		},
+		{"a non-member uses nothing", "did:plc:stranger", "network.habitat.mcp.listServers", false},
 		{"a non-member configures nothing", "did:plc:stranger", "network.habitat.mcp.addServer", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -40,4 +47,50 @@ func TestStoreAllowsMethod(t *testing.T) {
 			require.Equal(t, tc.want, allowed)
 		})
 	}
+}
+
+// A group made before its roles granted Habitat's methods is given them, once,
+// without disturbing what its roles otherwise hold.
+func TestStoreGrantBuiltinMethods(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	const plain = syntax.DID("did:plc:plain")
+	admit(t, s, plain, MemberRole)
+	allows := func(actor syntax.DID, method syntax.NSID) bool {
+		t.Helper()
+		allowed, err := s.AllowsMethod(ctx, testGroup, actor, method)
+		require.NoError(t, err)
+		return allowed
+	}
+
+	// The roles as they were first created.
+	putTestRole(t, repo, AdminRole, atgrp_api.OrgAtgrpRole{
+		DisplayName: "Admin",
+		CanAssign:   []string{wildcard},
+		Permissions: []string{adminSpacePermissions, configurePermission()},
+	})
+	putTestRole(t, repo, MemberRole, atgrp_api.OrgAtgrpRole{
+		DisplayName: "Members", Default: true, Permissions: []string{"space:com.example.notes"},
+	})
+	require.False(t, allows(plain, "network.habitat.mcp.listServers"))
+
+	for range 2 {
+		require.NoError(t, s.GrantBuiltinMethods(ctx, testGroup))
+	}
+	require.True(t, allows(plain, "network.habitat.mcp.listServers"))
+	require.True(t, allows(plain, "network.habitat.relationship.listRelations"))
+	require.False(t, allows(plain, "network.habitat.mcp.addServer"))
+	require.True(t, allows(creator, "network.habitat.mcp.addServer"))
+
+	member, err := s.getRole(ctx, testGroup, MemberRole)
+	require.NoError(t, err)
+	require.Equal(t, "Members", member.DisplayName)
+	require.True(t, member.Default)
+	require.Equal(t, []string{"space:com.example.notes", memberPermission()}, member.Permissions)
+	admin, err := s.getRole(ctx, testGroup, AdminRole)
+	require.NoError(t, err)
+	require.Equal(
+		t, []string{adminSpacePermissions, configurePermission(), memberPermission()},
+		admin.Permissions,
+	)
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/hive"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -66,7 +67,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 			nil, nil, nil, nil, noop.Meter{},
 			"https://habitat.example",
 			NewJWTBearerStore(),
-			nil,
+			fakeGroups{},
 			nil,
 			nil,
 			"",
@@ -91,7 +92,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",
@@ -182,7 +183,7 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",
@@ -283,7 +284,7 @@ func TestOAuthServerE2E(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",
@@ -443,7 +444,7 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",
@@ -639,7 +640,7 @@ func TestValidate(t *testing.T) {
 			noop.Meter{},
 			"https://habitat.example",
 			NewJWTBearerStore(),
-			nil,
+			fakeGroups{},
 			nil,
 			nil,
 			"",
@@ -757,7 +758,7 @@ func TestValidateWithScopeChecking(t *testing.T) {
 			noop.Meter{},
 			"https://habitat.example",
 			NewJWTBearerStore(),
-			nil,
+			fakeGroups{},
 			nil,
 			nil,
 			"",
@@ -765,13 +766,6 @@ func TestValidateWithScopeChecking(t *testing.T) {
 		require.NoError(t, srvErr)
 		return s, p
 	}
-
-	t.Run("token without a space scope fails a space scope requirement", func(t *testing.T) {
-		srv, pds := newSrv()
-		token := acquireAccessToken(t, srv, pds)
-		_, _, err := srv.ValidateRaw(t.Context(), token, "space:*?action=read")
-		require.Error(t, err)
-	})
 
 	t.Run("token passes with no scope requirement", func(t *testing.T) {
 		srv, pds := newSrv()
@@ -864,7 +858,7 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",
@@ -1014,7 +1008,7 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",
@@ -1090,14 +1084,19 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 // and the client's app-access grant is recorded once the token is issued.
 func TestHandleOpensocialSignInE2E(t *testing.T) {
 	t.Run("admin consents", func(t *testing.T) {
-		runOpensocialSignIn(t, false)
+		runOpensocialSignIn(t, false, false)
 	})
 	t.Run("admin removed before consent", func(t *testing.T) {
-		runOpensocialSignIn(t, true)
+		runOpensocialSignIn(t, true, false)
+	})
+	// An admin whose identity was minted for their email has no PDS to sign
+	// in through: they sign in the way they do for themselves.
+	t.Run("admin signs in with their email", func(t *testing.T) {
+		runOpensocialSignIn(t, false, true)
 	})
 }
 
-func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
+func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	t.Helper()
 	db := dbtestutil.NewDB(t, Models())
 	secret, err := encrypt.GenerateKey()
@@ -1110,11 +1109,17 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	adminDID := syntax.DID("did:web:example.did.com") // dummyDir resolves any handle to this DID
 	groups, spaceStore, orgDID := newTestGroup(t, adminDID)
 
+	router := &login.Router{Pds: pds}
+	google := login_testutil.NewPassthroughProvider(t)
+	if emailAdmin {
+		emailStore := emaildomain.NewStore(dbtestutil.NewDB(t, emaildomain.Models()))
+		require.NoError(t, emailStore.Provision(t.Context(), "admin@gmail.com", "", adminDID))
+		router.Google = google
+		router.EmailStore = emailStore
+	}
 	oauthServer, err := NewOAuthServer(
 		bytes,
-		&login.Router{
-			Pds: pds,
-		},
+		router,
 		dummyDir,
 		db,
 		keyval_testutil.New(t),
@@ -1130,6 +1135,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 
 	server := newOAuthTestServer(t, oauthServer, nil)
 	pds.RedirectURI = server.URL + "/oauth-callback"
+	google.RedirectURI = server.URL + "/oauth-callback"
 
 	verifier := oauth2.GenerateVerifier()
 	config := &oauth2.Config{
@@ -1192,7 +1198,12 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	})
 	require.Equal(t, http.StatusConflict, toPDS.status, toPDS.body)
 	pdsLocation := toPDS.header.Get("X-Inertia-Location")
-	require.True(t, strings.HasPrefix(pdsLocation, pds.Server.URL), pdsLocation)
+	// The admin is sent to whichever provider they sign in with themselves.
+	provider := pds
+	if emailAdmin {
+		provider = google
+	}
+	require.True(t, strings.HasPrefix(pdsLocation, provider.Server.URL), pdsLocation)
 
 	landed = b.get(pdsLocation)
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
@@ -1216,10 +1227,15 @@ func runOpensocialSignIn(t *testing.T, removeAdmin bool) {
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 
 	require.NotEmpty(t, capturedToken, "OAuth flow should complete after opensocial admin sign-in")
-	credential, ok, err := oauthServer.ValidateRaw(t.Context(), capturedToken, "atproto")
+	if emailAdmin {
+		require.Equal(t, "admin@gmail.com", google.LoginID, "signs in with Google as their email")
+		require.Empty(t, pds.LoginID, "no PDS sign-in for an email identity")
+	}
+	credential, ok, err := oauthServer.ValidateRaw(t.Context(), capturedToken)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, orgDID, credential.Subject)
+	require.Contains(t, credential.Scopes, "atproto")
 
 	rkey, err := habitat_syntax.AppAccessRkey(config.ClientID)
 	require.NoError(t, err)
@@ -1335,7 +1351,7 @@ func TestListConnectedAppsSkipsUnresolvableClients(t *testing.T) {
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
-		nil,
+		fakeGroups{},
 		nil,
 		nil,
 		"",

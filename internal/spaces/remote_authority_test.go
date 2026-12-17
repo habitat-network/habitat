@@ -52,7 +52,7 @@ func TestStoreApplyWritesHoldsRemoteRepoWithoutSpace(t *testing.T) {
 
 func TestStoreApplyWritesNotifiesOnlyHostedSpaces(t *testing.T) {
 	notifier := &notify_testutil.TestNotifier{}
-	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithNotifier(notifier))
+	s := spaces_testutil.NewTestStore(t, spaces_testutil.WithListener(notifier.Listen))
 	write := []spaces.Write{{
 		Action:     spaces.WriteCreate,
 		Collection: "network.habitat.note",

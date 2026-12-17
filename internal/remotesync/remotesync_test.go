@@ -31,6 +31,7 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spacecommit"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	"github.com/habitat-network/habitat/internal/star"
@@ -307,40 +308,12 @@ func (k ownerKeys) PrivateKeyForDID(
 	return k.key, nil
 }
 
-// countingNotifier counts the writes it is told of.
-type countingNotifier struct {
-	mu     sync.Mutex
-	writes int
-}
-
-func (n *countingNotifier) NotifyWrite(
-	context.Context,
-	habitat_syntax.SpaceURI,
-	syntax.DID,
-	syntax.TID,
-	[]byte,
-	syntax.TID,
-	syntax.TID,
-) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.writes++
-}
-
-func (n *countingNotifier) NotifySpaceDeleted(context.Context, habitat_syntax.SpaceURI) {}
-
-func (n *countingNotifier) NotifyWriterRemoved(
-	context.Context, habitat_syntax.SpaceURI, syntax.DID, syntax.TID, syntax.TID,
-) {
-}
-
 type testEnv struct {
-	queue    *jobs.Queue
-	store    *spaces.Store
-	pds      *fakePDS
-	syncer   *Syncer
-	notifier *countingNotifier
-	space    habitat_syntax.SpaceURI
+	queue  *jobs.Queue
+	store  *spaces.Store
+	pds    *fakePDS
+	syncer *Syncer
+	space  habitat_syntax.SpaceURI
 }
 
 // setupSyncer returns a space owned by org, with member as an external writer
@@ -366,9 +339,11 @@ func setupSyncerWith(
 	require.NoError(t, jobs.Migrate(t.Context(), db))
 	queue, err := jobs.New(db, jobs.WithPollInterval(200*time.Millisecond))
 	require.NoError(t, err)
+	events := spaceevents.New(queue)
+	NewQueue(queue).Listen(events)
 	store := spaces_testutil.NewTestStore(t,
 		spaces_testutil.WithDB(db),
-		spaces_testutil.WithRemoteSyncs(NewQueue(queue)),
+		spaces_testutil.WithEvents(events),
 	)
 	space, err := store.CreateSpace(
 		t.Context(),
@@ -400,16 +375,13 @@ func setupSyncerWith(
 	})
 	hostKey, err := atcrypto.GeneratePrivateKeyK256()
 	require.NoError(t, err)
-	notifier := &countingNotifier{}
-	syncer, err := New(
-		store, dir, ownerKeys{key: orgKey}, hostKey, client(server), notifier,
-	)
+	syncer, err := New(store, dir, ownerKeys{key: orgKey}, hostKey, client(server))
 	require.NoError(t, err)
 	// The store queues jobs from the start; tests that want them worked
 	// run the queue.
 	jobs.AddWorker(queue, syncer)
 	return &testEnv{
-		queue: queue, store: store, pds: pds, syncer: syncer, notifier: notifier, space: space,
+		queue: queue, store: store, pds: pds, syncer: syncer, space: space,
 	}, server.Close
 }
 
@@ -427,7 +399,7 @@ func (e *testEnv) notifyWrite(t *testing.T) {
 // "<rkey> <op> <text>".
 func (e *testEnv) commits(t *testing.T) []string {
 	t.Helper()
-	_, err := e.store.SequenceEvents(t.Context())
+	_, err := e.store.SequencePending(t.Context())
 	require.NoError(t, err)
 	events, err := e.store.ListEvents(t.Context(), spaces.EventFilter{
 		Repos: []syntax.DID{member},
@@ -459,14 +431,12 @@ func TestSyncerFetchesExternalWriterRecords(t *testing.T) {
 	// The first fetch reads the whole oplog, across pages.
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
 	require.Equal(t, []string{"a create one", "b create two", "c create three"}, env.commits(t))
-	require.Equal(t, 1, env.notifier.writes)
 	remote, err = env.store.GetRemoteRepo(ctx, env.space, member)
 	require.NoError(t, err)
 	require.False(t, remote.Behind())
 
 	// Up to date: nothing is fetched.
 	require.NoError(t, env.syncer.Sync(ctx, env.space, member))
-	require.Equal(t, 1, env.notifier.writes)
 
 	// Later writes are fetched from where the last fetch ended.
 	env.pds.put("a", "one, edited")
@@ -587,7 +557,6 @@ func TestSyncerIgnoresLocalWriters(t *testing.T) {
 		spaces_testutil.MustMarshalRecord(t, map[string]any{"text": "local"}))
 	require.NoError(t, err)
 	require.NoError(t, env.syncer.Sync(t.Context(), env.space, member))
-	require.Zero(t, env.notifier.writes)
 }
 
 func TestSyncerJobsFollowNotifications(t *testing.T) {
@@ -665,7 +634,6 @@ func TestSyncerDoesNotFollowRedirects(t *testing.T) {
 	env.notifyWrite(t)
 	require.Error(t, env.syncer.Sync(t.Context(), env.space, member))
 	require.Zero(t, redirected.Load())
-	require.Zero(t, env.notifier.writes)
 }
 
 // With the client pear gives it by default, the Syncer does not call a PDS
@@ -688,7 +656,6 @@ func TestSyncerPublicClientRefusesPrivateAddress(t *testing.T) {
 	require.ErrorIs(t,
 		env.syncer.Sync(t.Context(), env.space, member), httpx.ErrNonPublicAddress)
 	require.Zero(t, requests.Load())
-	require.Zero(t, env.notifier.writes)
 }
 
 // A full oplog, as pear serves: every op is listed, the ones whose version

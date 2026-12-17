@@ -2,21 +2,16 @@ package search_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
-
-	"github.com/habitat-network/habitat/internal/atgrp"
-	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
-	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
-	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/meilisearch/meilisearch-go"
 	"github.com/stretchr/testify/require"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
-	"github.com/habitat-network/habitat/internal/fgastore"
-	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/search/searchtest"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -27,24 +22,69 @@ import (
 // reindexTimeout bounds a reindex in tests.
 const reindexTimeout = 30 * time.Second
 
+// stubAudience gives every space one audience, which a test can change.
+type stubAudience struct {
+	mu       sync.Mutex
+	audience access.Audience
+}
+
+func (s *stubAudience) set(a access.Audience) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.audience = a
+}
+
+func (s *stubAudience) Audience(context.Context, habitat_syntax.SpaceURI) (access.Audience, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.audience, nil
+}
+
+func (s *stubAudience) Downstream(
+	context.Context,
+	habitat_syntax.SpaceURI,
+) ([]habitat_syntax.SpaceURI, error) {
+	return nil, nil
+}
+
+// headsHook is the spaces store, running a hook before a chosen
+// ListRepoHeads call.
+type headsHook struct {
+	*spaces.Store
+	mu     sync.Mutex
+	calls  int
+	onCall int
+	hook   func()
+}
+
+func (h *headsHook) ListRepoHeads(ctx context.Context) ([]spaces.RepoHead, error) {
+	h.mu.Lock()
+	h.calls++
+	var hook func()
+	if h.calls == h.onCall {
+		hook = h.hook
+	}
+	h.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return h.Store.ListRepoHeads(ctx)
+}
+
 // reindexTest is a spaces store with a space in it, and an index name to
 // reindex.
 type reindexTest struct {
-	uid    string
-	store  *spaces.Store
-	perms  perms.Store
-	access search.AccessSource
-	space  habitat_syntax.SpaceURI
+	uid      string
+	store    *spaces.Store
+	source   search.RepoSource
+	audience *stubAudience
+	space    habitat_syntax.SpaceURI
 }
 
 func setupReindex(t *testing.T) *reindexTest {
 	t.Helper()
 	gdb := pear_testutil.NewPearDB(t)
-	fga, err := fgastore.NewMemory(t.Context())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fga.Close() })
-	store := spaces_testutil.NewTestStore(t,
-		spaces_testutil.WithDB(gdb), spaces_testutil.WithFGA(fga))
+	store := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(gdb))
 	space, err := store.CreateSpace(
 		t.Context(),
 		searchOrg,
@@ -53,17 +93,12 @@ func setupReindex(t *testing.T) *reindexTest {
 		spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	permStore := perms.NewStore(gdb, store, fga, atgrp.NewStore(gdb, store))
-	_, enforcer, err := policies.NewHosted(
-		store, memberspace.NewStore(gdb), permStore, managedspace.Disabled{},
-		atgrp.NewStore(gdb, store), "did:plc:host")
-	require.NoError(t, err)
 	return &reindexTest{
-		uid:    searchtest.NewUID(t),
-		store:  store,
-		perms:  permStore,
-		access: search.NewAccessSource(permStore, enforcer),
-		space:  space,
+		uid:      searchtest.NewUID(t),
+		store:    store,
+		source:   store,
+		audience: &stubAudience{audience: access.Audience{Public: true}},
+		space:    space,
 	}
 }
 
@@ -84,9 +119,8 @@ func (rt *reindexTest) reindex(t *testing.T, opts ...search.MeilisearchOption) {
 	ctx, cancel := context.WithTimeout(t.Context(), reindexTimeout)
 	defer cancel()
 	r := search.NewReindexer(searchtest.URL(t), "", rt.uid,
-		search.WithReindexIndexOptions(opts...),
-		search.WithReindexCheckInterval(50*time.Millisecond))
-	require.NoError(t, r.Reindex(ctx, rt.store, rt.access))
+		search.WithReindexIndexOptions(opts...))
+	require.NoError(t, r.Reindex(ctx, rt.source, rt.audience))
 }
 
 // found returns the URIs of the records index finds for text.
@@ -178,4 +212,34 @@ func TestReindexerBuildsAMissingIndex(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []habitat_syntax.SpaceRecordURI{rt.uri("k1")}, rt.found(t, idx, "budget"))
 	require.False(t, indexExists(t, rt.uid+"_next"))
+}
+
+// A write and an access change made while the reindex runs, whose jobs went
+// to the old index, are in the new index once Reindex returns.
+func TestReindexerCatchesUpAfterSwap(t *testing.T) {
+	rt := setupReindex(t)
+	ctx := t.Context()
+	rt.put(t, "k1", "quarterly budget")
+	const reader = syntax.DID("did:plc:reader")
+	rt.audience.set(access.Audience{Users: []syntax.DID{searchOrg}})
+	// The build lists heads once; the catch up after the swap lists them
+	// again. Change things just before that.
+	rt.source = &headsHook{Store: rt.store, onCall: 2, hook: func() {
+		rt.put(t, "k2", "budget written during the reindex")
+		rt.audience.set(access.Audience{Users: []syntax.DID{reader}})
+	}}
+	rt.reindex(t)
+
+	idx, err := search.OpenMeilisearch(ctx, searchtest.URL(t), "", rt.uid)
+	require.NoError(t, err)
+	res, err := idx.Search(ctx, search.Query{
+		Text: "budget", Spaces: []habitat_syntax.SpaceURI{rt.space},
+		Reader: &search.Reader{Users: []syntax.DID{reader}},
+	})
+	require.NoError(t, err)
+	var found []habitat_syntax.SpaceRecordURI
+	for _, h := range res.Hits {
+		found = append(found, h.URI)
+	}
+	require.ElementsMatch(t, []habitat_syntax.SpaceRecordURI{rt.uri("k1"), rt.uri("k2")}, found)
 }
