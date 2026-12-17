@@ -236,6 +236,26 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 		app.OAuthServer.HandleProtectedResourceMetadata,
 	)
 
+	// The browser half of the OAuth flows and the /ui/ pages are Kernel routes,
+	// because they need the Laravel session; the machine-facing endpoints above
+	// stay on this router. They are mounted ahead of the /mcp/ prefix below:
+	// gorilla/mux takes the first match, and /mcp/oauth/authorize would
+	// otherwise reach the MCP server.
+	ui, err := webui.New(webui.Options{
+		DevServer:  cmd.String(fUiDevProxy),
+		PublicDir:  cmd.String(fUiPublicDir),
+		Sessions:   app.UISessions,
+		Routes:     app.OAuthServer.BrowserRoutes,
+		CSRFExcept: oauthserver.BrowserCSRFExcept,
+	})
+	if err != nil {
+		return fmt.Errorf("setup UI: %w", err)
+	}
+	for _, p := range ui.Paths() {
+		mux.Handle(p, ui)
+	}
+	mux.PathPrefix("/ui/").Handler(ui)
+
 	mux.HandleFunc("/oauth/par", app.OAuthServer.HandlePAR)
 	mux.HandleFunc("/oauth/token", app.OAuthServer.HandleToken)
 	mux.HandleFunc("/oauth/forget-login", app.OAuthServer.HandleForgetLogin).Methods("POST")
@@ -264,24 +284,6 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc("/xrpc/com.atproto.identity.resolveDid", idServer.ResolveDID)
 	mux.HandleFunc("/xrpc/com.atproto.identity.resolveHandle", idServer.ResolveHandle)
 	mux.HandleFunc("/xrpc/com.atproto.identity.resolveIdentity", idServer.ResolveIdentity)
-
-	// The browser half of the OAuth flows and the /ui/ pages are Kernel routes,
-	// because they need the Laravel session; the machine-facing endpoints above
-	// stay on this router.
-	ui, err := webui.New(webui.Options{
-		DevServer:  cmd.String(fUiDevProxy),
-		PublicDir:  cmd.String(fUiPublicDir),
-		Sessions:   app.UISessions,
-		Routes:     app.OAuthServer.BrowserRoutes,
-		CSRFExcept: oauthserver.BrowserCSRFExcept,
-	})
-	if err != nil {
-		return fmt.Errorf("setup UI: %w", err)
-	}
-	for _, p := range ui.Paths() {
-		mux.Handle(p, ui)
-	}
-	mux.PathPrefix("/ui/").Handler(ui)
 
 	// gorilla/mux only runs middleware for requests that match a route, so an
 	// XRPC method pear has no handler for (e.g. an app's own NSID reached via

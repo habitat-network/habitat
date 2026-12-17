@@ -182,9 +182,20 @@ func requireUIMounted(t *testing.T, port string) {
 	require.NotEqual(t, http.StatusNotFound, resp.StatusCode)
 	require.NotEqual(t, http.StatusMethodNotAllowed, resp.StatusCode)
 
-	resp, err = http.Get(base + "/ui/login/consent?request=nope")
+	// The MCP server owns the /mcp/ prefix, so these exact routes must be
+	// mounted ahead of it. A request that reaches fosite gets its invalid_client
+	// JSON error; behind the prefix it is the MCP server's 404.
+	resp, err = http.Get(base + "/mcp/oauth/authorize")
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(body))
+	require.Contains(t, string(body), "invalid_client")
+
+	resp, err = http.Get(base + "/ui/login/consent?request=nope")
+	require.NoError(t, err)
+	body, err = io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
