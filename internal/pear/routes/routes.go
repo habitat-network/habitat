@@ -156,6 +156,8 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle("/xrpc/network.habitat.credential.grant", credential.Grant)
 	handle("/xrpc/network.habitat.credential.startConnection", credential.StartConnection)
 	handle("/xrpc/network.habitat.credential.completeConnection", credential.CompleteConnection)
+	handle("/xrpc/network.habitat.credential.putIntegration", credential.PutIntegration)
+	handle("/xrpc/network.habitat.credential.listIntegrations", credential.ListIntegrations).Methods(http.MethodGet)
 	handle("/xrpc/network.habitat.credential.proxy", credential.Proxy)
 	handle("/xrpc/network.habitat.credential.verifyWebhook", credential.VerifyWebhook)
 	handle("/xrpc/network.habitat.llm.addConnection", llm.AddConnection)

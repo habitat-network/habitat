@@ -14,7 +14,7 @@ export const $params = /*#__PURE__*/ l.params();
 
 export type $Params = l.InferOutput<typeof $params>;
 
-export const $input = /*#__PURE__*/ l.jsonPayload({"org":/*#__PURE__*/ l.string({"format":"did"}),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string({"maxLength":64}),"redirectUri":/*#__PURE__*/ l.string({"format":"uri"})});
+export const $input = /*#__PURE__*/ l.jsonPayload({"org":/*#__PURE__*/ l.string({"format":"did"}),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string({"maxLength":64}),"redirectUri":/*#__PURE__*/ l.string({"format":"uri"}),"integration":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())});
 
 export type $Input<B = l.BinaryData> = l.InferPayload<typeof $input, B>;
 export type $InputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $input, B>;

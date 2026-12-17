@@ -42,6 +42,8 @@ var (
 		"network.habitat.credential.grant",
 		"network.habitat.credential.startConnection",
 		"network.habitat.credential.completeConnection",
+		"network.habitat.credential.putIntegration",
+		"network.habitat.credential.listIntegrations",
 		"network.habitat.credential.proxy",
 		"network.habitat.credential.verifyWebhook",
 	}

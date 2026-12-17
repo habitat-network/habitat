@@ -4,6 +4,7 @@ package habitat
 
 // NetworkHabitatCredentialStartConnectionInput represents the input for network.habitat.credential.startConnection
 type NetworkHabitatCredentialStartConnectionInput struct {
+	Integration string `json:"integration,omitempty"`
 	Name        string `json:"name"`
 	Org         string `json:"org"`
 	Provider    string `json:"provider"`

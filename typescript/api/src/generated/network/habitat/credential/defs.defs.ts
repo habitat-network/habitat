@@ -45,3 +45,13 @@ export type { Header };
 const header = /*#__PURE__*/ l.typedObject<Header>($nsid, "header", /*#__PURE__*/ l.object({"name":/*#__PURE__*/ l.string({"maxLength":256}),"value":/*#__PURE__*/ l.string({"maxLength":8192})}));
 
 export { header };
+
+/** An org's registration of its own app at a source (an OAuth client). Its secrets are never returned. */
+type Integration = { $type?: "network.habitat.credential.defs#integration";"id":string;"provider":string;"name":string;"clientId":string;"hasSecret":boolean };
+
+export type { Integration };
+
+/** An org's registration of its own app at a source (an OAuth client). Its secrets are never returned. */
+const integration = /*#__PURE__*/ l.typedObject<Integration>($nsid, "integration", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string({"maxLength":64}),"clientId":/*#__PURE__*/ l.string(),"hasSecret":/*#__PURE__*/ l.boolean()}));
+
+export { integration };

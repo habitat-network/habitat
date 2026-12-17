@@ -19,6 +19,8 @@
             "network.habitat.credential.listConnections",
             "network.habitat.credential.startConnection",
             "network.habitat.credential.completeConnection",
+            "network.habitat.credential.putIntegration",
+            "network.habitat.credential.listIntegrations",
             "network.habitat.listConnectedApps",
             "network.habitat.mcp.addServer",
             "network.habitat.mcp.debug",

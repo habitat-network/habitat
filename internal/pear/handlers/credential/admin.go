@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/fxamacker/cbor/v2"
+
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -177,11 +179,16 @@ func StartConnection(s *services.Services, w http.ResponseWriter, r *http.Reques
 		return
 	}
 	authURL, err := s.Credentials.StartConnection(ctx, credentials.ConnectInput{
-		Org:      org,
-		Provider: credentials.ProviderID(input.Provider),
-		Name:     input.Name,
-		Actor:    member,
+		Org:         org,
+		Provider:    credentials.ProviderID(input.Provider),
+		Integration: credentials.IntegrationID(input.Integration),
+		Name:        input.Name,
+		Actor:       member,
 	}, input.RedirectUri)
+	if errors.Is(err, credentials.ErrNotFound) {
+		httpx.WriteInvalidRequest(ctx, w, "start connection", errors.New("no such integration"))
+		return
+	}
 	if err != nil {
 		// An unknown provider, or one that connects without a redirect.
 		httpx.WriteInvalidRequest(ctx, w, "start connection", err)
@@ -234,4 +241,94 @@ func CompleteConnection(s *services.Services, w http.ResponseWriter, r *http.Req
 	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatCredentialCompleteConnectionOutput{
 		Connection: connectionToAPI(conn, nil),
 	})
+}
+
+// PutIntegration implements network.habitat.credential.putIntegration. The
+// secrets become the integration secret as providers read it: a CBOR map
+// from the secrets' names to their values.
+func PutIntegration(s *services.Services, w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, member, ok := handlers.GroupHostCaller(s, w, r)
+	if !ok {
+		return
+	}
+	var input habitat.NetworkHabitatCredentialPutIntegrationInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
+		return
+	}
+	org, ok := httpx.ParseDIDInput(ctx, w, input.Org, "org")
+	if !ok {
+		return
+	}
+	if !handlers.RequireGroupMethod(w, r, caller, org, "network.habitat.credential.putIntegration") {
+		return
+	}
+	var secret credentials.IntegrationSecret
+	if len(input.Secrets) > 0 {
+		m := make(map[string]string, len(input.Secrets))
+		for _, f := range input.Secrets {
+			m[f.Name] = f.Value
+		}
+		b, err := cbor.Marshal(m)
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("encode integration secret: %w", err))
+			return
+		}
+		secret = b
+	}
+	in, err := s.Credentials.PutIntegration(ctx, org, credentials.NewIntegration{
+		Provider: credentials.ProviderID(input.Provider),
+		Name:     input.Name,
+		ClientID: input.ClientId,
+		Secret:   secret,
+		Actor:    member,
+	})
+	if err != nil {
+		// An unknown provider, a name another provider's integration has, or
+		// a change that would move existing connections to other hosts.
+		httpx.WriteInvalidRequest(ctx, w, "put integration", err)
+		return
+	}
+	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatCredentialPutIntegrationOutput{
+		Integration: integrationToAPI(in),
+	})
+}
+
+// ListIntegrations implements network.habitat.credential.listIntegrations.
+func ListIntegrations(s *services.Services, w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, _, ok := handlers.GroupHostCaller(s, w, r)
+	if !ok {
+		return
+	}
+	org, ok := httpx.ParseDIDInput(ctx, w, r.URL.Query().Get("org"), "org")
+	if !ok {
+		return
+	}
+	if !handlers.RequireGroupMethod(w, r, caller, org, "network.habitat.credential.listIntegrations") {
+		return
+	}
+	ins, err := s.Credentials.ListIntegrations(ctx, org)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("list integrations: %w", err))
+		return
+	}
+	out := habitat.NetworkHabitatCredentialListIntegrationsOutput{
+		Integrations: make([]habitat.NetworkHabitatCredentialDefsIntegration, 0, len(ins)),
+	}
+	for _, in := range ins {
+		out.Integrations = append(out.Integrations, integrationToAPI(in))
+	}
+	httpx.WriteJSON(ctx, w, http.StatusOK, out)
+}
+
+func integrationToAPI(in credentials.Integration) habitat.NetworkHabitatCredentialDefsIntegration {
+	return habitat.NetworkHabitatCredentialDefsIntegration{
+		Id:        string(in.ID),
+		Provider:  string(in.Provider),
+		Name:      in.Name,
+		ClientId:  in.ClientID,
+		HasSecret: in.HasSecret,
+	}
 }

@@ -62,3 +62,20 @@ func (t NetworkHabitatCredentialDefsHeader) MarshalJSON() ([]byte, error) {
 	type alias NetworkHabitatCredentialDefsHeader
 	return json.Marshal(alias(t))
 }
+
+// NetworkHabitatCredentialDefsIntegration represents a integration object
+type NetworkHabitatCredentialDefsIntegration struct {
+	LexiconTypeID string `json:"$type"`
+	ClientId      string `json:"clientId"`
+	HasSecret     bool   `json:"hasSecret"`
+	Id            string `json:"id"`
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+}
+
+// MarshalJSON sets $type to "network.habitat.credential.defs#integration" before encoding.
+func (t NetworkHabitatCredentialDefsIntegration) MarshalJSON() ([]byte, error) {
+	t.LexiconTypeID = "network.habitat.credential.defs#integration"
+	type alias NetworkHabitatCredentialDefsIntegration
+	return json.Marshal(alias(t))
+}

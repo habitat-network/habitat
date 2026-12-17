@@ -28,6 +28,8 @@ const (
 	otherApp = "https://other.example.com/oauth/client-metadata.json"
 	host     = "chat.example.com"
 	secret   = "s3cret"
+	// orgSlackApp is the client ID of an org's own Slack app.
+	orgSlackApp = "org-slack-app"
 )
 
 var admin = handlers_testutil.Admin
@@ -46,7 +48,7 @@ func newSource(t *testing.T) (*source, *http.Client) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/oauth.v2.access" {
 			// Slack's token endpoint.
-			if r.FormValue("code") != "good" || r.FormValue("client_id") != handlers_testutil.SlackClientID {
+			if r.FormValue("code") != "good" || (r.FormValue("client_id") != handlers_testutil.SlackClientID && r.FormValue("client_id") != orgSlackApp) {
 				_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_code"}`))
 				return
 			}

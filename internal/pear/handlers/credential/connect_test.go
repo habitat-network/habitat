@@ -21,16 +21,24 @@ const redirect = "https://app.example.com/connectors/slack/callback"
 // state Slack would send back.
 func startSlack(t *testing.T, ts *handlers_testutil.TestServer, org string) string {
 	t.Helper()
+	return startSlackWith(t, ts, org, "", handlers_testutil.SlackClientID)
+}
+
+// startSlackWith starts connecting through integration ("" for pear's app),
+// whose client ID is clientID.
+func startSlackWith(t *testing.T, ts *handlers_testutil.TestServer, org, integration, clientID string) string {
+	t.Helper()
 	xrpc := httpx_testutil.NewTestXRPCClient(t)
 	var started habitat.NetworkHabitatCredentialStartConnectionOutput
 	require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.StartConnection),
 		habitat.NetworkHabitatCredentialStartConnectionInput{
 			Org: org, Provider: "slack", Name: "Slack", RedirectUri: redirect,
+			Integration: integration,
 		}, &started))
 	u, err := url.Parse(started.AuthorizationUrl)
 	require.NoError(t, err)
 	require.Equal(t, "slack.com", u.Host)
-	require.Equal(t, handlers_testutil.SlackClientID, u.Query().Get("client_id"))
+	require.Equal(t, clientID, u.Query().Get("client_id"))
 	require.Equal(t, redirect, u.Query().Get("redirect_uri"))
 	return u.Query().Get("state")
 }
@@ -94,4 +102,46 @@ func TestCredentialCompleteConnectionRefusesOthersAndBadCallbacks(t *testing.T) 
 			habitat.NetworkHabitatCredentialCompleteConnectionInput{Org: org, Callback: callback.Encode()},
 			&done), name)
 	}
+}
+
+func TestCredentialConnectThroughTheOrgsOwnSlackApp(t *testing.T) {
+	ts, src, _, org := setup(t, app)
+	xrpc := httpx_testutil.NewTestXRPCClient(t)
+	var put habitat.NetworkHabitatCredentialPutIntegrationOutput
+	require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.PutIntegration),
+		habitat.NetworkHabitatCredentialPutIntegrationInput{
+			Org: org, Provider: "slack", Name: "Our Slack app", ClientId: orgSlackApp,
+			Secrets: []habitat.NetworkHabitatCredentialDefsField{
+				{Name: "client_secret", Value: "ocs"}, {Name: "signing_secret", Value: "osign"},
+			},
+		}, &put))
+	require.Equal(t, orgSlackApp, put.Integration.ClientId)
+	require.True(t, put.Integration.HasSecret)
+
+	state := startSlackWith(t, ts, org, put.Integration.Id, orgSlackApp)
+	var done habitat.NetworkHabitatCredentialCompleteConnectionOutput
+	require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.CompleteConnection),
+		habitat.NetworkHabitatCredentialCompleteConnectionInput{
+			Org: org, Callback: url.Values{"state": {state}, "code": {"good"}}.Encode(),
+		}, &done))
+	require.Equal(t, "Bearer xoxb-1", func() string {
+		var none struct{}
+		require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.Grant),
+			habitat.NetworkHabitatCredentialGrantInput{
+				Org: org, Connection: done.Connection.Id, Consumer: app, Actions: []string{"proxy"},
+			}, &none))
+		var out habitat.NetworkHabitatCredentialProxyOutput
+		require.Equal(t, http.StatusOK, xrpc.Procedure(ts.Handler(credential.Proxy),
+			habitat.NetworkHabitatCredentialProxyInput{
+				Connection: done.Connection.Id, Method: "GET", Path: "/api/auth.test",
+			}, &out))
+		return src.lastAuth
+	}())
+
+	// An integration's secrets are never listed back.
+	var listed habitat.NetworkHabitatCredentialListIntegrationsOutput
+	require.Equal(t, http.StatusOK, xrpc.Query(ts.Handler(credential.ListIntegrations),
+		url.Values{"org": {org}}, &listed))
+	require.Len(t, listed.Integrations, 1)
+	require.Equal(t, "Our Slack app", listed.Integrations[0].Name)
 }
