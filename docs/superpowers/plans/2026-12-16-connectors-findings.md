@@ -184,7 +184,7 @@ surviving message records remain.
     member DIDs out of records (store the source author id only) and let
     apps join against identity-link records (P2), which makes identity
     changes access-only.
-33. **Effect is not used in the connector packages.** The repository's other
+33. **Effect is not used in the connector packages** (still true; the app's connector glue uses Effect where the app does). The repository's other
     TypeScript (`jetstream`, `internal`, `apps/app`, `apps/brain`) uses
     Effect; the SDK, test kit and reference connector are plain promises.
     Open: whether the SDK should adopt Effect before third parties build on
@@ -232,3 +232,46 @@ surviving message records remain.
     client and the reference connector's move. The store's `HMACWebhook`
     helper reads its secret from the integration, so the fake source's
     signing secret becomes an integration secret, not a per-group setting.
+
+## The app hosts the reference connector (2026-12-17)
+
+`e2e/tests/connectors.spec.ts` on the compose bed: an admin adds the
+reference connector on the app's dev-only Connectors page, links a source
+user to a member, and that member reads the channels the source lets them
+read in the records explorer; a private channel they are not in stays
+closed, and a message posted afterwards arrives by signed webhook. Passes.
+
+38. **Ruling: first-party connectors run in the app's Worker.** The app
+    already holds the group's OAuth session (`GroupHost`), so the connector
+    reuses it rather than keeping a second one (finding 25 no longer
+    applies to first-party connectors). Cost if wrong: moving a connector
+    to its own Worker means giving it its own OAuth client and grant.
+39. **Ruling: the admin links source users to members in the app.** The
+    Connectors page lists the source's users through pear's proxy and
+    saves links as an `identities.set` message, which applies staged
+    readers. Email matching from onboarding is not built.
+40. **Group session tokens lacked the client ID.** fosite's stateless
+    introspection loads no client and overwrites `aud`, so pear saw an empty
+    `ClientID` and the credential proxy refused the app. Tokens now carry an
+    RFC 9068 `client_id` claim (`internal/oauthserver`).
+41. **Each connector space type needs member read scope.** `authMember`
+    granted space permissions for docs only, so listing a connector space
+    as a member failed with `ScopeMissingError` even when the member was a
+    reader. Every connector's space types must be added to the member
+    permission set (or the set must grant read on group-owned spaces
+    generally). Open: a wildcard read for spaces whose authority is the
+    group.
+42. **Existing groups must reconnect for new scopes.** The connector's
+    `authGroup` additions (credential RPCs, connector space types) apply
+    only to group sessions created afterwards.
+43. **Deploying needs the queues.** `wrangler.jsonc` names four queues
+    (`connector-reference-{access,content}` and their DLQs) that must exist
+    before deploy; the `previews` block was not updated.
+44. **The explorer's space list misses connector spaces.** `listSpaces`
+    lists spaces where the member holds a repo; a reader of a group-owned
+    space holds none, so the spec opens channels by URL.
+45. **Identity space readers come from membership records.** The
+    reference connector reads `org.atgrp.membership` rkeys from the
+    members space, which may include invites not yet accepted.
+46. **Records are listed by collection.** The explorer's channel view
+    lists collections; the message text shows only one level down.

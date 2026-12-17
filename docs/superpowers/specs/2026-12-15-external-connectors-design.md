@@ -179,11 +179,14 @@ every use. The only session a connector keeps is its own OAuth session
 with pear as the group account, which is how it calls the credential store
 at all.
 
-**Status (2026-12-17).** The store is on main and used in process by the
-MCP and LLM gateways. Its external methods (proxy, token, verify,
-app-requested connections) are its phase 4 and are not built; the SDK's
-credential client is its phase 5. Until phase 4, no connector can reach a
-real source this way.
+**Status (2026-12-17).** Built on `claude/external-connectors-design` for
+the reference connector: `network.habitat.credential.{addConnection,
+listConnections, grant}` (called by a member) and `{proxy, verifyWebhook}`
+(called by an app's group session), with a test-only `fakechat` provider
+behind `HABITAT_CREDENTIAL_TEST_PROVIDERS`. The token action and
+app-requested connections are not built. For now the admin connects the
+source on the host app's own page, which calls `addConnection` and `grant`
+as that member; the pear page described below is still the target.
 
 - **Connecting the source.** The connector sends the admin to a pear page
   naming the provider and the actions it needs. The admin connects the
@@ -224,15 +227,14 @@ Consequences to plan for:
 - **Rate-limit responses pass through.** The proxy returns the source's
   status and headers, so the SDK's handling of 429 and `Retry-After` is
   unchanged. The connector's rate budget stays in its own state.
-- **Local testing.** The store gives external consumers a client that
-  refuses loopback and private hosts, so the fake source cannot be reached
-  through the proxy in the pear-only test bed as it stands. The test bed
-  needs a test-only allowance in pear, or a fake source on a public-looking
-  host.
-- **The fake source needs a provider.** `generic-api-key` covers its bearer
-  token but has no signing scheme. A small test-only provider built from
-  the store's `APIKey` and `HMACWebhook` helpers covers both; it is
-  registered only in test and dev builds.
+- **Local testing (resolved).** The proxy still refuses loopback and
+  private hosts; the e2e bed serves the fake source on
+  `fakechat.habitat-e2e.dev` through caddy, so no allowance in pear was
+  needed.
+- **The fake source's provider (built).** `fakechat` takes the host, API
+  key and webhook secret as connection fields and is registered only when
+  `HABITAT_CREDENTIAL_TEST_PROVIDERS` is set. The proxy's target host comes
+  from the connection's params.
 
 ## Identities, staged readers and record shape (decided)
 
@@ -273,6 +275,16 @@ space is readable by every member of the group.
 
 TypeScript on Cloudflare Workers, with Queues for work and one Durable
 Object per group per connector for state. Third parties run theirs anywhere.
+
+**First-party connectors run inside the Habitat app's Worker
+(2026-12-17).** The reference connector's Durable Objects, queues, cron and
+webhook route (`/connectors/<name>/webhook/<group did>`) are bindings of
+`typescript/apps/app`, and its group object reaches pear through the app's
+existing group session (`GroupHost`) instead of an OAuth session of its own.
+The app is the connector's OAuth client, so the credential grant names the
+app's `client_id`. A connector is still a package (`typescript/connectors/*`)
+that a separate Worker could host; the SDK takes any Durable Object
+namespace and queue bindings.
 Platform limits quoted in plans must be checked against Cloudflare's current
 documentation **(to verify)**.
 
@@ -382,4 +394,5 @@ source's permissions correctly. Pause and removal are the remedy.
 5. **Credential store.** Its phase 4 (external proxy, token and verify)
    needs P3; its phase 5 moves the SDK and the reference connector onto it.
    Slack and later connectors start on the store, not on their own tokens,
-   so they follow its phase 4.
+   so they follow its phase 4. (Proxy and verify are built for the reference
+   connector; see findings 38–46.)
