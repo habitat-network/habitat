@@ -122,7 +122,11 @@ func (f *flowStore) proof(ctx context.Context, requestKey, browser string) (logi
 // saveHint stores h, or removes the record when h is zero.
 func (f *flowStore) saveHint(ctx context.Context, requestKey, browser string, h signInHint) error {
 	if h == (signInHint{}) {
-		if err := f.kv.Delete(ctx, hintKey(requestKey)); err != nil && !errors.Is(err, keyval.ErrNotFound) {
+		if err := f.kv.Delete(
+			ctx,
+			hintKey(requestKey),
+		); err != nil &&
+			!errors.Is(err, keyval.ErrNotFound) {
 			return err
 		}
 		return nil

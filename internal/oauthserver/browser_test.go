@@ -497,7 +497,10 @@ func TestStaleAuthSessionCookieDoesNotBreakAuthorize(t *testing.T) {
 	require.NoError(t, err)
 	// The gorilla/sessions cookie pear set before it moved to Laravel
 	// sessions may still be in browsers.
-	b.client.Jar.SetCookies(base, []*http.Cookie{{Name: "auth-session", Value: "garbage", Path: "/"}})
+	b.client.Jar.SetCookies(
+		base,
+		[]*http.Cookie{{Name: "auth-session", Value: "garbage", Path: "/"}},
+	)
 
 	flow := f.newFlow("client-state")
 	consent := b.get(f.par(t, flow))
@@ -595,17 +598,26 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		b := newTestBrowser(t, srv)
 
 		flow := f.newFlow("client-state")
-		landed := b.get(flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
-			"&handle=" + url.QueryEscape(orgDID.String()))
+		landed := b.get(
+			flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
+				"&handle=" + url.QueryEscape(orgDID.String()),
+		)
 		require.Equal(t, opensocialPath, landed.url.Path, landed.body)
 
 		// An empty handle is sent back to the field, not to the Error page.
-		empty := b.inertiaPost("/oauth/opensocial", url.Values{"request": {requestOf(t, landed.url)}})
+		empty := b.inertiaPost(
+			"/oauth/opensocial",
+			url.Values{"request": {requestOf(t, landed.url)}},
+		)
 		require.Equal(t, http.StatusFound, empty.status, empty.body)
 		back, err := url.Parse(empty.header.Get("Location"))
 		require.NoError(t, err)
 		require.Equal(t, opensocialPath, back.Path)
-		require.Equal(t, map[string]string{"handle": "Enter your handle."}, b.visit(back.String()).errors(t))
+		require.Equal(
+			t,
+			map[string]string{"handle": "Enter your handle."},
+			b.visit(back.String()).errors(t),
+		)
 
 		res := b.inertiaPostJSON("/oauth/opensocial", map[string]string{
 			"request": requestOf(t, landed.url),
@@ -651,8 +663,10 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		b := newTestBrowser(t, srv)
 
 		flow := f.newFlow("client-state")
-		landed := b.get(flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
-			"&prompt=create")
+		landed := b.get(
+			flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
+				"&prompt=create",
+		)
 		require.Equal(t, createGroupPath, landed.url.Path, landed.body)
 
 		res := b.inertiaPostJSON("/oauth/create-group", map[string]string{

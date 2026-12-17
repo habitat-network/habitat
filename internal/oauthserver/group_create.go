@@ -245,7 +245,11 @@ func (o *OAuthServer) completeGroupCreate(
 		return nil, web.Abortf(http.StatusInternalServerError, "create group: %w", err)
 	}
 	if err := o.storage.UpdatePARSessionSubject(ctx, hop.RequestKey, group); err != nil {
-		return nil, web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
+		return nil, web.Abortf(
+			http.StatusInternalServerError,
+			"failed to update PAR subject: %w",
+			err,
+		)
 	}
 	requester, err := o.storage.GetPARSession(ctx, hop.RequestKey)
 	if err != nil {

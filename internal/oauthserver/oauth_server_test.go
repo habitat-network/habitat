@@ -1469,9 +1469,12 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 			require.NoError(t, err)
 			ctx := r.Context()
 			require.NoError(t, oauthServer.flows.bind(ctx, "nested-request-key", session.Value))
-			require.NoError(t, oauthServer.flows.saveHop(ctx, "nested-state", session.Value, loginHop{
-				RequestKey: "nested-request-key", Subject: adminDID,
-			}))
+			require.NoError(
+				t,
+				oauthServer.flows.saveHop(ctx, "nested-state", session.Value, loginHop{
+					RequestKey: "nested-request-key", Subject: adminDID,
+				}),
+			)
 			require.True(t, oauthServer.flows.owns(ctx, outerRequest, session.Value),
 				"the outer request stays bound to this browser")
 			http.Redirect(

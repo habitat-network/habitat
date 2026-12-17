@@ -25,7 +25,11 @@ import (
 
 // serveWeb serves res through a one-route web.Kernel, as the browser routes
 // do, and returns what a client receives.
-func serveWeb(t *testing.T, req *http.Request, res func(r *web.Request) *web.Response) *http.Response {
+func serveWeb(
+	t *testing.T,
+	req *http.Request,
+	res func(r *web.Request) *web.Response,
+) *http.Response {
 	t.Helper()
 	rt := routing.New()
 	rt.Any("/", res)
@@ -104,7 +108,9 @@ func requireSameAuthorizeResponse(t *testing.T, want, got *http.Response) {
 	t.Helper()
 	require.Equal(t, want.StatusCode, got.StatusCode)
 	require.Equal(
-		t, parseLocation(t, want.Header.Get("Location")), parseLocation(t, got.Header.Get("Location")),
+		t,
+		parseLocation(t, want.Header.Get("Location")),
+		parseLocation(t, got.Header.Get("Location")),
 	)
 	for _, h := range []string{"Cache-Control", "Pragma", "X-Custom"} {
 		require.Equal(t, want.Header.Get(h), got.Header.Get(h), h)
@@ -168,7 +174,12 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 				resp.AddHeader("X-Custom", "kept")
 
 				rec := httptest.NewRecorder()
-				o.provider.WriteAuthorizeResponse(t.Context(), rec, newRequest(mode, redirect, true), resp)
+				o.provider.WriteAuthorizeResponse(
+					t.Context(),
+					rec,
+					newRequest(mode, redirect, true),
+					resp,
+				)
 
 				ar := newRequest(mode, redirect, true)
 				got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
@@ -177,6 +188,7 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 						require.Equal(t, res.Header.Get("Location"), loc)
 						return res
 					})
+				defer func() { _ = got.Body.Close() }()
 				requireSameAuthorizeResponse(t, rec.Result(), got)
 				require.Equal(t, redirect, ar.GetRedirectURI().String(),
 					"pear must not change the request's redirect URI")
@@ -196,10 +208,15 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 
 						got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
 							func(r *web.Request) *web.Response {
-								loc, res := o.authorizeError(r.Context(), newRequest(mode, redirect, valid), authErr)
+								loc, res := o.authorizeError(
+									r.Context(),
+									newRequest(mode, redirect, valid),
+									authErr,
+								)
 								require.Equal(t, res.Header.Get("Location"), loc)
 								return res
 							})
+						defer func() { _ = got.Body.Close() }()
 						requireSameAuthorizeResponse(t, rec.Result(), got)
 					})
 				}
@@ -214,6 +231,7 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 				require.Empty(t, loc)
 				return res
 			})
+		defer func() { _ = got.Body.Close() }()
 		require.Equal(t, http.StatusBadRequest, got.StatusCode)
 		require.Equal(t, "no-store", got.Header.Get("Cache-Control"))
 		var body map[string]any
@@ -232,12 +250,14 @@ func TestLeaveUsesInertiaLocation(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
 		req.Header.Set("X-Inertia", "true")
 		res := serveWeb(t, req, handler)
+		defer func() { _ = res.Body.Close() }()
 		require.Equal(t, http.StatusConflict, res.StatusCode)
 		require.Equal(t, loc, res.Header.Get("X-Inertia-Location"))
 	})
 
 	t.Run("plain request", func(t *testing.T) {
 		res := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody), handler)
+		defer func() { _ = res.Body.Close() }()
 		require.Equal(t, http.StatusSeeOther, res.StatusCode)
 		require.Equal(t, loc, res.Header.Get("Location"))
 	})
@@ -249,6 +269,7 @@ func TestLeaveUsesInertiaLocation(t *testing.T) {
 			return leave(r, "", web.JSON(map[string]string{"error": "invalid_request"}).
 				WithStatus(http.StatusBadRequest))
 		})
+		defer func() { _ = res.Body.Close() }()
 		require.Equal(t, http.StatusBadRequest, res.StatusCode)
 	})
 }

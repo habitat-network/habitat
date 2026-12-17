@@ -75,8 +75,14 @@ func TestFlowStoreParallelFlowsDoNotCollide(t *testing.T) {
 
 	require.NoError(t, f.saveProof(ctx, "A", loginProof{RequestKey: "r1", Subject: "did:plc:one"}))
 	require.NoError(t, f.saveProof(ctx, "A", loginProof{RequestKey: "r2", Subject: "did:plc:two"}))
-	require.NoError(t, f.saveHop(ctx, "s1", "A", loginHop{RequestKey: "r1", Subject: "did:plc:one"}))
-	require.NoError(t, f.saveHop(ctx, "s2", "A", loginHop{RequestKey: "r2", Subject: "did:plc:two"}))
+	require.NoError(
+		t,
+		f.saveHop(ctx, "s1", "A", loginHop{RequestKey: "r1", Subject: "did:plc:one"}),
+	)
+	require.NoError(
+		t,
+		f.saveHop(ctx, "s2", "A", loginHop{RequestKey: "r2", Subject: "did:plc:two"}),
+	)
 
 	p1, ok := f.proof(ctx, "r1", "A")
 	require.True(t, ok)

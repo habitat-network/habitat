@@ -62,7 +62,10 @@ func (o *OAuthServer) grantableScopes(
 		return nil, web.Abortf(http.StatusInternalServerError, "failed to narrow scopes: %w", err)
 	}
 	if len(granted) == 0 {
-		return nil, web.Abortf(http.StatusUnauthorized, "your roles grant none of the requested access")
+		return nil, web.Abortf(
+			http.StatusUnauthorized,
+			"your roles grant none of the requested access",
+		)
 	}
 	return granted, nil
 }

@@ -202,7 +202,12 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 			loginHint = remembered.DID.String()
 		}
 	}
-	if err := o.flows.saveHint(ctx, requestKey, browser, signInHint{Display: loginHint}); err != nil {
+	if err := o.flows.saveHint(
+		ctx,
+		requestKey,
+		browser,
+		signInHint{Display: loginHint},
+	); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save hint: %w", err)
 	}
 	return seeOther(pagePath(MCPAuthorizePagePath, requestKey))
@@ -234,7 +239,11 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 		return web.Invalid("handle", msgMCPHandleFailed)
 	}
 	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to update request subject: %w", err)
+		return web.Abortf(
+			http.StatusInternalServerError,
+			"failed to update request subject: %w",
+			err,
+		)
 	}
 
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)

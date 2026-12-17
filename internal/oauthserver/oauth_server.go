@@ -254,10 +254,17 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 	// No login hint: sign in as whoever last signed in through pear, unless the
 	// client asked for the account prompt.
 	usingRemembered := false
-	if remembered, ok := o.loginHint.read(r.Request); did == "" && ok && !asksForAccount(requester) {
+	if remembered, ok := o.loginHint.read(
+		r.Request,
+	); did == "" && ok &&
+		!asksForAccount(requester) {
 		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, remembered.DID); err != nil {
 			o.metrics.authorizeErr(ctx, err, "update_subject")
-			return web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
+			return web.Abortf(
+				http.StatusInternalServerError,
+				"failed to update PAR subject: %w",
+				err,
+			)
 		}
 		did = remembered.DID
 		usingRemembered = true
@@ -363,7 +370,11 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		}
 	}
 	if err := o.flows.bind(ctx, requestKey, r.Session().ID()); err != nil {
-		return nil, "", web.Abortf(http.StatusInternalServerError, "failed to bind request: %w", err)
+		return nil, "", web.Abortf(
+			http.StatusInternalServerError,
+			"failed to bind request: %w",
+			err,
+		)
 	}
 	return requester, requestKey, nil
 }
@@ -458,7 +469,10 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	}
 	requester, err := o.storage.GetPARSession(ctx, hop.RequestKey)
 	if err != nil || requester.GetSession().GetSubject() != hop.Subject.String() {
-		return web.Abortf(http.StatusBadRequest, "login no longer matches the authorization request")
+		return web.Abortf(
+			http.StatusBadRequest,
+			"login no longer matches the authorization request",
+		)
 	}
 	if hop.Create != nil {
 		// The creator signed in: create their group, and authorize this
@@ -676,7 +690,10 @@ func (o *OAuthServer) consentProof(
 	ctx := r.Context()
 	proof, ok := o.flows.proof(ctx, requestKey, r.Session().ID())
 	if !ok || proof.Subject == "" {
-		return loginProof{}, web.Abortf(http.StatusUnauthorized, "complete sign-in before approving access")
+		return loginProof{}, web.Abortf(
+			http.StatusUnauthorized,
+			"complete sign-in before approving access",
+		)
 	}
 	if requester.GetSession().GetSubject() != proof.Subject.String() {
 		return loginProof{}, web.Abortf(

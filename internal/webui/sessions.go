@@ -40,7 +40,12 @@ func (s keyvalSessions) Read(ctx context.Context, id string) ([]byte, error) {
 	return payload, nil
 }
 
-func (s keyvalSessions) Write(ctx context.Context, id string, payload []byte, write session.Write) error {
+func (s keyvalSessions) Write(
+	ctx context.Context,
+	id string,
+	payload []byte,
+	write session.Write,
+) error {
 	if write.Existing {
 		// session.Store's contract: a session that was there when the request
 		// started but has since been destroyed (such as by a concurrent

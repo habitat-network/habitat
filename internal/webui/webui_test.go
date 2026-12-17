@@ -44,7 +44,14 @@ func builtPublicDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", ".vite"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testManifest), 0o644))
+	require.NoError(
+		t,
+		os.WriteFile(
+			filepath.Join(dir, "ui", ".vite", "manifest.json"),
+			[]byte(testManifest),
+			0o644,
+		),
+	)
 	return dir
 }
 
@@ -118,7 +125,11 @@ func cookieNamed(res *http.Response, name string) *http.Cookie {
 func TestKernelRendersRootViewWithPageJSON(t *testing.T) {
 	u := newBuiltUI(t)
 
-	res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody))
+	res := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
+	)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Contains(t, res.Header.Get("Content-Type"), "text/html")
@@ -129,12 +140,18 @@ func TestKernelRendersRootViewWithPageJSON(t *testing.T) {
 
 func TestKernelInertiaVisitReturnsJSON(t *testing.T) {
 	u := newBuiltUI(t)
-	version := pageJSON(t, body(t, serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody)))).Version
+	first := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
+	)
+	defer func() { _ = first.Body.Close() }()
+	version := pageJSON(t, body(t, first)).Version
 
 	req := httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody)
 	req.Header.Set("X-Inertia", "true")
 	req.Header.Set("X-Inertia-Version", version)
 	res := serve(u, req)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Contains(t, res.Header.Get("Content-Type"), "application/json")
@@ -150,6 +167,7 @@ func TestKernelVersionMismatchForcesReload(t *testing.T) {
 	req.Header.Set("X-Inertia", "true")
 	req.Header.Set("X-Inertia-Version", "stale")
 	res := serve(u, req)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusConflict, res.StatusCode)
 	require.NotEmpty(t, res.Header.Get("X-Inertia-Location"))
@@ -158,7 +176,11 @@ func TestKernelVersionMismatchForcesReload(t *testing.T) {
 func TestKernelSessionCookieIsServerSide(t *testing.T) {
 	u := newBuiltUI(t)
 
-	res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody))
+	res := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
+	)
+	defer func() { _ = res.Body.Close() }()
 	sess := cookieNamed(res, "pear_session")
 	require.NotNil(t, sess)
 	require.Len(t, sess.Value, 40)
@@ -171,6 +193,7 @@ func TestKernelSessionCookieIsServerSide(t *testing.T) {
 	post.Header.Set("Sec-Fetch-Site", "same-origin")
 	post.AddCookie(&http.Cookie{Name: sess.Name, Value: sess.Value})
 	res = serve(u, post)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Equal(t, "seen", body(t, res))
@@ -182,6 +205,7 @@ func TestKernelRejectsCrossSitePost(t *testing.T) {
 	post := httptest.NewRequest(http.MethodPost, "https://pear.test/ui/login/test", http.NoBody)
 	post.Header.Set("Sec-Fetch-Site", "cross-site")
 	res := serve(u, post)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusForbidden, res.StatusCode)
 }
@@ -196,9 +220,14 @@ func TestKernelGarbageSessionCookieStartsFresh(t *testing.T) {
 		{Name: "auth-session", Value: "MTcwMDAwMDAwMHxEdi1CQkFFQ180SUFBUkFCRUFBQV98"},
 	} {
 		t.Run(c.Name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody)
+			req := httptest.NewRequest(
+				http.MethodGet,
+				"https://pear.test/ui/login/test",
+				http.NoBody,
+			)
 			req.AddCookie(c)
 			res := serve(u, req)
+			defer func() { _ = res.Body.Close() }()
 			require.Equal(t, http.StatusOK, res.StatusCode)
 		})
 	}
@@ -207,7 +236,11 @@ func TestKernelGarbageSessionCookieStartsFresh(t *testing.T) {
 func TestKernelAbortRendersErrorPage(t *testing.T) {
 	u := newBuiltUI(t)
 
-	res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/fail", http.NoBody))
+	res := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/fail", http.NoBody),
+	)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusBadRequest, res.StatusCode)
 	require.Contains(t, res.Header.Get("Content-Type"), "text/html")
@@ -223,7 +256,11 @@ func TestKernelServerErrorHidesMessage(t *testing.T) {
 		})
 	}})
 
-	res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/boom", http.NoBody))
+	res := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/boom", http.NoBody),
+	)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusInternalServerError, res.StatusCode)
 	p := pageJSON(t, body(t, res))
@@ -240,10 +277,17 @@ func TestUIPathsListsRoutes(t *testing.T) {
 func TestUIServesBuiltAssets(t *testing.T) {
 	dir := builtPublicDir(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", "assets"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ui", "assets", "x.js"), []byte("console.log(1)"), 0o644))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "ui", "assets", "x.js"), []byte("console.log(1)"), 0o644),
+	)
 	u := newTestUI(t, Options{PublicDir: dir})
 
-	res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/assets/x.js", http.NoBody))
+	res := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/assets/x.js", http.NoBody),
+	)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Equal(t, "console.log(1)", body(t, res))
@@ -252,12 +296,19 @@ func TestUIServesBuiltAssets(t *testing.T) {
 func TestUIDoesNotListDirectories(t *testing.T) {
 	dir := builtPublicDir(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", "assets"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ui", "assets", "x.js"), []byte("console.log(1)"), 0o644))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "ui", "assets", "x.js"), []byte("console.log(1)"), 0o644),
+	)
 	u := newTestUI(t, Options{PublicDir: dir})
 
 	for _, path := range []string{"/ui/", "/ui/assets/", "/ui/assets"} {
 		t.Run(path, func(t *testing.T) {
-			res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test"+path, http.NoBody))
+			res := serve(
+				u,
+				httptest.NewRequest(http.MethodGet, "https://pear.test"+path, http.NoBody),
+			)
+			defer func() { _ = res.Body.Close() }()
 			require.Equal(t, http.StatusNotFound, res.StatusCode)
 		})
 	}
@@ -266,7 +317,11 @@ func TestUIDoesNotListDirectories(t *testing.T) {
 func TestRootViewWritesManifestTags(t *testing.T) {
 	u := newBuiltUI(t)
 
-	res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody))
+	res := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
+	)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Contains(t, body(t, res), `<script type="module" src="/ui/assets/main.js">`)
 }
@@ -284,7 +339,11 @@ func TestNewFailsWithoutManifest(t *testing.T) {
 func TestRootViewDevModeLoadsViteClient(t *testing.T) {
 	u := newTestUI(t, Options{DevServer: "http://localhost:5173", PublicDir: t.TempDir()})
 
-	res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody))
+	res := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
+	)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	html := body(t, res)
@@ -302,7 +361,11 @@ func TestDevModeProxiesUnroutedPaths(t *testing.T) {
 	defer upstream.Close()
 	u := newTestUI(t, Options{DevServer: upstream.URL})
 
-	res := serve(u, httptest.NewRequest(http.MethodGet, "https://pear.test/ui/src/main.tsx", http.NoBody))
+	res := serve(
+		u,
+		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/src/main.tsx", http.NoBody),
+	)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Equal(t, "from dev server", body(t, res))
@@ -324,20 +387,33 @@ func TestNewRejectsInvalidDevServer(t *testing.T) {
 func TestKernelInvalidRedirectKeepsForwardedScheme(t *testing.T) {
 	proxies, err := web.ParseProxies("*")
 	require.NoError(t, err)
-	u := newTestUI(t, Options{PublicDir: builtPublicDir(t), Proxies: proxies, Routes: func(rt *routing.Router) {
-		rt.Get("/ui/login/form", func(*web.Request) *web.Response {
-			return inertia.Render("login/form", inertia.Props{})
-		})
-		rt.Post("/ui/login/form", func(*web.Request) *web.Response {
-			return web.Invalid("handle", "Enter your handle.")
-		})
-	}})
-	get := httptest.NewRequest(http.MethodGet, "http://pear.example/ui/login/form?request=k", http.NoBody)
+	u := newTestUI(
+		t,
+		Options{PublicDir: builtPublicDir(t), Proxies: proxies, Routes: func(rt *routing.Router) {
+			rt.Get("/ui/login/form", func(*web.Request) *web.Response {
+				return inertia.Render("login/form", inertia.Props{})
+			})
+			rt.Post("/ui/login/form", func(*web.Request) *web.Response {
+				return web.Invalid("handle", "Enter your handle.")
+			})
+		}},
+	)
+	get := httptest.NewRequest(
+		http.MethodGet,
+		"http://pear.example/ui/login/form?request=k",
+		http.NoBody,
+	)
 	get.Header.Set("X-Forwarded-Proto", "https")
-	c := cookieNamed(serve(u, get), "pear_session")
+	getRes := serve(u, get)
+	defer func() { _ = getRes.Body.Close() }()
+	c := cookieNamed(getRes, "pear_session")
 	require.NotNil(t, c)
 
-	post := httptest.NewRequest(http.MethodPost, "http://pear.example/ui/login/form", strings.NewReader(`{"handle":""}`))
+	post := httptest.NewRequest(
+		http.MethodPost,
+		"http://pear.example/ui/login/form",
+		strings.NewReader(`{"handle":""}`),
+	)
 	post.Header.Set("Content-Type", "application/json")
 	post.Header.Set("X-Inertia", "true")
 	post.Header.Set("X-Requested-With", "XMLHttpRequest")
@@ -347,6 +423,7 @@ func TestKernelInvalidRedirectKeepsForwardedScheme(t *testing.T) {
 	post.Header.Set("Referer", "https://pear.example/ui/login/form?request=k")
 	post.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
 	res := serve(u, post)
+	defer func() { _ = res.Body.Close() }()
 
 	require.Equal(t, http.StatusFound, res.StatusCode)
 	loc := res.Header.Get("Location")

@@ -20,7 +20,10 @@ import (
 
 // authorizeRedirect returns the redirect that sends the browser back to the
 // client with resp, and the URL it goes to.
-func authorizeRedirect(ar fosite.AuthorizeRequester, resp fosite.AuthorizeResponder) (string, *web.Response) {
+func authorizeRedirect(
+	ar fosite.AuthorizeRequester,
+	resp fosite.AuthorizeResponder,
+) (string, *web.Response) {
 	// fosite changes the request's own URL in place; a copy leaves it alone.
 	redir := *ar.GetRedirectURI()
 	params := resp.GetParameters()
