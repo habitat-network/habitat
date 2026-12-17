@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
@@ -256,8 +256,9 @@ func TestAuthorizeRequiresActor(t *testing.T) {
 
 // The production dependencies satisfy the policies' interfaces.
 var (
-	_ spacepolicy.PolicySource  = (*spaces.Store)(nil)
-	_ relationspace.RoleChecker = perms.Store(nil)
+	_ spacepolicy.PolicySource    = (*spaces.Store)(nil)
+	_ spacepolicy.AccessChecker   = (*access.Queries)(nil)
+	_ relationspace.AccessChecker = (*access.Queries)(nil)
 )
 
 func TestAllPoliciesRegister(t *testing.T) {

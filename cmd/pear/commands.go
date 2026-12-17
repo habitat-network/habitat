@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/signal"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/urfave/cli/v3"
 	"go.opentelemetry.io/otel"
-	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/cmd/pear/migrations"
 	"github.com/habitat-network/habitat/internal/log"
@@ -82,25 +82,28 @@ func serve(ctx context.Context, _ *cli.Command, s *services.Services) error {
 	return server.Run(ctx, s)
 }
 
-func migrate(ctx context.Context, _ *cli.Command, s *services.Services) error {
+func migrate(ctx context.Context, _ *cli.Command, s *services.Services) (err error) {
+	legacyFGA, err := migrations.OpenLegacyFGA(s.Config.DB, s.DB)
+	if err != nil {
+		return err
+	}
+	if legacyFGA != nil && legacyFGA != s.DB {
+		defer func() {
+			if sqlDB, dbErr := legacyFGA.DB(); dbErr == nil {
+				err = errors.Join(err, sqlDB.Close())
+			}
+		}()
+	}
 	if err := migrations.Run(ctx, migrations.PearMigrationContext{
-		DB:     s.DB,
-		Spaces: s.SpacesStore,
-		Relations: func(tx *gorm.DB) migrations.Relations {
-			return s.PermStore.WithTx(tx)
-		},
-		Access: s.Access,
+		DB:        s.DB,
+		Spaces:    s.SpacesStore,
+		Access:    s.Access,
+		LegacyFGA: legacyFGA,
 	}); err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 	// Only now do the access tables exist; the backfill migration filled them.
 	s.Access.Listen()
-	// Memberspaces recorded their members as relationship roles before the
-	// native member list existed; copy them over. This is repeatable, so it
-	// runs with every migration until nothing reads the roles for membership.
-	if err := s.MemberManager.BackfillMembers(ctx); err != nil {
-		return fmt.Errorf("backfill memberspace members: %w", err)
-	}
 	// MCP servers' clients and members' tokens were stored, encrypted with
 	// the credential key, before the credential store; copy them into it.
 	// This is repeatable, so it runs with every migration until a later

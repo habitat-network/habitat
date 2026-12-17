@@ -142,11 +142,11 @@ func newConnectedServerTestServer(
 	servers mcpgateway.ConnectedServers,
 ) *httptest.Server {
 	t.Helper()
-	spacesStore, permStore := setupStores(t)
+	spacesStore, queries := setupStores(t)
 	srv := New(
 		fakeTokens{},
 		spacesStore,
-		enforcerFor(t, spacesStore, permStore),
+		enforcerFor(t, spacesStore, queries),
 		servers,
 		nil,
 		newTestDirectory(),

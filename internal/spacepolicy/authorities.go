@@ -9,32 +9,33 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// OwnerRoleChecker reports whether did holds the relationship owner role on
-// space. [perms.Store] implements it.
-type OwnerRoleChecker interface {
-	CheckUserHasSpaceRole(
+// AccessChecker reports whether user holds a on space. [access.Queries]
+// implements it.
+type AccessChecker interface {
+	Check(
 		ctx context.Context,
-		did syntax.DID,
+		user syntax.DID,
+		a habitat_syntax.Access,
 		space habitat_syntax.SpaceURI,
-		role habitat_syntax.SpaceRole,
 	) (bool, error)
 }
 
 // HostedAuthorities admits a space's owner DID and, for spaces owned by the
-// host's own DID, the accounts holding the relationship owner role on them.
+// host's own DID, the accounts holding manage:delete on them: those a
+// relation names as the space's owner.
 //
 // createSpace used to create every space under the host DID and record its
 // creator as an owner relationship, so those creators are the authorities
 // of the spaces they created.
 type HostedAuthorities struct {
-	host  syntax.DID
-	roles OwnerRoleChecker
+	host   syntax.DID
+	access AccessChecker
 }
 
 // NewHostedAuthorities returns the authorities of spaces on the host whose
 // DID is host.
-func NewHostedAuthorities(host syntax.DID, roles OwnerRoleChecker) HostedAuthorities {
-	return HostedAuthorities{host: host, roles: roles}
+func NewHostedAuthorities(host syntax.DID, access AccessChecker) HostedAuthorities {
+	return HostedAuthorities{host: host, access: access}
 }
 
 // IsAuthority implements [Authorities].
@@ -49,9 +50,9 @@ func (h HostedAuthorities) IsAuthority(
 	if space.SpaceAuthority() != h.host {
 		return false, nil
 	}
-	ok, err := h.roles.CheckUserHasSpaceRole(ctx, did, space, habitat_syntax.SpaceRoleOwner)
+	ok, err := h.access.Check(ctx, did, habitat_syntax.AccessManageDelete, space)
 	if err != nil {
-		return false, fmt.Errorf("check owner role: %w", err)
+		return false, fmt.Errorf("check owner access: %w", err)
 	}
 	return ok, nil
 }

@@ -21,37 +21,32 @@ import (
 // Type is the policy object's $type.
 const Type syntax.NSID = "network.habitat.relationspace.policy"
 
-// RoleChecker resolves relationship roles. [perms.Store] implements it.
-type RoleChecker interface {
-	CheckUserHasSpaceRole(
+// AccessChecker answers what a user holds on a space. [access.Queries]
+// implements it.
+type AccessChecker interface {
+	Check(
 		ctx context.Context,
-		did syntax.DID,
+		user syntax.DID,
+		a habitat_syntax.Access,
 		space habitat_syntax.SpaceURI,
-		role habitat_syntax.SpaceRole,
 	) (bool, error)
+	CheckWrite(ctx context.Context, user syntax.DID, space habitat_syntax.SpaceURI) (bool, error)
 }
 
-// roleFor maps each action onto the relationship role that grants it.
-var roleFor = map[spacepolicy.Action]habitat_syntax.SpaceRole{
-	spacepolicy.ActionRead:  habitat_syntax.SpaceRoleReader,
-	spacepolicy.ActionWrite: habitat_syntax.SpaceRoleWriter,
-	// Managing the space itself (updateSpace, deleteSpace, removeWriter) has
-	// always been the owner's. Managers administer relationships, through
-	// relationspace's own methods, which check that role directly.
-	spacepolicy.ActionManage: habitat_syntax.SpaceRoleOwner,
-}
-
-// Policy is the relationspace [spacepolicy.Policy].
+// Policy is the relationspace [spacepolicy.Policy]. It also writes the
+// relation records it reads.
 type Policy struct {
 	spacepolicy.NoHooks
-	roles   RoleChecker
+	access  func(tx *gorm.DB) AccessChecker
+	tx      *gorm.DB
 	records *spaces.Store
 }
 
-// New returns the relationspace policy, which resolves roles with roles and
-// reads relation records from records.
-func New(roles RoleChecker, records *spaces.Store) Policy {
-	return Policy{roles: roles, records: records}
+// New returns the relationspace policy, which checks access with
+// access(tx), tx being the transaction it works in or nil outside one, and
+// reads and writes relation records in records.
+func New(access func(tx *gorm.DB) AccessChecker, records *spaces.Store) Policy {
+	return Policy{access: access, records: records}
 }
 
 // Type implements [spacepolicy.Policy].
@@ -60,18 +55,20 @@ func (Policy) Type() syntax.NSID { return Type }
 // WithTx implements [spacepolicy.Policy]: relation records are read through
 // tx.
 func (p Policy) WithTx(tx *gorm.DB) spacepolicy.Policy {
-	return Policy{roles: p.roles, records: p.records.WithTx(tx)}
+	return Policy{access: p.access, tx: tx, records: p.records.WithTx(tx)}
 }
 
 // Parse implements [spacepolicy.Policy]. relationspace has no configuration.
 func (p Policy) Parse(json.RawMessage) (spacepolicy.Config, error) {
-	return Config{roles: p.roles, records: p.records}, nil
+	return Config{access: p.access, tx: p.tx, records: p.records}, nil
 }
 
 // Config is a relationspace policy object. It has no fields.
 type Config struct {
 	Lexicon habitat.NetworkHabitatRelationspacePolicyMain
-	roles   RoleChecker
+	// access is called only by Check, so projecting grants needs no checker.
+	access  func(tx *gorm.DB) AccessChecker
+	tx      *gorm.DB
 	records *spaces.Store
 }
 
@@ -81,18 +78,27 @@ func (Config) Type() syntax.NSID { return Type }
 // MarshalJSON implements [spacepolicy.Config].
 func (c Config) MarshalJSON() ([]byte, error) { return json.Marshal(c.Lexicon) }
 
-// Check implements [spacepolicy.Config]: read needs the reader role, write
-// the writer role and manage the owner role (each implied by the ones above
-// it). An anonymous actor has no roles.
+// Check implements [spacepolicy.Config]: read needs read, write any write
+// access, and managing the space manage:update. An anonymous actor holds
+// nothing.
 func (c Config) Check(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error) {
 	did, ok := req.Actor.Account()
-	role, known := roleFor[req.Action]
-	if !ok || !known {
+	if !ok {
 		return spacepolicy.Deny(spacepolicy.DenyNotMember), nil
 	}
-	allowed, err := c.roles.CheckUserHasSpaceRole(ctx, did, req.Space, role)
+	var allowed bool
+	var err error
+	checker := c.access(c.tx)
+	switch req.Action {
+	case spacepolicy.ActionRead:
+		allowed, err = checker.Check(ctx, did, habitat_syntax.AccessRead, req.Space)
+	case spacepolicy.ActionWrite:
+		allowed, err = checker.CheckWrite(ctx, did, req.Space)
+	case spacepolicy.ActionManage:
+		allowed, err = checker.Check(ctx, did, habitat_syntax.AccessManageUpdate, req.Space)
+	}
 	if err != nil {
-		return spacepolicy.Decision{}, fmt.Errorf("check space role: %w", err)
+		return spacepolicy.Decision{}, fmt.Errorf("check access: %w", err)
 	}
 	if !allowed {
 		return spacepolicy.Deny(spacepolicy.DenyNotMember), nil

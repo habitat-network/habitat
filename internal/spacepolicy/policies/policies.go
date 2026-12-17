@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
@@ -16,10 +17,9 @@ import (
 	"github.com/habitat-network/habitat/internal/spaces"
 )
 
-// RoleChecker resolves relationship roles. [perms.Store] implements it.
-type RoleChecker interface {
-	relationspace.RoleChecker
-}
+// Access answers what users hold on spaces, reading through tx, or outside
+// any transaction when tx is nil. [access.Queries.WithTx] gives one.
+type Access func(tx *gorm.DB) relationspace.AccessChecker
 
 // Deps is what the hosted policies are built over.
 type Deps struct {
@@ -30,8 +30,8 @@ type Deps struct {
 	// hooks ([memberspace.Publisher]).
 	Members     memberspace.Members
 	MemberHooks spacepolicy.Hooks
-	// Roles resolves relationspace's roles.
-	Roles RoleChecker
+	// Access is what relationspace checks.
+	Access Access
 	// Managing asks managedspace's managing apps.
 	Managing managedspace.Checker
 	// Groups resolves a member's roles in an Atmosphere Group for org.atgrp.policy.
@@ -43,7 +43,7 @@ func NewRegistry(d Deps) (*spacepolicy.Registry, error) {
 	registry, err := spacepolicy.NewRegistry(
 		personalspace.New(),
 		memberspace.New(d.Members, d.MemberHooks),
-		relationspace.New(d.Roles, d.Spaces),
+		relationspace.New(d.Access, d.Spaces),
 		managedspace.New(d.Managing, d.Spaces),
 		atgrp.New(d.Groups),
 	)
@@ -54,16 +54,16 @@ func NewRegistry(d Deps) (*spacepolicy.Registry, error) {
 }
 
 // NewEnforcer returns the enforcer for the spaces of the host whose DID is
-// host, reading policies from source and parsing them with registry. roles
+// host, reading policies from source and parsing them with registry. owners
 // identifies the owners of the host's legacy spaces.
 func NewEnforcer(
 	registry *spacepolicy.Registry,
 	source spacepolicy.PolicySource,
-	roles RoleChecker,
+	owners spacepolicy.AccessChecker,
 	host syntax.DID,
 ) *spacepolicy.Enforcer {
 	return spacepolicy.NewEnforcer(
-		source, registry, spacepolicy.NewHostedAuthorities(host, roles),
+		source, registry, spacepolicy.NewHostedAuthorities(host, owners),
 	)
 }
 
@@ -73,7 +73,7 @@ func NewEnforcer(
 func NewHosted(
 	store *spaces.Store,
 	members *memberspace.Store,
-	roles RoleChecker,
+	access Access,
 	managing managedspace.Checker,
 	groups atgrp.Roles,
 	host syntax.DID,
@@ -82,12 +82,12 @@ func NewHosted(
 		Spaces:      store,
 		Members:     members,
 		MemberHooks: memberspace.NewPublisher(store, members),
-		Roles:       roles,
+		Access:      access,
 		Managing:    managing,
 		Groups:      groups,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	return registry, NewEnforcer(registry, store, roles, host), nil
+	return registry, NewEnforcer(registry, store, access(nil), host), nil
 }

@@ -35,7 +35,7 @@ func ListRelatedSpaces(s *services.Services, w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	role, err := parseSpaceRole(params.Relation)
+	access, err := roleCheck(params.Relation)
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
 		return
@@ -48,7 +48,7 @@ func ListRelatedSpaces(s *services.Services, w http.ResponseWriter, r *http.Requ
 		}
 		filterType = &t
 	}
-	spaceURIs, err := s.PermStore.ListObjects(ctx, did, role, filterType)
+	spaceURIs, err := s.AccessQueries.ListSpaces(ctx, did, access, filterType)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list objects: %w", err))
 		return
@@ -56,7 +56,7 @@ func ListRelatedSpaces(s *services.Services, w http.ResponseWriter, r *http.Requ
 	// Only return spaces the caller is allowed to read.
 	out := make([]string, 0, len(spaceURIs))
 	for _, space := range spaceURIs {
-		readable, err := holdsRole(ctx, caller, space, habitat_syntax.SpaceRoleReader)
+		readable, err := holdsAccess(ctx, caller, space, habitat_syntax.AccessRead)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("check read permission: %w", err))
 			return

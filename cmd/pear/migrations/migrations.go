@@ -17,7 +17,6 @@ import (
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/jobs"
 	"github.com/habitat-network/habitat/internal/spaces"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // schemaMigrations holds the SQL migrations Atlas generates from [Models], one
@@ -37,27 +36,11 @@ type PearMigrationContext struct {
 	// Spaces is nil where no spaces store has been built, such as in tests
 	// that only need the schema, so migrations that use it must not run there.
 	Spaces *spaces.Store
-	// Relations returns pear's relationship store scoped to a transaction. It
-	// is nil wherever Spaces is. (A function, since the perms package's tests
-	// build their databases through this package.)
-	Relations func(tx *gorm.DB) Relations
 	// Access rebuilds the access tables. It is nil wherever Spaces is.
 	Access *access.Projector
-}
-
-// Relations is the part of pear's relationship store that migrations use.
-type Relations interface {
-	// RevokeSpaceRole removes the spaceRelation granting subject's
-	// subjectRole holders a role on object.
-	RevokeSpaceRole(
-		ctx context.Context,
-		subject habitat_syntax.SpaceURI,
-		subjectRole habitat_syntax.SpaceRole,
-		object habitat_syntax.SpaceURI,
-	) error
-	// UnsafeRevokeAllSpaceRoles removes every grant on space, for a space
-	// being deleted.
-	UnsafeRevokeAllSpaceRoles(ctx context.Context, space habitat_syntax.SpaceURI) error
+	// LegacyFGA holds the tables OpenFGA kept relationship tuples in before
+	// pear stopped using it (see [OpenLegacyFGA]); nil when there are none.
+	LegacyFGA *gorm.DB
 }
 
 type pearMigrationContextKey struct{}
@@ -81,11 +64,11 @@ func GetPearMigrationContext(ctx context.Context, tx *sql.Tx) (PearMigrationCont
 	if mc.Spaces != nil {
 		scoped.Spaces = mc.Spaces.WithTx(gormTx)
 	}
-	if mc.Relations != nil {
-		relations := mc.Relations(gormTx)
-		scoped.Relations = func(*gorm.DB) Relations { return relations }
-	}
 	scoped.Access = mc.Access
+	scoped.LegacyFGA = mc.LegacyFGA
+	if mc.LegacyFGA == mc.DB {
+		scoped.LegacyFGA = gormTx
+	}
 	return scoped, nil
 }
 

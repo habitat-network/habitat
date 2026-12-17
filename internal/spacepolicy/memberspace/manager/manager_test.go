@@ -10,14 +10,15 @@ import (
 	"gorm.io/gorm"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
+	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
-	"github.com/habitat-network/habitat/internal/fgastore"
-	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -37,7 +38,6 @@ type testManager struct {
 	*manager.Manager
 	lifecycle *spacepolicy.Lifecycle
 	spaces    *spaces.Store
-	perms     perms.Store
 }
 
 func (m *testManager) CreateSpace(
@@ -58,43 +58,30 @@ func newTestStore(t *testing.T) *testManager {
 	t.Helper()
 
 	db := pear_testutil.NewPearDB(t)
-	fga, err := fgastore.NewMemory(t.Context())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fga.Close() })
-
-	spacesStore := spaces_testutil.NewTestStore(
-		t,
-		spaces_testutil.WithDB(db),
-		spaces_testutil.WithFGA(fga),
-	)
-	permsStore := perms.NewStore(db, spacesStore, fga, nil)
-	return buildManager(t, db, spacesStore, permsStore)
+	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	return buildManager(t, db, spacesStore)
 }
 
 func buildManager(
 	t *testing.T,
 	db *gorm.DB,
 	spacesStore *spaces.Store,
-	permsStore perms.Store,
 ) *testManager {
 	t.Helper()
 	members := memberspace.NewStore(db, nil)
 	publisher := memberspace.NewPublisher(spacesStore, members)
+	queries := access.NewQueries(db)
 	registry, _, err := policies.NewHosted(
-		spacesStore, members, permsStore, managedspace.Disabled{},
+		spacesStore, members,
+		func(tx *gorm.DB) relationspace.AccessChecker { return queries.WithTx(tx) },
+		managedspace.Disabled{},
 		atgrp.NewStore(db, spacesStore), "did:web:host.example",
 	)
 	require.NoError(t, err)
 	return &testManager{
-		Manager: manager.NewManager(db, spacesStore, permsStore, members, publisher),
-		lifecycle: spacepolicy.NewLifecycle(
-			db,
-			spacesStore,
-			registry,
-			perms.SpaceCleanup(permsStore),
-		),
-		spaces: spacesStore,
-		perms:  permsStore,
+		Manager:   manager.NewManager(db, spacesStore, members, publisher),
+		lifecycle: spacepolicy.NewLifecycle(db, spacesStore, registry),
+		spaces:    spacesStore,
 	}
 }
 
@@ -323,12 +310,9 @@ func TestDeleteSpace_NonExistent(t *testing.T) {
 	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
 }
 
-// TestDeleteSpace_RemovesFGATuples pins the behavior that distinguishes
-// Manager.DeleteSpace from the bare spaces.Store.DeleteSpace it wraps:
-// cleaning up every FGA tuple the space accumulated. A leftover tuple would
-// silently keep granting access to a space that no longer exists, and could
-// collide with a future space created at the same URI.
-func TestDeleteSpace_RemovesFGATuples(t *testing.T) {
+// A deleted space keeps no records, so nothing it held grants access to a
+// space created later at the same URI.
+func TestDeleteSpaceRemovesItsRecords(t *testing.T) {
 	s := newTestStore(t)
 
 	uri, err := s.CreateSpace(
@@ -350,17 +334,8 @@ func TestDeleteSpace_RemovesFGATuples(t *testing.T) {
 
 func TestDeleteSpaceTriggersNotify(t *testing.T) {
 	db := pear_testutil.NewPearDB(t)
-	fga, err := fgastore.NewMemory(t.Context())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fga.Close() })
-
-	spacesStore := spaces_testutil.NewTestStore(
-		t,
-		spaces_testutil.WithDB(db),
-		spaces_testutil.WithFGA(fga),
-	)
-	permsStore := perms.NewStore(db, spacesStore, fga, nil)
-	s := buildManager(t, db, spacesStore, permsStore)
+	spacesStore := spaces_testutil.NewTestStore(t, spaces_testutil.WithDB(db))
+	s := buildManager(t, db, spacesStore)
 
 	uri, err := s.CreateSpace(
 		t.Context(),
@@ -378,37 +353,40 @@ func TestDeleteSpaceTriggersNotify(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestBackfillMembersCopiesRelationshipRoles(t *testing.T) {
+func TestManagerPutMemberWritesNoRelationRecord(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	uri, err := s.CreateSpace(
-		ctx, orgID, groupType, "backfill", spaces.Policy{Type: spaces.PolicyMemberSpace},
+		ctx, orgID, groupType, "members", spaces.Policy{Type: spaces.PolicyMemberSpace},
 	)
 	require.NoError(t, err)
-	// Members as recorded before the native list existed: roles only.
-	_, err = s.perms.SetUserRelation(ctx, "did:plc:reader", uri, habitat_syntax.SpaceRoleReader)
-	require.NoError(t, err)
-	_, err = s.perms.SetUserRelation(ctx, "did:plc:writer", uri, habitat_syntax.SpaceRoleWriter)
-	require.NoError(t, err)
-	// One that already has an entry keeps it.
-	require.NoError(t, s.PutMember(ctx, uri, "did:plc:kept", memberspace.Member{Read: true}))
-	_, err = s.perms.SetUserRelation(ctx, "did:plc:kept", uri, habitat_syntax.SpaceRoleWriter)
-	require.NoError(t, err)
+	require.NoError(t, s.PutMember(ctx, uri, alice, memberspace.Member{Read: true, Write: true}))
 
-	require.NoError(t, s.BackfillMembers(ctx))
-	require.NoError(t, s.BackfillMembers(ctx), "backfill is repeatable")
-
-	got := map[syntax.DID]memberspace.Member{}
-	entries, err := s.ListMembers(ctx, uri)
+	collection := habitat_syntax.UserRelationCollection
+	records, err := s.spaces.ListRecords(ctx, uri, orgID, &collection)
 	require.NoError(t, err)
-	for _, e := range entries {
-		got[e.DID] = e.Member
+	require.Empty(t, records, "access comes from the member list")
+}
+
+func TestManagerIsMemberReadsMemberList(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	uri, err := s.CreateSpace(
+		ctx, orgID, groupType, "members", spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	isMember := func(did syntax.DID) bool {
+		t.Helper()
+		ok, err := s.IsMember(ctx, orgID, uri, did)
+		require.NoError(t, err)
+		return ok
 	}
-	require.Equal(t, map[syntax.DID]memberspace.Member{
-		"did:plc:reader": {Read: true},
-		"did:plc:writer": {Read: true, Write: true},
-		"did:plc:kept":   {Read: true},
-	}, got)
+	require.True(t, isMember(orgID), "the authority")
+	require.False(t, isMember(alice))
+	require.NoError(t, s.PutMember(ctx, uri, alice, memberspace.Member{Write: true}))
+	require.True(t, isMember(alice), "write alone")
+	require.NoError(t, s.PutMember(ctx, uri, alice, memberspace.Member{}))
+	require.False(t, isMember(alice), "listed without access")
 }
 
 // publishedMembers returns the member records published in the space, by DID.
@@ -551,41 +529,26 @@ func TestMemberLosingWriteLeavesTheWriterSet(t *testing.T) {
 	require.False(t, isWriter(), "removing the member removes the writer")
 }
 
-// failingRoles is a perms.Store that can't give fail a role.
-type failingRoles struct {
-	perms.Store
-	fail syntax.DID
-}
-
-var errRoleRefused = errors.New("role refused")
-
-func (f failingRoles) WithTx(tx *gorm.DB) perms.Store {
-	return failingRoles{Store: f.Store.WithTx(tx), fail: f.fail}
-}
-
-func (f failingRoles) SetUserRelation(
-	ctx context.Context,
-	did syntax.DID,
-	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
-) (habitat_syntax.SpaceRecordURI, error) {
-	if did == f.fail {
-		return "", errRoleRefused
-	}
-	return f.Store.SetUserRelation(ctx, did, space, role)
-}
+var errRefused = errors.New("refused")
 
 func TestPutMembersFailingEntryAppliesNoEntry(t *testing.T) {
 	bob := syntax.DID("did:plc:bob")
 	db := pear_testutil.NewPearDB(t)
-	fga, err := fgastore.NewMemory(t.Context())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = fga.Close() })
+	// Publishing bob's member record fails, after alice's entry was put.
+	events := spaceevents.New(nil)
+	events.RecordsWritten.Sync(
+		func(_ context.Context, _ *gorm.DB, e spaceevents.RecordsWritten) error {
+			for _, r := range e.Records {
+				if r.Rkey == syntax.RecordKey(bob) {
+					return errRefused
+				}
+			}
+			return nil
+		})
 	spacesStore := spaces_testutil.NewTestStore(
-		t, spaces_testutil.WithDB(db), spaces_testutil.WithFGA(fga),
+		t, spaces_testutil.WithDB(db), spaces_testutil.WithEvents(events),
 	)
-	roles := failingRoles{Store: perms.NewStore(db, spacesStore, fga, nil), fail: bob}
-	s := buildManager(t, db, spacesStore, roles)
+	s := buildManager(t, db, spacesStore)
 	uri, err := s.CreateSpace(t.Context(), orgID, groupType, "batch", spaces.Policy{
 		Type: spaces.PolicyMemberSpace, PublishMembers: true,
 	})
@@ -595,7 +558,7 @@ func TestPutMembersFailingEntryAppliesNoEntry(t *testing.T) {
 		{DID: alice, Member: memberspace.Member{Read: true, Write: true}},
 		{DID: bob, Member: memberspace.Member{Read: true}},
 	})
-	require.ErrorIs(t, err, errRoleRefused)
+	require.ErrorIs(t, err, errRefused)
 
 	entries, err := s.ListMembers(t.Context(), uri)
 	require.NoError(t, err)

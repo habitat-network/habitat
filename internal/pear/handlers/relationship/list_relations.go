@@ -26,9 +26,9 @@ func ListRelations(s *services.Services, w http.ResponseWriter, r *http.Request)
 	// A space credential is accepted alongside a user's own auth so a service
 	// syncing the space (e.g. chalk resolving a doc's owner off an outbox
 	// event, with no user session) can read its permission structure.
-	if _, ok = roleHolder(
+	if _, ok = accessHolder(
 		s,
-		w, r, space, habitat_syntax.SpaceRoleReader,
+		w, r, space, habitat_syntax.AccessRead,
 		authn.ValidatorMethodOAuth,
 		authn.ValidatorMethodServiceAuth,
 		authn.ValidatorMethodSpaceCredential,

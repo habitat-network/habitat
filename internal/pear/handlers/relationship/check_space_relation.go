@@ -27,27 +27,21 @@ func CheckSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	_, ok = roleHolder(s, w, r, space, habitat_syntax.SpaceRoleReader, handlers.AccountMethods...)
+	_, ok = accessHolder(s, w, r, space, habitat_syntax.AccessRead, handlers.AccountMethods...)
 	if !ok {
 		return
 	}
-	subjectRole, err := parseSpaceRole(params.SubjectRole)
+	subjectAccess, err := roleCheck(params.SubjectRole)
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse subjectRole", err)
 		return
 	}
-	relation, err := parseSpaceRole(params.Relation)
+	access, err := roleCheck(params.Relation)
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse relation", err)
 		return
 	}
-	allowed, err := s.PermStore.CheckSpaceRelationHasSpaceRole(
-		ctx,
-		subject,
-		subjectRole,
-		space,
-		relation,
-	)
+	allowed, err := s.AccessQueries.CheckSpace(ctx, subject, subjectAccess, access, space)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check space relation: %w", err))
 		return

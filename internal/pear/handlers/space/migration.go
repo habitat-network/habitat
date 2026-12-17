@@ -14,6 +14,7 @@ import (
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/services"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -354,9 +355,8 @@ func importSpaceMeta(
 		); err != nil {
 			return fmt.Errorf("create space: %w", err)
 		}
-		if _, err := s.PermStore.SetUserRelation(
-			ctx, subject, uri, habitat_syntax.SpaceRoleOwner,
-		); err != nil {
+		owner, _ := relationspace.LegacyRoleGrants("owner")
+		if _, err := s.Relations.SetUserRelation(ctx, uri, subject, owner); err != nil {
 			return fmt.Errorf("make caller owner: %w", err)
 		}
 	}

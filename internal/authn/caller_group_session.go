@@ -226,13 +226,13 @@ func (c GroupSession) ManageSpace(
 	return access.policy(ctx, c.Group, space, rule.action)
 }
 
-// HoldRole implements [Caller]. The group must hold the relationship role,
-// and the session must be allowed what the role is for: reading for a
-// reader, writing for a writer, and updating the space for the rest.
-func (c GroupSession) HoldRole(
+// HoldAccess implements [Caller]. The group must hold a, and the session must
+// be allowed what a is for: reading for read, writing for the write access,
+// and updating or deleting the space for manage:update and manage:delete.
+func (c GroupSession) HoldAccess(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	a habitat_syntax.Access,
 ) error {
 	access, err := c.access.ready()
 	if err != nil {
@@ -243,18 +243,20 @@ func (c GroupSession) HoldRole(
 		return err
 	}
 	var allowed bool
-	switch role {
-	case habitat_syntax.SpaceRoleReader:
+	switch a {
+	case habitat_syntax.AccessRead:
 		allowed = held.ReadAccess(space) == scope.ReadAll
-	case habitat_syntax.SpaceRoleWriter:
-		allowed = held.WritesIn(space)
-	default:
+	case habitat_syntax.AccessManageUpdate:
 		allowed = held.AllowsManage(space, scope.ActionUpdate)
+	case habitat_syntax.AccessManageDelete:
+		allowed = held.AllowsManage(space, scope.ActionDelete)
+	default:
+		allowed = held.WritesIn(space)
 	}
 	if !allowed {
-		return c.insufficient("acting as " + string(role) + " of the space")
+		return c.insufficient("holding " + string(a) + " on the space")
 	}
-	return access.holdsRole(ctx, c.Group, space, role)
+	return access.holdsAccess(ctx, c.Group, space, a)
 }
 
 // GroupMember implements [Caller]. The session acts for a member of its own

@@ -9,21 +9,19 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // Manager implements memberspace's own methods: changing a space's members and
-// publishing the member records its policy asks for. It keeps the native member
-// list and the relationship roles (which search audiences and the relationship
-// endpoints still read) in step. Creating, re-policying and deleting spaces is
-// the same for every policy, and goes through [spacepolicy.Lifecycle].
+// publishing the member records its policy asks for. Access follows from the
+// member list, through the policy's grants. Creating, re-policying and
+// deleting spaces is the same for every policy, and goes through
+// [spacepolicy.Lifecycle].
 type Manager struct {
 	db      *gorm.DB
 	spaces  Spaces
-	perms   perms.Store
 	members *memberspace.Store
 	publish *memberspace.Publisher
 }
@@ -45,17 +43,16 @@ var (
 func NewManager(
 	db *gorm.DB,
 	spaces Spaces,
-	perms perms.Store,
 	members *memberspace.Store,
 	publish *memberspace.Publisher,
 ) *Manager {
-	return &Manager{db: db, spaces: spaces, perms: perms, members: members, publish: publish}
+	return &Manager{db: db, spaces: spaces, members: members, publish: publish}
 }
 
 // WithTx returns a manager whose DB operations run on tx.
 func (m *Manager) WithTx(tx *gorm.DB) *Manager {
 	return &Manager{
-		db: tx, spaces: m.spaces, perms: m.perms, members: m.members.WithTx(tx), publish: m.publish,
+		db: tx, spaces: m.spaces, members: m.members.WithTx(tx), publish: m.publish,
 	}
 }
 
@@ -148,8 +145,7 @@ func (m *Manager) PutMembers(
 	return nil
 }
 
-// putMember sets did's member-list entry, its published record and its
-// relationship role within tx.
+// putMember sets did's member-list entry and its published record within tx.
 func (m *Manager) putMember(
 	ctx context.Context,
 	tx *gorm.DB,
@@ -160,26 +156,7 @@ func (m *Manager) putMember(
 	if err := m.members.WithTx(tx).PutMember(ctx, uri, did, member); err != nil {
 		return err
 	}
-	if err := m.publish.PublishMember(ctx, tx, uri, did, &member); err != nil {
-		return err
-	}
-	roles := m.perms.WithTx(tx)
-	// A member that lost write keeps read only, so drop the writer role
-	// first: setting reader doesn't take it away.
-	if err := roles.RevokeUser(ctx, did, uri); err != nil {
-		return fmt.Errorf("err resetting roles: %w", err)
-	}
-	if !member.Read && !member.Write {
-		return nil // listed without access, which holds no role
-	}
-	role := habitat_syntax.SpaceRoleReader
-	if member.Write {
-		role = habitat_syntax.SpaceRoleWriter
-	}
-	if _, err := roles.SetUserRelation(ctx, did, uri, role); err != nil {
-		return fmt.Errorf("err adding member: %w", err)
-	}
-	return nil
+	return m.publish.PublishMember(ctx, tx, uri, did, &member)
 }
 
 // revokeWriter takes did out of the space's writer set, as a member that lost
@@ -226,15 +203,11 @@ func (m *Manager) RemoveMembers(
 
 	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		members := m.members.WithTx(tx)
-		roles := m.perms.WithTx(tx)
 		for _, did := range dids {
 			if err := members.DeleteMember(ctx, uri, did); err != nil {
 				return err
 			}
 			if err := m.publish.PublishMember(ctx, tx, uri, did, nil); err != nil {
-				return err
-			}
-			if err := roles.RevokeUser(ctx, did, uri); err != nil {
 				return err
 			}
 		}
@@ -251,62 +224,20 @@ func (m *Manager) RemoveMembers(
 	return nil
 }
 
-// IsMember reports whether did holds at least the reader role in the space.
+// IsMember reports whether did may read or write in the space: its
+// authority, or a member listed with either.
 func (m *Manager) IsMember(
 	ctx context.Context,
 	_ syntax.DID,
 	uri habitat_syntax.SpaceURI,
 	did syntax.DID,
 ) (bool, error) {
-	ok, err := m.perms.CheckUserHasSpaceRole(ctx, did, uri, habitat_syntax.SpaceRoleReader)
+	if did == uri.SpaceAuthority() {
+		return true, nil
+	}
+	member, ok, err := m.members.GetMember(ctx, uri, did)
 	if err != nil {
 		return false, fmt.Errorf("err checking membership: %w", err)
 	}
-	return ok, nil
-}
-
-// BackfillMembers fills the native member list of every memberspace from the
-// relationship roles members were recorded under before the list existed.
-// Entries already in the list are left alone, so it is safe to run on every
-// start, and it does nothing once every memberspace has its list.
-func (m *Manager) BackfillMembers(ctx context.Context) error {
-	var rows []struct {
-		Owner  syntax.DID
-		Type   syntax.NSID
-		Skey   habitat_syntax.SpaceKey
-		Policy []byte
-	}
-	if err := m.db.WithContext(ctx).Table("spaces").
-		Select("owner, type, skey, policy").Find(&rows).Error; err != nil {
-		return fmt.Errorf("list spaces: %w", err)
-	}
-	for _, row := range rows {
-		policy, err := spaces.ParsePolicy(row.Policy)
-		if err != nil || policy.Type != spaces.PolicyMemberSpace {
-			continue
-		}
-		uri := habitat_syntax.ConstructSpaceURI(row.Owner, row.Type, row.Skey)
-		readers, err := m.perms.ListUserSubjects(ctx, uri, habitat_syntax.SpaceRoleReader)
-		if err != nil {
-			return fmt.Errorf("list readers of %s: %w", uri, err)
-		}
-		writers, err := m.perms.ListUserSubjects(ctx, uri, habitat_syntax.SpaceRoleWriter)
-		if err != nil {
-			return fmt.Errorf("list writers of %s: %w", uri, err)
-		}
-		canWrite := make(map[syntax.DID]bool, len(writers))
-		for _, did := range writers {
-			canWrite[did] = true
-		}
-		for _, did := range readers {
-			if did == row.Owner {
-				continue // the authority needs no entry
-			}
-			member := memberspace.Member{Read: true, Write: canWrite[did]}
-			if err := m.members.AddMemberIfMissing(ctx, uri, did, member); err != nil {
-				return fmt.Errorf("backfill %s in %s: %w", did, uri, err)
-			}
-		}
-	}
-	return nil
+	return ok && (member.Read || member.Write), nil
 }

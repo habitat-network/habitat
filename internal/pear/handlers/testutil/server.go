@@ -31,7 +31,6 @@ import (
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/fedsearch"
-	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -47,7 +46,6 @@ import (
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/routes"
 	"github.com/habitat-network/habitat/internal/pear/services"
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
 	"github.com/habitat-network/habitat/internal/spacecommit"
@@ -57,6 +55,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	"github.com/habitat-network/habitat/internal/spacestream"
@@ -73,7 +72,10 @@ type TestServer struct {
 
 	// verifiers authenticate requests, by method. See WithVerifier.
 	verifiers map[authn.ValidatorMethod]authn.Verifier
-	PermStore perms.Store
+	// Relations writes relationspace's relation records.
+	Relations relationspace.Policy
+	// AccessQueries answers who holds what on which space.
+	AccessQueries *access.Queries
 	// CredentialRevocations is where notifyCredentialRevoked stores jtis.
 	CredentialRevocations *authn.CredentialRevocations
 	SpaceStore            *spaces.Store
@@ -95,7 +97,6 @@ type TestServer struct {
 	// derived from HostKey unless set.
 	HostKEMKey       *atcrypto.PrivateKeyP256
 	DB               *gorm.DB
-	FGA              fgastore.Store
 	McpGatewayStore  mcpgateway.Store
 	PDSForwarding    *forwarding.PDSForwarding
 	EmailDomainStore *emaildomain.Store
@@ -160,12 +161,6 @@ func WithSpaceStore(store *spaces.Store) utils.Opt[TestServer] {
 func WithNotifyStore(store notify.Store) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		o.NotifyStore = store
-	}
-}
-
-func WithFGA(fga fgastore.Store) utils.Opt[TestServer] {
-	return func(o *TestServer) {
-		o.FGA = fga
 	}
 }
 
@@ -245,12 +240,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		require.NoError(t, err)
 		ts.HostKEMKey = kemKey
 	}
-	if ts.FGA == nil {
-		fga, err := fgastore.NewMemory(t.Context())
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = fga.Close() })
-		ts.FGA = fga
-	}
 	if ts.DB == nil {
 		ts.DB = pear_testutil.NewPearDB(t)
 	}
@@ -275,7 +264,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 			spaces_testutil.WithEvents(events),
 			spaces_testutil.WithListener(ts.RepoUpdates.Listen),
 			spaces_testutil.WithDB(ts.DB),
-			spaces_testutil.WithFGA(ts.FGA),
 			spaces_testutil.WithLocalIdentities(ts.Hive),
 		)
 		ts.SpaceStore.Events().Listen(events)
@@ -285,16 +273,20 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	}
 	blobStore := spaces_testutil.NewTestBlobStore(t)
 
-	ps := perms.NewStore(ts.DB, ts.SpaceStore, ts.FGA, atgrp.NewStore(ts.DB, ts.SpaceStore))
-	memberStore := memberspace.NewStore(ts.DB, nil)
+	ts.AccessQueries = access.NewQueries(ts.DB)
+	accessIn := func(tx *gorm.DB) relationspace.AccessChecker {
+		return ts.AccessQueries.WithTx(tx)
+	}
+	ts.Relations = relationspace.New(accessIn, ts.SpaceStore)
+	memberStore := memberspace.NewStore(ts.DB, events)
 	ss := manager.NewManager(
-		ts.DB, ts.SpaceStore, ps, memberStore, memberspace.NewPublisher(ts.SpaceStore, memberStore),
+		ts.DB, ts.SpaceStore, memberStore, memberspace.NewPublisher(ts.SpaceStore, memberStore),
 	)
 	groups := atgrp.NewStore(ts.DB, ts.SpaceStore)
 	registry, enforcer, err := policies.NewHosted(
 		ts.SpaceStore,
 		memberStore,
-		ps,
+		accessIn,
 		managedspace.Disabled{},
 		groups,
 		org,
@@ -313,7 +305,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		}
 		jobstest.Run(t, ts.queue)
 	}
-	lifecycle := spacepolicy.NewLifecycle(ts.DB, ts.SpaceStore, registry, perms.SpaceCleanup(ps))
+	lifecycle := spacepolicy.NewLifecycle(ts.DB, ts.SpaceStore, registry)
 
 	ts.MemberManager = ss
 	ts.SpaceLifecycle = lifecycle
@@ -397,7 +389,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		kv.Namespace("space_credential_revoked"),
 	)
 	authenticator := authn.NewAuthenticator(
-		authn.NewAccess(enforcer, ps, groups),
+		authn.NewAccess(enforcer, ts.AccessQueries, groups),
 		ts.verifiers[authn.ValidatorMethodOAuth],
 		ts.verifiers[authn.ValidatorMethodServiceAuth],
 		ts.verifiers[authn.ValidatorMethodSpaceCredential],
@@ -423,7 +415,8 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		SpaceBlobs:       spaces.NewSpaceBlobs(ts.SpaceStore, blobStore),
 		SpacesStore:      ts.SpaceStore,
 		SpaceStream:      spacestream.NewServer(ts.SpaceStore, enforcer, ts.SpaceStore.Events()),
-		PermStore:        ps,
+		AccessQueries:    ts.AccessQueries,
+		Relations:        ts.Relations,
 		Enforcer:         enforcer,
 		MemberManager:    ss,
 		SpaceLifecycle:   lifecycle,
@@ -446,7 +439,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	router := mux.NewRouter()
 	routes.RegisterHandlers(router, ts.Services)
 	ts.Server = router
-	ts.PermStore = ps
 	return &ts
 }
 

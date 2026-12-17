@@ -31,7 +31,6 @@ func TestServer_RemoteSpaceRepoServedToItsAuthority(t *testing.T) {
 	inbox := habitat_syntax.ConstructSpaceURI("did:plc:authority", "org.atgrp.inbox", "self")
 	credTS := handlers_testutil.NewTestServer(t,
 		handlers_testutil.WithDB(ts.DB),
-		handlers_testutil.WithFGA(ts.FGA),
 		handlers_testutil.WithHive(ts.Hive),
 		handlers_testutil.WithHostKey(ts.HostKey),
 		handlers_testutil.WithSpaceStore(ts.SpaceStore),

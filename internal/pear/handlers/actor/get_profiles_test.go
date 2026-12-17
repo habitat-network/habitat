@@ -77,7 +77,6 @@ func newProfileServer(
 	if ts != nil {
 		opts = append(opts,
 			handlers_testutil.WithDB(ts.DB),
-			handlers_testutil.WithFGA(ts.FGA),
 			handlers_testutil.WithSpaceStore(ts.SpaceStore),
 		)
 	}
