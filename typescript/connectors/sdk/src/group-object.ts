@@ -1,46 +1,41 @@
 // The Durable Objects a connector runs on.
 //
 // ConnectorGroup: one per group, named by the group's DID. It keeps the
-// group's GroupState in its SQLite database and the group's OAuth session,
-// and makes every pear call for the group, so the session's refresh tokens
-// (which pear rotates) are only used from one place: the same shape as
-// typescript/apps/app's GroupHost. Guarded access writes run here too, as one
-// RPC, because guardedAccessPear's per-key lock is in memory.
+// group's GroupState in its SQLite database and makes every pear call for
+// the group, through whatever holds the group's session (pearFetch). Guarded
+// access writes run here too, as one RPC, because guardedAccessPear's
+// per-key lock is in memory. Calls to the source go through pear's
+// credential store with the connection the group's admin granted.
 //
-// ConnectorRegistry: a singleton holding pending OAuth authorizations and the
-// list of connected groups (for the cron trigger).
+// ConnectorRegistry: a singleton holding the list of connected groups (for
+// the cron trigger) and, for a connector with its own OAuth client, pending
+// authorizations.
 
 import { DurableObject } from "cloudflare:workers";
-import type { OAuthClient, OAuthSession, Session } from "@atproto/oauth-client";
 import { guardedAccessPear, type AccessPear, type Guard } from "./context.ts";
 import {
-  connectorOAuthClient,
-  errorText,
-  loadJson,
-  RegistryStateStore,
-  storeJson,
-  type ConnectorApp,
-} from "./oauth.ts";
+  ConnectionUnavailable,
+  proxySource,
+  verifySourceWebhook,
+  type SourceRequest,
+  type SourceResponse,
+} from "./credentials.ts";
 import {
   createPearApi,
   PearError,
   type Did,
+  type FetchHandler,
   type PearApi,
   type RecordKey,
   type RecordPut,
   type SpaceUri,
 } from "./pear.ts";
 import { GroupState, type Sql } from "./state.ts";
-import { verifyHmacSha256 } from "./webhook.ts";
 
-/** The bindings and vars the SDK's Worker pieces need. */
+/** The bindings the SDK's Worker pieces need. */
 export interface ConnectorEnv {
   GROUP: DurableObjectNamespace<ConnectorGroup>;
   REGISTRY: DurableObjectNamespace<ConnectorRegistry>;
-  /** pear's origin, e.g. https://pear.habitat.network. */
-  PEAR_URL: string;
-  /** The connector's own origin; http://127.0.0.1:PORT means a loopback client. */
-  CONNECTOR_BASE_URL: string;
 }
 
 /** A Durable Object's SQLite storage as GroupState's Sql. */
@@ -64,6 +59,9 @@ async function rpcErrors<T>(f: () => Promise<T>): Promise<T> {
   try {
     return await f();
   } catch (err) {
+    if (err instanceof ConnectionUnavailable) {
+      throw new Error(UNAVAILABLE_TAG + err.message);
+    }
     if (err instanceof PearError) {
       const detail = err.message.startsWith(`${err.error}: `)
         ? err.message.slice(err.error.length + 2)
@@ -76,9 +74,13 @@ async function rpcErrors<T>(f: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The PearError a Durable Object sent over RPC, or err itself. */
+const UNAVAILABLE_TAG = "ConnectionUnavailable:rpc:";
+
+/** The PearError or ConnectionUnavailable a Durable Object sent over RPC, or err itself. */
 export function fromRpcError(err: unknown): unknown {
   if (!(err instanceof Error)) return err;
+  const u = err.message.indexOf(UNAVAILABLE_TAG);
+  if (u >= 0) return new ConnectionUnavailable(err.message.slice(u + UNAVAILABLE_TAG.length));
   const at = err.message.indexOf(PEAR_ERROR_TAG);
   if (at < 0) return err;
   try {
@@ -93,24 +95,17 @@ export function fromRpcError(err: unknown): unknown {
   }
 }
 
-const SESSION_SCHEMA = `CREATE TABLE IF NOT EXISTS connector_oauth_session (
-  did TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-)`;
-
 /**
- * One group's state, session and pear calls. A connector subclasses it to
- * name itself (`app`, the same name and scope its Worker authorizes with: a
- * refresh must use the client_id the session was issued to) and exports the
- * subclass from its Worker.
+ * One group's state and pear calls. pearFetch says how to reach pear as the
+ * group: a connector with its own OAuth session uses OAuthConnectorGroup
+ * (oauth-group.ts); one hosted in an app that already holds the group's
+ * session (typescript/apps/app's GroupHost) sends through that.
  */
 export abstract class ConnectorGroup<
   E extends ConnectorEnv = ConnectorEnv,
 > extends DurableObject<E> {
-  protected abstract readonly app: ConnectorApp;
   protected readonly did: Did;
   protected readonly state: GroupState;
-  private client: OAuthClient | undefined;
   private readonly guarded: AccessPear;
 
   constructor(ctx: DurableObjectState, env: E) {
@@ -120,81 +115,23 @@ export abstract class ConnectorGroup<
       throw new Error("a ConnectorGroup is named by its group's DID (idFromName(did))");
     }
     this.did = did as Did;
-    this.ctx.storage.sql.exec(SESSION_SCHEMA);
     this.state = new GroupState(durableSql(this.ctx.storage.sql));
     // Built once, so its per-key lock spans every call this object serves.
     this.guarded = guardedAccessPear(this.lazyPear(), this.asyncState());
   }
 
-  // ---- OAuth session --------------------------------------------------------
+  /**
+   * Sends one request to pear as the group. A session that can't be used
+   * answers 401 SessionUnavailable, as any XRPC error.
+   */
+  protected abstract pearFetch(): FetchHandler;
 
-  /** The group's session as JSON (see oauth.ts storeJson), or null. */
-  sessionGet(did: string): string | null {
-    this.ownSession(did);
-    const rows = this.ctx.storage.sql
-      .exec<{ value: string }>("SELECT value FROM connector_oauth_session WHERE did = ?", did)
-      .toArray();
-    return rows[0]?.value ?? null;
-  }
-
-  sessionSet(did: string, json: string): void {
-    this.ownSession(did);
-    this.ctx.storage.sql.exec(
-      `INSERT INTO connector_oauth_session (did, value) VALUES (?, ?)
-       ON CONFLICT (did) DO UPDATE SET value = excluded.value`,
-      did,
-      json,
-    );
-  }
-
-  sessionDel(did: string): void {
-    this.ownSession(did);
-    this.ctx.storage.sql.exec("DELETE FROM connector_oauth_session WHERE did = ?", did);
-  }
-
-  /** Whether the group has a session (it may still fail to refresh). */
-  isConnected(): boolean {
-    return this.sessionGet(this.did) !== null;
-  }
-
-  private ownSession(did: string): void {
-    if (did !== this.did) throw new Error(`the ${this.did} object holds no session for ${did}`);
-  }
-
-  private oauthClient(): OAuthClient {
-    this.client ??= connectorOAuthClient(this.env, this.app, {
-      stateStore: new RegistryStateStore(this.env),
-      // Local: the object reads and writes its own row, never over RPC.
-      sessionStore: {
-        get: async (did) => {
-          const json = this.sessionGet(did);
-          return json === null ? undefined : loadJson<Session>(json);
-        },
-        set: async (did, value) => this.sessionSet(did, storeJson(value)),
-        del: async (did) => this.sessionDel(did),
-      },
-    });
-    return this.client;
-  }
-
-  /** pear as the group, restoring (and if due, refreshing) the session. */
+  /** pear as the group. */
   protected async pear(): Promise<PearApi> {
-    const session = await this.session();
-    return createPearApi((path, init) => session.fetchHandler(path, init), this.did);
+    return createPearApi(this.pearFetch(), this.did);
   }
 
-  /** The group's OAuth session; SessionUnavailable when there is none or it can't refresh. */
-  private async session(): Promise<OAuthSession> {
-    try {
-      return await this.oauthClient().restore(this.did);
-    } catch (err) {
-      // A fresh client next time: the old one may hold a stuck restore.
-      this.client = undefined;
-      throw new PearError(401, "SessionUnavailable", `group ${this.did}: ${errorText(err)}`);
-    }
-  }
-
-  /** A PearApi whose every call restores the session first. */
+  /** A PearApi whose every call builds the session first. */
   private lazyPear(): PearApi {
     const p = () => this.pear();
     return {
@@ -244,13 +181,13 @@ export abstract class ConnectorGroup<
   }
 
   private async listSpacesNow(spaceType: string): Promise<SpaceUri[]> {
-    const pear = await this.session();
+    const fetchHandler = this.pearFetch();
     const out: SpaceUri[] = [];
     let cursor: string | undefined;
     do {
       const q = new URLSearchParams({ spaceDid: this.did, spaceType, limit: "100" });
       if (cursor) q.set("cursor", cursor);
-      const res = await pear.fetchHandler(`/xrpc/com.atproto.space.listSpaces?${q}`, {
+      const res = await fetchHandler(`/xrpc/com.atproto.space.listSpaces?${q}`, {
         method: "GET",
       });
       const body = (await res.json().catch(() => ({}))) as {
@@ -344,21 +281,25 @@ export abstract class ConnectorGroup<
     };
   }
 
-  // ---- Webhooks --------------------------------------------------------------
+  // ---- The source, through pear's credential store -------------------------
 
-  /**
-   * The group's webhook secret. By default the `webhookSecret` field of the
-   * `source` setting; a connector that keeps it elsewhere overrides this.
-   */
-  protected webhookSecret(): string | undefined {
-    return this.state.getSetting<{ webhookSecret?: string }>("source")?.webhookSecret;
+  /** The connection the group's admin granted this connector (setting `source`). */
+  protected sourceConnection(): string {
+    const id = this.state.getSetting<{ connection?: string }>("source")?.connection;
+    if (!id) throw new ConnectionUnavailable(`group ${this.did} has no source connection set up`);
+    return id;
   }
 
-  /** Whether signature (`sha256=<hex>`) signs rawBody under the group's secret. */
-  async verifyWebhook(rawBody: string, signature: string | null): Promise<boolean> {
-    const secret = this.webhookSecret();
-    if (!secret) return false;
-    return verifyHmacSha256(secret, rawBody, signature);
+  /** One request to the source, with the connection's credential (added by pear). */
+  async sourceRequest(req: SourceRequest): Promise<SourceResponse> {
+    return rpcErrors(() => proxySource(this.pearFetch(), this.sourceConnection(), req));
+  }
+
+  /** Whether pear finds the webhook signed by the group's source. */
+  async verifyWebhook(rawBody: string, headers: Record<string, string>): Promise<boolean> {
+    return rpcErrors(() =>
+      verifySourceWebhook(this.pearFetch(), this.sourceConnection(), rawBody, headers),
+    );
   }
 }
 
@@ -439,3 +380,10 @@ export class ConnectorRegistry extends DurableObject<ConnectorEnv> {
   }
 }
 
+export function groupStub(env: ConnectorEnv, group: Did) {
+  return env.GROUP.get(env.GROUP.idFromName(group));
+}
+
+export function registryStub(env: ConnectorEnv) {
+  return env.REGISTRY.get(env.REGISTRY.idFromName("registry"));
+}

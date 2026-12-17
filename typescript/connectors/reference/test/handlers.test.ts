@@ -3,21 +3,21 @@ import type { AddressInfo } from "node:net";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { RateLimited, type Did } from "@habitat-network/connector-sdk";
+import { RateLimited, type Did, type SourceFetch } from "@habitat-network/connector-sdk";
 import { startFakeSource, type FakeSource } from "@habitat-network/connector-fake-source";
 import { Harness } from "@habitat-network/connector-testkit";
 
 import {
-  createReferenceConnector,
   crawlStart,
   eventToWork,
-  identitiesChanged,
+  identitiesSet,
+  identitiesSpace,
+  IDENTITY_COLLECTION,
   MESSAGE_COLLECTION,
   referenceConnector,
   SPACE_TYPE,
   type ReferenceBody,
 } from "../src/handlers.ts";
-import type { FetchFn } from "../src/source.ts";
 
 const SEEDS = [1, 2, 3, 42];
 const GROUP: Did = "did:plc:group";
@@ -26,6 +26,8 @@ const BOB: Did = "did:plc:bob";
 const DAVE: Did = "did:plc:dave";
 const ERIN: Did = "did:plc:erin";
 const CAROL: Did = "did:plc:carol";
+/** The group's members: everyone mapped, plus one who has no source account. */
+const MEMBERS: Did[] = [ALICE, BOB, CAROL, DAVE, "did:plc:frank"];
 
 let fake: FakeSource;
 let receiver: Server;
@@ -107,15 +109,47 @@ async function seedWorkspace(): Promise<Workspace> {
   return { id, token, ch, msg };
 }
 
+/** Source user id → member DID. Carol (U3) is unmapped. */
 function identities(): Record<string, Did> {
-  return { "alice@example.com": ALICE, "bob@example.com": BOB, "dave@example.com": DAVE };
+  return { U1: ALICE, U2: BOB, U4: DAVE };
 }
 
-function harness(ws: Workspace, opts: { shuffle?: boolean; seed?: number; fetch?: FetchFn } = {}) {
-  const connector = opts.fetch ? createReferenceConnector({ fetch: opts.fetch }) : referenceConnector;
-  const h = new Harness<ReferenceBody>(connector, { group: GROUP, shuffle: opts.shuffle, seed: opts.seed });
-  h.state.setSetting("source", { baseUrl: fake.url, token: ws.token, webhookSecret: "s3cret", pageSize: 2 });
-  h.state.setSetting("identities", identities());
+/**
+ * The workspace's API as pear's credential proxy gives it to the connector:
+ * a path on the source, with the workspace's token added. `before` runs
+ * ahead of each request.
+ */
+function sourceOf(ws: Workspace, before?: (path: string) => Promise<void>): SourceFetch {
+  return async (path, init = {}) => {
+    await before?.(path);
+    return fetch(`${fake.url}${path}`, {
+      method: init.method,
+      body: init.body,
+      headers: { ...init.headers, authorization: `Bearer ${ws.token}` },
+    });
+  };
+}
+
+async function harness(
+  ws: Workspace,
+  opts: { shuffle?: boolean; seed?: number; source?: SourceFetch } = {},
+) {
+  const h = new Harness<ReferenceBody>(referenceConnector, {
+    group: GROUP,
+    shuffle: opts.shuffle,
+    seed: opts.seed,
+    source: opts.source ?? sourceOf(ws),
+    allowedReaders: (state) => [...Object.values(state.identities()), ...MEMBERS],
+  });
+  h.state.setSetting("source", { connection: "conn-1", pageSize: 2 });
+  h.state.setIdentities(identities());
+  // The group's members space, as atgrp keeps it: one membership per member DID.
+  const members = await h.pear.createClosedSpace("org.atgrp.members", "self");
+  await h.pear.putRecords(
+    members,
+    MEMBERS.map((did) => ({ collection: "org.atgrp.membership", rkey: did, value: { role: "member" } })),
+  );
+  h.pear.calls.length = 0;
   return h;
 }
 
@@ -131,11 +165,8 @@ function expectMirror(h: Harness<ReferenceBody>, wsId: string) {
   expect(h.deadLetters).toEqual([]);
   expect(h.pending()).toBe(0);
   const ws = fake.store.workspaces.get(wsId)!;
-  const ids = h.state.getSetting<Record<string, Did>>("identities") ?? {};
-  const didOf = (uid: string) => {
-    const u = ws.users.get(uid);
-    return u && Object.hasOwn(ids, u.email) ? ids[u.email] : undefined;
-  };
+  const ids = h.state.identities();
+  const didOf = (uid: string) => (ws.users.has(uid) && Object.hasOwn(ids, uid) ? ids[uid] : undefined);
   expect(h.pear.spaceKeys(SPACE_TYPE)).toEqual([...ws.channels.keys()].sort());
   for (const ch of ws.channels.values()) {
     const uri = space(ch.id);
@@ -143,17 +174,8 @@ function expectMirror(h: Harness<ReferenceBody>, wsId: string) {
     const records = h.pear.records(uri, MESSAGE_COLLECTION);
     expect([...records.keys()].sort(), `records of ${ch.id}`).toEqual(messages.map((m) => m.id).sort());
     for (const m of messages) {
-      const authorDid = didOf(m.authorId);
-      expect(records.get(m.id)).toEqual({
-        $type: MESSAGE_COLLECTION,
-        text: m.text,
-        author: m.authorId,
-        ...(authorDid ? { authorDid } : {}),
-        createdAt: m.ts,
-        ...(m.editedTs ? { editedAt: m.editedTs } : {}),
-        sourceId: m.id,
-        channelId: ch.id,
-      });
+      // The record is the source's message as its API returns it.
+      expect(records.get(m.id)).toEqual({ $type: MESSAGE_COLLECTION, ...m });
     }
     const userIds = ch.private ? (ws.members.get(ch.id) ?? []) : [...ws.users.keys()];
     const readers = [...new Set(userIds.flatMap((u) => didOf(u) ?? []))].sort();
@@ -190,17 +212,17 @@ describe("eventToWork", () => {
         { lane: "access", body: { t: "channel.access", channel: "C1" } },
       ]);
     }
-    expect(eventToWork({ type: "user.created", userId: "U9" })).toEqual([
-      { lane: "access", body: { t: "crawl.access" } },
-    ]);
+    // Public channels are staged for every source user; a mapping applies them.
+    expect(eventToWork({ type: "user.created", userId: "U9" })).toEqual([]);
     expect(eventToWork({ type: "something.else" })).toEqual([]);
     expect(eventToWork({ type: "message.created" })).toEqual([]);
   });
 
-  it("crawlStart is a content crawl and an access crawl", () => {
+  it("crawlStart is a content crawl, an access crawl and the identity space's readers", () => {
     expect(crawlStart()).toEqual([
       { lane: "content", body: { t: "crawl.channels" } },
       { lane: "access", body: { t: "crawl.access" } },
+      { lane: "access", body: { t: "identities.access" } },
     ]);
   });
 });
@@ -208,7 +230,7 @@ describe("eventToWork", () => {
 describe("full crawl", () => {
   it("mirrors the source exactly, in order", async () => {
     const ws = await seedWorkspace();
-    const h = harness(ws);
+    const h = await harness(ws);
     enqueueAll(h, crawlStart());
     await h.drain();
     expectMirror(h, ws.id);
@@ -222,7 +244,7 @@ describe("full crawl", () => {
 
   it.each(SEEDS)("mirrors the source exactly, shuffled (seed %i)", async (seed) => {
     const ws = await seedWorkspace();
-    const h = harness(ws, { shuffle: true, seed });
+    const h = await harness(ws, { shuffle: true, seed });
     enqueueAll(h, crawlStart());
     await h.drain();
     expectMirror(h, ws.id);
@@ -230,7 +252,7 @@ describe("full crawl", () => {
 
   it.each(SEEDS)("a later crawl removes what was deleted without an event (seed %i)", async (seed) => {
     const ws = await seedWorkspace();
-    const h = harness(ws, { shuffle: true, seed });
+    const h = await harness(ws, { shuffle: true, seed });
     enqueueAll(h, crawlStart());
     await h.drain();
     // No webhook is registered, so these changes produce no events.
@@ -247,7 +269,7 @@ describe("full crawl", () => {
 
   it("a crawl that finds a channel gone forgets its messages", async () => {
     const ws = await seedWorkspace();
-    const h = harness(ws);
+    const h = await harness(ws);
     enqueueAll(h, crawlStart());
     await h.drain();
     expect(h.state.isKnown(`messages:${ws.ch.secret}`, ws.msg.s1!)).toBe(true);
@@ -260,17 +282,59 @@ describe("full crawl", () => {
 });
 
 describe("identities", () => {
-  it("saving identities syncs readers without waiting for the periodic sync", async () => {
+  it("a new mapping gives readers from the staged list, without asking the source", async () => {
     const ws = await seedWorkspace();
-    const h = harness(ws);
+    const requests: string[] = [];
+    const h = await harness(ws, { source: sourceOf(ws, async (path) => void requests.push(path)) });
     enqueueAll(h, crawlStart());
     await h.drain();
     expect(h.pear.readers(space(ws.ch.secret!))).toEqual([ALICE]);
-    h.state.setSetting("identities", { ...identities(), "carol@example.com": CAROL });
-    enqueueAll(h, identitiesChanged());
+    requests.length = 0;
+
+    enqueueAll(h, identitiesSet({ ...identities(), U3: CAROL }));
     await h.drain();
-    expect(h.pear.readers(space(ws.ch.secret!))).toEqual([ALICE, CAROL].sort());
+    expect(requests).toEqual([]);
+    expect(h.pear.readers(space(ws.ch.secret!))).toEqual([ALICE, CAROL]);
+    // Carol reads every public channel too.
+    expect(h.pear.readers(space(ws.ch.general!))).toEqual([ALICE, BOB, CAROL, DAVE]);
+    // Ops never had carol: untouched.
+    expect(h.pear.readers(space(ws.ch.ops!))).toEqual([BOB, DAVE]);
     expectMirror(h, ws.id);
+  });
+
+  it("removing a mapping takes the member out of every staged space", async () => {
+    const ws = await seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    enqueueAll(h, identitiesSet({ U1: ALICE, U4: DAVE }));
+    await h.drain();
+    expect(h.pear.readers(space(ws.ch.general!))).toEqual([ALICE, DAVE]);
+    expect(h.pear.readers(space(ws.ch.ops!))).toEqual([DAVE]);
+    expectMirror(h, ws.id);
+  });
+
+  it("the identity space holds the mapping and every member reads it", async () => {
+    const ws = await seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    enqueueAll(h, identitiesSet({ ...identities(), U3: CAROL }));
+    await h.drain();
+    const uri = identitiesSpace(GROUP);
+    expect(Object.fromEntries(h.pear.records(uri, IDENTITY_COLLECTION))).toEqual({
+      U1: { $type: IDENTITY_COLLECTION, sourceId: "U1", did: ALICE },
+      U2: { $type: IDENTITY_COLLECTION, sourceId: "U2", did: BOB },
+      U3: { $type: IDENTITY_COLLECTION, sourceId: "U3", did: CAROL },
+      U4: { $type: IDENTITY_COLLECTION, sourceId: "U4", did: DAVE },
+    });
+    expect(h.pear.readers(uri)).toEqual([...MEMBERS].sort());
+
+    // An unmapped user's record goes.
+    enqueueAll(h, identitiesSet({ U1: ALICE }));
+    await h.drain();
+    expect([...h.pear.records(uri, IDENTITY_COLLECTION).keys()]).toEqual(["U1"]);
+    expect(h.violations).toEqual([]);
+    expect(h.deadLetters).toEqual([]);
   });
 });
 
@@ -281,11 +345,11 @@ describe("events", () => {
 
   it.each(SEEDS)("a burst of changes, delivered shuffled, ends mirrored (seed %i)", async (seed) => {
     const ws = await seedWorkspace();
-    const h = harness(ws, { shuffle: true, seed });
+    const h = await harness(ws, { shuffle: true, seed });
     enqueueAll(h, crawlStart());
     await h.drain();
     await withWebhook(ws);
-    h.state.setSetting("identities", { ...identities(), "erin@example.com": ERIN });
+    enqueueAll(h, identitiesSet({ ...identities(), U5: ERIN }));
 
     await admin("POST", `/${ws.id}/users`, { id: "U5", email: "erin@example.com", name: "erin" });
     const created = await admin<{ id: string }>("POST", `/${ws.id}/channels`, {
@@ -310,13 +374,13 @@ describe("events", () => {
     expect(h.pear.readers(space(ws.ch.secret!))).toEqual([]);
     expect(h.pear.records(space(ws.ch.general!), MESSAGE_COLLECTION).get(ws.msg.g1!)).toMatchObject({
       text: "g1 edited",
-      editedAt: expect.any(String),
+      editedTs: expect.any(String),
     });
   });
 
   it("edit and delete events update and remove the record", async () => {
     const ws = await seedWorkspace();
-    const h = harness(ws);
+    const h = await harness(ws);
     enqueueAll(h, crawlStart());
     await h.drain();
     await withWebhook(ws);
@@ -327,8 +391,8 @@ describe("events", () => {
     await h.drain();
     expect(h.pear.records(uri, MESSAGE_COLLECTION).get(ws.msg.s1!)).toMatchObject({
       text: "changed",
-      authorDid: ALICE,
-      editedAt: expect.any(String),
+      authorId: "U1",
+      editedTs: expect.any(String),
     });
 
     await admin("DELETE", `/${ws.id}/messages/${ws.msg.s1}`);
@@ -341,7 +405,7 @@ describe("events", () => {
 
   it("channel deletion removes the space", async () => {
     const ws = await seedWorkspace();
-    const h = harness(ws);
+    const h = await harness(ws);
     enqueueAll(h, crawlStart());
     await h.drain();
     await withWebhook(ws);
@@ -357,7 +421,7 @@ describe("events", () => {
   // Review Focus 5.
   it("privacy change removes non-members", async () => {
     const ws = await seedWorkspace();
-    const h = harness(ws);
+    const h = await harness(ws);
     enqueueAll(h, crawlStart());
     await h.drain();
     await withWebhook(ws);
@@ -384,40 +448,39 @@ describe("events", () => {
 describe("source failures", () => {
   it("a 500 during access sync leaves readers unchanged", async () => {
     const ws = await seedWorkspace();
-    // Fails the second page of the user directory once, mid-sync.
+    // Fails the channel's member list once, after the channel was read.
     let armed = false;
-    const fetchFn: FetchFn = async (input, init) => {
-      const url = new URL(input);
-      if (armed && url.pathname === "/api/users" && url.searchParams.get("cursor") === "2") {
-        armed = false;
-        await admin("POST", `/${ws.id}/faults`, { status: 500, count: 1 });
-      }
-      return fetch(input, init);
-    };
-    const h = harness(ws, { fetch: fetchFn });
+    const h = await harness(ws, {
+      source: sourceOf(ws, async (path) => {
+        if (armed && path.includes("/members")) {
+          armed = false;
+          await admin("POST", `/${ws.id}/faults`, { status: 500, count: 1 });
+        }
+      }),
+    });
     enqueueAll(h, crawlStart());
     await h.drain();
-    const uri = space(ws.ch.general!);
-    expect(h.pear.readers(uri)).toEqual([ALICE, BOB, DAVE]);
+    const uri = space(ws.ch.ops!);
+    expect(h.pear.readers(uri)).toEqual([BOB, DAVE]);
 
-    // Bob leaves the workspace's mapping; the access sync for general fails midway.
-    h.state.setSetting("identities", { "alice@example.com": ALICE, "dave@example.com": DAVE });
+    // Bob leaves ops; the access sync for it fails midway.
+    await admin("PUT", `/${ws.id}/channels/${ws.ch.ops}/members`, { members: ["U4"] });
     armed = true;
-    h.enqueue("access", { t: "channel.access", channel: ws.ch.general! });
+    h.enqueue("access", { t: "channel.access", channel: ws.ch.ops! });
     expect(await h.drain(1)).toEqual({ processed: 1, remaining: 1 });
     expect(h.failures.at(-1)?.error).toBeInstanceOf(Error);
     expect(String(h.failures.at(-1)?.error)).toMatch(/HTTP 500/);
-    expect(h.pear.readers(uri)).toEqual([ALICE, BOB, DAVE]);
+    expect(h.pear.readers(uri)).toEqual([BOB, DAVE]);
 
     // The retry succeeds.
     await h.drain();
-    expect(h.pear.readers(uri)).toEqual([ALICE, DAVE]);
+    expect(h.pear.readers(uri)).toEqual([DAVE]);
     expect(h.violations).toEqual([]);
   });
 
   it("a 429 retries the message and writes nothing meanwhile", async () => {
     const ws = await seedWorkspace();
-    const h = harness(ws);
+    const h = await harness(ws);
     await admin("POST", `/${ws.id}/faults`, { status: 429, count: 2, retryAfter: 7 });
     h.enqueue("content", { t: "message", channel: ws.ch.general!, message: ws.msg.g1! });
     await h.drain(2);

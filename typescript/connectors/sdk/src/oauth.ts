@@ -26,7 +26,17 @@ import {
   trimTrailingSlashes,
 } from "internal/oauthClient";
 import type { Did } from "./pear.ts";
-import type { ConnectorEnv } from "./group-object.ts";
+import { groupStub, registryStub, type ConnectorEnv } from "./group-object.ts";
+import type { OAuthConnectorGroup } from "./oauth-group.ts";
+
+/** What a connector that is its own OAuth client of pear needs besides OAuthConnectorEnv. */
+export interface OAuthConnectorEnv extends ConnectorEnv {
+  GROUP: DurableObjectNamespace<OAuthConnectorGroup>;
+  /** pear's origin, e.g. https://pear.habitat.network. */
+  PEAR_URL: string;
+  /** The connector's own origin; http://127.0.0.1:PORT means a loopback client. */
+  CONNECTOR_BASE_URL: string;
+}
 
 export { CALLBACK_PATH, CLIENT_METADATA_PATH };
 
@@ -66,7 +76,7 @@ export function connectorClientMetadata(
 }
 
 export function connectorOAuthClient(
-  env: ConnectorEnv,
+  env: OAuthConnectorEnv,
   app: ConnectorApp,
   stores: { stateStore: StateStore; sessionStore: SessionStore },
 ): OAuthClient {
@@ -101,7 +111,7 @@ export async function loadJson<T extends { dpopKey: Key }>(json: string): Promis
 
 /** Pending authorizations, in the registry. */
 export class RegistryStateStore implements StateStore {
-  constructor(private readonly env: ConnectorEnv) {}
+  constructor(private readonly env: OAuthConnectorEnv) {}
   private get stub() {
     return registryStub(this.env);
   }
@@ -119,30 +129,20 @@ export class RegistryStateStore implements StateStore {
 
 /** Each group's session, in that group's Durable Object. */
 export class GroupSessionStore implements SessionStore {
-  constructor(private readonly env: ConnectorEnv) {}
+  constructor(private readonly env: OAuthConnectorEnv) {}
   async get(did: string): Promise<Session | undefined> {
-    const json = await groupStub(this.env, did as Did).sessionGet(did);
+    const json = await (this.env.GROUP.get(this.env.GROUP.idFromName(did)) as DurableObjectStub<OAuthConnectorGroup>).sessionGet(did);
     return json === null ? undefined : loadJson<Session>(json);
   }
   async set(did: string, value: Session): Promise<void> {
-    await groupStub(this.env, did as Did).sessionSet(did, storeJson(value));
+    await (this.env.GROUP.get(this.env.GROUP.idFromName(did)) as DurableObjectStub<OAuthConnectorGroup>).sessionSet(did, storeJson(value));
   }
   async del(did: string): Promise<void> {
-    await groupStub(this.env, did as Did).sessionDel(did);
+    await (this.env.GROUP.get(this.env.GROUP.idFromName(did)) as DurableObjectStub<OAuthConnectorGroup>).sessionDel(did);
   }
 }
 
-export function groupStub(env: ConnectorEnv, group: Did) {
-  return env.GROUP.get(env.GROUP.idFromName(group));
-}
-
-export function registryStub(env: ConnectorEnv) {
-  return env.REGISTRY.get(env.REGISTRY.idFromName("registry"));
-}
-
-// ---- Routes ----------------------------------------------------------------
-
-function workerClient(env: ConnectorEnv, app: ConnectorApp): OAuthClient {
+function workerClient(env: OAuthConnectorEnv, app: ConnectorApp): OAuthClient {
   return connectorOAuthClient(env, app, {
     stateStore: new RegistryStateStore(env),
     sessionStore: new GroupSessionStore(env),
@@ -164,7 +164,7 @@ const text = (status: number, body: string) =>
   new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 
 /** GET /oauth/client-metadata.json (absent for a loopback client). */
-export function handleClientMetadata(env: ConnectorEnv, app: ConnectorApp): Response {
+export function handleClientMetadata(env: OAuthConnectorEnv, app: ConnectorApp): Response {
   if (isLoopbackBase(env.CONNECTOR_BASE_URL)) {
     return text(404, "loopback client: pear derives the metadata from the client_id");
   }
@@ -179,7 +179,7 @@ export function handleClientMetadata(env: ConnectorEnv, app: ConnectorApp): Resp
  */
 export async function handleConnect(
   request: Request,
-  env: ConnectorEnv,
+  env: OAuthConnectorEnv,
   app: ConnectorApp,
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;
@@ -205,7 +205,7 @@ export async function handleConnect(
 /** GET /oauth/callback: finishes authorization and registers the group. */
 export async function handleCallback(
   request: Request,
-  env: ConnectorEnv,
+  env: OAuthConnectorEnv,
   app: ConnectorApp,
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;

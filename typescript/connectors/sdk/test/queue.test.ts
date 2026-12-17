@@ -63,6 +63,7 @@ function contextFor(pear: PearApi) {
       lane: e.lane,
       pear,
       state,
+      source: async () => new Response(null, { status: 500 }),
       enqueue: async () => {},
     }) as GroupContext;
 }

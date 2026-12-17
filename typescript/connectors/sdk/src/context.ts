@@ -2,6 +2,7 @@
 // the lane may do, the group's state, and a way to enqueue follow-up work.
 
 import type { Did, PearApi, SpaceUri } from "./pear.ts";
+import type { SourceFetch } from "./credentials.ts";
 import type { AsyncGroupState } from "./state.ts";
 
 /** The two queues: access work sets readers, content work writes records. */
@@ -40,6 +41,11 @@ export interface GroupContext<L extends Lane = Lane> {
   pear: L extends "access" ? AccessPear : ContentPear;
   /** GroupState methods, async (Durable Object RPC). */
   state: AsyncGroupState;
+  /**
+   * Requests to the group's source, through pear's credential proxy: the
+   * connector names a path and pear adds the connection's credential.
+   */
+  source: SourceFetch;
   enqueue(lane: Lane, body: unknown): Promise<void>;
 }
 

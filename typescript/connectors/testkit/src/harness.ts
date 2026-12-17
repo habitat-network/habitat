@@ -20,6 +20,7 @@ import {
   type Did,
   type GroupContext,
   type Lane,
+  type SourceFetch,
   type Sql,
 } from "@habitat-network/connector-sdk";
 
@@ -35,8 +36,13 @@ export interface HarnessOptions {
   maxAttempts?: number;
   sql?: Sql;
   /**
-   * The DIDs a reader may be. Default: the values of the `identities`
-   * setting (`{[sourceAccount]: did}`); no setting means no reader is allowed.
+   * The group's source, as handlers reach it through pear's credential
+   * proxy. Default: every request fails.
+   */
+  source?: SourceFetch;
+  /**
+   * The DIDs a reader may be. Default: the DIDs in GroupState's identities;
+   * none mapped means no reader is allowed.
    */
   allowedReaders?: (state: GroupState) => Iterable<Did>;
 }
@@ -90,17 +96,23 @@ export class Harness<B = unknown> {
   private readonly accessPear: AccessPear;
   private readonly contentPear: ContentPear;
   private nextLane: Lane = "access";
+  private readonly source: SourceFetch;
 
   constructor(connector: Connector<B>, opts: HarnessOptions = {}) {
     this.connector = connector;
     this.group = opts.group ?? "did:plc:testgroup";
     this.maxAttempts = opts.maxAttempts ?? 5;
+    this.source =
+      opts.source ??
+      (async (path) => {
+        throw new Error(`harness: no source configured (request for ${path})`);
+      });
     if (opts.shuffle) this.random = prng(opts.seed ?? 1);
     this.state = new GroupState(opts.sql ?? memorySql());
     this.asyncState = asyncGroupState(this.state);
     const allowed =
       opts.allowedReaders ??
-      ((s: GroupState) => Object.values(s.getSetting<Record<string, Did>>("identities") ?? {}));
+      ((s: GroupState) => Object.values(s.identities()));
     this.pear = new FakePear(this.group, {
       allowedReaders: () => new Set(allowed(this.state)),
     });
@@ -136,6 +148,7 @@ export class Harness<B = unknown> {
       lane,
       pear: (lane === "access" ? this.accessPear : this.contentPear) as GroupContext<L>["pear"],
       state: this.asyncState,
+      source: this.source,
       enqueue: async (l: Lane, body: unknown) => this.enqueue(l, body),
     };
   }

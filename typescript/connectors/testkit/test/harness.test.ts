@@ -65,7 +65,7 @@ const toy: Connector<Toy> = {
 
 function toyHarness() {
   const h = new Harness(toy, { group: GROUP });
-  h.state.setSetting("identities", { "alice@example.com": ALICE });
+  h.state.setIdentities({ U1: ALICE });
   return h;
 }
 
@@ -95,7 +95,7 @@ describe("rule checks", () => {
     expect(h.violations[0]).toMatch(pattern);
   });
 
-  it("with no identities setting every reader is a violation", async () => {
+  it("with no identities every reader is a violation", async () => {
     const h = new Harness(toy, { group: GROUP });
     h.enqueue("access", { t: "ok" });
     await h.drain();
@@ -211,7 +211,7 @@ describe("drain", () => {
 
   it("access results go through the generation guard", async () => {
     const h = new Harness(toy, { group: GROUP, sql: memorySql() });
-    h.state.setSetting("identities", { a: ALICE, m: MALLORY });
+    h.state.setIdentities({ a: ALICE, m: MALLORY });
     const access = h.context("access").pear as AccessPear;
     const space = await access.createClosedSpace(TYPE, "b9");
     const g1 = h.state.nextGeneration("b9");

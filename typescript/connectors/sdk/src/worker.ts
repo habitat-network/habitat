@@ -11,13 +11,15 @@ import type {
   GroupContext,
   Lane,
 } from "./context.ts";
-import { fromRpcError, type ConnectorEnv, type ConnectorGroup } from "./group-object.ts";
-import { groupStub } from "./oauth.ts";
+import { fromRpcError, groupStub, type ConnectorEnv, type ConnectorGroup } from "./group-object.ts";
+import { sourceFetch, type SourceResponse } from "./credentials.ts";
 import type { Did } from "./pear.ts";
 import type { AsyncGroupState } from "./state.ts";
 
 export * from "./group-object.ts";
 export * from "./oauth.ts";
+export * from "./oauth-group.ts";
+export * from "./credentials.ts";
 export * from "./webhook.ts";
 
 /** The connector's two queues, by lane. */
@@ -144,6 +146,10 @@ export function workerContext<B>(
       lane: envelope.lane,
       pear: stubPear(stub, envelope.lane),
       state: stubState(stub),
+      source: sourceFetch(async (req): Promise<SourceResponse> => {
+        const res = await rpc(stub.sourceRequest(req));
+        return { ...res, headers: res.headers.map(([n, v]) => [n ?? "", v ?? ""]) };
+      }),
       enqueue: async (lane: Lane, body: unknown) => {
         await queues[lane].send({ group: envelope.group, lane, body: body as B });
       },

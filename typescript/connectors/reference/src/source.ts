@@ -3,13 +3,14 @@
 // single item → "gone"; any other non-2xx → Error (the queue retries with
 // backoff).
 
-import { RateLimited } from "@habitat-network/connector-sdk";
+import { RateLimited, type SourceFetch } from "@habitat-network/connector-sdk";
 
-/** The `source` setting. */
+/**
+ * The `source` setting: the credential store connection the group's admin
+ * granted to the connector (the SDK reads it), and optionally a page size.
+ */
 export interface SourceSettings {
-  baseUrl: string;
-  token: string;
-  webhookSecret: string;
+  connection: string;
   /** Items per source page; the source's default when unset. */
   pageSize?: number;
 }
@@ -43,15 +44,17 @@ export interface Page<T> {
 export const GONE = "gone" as const;
 export type Gone = typeof GONE;
 
-export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
-
+/**
+ * Talks to the source through a SourceFetch: a path on the connection's host,
+ * with the credential added by pear's proxy. It never holds the API token.
+ */
 export class SourceClient {
-  private readonly settings: SourceSettings;
-  private readonly fetchFn: FetchFn;
+  private readonly fetchFn: SourceFetch;
+  private readonly pageSize?: number;
 
-  constructor(settings: SourceSettings, fetchFn: FetchFn = (input, init) => fetch(input, init)) {
-    this.settings = settings;
+  constructor(fetchFn: SourceFetch, pageSize?: number) {
     this.fetchFn = fetchFn;
+    this.pageSize = pageSize;
   }
 
   async listChannels(cursor?: string): Promise<Page<SourceChannel>> {
@@ -122,7 +125,7 @@ export class SourceClient {
   private async list<T>(path: string, cursor: string | undefined, gone = false): Promise<T | Gone> {
     const query: Record<string, string> = {};
     if (cursor !== undefined) query.cursor = cursor;
-    if (this.settings.pageSize) query.limit = String(this.settings.pageSize);
+    if (this.pageSize) query.limit = String(this.pageSize);
     return this.request<T>(path, { query, gone });
   }
 
@@ -130,11 +133,8 @@ export class SourceClient {
     path: string,
     opts: { query?: Record<string, string>; gone?: boolean },
   ): Promise<T | Gone> {
-    const url = new URL(path, this.settings.baseUrl);
-    for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
-    const res = await this.fetchFn(url.toString(), {
-      headers: { authorization: `Bearer ${this.settings.token}` },
-    });
+    const query = new URLSearchParams(opts.query ?? {}).toString();
+    const res = await this.fetchFn(query ? `${path}?${query}` : path);
     if (res.status === 429) {
       await res.body?.cancel();
       throw RateLimited.fromResponse(res);
@@ -145,7 +145,7 @@ export class SourceClient {
     }
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(`source GET ${url.pathname}: HTTP ${res.status} ${text}`.trim());
+      throw new Error(`source GET ${path}: HTTP ${res.status} ${text}`.trim());
     }
     return (await res.json()) as T;
   }

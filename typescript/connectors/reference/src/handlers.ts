@@ -1,9 +1,19 @@
 // The reference connector's handlers: mirror the fake chat source's channels
-// as memberspaces, its messages as records, and channel membership as
-// readers. Content work writes records and never sets readers, and is the
-// only work that creates spaces (always empty); access work sets readers on
-// spaces that exist and never writes records. Every handler re-reads the source and writes what it finds, so a
-// message handled twice, or out of order, gives the same result.
+// as memberspaces, its messages as records shaped like the source's API
+// response, and channel membership as readers.
+//
+// Content work writes records and never sets readers, and is the only work
+// that creates spaces (always empty); access work sets readers on spaces
+// that exist and never writes records. Every handler re-reads the source and
+// writes what it finds, so a message handled twice, or out of order, gives
+// the same result.
+//
+// Readers are staged by source user id (GroupState.stageReaders) and turned
+// into member DIDs through the group's identity mapping, so a mapping that
+// arrives later is applied from the staged list without asking the source
+// again. The mapping itself is published in an identity space every member
+// reads. See docs/superpowers/specs/2026-12-15-external-connectors-design.md,
+// "Identities, staged readers and record shape".
 
 import type {
   Connector,
@@ -15,43 +25,49 @@ import type {
 } from "@habitat-network/connector-sdk";
 import { PearError } from "@habitat-network/connector-sdk";
 
-import {
-  GONE,
-  SourceClient,
-  type FetchFn,
-  type SourceMessage,
-  type SourceSettings,
-  type SourceUser,
-} from "./source.ts";
+import { GONE, SourceClient, type SourceMessage, type SourceSettings } from "./source.ts";
 
 export const SPACE_TYPE = "network.habitat.connector.reference.channel";
 export const MESSAGE_COLLECTION = "network.habitat.connector.reference.message";
+export const IDENTITIES_SPACE_TYPE = "network.habitat.connector.reference.identities";
+export const IDENTITY_COLLECTION = "network.habitat.connector.reference.identity";
+/** The identity space's key: one per group. */
+export const IDENTITIES_SKEY = "self";
+
+const MEMBERS_SPACE_TYPE = "org.atgrp.members";
+const MEMBERSHIP_COLLECTION = "org.atgrp.membership";
 
 export type ContentBody =
   | { t: "crawl.channels"; crawl?: string; cursor?: string }
   | { t: "crawl.messages"; channel: string; crawl?: string; cursor?: string }
   | { t: "message"; channel: string; message: string }
-  | { t: "channel"; channel: string };
+  | { t: "channel"; channel: string }
+  | { t: "identities.publish" };
 
 export type AccessBody =
   | { t: "crawl.access"; cursor?: string }
-  | { t: "channel.access"; channel: string };
+  | { t: "channel.access"; channel: string }
+  | { t: "channel.apply"; channel: string }
+  | { t: "identities.set"; map: Record<string, Did> }
+  | { t: "identities.access" };
 
 export type ReferenceBody = ContentBody | AccessBody;
 
 export type Work = { lane: Lane; body: ReferenceBody };
 
-/** The `identities` setting: source account email → member DID. */
-export type Identities = Record<string, Did>;
-
 const CHANNELS_SCOPE = "channels";
 const messagesScope = (channel: string) => `messages:${channel}`;
 const accessKey = (channel: string) => `channel:${channel}`;
+const IDENTITIES_ACCESS_KEY = "identities";
 
-/** The URI pear gives a channel's space; for deleting without creating it. */
-function channelSpace(group: Did, channel: string): SpaceUri {
-  return `at:space/${group}/${SPACE_TYPE}/${channel}`;
+/** The URI pear gives a space; for writing or deleting without creating it. */
+function spaceUri(group: Did, type: string, skey: string): SpaceUri {
+  return `at:space/${group}/${type}/${skey}`;
 }
+const channelSpace = (group: Did, channel: string) => spaceUri(group, SPACE_TYPE, channel);
+export const identitiesSpace = (group: Did) =>
+  spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
+const membersSpace = (group: Did) => spaceUri(group, MEMBERS_SPACE_TYPE, "self");
 
 /** Classifies one fake-source webhook event into queue work. */
 export function eventToWork(event: {
@@ -80,83 +96,69 @@ export function eventToWork(event: {
     case "channel.privacy_changed":
       if (!channel) return [];
       return [{ lane: "access", body: { t: "channel.access", channel } }];
-    case "user.created":
-      // A new user reads every public channel.
-      return [{ lane: "access", body: { t: "crawl.access" } }];
     default:
+      // user.created: public channels are staged for every source user, and
+      // a new user reads them once mapped (identities.set applies it).
       return [];
   }
 }
 
-/** The periodic sync: a full content crawl and an access crawl. */
+/** The periodic sync: a full content crawl, an access crawl, and the identity space's readers. */
 export function crawlStart(): Work[] {
   return [
     { lane: "content", body: { t: "crawl.channels" } },
     { lane: "access", body: { t: "crawl.access" } },
+    { lane: "access", body: { t: "identities.access" } },
   ];
 }
 
 /**
- * After the identities setting changes: a full crawl, so new mappings take
- * effect now rather than at the next periodic sync (findings 18). Both
- * lanes: readers come from identities, and so does each record's authorDid
- * (findings 32).
+ * Replaces the mapping of source user ids to member DIDs. Spaces staged for
+ * a changed id get readers from the staged list, without a source read.
  */
-export function identitiesChanged(): Work[] {
-  return crawlStart();
+export function identitiesSet(map: Record<string, Did>): Work[] {
+  return [{ lane: "access", body: { t: "identities.set", map } }];
 }
 
-async function sourceFor(ctx: GroupContext, fetchFn?: FetchFn): Promise<SourceClient> {
-  const settings = await ctx.state.getSetting<SourceSettings>("source");
-  if (!settings) throw new Error("reference connector: the source setting is not configured");
-  return new SourceClient(settings, fetchFn);
+/** A message record: the source's message as its API returns it. */
+function messageRecord(m: SourceMessage): RecordPut {
+  return { collection: MESSAGE_COLLECTION, rkey: m.id, value: { $type: MESSAGE_COLLECTION, ...m } };
 }
 
-async function identities(ctx: GroupContext): Promise<Identities> {
-  return (await ctx.state.getSetting<Identities>("identities")) ?? {};
-}
-
-/** Source user id → member DID, for users with a mapped email. */
-function didsByUser(users: SourceUser[], ids: Identities): Map<string, Did> {
-  const out = new Map<string, Did>();
-  for (const u of users) {
-    const did = Object.hasOwn(ids, u.email) ? ids[u.email] : undefined;
-    if (did) out.set(u.id, did);
-  }
-  return out;
-}
-
-function messageRecord(m: SourceMessage, authors: Map<string, Did>): RecordPut {
-  const value: Record<string, unknown> = {
-    $type: MESSAGE_COLLECTION,
-    text: m.text,
-    author: m.authorId,
-    createdAt: m.ts,
-    sourceId: m.id,
-    channelId: m.channelId,
+function identityRecord(sourceId: string, did: Did): RecordPut {
+  return {
+    collection: IDENTITY_COLLECTION,
+    rkey: sourceId,
+    value: { $type: IDENTITY_COLLECTION, sourceId, did },
   };
-  const authorDid = authors.get(m.authorId);
-  if (authorDid) value.authorDid = authorDid;
-  if (m.editedTs) value.editedAt = m.editedTs;
-  return { collection: MESSAGE_COLLECTION, rkey: m.id, value };
 }
 
-/** The connector, with the source reached through fetchFn (tests). */
-export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connector<ReferenceBody> {
-  const fetchFn = opts.fetch;
+async function sourceFor(ctx: GroupContext): Promise<SourceClient> {
+  const settings = await ctx.state.getSetting<SourceSettings>("source");
+  return new SourceClient(ctx.source, settings?.pageSize);
+}
 
-  async function authorDids(ctx: GroupContext, source: SourceClient): Promise<Map<string, Did>> {
-    const ids = await identities(ctx);
-    // The source has no single-user lookup; skip the directory when nothing is mapped.
-    if (Object.keys(ids).length === 0) return new Map();
-    return didsByUser(await source.allUsers(), ids);
+/** Sets readers, unless the space is gone (its content work deleted it while this ran). */
+async function setReaders(
+  ctx: GroupContext<"access">,
+  space: SpaceUri,
+  readers: Did[],
+  guard: { key: string; gen: number },
+): Promise<void> {
+  try {
+    await ctx.pear.setMembers(space, readers, guard);
+  } catch (err) {
+    if (err instanceof PearError && err.error === "SpaceNotFound") return;
+    throw err;
   }
+}
 
+export function createReferenceConnector(): Connector<ReferenceBody> {
   async function crawlChannels(
     ctx: GroupContext<"content">,
     body: Extract<ContentBody, { t: "crawl.channels" }>,
   ): Promise<void> {
-    const source = await sourceFor(ctx, fetchFn);
+    const source = await sourceFor(ctx);
     const crawl = body.crawl ?? (await ctx.state.beginCrawl(CHANNELS_SCOPE));
     const page = await source.listChannels(body.cursor);
     const fresh: string[] = [];
@@ -180,28 +182,28 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
       await ctx.enqueue("content", { t: "crawl.channels", crawl, cursor: page.nextCursor });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl)) {
-      await ctx.pear.deleteSpace(channelSpace(ctx.group, gone));
-      await ctx.state.forgetScope(messagesScope(gone));
-    }
+    for (const gone of await ctx.state.finishCrawl(crawl)) await removeChannel(ctx, gone);
+  }
+
+  async function removeChannel(ctx: GroupContext<"content">, channel: string): Promise<void> {
+    await ctx.pear.deleteSpace(channelSpace(ctx.group, channel));
+    await ctx.state.forget(CHANNELS_SCOPE, channel);
+    await ctx.state.forgetScope(messagesScope(channel));
+    await ctx.state.dropStaged(channel);
   }
 
   async function crawlMessages(
     ctx: GroupContext<"content">,
     body: Extract<ContentBody, { t: "crawl.messages" }>,
   ): Promise<void> {
-    const source = await sourceFor(ctx, fetchFn);
+    const source = await sourceFor(ctx);
     const page = await source.listMessages(body.channel, body.cursor);
     // The channel is gone: its `channel` work or the channel crawl removes the space.
     if (page === GONE) return;
     const crawl = body.crawl ?? (await ctx.state.beginCrawl(messagesScope(body.channel)));
     const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
     if (page.items.length) {
-      const authors = await authorDids(ctx, source);
-      await ctx.pear.putRecords(
-        space,
-        page.items.map((m) => messageRecord(m, authors)),
-      );
+      await ctx.pear.putRecords(space, page.items.map(messageRecord));
       await ctx.state.markSeen(
         crawl,
         page.items.map((m) => m.id),
@@ -229,7 +231,7 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
     ctx: GroupContext<"content">,
     body: Extract<ContentBody, { t: "message" }>,
   ): Promise<void> {
-    const source = await sourceFor(ctx, fetchFn);
+    const source = await sourceFor(ctx);
     const scope = messagesScope(body.channel);
     const m = await source.getMessage(body.message);
     if (m === GONE) {
@@ -241,7 +243,7 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
     }
     // The source's channel wins over the event's.
     const space = await ctx.pear.createClosedSpace(SPACE_TYPE, m.channelId);
-    await ctx.pear.putRecords(space, [messageRecord(m, await authorDids(ctx, source))]);
+    await ctx.pear.putRecords(space, [messageRecord(m)]);
     await ctx.state.remember(messagesScope(m.channelId), m.id);
   }
 
@@ -249,18 +251,34 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
     ctx: GroupContext<"content">,
     body: Extract<ContentBody, { t: "channel" }>,
   ): Promise<void> {
-    const source = await sourceFor(ctx, fetchFn);
+    const source = await sourceFor(ctx);
     const ch = await source.getChannel(body.channel);
     if (ch === GONE) {
-      await ctx.pear.deleteSpace(channelSpace(ctx.group, body.channel));
-      await ctx.state.forget(CHANNELS_SCOPE, body.channel);
-      await ctx.state.forgetScope(messagesScope(body.channel));
+      await removeChannel(ctx, body.channel);
       return;
     }
     await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);
     await ctx.state.remember(CHANNELS_SCOPE, ch.id);
     await ctx.enqueue("access", { t: "channel.access", channel: ch.id });
     await ctx.enqueue("content", { t: "crawl.messages", channel: ch.id });
+  }
+
+  /** Writes the identity mapping as records: one per mapped source user. */
+  async function publishIdentities(ctx: GroupContext<"content">): Promise<void> {
+    const ids = await ctx.state.identities();
+    const space = await ctx.pear.createClosedSpace(IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
+    const existing = await ctx.pear.listRecords(space, IDENTITY_COLLECTION);
+    const puts = Object.entries(ids).map(([sourceId, did]) => identityRecord(sourceId, did));
+    if (puts.length) await ctx.pear.putRecords(space, puts);
+    const stale = existing.filter((r) => !Object.hasOwn(ids, r.rkey));
+    if (stale.length) {
+      await ctx.pear.deleteRecords(
+        space,
+        stale.map((r) => ({ collection: IDENTITY_COLLECTION, rkey: r.rkey })),
+      );
+    }
+    // Readers wait for the space to exist (findings 20), as channels' do.
+    await ctx.enqueue("access", { t: "identities.access" });
   }
 
   async function channelAccess(
@@ -270,47 +288,82 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
     const key = accessKey(body.channel);
     // Taken before reading the source, so an older read never lands last.
     const gen = await ctx.state.nextGeneration(key);
-    const source = await sourceFor(ctx, fetchFn);
+    const source = await sourceFor(ctx);
     const ch = await source.getChannel(body.channel);
     // Gone: the content lane removes the space.
     if (ch === GONE) return;
-    let userIds: string[];
-    let users: SourceUser[];
     if (ch.private) {
       const members = await source.allMembers(ch.id);
       if (members === GONE) return;
-      userIds = members;
-      users = await source.allUsers();
+      await ctx.state.stageReaders(ch.id, members);
     } else {
-      users = await source.allUsers();
-      userIds = users.map((u) => u.id);
+      await ctx.state.stageReaders(ch.id, "all");
     }
-    const dids = didsByUser(users, await identities(ctx));
-    // A source user with no member DID gets nothing.
-    const readers = [...new Set(userIds.flatMap((id) => dids.get(id) ?? []))].sort();
-    // Only content work creates spaces (findings 20): until it has, there is
-    // nothing to give readers to, and the content work that creates the
-    // space enqueues this sync again. A space deleted while this ran answers
-    // SpaceNotFound, which is done too.
-    if (!(await ctx.state.isKnown(CHANNELS_SCOPE, ch.id))) return;
-    try {
-      await ctx.pear.setMembers(channelSpace(ctx.group, ch.id), readers, { key, gen });
-    } catch (err) {
-      if (err instanceof PearError && err.error === "SpaceNotFound") return;
-      throw err;
+    await applyStaged(ctx, ch.id, key, gen);
+  }
+
+  /**
+   * Gives a channel's space the readers staged for it, as member DIDs; a
+   * source user with no mapping gets nothing. Only content work creates
+   * spaces (findings 20): until it has, there is nothing to give readers to,
+   * and the content work that creates the space enqueues the access sync.
+   */
+  async function applyStaged(
+    ctx: GroupContext<"access">,
+    channel: string,
+    key: string,
+    gen: number,
+  ): Promise<void> {
+    if (!(await ctx.state.isKnown(CHANNELS_SCOPE, channel))) return;
+    const readers = await ctx.state.stagedReaders(channel);
+    if (readers === undefined) {
+      // Never staged: read the source.
+      await ctx.enqueue("access", { t: "channel.access", channel });
+      return;
     }
+    await setReaders(ctx, channelSpace(ctx.group, channel), readers, { key, gen });
+  }
+
+  async function channelApply(
+    ctx: GroupContext<"access">,
+    body: Extract<AccessBody, { t: "channel.apply" }>,
+  ): Promise<void> {
+    const key = accessKey(body.channel);
+    await applyStaged(ctx, body.channel, key, await ctx.state.nextGeneration(key));
   }
 
   async function crawlAccess(
     ctx: GroupContext<"access">,
     body: Extract<AccessBody, { t: "crawl.access" }>,
   ): Promise<void> {
-    const source = await sourceFor(ctx, fetchFn);
+    const source = await sourceFor(ctx);
     const page = await source.listChannels(body.cursor);
     for (const ch of page.items) {
       await ctx.enqueue("access", { t: "channel.access", channel: ch.id });
     }
     if (page.nextCursor) await ctx.enqueue("access", { t: "crawl.access", cursor: page.nextCursor });
+  }
+
+  async function identitiesSetHandler(
+    ctx: GroupContext<"access">,
+    body: Extract<AccessBody, { t: "identities.set" }>,
+  ): Promise<void> {
+    const changed = await ctx.state.setIdentities(body.map);
+    for (const channel of await ctx.state.stagedSpaces(changed)) {
+      await ctx.enqueue("access", { t: "channel.apply", channel });
+    }
+    await ctx.enqueue("content", { t: "identities.publish" });
+  }
+
+  /** Every member of the group reads the identity space. */
+  async function identitiesAccess(ctx: GroupContext<"access">): Promise<void> {
+    const gen = await ctx.state.nextGeneration(IDENTITIES_ACCESS_KEY);
+    const memberships = await ctx.pear.listRecords(membersSpace(ctx.group), MEMBERSHIP_COLLECTION);
+    const readers = memberships.map((r) => r.rkey as Did).sort();
+    await setReaders(ctx, identitiesSpace(ctx.group), readers, {
+      key: IDENTITIES_ACCESS_KEY,
+      gen,
+    });
   }
 
   return {
@@ -324,6 +377,8 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
           return message(ctx, body);
         case "channel":
           return channel(ctx, body);
+        case "identities.publish":
+          return publishIdentities(ctx);
         default:
           throw new Error(`reference connector: no content handler for ${JSON.stringify(body)}`);
       }
@@ -332,8 +387,14 @@ export function createReferenceConnector(opts: { fetch?: FetchFn } = {}): Connec
       switch (body.t) {
         case "channel.access":
           return channelAccess(ctx, body);
+        case "channel.apply":
+          return channelApply(ctx, body);
         case "crawl.access":
           return crawlAccess(ctx, body);
+        case "identities.set":
+          return identitiesSetHandler(ctx, body);
+        case "identities.access":
+          return identitiesAccess(ctx);
         default:
           throw new Error(`reference connector: no access handler for ${JSON.stringify(body)}`);
       }
