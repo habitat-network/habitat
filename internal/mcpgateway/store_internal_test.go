@@ -12,9 +12,11 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
-	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway/mcpgatewaytest"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -29,6 +31,33 @@ func (noOrgs) MemberSpaces(
 	return nil, nil
 }
 
+const testCallback = "https://pear.example.com/mcp-oauth/callback"
+
+// newTestStore returns a store over a fresh database, whose credential store
+// holds apps.
+func newTestStore(
+	t *testing.T,
+	apps map[credentials.PresetID]credentials.PresetApp,
+	opts ...Option,
+) (*store, *gorm.DB) {
+	t.Helper()
+	db := db_testutil.NewDB(t, append(Models(), credentials.Models()...))
+	reg, err := credentials.NewRegistry(mcp.New())
+	require.NoError(t, err)
+	creds, err := credentials.NewStore(
+		db, encrypt.TestSealer(t), keyval_testutil.NewEncrypted(t), reg,
+		credentials.WithPresetSecrets(apps),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, creds.Close()) })
+	s, err := NewStore(
+		db, creds, keyval_testutil.NewEncrypted(t), noOrgs{}, http.DefaultClient, testCallback,
+		opts...,
+	)
+	require.NoError(t, err)
+	return s.(*store), db
+}
+
 // newConnectedStore returns a store with the OAuth server "linear" backed by
 // fake, which did has connected to.
 func newConnectedStore(
@@ -37,30 +66,32 @@ func newConnectedStore(
 	did syntax.DID,
 ) (*store, *serverRow) {
 	t.Helper()
-	kv := keyval_testutil.New(t)
-	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
-	require.NoError(t, err)
-	const callback = "https://pear.example.com/mcp-oauth/callback"
-	s, err := NewStore(
-		db_testutil.NewDB(t, Models()), encKV, encrypt.TestKey, noOrgs{},
-		http.DefaultClient, callback,
-	)
-	require.NoError(t, err)
-	st := s.(*store)
+	st, _ := newTestStore(t, nil)
 	org := syntax.DID("did:web:org.example.com")
-	_, err = st.AddServer(t.Context(), org, NewServer{
+	_, err := st.AddServer(t.Context(), org, NewServer{
 		Name: "linear", URL: fake.URL, AuthType: AuthTypeOAuth,
 	})
 	require.NoError(t, err)
-	authURL, err := st.StartAuthorization(t.Context(), did, org, "linear")
+	connectRow(t, st, fake, did, org, "linear")
+	row, err := st.getRow(t.Context(), org, "linear")
+	require.NoError(t, err)
+	return st, row
+}
+
+func connectRow(
+	t *testing.T,
+	st *store,
+	fake *mcpgatewaytest.Server,
+	did, org syntax.DID,
+	name ServerName,
+) {
+	t.Helper()
+	authURL, err := st.StartAuthorization(t.Context(), did, org, name)
 	require.NoError(t, err)
 	q := fake.Authorize(t, authURL)
 	require.NoError(
 		t, st.CompleteAuthorization(t.Context(), q.Get("state"), q.Get("code"), q.Get("iss")),
 	)
-	row, err := st.getRow(t.Context(), org, "linear")
-	require.NoError(t, err)
-	return st, row
 }
 
 // A caller that read the tokens before another caller refreshed them must not
@@ -86,7 +117,7 @@ func TestRefreshUsesCurrentRefreshToken(t *testing.T) {
 
 	// The caller that read the stale tokens gets the refreshed ones, without
 	// another refresh.
-	cfg, err := s.oauthConfig(row)
+	cfg, err := s.oauthConfig(t.Context(), row)
 	require.NoError(t, err)
 	got, err := s.vault.refresh(t.Context(), row.grant(did), cfg)
 	require.NoError(t, err)
@@ -107,7 +138,7 @@ func TestRefreshOutlivesCancelledCaller(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cfg, err := s.oauthConfig(row)
+	cfg, err := s.oauthConfig(t.Context(), row)
 	require.NoError(t, err)
 	_, err = s.vault.refresh(ctx, row.grant(did), cfg)
 	require.NoError(t, err)
@@ -173,13 +204,13 @@ func TestConnectWithTokenOAuthServer(t *testing.T) {
 	)
 }
 
-// The OAuth configuration is embedded in the row under the columns it has
-// always had, so embedding it needs no migration.
+// The legacy OAuth columns keep their names, so the only schema change is
+// integration_id.
 func TestServerRowColumns(t *testing.T) {
 	stmt := &gorm.Statement{DB: db_testutil.NewDB(t, Models())}
 	require.NoError(t, stmt.Parse(&serverRow{}))
 	require.ElementsMatch(t, []string{
-		"org_did", "name", "description", "url", "auth_type", "generation",
+		"org_did", "name", "description", "url", "auth_type", "integration_id", "generation",
 		"oauth_resource", "oauth_issuer", "oauth_auth_url", "oauth_token_url",
 		"oauth_iss_parameter_supported", "oauth_scopes", "oauth_client_id",
 		"oauth_auth_style", "oauth_client_secret_enc", "created_at", "updated_at",
@@ -188,28 +219,92 @@ func TestServerRowColumns(t *testing.T) {
 }
 
 // A server's OAuth configuration, scopes and client secret included, reads
-// back from its row as it was discovered.
+// back from its integration as it was discovered.
 func TestOAuthConfigRoundTrip(t *testing.T) {
-	did := syntax.DID("did:plc:alice")
-	s, _ := newConnectedStore(t, mcpgatewaytest.New(t), did)
+	s, _ := newTestStore(t, nil)
 	org := syntax.DID("did:web:org.example.com")
 	fake := mcpgatewaytest.New(t, mcpgatewaytest.WithoutDCR())
 	_, err := s.AddServer(t.Context(), org, NewServer{
 		Name: "prereg", URL: fake.URL, AuthType: AuthTypeOAuth,
-		ClientID:     fake.RegisterClient("https://pear.example.com/mcp-oauth/callback"),
+		ClientID:     fake.RegisterClient(testCallback),
 		ClientSecret: "shh",
 	})
 	require.NoError(t, err)
 
 	row, err := s.getRow(t.Context(), org, "prereg")
 	require.NoError(t, err)
-	require.Empty(t, row.OAuth.ClientSecret, "the secret is only stored encrypted")
-	cfg, err := s.oauthConfig(row)
+	// The client lives in the integration.
+	require.Empty(t, row.OAuth.ClientID)
+	require.Empty(t, row.OAuth.TokenURL)
+	require.Empty(t, row.OAuthClientSecretEnc)
+	cfg, err := s.oauthConfig(t.Context(), row)
 	require.NoError(t, err)
 	require.Equal(t, "shh", cfg.ClientSecret)
 	require.Equal(t, fake.Issuer, cfg.Issuer)
 	require.NotEmpty(t, cfg.TokenURL)
 	require.NotEmpty(t, cfg.Resource)
+
+	// A server without an integration has no client to sign in with.
+	row.IntegrationID = ""
+	_, err = s.oauthConfig(t.Context(), row)
+	require.Error(t, err)
+}
+
+// A preset's integration names pear's app and stores neither its client ID
+// nor its secret, so rotating the flags reaches every org's server.
+func TestStorePresetServerStoresNoSecret(t *testing.T) {
+	fake := mcpgatewaytest.New(t, mcpgatewaytest.WithoutDCR())
+	// Slack, served by fake.
+	fixed := presetServers[PresetSlack]
+	t.Cleanup(func() { presetServers[PresetSlack] = fixed })
+	slack := fixed
+	slack.URL = fake.URL
+	presetServers[PresetSlack] = slack
+
+	clientID := fake.RegisterClient(testCallback)
+	secret, err := helpers.EncodeClientSecret("flag-secret")
+	require.NoError(t, err)
+	s, db := newTestStore(t,
+		map[credentials.PresetID]credentials.PresetApp{
+			"slack": {ClientID: clientID, Secret: secret},
+		},
+		WithPresetClients(map[Preset]PresetClient{
+			PresetSlack: {ID: clientID, Secret: "flag-secret"},
+		}),
+	)
+	org := syntax.DID("did:web:org.example.com")
+	_, err = s.AddServer(t.Context(), org, NewServer{Name: "slack", Preset: PresetSlack})
+	require.NoError(t, err)
+
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, credentials.PresetID("slack"), list[0].Preset)
+	require.Empty(t, list[0].ClientID)
+	require.True(t, list[0].HasSecret, "the flag's secret")
+	var secretEnc string
+	require.NoError(t, db.Raw(
+		"SELECT secret_enc FROM credential_integrations WHERE id = ?", list[0].ID,
+	).Scan(&secretEnc).Error)
+	require.Empty(t, secretEnc)
+
+	row, err := s.getRow(t.Context(), org, "slack")
+	require.NoError(t, err)
+	cfg, err := s.oauthConfig(t.Context(), row)
+	require.NoError(t, err)
+	require.Equal(t, clientID, cfg.ClientID)
+	require.Equal(t, "flag-secret", cfg.ClientSecret)
+	connectRow(t, s, fake, "did:plc:alice", org, "slack")
+}
+
+func TestPresetCredentialsApp(t *testing.T) {
+	for p, want := range map[Preset]credentials.PresetID{
+		PresetGoogleDrive: "google", PresetGoogleCloud: "google",
+		PresetGoogleCalendar: "google", PresetGmail: "google",
+		PresetSlack: "slack", PresetGitHub: "",
+	} {
+		require.Equal(t, want, p.CredentialsApp(), p)
+	}
 }
 
 func TestScopes(t *testing.T) {

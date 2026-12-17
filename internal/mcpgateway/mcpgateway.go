@@ -12,7 +12,9 @@
 //     (https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
 //     Adding the server discovers its authorization server and registers pear
 //     as a client of it, by Dynamic Client Registration unless the admin
-//     supplies a pre-registered client. Each member then connects with
+//     supplies a pre-registered client; the client and the discovered
+//     endpoints are stored as an integration of the credentials store's mcp
+//     provider, named "mcp:" + the server's name. Each member then connects with
 //     StartAuthorization, which returns the authorization URL to send their
 //     browser to, and CompleteAuthorization, called from pear's OAuth callback.
 //     Each member's tokens are stored in the encrypted keyval store and
@@ -34,6 +36,8 @@ import (
 	"regexp"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
 )
 
 // ServerName identifies an MCP server within its org. It's chosen once, when
@@ -98,8 +102,8 @@ var (
 	ErrClientNotSupported = errors.New("only oauth servers take a client id")
 	// ErrOAuthDiscovery is returned when adding an OAuth server whose
 	// authorization server can't be discovered, or that pear can't register
-	// with.
-	ErrOAuthDiscovery = errors.New("can't set up oauth with this mcp server")
+	// with. It is helpers.ErrMCPOAuthDiscovery, which discovery wraps.
+	ErrOAuthDiscovery = helpers.ErrMCPOAuthDiscovery
 	// ErrAuthorizationNotFound is returned when completing an authorization
 	// whose state is unknown, already used or expired.
 	ErrAuthorizationNotFound = errors.New("mcp authorization not found or expired")

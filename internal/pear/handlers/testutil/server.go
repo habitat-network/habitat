@@ -22,6 +22,8 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/fedsearch"
@@ -318,10 +320,18 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
 	require.NoError(t, err)
+	credentialRegistry, err := credentials.NewRegistry(mcp.New())
+	require.NoError(t, err)
+	creds, err := credentials.NewStore(
+		ts.DB, encrypt.TestSealer(t), encKV, credentialRegistry,
+		credentials.WithMembership(groups),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, creds.Close()) })
 	mcpGatewayStore, err := mcpgateway.NewStore(
 		ts.DB,
+		creds,
 		encKV,
-		encrypt.TestKey,
 		atgrp.NewStore(ts.DB, ts.SpaceStore),
 		http.DefaultClient,
 		MCPOAuthCallbackURL,
@@ -420,6 +430,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		BskyAppView:      cmp.Or(ts.BskyAppView, "http://127.0.0.1:1"),
 		ClientMetadata:   clientmetadata.NewResolver(),
 		MCPGatewayStore:  mcpGatewayStore,
+		Credentials:      creds,
 		LLMStore:         ts.LLMStore,
 		PDSForwarding:    ts.PDSForwarding,
 		EmailDomainStore: ts.EmailDomainStore,

@@ -8,7 +8,11 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/keyval"
@@ -44,20 +48,50 @@ func (fakeOrgs) MemberSpaces(
 
 type testStore struct {
 	mcpgateway.Store
-	kv keyval.Store
+	kv    keyval.Store
+	db    *gorm.DB
+	creds *credentials.Store
 }
 
-func newStore(t *testing.T) testStore {
+func newStore(t *testing.T, opts ...mcpgateway.Option) testStore {
+	t.Helper()
+	return newStoreWithPresets(t, nil, opts...)
+}
+
+// newStoreWithPresets returns a store whose credential store holds apps.
+func newStoreWithPresets(
+	t *testing.T,
+	apps map[credentials.PresetID]credentials.PresetApp,
+	opts ...mcpgateway.Option,
+) testStore {
 	t.Helper()
 	kv := keyval_testutil.New(t)
 	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
 	require.NoError(t, err)
+	db := db_testutil.NewDB(t, append(mcpgateway.Models(), credentials.Models()...))
+	creds := newCredentials(t, db, apps)
 	s, err := mcpgateway.NewStore(
-		db_testutil.NewDB(t, mcpgateway.Models()),
-		encKV, encrypt.TestKey, fakeOrgs{}, http.DefaultClient, callbackURL,
+		db, creds, encKV, fakeOrgs{}, http.DefaultClient, callbackURL, opts...,
 	)
 	require.NoError(t, err)
-	return testStore{Store: s, kv: kv}
+	return testStore{Store: s, kv: kv, db: db, creds: creds}
+}
+
+func newCredentials(
+	t *testing.T,
+	db *gorm.DB,
+	apps map[credentials.PresetID]credentials.PresetApp,
+) *credentials.Store {
+	t.Helper()
+	reg, err := credentials.NewRegistry(mcp.New())
+	require.NoError(t, err)
+	creds, err := credentials.NewStore(
+		db, encrypt.TestSealer(t), keyval_testutil.NewEncrypted(t), reg,
+		credentials.WithPresetSecrets(apps),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, creds.Close()) })
+	return creds
 }
 
 // connect runs did through authorizing with server's OAuth server name.
@@ -78,38 +112,16 @@ func connect(
 }
 
 func TestNewStoreValidation(t *testing.T) {
-	kv := keyval_testutil.New(t)
-	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
-	require.NoError(t, err)
-	db := db_testutil.NewDB(t, mcpgateway.Models())
-	_, err = mcpgateway.NewStore(
-		db,
-		encKV,
-		[]byte("short"),
-		fakeOrgs{},
-		http.DefaultClient,
-		callbackURL,
-	)
+	encKV := keyval_testutil.NewEncrypted(t)
+	db := db_testutil.NewDB(t, append(mcpgateway.Models(), credentials.Models()...))
+	creds := newCredentials(t, db, nil)
+	_, err := mcpgateway.NewStore(db, nil, encKV, fakeOrgs{}, http.DefaultClient, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(
-		db,
-		encKV,
-		encrypt.TestKey,
-		nil,
-		http.DefaultClient,
-		callbackURL,
-	)
+	_, err = mcpgateway.NewStore(db, creds, encKV, nil, http.DefaultClient, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(db, encKV, encrypt.TestKey, fakeOrgs{}, nil, callbackURL)
+	_, err = mcpgateway.NewStore(db, creds, encKV, fakeOrgs{}, nil, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(
-		db,
-		encKV,
-		encrypt.TestKey,
-		fakeOrgs{},
-		http.DefaultClient,
-		"/cb",
-	)
+	_, err = mcpgateway.NewStore(db, creds, encKV, fakeOrgs{}, http.DefaultClient, "/cb")
 	require.Error(t, err)
 }
 
@@ -527,4 +539,123 @@ func TestListConnectedServersIsPerOrg(t *testing.T) {
 	connected, err = s.ListConnectedServers(t.Context(), alice, other)
 	require.NoError(t, err)
 	require.Empty(t, connected)
+}
+
+// integration returns org's integration for server name, which must exist.
+func (s testStore) integration(t *testing.T, name string) credentials.Integration {
+	t.Helper()
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	for _, in := range list {
+		if in.Name == "mcp:"+name {
+			return in
+		}
+	}
+	require.FailNow(t, "no integration", name)
+	return credentials.Integration{}
+}
+
+// rowColumns reads server name's integration_id and legacy client columns.
+func (s testStore) rowColumns(
+	t *testing.T,
+	name string,
+) (integrationID, clientID, secretEnc string) {
+	t.Helper()
+	row := s.db.Raw(
+		"SELECT integration_id, oauth_client_id, oauth_client_secret_enc "+
+			"FROM mcp_servers WHERE org_did = ? AND name = ?", org, name,
+	).Row()
+	require.NoError(t, row.Scan(&integrationID, &clientID, &secretEnc))
+	return integrationID, clientID, secretEnc
+}
+
+func TestStoreAddServerStoresClientAsIntegration(t *testing.T) {
+	fake := mcpgatewaytest.New(t, mcpgatewaytest.WithoutDCR())
+	s := newStore(t)
+	clientID := fake.RegisterClient(callbackURL)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+		ClientID: clientID, ClientSecret: "shh",
+	})
+	require.NoError(t, err)
+
+	in := s.integration(t, "linear")
+	require.Equal(t, mcp.ID, in.Provider)
+	require.Equal(t, clientID, in.ClientID)
+	require.True(t, in.HasSecret)
+	require.Empty(t, in.Preset)
+	require.Equal(t, fake.URL, in.Config["url"])
+	ep, err := helpers.MCPOAuthEndpointsFrom(in.Config)
+	require.NoError(t, err)
+	require.Equal(t, fake.Issuer, ep.Issuer)
+	require.Equal(t, ep.Scopes, in.Scopes)
+
+	integrationID, legacyClientID, secretEnc := s.rowColumns(t, "linear")
+	require.Equal(t, string(in.ID), integrationID)
+	require.Empty(t, legacyClientID)
+	require.Empty(t, secretEnc)
+
+	// Members sign in with the integration's client.
+	connect(t, s, fake, alice, "linear")
+
+	// A dynamically registered public client stores no secret.
+	dcr := mcpgatewaytest.New(t)
+	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "dcr", URL: dcr.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, s.integration(t, "dcr").ClientID)
+
+	// Token and manual servers have no integration.
+	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "github", Preset: mcpgateway.PresetGitHub,
+	})
+	require.NoError(t, err)
+	integrationID, _, _ = s.rowColumns(t, "github")
+	require.Empty(t, integrationID)
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+}
+
+// An OAuth server whose row can't be stored leaves no integration behind.
+func TestStoreAddServerRowFailureDeletesIntegration(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s := newStore(t)
+	require.NoError(t, s.db.Exec(
+		"CREATE TRIGGER no_servers BEFORE INSERT ON mcp_servers "+
+			"BEGIN SELECT RAISE(ABORT, 'no'); END",
+	).Error)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.Error(t, err)
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	require.Empty(t, list)
+}
+
+func TestStoreRemoveServerDeletesIntegration(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s := newStore(t)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+	})
+	require.NoError(t, err)
+	in := s.integration(t, "linear")
+	// A member connection on the integration is removed with it.
+	_, err = s.creds.ImportConnection(t.Context(), credentials.ConnectInput{
+		Org: org, Member: alice, Provider: mcp.ID, Integration: in.ID,
+		Name: "mcp:linear", Params: credentials.Params{"url": fake.URL}, Actor: alice,
+	}, credentials.Credential{Data: []byte("x")})
+	require.NoError(t, err)
+
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear"))
+	list, err := s.creds.ListIntegrations(t.Context(), org)
+	require.NoError(t, err)
+	require.Empty(t, list)
+	conns, err := s.creds.ListIntegrationConnections(t.Context(), org, in.ID)
+	require.NoError(t, err)
+	require.Empty(t, conns)
+	require.ErrorIs(t, s.RemoveServer(t.Context(), org, "linear"), mcpgateway.ErrServerNotFound)
 }

@@ -65,6 +65,19 @@ func ClientSecret(in credentials.IntegrationConfig) (string, error) {
 	return m[clientSecretKey], nil
 }
 
+// EncodeClientSecret is the integration Secret holding secret as ClientSecret
+// reads it. An empty secret is a public client: nil.
+func EncodeClientSecret(secret string) (credentials.IntegrationSecret, error) {
+	if secret == "" {
+		return nil, nil
+	}
+	b, err := cbor.Marshal(map[string]string{clientSecretKey: secret})
+	if err != nil {
+		return nil, fmt.Errorf("oauth2: encode client secret: %w", err)
+	}
+	return b, nil
+}
+
 func (o OAuth2) config(
 	in credentials.IntegrationConfig,
 	redirectURI string,

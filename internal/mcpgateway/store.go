@@ -13,7 +13,9 @@ import (
 	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/keyval"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -33,16 +35,21 @@ type serverRow struct {
 	Description string     `gorm:"column:description;not null;default:''"`
 	URL         string     `gorm:"column:url;not null"`
 	AuthType    AuthType   `gorm:"column:auth_type;not null"`
+	// IntegrationID is the credentials store integration holding an
+	// AuthTypeOAuth server's client and endpoints, or "" for a token or
+	// manual server.
+	IntegrationID credentials.IntegrationID `gorm:"column:integration_id;size:64;not null;default:''"`
 	// Generation is random, and new each time a server is added. Members'
 	// tokens are bound to it, so a removed server's tokens, which keyval
 	// can't enumerate to delete, never reach one re-added under its name.
 	Generation string `gorm:"column:generation;not null"`
 
-	// OAuth is the OAuth client configuration of an AuthTypeOAuth server,
-	// discovered and registered when the server is added, in oauth_ columns.
+	// Legacy: OAuth is the OAuth client configuration of a server added
+	// before integrations, in oauth_ columns. New rows leave it empty.
 	OAuth oauthConfig `gorm:"embedded;embeddedPrefix:oauth_"`
-	// OAuthClientSecretEnc is OAuth's client secret encrypted with
-	// encrypt.EncryptCBOR, or empty for a public client.
+	// Legacy: OAuthClientSecretEnc is OAuth's client secret encrypted with
+	// encrypt.EncryptCBOR, of a server added before integrations. New rows
+	// leave it empty.
 	OAuthClientSecretEnc string `gorm:"column:oauth_client_secret_enc;not null;default:''"`
 
 	CreatedAt time.Time `gorm:"column:created_at;not null"`
@@ -106,8 +113,9 @@ type ServerConfig interface {
 		name ServerName,
 		update ServerUpdate,
 	) (*Server, error)
-	// RemoveServer deletes an org's MCP server. Members' tokens for it are
-	// left behind but never used again (see serverRow.Generation).
+	// RemoveServer deletes an org's MCP server, with its integration and
+	// every connection on it. Members' vault tokens for it are left behind
+	// but never used again (see serverRow.Generation).
 	RemoveServer(ctx context.Context, orgID syntax.DID, name ServerName) error
 	// ListServers lists the MCP servers configured for an org, sorted by
 	// name, along with whether did has connected to each one.
@@ -152,12 +160,12 @@ type MemberConnections interface {
 
 type store struct {
 	db *gorm.DB
+	// creds holds OAuth servers' clients, as integrations.
+	creds *credentials.Store
 	// vault holds members' tokens.
 	vault *tokenVault
 	// flows holds in-progress authorizations, keyed by their OAuth state.
-	flows keyval.EncryptedStore
-	// key encrypts servers' OAuth client secrets.
-	key    []byte
+	flows  keyval.EncryptedStore
 	orgs   OrgMemberships
 	client *http.Client
 	// callbackURL is pear's OAuth redirect URI, where authorization servers
@@ -167,22 +175,22 @@ type store struct {
 	presetClients map[Preset]PresetClient
 }
 
-// NewStore returns a Store keeping server configuration in db, with client
-// secrets encrypted with key, and members' tokens and in-progress
-// authorizations in encKV, which the store namespaces itself. client makes
-// every request to MCP servers and their authorization servers, and
-// callbackURL is the absolute URL pear serves its OAuth callback at.
+// NewStore returns a Store keeping server configuration in db, OAuth
+// servers' clients as integrations in creds, and members' tokens and
+// in-progress authorizations in encKV, which the store namespaces itself.
+// client makes every request to MCP servers and their authorization servers,
+// and callbackURL is the absolute URL pear serves its OAuth callback at.
 func NewStore(
 	db *gorm.DB,
+	creds *credentials.Store,
 	encKV keyval.EncryptedStore,
-	key []byte,
 	orgs OrgMemberships,
 	client *http.Client,
 	callbackURL string,
 	opts ...Option,
 ) (Store, error) {
-	if _, err := encrypt.EncryptCBOR(nil, key); err != nil {
-		return nil, fmt.Errorf("mcpgateway: invalid encryption key: %w", err)
+	if creds == nil {
+		return nil, errors.New("mcpgateway: credential store is required")
 	}
 	if orgs == nil {
 		return nil, errors.New("mcpgateway: org memberships are required")
@@ -195,9 +203,9 @@ func NewStore(
 	}
 	s := &store{
 		db:          db,
+		creds:       creds,
 		vault:       newTokenVault(encKV, client),
 		flows:       encKV.Namespace(FlowsNamespace),
-		key:         key,
 		orgs:        orgs,
 		client:      client,
 		callbackURL: callbackURL,
@@ -239,23 +247,91 @@ func (s *store) getMemberRow(
 }
 
 // oauthConfig returns row's OAuth client configuration, with its client
-// secret.
-func (s *store) oauthConfig(row *serverRow) (*oauthConfig, error) {
-	cfg := row.OAuth
-	if row.OAuthClientSecretEnc != "" {
-		if err := encrypt.DecryptCBOR(
-			row.OAuthClientSecretEnc,
-			s.key,
-			&cfg.ClientSecret,
-		); err != nil {
-			return nil, fmt.Errorf("decrypt mcp server client secret: %w", err)
+// secret, from its integration.
+func (s *store) oauthConfig(ctx context.Context, row *serverRow) (*oauthConfig, error) {
+	if row.IntegrationID == "" {
+		return nil, fmt.Errorf("mcp server %q has no oauth integration", row.Name)
+	}
+	in, err := s.creds.LegacyIntegrationConfig(ctx, row.OrgDID, row.IntegrationID, mcp.ID)
+	if err != nil {
+		return nil, fmt.Errorf("get mcp server integration: %w", err)
+	}
+	ep, err := helpers.MCPOAuthEndpointsFrom(in.Config)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := helpers.ClientSecret(in)
+	if err != nil {
+		return nil, err
+	}
+	scopes := in.Scopes
+	if len(scopes) == 0 {
+		scopes = ep.Scopes
+	}
+	return &oauthConfig{
+		Resource:              ep.Resource,
+		Issuer:                ep.Issuer,
+		AuthURL:               ep.AuthURL,
+		TokenURL:              ep.TokenURL,
+		IssParameterSupported: ep.IssParameterSupported,
+		Scopes:                scopes,
+		ClientID:              in.ClientID,
+		AuthStyle:             ep.AuthStyle,
+		ClientSecret:          secret,
+	}, nil
+}
+
+// integrationName names the integration of an org's server.
+func integrationName(name ServerName) string { return "mcp:" + string(name) }
+
+// putIntegration discovers ns.URL's authorization server, registering
+// with it unless ns has a client, and stores the client and endpoints as
+// the integration of server name. app is the preset's credentials store
+// app, whose secret the integration uses instead of storing one.
+func (s *store) putIntegration(
+	ctx context.Context,
+	orgID syntax.DID,
+	name ServerName,
+	ns *NewServer,
+	app credentials.PresetID,
+) (credentials.IntegrationID, error) {
+	var preregistered *helpers.MCPOAuthClient
+	if ns.ClientID != "" {
+		preregistered = &helpers.MCPOAuthClient{ID: ns.ClientID, Secret: ns.ClientSecret}
+	}
+	ep, client, err := helpers.DiscoverMCPOAuth(
+		ctx, s.client, ns.URL, s.callbackURL, preregistered,
+	)
+	if err != nil {
+		return "", err
+	}
+	config := ep.Config()
+	config["url"] = ns.URL
+	in := credentials.NewIntegration{
+		Provider: mcp.ID,
+		Name:     integrationName(name),
+		Scopes:   ep.Scopes,
+		Config:   config,
+		Preset:   app,
+	}
+	// A preset's client is pear's, from flags, so rotating it reaches every
+	// org: the integration only names it.
+	if app == "" {
+		in.ClientID = client.ID
+		if in.Secret, err = helpers.EncodeClientSecret(client.Secret); err != nil {
+			return "", err
 		}
 	}
-	return &cfg, nil
+	integration, err := s.creds.PutIntegration(ctx, orgID, in)
+	if err != nil {
+		return "", fmt.Errorf("store mcp server client: %w", err)
+	}
+	return integration.ID, nil
 }
 
 func (s *store) AddServer(ctx context.Context, orgID syntax.DID, ns NewServer) (*Server, error) {
-	if err := s.applyPreset(&ns); err != nil {
+	app, err := s.applyPreset(&ns)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateServerName(ns.Name); err != nil {
@@ -291,25 +367,19 @@ func (s *store) AddServer(ctx context.Context, orgID syntax.DID, ns NewServer) (
 		Generation:  rand.Text(),
 	}
 	if ns.AuthType == AuthTypeOAuth {
-		var preregistered *preregisteredClient
-		if ns.ClientID != "" {
-			preregistered = &preregisteredClient{ID: ns.ClientID, Secret: ns.ClientSecret}
-		}
-		cfg, err := discoverOAuth(ctx, s.client, ns.URL, s.callbackURL, preregistered)
-		if err != nil {
+		if row.IntegrationID, err = s.putIntegration(ctx, orgID, name, &ns, app); err != nil {
 			return nil, err
 		}
-		row.OAuth = *cfg
-		if cfg.ClientSecret != "" {
-			if row.OAuthClientSecretEnc, err = encrypt.EncryptCBOR(
-				cfg.ClientSecret,
-				s.key,
-			); err != nil {
-				return nil, fmt.Errorf("encrypt mcp server client secret: %w", err)
-			}
+	}
+	err = s.db.WithContext(ctx).Create(row).Error
+	if err != nil && row.IntegrationID != "" {
+		// Nothing refers to the integration without its row.
+		if delErr := s.creds.DeleteIntegration(
+			ctx, orgID, row.IntegrationID, "",
+		); delErr != nil {
+			err = errors.Join(err, fmt.Errorf("delete mcp server client: %w", delErr))
 		}
 	}
-	err := s.db.WithContext(ctx).Create(row).Error
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return nil, fmt.Errorf("%w: %q", ErrServerNameTaken, name)
 	} else if err != nil {
@@ -347,6 +417,15 @@ func (s *store) UpdateServer(
 }
 
 func (s *store) RemoveServer(ctx context.Context, orgID syntax.DID, name ServerName) error {
+	row, err := s.getRow(ctx, orgID, name)
+	if err != nil {
+		return err
+	}
+	if row.IntegrationID != "" {
+		if err := s.deleteIntegration(ctx, orgID, row.IntegrationID); err != nil {
+			return err
+		}
+	}
 	res := s.db.WithContext(ctx).
 		Where("org_did = ? AND name = ?", orgID, name).
 		Delete(&serverRow{})
@@ -355,6 +434,30 @@ func (s *store) RemoveServer(ctx context.Context, orgID syntax.DID, name ServerN
 	}
 	if res.RowsAffected == 0 {
 		return ErrServerNotFound
+	}
+	return nil
+}
+
+// deleteIntegration deletes every connection on the org's integration id,
+// so re-adding the server never reuses one, then the integration.
+func (s *store) deleteIntegration(
+	ctx context.Context,
+	orgID syntax.DID,
+	id credentials.IntegrationID,
+) error {
+	conns, err := s.creds.ListIntegrationConnections(ctx, orgID, id)
+	if err != nil {
+		return fmt.Errorf("list mcp server connections: %w", err)
+	}
+	for _, c := range conns {
+		err := s.creds.DeleteConnection(ctx, orgID, c.ID, "")
+		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+			return fmt.Errorf("delete mcp server connection: %w", err)
+		}
+	}
+	err = s.creds.DeleteIntegration(ctx, orgID, id, "")
+	if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+		return fmt.Errorf("delete mcp server client: %w", err)
 	}
 	return nil
 }
@@ -418,7 +521,7 @@ func (s *store) StartAuthorization(
 	if row.AuthType == AuthTypeToken {
 		return "", ErrTokenRequired
 	}
-	cfg, err := s.oauthConfig(row)
+	cfg, err := s.oauthConfig(ctx, row)
 	if err != nil {
 		return "", err
 	}
@@ -456,7 +559,7 @@ func (s *store) CompleteAuthorization(ctx context.Context, state, code, iss stri
 		// Removed, and re-added, while the member was authorizing.
 		return ErrServerNotFound
 	}
-	cfg, err := s.oauthConfig(row)
+	cfg, err := s.oauthConfig(ctx, row)
 	if err != nil {
 		return err
 	}
@@ -564,7 +667,7 @@ func (s *store) Downstream(
 		return nil, err
 	}
 	if token.needsRefresh() {
-		cfg, err := s.oauthConfig(row)
+		cfg, err := s.oauthConfig(ctx, row)
 		if err != nil {
 			return nil, err
 		}
