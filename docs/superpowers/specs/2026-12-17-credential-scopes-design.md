@@ -28,8 +28,9 @@ control, and an app never sees a secret or needs a separate "connect" page.
 - No credential-specific grant storage for apps. As with `space:` scopes, the
   scope the OAuth server already stores with the session, plus the
   authorizer's live roles, is the whole authorization.
-- Credentials named by domain, with an optional narrowing to specific
-  connections; the default is every connection at the domain.
+- Each provider is identified by one domain, and that is what a scope
+  names. A scope may narrow to specific connections of the provider; the
+  default is all of them.
 - A habitat record type that says which credential permissions each role
   holds, kept out of the `org.atgrp.role` standard record.
 - Consent that shows credential requests, lets the member narrow them, and
@@ -54,15 +55,14 @@ control, and an app never sees a secret or needs a separate "connect" page.
   because the consent page was the entry point.
 - A secret, authorization code or form value reaching the app or the browser
   after submission.
-- A scope so broad it names every credential by accident (`credential:com`).
 
 ## Approaches
 
-1. **Scope and live roles only, credentials named by domain (chosen by the
+1. **Scope and live roles only, providers named by domain (chosen by the
    requester).** Nothing is stored per app. The session's scope says which
    domain, which actions and, optionally, which connections; each request is
    checked against it and against the authorizer's current roles. This is
-   how `space:` scopes work. Costs: a connection added later at a domain is
+   how `space:` scopes work. Costs: a connection added later for a provider is
    usable by every app holding the un-narrowed scope, and "which apps can use
    this connection" is answered from the OAuth server's stored scopes, not a
    grant table.
@@ -84,22 +84,24 @@ only what other atgrp implementations understand.
 credential:<domain>?action=<action>[&action=…][&connection=<id>[&connection=…]]
 ```
 
-- `<domain>` is a DNS name such as `github.com` or `api.stripe.com`, or `*`.
-  `*` is valid only in role policies, not in an app's request. **(call)**
-- **Matching.** A connection is *at* a domain when the domain equals, or is a
-  parent of, a host the connection may be used with (its host rules):
-  `github.com` matches a connection for `api.github.com`. For a pattern rule
-  such as `*.suitetalk.api.netsuite.com`, the fixed suffix is compared. IP
-  literals and single-label hosts (`localhost`) match only exactly.
-  **(call)** One rule for every provider, no provider-to-domain table needed
-  for matching.
-- **Breadth limit.** A domain must be a registrable domain or below it
-  (`golang.org/x/net/publicsuffix`), so `credential:com` and
-  `credential:co.uk` are malformed. **(call)**
+- `<domain>` is a provider's domain, or `*`. Every provider an app can
+  request is registered with exactly one domain that identifies it
+  (`github.com`, `slack.com`, `openai.com`, …); registration refuses a
+  duplicate. The scope names the provider and nothing else: there is no
+  matching against connection hosts and no domain validation beyond "is this
+  a registered provider's domain". An unknown domain is malformed, as an
+  unknown permission set is today.
+- `*` is valid only in role policies, not in an app's request. **(call)**
+- Providers keep their existing `ProviderID` for storage; the domain is added
+  to the provider's registration. **(call)** Renaming stored IDs would be a
+  data migration with no benefit.
+- Providers with no single domain (`mcp`, `genericapikey`, `ollama`) register
+  none and cannot be requested by apps. **(call)** A service an app needs
+  gets its own provider, which is the existing "providers are code" rule.
 - `action` is one or more of `proxy`, `token`, `verify`, and, in role
   policies only, `manage`. No `action` means `proxy`. **(call)**
 - `connection` narrows the scope to those connection IDs. Absent means every
-  active org connection at the domain, including ones connected later. An
+  active org connection of the provider, including ones connected later. An
   app's request never carries `connection`; consent adds it when the member
   narrows. **(call)** IDs, not names: a reconnect keeps the ID, a deleted and
   re-created connection does not silently inherit access.
@@ -108,9 +110,11 @@ credential:<domain>?action=<action>[&action=…][&connection=<id>[&connection=�
 
 `internal/scope` gains `Credential{Domain Selector; Actions; Connections
 []string}` implementing `Scope`. `Covers` and `Intersect`: `*` covers any
-domain; a domain covers itself and its subdomains; actions intersect as sets;
-no connections covers any, named connections cover only those.
-`scope.Set` gains `AllowsCredential(hosts, connectionID, action)`.
+domain, otherwise domains compare by equality; actions intersect as sets; no
+connections covers any, named connections cover only those. `scope.Set`
+gains `AllowsCredential(domain, connectionID, action)`. `internal/scope`
+learns the set of provider domains the way it learns bundled permission
+sets, without importing `internal/credentials` (builder picks how).
 `scope.All()`, which the group account itself holds, covers every credential
 permission including `manage`. **(call)**
 
@@ -172,19 +176,19 @@ Changes to `internal/oauthserver`, in the order a request meets them.
    |---|---|
    | `scope`, `domain`, `actions` | what is asked |
    | `state` | `ready`, `needsSetup`, `needsManager`, or `unavailable` |
-   | `connections` | `{id, name, provider, hosts}` for active org connections at the domain that the member may grant and that support the actions |
+   | `connections` | `{id, name, provider, hosts}` for active org connections of the provider that the member may grant and that support the actions |
    | `connect` | when the member holds `manage`: `{kind: "redirect"}` or `{kind: "form", fields}` |
 
    - `ready`: at least one connection. With several, each has a checkbox, all
      ticked by default.
-   - `needsSetup`: none, and the member holds `manage` for the domain.
+   - `needsSetup`: none, and the member holds `manage` for the provider.
    - `needsManager`: none, and the member may grant but not manage.
    - `unavailable`: the member's roles do not allow granting it.
 4. **Consent POST.** The form posts `{request, credentials: {<domain>:
    [<connectionId>…]}}`, present only for entries the member narrowed. Pear
    re-checks each ID against the entry's `connections`, then grants:
    - all ticked, or one connection that the member left ticked → the scope as
-     requested (no `connection`), so later connections at the domain are
+     requested (no `connection`), so later connections of the provider are
      included; **(call)**
    - a subset → the scope with those `connection` IDs;
    - none ticked, or `needsSetup` skipped → the scope is left out.
@@ -209,12 +213,7 @@ Changes to `internal/oauthserver`, in the order a request meets them.
 Only for a member holding `manage`, always as an org connection with the
 member as audit actor.
 
-- **Which provider.** Providers declare the domains they serve through a new
-  optional interface (GitHub → `github.com`, OpenAI → `openai.com`, …;
-  builder names it). The requested domain's provider is the one declaring it
-  or a parent of it. A domain no provider declares gets the generic API-key
-  form with the host fixed to the requested domain. **(call)** MCP servers
-  are not connected here; they are member sign-ins set up in MCP settings.
+- **Which provider.** The one the scope's domain identifies.
 - **Form providers** (API key, basic): pear-pages renders the provider's
   `Fields()`. Submission posts to `POST /oauth/consent/credential`; pear
   calls `ConnectWithForm` and re-renders consent with the new connection
@@ -227,10 +226,6 @@ member as audit actor.
   and secret). Consent uses the org's existing integration for the provider,
   else a preset. With neither, the entry is `needsManager` with the note
   "set this provider up in settings first". **(call)**
-- **Check after connect.** A connection made here must be at the requested
-  domain; if the result is not (the member signed in to a different
-  instance), it is kept but not listed, and the entry stays `needsSetup`
-  with a message.
 - Both routes run as the signed-in member of the consent in progress, with
   the same request binding and CSRF protection as `POST /oauth/consent`. The
   redirect flow's connect state carries org, member and consent handle; the
@@ -246,7 +241,7 @@ A "Connected accounts" section under the data sections:
 Connected accounts
   github.com — make requests as the org's accounts
     [x] acme-org (GitHub)      [x] acme-billing (GitHub)
-  api.stripe.com — make requests with the org's key
+  stripe.com — make requests with the org's key
     Not set up yet.   [ API key: ________ ]  [Connect]
   adp.com — read an access token
     Not set up yet. Ask someone who manages adp.com.       (not granted)
@@ -269,7 +264,7 @@ Checks, all at request time, for connection C and action A:
 2. C is an active org connection of that org, and the provider supports A.
 3. `SessionPermissions` — the token's scopes intersected with the
    authorizer's live roles, role policies included — allows A on C
-   (`AllowsCredential` with C's hosts and ID).
+   (`AllowsCredential` with C's provider domain and ID).
 4. The app is not paused or removed for the org.
 
 The store gains a use path for a caller already authorized by scope: it
@@ -284,7 +279,7 @@ shipped, so nothing migrates.
 
 - `network.habitat.credential.startConnection`, `connectWithForm`,
   `disconnect`, `listOrgConnections`: allowed to a member whose roles hold
-  `manage` for the connection's domain. Admins hold it by default.
+  `manage` for the connection's provider. Admins hold it by default.
 - "Which apps can use this connection" is computed from the org's
   `ConnectedApp` rows: every app whose stored scopes cover the connection.
   `network.habitat.listConnectedApps` already returns these scopes, so the
@@ -335,14 +330,14 @@ apps can hold credential scopes they cannot yet use.
 ## Testing
 
 - `internal/scope`: parse, `Covers`, `Intersect`, `Describe` for credential
-  scopes: parent and exact domains, public-suffix rejection, IP and
-  single-label hosts, pattern hosts, action sets, connection narrowing.
+  scopes: known and unknown domains, `*`, action sets, connection
+  narrowing. Provider registration refuses a duplicate domain.
 - `atgrp`: role policy in `LoadAccess`; a member without the role gets the
   scope narrowed away at consent and refused at request time after losing it.
 - `oauthserver`: each consent state; all-ticked versus subset grants; form
   connect; redirect connect round trip; a member without `manage` cannot post
-  a connect; an ID outside the entry cannot be granted; a connection at the
-  wrong domain is not listed; personal sessions drop the scopes.
+  a connect; an ID outside the entry cannot be granted; a provider without a
+  domain cannot be requested; personal sessions drop the scopes.
 - Use methods: each of the four checks failing on its own; an un-narrowed
   scope reaching a connection added after consent; a narrowed scope not
   reaching it; no row written to the store's grant table.
