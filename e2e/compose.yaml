@@ -43,6 +43,9 @@ services:
       # The fake chat provider in the credential store, which the reference
       # connector's source (`fake-source`) is reached through.
       HABITAT_CREDENTIAL_TEST_PROVIDERS: "true"
+      # The Slack provider's OAuth pages and Web API are the fake Slack's
+      # (`fake-slack`).
+      HABITAT_SLACK_HOST: fakeslack.habitat-e2e.dev
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]
@@ -106,6 +109,30 @@ services:
       - ../typescript/connectors/fake-source:/src:ro
       - ./certs:/certs:ro
 
+  # A fake Slack (typescript/connectors/slack/src/testing/server.ts) for the
+  # Slack connector: OAuth install pages and Web API at
+  # https://fakeslack.habitat-e2e.dev, which the browser and pear's
+  # credential proxy reach, and an admin API (published port) the tests
+  # change the workspace through. It delivers the Events API requests a
+  # change causes to the Request URL the test sets, signed with the app's
+  # signing secret below, which the test saves as the group's Slack app.
+  fake-slack:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4100"
+      SLACK_CLIENT_ID: e2e-slack-client
+      SLACK_CLIENT_SECRET: e2e-slack-client-secret
+      SLACK_SIGNING_SECRET: e2e-slack-signing-secret
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+    ports: ["4100"]
+    dns: [10.231.17.53]
+    volumes:
+      - ../typescript/connectors/slack/src:/src:ro
+      - ./certs:/certs:ro
+
   caddy:
     image: caddy:2-alpine
     ports: ["443"]
@@ -126,6 +153,7 @@ services:
           - habitat-e2e.dev
           - chalk.habitat-e2e.dev
           - fakechat.habitat-e2e.dev
+          - fakeslack.habitat-e2e.dev
           - pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev

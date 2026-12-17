@@ -131,19 +131,20 @@ test("an admin adds the reference connector and its records show up in the org",
       page.getByRole("heading", { level: 1, name: "Connectors" }),
     ).toBeVisible();
     await expect(page.getByTestId("connector-status")).toHaveText("Not added");
-    await page.getByLabel("Source host").fill("fakechat.habitat-e2e.dev");
-    await page.getByLabel("API key").fill(ws.token);
-    await page.getByLabel("Webhook secret").fill(WEBHOOK_SECRET);
-    await page.getByRole("button", { name: "Add connector" }).click();
+    const section = page.getByTestId("reference-connector");
+    await section.getByLabel("Source host").fill("fakechat.habitat-e2e.dev");
+    await section.getByLabel("API key").fill(ws.token);
+    await section.getByLabel("Webhook secret").fill(WEBHOOK_SECRET);
+    await section.getByRole("button", { name: "Add connector" }).click();
     await expect(page.getByTestId("connector-status")).toHaveText("Added", {
       timeout: 15_000,
     });
     // The app lists the source's users through pear's proxy.
     await expect(
-      page.getByRole("cell", { name: "Olive Source", exact: true }),
+      section.getByRole("cell", { name: "Olive Source", exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("cell", { name: "Outsider", exact: true }),
+      section.getByRole("cell", { name: "Outsider", exact: true }),
     ).toBeVisible();
     await chalk.expectClean();
   });
@@ -158,10 +159,11 @@ test("an admin adds the reference connector and its records show up in the org",
   });
 
   await test.step("link olive's source account to olive", async () => {
-    await page
+    const section = page.getByTestId("reference-connector");
+    await section
       .getByLabel("Member for Olive Source")
       .selectOption({ label: olive.handle });
-    await page.getByRole("button", { name: "Save links" }).click();
+    await section.getByRole("button", { name: "Save links" }).click();
     await expect(page.getByText("Links saved")).toBeVisible();
   });
 

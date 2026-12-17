@@ -36,6 +36,7 @@ import { Route as MemberGOrgExplorerIndexRouteImport } from './routes/_member/g.
 import { Route as MemberGOrgMcpIndexRouteImport } from './routes/_member/g.$org/mcp.index'
 import { Route as MemberGOrgMcpServerIdRouteImport } from './routes/_member/g.$org/mcp.$serverId'
 import { Route as MemberGOrgMcpNewRouteImport } from './routes/_member/g.$org/mcp.new'
+import { Route as MemberGOrgConnectorsSlackCallbackRouteImport } from './routes/_member/g.$org/connectors_.slack.callback'
 import { Route as MemberGOrgExplorerSpaceTypeIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/index'
 import { Route as MemberGOrgExplorerSpaceTypeSkeyIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/index'
 import { Route as MemberGOrgExplorerSpaceTypeSkeyRepoIndexRouteImport } from './routes/_member/g.$org/explorer/$spaceType/$skey/$repo/index'
@@ -177,6 +178,12 @@ const MemberGOrgMcpNewRoute = MemberGOrgMcpNewRouteImport.update({
   path: '/mcp/new',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
+const MemberGOrgConnectorsSlackCallbackRoute =
+  MemberGOrgConnectorsSlackCallbackRouteImport.update({
+    id: '/connectors_/slack/callback',
+    path: '/connectors/slack/callback',
+    getParentRoute: () => MemberGOrgRoute,
+  } as any)
 const MemberGOrgExplorerSpaceTypeIndexRoute =
   MemberGOrgExplorerSpaceTypeIndexRouteImport.update({
     id: '/$spaceType/',
@@ -235,6 +242,7 @@ export interface FileRoutesByFullPath {
   '/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
   '/g/$org/explorer/': typeof MemberGOrgExplorerIndexRoute
   '/g/$org/mcp/': typeof MemberGOrgMcpIndexRoute
+  '/g/$org/connectors/slack/callback': typeof MemberGOrgConnectorsSlackCallbackRoute
   '/g/$org/explorer/$spaceType/': typeof MemberGOrgExplorerSpaceTypeIndexRoute
   '/g/$org/explorer/$spaceType/$skey/': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
   '/g/$org/explorer/$spaceType/$skey/$repo/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
@@ -266,6 +274,7 @@ export interface FileRoutesByTo {
   '/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
   '/g/$org/explorer': typeof MemberGOrgExplorerIndexRoute
   '/g/$org/mcp': typeof MemberGOrgMcpIndexRoute
+  '/g/$org/connectors/slack/callback': typeof MemberGOrgConnectorsSlackCallbackRoute
   '/g/$org/explorer/$spaceType': typeof MemberGOrgExplorerSpaceTypeIndexRoute
   '/g/$org/explorer/$spaceType/$skey': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
   '/g/$org/explorer/$spaceType/$skey/$repo': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
@@ -301,6 +310,7 @@ export interface FileRoutesById {
   '/_member/g/$org/mcp/new': typeof MemberGOrgMcpNewRoute
   '/_member/g/$org/explorer/': typeof MemberGOrgExplorerIndexRoute
   '/_member/g/$org/mcp/': typeof MemberGOrgMcpIndexRoute
+  '/_member/g/$org/connectors_/slack/callback': typeof MemberGOrgConnectorsSlackCallbackRoute
   '/_member/g/$org/explorer/$spaceType/': typeof MemberGOrgExplorerSpaceTypeIndexRoute
   '/_member/g/$org/explorer/$spaceType/$skey/': typeof MemberGOrgExplorerSpaceTypeSkeyIndexRoute
   '/_member/g/$org/explorer/$spaceType/$skey/$repo/': typeof MemberGOrgExplorerSpaceTypeSkeyRepoIndexRoute
@@ -336,6 +346,7 @@ export interface FileRouteTypes {
     | '/g/$org/mcp/new'
     | '/g/$org/explorer/'
     | '/g/$org/mcp/'
+    | '/g/$org/connectors/slack/callback'
     | '/g/$org/explorer/$spaceType/'
     | '/g/$org/explorer/$spaceType/$skey/'
     | '/g/$org/explorer/$spaceType/$skey/$repo/'
@@ -367,6 +378,7 @@ export interface FileRouteTypes {
     | '/g/$org/mcp/new'
     | '/g/$org/explorer'
     | '/g/$org/mcp'
+    | '/g/$org/connectors/slack/callback'
     | '/g/$org/explorer/$spaceType'
     | '/g/$org/explorer/$spaceType/$skey'
     | '/g/$org/explorer/$spaceType/$skey/$repo'
@@ -401,6 +413,7 @@ export interface FileRouteTypes {
     | '/_member/g/$org/mcp/new'
     | '/_member/g/$org/explorer/'
     | '/_member/g/$org/mcp/'
+    | '/_member/g/$org/connectors_/slack/callback'
     | '/_member/g/$org/explorer/$spaceType/'
     | '/_member/g/$org/explorer/$spaceType/$skey/'
     | '/_member/g/$org/explorer/$spaceType/$skey/$repo/'
@@ -612,6 +625,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MemberGOrgMcpNewRouteImport
       parentRoute: typeof MemberGOrgRoute
     }
+    '/_member/g/$org/connectors_/slack/callback': {
+      id: '/_member/g/$org/connectors_/slack/callback'
+      path: '/connectors/slack/callback'
+      fullPath: '/g/$org/connectors/slack/callback'
+      preLoaderRoute: typeof MemberGOrgConnectorsSlackCallbackRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
     '/_member/g/$org/explorer/$spaceType/': {
       id: '/_member/g/$org/explorer/$spaceType/'
       path: '/$spaceType'
@@ -693,6 +713,7 @@ interface MemberGOrgRouteChildren {
   MemberGOrgMcpServerIdRoute: typeof MemberGOrgMcpServerIdRoute
   MemberGOrgMcpNewRoute: typeof MemberGOrgMcpNewRoute
   MemberGOrgMcpIndexRoute: typeof MemberGOrgMcpIndexRoute
+  MemberGOrgConnectorsSlackCallbackRoute: typeof MemberGOrgConnectorsSlackCallbackRoute
 }
 
 const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
@@ -709,6 +730,8 @@ const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
   MemberGOrgMcpServerIdRoute: MemberGOrgMcpServerIdRoute,
   MemberGOrgMcpNewRoute: MemberGOrgMcpNewRoute,
   MemberGOrgMcpIndexRoute: MemberGOrgMcpIndexRoute,
+  MemberGOrgConnectorsSlackCallbackRoute:
+    MemberGOrgConnectorsSlackCallbackRoute,
 }
 
 const MemberGOrgRouteWithChildren = MemberGOrgRoute._addFileChildren(

@@ -28,9 +28,15 @@
         "name": "REFERENCE_CONNECTOR_REGISTRY",
         "class_name": "ReferenceConnectorRegistry",
       },
+      // The Slack connector (src/server/connectors/slack.ts), likewise.
+      { "name": "SLACK_CONNECTOR", "class_name": "SlackConnectorGroup" },
+      {
+        "name": "SLACK_CONNECTOR_REGISTRY",
+        "class_name": "SlackConnectorRegistry",
+      },
     ],
   },
-  // The reference connector's two lanes: access work sets readers, content
+  // Each connector's two lanes: access work sets readers, content
   // work writes records. Each retries with backoff and dead-letters after
   // max_retries (docs/superpowers/specs/2026-12-15-external-connectors-design.md).
   "queues": {
@@ -42,6 +48,14 @@
       {
         "binding": "REFERENCE_CONNECTOR_CONTENT",
         "queue": "connector-reference-content",
+      },
+      {
+        "binding": "SLACK_CONNECTOR_ACCESS",
+        "queue": "connector-slack-access",
+      },
+      {
+        "binding": "SLACK_CONNECTOR_CONTENT",
+        "queue": "connector-slack-content",
       },
     ],
     "consumers": [
@@ -58,6 +72,20 @@
         "max_batch_timeout": 1,
         "max_retries": 10,
         "dead_letter_queue": "connector-reference-content-dlq",
+      },
+      {
+        "queue": "connector-slack-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-slack-access-dlq",
+      },
+      {
+        "queue": "connector-slack-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-slack-content-dlq",
       },
     ],
   },
@@ -82,6 +110,10 @@
         "ReferenceConnectorGroup",
         "ReferenceConnectorRegistry",
       ],
+    },
+    {
+      "tag": "v6",
+      "new_sqlite_classes": ["SlackConnectorGroup", "SlackConnectorRegistry"],
     },
   ],
   "d1_databases": [

@@ -38,5 +38,7 @@ export default async function globalSetup() {
     process.env.E2E_JETSTREAM_SPACES_ADDRESS = pear.jetstreamSpacesAddress;
   if (pear.fakeSourceAddress)
     process.env.E2E_FAKE_SOURCE_ADDRESS = pear.fakeSourceAddress;
+  if (pear.fakeSlackAddress)
+    process.env.E2E_FAKE_SLACK_ADDRESS = pear.fakeSlackAddress;
   return () => pear.stop();
 }

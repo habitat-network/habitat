@@ -374,3 +374,33 @@ identity space) and is tested against an in-process fake Slack
 64. **`pnpm install --offline` re-pins unrelated packages.** Adding a
     workspace package moved the app's workerd resolution; it had to be
     reverted by hand.
+
+### Slack in the app, end to end (2026-12-17)
+
+`e2e/tests/slack-connector.spec.ts` passes on the compose bed against a
+fake Slack (`fake-slack`, OAuth pages, Web API and signed Events API
+delivery): the admin saves the group's Slack app, installs it through
+Slack's redirect, links a Slack user to a member, and that member reads the
+public and private channels Slack lets them read; a private channel they
+are not in stays closed; a message posted afterwards arrives as a signed
+event. The reference connector's spec still passes beside it.
+
+65. **Slack checks the Request URL before the workspace is connected.**
+    `url_verification` arrives when the admin types the URL into the Slack
+    app's settings, when there is no connection yet for pear to verify
+    against. The app answers the challenge unverified (echoing it discloses
+    nothing) and verifies every `event_callback`.
+66. **The admin needs two URLs before saving the app.** The Connectors page
+    shows the Events Request URL and the OAuth redirect URL first, since
+    both go into the Slack app's settings before its credentials exist.
+67. **The app knows no member's email,** so `suggestIdentities` cannot run
+    and Slack users are linked by hand, as for the reference connector.
+    Email matching needs pear to tell the group's admins its members'
+    emails (or a verified-email record).
+68. **Hosting a second connector repeats the first.** `slack.ts` and
+    `reference.ts` in the app differ only in names and the webhook body; a
+    small host helper in the SDK (bindings in, queue/cron/webhook handlers
+    out) would remove that.
+69. **Sandbox note:** the agent proxy's port changes when the container
+    restarts, so image builds and the Playwright sandbox config read it
+    from the environment.

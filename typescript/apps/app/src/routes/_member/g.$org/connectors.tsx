@@ -11,15 +11,8 @@ import {
   FieldDescription,
   FieldLabel,
   Input,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
   toast,
 } from "internal/components/ui";
-import { useState } from "react";
 import { useForm } from "react-hook-form";
 import {
   EmptyState,
@@ -28,7 +21,8 @@ import {
 } from "@/components/shell/PageHeader";
 import { referenceConnectorQuery } from "@/lib/queries/connectors";
 import { groupQuery } from "@/lib/queries/groups";
-import { membersQuery } from "@/lib/queries/members";
+import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
+import { SlackConnector } from "@/components/connectors/SlackConnector";
 import {
   addReferenceConnector,
   linkReferenceIdentities,
@@ -36,8 +30,8 @@ import {
 } from "@/server/fns/connectors";
 
 // Connectors: outside sources mirrored into the group's spaces, with the
-// source's own access. Only the reference connector, over the fake chat
-// source, exists so far, so this page is dev-only. An admin adds it with the
+// source's own access: Slack, and the reference connector over the fake
+// chat source. The page is dev-only while connectors are in development. An admin adds it with the
 // source's API key and webhook secret, which go to pear's credential store,
 // and then links the source's users to members.
 
@@ -59,7 +53,10 @@ function ConnectorsPage() {
       />
       <PageBody>
         {group.can.configureConnectors ? (
-          <ReferenceConnector org={org} />
+          <div className="flex flex-col gap-12">
+            <SlackConnector org={org} />
+            <ReferenceConnector org={org} />
+          </div>
         ) : (
           <EmptyState title="Connectors are managed by admins">
             Your roles don't let you configure this group's connectors.
@@ -181,18 +178,9 @@ function AddedConnector({
   view: ReferenceConnectorView;
 }) {
   const queryClient = useQueryClient();
-  const { data: members } = useSuspenseQuery(membersQuery({ org }));
-  const [links, setLinks] = useState<Record<string, string>>(view.identities);
   const link = useMutation({
-    mutationFn: () =>
-      linkReferenceIdentities({
-        data: {
-          org,
-          identities: Object.fromEntries(
-            Object.entries(links).filter(([, did]) => did !== ""),
-          ),
-        },
-      }),
+    mutationFn: (identities: Record<string, string>) =>
+      linkReferenceIdentities({ data: { org, identities } }),
     onSuccess: () => {
       toast.add({
         type: "success",
@@ -221,56 +209,14 @@ function AddedConnector({
           {view.webhookUrl}
         </dd>
       </dl>
-      <div className="flex flex-col gap-2">
-        <h3 className="font-medium">Source users</h3>
-        <p className="text-muted-foreground text-sm">
-          Link each source user to a member. A linked member reads the channels
-          the source lets that user read.
-        </p>
-        {view.sourceError ? (
-          <p className="text-destructive text-sm">{view.sourceError}</p>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Source user</TableHead>
-                <TableHead>Email</TableHead>
-                <TableHead>Member</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {view.sourceUsers.map((u) => (
-                <TableRow key={u.id}>
-                  <TableCell>{u.name}</TableCell>
-                  <TableCell>{u.email}</TableCell>
-                  <TableCell>
-                    <select
-                      aria-label={`Member for ${u.name}`}
-                      className="border-input bg-background h-8 rounded-md border px-2 text-sm"
-                      value={links[u.id] ?? ""}
-                      onChange={(e) =>
-                        setLinks((l) => ({ ...l, [u.id]: e.target.value }))
-                      }
-                    >
-                      <option value="">Not linked</option>
-                      {members.map((m) => (
-                        <option key={m.did} value={m.did}>
-                          {m.handle ?? m.did}
-                        </option>
-                      ))}
-                    </select>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-        <div>
-          <Button onClick={() => link.mutate()} disabled={link.isPending}>
-            Save links
-          </Button>
-        </div>
-      </div>
+      <LinkSourceUsers
+        org={org}
+        users={view.sourceUsers}
+        error={view.sourceError}
+        identities={view.identities}
+        saving={link.isPending}
+        onSave={(identities) => link.mutate(identities)}
+      />
     </div>
   );
 }

@@ -270,6 +270,9 @@ importers:
       '@habitat-network/connector-sdk':
         specifier: workspace:*
         version: link:../../connectors/sdk
+      '@habitat-network/connector-slack':
+        specifier: workspace:*
+        version: link:../../connectors/slack
       '@habitat-network/habitat':
         specifier: workspace:*
         version: link:../../habitat
