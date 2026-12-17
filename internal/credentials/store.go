@@ -46,13 +46,15 @@ var (
 // Integration is an org's registered application for a provider. The client
 // secret is never returned: HasSecret says whether one is stored.
 type Integration struct {
-	ID        IntegrationID
-	Org       syntax.DID
-	Provider  ProviderID
-	Name      string
-	ClientID  string
-	Scopes    []string
-	Config    Params
+	ID       IntegrationID
+	Org      syntax.DID
+	Provider ProviderID
+	Name     string
+	ClientID string
+	Scopes   []string
+	Config   Params
+	// Preset, when set, names the PresetApp supplying the secret; none is stored.
+	Preset    PresetID
 	HasSecret bool
 }
 
@@ -65,6 +67,9 @@ type NewIntegration struct {
 	Config   Params
 	// Secret is stored sealed. Empty keeps the stored secret on an update.
 	Secret IntegrationSecret
+	// Preset uses pear's own app of that name for the secret (and the client
+	// ID, if ClientID is empty). It excludes Secret.
+	Preset PresetID
 	// Actor is who makes the change, for the audit event.
 	Actor syntax.DID
 }
@@ -115,6 +120,7 @@ type Store struct {
 	private  *http.Client
 	now      func() time.Time
 	presets  map[ProviderID]IntegrationConfig
+	apps     map[PresetID]PresetApp
 	events   *eventBuffer
 	// margin is how long before expiry an access token is refreshed.
 	margin time.Duration
@@ -143,6 +149,21 @@ func WithClock(now func() time.Time) Option { return func(s *Store) { s.now = no
 // WithPresets sets pear's own apps, used by connections with no integration.
 func WithPresets(p map[ProviderID]IntegrationConfig) Option {
 	return func(s *Store) { s.presets = p }
+}
+
+// PresetID names one of pear's own apps, configured with WithPresetSecrets.
+type PresetID string
+
+// PresetApp is pear's own OAuth client. Secret has the format the provider
+// reads from an integration secret; the store treats it as opaque.
+type PresetApp struct {
+	ClientID string
+	Secret   IntegrationSecret
+}
+
+// WithPresetSecrets sets the apps that integrations may name with Preset.
+func WithPresetSecrets(m map[PresetID]PresetApp) Option {
+	return func(s *Store) { s.apps = m }
 }
 
 func NewStore(
@@ -202,14 +223,15 @@ func unmarshalJSON(b datatypes.JSON, dst any) error {
 	return nil
 }
 
-func (r integrationRow) integration() (Integration, error) {
+func (s *Store) integration(r integrationRow) (Integration, error) {
 	in := Integration{
 		ID:        IntegrationID(r.ID),
 		Org:       syntax.DID(r.OrgDID),
 		Provider:  ProviderID(r.Provider),
 		Name:      r.Name,
 		ClientID:  r.ClientID,
-		HasSecret: r.SecretEnc != "",
+		Preset:    PresetID(r.Preset),
+		HasSecret: r.SecretEnc != "" || len(s.apps[PresetID(r.Preset)].Secret) > 0,
 	}
 	if err := unmarshalJSON(r.Scopes, &in.Scopes); err != nil {
 		return Integration{}, err
@@ -263,6 +285,14 @@ func (s *Store) PutIntegration(
 	if in.Name == "" {
 		return Integration{}, errors.New("credentials: integration name is required")
 	}
+	if in.Preset != "" {
+		if len(in.Secret) > 0 {
+			return Integration{}, errors.New("credentials: a preset integration stores no secret")
+		}
+		if _, ok := s.apps[in.Preset]; !ok {
+			return Integration{}, fmt.Errorf("credentials: unknown preset %q", in.Preset)
+		}
+	}
 	scopes, err := marshalJSON(in.Scopes)
 	if err != nil {
 		return Integration{}, err
@@ -298,7 +328,11 @@ func (s *Store) PutIntegration(
 		row.ClientID = in.ClientID
 		row.Scopes = scopes
 		row.Config = config
+		row.Preset = string(in.Preset)
 		row.UpdatedAt = s.now()
+		if in.Preset != "" {
+			row.SecretEnc = ""
+		}
 		if len(in.Secret) > 0 {
 			enc, err := s.sealer.Seal(integrationAAD(row.ID), in.Secret)
 			if err != nil {
@@ -323,7 +357,7 @@ func (s *Store) PutIntegration(
 		ctx,
 		Event{Org: org, Actor: in.Actor, Action: action, Outcome: outcomeOK, Detail: out.ID},
 	)
-	return out.integration()
+	return s.integration(out)
 }
 
 // checkConfigHosts fails with ErrHostChanged if config, replacing row's,
@@ -417,11 +451,35 @@ func (s *Store) ListIntegrations(ctx context.Context, org syntax.DID) ([]Integra
 	}
 	out := make([]Integration, 0, len(rows))
 	for _, r := range rows {
-		in, err := r.integration()
+		in, err := s.integration(r)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, in)
+	}
+	return out, nil
+}
+
+// ListIntegrationConnections lists every connection, the org's and its
+// members', on the org's integration id, ordered by member then name.
+func (s *Store) ListIntegrationConnections(
+	ctx context.Context,
+	org syntax.DID,
+	id IntegrationID,
+) ([]Connection, error) {
+	var rows []connectionRow
+	if err := s.db.WithContext(ctx).
+		Where("org_did = ? AND integration_id = ?", org, id).
+		Order("member_did, name").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]Connection, 0, len(rows))
+	for _, r := range rows {
+		c, err := r.connection()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
 	}
 	return out, nil
 }
@@ -570,6 +628,16 @@ func (s *Store) integrationConfig(
 	}
 	if err := unmarshalJSON(ir.Config, &cfg.Config); err != nil {
 		return IntegrationConfig{}, err
+	}
+	if ir.Preset != "" {
+		app, ok := s.apps[PresetID(ir.Preset)]
+		if !ok {
+			return IntegrationConfig{}, fmt.Errorf("credentials: unknown preset %q", ir.Preset)
+		}
+		cfg.Secret = app.Secret
+		if cfg.ClientID == "" {
+			cfg.ClientID = app.ClientID
+		}
 	}
 	if ir.SecretEnc != "" {
 		if err := s.sealer.Open(integrationAAD(ir.ID), ir.SecretEnc, &cfg.Secret); err != nil {

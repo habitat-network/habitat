@@ -20,8 +20,9 @@ const (
 	flowNamespace = "credential_flows"
 	flowTTL       = 10 * time.Minute
 
-	actionConnect  = "connect"
-	denyFlowCaller = "flow_caller"
+	actionConnect      = "connect"
+	denyFlowCaller     = "flow_caller"
+	denyOrgFlowByState = "org_flow_by_state"
 )
 
 var (
@@ -74,7 +75,7 @@ func (s *Store) ConnectWithForm(
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: submit form: %w", err)
 	}
-	return s.finishConnect(ctx, p, cfg, in, cred, mergeParams(in.Params, params))
+	return s.finishConnect(ctx, p, cfg, in, cred, mergeParams(in.Params, params), "")
 }
 
 // StartConnection begins a redirect flow and returns the URL to send the
@@ -133,6 +134,28 @@ func (s *Store) CompleteConnection(
 	state string,
 	callback url.Values,
 ) (Connection, error) {
+	return s.completeConnection(ctx, &caller, state, callback)
+}
+
+// CompleteConnectionByState is CompleteConnection without the caller check,
+// for callbacks that carry no session: the state alone proves the flow. The
+// actor recorded is the flow's. Only member flows may complete this way; an
+// org flow is denied (ErrDenied), though its state is consumed.
+func (s *Store) CompleteConnectionByState(
+	ctx context.Context,
+	state string,
+	callback url.Values,
+) (Connection, error) {
+	return s.completeConnection(ctx, nil, state, callback)
+}
+
+// completeConnection completes a flow; a nil caller skips the caller check.
+func (s *Store) completeConnection(
+	ctx context.Context,
+	caller *syntax.DID,
+	state string,
+	callback url.Values,
+) (Connection, error) {
 	var rec flowRecord
 	err := s.flows.Namespace(flowNamespace).ConsumeEncrypted(ctx, state, &rec)
 	if errors.Is(err, keyval.ErrNotFound) {
@@ -144,9 +167,16 @@ func (s *Store) CompleteConnection(
 	if s.now().UnixNano() > rec.ExpiresAt {
 		return Connection{}, ErrFlowNotFound
 	}
-	if caller != rec.In.Actor {
+	switch {
+	case caller == nil && rec.In.Member == "":
 		s.record(ctx, Event{
-			Org: rec.In.Org, Connection: rec.In.Reconnect, Actor: caller,
+			Org: rec.In.Org, Connection: rec.In.Reconnect, Actor: rec.In.Actor,
+			Action: actionConnect, Outcome: outcomeDenied, Detail: denyOrgFlowByState,
+		})
+		return Connection{}, fmt.Errorf("%w: org flows need a caller", ErrDenied)
+	case caller != nil && *caller != rec.In.Actor:
+		s.record(ctx, Event{
+			Org: rec.In.Org, Connection: rec.In.Reconnect, Actor: *caller,
 			Action: actionConnect, Outcome: outcomeDenied, Detail: denyFlowCaller,
 		})
 		return Connection{}, fmt.Errorf("%w: %w", ErrDenied, ErrFlowCaller)
@@ -170,7 +200,8 @@ func (s *Store) CompleteConnection(
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: complete connect: %w", err)
 	}
-	return s.finishConnect(ctx, p, cfg, rec.In, cred, mergeParams(rec.In.Params, params))
+	return s.finishConnect(
+		ctx, p, cfg, rec.In, cred, mergeParams(rec.In.Params, params), "")
 }
 
 // mergeParams is base overlaid with over.
@@ -206,6 +237,7 @@ func (s *Store) finishConnect(
 	in ConnectInput,
 	cred Credential,
 	params Params,
+	detail string,
 ) (Connection, error) {
 	if in.Reconnect == "" && in.Name == "" {
 		return Connection{}, errors.New("credentials: connection name is required")
@@ -258,7 +290,7 @@ func (s *Store) finishConnect(
 	}
 	s.record(ctx, Event{
 		Org: in.Org, Connection: ConnectionID(row.ID), Actor: in.Actor,
-		Action: actionConnect, Outcome: outcomeOK,
+		Action: actionConnect, Outcome: outcomeOK, Detail: detail,
 	})
 	return s.GetConnection(ctx, in.Org, ConnectionID(row.ID))
 }

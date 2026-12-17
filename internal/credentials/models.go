@@ -18,8 +18,11 @@ type integrationRow struct {
 	Scopes    datatypes.JSON `gorm:"column:scopes"`
 	Config    datatypes.JSON `gorm:"column:config"`
 	SecretEnc string         `gorm:"column:secret_enc;not null;default:''"`
-	CreatedAt time.Time      `gorm:"column:created_at;not null"`
-	UpdatedAt time.Time      `gorm:"column:updated_at;not null"`
+	// Preset names a PresetApp whose secret (and client ID, if ClientID is
+	// empty) is used instead of a stored one; SecretEnc is then empty.
+	Preset    string    `gorm:"column:preset;size:64;not null;default:''"`
+	CreatedAt time.Time `gorm:"column:created_at;not null"`
+	UpdatedAt time.Time `gorm:"column:updated_at;not null"`
 }
 
 func (integrationRow) TableName() string { return "credential_integrations" }
