@@ -16,7 +16,7 @@ import (
 // UpdateConnection implements network.habitat.llm.updateConnection.
 func UpdateConnection(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	caller, _, ok := handlers.GroupHostCaller(s, w, r)
+	caller, member, ok := handlers.GroupHostCaller(s, w, r)
 	if !ok {
 		return
 	}
@@ -38,7 +38,7 @@ func UpdateConnection(s *services.Services, w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var update llmgateway.ConnectionUpdate
+	update := llmgateway.ConnectionUpdate{Actor: member}
 	if input.Description != "" {
 		update.Description = &input.Description
 	}

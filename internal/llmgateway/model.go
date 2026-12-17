@@ -30,7 +30,9 @@ type ModelConfig struct {
 	Model    string
 	// BaseURL is empty for the provider's default.
 	BaseURL string
-	APIKey  string
+	// Client is the HTTP client the model calls its provider over. It
+	// authenticates the request itself, so the model is given no key.
+	Client *http.Client
 }
 
 // ModelFactory builds the model a connection calls.
@@ -42,16 +44,17 @@ type noClose struct{ llms.Model }
 func (noClose) Close() error { return nil }
 
 // NewModelFactory returns a ModelFactory that calls providers through
-// langchaingo over client. Every credential and URL comes from the
-// connection: langchaingo would otherwise fall back to pear's own environment
-// (OPENAI_API_KEY and the like), so each is passed explicitly.
-func NewModelFactory(client *http.Client) ModelFactory {
+// langchaingo over each config's Client. Every URL comes from the
+// connection, and keys are placeholders: langchaingo would otherwise fall back
+// to pear's own environment (OPENAI_API_KEY and the like), so each is passed
+// explicitly.
+func NewModelFactory() ModelFactory {
 	return func(ctx context.Context, config ModelConfig) (Model, error) {
 		spec, ok := providers[config.Provider]
 		if !ok {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidProvider, config.Provider)
 		}
-		m, err := spec.newModel(ctx, client, config)
+		m, err := spec.newModel(ctx, config)
 		if err != nil {
 			return nil, fmt.Errorf("new %s model: %w", config.Provider, err)
 		}
@@ -59,16 +62,16 @@ func NewModelFactory(client *http.Client) ModelFactory {
 	}
 }
 
-func newOpenAIModel(_ context.Context, client *http.Client, config ModelConfig) (Model, error) {
+func newOpenAIModel(_ context.Context, config ModelConfig) (Model, error) {
 	baseURL := config.BaseURL
 	if baseURL == "" {
 		baseURL = openAIBaseURL
 	}
 	m, err := openai.New(
-		openai.WithToken(config.APIKey),
+		openai.WithToken(placeholderAPIKey),
 		openai.WithModel(config.Model),
 		openai.WithBaseURL(baseURL),
-		openai.WithHTTPClient(client),
+		openai.WithHTTPClient(config.Client),
 	)
 	if err != nil {
 		return nil, err
@@ -76,11 +79,11 @@ func newOpenAIModel(_ context.Context, client *http.Client, config ModelConfig) 
 	return noClose{m}, nil
 }
 
-func newAnthropicModel(_ context.Context, client *http.Client, config ModelConfig) (Model, error) {
+func newAnthropicModel(_ context.Context, config ModelConfig) (Model, error) {
 	opts := []anthropic.Option{
-		anthropic.WithToken(config.APIKey),
+		anthropic.WithToken(placeholderAPIKey),
 		anthropic.WithModel(config.Model),
-		anthropic.WithHTTPClient(client),
+		anthropic.WithHTTPClient(config.Client),
 	}
 	if config.BaseURL != "" {
 		opts = append(opts, anthropic.WithBaseURL(config.BaseURL))
@@ -92,21 +95,21 @@ func newAnthropicModel(_ context.Context, client *http.Client, config ModelConfi
 	return noClose{m}, nil
 }
 
-func newGoogleModel(ctx context.Context, client *http.Client, config ModelConfig) (Model, error) {
+func newGoogleModel(ctx context.Context, config ModelConfig) (Model, error) {
 	// googleai has no base URL option: it always calls Google's API.
 	return googleai.New(
 		ctx,
-		googleai.WithAPIKey(config.APIKey),
+		googleai.WithAPIKey(placeholderAPIKey),
 		googleai.WithDefaultModel(config.Model),
-		googleai.WithHTTPClient(client),
+		googleai.WithHTTPClient(config.Client),
 	)
 }
 
-func newOllamaModel(_ context.Context, client *http.Client, config ModelConfig) (Model, error) {
+func newOllamaModel(_ context.Context, config ModelConfig) (Model, error) {
 	m, err := ollama.New(
 		ollama.WithModel(config.Model),
 		ollama.WithServerURL(config.BaseURL),
-		ollama.WithHTTPClient(client),
+		ollama.WithHTTPClient(config.Client),
 	)
 	if err != nil {
 		return nil, err

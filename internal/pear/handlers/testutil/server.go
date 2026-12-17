@@ -23,7 +23,11 @@ import (
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
+	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
+	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/fedsearch"
@@ -320,7 +324,9 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
 	require.NoError(t, err)
-	credentialRegistry, err := credentials.NewRegistry(mcp.New())
+	credentialRegistry, err := credentials.NewRegistry(
+		mcp.New(), openai.New(), anthropic.New(), google.New(), ollama.New(),
+	)
 	require.NoError(t, err)
 	creds, err := credentials.NewStore(
 		ts.DB, encrypt.TestSealer(t), encKV, credentialRegistry,
@@ -343,7 +349,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 			return nil, errors.New("no model factory configured")
 		}
 	}
-	ts.LLMStore, err = llmgateway.NewStore(ts.DB, encrypt.TestKey, ts.llmModels)
+	ts.LLMStore, err = llmgateway.NewStore(ts.DB, creds, ts.llmModels)
 	require.NoError(t, err)
 
 	if ts.PDSForwarding == nil {

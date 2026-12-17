@@ -4,8 +4,9 @@
 // A connection names a provider (see [Provider]), the provider's model ID and,
 // optionally, a base URL. It's stored as a row of pear's database, keyed by
 // org and the connection's name, which is also the model ID clients request.
-// The provider API key is stored on the same row, encrypted with
-// [encrypt.EncryptCBOR], and is never returned through the API.
+// The provider API key is not on the row: it's an org connection of the
+// credential store (see [credentials.Store]), named by the row's CredentialID
+// and granted to the LLM gateway, and is never returned through the API.
 //
 // Providers are reached through github.com/tmc/langchaingo, so every provider
 // is called the same way (see [ModelFactory]). openai.go translates between
@@ -17,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -26,7 +28,8 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
-	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
 )
 
 // Provider is the API pear calls a connection's model through.
@@ -69,8 +72,8 @@ type providerSpec struct {
 	// connection to it can't work without a key; otherwise it takes none.
 	needsAPIKey bool
 	baseURL     baseURLRule
-	// newModel builds a connection's model, calling it over client.
-	newModel func(ctx context.Context, client *http.Client, config ModelConfig) (Model, error)
+	// newModel builds a connection's model, calling it over config.Client.
+	newModel func(ctx context.Context, config ModelConfig) (Model, error)
 }
 
 var providers = map[Provider]providerSpec{
@@ -192,8 +195,11 @@ type NewConnection struct {
 	Provider    Provider
 	Model       string
 	BaseURL     string
-	// APIKey is stored encrypted. Empty stores none.
+	// APIKey is stored in the credential store. Empty stores none.
 	APIKey string
+	// Actor is the admin adding the connection, for the credential store's
+	// audit trail.
+	Actor syntax.DID
 }
 
 // ConnectionUpdate is a partial update to a connection. Nil fields are left
@@ -206,6 +212,9 @@ type ConnectionUpdate struct {
 	BaseURL *string
 	// APIKey replaces the stored key. A pointer to "" deletes it.
 	APIKey *string
+	// Actor is the admin updating the connection, for the credential
+	// store's audit trail.
+	Actor syntax.DID
 }
 
 // connectionRow is the GORM model for a connection.
@@ -216,8 +225,13 @@ type connectionRow struct {
 	Provider    Provider     `gorm:"column:provider;not null"`
 	Model       string       `gorm:"column:model;not null"`
 	BaseURL     string       `gorm:"column:base_url;not null;default:''"`
-	// APIKeyEnc is the API key encrypted with encrypt.EncryptCBOR, or empty
-	// when there's none.
+	// CredentialID is the org connection in the credential store that holds
+	// the API key and the host it is for, or "" before the key was moved
+	// there.
+	CredentialID credentials.ConnectionID `gorm:"column:credential_id;size:64;not null;default:''"`
+	// Legacy: APIKeyEnc is the API key of a connection added before the
+	// credential store, encrypted with encrypt.EncryptCBOR. Nothing reads it;
+	// new rows leave it empty.
 	APIKeyEnc string    `gorm:"column:api_key_enc;not null;default:''"`
 	CreatedAt time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt time.Time `gorm:"column:updated_at;not null"`
@@ -236,26 +250,93 @@ func (r *connectionRow) connection() *Connection {
 		Provider:    r.Provider,
 		Model:       r.Model,
 		BaseURL:     r.BaseURL,
-		HasAPIKey:   r.APIKeyEnc != "",
+		HasAPIKey:   providers[r.Provider].needsAPIKey && r.CredentialID != "",
 	}
 }
 
 // Store reads and writes org LLM connections in pear's database, with their
-// API keys encrypted.
+// API keys in the credential store.
 type Store struct {
 	db       *gorm.DB
-	key      []byte
+	creds    *credentials.Store
 	newModel ModelFactory
 }
 
-// NewStore returns a Store over db, encrypting API keys with key, which must
-// be 32 bytes. newModel builds the model a connection calls.
-func NewStore(db *gorm.DB, key []byte, newModel ModelFactory) (*Store, error) {
-	// Probe the key now so a bad one fails at construction, not on first use.
-	if _, err := encrypt.EncryptCBOR(nil, key); err != nil {
-		return nil, fmt.Errorf("llmgateway: invalid encryption key: %w", err)
+// NewStore returns a Store over db, keeping API keys in creds, whose
+// registry must have the providers of [credentialProvider]. newModel builds
+// the model a connection calls.
+func NewStore(db *gorm.DB, creds *credentials.Store, newModel ModelFactory) (*Store, error) {
+	if creds == nil {
+		return nil, errors.New("llmgateway: credential store is required")
 	}
-	return &Store{db: db, key: key, newModel: newModel}, nil
+	return &Store{db: db, creds: creds, newModel: newModel}, nil
+}
+
+// credentialProvider is the credential store provider holding a Provider's
+// connections' keys, which share its ID.
+func credentialProvider(p Provider) credentials.ProviderID {
+	return credentials.ProviderID(p)
+}
+
+// credentialName is the name of a connection's credential in its org.
+func credentialName(id ConnectionID) string { return "llm:" + string(id) }
+
+// connectCredential stores apiKey as an org connection for the connection
+// name of provider, at baseURL, and grants it to the LLM gateway. With
+// reconnect set it instead replaces that connection's key, which keeps its
+// grant. A connection that fails to be granted is deleted.
+func (s *Store) connectCredential(
+	ctx context.Context,
+	org syntax.DID,
+	name ConnectionID,
+	provider Provider,
+	baseURL, apiKey string,
+	reconnect credentials.ConnectionID,
+	actor syntax.DID,
+) (credentials.ConnectionID, error) {
+	params := credentials.Params{}
+	if baseURL != "" {
+		params[helpers.BaseURLParam] = baseURL
+	}
+	conn, err := s.creds.ConnectWithForm(ctx, credentials.ConnectInput{
+		Org:       org,
+		Provider:  credentialProvider(provider),
+		Name:      credentialName(name),
+		Params:    params,
+		Reconnect: reconnect,
+		Actor:     actor,
+	}, map[string]string{"apiKey": apiKey, helpers.BaseURLParam: baseURL})
+	if errors.Is(err, credentials.ErrNameTaken) {
+		return "", ErrNameTaken
+	} else if err != nil {
+		return "", fmt.Errorf("store llm connection api key: %w", err)
+	}
+	if reconnect != "" {
+		return conn.ID, nil
+	}
+	err = s.creds.Grant(
+		ctx, org, conn.ID, credentials.ConsumerLLMGateway,
+		[]credentials.Action{credentials.ActionProxy}, actor,
+	)
+	if err != nil {
+		s.deleteCredential(ctx, org, conn.ID, actor)
+		return "", fmt.Errorf("grant llm connection api key: %w", err)
+	}
+	return conn.ID, nil
+}
+
+// deleteCredential deletes a credential connection that nothing references,
+// ignoring one that is already gone.
+func (s *Store) deleteCredential(
+	ctx context.Context,
+	org syntax.DID,
+	id credentials.ConnectionID,
+	actor syntax.DID,
+) {
+	if err := s.creds.DeleteConnection(ctx, org, id, actor); err != nil &&
+		!errors.Is(err, credentials.ErrNotFound) {
+		slog.ErrorContext(ctx, "delete llm connection credential", "err", err, "connection", id)
+	}
 }
 
 // Add adds a connection to org, storing its API key, if any.
@@ -275,23 +356,27 @@ func (s *Store) Add(ctx context.Context, org syntax.DID, c NewConnection) (*Conn
 	if err := validateAPIKey(c.Provider, c.APIKey); err != nil {
 		return nil, err
 	}
-	apiKeyEnc, err := s.encryptAPIKey(c.APIKey)
+	credID, err := s.connectCredential(
+		ctx, org, ConnectionID(c.Name), c.Provider, c.BaseURL, c.APIKey, "", c.Actor,
+	)
 	if err != nil {
 		return nil, err
 	}
 	row := &connectionRow{
-		OrgDID:      org,
-		Name:        ConnectionID(c.Name),
-		Description: c.Description,
-		Provider:    c.Provider,
-		Model:       c.Model,
-		BaseURL:     c.BaseURL,
-		APIKeyEnc:   apiKeyEnc,
+		OrgDID:       org,
+		Name:         ConnectionID(c.Name),
+		Description:  c.Description,
+		Provider:     c.Provider,
+		Model:        c.Model,
+		BaseURL:      c.BaseURL,
+		CredentialID: credID,
 	}
 	err = s.db.WithContext(ctx).Create(row).Error
-	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		return nil, ErrNameTaken
-	} else if err != nil {
+	if err != nil {
+		s.deleteCredential(ctx, org, credID, c.Actor)
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return nil, ErrNameTaken
+		}
 		return nil, fmt.Errorf("insert llm connection: %w", err)
 	}
 	return row.connection(), nil
@@ -310,59 +395,107 @@ func validateAPIKey(provider Provider, apiKey string) error {
 
 // Update applies update to org's connection id. It returns
 // [ErrConnectionNotFound] if there's no such connection.
+//
+// A new API key for the same base URL replaces the credential's key, keeping
+// its grant. A new base URL moves the connection to another host, which the
+// credential store refuses to do to an existing credential, so it deletes the
+// old one and creates another; if that fails midway the connection has no
+// working key until an admin sends the update again.
 func (s *Store) Update(
 	ctx context.Context,
 	org syntax.DID,
 	id ConnectionID,
 	update ConnectionUpdate,
 ) (*Connection, error) {
-	var out *Connection
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		row, err := getRow(tx, org, id)
-		if err != nil {
-			return err
-		}
-		if update.Description != nil {
-			row.Description = *update.Description
-		}
-		if update.Model != nil {
-			if strings.TrimSpace(*update.Model) == "" {
-				return ErrMissingModel
-			}
-			row.Model = *update.Model
-		}
-		if update.BaseURL != nil && *update.BaseURL != row.BaseURL {
-			if err := validateBaseURL(row.Provider, *update.BaseURL); err != nil {
-				return err
-			}
-			if row.APIKeyEnc != "" && update.APIKey == nil {
-				return ErrBaseURLNeedsAPIKey
-			}
-			row.BaseURL = *update.BaseURL
-		}
-		if update.APIKey != nil {
-			if err := validateAPIKey(row.Provider, *update.APIKey); err != nil {
-				return err
-			}
-			if row.APIKeyEnc, err = s.encryptAPIKey(*update.APIKey); err != nil {
-				return err
-			}
-		}
-		if err := tx.Save(row).Error; err != nil {
-			return fmt.Errorf("update llm connection: %w", err)
-		}
-		out = row.connection()
-		return nil
-	})
+	db := s.db.WithContext(ctx)
+	row, err := getRow(db, org, id)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	if update.Description != nil {
+		row.Description = *update.Description
+	}
+	if update.Model != nil {
+		if strings.TrimSpace(*update.Model) == "" {
+			return nil, ErrMissingModel
+		}
+		row.Model = *update.Model
+	}
+	needsKey := providers[row.Provider].needsAPIKey
+	moved := update.BaseURL != nil && *update.BaseURL != row.BaseURL
+	if moved {
+		if err := validateBaseURL(row.Provider, *update.BaseURL); err != nil {
+			return nil, err
+		}
+		if needsKey && update.APIKey == nil {
+			return nil, ErrBaseURLNeedsAPIKey
+		}
+	}
+	if update.APIKey != nil {
+		if err := validateAPIKey(row.Provider, *update.APIKey); err != nil {
+			return nil, err
+		}
+	}
+	baseURL := row.BaseURL
+	if moved {
+		baseURL = *update.BaseURL
+	}
+	// A provider that takes no key has nothing to rotate.
+	rotated := update.APIKey != nil && needsKey
+	switch {
+	case moved || (rotated && row.CredentialID == ""):
+		apiKey := ""
+		if update.APIKey != nil {
+			apiKey = *update.APIKey
+		}
+		if row.CredentialID != "" {
+			s.deleteCredential(ctx, org, row.CredentialID, update.Actor)
+			row.CredentialID = ""
+		}
+		credID, err := s.connectCredential(
+			ctx, org, id, row.Provider, baseURL, apiKey, "", update.Actor,
+		)
+		if err != nil {
+			// The old credential is gone: don't leave the row naming it.
+			_ = db.Model(&connectionRow{}).
+				Where("org_did = ? AND name = ?", org, id).
+				Update("credential_id", "").Error
+			return nil, err
+		}
+		row.CredentialID = credID
+		row.BaseURL = baseURL
+	case rotated:
+		_, err := s.connectCredential(
+			ctx, org, id, row.Provider, baseURL, *update.APIKey, row.CredentialID, update.Actor,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := db.Save(row).Error; err != nil {
+		return nil, fmt.Errorf("update llm connection: %w", err)
+	}
+	return row.connection(), nil
 }
 
 // Remove deletes org's connection id and its API key. It returns
 // [ErrConnectionNotFound] if there's no such connection.
-func (s *Store) Remove(ctx context.Context, org syntax.DID, id ConnectionID) error {
+func (s *Store) Remove(
+	ctx context.Context,
+	org syntax.DID,
+	id ConnectionID,
+	actor syntax.DID,
+) error {
+	row, err := getRow(s.db.WithContext(ctx), org, id)
+	if err != nil {
+		return err
+	}
+	if row.CredentialID != "" {
+		err := s.creds.DeleteConnection(ctx, org, row.CredentialID, actor)
+		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+			return fmt.Errorf("delete llm connection credential: %w", err)
+		}
+	}
 	res := s.db.WithContext(ctx).
 		Where("org_did = ? AND name = ?", org, id).
 		Delete(&connectionRow{})
@@ -400,23 +533,41 @@ func (s *Store) List(ctx context.Context, org syntax.DID) ([]*Connection, error)
 	return conns, nil
 }
 
-// Model builds the model behind org's connection id, with its API key. The
-// caller must Close it. It returns [ErrConnectionNotFound] if there's no such
-// connection.
-func (s *Store) Model(ctx context.Context, org syntax.DID, id ConnectionID) (Model, error) {
+// Model builds the model behind org's connection id. It calls its provider
+// through the credential store, which applies the connection's key, on behalf
+// of caller. The caller must Close it. It returns [ErrConnectionNotFound] if
+// there's no such connection.
+func (s *Store) Model(
+	ctx context.Context,
+	org syntax.DID,
+	caller syntax.DID,
+	id ConnectionID,
+) (Model, error) {
 	row, err := getRow(s.db.WithContext(ctx), org, id)
 	if err != nil {
 		return nil, err
 	}
-	apiKey, err := s.decryptAPIKey(row.APIKeyEnc)
+	rt, err := s.creds.Transport(ctx, credentials.Use{
+		Org:        org,
+		Connection: row.CredentialID,
+		Consumer:   credentials.ConsumerLLMGateway,
+		Actor:      caller,
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reach llm connection %s: %w", id, err)
 	}
 	model, err := s.newModel(ctx, ModelConfig{
 		Provider: row.Provider,
 		Model:    row.Model,
 		BaseURL:  row.BaseURL,
-		APIKey:   apiKey,
+		Client: &http.Client{
+			Transport: stripAuth(rt),
+			// The transport never follows a redirect, and neither may its
+			// client: see credentials.Store.Transport.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build model for llm connection %s: %w", id, err)
@@ -433,28 +584,4 @@ func getRow(db *gorm.DB, org syntax.DID, id ConnectionID) (*connectionRow, error
 		return nil, fmt.Errorf("get llm connection: %w", err)
 	}
 	return &row, nil
-}
-
-// encryptAPIKey encrypts apiKey for storage, or returns "" for no key.
-func (s *Store) encryptAPIKey(apiKey string) (string, error) {
-	if apiKey == "" {
-		return "", nil
-	}
-	enc, err := encrypt.EncryptCBOR(apiKey, s.key)
-	if err != nil {
-		return "", fmt.Errorf("encrypt llm connection api key: %w", err)
-	}
-	return enc, nil
-}
-
-// decryptAPIKey reverses encryptAPIKey.
-func (s *Store) decryptAPIKey(enc string) (string, error) {
-	if enc == "" {
-		return "", nil
-	}
-	var apiKey string
-	if err := encrypt.DecryptCBOR(enc, s.key, &apiKey); err != nil {
-		return "", fmt.Errorf("decrypt llm connection api key: %w", err)
-	}
-	return apiKey, nil
 }

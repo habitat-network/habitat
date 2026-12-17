@@ -66,19 +66,19 @@ func authenticateLLM(
 	s *services.Services,
 	w http.ResponseWriter,
 	r *http.Request,
-) (syntax.DID, bool) {
+) (org, member syntax.DID, ok bool) {
 	ctx := r.Context()
 	org, err := syntax.ParseDID(mux.Vars(r)["org"])
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid_org",
 			"the org in the URL must be a DID")
-		return "", false
+		return "", "", false
 	}
 	// A refused credential is answered in XRPC format.
 	caller, err := s.Authenticator.Authenticate(r, handlers.AccountMethods...)
 	if err != nil {
 		handlers.Fail(w, r, err)
-		return "", false
+		return "", "", false
 	}
 	err = caller.GroupMember(ctx, org)
 	if _, isGroup := caller.AsGroupSession(); isGroup && err == nil {
@@ -86,8 +86,13 @@ func authenticateLLM(
 	}
 	switch {
 	case err == nil:
+		member, ok = caller.Subject()
+		if !ok {
+			handlers.Fail(w, r, authn.ErrNoCredential)
+			return "", "", false
+		}
 		handlers.AnnotateAuthz(ctx, org, "member", true)
-		return org, true
+		return org, member, true
 	case errors.Is(err, authn.ErrDenied):
 		handlers.AnnotateAuthz(ctx, org, "member", false)
 		writeOpenAIError(w, http.StatusForbidden, "invalid_request_error", "not_a_member",
@@ -96,14 +101,14 @@ func authenticateLLM(
 		slog.ErrorContext(ctx, "check group member", "err", err)
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", "", "internal error")
 	}
-	return "", false
+	return "", "", false
 }
 
 // ListModels implements the OpenAI GET /v1/models, listing the org's
 // connections.
 func ListModels(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	org, ok := authenticateLLM(s, w, r)
+	org, _, ok := authenticateLLM(s, w, r)
 	if !ok {
 		return
 	}
@@ -119,7 +124,7 @@ func ListModels(s *services.Services, w http.ResponseWriter, r *http.Request) {
 // CreateChatCompletion implements the OpenAI POST /v1/chat/completions,
 // routing the request to the org's connection named by its model.
 func CreateChatCompletion(s *services.Services, w http.ResponseWriter, r *http.Request) {
-	org, ok := authenticateLLM(s, w, r)
+	org, member, ok := authenticateLLM(s, w, r)
 	if !ok {
 		return
 	}
@@ -140,7 +145,7 @@ func CreateChatCompletion(s *services.Services, w http.ResponseWriter, r *http.R
 	if err == nil {
 		var opts []llms.CallOption
 		if opts, err = req.CallOptions(); err == nil {
-			completeChat(s, w, r, org, &req, messages, opts)
+			completeChat(s, w, r, org, member, &req, messages, opts)
 			return
 		}
 	}
@@ -151,13 +156,13 @@ func completeChat(
 	s *services.Services,
 	w http.ResponseWriter,
 	r *http.Request,
-	org syntax.DID,
+	org, member syntax.DID,
 	req *llmgateway.ChatCompletionRequest,
 	messages []llms.MessageContent,
 	opts []llms.CallOption,
 ) {
 	ctx := r.Context()
-	model, err := s.LLMStore.Model(ctx, org, llmgateway.ConnectionID(req.Model))
+	model, err := s.LLMStore.Model(ctx, org, member, llmgateway.ConnectionID(req.Model))
 	if errors.Is(err, llmgateway.ErrConnectionNotFound) {
 		writeOpenAIError(w, http.StatusNotFound, "invalid_request_error", "model_not_found",
 			fmt.Sprintf("the model %q does not exist", req.Model))

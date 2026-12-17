@@ -16,7 +16,7 @@ import (
 // RemoveConnection implements network.habitat.llm.removeConnection.
 func RemoveConnection(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	caller, _, ok := handlers.GroupHostCaller(s, w, r)
+	caller, member, ok := handlers.GroupHostCaller(s, w, r)
 	if !ok {
 		return
 	}
@@ -38,7 +38,7 @@ func RemoveConnection(s *services.Services, w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	err := s.LLMStore.Remove(ctx, org, llmgateway.ConnectionID(input.Id))
+	err := s.LLMStore.Remove(ctx, org, llmgateway.ConnectionID(input.Id), member)
 	if errors.Is(err, llmgateway.ErrConnectionNotFound) {
 		httpx.WriteError(ctx, w, "NotFound", "llm connection not found", http.StatusBadRequest)
 		return

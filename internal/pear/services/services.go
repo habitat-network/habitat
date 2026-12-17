@@ -578,12 +578,11 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("setup mcp gateway store: %w", err)
 	}
-	// Org admins choose their connections' base URLs, so pear only calls
-	// public addresses, unless private networks are allowed for a local
-	// model server.
-	s.LLMStore, err = llmgateway.NewStore(
-		s.DB, cfg.CredentialKey, llmgateway.NewModelFactory(outbound),
-	)
+	// Org admins choose their connections' base URLs; the credential store
+	// calls them with its private client, which only reaches public
+	// addresses unless private networks are allowed for a local model
+	// server.
+	s.LLMStore, err = llmgateway.NewStore(s.DB, s.Credentials, llmgateway.NewModelFactory())
 	if err != nil {
 		return nil, fmt.Errorf("setup llm gateway store: %w", err)
 	}

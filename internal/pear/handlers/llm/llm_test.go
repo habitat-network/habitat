@@ -191,6 +191,7 @@ func TestServerLlmOpenAICompatibleAPI(t *testing.T) {
 	)
 	_, err := ts.LLMStore.Add(t.Context(), syntax.DID(orgDID), llmgateway.NewConnection{
 		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "k",
+		Actor: admin,
 	})
 	require.NoError(t, err)
 
@@ -384,6 +385,7 @@ func TestServerLlmOpenAICompatibleAPIAuth(t *testing.T) {
 	orgDID := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
 	_, err := ts.LLMStore.Add(t.Context(), syntax.DID(orgDID), llmgateway.NewConnection{
 		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "k",
+		Actor: admin,
 	})
 	require.NoError(t, err)
 
