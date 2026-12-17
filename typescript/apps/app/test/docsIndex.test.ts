@@ -34,7 +34,14 @@ it("returns a subject's docs newest first", async () => {
     uri: `${URI}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: ALICE,
-    access: ["read", "create", "update", "delete", "manage:update", "manage:delete"],
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
   });
   const rows = await docsFor(db, ALICE);
   expect(rows).toEqual([
@@ -61,7 +68,14 @@ it("excludes docs the subject has no grant on", async () => {
     uri: `${URI}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: ALICE,
-    access: ["read", "create", "update", "delete", "manage:update", "manage:delete"],
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
   });
   expect(await docsFor(db, BOB)).toEqual([]);
 });
@@ -80,7 +94,14 @@ it("upserts on conflict rather than duplicating", async () => {
     uri: `${URI}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: ALICE,
-    access: ["read", "create", "update", "delete", "manage:update", "manage:delete"],
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
   });
   expect(await docsFor(db, ALICE)).toHaveLength(1);
   expect((await docByUri(db, URI))?.title).toBe("Renamed");
@@ -236,7 +257,14 @@ it("org mode excludes personal docs and other orgs' docs", async () => {
     uri: `${URI}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: ALICE,
-    access: ["read", "create", "update", "delete", "manage:update", "manage:delete"],
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
   });
   const otherOrgDoc = "at:space/did:web:other.example/network.habitat.docs/xyz";
   await upsertDoc(db, {

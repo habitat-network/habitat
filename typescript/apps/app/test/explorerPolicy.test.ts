@@ -169,7 +169,14 @@ describe("explorerSpacePolicy", () => {
                 "network.habitat.relationship.listRelations#userRelationView",
               uri: "at://x/1",
               subject: "did:plc:bob",
-              access: ["read", "create", "update", "delete", "manage:update", "manage:delete"],
+              access: [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete",
+              ],
               object: SPACE,
             },
             {
