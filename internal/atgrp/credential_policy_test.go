@@ -439,3 +439,58 @@ func TestCredentialPolicyRecordLocation(t *testing.T) {
 			t, checkRecordLocation(space, CredentialRolePolicyCollection), ErrWriteForbidden, space)
 	}
 }
+
+// Making a role a default hands its credential policy to every invitee, so
+// the authorizer must hold all of it, as the policy stands after the batch.
+func TestCredentialPolicyDefaultRoleNeedsHeldPolicy(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	putTestRole(t, repo, "manager", atgrp_api.OrgAtgrpRole{
+		Permissions: []string{memberAdminScope, policyAdminScope},
+		CanAssign:   []string{"helper", "fresh"},
+	})
+	putTestPolicy(t, repo, "manager", "credential:openai.com?action=proxy")
+	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{})
+	putTestPolicy(t, repo, "helper", "credential:github.com")
+	admit(t, s, member, "manager")
+	token := []string{memberAdminScope, policyAdminScope}
+	makeDefault := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{Default: true})
+
+	require.ErrorIs(t, applyPolicyWrites(t, s, member, token, makeDefault), ErrWriteForbidden)
+	role, err := s.getRole(t.Context(), testGroup, "helper")
+	require.NoError(t, err)
+	require.False(t, role.Default)
+
+	// The admin holds credential:* and may.
+	require.NoError(t, applyPolicyWrites(t, s, creator, token, makeDefault))
+	require.NoError(t, applyPolicyWrites(t, s, creator, token,
+		roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})))
+
+	// In one batch, the policy is judged as the batch leaves it. Deleting it
+	// first leaves nothing to delegate; replacing it with an entry the
+	// member holds keeps only that. A put the member may keep (the entry is
+	// already there) is still not theirs to hand to invitees.
+	require.NoError(t, applyPolicyWrites(t, s, creator, token,
+		policyWrite(t, spaces.WriteDelete, "helper")))
+	putTestPolicy(t, repo, "helper", "credential:github.com")
+	require.ErrorIs(t, applyPolicyWrites(t, s, member, token,
+		policyWrite(t, spaces.WritePut, "helper", "credential:github.com"), makeDefault,
+	), ErrWriteForbidden)
+	require.NoError(t, applyPolicyWrites(t, s, member, token,
+		policyWrite(t, spaces.WritePut, "helper", "credential:openai.com?action=proxy"),
+		makeDefault,
+	))
+	require.NoError(t, applyPolicyWrites(t, s, creator, token,
+		roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{})))
+	require.NoError(t, applyPolicyWrites(t, s, member, token,
+		policyWrite(t, spaces.WriteDelete, "helper"), makeDefault))
+
+	// A new default role, with a policy in the same batch.
+	fresh := roleWrite(t, "fresh", atgrp_api.OrgAtgrpRole{Default: true})
+	fresh.Action = spaces.WriteCreate
+	require.ErrorIs(t, applyPolicyWrites(t, s, member, token,
+		fresh, policyWrite(t, spaces.WriteCreate, "fresh", "credential:github.com"),
+	), ErrWriteForbidden)
+	require.NoError(t, applyPolicyWrites(t, s, member, token,
+		fresh, policyWrite(t, spaces.WriteCreate, "fresh", "credential:openai.com?action=proxy"),
+	))
+}

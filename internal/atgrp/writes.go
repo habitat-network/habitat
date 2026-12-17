@@ -65,6 +65,7 @@ func (s *Store) AuthorizeGroupRecordWrites(
 	check := recordWriteCheck{
 		store: s, group: group, space: space, policy: policy, actor: actor,
 		createdRoles: make(map[string]bool),
+		policyWrites: make(map[string]spaces.Write),
 	}
 	seen := make(map[[2]string]bool)
 	for _, write := range writes {
@@ -92,6 +93,9 @@ func (s *Store) AuthorizeGroupRecordWrites(
 		seen[path] = true
 		if write.Collection == RoleCollection && write.Action == spaces.WriteCreate {
 			check.createdRoles[write.Rkey.String()] = true
+		}
+		if write.Collection == CredentialRolePolicyCollection {
+			check.policyWrites[write.Rkey.String()] = write
 		}
 	}
 	for _, write := range writes {
@@ -343,6 +347,8 @@ type recordWriteCheck struct {
 	policy       spaces.Policy
 	actor        Access
 	createdRoles map[string]bool
+	// policyWrites is the batch's write of each role's credential policy.
+	policyWrites map[string]spaces.Write
 }
 
 func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
@@ -416,7 +422,42 @@ func (c recordWriteCheck) role(ctx context.Context, write spaces.Write) error {
 		}
 	}
 	if after.Default && !before.Default {
+		if err := c.canDefaultCredentialPolicy(ctx, id); err != nil {
+			return err
+		}
 		return c.canDefaultPolicyGrants(ctx, id)
+	}
+	return nil
+}
+
+// canDefaultCredentialPolicy checks that the authorizer holds every
+// credential permission of role id's policy, as this batch leaves it, before
+// the role becomes a default and its policy goes to every invitee.
+func (c recordWriteCheck) canDefaultCredentialPolicy(ctx context.Context, id string) error {
+	var permissions []string
+	if write, ok := c.policyWrites[id]; ok {
+		if write.Action != spaces.WriteDelete {
+			var policy habitat_api.NetworkHabitatCredentialRolePolicy
+			if err := decodeWrite(write, &policy); err != nil {
+				return err
+			}
+			permissions = policy.Permissions
+		}
+	} else {
+		var err error
+		permissions, err = c.store.storedCredentialPolicy(ctx, c.group, id)
+		if err != nil {
+			return err
+		}
+	}
+	granted, _ := credentialScopes(c.group, permissions, false)
+	for _, want := range granted {
+		if !c.actor.Permissions.Allows(want) {
+			return fmt.Errorf(
+				"%w: default role would grant a credential permission the authorizer lacks",
+				ErrWriteForbidden,
+			)
+		}
 	}
 	return nil
 }
