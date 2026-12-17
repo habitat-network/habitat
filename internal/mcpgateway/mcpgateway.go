@@ -195,6 +195,9 @@ type NewServer struct {
 	// secret is optional, for public clients, and is stored encrypted.
 	ClientID     string
 	ClientSecret string
+	// Actor is the admin adding the server, for the credential store's audit
+	// events.
+	Actor syntax.DID
 }
 
 // ServerUpdate is a partial update to an org's MCP server. Nil fields are

@@ -290,8 +290,8 @@ func TestManualServer(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, connected)
 
-	require.NoError(t, s.RemoveServer(t.Context(), org, "docs"))
-	require.ErrorIs(t, s.RemoveServer(t.Context(), org, "docs"), mcpgateway.ErrServerNotFound)
+	require.NoError(t, s.RemoveServer(t.Context(), org, "docs", ""))
+	require.ErrorIs(t, s.RemoveServer(t.Context(), org, "docs", ""), mcpgateway.ErrServerNotFound)
 	_, err = s.UpdateServer(t.Context(), org, "docs", mcpgateway.ServerUpdate{})
 	require.ErrorIs(t, err, mcpgateway.ErrServerNotFound)
 	_, err = s.Downstream(t.Context(), alice, org, "docs")
@@ -399,7 +399,7 @@ func TestCompleteAuthorizationRejectsBadResponses(t *testing.T) {
 
 	// Removing the server while a member authorizes voids the authorization.
 	state, code = start()
-	require.NoError(t, s.RemoveServer(t.Context(), org, "linear"))
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear", ""))
 	err = s.CompleteAuthorization(t.Context(), state, code, fake.Issuer)
 	require.ErrorIs(t, err, mcpgateway.ErrServerNotFound)
 }
@@ -415,7 +415,7 @@ func TestRemovedServerTokensAreNotReused(t *testing.T) {
 	}
 	add()
 	connect(t, s, fake, alice, "linear")
-	require.NoError(t, s.RemoveServer(t.Context(), org, "linear"))
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear", ""))
 
 	// Her connection went with it.
 	conns, err := s.creds.ListConnections(t.Context(), org, alice)
@@ -437,7 +437,7 @@ func TestRemovedServerTokensAreNotReused(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "github", "ghp_alice"))
-	require.NoError(t, s.RemoveServer(t.Context(), org, "github"))
+	require.NoError(t, s.RemoveServer(t.Context(), org, "github", ""))
 	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
 		Name: "github", Preset: mcpgateway.PresetGitHub,
 	})
@@ -782,14 +782,14 @@ func TestStoreRemoveServerDeletesIntegration(t *testing.T) {
 	}, credentials.Credential{Data: []byte("x")})
 	require.NoError(t, err)
 
-	require.NoError(t, s.RemoveServer(t.Context(), org, "linear"))
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear", ""))
 	list, err := s.creds.ListIntegrations(t.Context(), org)
 	require.NoError(t, err)
 	require.Empty(t, list)
 	conns, err := s.creds.ListIntegrationConnections(t.Context(), org, in.ID)
 	require.NoError(t, err)
 	require.Empty(t, conns)
-	require.ErrorIs(t, s.RemoveServer(t.Context(), org, "linear"), mcpgateway.ErrServerNotFound)
+	require.ErrorIs(t, s.RemoveServer(t.Context(), org, "linear", ""), mcpgateway.ErrServerNotFound)
 }
 
 // A connection named for a server but on another integration, as a sign-in
@@ -825,4 +825,30 @@ func TestStoreStaleConnectionIsReplaced(t *testing.T) {
 	conns, err := s.creds.ListConnections(t.Context(), org, alice)
 	require.NoError(t, err)
 	require.Len(t, conns, 1)
+}
+
+func TestServerManagementAuditEventsNameTheActor(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s := newStore(t)
+	admin := syntax.DID("did:plc:admin")
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth, Actor: admin,
+	})
+	require.NoError(t, err)
+	connect(t, s, fake, alice, "linear")
+	require.NoError(t, s.RemoveServer(t.Context(), org, "linear", admin))
+
+	evs, err := s.creds.ListEvents(t.Context(), org, "", 0, time.Time{})
+	require.NoError(t, err)
+	actors := map[string]syntax.DID{}
+	for _, e := range evs {
+		if e.Action == "integration_create" || e.Action == "integration_delete" ||
+			e.Action == "disconnect" {
+			require.Equal(t, admin, e.Actor, e.Action)
+			actors[e.Action] = e.Actor
+		}
+	}
+	require.Contains(t, actors, "integration_create")
+	require.Contains(t, actors, "integration_delete")
+	require.Contains(t, actors, "disconnect")
 }

@@ -65,7 +65,9 @@ func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) err
 	if err := s.db.WithContext(ctx).Order("org_did, name").Find(&rows).Error; err != nil {
 		return fmt.Errorf("list mcp servers: %w", err)
 	}
+	var movedCount, skipped, failed int
 	skip := func(row *serverRow, err error) {
+		failed++
 		// Errors name no secret or token, only what failed.
 		slog.WarnContext(ctx, "skipping legacy mcp credentials that failed to move",
 			"org", row.OrgDID, "server", row.Name, "error", err)
@@ -79,6 +81,8 @@ func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) err
 		}
 		if err := s.moveLegacyClient(ctx, row, legacyKey); err != nil {
 			skip(row, err)
+		} else {
+			movedCount++
 		}
 	}
 
@@ -104,22 +108,31 @@ func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) err
 	for _, e := range entries {
 		orgServer, did, ok := splitLegacyKey(e.Key)
 		if !ok || moved[e.Key] {
+			skipped++
 			continue
 		}
 		row := byKey[orgServer]
 		// The server is gone, or its client didn't move.
 		if row == nil || row.AuthType == AuthTypeManual ||
 			(row.AuthType == AuthTypeOAuth && row.IntegrationID == "") {
+			skipped++
 			continue
 		}
 		done, err := s.moveLegacyToken(ctx, row, did, e.Value, legacyKey)
 		if err == nil && done {
 			err = s.markLegacyTokenMoved(ctx, e.Key)
 		}
-		if err != nil {
+		switch {
+		case err != nil:
 			skip(row, err)
+		case done:
+			movedCount++
+		default:
+			skipped++
 		}
 	}
+	slog.InfoContext(ctx, "moved legacy mcp credentials",
+		"moved", movedCount, "skipped", skipped, "failed", failed)
 	return nil
 }
 
@@ -160,7 +173,7 @@ func (s *store) moveLegacyClient(ctx context.Context, row *serverRow, legacyKey 
 			return errors.New("decrypt legacy client secret")
 		}
 	}
-	id, err := s.storeIntegration(ctx, row.OrgDID, row.Name, row.URL, ep, client, app)
+	id, err := s.storeIntegration(ctx, row.OrgDID, row.Name, row.URL, ep, client, app, "")
 	if err != nil {
 		return err
 	}

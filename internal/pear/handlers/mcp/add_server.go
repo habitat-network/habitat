@@ -15,7 +15,7 @@ import (
 // AddServer implements network.habitat.mcp.addServer.
 func AddServer(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	caller, _, ok := handlers.GroupHostCaller(s, w, r)
+	caller, member, ok := handlers.GroupHostCaller(s, w, r)
 	if !ok {
 		return
 	}
@@ -45,6 +45,7 @@ func AddServer(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		Preset:       mcpgateway.Preset(input.Preset),
 		ClientID:     input.ClientId,
 		ClientSecret: input.ClientSecret,
+		Actor:        member,
 	})
 	if mcpgateway.IsConfigError(err) {
 		httpx.WriteInvalidRequest(ctx, w, err.Error(), err)

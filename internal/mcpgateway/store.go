@@ -113,7 +113,8 @@ type ServerConfig interface {
 	// RemoveServer deletes an org's MCP server, with its integration and
 	// every member's connection to it, so a server re-added under its name
 	// never reuses them.
-	RemoveServer(ctx context.Context, orgID syntax.DID, name ServerName) error
+	// actor is the admin removing it, for the credential store's audit events.
+	RemoveServer(ctx context.Context, orgID syntax.DID, name ServerName, actor syntax.DID) error
 	// ListServers lists the MCP servers configured for an org, sorted by
 	// name, along with whether did has connected to each one.
 	ListServers(ctx context.Context, orgID syntax.DID, did syntax.DID) ([]*ServerWithStatus, error)
@@ -337,7 +338,7 @@ func (s *store) putIntegration(
 	if err != nil {
 		return "", err
 	}
-	return s.storeIntegration(ctx, orgID, name, ns.URL, ep, client, app)
+	return s.storeIntegration(ctx, orgID, name, ns.URL, ep, client, app, ns.Actor)
 }
 
 // storeIntegration stores client and the endpoints ep of the server name at
@@ -352,6 +353,7 @@ func (s *store) storeIntegration(
 	ep helpers.MCPOAuthEndpoints,
 	client helpers.MCPOAuthClient,
 	app credentials.PresetID,
+	actor syntax.DID,
 ) (credentials.IntegrationID, error) {
 	config := ep.Config()
 	config["url"] = serverURL
@@ -361,6 +363,7 @@ func (s *store) storeIntegration(
 		Scopes:   ep.Scopes,
 		Config:   config,
 		Preset:   app,
+		Actor:    actor,
 	}
 	// A preset's client is pear's, from flags, so rotating it reaches every
 	// org: the integration only names it.
@@ -424,7 +427,7 @@ func (s *store) AddServer(ctx context.Context, orgID syntax.DID, ns NewServer) (
 	if err != nil && row.IntegrationID != "" {
 		// Nothing refers to the integration without its row.
 		if delErr := s.creds.DeleteIntegration(
-			ctx, orgID, row.IntegrationID, "",
+			ctx, orgID, row.IntegrationID, ns.Actor,
 		); delErr != nil {
 			err = errors.Join(err, fmt.Errorf("delete mcp server client: %w", delErr))
 		}
@@ -465,16 +468,21 @@ func (s *store) UpdateServer(
 	return row.server(), nil
 }
 
-func (s *store) RemoveServer(ctx context.Context, orgID syntax.DID, name ServerName) error {
+func (s *store) RemoveServer(
+	ctx context.Context,
+	orgID syntax.DID,
+	name ServerName,
+	actor syntax.DID,
+) error {
 	row, err := s.getRow(ctx, orgID, name)
 	if err != nil {
 		return err
 	}
-	if err := s.deleteConnections(ctx, row); err != nil {
+	if err := s.deleteConnections(ctx, row, actor); err != nil {
 		return err
 	}
 	if row.IntegrationID != "" {
-		err := s.creds.DeleteIntegration(ctx, orgID, row.IntegrationID, "")
+		err := s.creds.DeleteIntegration(ctx, orgID, row.IntegrationID, actor)
 		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
 			return fmt.Errorf("delete mcp server client: %w", err)
 		}
@@ -494,7 +502,11 @@ func (s *store) RemoveServer(ctx context.Context, orgID syntax.DID, name ServerN
 // deleteConnections deletes every member's connection to row, so re-adding
 // the server never reuses one. A token server has no integration, so its
 // connections are those without one named for it.
-func (s *store) deleteConnections(ctx context.Context, row *serverRow) error {
+func (s *store) deleteConnections(
+	ctx context.Context,
+	row *serverRow,
+	actor syntax.DID,
+) error {
 	conns, err := s.creds.ListIntegrationConnections(ctx, row.OrgDID, row.IntegrationID)
 	if err != nil {
 		return fmt.Errorf("list mcp server connections: %w", err)
@@ -503,7 +515,7 @@ func (s *store) deleteConnections(ctx context.Context, row *serverRow) error {
 		if c.Provider != mcp.ID || c.Name != connectionName(row.Name) {
 			continue
 		}
-		err := s.creds.DeleteConnection(ctx, row.OrgDID, c.ID, "")
+		err := s.creds.DeleteConnection(ctx, row.OrgDID, c.ID, actor)
 		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
 			return fmt.Errorf("delete mcp server connection: %w", err)
 		}

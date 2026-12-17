@@ -16,7 +16,7 @@ import (
 // RemoveServer implements network.habitat.mcp.removeServer.
 func RemoveServer(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	caller, _, ok := handlers.GroupHostCaller(s, w, r)
+	caller, member, ok := handlers.GroupHostCaller(s, w, r)
 	if !ok {
 		return
 	}
@@ -38,7 +38,7 @@ func RemoveServer(s *services.Services, w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	err := s.MCPGatewayStore.RemoveServer(ctx, org, mcpgateway.ServerName(input.Id))
+	err := s.MCPGatewayStore.RemoveServer(ctx, org, mcpgateway.ServerName(input.Id), member)
 	if errors.Is(err, mcpgateway.ErrServerNotFound) {
 		httpx.WriteError(ctx, w, "NotFound", "mcp server not found", http.StatusBadRequest)
 		return

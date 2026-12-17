@@ -36,19 +36,26 @@ func (s *Store) MoveLegacyKeys(ctx context.Context, legacyKey []byte) error {
 		Find(&rows).Error; err != nil {
 		return fmt.Errorf("list llm connections: %w", err)
 	}
+	var movedCount, skipped, failed int
 	for i := range rows {
 		row := &rows[i]
 		moved, err := s.moveLegacyKey(ctx, row, legacyKey)
 		if err == nil && moved {
+			movedCount++
 			continue
 		}
 		if err == nil {
+			skipped++
 			err = errors.New("no api key to move")
+		} else {
+			failed++
 		}
 		// Errors name no key, only what failed.
 		slog.WarnContext(ctx, "skipping llm connection whose api key did not move",
 			"org", row.OrgDID, "connection", row.Name, "error", err)
 	}
+	slog.InfoContext(ctx, "moved legacy llm api keys",
+		"moved", movedCount, "skipped", skipped, "failed", failed)
 	return nil
 }
 
