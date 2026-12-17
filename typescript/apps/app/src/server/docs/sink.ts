@@ -37,6 +37,7 @@ import {
 import { objectRuntime, type ObjectRuntime } from "@/server/effect/layers";
 import { readSpaceBlob } from "@/server/blobs";
 import { listUserGrants } from "./docs.server";
+import { accessList, holds, writesWithoutManaging } from "./access";
 
 // Records written before the spaces alpha moved space URIs to the at:space/
 // form still embed the older at://{did}/space/... form, which only lenient
@@ -208,7 +209,7 @@ function isNotFound(err: unknown): boolean {
 // indexUnknownDoc adds a docs row for a doc this deployment has never seen —
 // e.g. one a sign-in's crawl watched after chalk's DB was reset, since only
 // createDoc and DocRoom's republish otherwise write that table. The owner is
-// the subject of the space's "owner" userRelation, looked up as the space
+// the subject of the space's owning userRelation, looked up as the space
 // authority (the identity whose session the syncer itself reads the space
 // with — see sync.ts) since no member is signed in here. When that lookup
 // can't answer (no session for the authority, no owner relation) the owner
@@ -239,7 +240,7 @@ async function indexUnknownDoc(
 
 const docOwner = (spaceRef: SpaceRef) =>
   listUserGrants(spaceRef.spaceDid, spaceRef.toString(), {
-    relation: "owner",
+    access: holds.own,
   }).pipe(
     Effect.map(([owner]): string => owner?.subject ?? spaceRef.spaceDid),
     Effect.catch((error) =>
@@ -321,8 +322,8 @@ async function handleInfo(
 // row keyed by the comments space would match no doc at all, and a
 // commenter would never see the doc in their own list.
 //
-// Only writer, though. Creating the comments space also writes its creator
-// an owner relation on it, and that subject already holds one on the doc
+// Only a writer's grant, though. Creating the comments space also writes its
+// creator an owning relation on it, and that subject already holds one on the doc
 // space; mapping both onto the same (subject, doc space) row would have
 // the second to arrive overwrite the first's record URI, after which the
 // wrong delete removes the row and the right one matches nothing. No
@@ -330,11 +331,11 @@ async function handleInfo(
 // grants don't already carry, so ignoring them loses nothing.
 function docAccessSpace(
   spaceUri: string,
-  relation: string,
+  access: readonly string[],
 ): string | undefined {
   const docSpaceUri = docSpaceUriForComments(spaceUri);
   if (!docSpaceUri) return spaceUri; // an ordinary doc-space grant
-  return relation === "writer" ? docSpaceUri : undefined;
+  return writesWithoutManaging(access) ? docSpaceUri : undefined;
 }
 
 async function handleUserRelation(
@@ -350,13 +351,13 @@ async function handleUserRelation(
   }
   const record = relationFields(value);
   if (!record) return;
-  const space = docAccessSpace(spaceUri, record.relation);
+  const space = docAccessSpace(spaceUri, record.access);
   if (!space) return;
   await upsertDocAccess(db, {
     uri,
     spaceUri: space,
     subjectDid: record.subject,
-    relation: record.relation,
+    access: record.access,
   });
 }
 
@@ -495,7 +496,7 @@ async function handleSpaceRelation(
     uri,
     spaceUri,
     orgDid: subject.spaceDid,
-    relation: record.relation,
+    access: record.access,
   });
 }
 
@@ -503,13 +504,13 @@ async function handleSpaceRelation(
 // spaceRelation record, or undefined if either is missing.
 function relationFields(
   value: LexMap,
-): { subject: string; relation: string } | undefined {
-  const { subject, relation } = value as Record<string, LexValue>;
-  if (typeof subject !== "string" || typeof relation !== "string") {
+): { subject: string; access: string[] } | undefined {
+  const { subject, access } = value as Record<string, LexValue>;
+  const list = accessList(access);
+  if (typeof subject !== "string" || !subject || !list?.length) {
     return undefined;
   }
-  if (!subject || !relation) return undefined;
-  return { subject, relation };
+  return { subject, access: list };
 }
 
 // docsDomain is the doc mirror's handlers for the app indexer.

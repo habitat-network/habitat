@@ -43,19 +43,21 @@ export const docs = sqliteTable(
 
 // docAccess mirrors network.habitat.relationship.userRelation records synced
 // from the doc spaces (see sink.ts's handleUserRelation): one row per live
-// grant, keyed by (subjectDid, spaceUri) since a user holds at most one role
-// on a given space. The relation record's own URI is kept as a plain column
+// grant, keyed by (subjectDid, spaceUri) since a user holds at most one
+// relation on a given space. The relation record's own URI is kept as a plain column
 // (indexed, not the key) purely so a delete tombstone — which carries only
 // that URI, not the subject — can still look up which row to remove. Every
-// role implies at least reader, so a row's mere presence is "this subject
-// can see this doc" — the relation column isn't otherwise consulted yet.
+// grant chalk writes includes read, so a row's mere presence is "this
+// subject can see this doc" — the access column isn't otherwise consulted
+// yet.
 export const docAccess = sqliteTable(
   "doc_access",
   {
     subjectDid: text("subject_did").notNull(),
     spaceUri: text("space_uri").notNull(),
     uri: text("uri").notNull(),
-    relation: text("relation").notNull(),
+    // The relation's access list, as JSON.
+    access: text("access", { mode: "json" }).$type<string[]>().notNull(),
     updatedAt: integer("updated_at").notNull(),
   },
   (t) => [
@@ -78,7 +80,8 @@ export const docOrgAccess = sqliteTable(
     orgDid: text("org_did").notNull(),
     spaceUri: text("space_uri").notNull(),
     uri: text("uri").notNull(),
-    relation: text("relation").notNull(),
+    // The relation's access list, as JSON.
+    access: text("access", { mode: "json" }).$type<string[]>().notNull(),
     updatedAt: integer("updated_at").notNull(),
   },
   (t) => [

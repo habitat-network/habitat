@@ -25,13 +25,13 @@ async function addDoc(spaceUri: string, ownerDid: string) {
     uri: `${spaceUri}/${ownerDid}/network.habitat.relationship.userRelation/x`,
     spaceUri,
     subjectDid: "did:web:alice.example",
-    relation: "manager",
+    access: ["read", "create", "update", "delete", "manage:update"],
   });
   await upsertDocOrgAccess(db, {
     uri: `${spaceUri}/${ownerDid}/network.habitat.relationship.spaceRelation/x`,
     spaceUri,
     orgDid: ownerDid,
-    relation: "reader",
+    access: ["read"],
   });
 }
 
