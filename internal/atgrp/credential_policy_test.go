@@ -11,6 +11,7 @@ import (
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
+	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 const financier = syntax.DID("did:plc:financier")
@@ -222,4 +223,36 @@ func TestCredentialPolicyOfferedToSessions(t *testing.T) {
 	require.False(t, offeredToSessions(scope.Credential{
 		Provider: "adp.com", Action: scope.CredentialManage, Connection: scope.Any,
 	}))
+}
+
+// Credentials come only from a role's policy record, never the role's own
+// permissions or a space policy's.
+func TestCredentialPolicyRoleRecordsCannotHoldCredentials(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	ctx := t.Context()
+	token := []string{memberAdminScope}
+
+	// Writing one is refused, even by an admin who holds everything.
+	write := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{
+		Permissions: []string{"credential:openai.com"},
+	})
+	write.Action = spaces.WriteCreate
+	require.ErrorIs(t, runGroupWrites(t, s, creator, token, write), ErrInvalidRecord)
+
+	// One already in a record, inserted raw, grants nothing.
+	putTestRole(t, repo, "legacy", atgrp_api.OrgAtgrpRole{
+		Permissions: []string{"credential:openai.com"},
+	})
+	admit(t, s, member, MemberRole, "legacy")
+	require.False(t, allowsCredential(t, s, member, "openai.com", "c1", scope.CredentialProxy))
+
+	// A space policy cannot name one either.
+	space := habitat_syntax.ConstructSpaceURI(testGroup, "com.example.space", "self")
+	actor, err := s.LoadAccess(ctx, testGroup, creator)
+	require.NoError(t, err)
+	policy := spaces.Policy{Type: spaces.PolicyAtgrp, Grants: []spaces.AtgrpGrant{
+		{Role: MemberRole, Permissions: []string{"credential:openai.com"}},
+	}}
+	err = s.ValidatePolicyChange(ctx, space, actor, spaces.Policy{Type: spaces.PolicyAtgrp}, policy)
+	require.ErrorIs(t, err, ErrInvalidRecord)
 }

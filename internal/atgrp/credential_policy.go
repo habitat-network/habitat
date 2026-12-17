@@ -38,29 +38,45 @@ func newCredentialRolePolicy(permissions []string) (spaces.MarshaledRecord, erro
 	})
 }
 
-// credentialPermissions parses permissions, each of which must be a
-// credential: scope.
-func credentialPermissions(group syntax.DID, permissions []string) ([]scope.Scope, error) {
-	if len(permissions) > maxPolicyPermissions {
-		return nil, fmt.Errorf("%w: too many permissions", ErrInvalidRecord)
-	}
+// credentialScopes parses raws into credential: scopes. Strictly, an entry that
+// is not one is an [ErrNotCredentialPermission]; otherwise it is skipped, as a
+// stored policy's entries are, so it grants nothing.
+func credentialScopes(group syntax.DID, raws []string, strict bool) ([]scope.Scope, error) {
 	var out []scope.Scope
-	for _, raw := range permissions {
-		if len(raw) > maxPolicyPermissionLen {
-			return nil, fmt.Errorf("%w: permission exceeds size limit", ErrInvalidRecord)
-		}
+	for _, raw := range raws {
 		parsed, err := scope.Parse(raw, group)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %q: %w", ErrNotCredentialPermission, raw, err)
+			if strict {
+				return nil, fmt.Errorf("%w: %q: %w", ErrNotCredentialPermission, raw, err)
+			}
+			continue
 		}
 		for _, s := range parsed {
-			if _, ok := s.(scope.Credential); !ok {
-				return nil, fmt.Errorf("%w: %q", ErrNotCredentialPermission, raw)
+			switch s.(type) {
+			case scope.Credential:
+				out = append(out, s)
+			default:
+				if strict {
+					return nil, fmt.Errorf("%w: %q", ErrNotCredentialPermission, raw)
+				}
 			}
 		}
-		out = append(out, parsed...)
 	}
 	return out, nil
+}
+
+// validCredentialPermissions checks that permissions fit a role policy record.
+func validCredentialPermissions(group syntax.DID, permissions []string) error {
+	if len(permissions) > maxPolicyPermissions {
+		return fmt.Errorf("%w: too many permissions", ErrInvalidRecord)
+	}
+	for _, raw := range permissions {
+		if len(raw) > maxPolicyPermissionLen {
+			return fmt.Errorf("%w: permission exceeds size limit", ErrInvalidRecord)
+		}
+	}
+	_, err := credentialScopes(group, permissions, true)
+	return err
 }
 
 // credentialPolicyScopes is what a stored role policy grants. A record that
@@ -75,18 +91,7 @@ func credentialPolicyScopes(group syntax.DID, record *spaces.Record) []scope.Sco
 	); err != nil {
 		return nil
 	}
-	var out []scope.Scope
-	for _, raw := range policy.Permissions {
-		parsed, err := scope.Parse(raw, group)
-		if err != nil {
-			continue
-		}
-		for _, s := range parsed {
-			if c, ok := s.(scope.Credential); ok {
-				out = append(out, c)
-			}
-		}
-	}
+	out, _ := credentialScopes(group, policy.Permissions, false)
 	return out
 }
 
@@ -96,7 +101,7 @@ func credentialPolicyScopes(group syntax.DID, record *spaces.Record) []scope.Sco
 func (s *Store) PutCredentialRolePolicy(
 	ctx context.Context, group syntax.DID, role string, permissions []string,
 ) error {
-	if _, err := credentialPermissions(group, permissions); err != nil {
+	if err := validCredentialPermissions(group, permissions); err != nil {
 		return err
 	}
 	value, err := newCredentialRolePolicy(permissions)
@@ -134,7 +139,7 @@ func (s *Store) DeleteCredentialRolePolicy(
 func (s *Store) ListCredentialRolePolicies(
 	ctx context.Context, group syntax.DID,
 ) (map[string][]string, error) {
-	collection := syntax.NSID(CredentialRolePolicyCollection)
+	collection := CredentialRolePolicyCollection
 	records, err := s.spaces.ListRecords(ctx, MembersSpace(group), group, &collection)
 	if err != nil {
 		return nil, fmt.Errorf("list credential policies: %w", err)

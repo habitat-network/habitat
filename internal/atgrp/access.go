@@ -97,7 +97,7 @@ func (s *Store) loadRoles(ctx context.Context, group syntax.DID, ids []string) (
 		}
 		access.Roles = append(access.Roles, record.Rkey.String())
 		access.Permissions = access.Permissions.With(
-			groupPermissions(group, role.Permissions).Scopes()...)
+			withoutCredentials(groupPermissions(group, role.Permissions).Scopes())...)
 		// A policy counts only beside its role: one left behind by a deleted
 		// role is never fetched into this loop.
 		access.Permissions = access.Permissions.With(policies[record.Rkey.String()]...)
