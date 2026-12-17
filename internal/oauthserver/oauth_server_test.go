@@ -923,23 +923,25 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 	// indigo pushes the handle as the login hint, so the flow goes straight
 	// to sign-in and never needs the disambiguation page (see
 	// TestHandleAuthorizeDisambiguation for that).
-	b := &testBrowser{t: t, base: "https://habitat.example", client: client}
+	b := newTestBrowserAt(t, "https://habitat.example", server.Config.Handler, client.Transport)
 	landed := b.get(redirect)
 
 	// The flow lands on the consent page, whose props describe the pending
 	// request (scopes + client metadata) instead of finishing the flow.
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
 	require.Equal(t, consentPath, landed.url.Path)
-	// The transport answers from the test server's own address; the browser
-	// stays on habitat.example, where its cookies are.
-	consentPage := b.visit(landed.url.RequestURI())
-	var scopes []string
-	consentPage.prop(t, "scopes", &scopes)
-	require.Equal(t, []string{"atproto"}, scopes)
+	// The browser serves habitat.example from the test server's handler, so
+	// it stays on habitat.example, where its cookies are.
+	consentPage := b.visit(landed.url.RequestURI()).
+		AssertInertia("login/consent").
+		AssertProp("scopes", []string{"atproto"})
 
 	// Submitting consent (POST) grants the requested scopes and completes the
 	// authorization, redirecting to the client's callback with a code.
-	consentResp := b.post("/oauth/consent", url.Values{"request": {consentPage.str(t, "request")}})
+	consentResp := b.post(
+		"/oauth/consent",
+		url.Values{"request": {consentPage.Prop[string]("request")}},
+	)
 	var respJson map[string]string
 	require.NoError(t, json.Unmarshal([]byte(consentResp.body), &respJson))
 	t.Logf("respJson: %v", respJson)
@@ -1066,10 +1068,9 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
 	require.Equal(t, disambiguationPath, landed.url.Path,
 		"disambiguation page should have been visited")
-	page := b.visit(landed.url.String())
-	require.Equal(t, "login/disambiguate", page.Component)
+	page := b.visit(landed.url.String()).AssertInertia("login/disambiguate")
 	result := b.get("/oauth/authorize?" + url.Values{
-		"request_uri":    {page.str(t, "request")},
+		"request_uri":    {page.Prop[string]("request")},
 		"disambiguation": {"did:web:example.did.com"},
 	}.Encode())
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
@@ -1186,13 +1187,12 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		"&handle=" + url.QueryEscape(orgDID.String()))
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
 	require.Equal(t, opensocialPath, landed.url.Path)
-	page := b.visit(landed.url.String())
-	var profile atgrp_api.OrgAtgrpAbout
-	page.prop(t, "orgProfile", &profile)
-	require.Equal(t, "Acme", profile.DisplayName,
-		"opensocial login page should have the org profile")
+	page := b.visit(landed.url.String()).
+		AssertInertia("login/opensocial").
+		// The opensocial login page has the org profile.
+		AssertProp("orgProfile.displayName", "Acme")
 	toPDS := b.inertiaPost("/oauth/opensocial", url.Values{
-		"request": {page.str(t, "request")},
+		"request": {page.Prop[string]("request")},
 		"handle":  {"admin.example.com"},
 	})
 	require.Equal(t, http.StatusConflict, toPDS.status, toPDS.body)
@@ -1207,7 +1207,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	landed = b.get(pdsLocation)
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
 	require.Equal(t, consentPath, landed.url.Path, "legacy group sign-in should reach consent")
-	consentPage := b.visit(landed.url.String())
+	consentPage := b.visit(landed.url.String()).AssertInertia("login/consent")
 	if removeAdmin {
 		// Another admin first, since a group keeps at least one.
 		_, err := groups.CreateMembership(
@@ -1217,7 +1217,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		require.NoError(t, err)
 		require.NoError(t, groups.DeleteMembership(t.Context(), orgDID, adminDID))
 	}
-	result := b.post("/oauth/consent", url.Values{"request": {consentPage.str(t, "request")}})
+	result := b.post("/oauth/consent", url.Values{"request": {consentPage.Prop[string]("request")}})
 	if removeAdmin {
 		require.Equal(t, http.StatusUnauthorized, result.status, "%s", result.body)
 		require.Empty(t, capturedToken)

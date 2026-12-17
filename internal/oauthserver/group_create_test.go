@@ -196,10 +196,10 @@ func runCreateGroup(
 	b := newTestBrowser(t, server)
 	landed := b.get(authURL)
 	require.Equal(t, createGroupPath, landed.url.Path, landed.body)
-	page := b.visit(landed.url.String())
-	run.prefilled = page.str(t, "creator")
-	page.prop(t, "creatorFixed", &run.prefillFixed)
-	form.Set("request", page.str(t, "request"))
+	page := b.visit(landed.url.String()).AssertInertia("login/create-group")
+	run.prefilled = page.Prop[string]("creator")
+	run.prefillFixed = page.Prop[bool]("creatorFixed")
+	form.Set("request", page.Prop[string]("request"))
 	submitted := b.inertiaPost("/oauth/create-group", form)
 	switch submitted.status {
 	case http.StatusFound:
@@ -214,7 +214,7 @@ func runCreateGroup(
 	}
 	if landed.url.Path == createGroupPath {
 		// The errors are flashed, so they are on this page load only.
-		run.sentBack = pageOf(t, landed).errors(t)
+		run.sentBack = landed.res.Prop[map[string]string]("errors")
 	}
 	run.status = landed.status
 	run.body = landed.body

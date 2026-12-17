@@ -56,8 +56,8 @@ func TestRolePolicyCredentialConsentEndToEnd(t *testing.T) {
 		func(o *OAuthServer) { o.groups = groups },
 	}, requested)
 
-	var entries []credentialEntry
-	c.b.visit(pagePath(consentPath, c.request)).prop(t, "credentials", &entries)
+	entries := c.b.visit(pagePath(consentPath, c.request)).
+		Prop[[]credentialEntry]("credentials")
 	require.Len(t, entries, 1)
 	require.Equal(t, entryReady, entries[0].State)
 	require.Equal(t, []string{c1, c2}, ids(entries[0].Connections), "c3 is outside the policy")
