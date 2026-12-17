@@ -13,6 +13,7 @@ import (
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/handlers/actor"
 	"github.com/habitat-network/habitat/internal/pear/handlers/atgrp"
+	"github.com/habitat-network/habitat/internal/pear/handlers/credential"
 	"github.com/habitat-network/habitat/internal/pear/handlers/llm"
 	"github.com/habitat-network/habitat/internal/pear/handlers/mcp"
 	"github.com/habitat-network/habitat/internal/pear/handlers/org"
@@ -157,6 +158,11 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle(llm.ModelsPath, llm.ListModels).Methods(http.MethodGet)
 	handle(llm.ChatCompletionsPath, llm.CreateChatCompletion).
 		Methods(http.MethodPost)
+
+	// Credential role policies
+	handle("/xrpc/network.habitat.credential.putRolePolicy", credential.PutRolePolicy)
+	handle("/xrpc/network.habitat.credential.deleteRolePolicy", credential.DeleteRolePolicy)
+	handle("/xrpc/network.habitat.credential.listRolePolicies", credential.ListRolePolicies)
 
 	// Relationships
 	handle("/xrpc/network.habitat.relationship.setUserRelation", relationship.SetUserRelation)

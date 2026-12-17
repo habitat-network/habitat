@@ -166,3 +166,14 @@ func (r *Registry) Get(id ProviderID) (Provider, bool) {
 	p, ok := r.providers[id]
 	return p, ok
 }
+
+// Requestable reports whether id is a registered provider an app may ask for
+// credentials of, and a role policy may name: one whose ID is a domain.
+// Providers with other IDs (mcp, generic-api-key, ollama) are used by pear
+// itself.
+func (r *Registry) Requestable(id ProviderID) bool {
+	if _, ok := r.providers[id]; !ok {
+		return false
+	}
+	return strings.Contains(string(id), ".")
+}
