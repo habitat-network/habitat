@@ -146,3 +146,36 @@ func TestAuthorizeRejectsUnrequestableCredentialScope(t *testing.T) {
 	require.Equal(t, f.app.redirectURI(), loc.Scheme+"://"+loc.Host+loc.Path)
 	require.Equal(t, "invalid_scope", loc.Query().Get("error"))
 }
+
+func TestMCPAuthorizeRejectsUnrequestableCredentialScope(t *testing.T) {
+	// The client's metadata registers the scope, so fosite's own scope check
+	// passes and the refusal is mcpAuthorize's credential check.
+	const scope = "credential:mcp"
+	f := newBrowserFixture(t, WithCredentialProviders(fakeCredentialProviders{"openai.com": true}))
+	f.app = newTestClientApp(t, "atproto "+scope)
+	flow := f.newFlow("state-0001")
+	b := newTestBrowser(t, f.srv)
+
+	authorize := func(requested string) *url.URL {
+		got := b.step(MCPAuthorizePath + "?" + url.Values{
+			"client_id":             {f.app.clientID()},
+			"redirect_uri":          {f.app.redirectURI()},
+			"response_type":         {"code"},
+			"scope":                 {requested},
+			"state":                 {flow.state},
+			"code_challenge":        {oauth2.S256ChallengeFromVerifier(flow.verifier)},
+			"code_challenge_method": {"S256"},
+			"resource":              {f.o.issuer + MCPResourcePath},
+		}.Encode())
+		require.Equal(t, http.StatusSeeOther, got.status, got.body)
+		loc, err := url.Parse(got.header.Get("Location"))
+		require.NoError(t, err)
+		return loc
+	}
+
+	loc := authorize("atproto " + scope)
+	require.Equal(t, f.app.redirectURI(), loc.Scheme+"://"+loc.Host+loc.Path)
+	require.Equal(t, "invalid_scope", loc.Query().Get("error"))
+
+	require.Equal(t, MCPAuthorizePagePath, authorize("atproto").Path, "the same client otherwise proceeds")
+}
