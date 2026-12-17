@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"testing"
@@ -36,8 +35,12 @@ const (
 // onto an httptest.Server, mirroring how cmd/pear/main.go mounts them.
 type mcpTestServer struct {
 	*OAuthServer
-	http   *httptest.Server
-	client *http.Client
+	http    *httptest.Server
+	client  *http.Client
+	browser *testBrowser
+	// request is the request key of the handle prompt startAuthorize
+	// reached.
+	request string
 }
 
 func setupMCPTest(t *testing.T) *mcpTestServer {
@@ -64,28 +67,19 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 	)
 	require.NoError(t, err)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc(MCPMetadataPath, srv.HandleMCPMetadata)
-	mux.HandleFunc(MCPRegisterPath, srv.HandleMCPRegister)
-	mux.HandleFunc(MCPAuthorizePath, srv.HandleMCPAuthorize)
-	mux.HandleFunc(MCPAuthorizeSubmitPath, srv.HandleMCPAuthorizeSubmit)
-	mux.HandleFunc(MCPTokenPath, srv.HandleToken)
-	mux.HandleFunc("/oauth-callback", srv.HandleCallback)
-	httpServer := httptest.NewTLSServer(mux)
-	t.Cleanup(httpServer.Close)
+	httpServer := newOAuthTestServer(t, srv, nil)
 	pds.RedirectURI = httpServer.URL + "/oauth-callback"
 
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	client := httpServer.Client()
-	client.Jar = jar
+	browser := newTestBrowser(t, httpServer)
+	client := *browser.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
 	return &mcpTestServer{
 		OAuthServer: srv,
 		http:        httpServer,
-		client:      client,
+		client:      &client,
+		browser:     browser,
 	}
 }
 
@@ -136,28 +130,26 @@ func (ts *mcpTestServer) startAuthorize(t *testing.T, clientID string) {
 	loc, err := resp.Location()
 	require.NoError(t, err)
 	require.Equal(t, MCPAuthorizePagePath, loc.Path)
+	ts.request = requestOf(t, loc)
+	// The browser loads the prompt, which is where a rejected handle is sent
+	// back to.
+	page := ts.browser.get(loc.String())
+	require.Equal(t, http.StatusOK, page.status, page.body)
 }
 
-func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) (int, map[string]string) {
+// submitHandle posts the handle prompt's form as pear-pages does.
+func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) landing {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"handle": handle})
-	require.NoError(t, err)
-	resp, err := ts.client.Post(
-		ts.http.URL+MCPAuthorizeSubmitPath,
-		"application/json",
-		bytes.NewReader(body),
-	)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	var out map[string]string
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
-	return resp.StatusCode, out
+	return ts.browser.inertiaPost(MCPAuthorizeSubmitPath, url.Values{
+		"request": {ts.request},
+		"handle":  {handle},
+	})
 }
 
 // authorize drives the flow from the client's initial authorize request
 // through the handle prompt and the (fake) PDS login, and returns the
 // response that redirects back to the MCP client with an authorization code.
-// The redirect HandleMCPAuthorizeSubmit returns points at the passthrough
+// The location mcpAuthorizeSubmit returns points at the passthrough
 // login provider's own test server, which immediately redirects again to
 // this server's /oauth-callback — hence the two hops.
 // authorize runs the MCP authorize flow through to the final redirect back to
@@ -165,9 +157,9 @@ func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) (int, map[str
 func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
 	t.Helper()
 	ts.startAuthorize(t, clientID)
-	status, out := ts.submitHandle(t, mcpTestDID)
-	require.Equal(t, http.StatusOK, status, out)
-	resp, err := ts.client.Get(out["redirect"])
+	submitted := ts.submitHandle(t, mcpTestDID)
+	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
+	resp, err := ts.client.Get(submitted.header.Get("X-Inertia-Location"))
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
@@ -325,12 +317,18 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 	ts := setupMCPTest(t)
 	ts.startAuthorize(t, ts.register(t))
 
-	status, out := ts.submitHandle(t, "not a valid handle or did")
-	require.Equal(t, http.StatusBadRequest, status)
-	require.Contains(t, out["message"], "sign in with that handle")
-
-	status, _ = ts.submitHandle(t, "")
-	require.Equal(t, http.StatusBadRequest, status, "an empty handle is rejected")
+	for handle, message := range map[string]string{
+		"not a valid handle or did": "Couldn't sign in with that handle. Check it and try again.",
+		"":                          "Enter your handle.",
+	} {
+		submitted := ts.submitHandle(t, handle)
+		require.Equal(t, http.StatusFound, submitted.status, "%q is sent back", handle)
+		back, err := url.Parse(submitted.header.Get("Location"))
+		require.NoError(t, err)
+		require.Equal(t, MCPAuthorizePagePath, back.Path)
+		page := ts.browser.visit(back.String())
+		require.Equal(t, map[string]string{"handle": message}, page.errors(t))
+	}
 }
 
 func TestMCPOAuthRegisterValidation(t *testing.T) {

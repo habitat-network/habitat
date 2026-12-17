@@ -3,12 +3,9 @@ package oauthserver
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
@@ -92,21 +89,13 @@ type createGroupRun struct {
 	// and prefillFixed whether it may change it.
 	prefilled    string
 	prefillFixed bool
-	// sentBack is the create-group page pear sent the browser back to, if
-	// it did.
-	sentBack *createGroupPage
+	// sentBack is the field errors the create-group page showed when pear
+	// sent the browser back to it, if it did.
+	sentBack map[string]string
 	// groupsAtSignIn is how many groups existed when the creator was sent to
 	// sign in, if they were.
 	groupsAtSignIn int
 	signedIn       bool
-}
-
-// createGroupPage is what GET /oauth/create-group describes.
-type createGroupPage struct {
-	Creator      string
-	CreatorFixed bool
-	Form         map[string]string
-	Error        *formError
 }
 
 // signInRecorder notes how many groups existed when a sign-in started.
@@ -153,49 +142,7 @@ func runCreateGroup(
 	)
 	require.NoError(t, err)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/oauth/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-		case "/oauth/token":
-			oauthServer.HandleToken(w, r)
-		case createGroupPath:
-			// The pear-pages create-group page: describe the client, then
-			// submit the form, unless pear sent the page back with an error.
-			get := httptest.NewRequest(http.MethodGet, "/oauth/create-group", http.NoBody)
-			get.AddCookie(r.Cookies()[0])
-			rec := httptest.NewRecorder()
-			oauthServer.HandleCreateGroup(rec, get)
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-			var described createGroupPage
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &described))
-			if described.Error != nil {
-				run.sentBack = &described
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			run.prefilled = described.Creator
-			run.prefillFixed = described.CreatorFixed
-			post := httptest.NewRequest(
-				http.MethodPost, "/oauth/create-group", strings.NewReader(form.Encode()),
-			)
-			post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			post.AddCookie(r.Cookies()[0])
-			oauthServer.HandleCreateGroup(w, post)
-		case consentPath:
-			post := httptest.NewRequest(http.MethodPost, "/oauth/consent", http.NoBody)
-			post.AddCookie(r.Cookies()[0])
-			oauthServer.HandleConsent(w, post)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	server.Client().Jar = jar
+	server := newOAuthTestServer(t, oauthServer, nil)
 	pds.RedirectURI = server.URL + "/oauth-callback"
 
 	verifier := oauth2.GenerateVerifier()
@@ -236,13 +183,34 @@ func runCreateGroup(
 	if loginHint != "" {
 		authURL += "&login_hint=" + url.QueryEscape(loginHint)
 	}
-	res, err := server.Client().Get(authURL)
-	require.NoError(t, err)
-	body, err := io.ReadAll(res.Body)
-	require.NoError(t, err)
-	require.NoError(t, res.Body.Close())
-	run.status = res.StatusCode
-	run.body = string(body)
+	// The pear-pages create-group page: show the client and prefill, then
+	// submit the form. pear either sends the creator off to sign in, or the
+	// form back with what to fix.
+	b := newTestBrowser(t, server)
+	landed := b.get(authURL)
+	require.Equal(t, createGroupPath, landed.url.Path, landed.body)
+	page := b.visit(landed.url.String())
+	run.prefilled = page.str(t, "creator")
+	page.prop(t, "creatorFixed", &run.prefillFixed)
+	form.Set("request", page.str(t, "request"))
+	submitted := b.inertiaPost("/oauth/create-group", form)
+	switch submitted.status {
+	case http.StatusFound:
+		landed = b.get(submitted.header.Get("Location"))
+	case http.StatusConflict:
+		landed = b.get(submitted.header.Get("X-Inertia-Location"))
+		if landed.url.Path == consentPath {
+			landed = b.post("/oauth/consent", url.Values{"request": {requestOf(t, landed.url)}})
+		}
+	default:
+		t.Fatalf("create-group form got %d: %s", submitted.status, submitted.body)
+	}
+	if landed.url.Path == createGroupPath {
+		// The errors are flashed, so they are on this page load only.
+		run.sentBack = pageOf(t, landed).errors(t)
+	}
+	run.status = landed.status
+	run.body = landed.body
 	run.server = oauthServer
 	return *run
 }
@@ -303,15 +271,7 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.False(t, run.signedIn)
 		require.Empty(t, run.token)
 		require.Empty(t, creator.created)
-		require.NotNil(t, run.sentBack)
-		require.Equal(t, errHandleTaken, run.sentBack.Error)
-		// What they entered is still there to fix.
-		require.Equal(t, map[string]string{
-			"displayName": "Gardeners",
-			"handle":      "gardeners",
-			"description": "We grow things",
-			"creator":     "alice.example.com",
-		}, run.sentBack.Form)
+		require.Equal(t, map[string]string{"handle": errHandleTaken}, run.sentBack)
 	})
 
 	t.Run("sends a handle taken during sign-in back to the form", func(t *testing.T) {
@@ -321,9 +281,7 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.True(t, run.signedIn)
 		require.Empty(t, run.token)
 		require.Empty(t, creator.created)
-		require.NotNil(t, run.sentBack)
-		require.Equal(t, errHandleTaken, run.sentBack.Error)
-		require.Equal(t, "gardeners", run.sentBack.Form["handle"])
+		require.Equal(t, map[string]string{"handle": errHandleTaken}, run.sentBack)
 	})
 
 	t.Run("sends an invalid handle back to the form", func(t *testing.T) {
@@ -333,8 +291,7 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.False(t, run.signedIn)
 		require.Empty(t, run.token)
 		require.Empty(t, creator.created)
-		require.NotNil(t, run.sentBack)
-		require.Equal(t, "handle", run.sentBack.Error.Field)
+		require.Equal(t, map[string]string{"handle": errHandleInvalid}, run.sentBack)
 	})
 
 	t.Run("sends an unknown creator back to the form", func(t *testing.T) {
@@ -347,8 +304,9 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		run := runCreateGroup(t, creator, "", bad)
 		require.False(t, run.signedIn)
 		require.Empty(t, creator.created)
-		require.NotNil(t, run.sentBack)
-		require.Equal(t, "creator", run.sentBack.Error.Field)
+		require.Equal(t, map[string]string{
+			"creator": "We couldn't find that account. Check your handle and try again.",
+		}, run.sentBack)
 	})
 
 	t.Run("prefills the creator the client hinted, by handle", func(t *testing.T) {
@@ -368,7 +326,7 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		}
 		run := runCreateGroup(t, creator, testCreator.String(), other)
 		require.Equal(t, http.StatusOK, run.status, run.body)
-		require.Nil(t, run.sentBack)
+		require.Empty(t, run.sentBack)
 		require.Len(t, creator.created, 1)
 		require.Equal(t, testCreator, creator.created[0].Creator)
 	})

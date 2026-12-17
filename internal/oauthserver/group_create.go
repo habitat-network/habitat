@@ -2,21 +2,20 @@ package oauthserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/gorilla/sessions"
 	"github.com/ory/fosite"
+	"go.laravel.com/inertia"
+	"go.laravel.com/validation"
+	"go.laravel.com/web"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
-	"github.com/habitat-network/habitat/internal/httpx"
 )
 
 // GroupCreator creates Atmosphere Groups, for prompt=create.
@@ -37,64 +36,11 @@ type pendingGroup struct {
 	Description string `json:"d,omitempty"`
 }
 
-// createGroupForm is what the create-group page last submitted and, when
-// pear sent the page back instead of on to sign in, why. The page shows it
-// so the person can fix the form and try again rather than land on an
-// error.
-type createGroupForm struct {
-	Group   pendingGroup `json:"g"`
-	Creator string       `json:"c,omitempty"`
-	Error   *formError   `json:"e,omitempty"`
-}
-
-// formError is a problem with one field of a form, worded for the person
-// filling it in.
-type formError struct {
-	// Field is the form field's name, or empty for the form as a whole.
-	Field   string `json:"field,omitempty"`
-	Message string `json:"message"`
-}
-
-var (
-	errHandleTaken = &formError{
-		Field: "handle", Message: "That handle is taken. Try another one.",
-	}
-	errHandleInvalid = &formError{
-		Field:   "handle",
-		Message: "Use letters, digits and dashes only, starting with a letter or digit.",
-	}
+// The create-group page shows these field errors as they are.
+const (
+	errHandleTaken   = "That handle is taken. Try another one."
+	errHandleInvalid = "Use letters, digits and dashes only, starting with a letter or digit."
 )
-
-func loadCreateGroupForm(session *sessions.Session) (createGroupForm, bool) {
-	raw, ok := session.Values[createGroupFormCookie].(string)
-	if !ok {
-		return createGroupForm{}, false
-	}
-	var form createGroupForm
-	if err := json.Unmarshal([]byte(raw), &form); err != nil {
-		return createGroupForm{}, false
-	}
-	return form, true
-}
-
-// sendBackToCreateGroup returns the person to the create-group page with
-// form, whose Error says what to fix.
-func sendBackToCreateGroup(
-	w http.ResponseWriter, r *http.Request, session *sessions.Session, form createGroupForm,
-) {
-	ctx := r.Context()
-	b, err := json.Marshal(form)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, err)
-		return
-	}
-	session.Values[createGroupFormCookie] = string(b)
-	if err := session.Save(r, w); err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-		return
-	}
-	http.Redirect(w, r, createGroupPath, http.StatusSeeOther)
-}
 
 // asksToCreate reports whether the client asked to create a group: the
 // account the session is for doesn't exist yet.
@@ -107,142 +53,74 @@ func asksToCreate(requester fosite.AuthorizeRequester) bool {
 	return false
 }
 
-// HandleCreateGroup backs the create-group page that prompt=create sends the
-// user to. GET describes the client asking. POST takes the creator's handle
-// and the new group's handle and name, and sends the creator to sign in;
-// the callback then creates the group with them as its admin (see
-// completeGroupCreate) and the client gets a session for the group, made
-// through the creator.
-func (o *OAuthServer) HandleCreateGroup(w http.ResponseWriter, r *http.Request) {
+// createGroup takes the create-group page's form, which prompt=create sends
+// the user to: the creator's handle and the new group's handle and name. It
+// sends the creator to sign in; the callback then creates the group with them
+// as its admin (see completeGroupCreate) and the client gets a session for
+// the group, made through the creator.
+func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
-	if o.groupCreator == nil {
-		http.NotFound(w, r)
-		return
+	browser := r.Session().ID()
+	requestKey, requester, stop := o.pageRequest(r)
+	if stop != nil {
+		return stop
 	}
-	session, err := o.sessionStore.Get(r, sessionName)
-	if err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "failed to get cookie", err)
-		return
+	if !asksToCreate(requester) {
+		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
-	requestKey, _ := session.Values[requestKeyCookie].(string)
-	requester, err := o.storage.GetPARSession(ctx, requestKey)
-	if err != nil || !asksToCreate(requester) {
-		httpx.WriteInvalidRequest(ctx, w, "unknown or expired authorization request", nil)
-		return
+	group := pendingGroup{
+		Handle:      strings.ToLower(strings.TrimSpace(r.FormValue("handle"))),
+		DisplayName: strings.TrimSpace(r.FormValue("displayName")),
+		Description: strings.TrimSpace(r.FormValue("description")),
 	}
-	if r.Method == http.MethodGet {
-		c, _ := requester.GetClient().(clientDisplay)
-		hint := loadSignInHint(session)
-		out := map[string]any{
-			"clientName":   c.displayName(),
-			"clientUri":    c.displayURI(),
-			"logoUri":      c.logoURI(),
-			"creator":      hint.Display,
-			"creatorFixed": hint.Fixed,
-		}
-		if form, ok := loadCreateGroupForm(session); ok {
-			out["form"] = map[string]string{
-				"displayName": form.Group.DisplayName,
-				"handle":      form.Group.Handle,
-				"description": form.Group.Description,
-				"creator":     form.Creator,
-			}
-			if form.Error != nil {
-				out["error"] = form.Error
-			}
-		}
-		httpx.WriteJSON(ctx, w, http.StatusOK, out)
-		return
+	hint := o.flows.hint(ctx, requestKey, browser)
+	if !validGroupHandle(group.Handle) {
+		return web.Invalid("handle", errHandleInvalid)
 	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, POST")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	form := createGroupForm{
-		Group: pendingGroup{
-			Handle:      strings.ToLower(strings.TrimSpace(r.FormValue("handle"))),
-			DisplayName: strings.TrimSpace(r.FormValue("displayName")),
-			Description: strings.TrimSpace(r.FormValue("description")),
-		},
-		Creator: strings.TrimSpace(r.FormValue("creator")),
-	}
-	hint := loadSignInHint(session)
-	if hint.Fixed {
-		// The client named who is creating the group: that's who signs in.
-		form.Creator = hint.Display
-	}
-	if !validGroupHandle(form.Group.Handle) {
-		form.Error = errHandleInvalid
-		sendBackToCreateGroup(w, r, session, form)
-		return
-	}
-	if form.Group.DisplayName == "" {
-		form.Error = &formError{Field: "displayName", Message: "The group needs a name."}
-		sendBackToCreateGroup(w, r, session, form)
-		return
+	if group.DisplayName == "" {
+		return web.Invalid("displayName", "The group needs a name.")
 	}
 	// Check the handle now so a taken one is caught before the creator goes
 	// off to sign in. Nothing is held: the group is only made once they have
 	// signed in, and a handle taken in between sends them back here too.
-	available, err := o.groupCreator.GroupHandleAvailable(ctx, form.Group.Handle)
+	available, err := o.groupCreator.GroupHandleAvailable(ctx, group.Handle)
 	switch {
 	case errors.Is(err, identity.ErrInvalidHandle):
-		form.Error = errHandleInvalid
-		sendBackToCreateGroup(w, r, session, form)
-		return
+		return web.Invalid("handle", errHandleInvalid)
 	case err != nil:
-		httpx.WriteServerError(ctx, w, err)
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to check handle: %w", err)
 	case !available:
-		form.Error = errHandleTaken
-		sendBackToCreateGroup(w, r, session, form)
-		return
+		return web.Invalid("handle", errHandleTaken)
 	}
+	// The client named who is creating the group: that's who signs in.
 	creator := hint.DID
 	if !hint.Fixed {
-		creator, err = o.resolveLoginHint(ctx, form.Creator)
+		creator, err = o.resolveLoginHint(ctx, strings.TrimSpace(r.FormValue("creator")))
 		if err != nil || creator == "" {
-			form.Error = &formError{
-				Field:   "creator",
-				Message: "We couldn't find that account. Check your handle and try again.",
-			}
-			sendBackToCreateGroup(w, r, session, form)
-			return
+			return web.Invalid(
+				"creator", "We couldn't find that account. Check your handle and try again.",
+			)
 		}
 	}
 	// Until the group exists the request is the creator's, which also binds
 	// the creator's sign-in to it.
 	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, creator); err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
 	}
 	redirectURL, state, providerStateKey, err := o.loginRouter.Authorize(ctx, creator)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to begin login: %w", err))
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
 	}
-	if err := saveLoginHop(session, state, loginHop{
+	if err := o.flows.saveHop(ctx, state, browser, loginHop{
 		RequestKey:       requestKey,
 		Subject:          creator,
 		GroupAuthorizer:  creator,
 		ProviderStateKey: providerStateKey,
-		Create:           &form.Group,
+		Create:           &group,
 	}); err != nil {
-		httpx.WriteServerError(ctx, w, err)
-		return
+		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
-	// Keep what was entered, for if the creator comes back to the form, but
-	// not the error it no longer has.
-	form.Error = nil
-	if b, err := json.Marshal(form); err == nil {
-		session.Values[createGroupFormCookie] = string(b)
-	}
-	if err := session.Save(r, w); err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to save cookie: %w", err))
-		return
-	}
-	http.Redirect(w, r, redirectURL, http.StatusSeeOther)
+	return inertia.Location(redirectURL)
 }
 
 // signInHint is who a sign-in page prefills as the person signing in: the
@@ -258,27 +136,6 @@ type signInHint struct {
 	// them change it, and pear signs in that account whatever the form says.
 	// A hint pear only remembered from an earlier sign-in can be changed.
 	Fixed bool `json:"f,omitempty"`
-}
-
-func loadSignInHint(session *sessions.Session) signInHint {
-	var hint signInHint
-	if raw, ok := session.Values[signInHintCookie].(string); ok {
-		_ = json.Unmarshal([]byte(raw), &hint)
-	}
-	return hint
-}
-
-func saveSignInHint(session *sessions.Session, hint signInHint) error {
-	if hint == (signInHint{}) {
-		delete(session.Values, signInHintCookie)
-		return nil
-	}
-	b, err := json.Marshal(hint)
-	if err != nil {
-		return err
-	}
-	session.Values[signInHintCookie] = string(b)
-	return nil
 }
 
 // signInHintFor works out the signInHint for requester. group is the group
@@ -340,23 +197,18 @@ func validGroupHandle(handle string) bool {
 // completeGroupCreate finishes the creator's sign-in for a prompt=create
 // login, creates the group with them as its admin, and points the
 // authorization request at the new group. It returns the updated request,
-// or false once it has written a response: an error, or, when the handle
+// or nil and the response to send instead: an error, or, when the handle
 // was taken while the creator was signing in, the create-group page again.
 func (o *OAuthServer) completeGroupCreate(
-	ctx context.Context,
-	w http.ResponseWriter,
-	r *http.Request,
-	cookie *sessions.Session,
-	hop loginHop,
-) (fosite.AuthorizeRequester, bool) {
+	r *web.Request, hop loginHop,
+) (fosite.AuthorizeRequester, *web.Response) {
+	ctx := r.Context()
 	creator := hop.GroupAuthorizer
 	err := o.loginRouter.Exchange(ctx, creator, r.URL.Query(), hop.ProviderStateKey)
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, "complete_login")
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to complete login: %w", err))
-		return nil, false
+		return nil, web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
 	}
-	o.loginHint.set(ctx, w, o.directory, creator)
 	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  hop.Create.Handle,
 		Creator: creator,
@@ -365,35 +217,33 @@ func (o *OAuthServer) completeGroupCreate(
 			Description: hop.Create.Description,
 		},
 	})
-	sendBack := func(e *formError) {
-		form, _ := loadCreateGroupForm(cookie)
-		form.Group = *hop.Create
-		form.Error = e
-		sendBackToCreateGroup(w, r, cookie, form)
+	// sendBack returns the creator to the create-group page with what to
+	// fix. web.Invalid would go back to the previous page, which for a
+	// callback is the PDS, so the errors are flashed here instead. The
+	// creator has signed in, so they are remembered either way.
+	sendBack := func(field, message string) *web.Response {
+		r.Session().FlashErrors("", validation.Errors{{Field: field, Messages: []string{message}}})
+		return seeOther(pagePath(createGroupPath, hop.RequestKey)).
+			WithCookie(o.loginHint.set(ctx, o.directory, creator))
 	}
 	switch {
 	case errors.Is(err, hive.ErrNotCreated):
-		sendBack(errHandleTaken)
-		return nil, false
+		return nil, sendBack("handle", errHandleTaken)
 	case errors.Is(err, identity.ErrInvalidHandle):
-		sendBack(errHandleInvalid)
-		return nil, false
+		return nil, sendBack("handle", errHandleInvalid)
 	case errors.Is(err, atgrp.ErrInvalidRecord):
-		sendBack(&formError{Message: "pear couldn't create the group: " + err.Error()})
-		return nil, false
+		// Not about one field, so under "form", which the page shows for
+		// the form as a whole.
+		return nil, sendBack("form", "pear couldn't create the group: "+err.Error())
 	case err != nil:
-		httpx.WriteServerError(ctx, w, fmt.Errorf("create group: %w", err))
-		return nil, false
+		return nil, web.Abortf(http.StatusInternalServerError, "create group: %w", err)
 	}
-	delete(cookie.Values, createGroupFormCookie)
 	if err := o.storage.UpdatePARSessionSubject(ctx, hop.RequestKey, group); err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to update PAR subject: %w", err))
-		return nil, false
+		return nil, web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
 	}
 	requester, err := o.storage.GetPARSession(ctx, hop.RequestKey)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to get request: %w", err))
-		return nil, false
+		return nil, web.Abortf(http.StatusInternalServerError, "failed to get request: %w", err)
 	}
-	return requester, true
+	return requester, nil
 }

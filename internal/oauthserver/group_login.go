@@ -2,13 +2,12 @@ package oauthserver
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"go.laravel.com/web"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
-	"github.com/habitat-network/habitat/internal/httpx"
 )
 
 // Groups is how the OAuth server treats Atmosphere Groups: a group signs in
@@ -44,32 +43,29 @@ func (o *OAuthServer) isGroupAccount(ctx context.Context, did syntax.DID) (bool,
 
 // grantableScopes returns the scopes a session for subject may carry. A group
 // session is limited to what its authorizer's roles hold, and is refused if
-// nothing requested remains. Every other session gets what it requested.
+// nothing requested remains. Every other session gets what it requested. A
+// non-nil response means stop.
 func (o *OAuthServer) grantableScopes(
 	ctx context.Context,
-	w http.ResponseWriter,
 	subject, authorizer syntax.DID,
 	requested []string,
-) ([]string, bool) {
+) ([]string, *web.Response) {
 	if o.groups == nil || authorizer == "" || len(requested) == 0 {
-		return requested, true
+		return requested, nil
 	}
 	isGroup, err := o.groups.IsGroup(ctx, subject)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group: %w", err))
-		return nil, false
+		return nil, web.Abortf(http.StatusInternalServerError, "failed to check group: %w", err)
 	}
 	if !isGroup {
-		return requested, true
+		return requested, nil
 	}
 	granted, err := o.groups.AuthorizeGroupScopes(ctx, subject, authorizer, requested)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("failed to narrow scopes: %w", err))
-		return nil, false
+		return nil, web.Abortf(http.StatusInternalServerError, "failed to narrow scopes: %w", err)
 	}
 	if len(granted) == 0 {
-		httpx.WriteUnauthorized(ctx, w, "your roles grant none of the requested access", nil)
-		return nil, false
+		return nil, web.Abortf(http.StatusUnauthorized, "your roles grant none of the requested access")
 	}
-	return granted, true
+	return granted, nil
 }

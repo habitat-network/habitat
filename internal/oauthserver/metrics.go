@@ -9,11 +9,11 @@ import (
 )
 
 type metrics struct {
-	// HandleAuthorize
+	// authorize
 	authorizeErrCtr     metric.Int64Counter
 	authorizeSuccessCtr metric.Int64Counter
 
-	// HandleCallback
+	// callback
 	callbackErrCtr     metric.Int64Counter
 	callbackSuccessCtr metric.Int64Counter
 

@@ -3,7 +3,6 @@ package oauthserver
 import (
 	"context"
 	"net/http"
-	"net/url"
 
 	"github.com/ory/fosite"
 	"go.laravel.com/inertia"
@@ -98,10 +97,4 @@ func leave(r *web.Request, loc string, res *web.Response) *web.Response {
 		return inertia.Location(loc)
 	}
 	return res
-}
-
-// pagePath is the URL of the sign-in page at path for the request requestKey
-// names, such as /ui/login/consent?request=<key>.
-func pagePath(path, requestKey string) string {
-	return path + "?" + url.Values{"request": {requestKey}}.Encode()
 }
