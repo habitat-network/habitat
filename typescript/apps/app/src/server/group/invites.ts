@@ -53,6 +53,10 @@ interface InboxInvite {
 
 // listInboxRecords lists the invites in the member's inbox: the writers from
 // the PDS, then each group's current invite records from its host.
+//
+// A group whose records can't be read is skipped, so it doesn't hide the
+// other groups' invites: a group stays a writer in the inbox after it is
+// deleted, and its DID then no longer resolves.
 const listInboxRecords = Effect.fn("listInboxRecords")(function* (
   did: DidString,
   space: SpaceRefString,
@@ -77,6 +81,12 @@ const listInboxRecords = Effect.fn("listInboxRecords")(function* (
               rkey: r.rkey,
               value: r.value as Record<string, unknown>,
             })),
+          ),
+          Effect.catchTag("HabitatError", (e) =>
+            Effect.logWarning("skipping a group's inbox invites", {
+              org,
+              error: e,
+            }).pipe(Effect.as([] as InboxInvite[])),
           ),
         ),
     { concurrency: "unbounded" },
