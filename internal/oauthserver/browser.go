@@ -92,8 +92,7 @@ func (o *OAuthServer) pageRequestOf(
 }
 
 // The forms below are read with Bind, which takes Laravel's parsed input:
-// Inertia's useForm posts JSON, and the native consent form posts
-// form-encoded fields, which net/http's FormValue alone would see.
+// Inertia's useForm posts JSON, which net/http's FormValue can't see.
 
 // requestForm is a form that only names its request.
 type requestForm struct {
@@ -153,7 +152,6 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	described, spaceTypes := scope.Describe(scopes)
 	return inertia.Render("login/consent", inertia.Props{
 		"request":    requestKey,
-		"csrfToken":  r.Session().Token(),
 		"scopes":     scopes,
 		"described":  described,
 		"spaceTypes": spaceTypes,

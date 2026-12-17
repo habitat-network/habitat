@@ -1,30 +1,25 @@
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useForm } from "@inertiajs/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mockInertia } from "@/test/inertia";
 import ConsentPage from "./consent";
 
 vi.mock("@inertiajs/react", () => ({
   Head: () => null,
+  useForm: vi.fn(),
+  usePage: vi.fn(),
 }));
 
 afterEach(() => {
   cleanup();
 });
 
-// hiddenValue returns the value of the form's hidden input called name.
-function hiddenValue(container: HTMLElement, name: string) {
-  const input = container.querySelector<HTMLInputElement>(
-    `input[type=hidden][name="${name}"]`,
-  );
-  expect(input, `hidden input ${name}`).toBeTruthy();
-  return input?.value;
-}
-
 describe("login/consent", () => {
-  it("posts the request and the session's CSRF token", () => {
-    const { container } = render(
+  it("posts the request when the user authorizes", () => {
+    mockInertia();
+    render(
       <ConsentPage
         request="req-1"
-        csrfToken="tok-1"
         scopes={["atproto"]}
         clientId="https://app.example/client-metadata.json"
         clientName="Example"
@@ -35,9 +30,12 @@ describe("login/consent", () => {
       />,
     );
 
-    const form = container.querySelector("form");
-    expect(form?.getAttribute("action")).toBe("/oauth/consent");
-    expect(hiddenValue(container, "_token")).toBe("tok-1");
-    expect(hiddenValue(container, "request")).toBe("req-1");
+    fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+
+    expect(vi.mocked(useForm)).toHaveBeenCalledWith({ request: "req-1" });
+    const form = vi.mocked(useForm).mock.results[0]?.value as {
+      post: ReturnType<typeof vi.fn>;
+    };
+    expect(form.post).toHaveBeenCalledWith("/oauth/consent");
   });
 });

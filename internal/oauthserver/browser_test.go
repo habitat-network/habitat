@@ -462,7 +462,6 @@ func TestConsentPageProps(t *testing.T) {
 	page := b.visit(consent.url.String())
 	require.Equal(t, "login/consent", page.Component)
 	require.Equal(t, requestOf(t, consent.url), page.str(t, "request"))
-	require.NotEmpty(t, page.str(t, "csrfToken"))
 	var scopes []string
 	page.prop(t, "scopes", &scopes)
 	require.Equal(t, []string{"atproto"}, scopes)
@@ -574,6 +573,25 @@ func TestBrowserCSRFExceptsOnlyAuthorize(t *testing.T) {
 }
 
 func TestInertiaFormsAcceptJSON(t *testing.T) {
+	t.Run("consent", func(t *testing.T) {
+		f := newBrowserFixture(t)
+		b := newTestBrowser(t, f.srv)
+		consent := b.get(f.par(t, f.newFlow("client-state")))
+		require.Equal(t, consentPath, consent.url.Path, consent.body)
+
+		// Approving leaves for the app as a full page visit, which an XHR
+		// can't make by following a redirect across origins.
+		res := b.inertiaPostJSON("/oauth/consent", map[string]string{
+			"request": requestOf(t, consent.url),
+		})
+		require.Equal(t, http.StatusConflict, res.status, res.body)
+		loc, err := url.Parse(res.header.Get("X-Inertia-Location"))
+		require.NoError(t, err)
+		require.Equal(t, f.app.redirectURI(), loc.Scheme+"://"+loc.Host+loc.Path)
+		require.NotEmpty(t, loc.Query().Get("code"))
+		require.Empty(t, f.app.callbacks, "the browser, not the XHR, visits the app")
+	})
+
 	t.Run("opensocial", func(t *testing.T) {
 		pds := login_testutil.NewPassthroughProvider(t)
 		groups, _, orgDID := newTestGroup(t, "did:web:example.did.com")

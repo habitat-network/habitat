@@ -1,4 +1,4 @@
-import { Head } from "@inertiajs/react";
+import { Head, useForm } from "@inertiajs/react";
 import {
   Badge,
   Button,
@@ -19,12 +19,10 @@ import {
   type SpaceTypes,
 } from "@/components/scopes";
 import { ChevronDown, ShieldAlert, UserRound } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type FormEvent, useMemo, useState } from "react";
 
 type Props = {
   request: string;
-  // The session's CSRF token, which the native form posts as _token.
-  csrfToken: string;
   scopes: string[];
   // described and spaceTypes resolve the scopes for display; see
   // scope.Describe.
@@ -50,7 +48,6 @@ function hostname(uri: string): string | undefined {
 
 export default function ConsentPage({
   request,
-  csrfToken,
   scopes,
   described,
   spaceTypes,
@@ -72,6 +69,12 @@ export default function ConsentPage({
   const idHost = hostname(clientId);
   const uriHost = clientUri ? hostname(clientUri) : undefined;
   const identityMismatch = Boolean(idHost && uriHost && idHost !== uriHost);
+
+  const form = useForm({ request });
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    form.post("/oauth/consent");
+  };
 
   return (
     <div className="flex w-full max-w-md flex-col gap-4">
@@ -182,14 +185,13 @@ export default function ConsentPage({
         </CardContent>
       </Card>
 
-      {/* A native form, not an Inertia visit: fosite answers the POST with
-          a redirect to the app (or an error page), which an XHR can't
-          follow. */}
-      <form method="POST" action="/oauth/consent">
-        <input type="hidden" name="_token" value={csrfToken} />
-        <input type="hidden" name="request" value={request} />
-        <fieldset className="flex flex-col gap-4">
-          <Button type="submit">Authorize</Button>
+      {/* pear answers with inertia.Location, so the browser leaves for the
+          app as a full page visit. */}
+      <form onSubmit={onSubmit}>
+        <fieldset disabled={form.processing} className="flex flex-col gap-4">
+          <Button type="submit">
+            {form.processing ? "Authorizing..." : "Authorize"}
+          </Button>
         </fieldset>
       </form>
     </div>
