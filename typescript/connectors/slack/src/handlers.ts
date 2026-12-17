@@ -19,7 +19,9 @@
 // channel's are its conversations.members. Both are staged by Slack user id
 // (GroupState.stageReaders) and turned into member DIDs through the group's
 // identity mapping, which is published in an identity space every member
-// reads. See docs/superpowers/specs/2026-12-15-external-connectors-design.md,
+// reads. The mapping is the admin's links plus email matches: a Slack user
+// whose profile email a member verified (pear's network.habitat.member.email
+// records in the org's metadata space) is linked to that member. See docs/superpowers/specs/2026-12-15-external-connectors-design.md,
 // "Identities, staged readers and record shape".
 //
 // Archived channels stay mirrored: the space and its records remain, and
@@ -53,6 +55,10 @@ export const IDENTITY_COLLECTION = "network.habitat.connector.slack.identity";
 /** The identity space's key: one per group. */
 export const IDENTITIES_SKEY = "self";
 
+/** The org's metadata space, where pear records each member's verified email. */
+export const METADATA_SPACE_TYPE = "network.habitat.metadata";
+export const MEMBER_EMAIL_COLLECTION = "network.habitat.member.email";
+
 const MEMBERS_SPACE_TYPE = "org.atgrp.members";
 const MEMBERSHIP_COLLECTION = "org.atgrp.membership";
 
@@ -68,7 +74,8 @@ export type AccessBody =
   | { t: "channel.access"; channel: string }
   | { t: "channel.apply"; channel: string }
   | { t: "identities.set"; map: Record<string, Did> }
-  | { t: "identities.access" };
+  | { t: "identities.access" }
+  | { t: "identities.match" };
 
 export type SlackBody = ContentBody | AccessBody;
 
@@ -89,6 +96,8 @@ export const identitiesSpace = (group: Did) =>
   spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
 const membersSpace = (group: Did) =>
   spaceUri(group, MEMBERS_SPACE_TYPE, "self");
+const metadataSpace = (group: Did) =>
+  spaceUri(group, METADATA_SPACE_TYPE, "self");
 
 /** Whether the connector mirrors this channel: a channel (not a DM) its bot is in. */
 export function mirrored(ch: SlackChannel): boolean {
@@ -153,6 +162,8 @@ export function eventToWork(payload: unknown): Work[] {
   const p = payload as EventEnvelope | null;
   if (p?.type !== "event_callback" || !p.event) return [];
   const e = p.event;
+  // A new Slack user: link them if a member verified their email.
+  if (e.type === "team_join") return identitiesMatch();
   const channel = channelId(e.channel);
   if (!channel) return [];
   switch (e.type) {
@@ -198,8 +209,8 @@ export function eventToWork(payload: unknown): Work[] {
     default:
       // channel_archive / group_archive: the space and its readers stay.
       // channel_rename / group_rename: nothing mirrored holds the name.
-      // user_change / team_join: mappings come from the app (suggestIdentities
-      // and identitiesSet); a public channel is staged for every Slack user,
+      // user_change: an email change is picked up by the next sync's
+      // identities.match. A public channel is staged for every Slack user,
       // so a newly mapped user reads it once identities.set applies.
       return [];
   }
@@ -210,8 +221,19 @@ export function crawlStart(): Work[] {
   return [
     { lane: "content", body: { t: "crawl.channels" } },
     { lane: "access", body: { t: "crawl.access" } },
+    { lane: "access", body: { t: "identities.match" } },
     { lane: "access", body: { t: "identities.access" } },
   ];
+}
+
+/**
+ * Links Slack users to members by email: each Slack user whose profile email
+ * matches exactly one member's verified email (the org's metadata space) is
+ * mapped to that member, unless the mapping already has the Slack user. A
+ * link the admin made is never replaced.
+ */
+export function identitiesMatch(): Work[] {
+  return [{ lane: "access", body: { t: "identities.match" } }];
 }
 
 /**
@@ -301,6 +323,13 @@ function identityRecord(sourceId: string, did: Did): RecordPut {
     rkey: sourceId,
     value: { $type: IDENTITY_COLLECTION, sourceId, did },
   };
+}
+
+/** A member email record's email, if it has one. */
+function emailOf(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const email = (value as { email?: unknown }).email;
+  return typeof email === "string" ? email : undefined;
 }
 
 async function sourceFor(ctx: GroupContext): Promise<SlackClient> {
@@ -568,6 +597,43 @@ export function createSlackConnector(): Connector<SlackBody> {
     await ctx.enqueue("content", { t: "identities.publish" });
   }
 
+  /** Members' verified emails; none while pear has not made the metadata space. */
+  async function memberEmails(
+    ctx: GroupContext,
+  ): Promise<{ did: Did; email?: string }[]> {
+    try {
+      const records = await ctx.pear.listRecords(
+        metadataSpace(ctx.group),
+        MEMBER_EMAIL_COLLECTION,
+      );
+      return records.map((r) => ({
+        did: r.rkey as Did,
+        email: emailOf(r.value),
+      }));
+    } catch (err) {
+      if (err instanceof PearError && err.error === "SpaceNotFound") return [];
+      throw err;
+    }
+  }
+
+  async function identitiesMatchHandler(
+    ctx: GroupContext<"access">,
+  ): Promise<void> {
+    const members = await memberEmails(ctx);
+    if (!members.length) return;
+    const source = await sourceFor(ctx);
+    const suggested = suggestIdentities(await source.allUsers(), members);
+    const current = await ctx.state.identities();
+    const added = Object.keys(suggested).filter(
+      (id) => !Object.hasOwn(current, id),
+    );
+    if (!added.length) return;
+    await identitiesSetHandler(ctx, {
+      t: "identities.set",
+      map: { ...suggested, ...current },
+    });
+  }
+
   /** Every member of the group reads the identity space. */
   async function identitiesAccess(ctx: GroupContext<"access">): Promise<void> {
     const gen = await ctx.state.nextGeneration(IDENTITIES_ACCESS_KEY);
@@ -613,6 +679,8 @@ export function createSlackConnector(): Connector<SlackBody> {
           return identitiesSetHandler(ctx, body);
         case "identities.access":
           return identitiesAccess(ctx);
+        case "identities.match":
+          return identitiesMatchHandler(ctx);
         default:
           throw new Error(
             `slack connector: no access handler for ${JSON.stringify(body)}`,

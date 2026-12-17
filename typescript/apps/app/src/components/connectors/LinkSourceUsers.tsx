@@ -17,8 +17,9 @@ export interface SourceUser {
   email: string;
 }
 
-// LinkSourceUsers maps a source's users to members by hand: pear tells the
-// app no member's email, so matching by email can't be offered yet.
+// LinkSourceUsers maps a source's users to members by hand. A connector that
+// matches by email (Slack) links users whose email a member verified on its
+// own sync; those links show here and can be changed like any other.
 export function LinkSourceUsers({
   org,
   users,

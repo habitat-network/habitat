@@ -15,7 +15,10 @@ import {
   identitiesSet,
   identitiesSpace,
   IDENTITY_COLLECTION,
+  identitiesMatch,
+  MEMBER_EMAIL_COLLECTION,
   MESSAGE_COLLECTION,
+  METADATA_SPACE_TYPE,
   slackConnector,
   SPACE_TYPE,
   suggestIdentities,
@@ -423,7 +426,6 @@ describe("eventToWork", () => {
       [],
     ],
     ["user_change", cb({ type: "user_change", user: { id: "U1" } }), []],
-    ["team_join", cb({ type: "team_join", user: { id: "U9" } }), []],
     [
       "url_verification",
       { type: "url_verification", challenge: "abc", token: "t" },
@@ -436,16 +438,22 @@ describe("eventToWork", () => {
     ],
     ["message without ts", cb({ type: "message", channel: "C1" }), []],
     ["no event", { type: "event_callback" }, []],
+    [
+      "team_join",
+      cb({ type: "team_join", user: { id: "U9" } }),
+      [{ lane: "access", body: { t: "identities.match" } }],
+    ],
     ["not an object", "nope", []],
     ["null", null, []],
   ])("%s", (_name, payload, want) => {
     expect(eventToWork(payload)).toEqual(want);
   });
 
-  it("crawlStart is a content crawl, an access crawl and the identity space's readers", () => {
+  it("crawlStart is a content crawl, an access crawl, email matching and the identity space's readers", () => {
     expect(crawlStart()).toEqual([
       { lane: "content", body: { t: "crawl.channels" } },
       { lane: "access", body: { t: "crawl.access" } },
+      { lane: "access", body: { t: "identities.match" } },
       { lane: "access", body: { t: "identities.access" } },
     ]);
   });
@@ -765,6 +773,63 @@ describe("identities", () => {
     ]);
     expect(h.violations).toEqual([]);
     expect(h.deadLetters).toEqual([]);
+  });
+
+  /** The org's metadata space, as pear keeps it: one verified email per member DID. */
+  async function seedEmails(
+    h: Harness<SlackBody>,
+    emails: Record<Did, string>,
+  ) {
+    const meta = await h.pear.createClosedSpace(METADATA_SPACE_TYPE, "self");
+    await h.pear.putRecords(
+      meta,
+      Object.entries(emails).map(([did, email]) => ({
+        collection: MEMBER_EMAIL_COLLECTION,
+        rkey: did,
+        value: {
+          $type: MEMBER_EMAIL_COLLECTION,
+          email,
+          createdAt: "2026-12-17T00:00:00Z",
+        },
+      })),
+    );
+  }
+
+  it("a sync links Slack users to members by their verified email", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    await seedEmails(h, { [CAROL]: "Carol@Example.com" });
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.state.identities()).toEqual({ ...identities(), U3: CAROL });
+    expect(h.pear.readers(space(ws.ch.secret!))).toEqual([ALICE, CAROL]);
+    expect(
+      [
+        ...h.pear.records(identitiesSpace(GROUP), IDENTITY_COLLECTION).keys(),
+      ].sort(),
+    ).toEqual(["U1", "U2", "U3", "U4"]);
+    expectMirror(h, ws.slack);
+  });
+
+  it("a link the admin made wins over an email match", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    // Erin verified alice's Slack email, but the admin linked U1 to alice.
+    await seedEmails(h, { [ERIN]: "alice@example.com" });
+    enqueueAll(h, identitiesMatch());
+    await h.drain();
+    expect(h.state.identities()).toEqual(identities());
+    expect(h.violations).toEqual([]);
+    expect(h.deadLetters).toEqual([]);
+  });
+
+  it("without a metadata space nothing is matched", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.state.identities()).toEqual(identities());
+    expectMirror(h, ws.slack);
   });
 
   it("suggestIdentities over users.list feeds identitiesSet", async () => {
