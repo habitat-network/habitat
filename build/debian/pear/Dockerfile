@@ -1,5 +1,6 @@
 #### PEAR-PAGES BUILD STAGE
-#### Builds the pear-pages SPA that pear embeds and serves under /ui/.
+#### Builds the pear-pages Inertia client. pear serves it from disk under /ui/
+#### (--ui_public_dir, default /app/public) and reads its Vite manifest.
 
 FROM node:22-slim AS pear-pages-build
 WORKDIR /app
@@ -14,7 +15,7 @@ RUN pnpm install --frozen-lockfile
 # Build typescript/internal (pear-pages depends on it), then pear-pages itself.
 # --outDir mirrors what moon passes during local builds.
 RUN pnpm --filter internal build
-RUN pnpm --filter pear-pages exec vite build --outDir /app/internal/webui/dist
+RUN pnpm --filter pear-pages exec vite build --outDir /app/public/ui
 
 #### BUILD STAGE
 #### Builds the Go binaries. Uses Debian-based Go image for CGO support (required by SQLite).
@@ -36,9 +37,6 @@ RUN go mod download
 
 # Copy the entire repository (needed for replace directives)
 COPY . /app/
-
-# Overwrite the empty dist placeholder with the real pear-pages build
-COPY --from=pear-pages-build /app/internal/webui/dist /app/internal/webui/dist
 
 # Build the pear server binary
 WORKDIR /app/cmd/pear
@@ -63,6 +61,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy binaries and entrypoint from build stage
 COPY --from=build /app/bin/pear /app/pear
 COPY --from=build /app/bin/keygen /app/keygen
+# The pear-pages build; WORKDIR is /app so the default --ui_public_dir
+# (/app/public) finds ui/.vite/manifest.json.
+COPY --from=pear-pages-build /app/public/ui /app/public/ui
 COPY build/debian/pear/docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh
 

@@ -10,7 +10,7 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-export const $params = /*#__PURE__*/ l.params({"subject":/*#__PURE__*/ l.string({"format":"did"}),"relation":/*#__PURE__*/ l.enum(["owner","manager","writer","reader"]),"space":/*#__PURE__*/ l.string({"format":"uri"})});
+export const $params = /*#__PURE__*/ l.params({"subject":/*#__PURE__*/ l.string({"format":"did"}),"access":/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(),"space":/*#__PURE__*/ l.string({"format":"uri"})});
 
 export type $Params = l.InferOutput<typeof $params>;
 
@@ -19,7 +19,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"allowed":/*#__PURE__*/ l.bo
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** Check whether a user holds a role on a space, resolving through space-role usersets (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space-role usersets) and built-in role implications (owner implies manager implies writer implies reader). Caller must have the reader role on the space. */
+/** Check whether a user holds an access on a space, directly or through space relations (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space relations). Caller must hold read on the space. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };

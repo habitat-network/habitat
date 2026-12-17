@@ -4,36 +4,43 @@
     "defs": {
         "main": {
             "type": "procedure",
-            "description": "Write a user relation, creating it if it does not already exist. The relation record is owned by the org repo within its governing space. Caller must have the manager role on the space.",
+            "description": "Write a user relation, replacing the subject's earlier one on the space. The relation record is owned by the space authority's repo within its governing space. Caller must hold manage:update on the space, and manage:delete to grant manage:delete.",
             "input": {
                 "encoding": "application/json",
                 "schema": {
                     "type": "object",
                     "required": [
                         "subject",
-                        "relation",
+                        "access",
                         "space"
                     ],
                     "properties": {
                         "subject": {
                             "type": "string",
                             "format": "did",
-                            "description": "DID of the user to grant the role to."
+                            "description": "DID of the user to grant access to."
                         },
-                        "relation": {
-                            "type": "string",
-                            "knownValues": [
-                                "owner",
-                                "manager",
-                                "writer",
-                                "reader"
-                            ],
-                            "description": "Role granted on the space (owner|manager|writer|reader)."
+                        "access": {
+                            "type": "array",
+                            "minLength": 1,
+                            "maxLength": 6,
+                            "items": {
+                                "type": "string",
+                                "knownValues": [
+                                    "read",
+                                    "create",
+                                    "update",
+                                    "delete",
+                                    "manage:update",
+                                    "manage:delete"
+                                ]
+                            },
+                            "description": "The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once."
                         },
                         "space": {
                             "type": "string",
                             "format": "uri",
-                            "description": "URI of the space to grant the role on."
+                            "description": "URI of the space to grant access on."
                         }
                     }
                 }
@@ -60,7 +67,7 @@
                 },
                 {
                     "name": "InvalidRelation",
-                    "description": "The subject, relation, and space combination is not valid."
+                    "description": "The subject, access, and space combination is not valid."
                 }
             ]
         }

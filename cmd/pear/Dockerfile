@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
 
 #### UI BUILD STAGE
-#### Builds the pear-pages static site that the Go binary embeds and serves
-#### under /ui/ (member login + instance admin pages). The output must land in
-#### internal/webui/dist so the //go:embed all:dist in internal/webui picks it up.
+#### Builds the pear-pages Inertia client (browser sign-in pages) and its Vite
+#### manifest. The output lands in /app/public/ui, which the runtime image
+#### carries so pear (--ui_public_dir, default /app/public) serves it from disk
+#### under /ui/ and reads /app/public/ui/.vite/manifest.json. It is not embedded.
 
 FROM node:26-slim AS ui
 WORKDIR /app
@@ -38,7 +39,7 @@ COPY --parents tsconfig.options.json typescript/globals.d.ts \
 
 # pear-pages consumes `internal` (and transitively `api` and `habitat`) from source, so those
 # do not need to be pre-built.
-RUN pnpm --filter pear-pages exec vite build --outDir /app/internal/webui/dist
+RUN pnpm --filter pear-pages exec vite build --outDir /app/public/ui
 
 #### BUILD STAGE
 #### Builds the Go binary.
@@ -59,10 +60,6 @@ RUN go mod download
 
 COPY . /app/
 
-# Overlay the pre-built UI so it is embedded into the binary. The committed dist
-# only contains a .gitkeep, so without this the embedded /ui/ would be empty.
-COPY --from=ui /app/internal/webui/dist /app/internal/webui/dist
-
 # Build the binary
 RUN go build -o /app/bin/pear .
 
@@ -72,6 +69,9 @@ WORKDIR /app
 
 # Copy the binary from build stage
 COPY --from=build /app/bin/pear /app/pear
+
+# The pear-pages build, read from disk at startup (Vite manifest included).
+COPY --from=ui /app/public/ui /app/public/ui
 
 # Run the binary
 CMD ["/app/pear", "serve"]

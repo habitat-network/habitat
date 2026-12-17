@@ -40,9 +40,9 @@ func SetUserRelation(s *services.Services, w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	access, err := roleGrants(input.Relation)
+	access, err := habitat_syntax.ParseAccessList(input.Access)
 	if err != nil {
-		httpx.WriteError(ctx, w, "InvalidRelation", err.Error(), http.StatusBadRequest)
+		httpx.WriteInvalidRequest(ctx, w, "failed to parse access", err)
 		return
 	}
 	isSubjectCurrentlyOwner, err := s.AccessQueries.Check(

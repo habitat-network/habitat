@@ -3,6 +3,7 @@ package services
 import (
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/search"
@@ -33,8 +34,14 @@ type Config struct {
 	// BuiltinApps are the OAuth clients allowed the JWT bearer grant.
 	BuiltinApps []string
 	// UIDevProxy, when set, proxies /ui/ to a dev server instead of serving
-	// the embedded build.
+	// the build from UIPublicDir.
 	UIDevProxy string
+	// UIPublicDir holds the pear-pages production build under ui/, Vite's
+	// manifest included.
+	UIPublicDir string
+	// TrustedProxies are the reverse proxies whose X-Forwarded-* headers the
+	// /ui/ pages and browser OAuth routes believe.
+	TrustedProxies web.Proxies
 	// LoginHintCookieDomain is the domain the login hint cookie is set for.
 	LoginHintCookieDomain string
 

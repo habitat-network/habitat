@@ -16,16 +16,12 @@ const (
 )
 
 var (
-	read     = habitat_syntax.AccessRead
-	create   = habitat_syntax.AccessCreate
-	update   = habitat_syntax.AccessUpdate
-	del      = habitat_syntax.AccessDelete
-	mUpdate  = habitat_syntax.AccessManageUpdate
-	mDelete  = habitat_syntax.AccessManageDelete
-	team     = habitat_syntax.ConstructSpaceURI("did:plc:org", "com.example.team", "eng")
-	writes   = []habitat_syntax.Access{read, create, update, del}
-	managers = append(append([]habitat_syntax.Access{}, writes...), mUpdate)
-	owners   = append(append([]habitat_syntax.Access{}, managers...), mDelete)
+	read   = habitat_syntax.AccessRead
+	create = habitat_syntax.AccessCreate
+	update = habitat_syntax.AccessUpdate
+	del    = habitat_syntax.AccessDelete
+	team   = habitat_syntax.ConstructSpaceURI("did:plc:org", "com.example.team", "eng")
+	writes = []habitat_syntax.Access{read, create, update, del}
 )
 
 func TestParseRelation(t *testing.T) {
@@ -48,40 +44,6 @@ func TestParseRelation(t *testing.T) {
 	}, g)
 }
 
-// Records written before relations took access lists name one role.
-func TestParseRelationLegacyRoles(t *testing.T) {
-	grants := map[string][]habitat_syntax.Access{
-		"reader": {read}, "writer": writes, "manager": managers, "owner": owners,
-	}
-	checks := map[string]habitat_syntax.Access{
-		"reader": read, "writer": create, "manager": mUpdate, "owner": mDelete,
-	}
-	for role, access := range grants {
-		g, ok := relationspace.ParseRelation(habitat_syntax.UserRelationCollection,
-			map[string]any{"subject": string(alice), "relation": role})
-		require.True(t, ok, role)
-		require.Equal(t, spacepolicy.Grant{
-			Subject: spacepolicy.UserSubject{DID: alice}, Access: access,
-		}, g, role)
-
-		for subjectRole, subjectAccess := range checks {
-			g, ok := relationspace.ParseRelation(habitat_syntax.SpaceRelationCollection,
-				map[string]any{
-					"subject": team.String(), "subjectRole": subjectRole, "relation": role,
-				})
-			require.True(t, ok, role)
-			require.Equal(t, spacepolicy.Grant{
-				Subject: spacepolicy.SpaceSubject{Space: team, Access: subjectAccess},
-				Access:  access,
-			}, g, role+" for "+subjectRole)
-		}
-	}
-	_, ok := relationspace.LegacyRoleGrants("admin")
-	require.False(t, ok)
-	_, ok = relationspace.LegacyRoleCheck("admin")
-	require.False(t, ok)
-}
-
 func TestParseRelationMalformed(t *testing.T) {
 	user := habitat_syntax.UserRelationCollection
 	spaceRel := habitat_syntax.SpaceRelationCollection
@@ -95,8 +57,18 @@ func TestParseRelationMalformed(t *testing.T) {
 		{"unknown access", user, map[string]any{"subject": string(alice), "access": []any{"own"}}},
 		{"access not strings", user, map[string]any{"subject": string(alice), "access": []any{1}}},
 		{"empty access", user, map[string]any{"subject": string(alice), "access": []any{}}},
-		{"no access or role", user, map[string]any{"subject": string(alice)}},
-		{"unknown role", user, map[string]any{"subject": string(alice), "relation": "admin"}},
+		{"duplicate access", user, map[string]any{
+			"subject": string(alice), "access": []any{"read", "read"},
+		}},
+		{"no access", user, map[string]any{"subject": string(alice)}},
+		{
+			"role instead of access",
+			user,
+			map[string]any{"subject": string(alice), "relation": "reader"},
+		},
+		{"role instead of subject access", spaceRel, map[string]any{
+			"subject": team.String(), "subjectRole": "reader", "access": []any{"read"},
+		}},
 		{"bad space", spaceRel, map[string]any{
 			"subject": "not a space", "subjectAccess": "read", "access": []any{"read"},
 		}},

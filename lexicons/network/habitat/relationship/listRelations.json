@@ -4,7 +4,7 @@
     "defs": {
         "main": {
             "type": "query",
-            "description": "List relationship records governing a space, optionally filtered by object, subject, subject type, or relation. Caller must have the reader role on the space. This is the interoperable read surface other apps use to understand the permission structure.",
+            "description": "List relationship records governing a space, optionally filtered by subject, subject type, or access. Caller must hold read on the space. This is the interoperable read surface other apps use to understand the permission structure.",
             "parameters": {
                 "type": "params",
                 "required": [
@@ -29,9 +29,17 @@
                         ],
                         "description": "Optional. Restrict to relations whose subject is a user (userRelation) or a space userset (spaceRelation)."
                     },
-                    "relation": {
+                    "access": {
                         "type": "string",
-                        "description": "Optional. Restrict to relations with this role."
+                        "knownValues": [
+                            "read",
+                            "create",
+                            "update",
+                            "delete",
+                            "manage:update",
+                            "manage:delete"
+                        ],
+                        "description": "Optional. Restrict to relations whose access list contains this access."
                     }
                 }
             },
@@ -63,7 +71,7 @@
             "required": [
                 "uri",
                 "subject",
-                "relation",
+                "access",
                 "object"
             ],
             "properties": {
@@ -74,15 +82,29 @@
                 "subject": {
                     "type": "string",
                     "format": "did",
-                    "description": "DID of the user the role is granted to."
+                    "description": "DID of the user granted access."
                 },
-                "relation": {
-                    "type": "string"
+                "access": {
+                    "type": "array",
+                    "minLength": 1,
+                    "maxLength": 6,
+                    "items": {
+                        "type": "string",
+                        "knownValues": [
+                            "read",
+                            "create",
+                            "update",
+                            "delete",
+                            "manage:update",
+                            "manage:delete"
+                        ]
+                    },
+                    "description": "The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once."
                 },
                 "object": {
                     "type": "string",
                     "format": "uri",
-                    "description": "URI of the space the role is granted on."
+                    "description": "URI of the space access is granted on."
                 }
             }
         },
@@ -92,8 +114,8 @@
             "required": [
                 "uri",
                 "subject",
-                "subjectRole",
-                "relation",
+                "subjectAccess",
+                "access",
                 "object"
             ],
             "properties": {
@@ -104,25 +126,41 @@
                 "subject": {
                     "type": "string",
                     "format": "uri",
-                    "description": "URI of the subject space (or group-space) whose role-holders form the userset."
+                    "description": "URI of the subject space (or group-space) whose access holders are granted access."
                 },
-                "subjectRole": {
+                "subjectAccess": {
                     "type": "string",
-                    "enum": [
-                        "owner",
-                        "manager",
-                        "writer",
-                        "reader"
+                    "knownValues": [
+                        "read",
+                        "create",
+                        "update",
+                        "delete",
+                        "manage:update",
+                        "manage:delete"
                     ],
-                    "description": "The role held on the subject space, forming the userset."
+                    "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here."
                 },
-                "relation": {
-                    "type": "string"
+                "access": {
+                    "type": "array",
+                    "minLength": 1,
+                    "maxLength": 6,
+                    "items": {
+                        "type": "string",
+                        "knownValues": [
+                            "read",
+                            "create",
+                            "update",
+                            "delete",
+                            "manage:update",
+                            "manage:delete"
+                        ]
+                    },
+                    "description": "The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once."
                 },
                 "object": {
                     "type": "string",
                     "format": "uri",
-                    "description": "URI of the space the role is granted on."
+                    "description": "URI of the space access is granted on."
                 }
             }
         }

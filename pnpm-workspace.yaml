@@ -32,6 +32,7 @@ catalog:
   '@atproto/oauth-types': ^0.8.1
   '@atproto/syntax': ^0.8.0
   '@atproto/xrpc': ^0.8.22
+  '@inertiajs/react': ^3.11.0
   '@tailwindcss/typography': ^0.5.20
   '@tailwindcss/vite': ^4.3.3
   '@tanstack/devtools-vite': ^0.8.5

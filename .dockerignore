@@ -24,11 +24,12 @@ dev.env
 **/*.db-shm
 **/*.db-wal
 
-# Build outputs. internal/webui/dist is safe to exclude because the Dockerfile's
-# UI stage recreates it via `COPY --from=ui` before the Go build embeds it.
+# Build outputs. internal/webui/public is safe to exclude because the
+# Dockerfile's UI stage rebuilds the UI into /app/public/ui and the runtime
+# image copies it from there.
 api-docs/build/
 website/dist/
-internal/webui/dist/
+internal/webui/public/
 
 # Local-only TS build artifacts. These are gitignored (CI builds without them,
 # and pear-pages consumes its workspace deps from source), but a local

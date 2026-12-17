@@ -17,6 +17,9 @@
 [submodule "external/jetstream-spaces"]
 	path = external/jetstream-spaces
 	url = https://github.com/bluesky-social/jetstream-spaces
+[submodule "external/laravel-go"]
+	path = external/laravel-go
+	url = https://github.com/laravel/go-framework
 [submodule "external/nango"]
 	path = external/nango
 	url = https://github.com/nangohq/nango

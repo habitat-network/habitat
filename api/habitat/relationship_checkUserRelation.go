@@ -4,9 +4,9 @@ package habitat
 
 // NetworkHabitatRelationshipCheckUserRelationParams represents the input parameters for network.habitat.relationship.checkUserRelation
 type NetworkHabitatRelationshipCheckUserRelationParams struct {
-	Relation string `json:"relation"`
-	Space    string `json:"space"`
-	Subject  string `json:"subject"`
+	Access  string `json:"access"`
+	Space   string `json:"space"`
+	Subject string `json:"subject"`
 }
 
 // NetworkHabitatRelationshipCheckUserRelationOutput represents the output for network.habitat.relationship.checkUserRelation

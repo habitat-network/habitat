@@ -140,7 +140,14 @@ it("indexes a doc absent from the index under its owner relation", async () => {
             $type: USER_RELATION_VIEW,
             uri: `${UNKNOWN_URI}/${OWNER}/network.habitat.relationship.userRelation/r1`,
             subject: CAROL,
-            relation: "owner",
+            access: [
+              "read",
+              "create",
+              "update",
+              "delete",
+              "manage:update",
+              "manage:delete",
+            ],
             object: UNKNOWN_URI,
           },
         ],
@@ -162,7 +169,7 @@ it("indexes a doc absent from the index under its owner relation", async () => {
   );
   const params = new URL(String(listCall?.[0])).searchParams;
   expect(params.get("space")).toBe(UNKNOWN_URI);
-  expect(params.get("relation")).toBe("owner");
+  expect(params.get("access")).toBe("manage:delete");
   expect(params.get("subjectType")).toBe("user");
   expect(getBlob).toHaveBeenCalled();
 });
@@ -201,7 +208,14 @@ it("indexes a doc absent from the index under its markdown record's title", asyn
             $type: USER_RELATION_VIEW,
             uri: "r1",
             subject: CAROL,
-            relation: "owner",
+            access: [
+              "read",
+              "create",
+              "update",
+              "delete",
+              "manage:update",
+              "manage:delete",
+            ],
             object: UNKNOWN_URI,
           },
         ],
@@ -285,7 +299,10 @@ const BOB = "did:web:bob.example";
 const RELATION_RECORD = `${URI}/${OWNER}/network.habitat.relationship.userRelation/rkey1`;
 
 it("records a doc_access grant from a userRelation record", async () => {
-  await apply(RELATION_RECORD, { subject: BOB, relation: "writer" });
+  await apply(RELATION_RECORD, {
+    subject: BOB,
+    access: ["read", "create", "update", "delete"],
+  });
   const rows = await docsFor(getDb(env), BOB);
   expect(rows).toEqual([
     {
@@ -300,18 +317,24 @@ it("records a doc_access grant from a userRelation record", async () => {
 });
 
 it("removes the grant on a delete (null value)", async () => {
-  await apply(RELATION_RECORD, { subject: BOB, relation: "writer" });
+  await apply(RELATION_RECORD, {
+    subject: BOB,
+    access: ["read", "create", "update", "delete"],
+  });
   await apply(RELATION_RECORD, null);
   expect(await docsFor(getDb(env), BOB)).toEqual([]);
 });
 
 it("re-granting the same record uri updates rather than duplicates", async () => {
-  await apply(RELATION_RECORD, { subject: BOB, relation: "writer" });
-  await apply(RELATION_RECORD, { subject: BOB, relation: "reader" });
+  await apply(RELATION_RECORD, {
+    subject: BOB,
+    access: ["read", "create", "update", "delete"],
+  });
+  await apply(RELATION_RECORD, { subject: BOB, access: ["read"] });
   expect(await docsFor(getDb(env), BOB)).toHaveLength(1);
 });
 
-it("ignores a userRelation record missing subject or relation", async () => {
+it("ignores a userRelation record missing subject or access", async () => {
   await apply(RELATION_RECORD, { subject: BOB });
   expect(await docsFor(getDb(env), BOB)).toEqual([]);
 });
@@ -342,8 +365,8 @@ it("records an org-wide grant from a members-space spaceRelation", async () => {
   await seedOrgDoc();
   await apply(SPACE_RELATION_RECORD, {
     subject: MEMBERS_SPACE,
-    subjectRole: "reader",
-    relation: "reader",
+    subjectAccess: "read",
+    access: ["read"],
   });
   // BOB holds no personal grant — the org-wide row is what surfaces it.
   expect(await docsFor(getDb(env), BOB, ORG)).toEqual([ORG_DOC_SUMMARY]);
@@ -353,8 +376,8 @@ it("removes the org-wide grant on a delete", async () => {
   await seedOrgDoc();
   await apply(SPACE_RELATION_RECORD, {
     subject: MEMBERS_SPACE,
-    subjectRole: "reader",
-    relation: "reader",
+    subjectAccess: "read",
+    access: ["read"],
   });
   await apply(SPACE_RELATION_RECORD, null);
   expect(await docsFor(getDb(env), BOB, ORG)).toEqual([]);
@@ -364,8 +387,8 @@ it("ignores a spaceRelation whose subject is not a members space", async () => {
   await seedOrgDoc();
   await apply(SPACE_RELATION_RECORD, {
     subject: `at:space/${ORG}/network.habitat.group/some-group`,
-    subjectRole: "writer",
-    relation: "reader",
+    subjectAccess: "create",
+    access: ["read"],
   });
   expect(await docsFor(getDb(env), BOB, ORG)).toEqual([]);
 });
@@ -378,7 +401,10 @@ it("ignores a spaceRelation whose subject is not a members space", async () => {
 const COMMENTS_RELATION_RECORD = `at:space/${OWNER}/network.habitat.docs.comments/abc/${OWNER}/network.habitat.relationship.userRelation/rkey2`;
 
 it("files a comments-space grant under the doc space", async () => {
-  await apply(COMMENTS_RELATION_RECORD, { subject: BOB, relation: "writer" });
+  await apply(COMMENTS_RELATION_RECORD, {
+    subject: BOB,
+    access: ["read", "create", "update", "delete"],
+  });
   expect(await docsFor(getDb(env), BOB)).toEqual([
     {
       docId: URI,
@@ -391,22 +417,45 @@ it("files a comments-space grant under the doc space", async () => {
   ]);
 });
 
-it("a non-writer relation on the comments space leaves the doc-space row alone", async () => {
+it("a comments-space relation that grants more than writing leaves the doc-space row alone", async () => {
   // Creating the comments space writes its creator an *owner* userRelation
   // on it, alongside the one they already hold on the doc space. Both
   // would map to the same (subject, doc space) row, and the second to
   // arrive would overwrite the first's record URI — after which the wrong
   // delete removes the row and the right one matches nothing. Only a
   // writer grant on the comments space means anything to doc_access.
-  await apply(RELATION_RECORD, { subject: BOB, relation: "owner" });
-  await apply(COMMENTS_RELATION_RECORD, { subject: BOB, relation: "owner" });
+  await apply(RELATION_RECORD, {
+    subject: BOB,
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
+  });
+  await apply(COMMENTS_RELATION_RECORD, {
+    subject: BOB,
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
+  });
   // The doc-space record's own delete must still find the row.
   await apply(RELATION_RECORD, null);
   expect(await docsFor(getDb(env), BOB)).toEqual([]);
 });
 
 it("removes a comments-space grant on its delete", async () => {
-  await apply(COMMENTS_RELATION_RECORD, { subject: BOB, relation: "writer" });
+  await apply(COMMENTS_RELATION_RECORD, {
+    subject: BOB,
+    access: ["read", "create", "update", "delete"],
+  });
   // The delete carries only the record's own URI — on the comments
   // space — which still has to find the row filed under the doc space.
   await apply(COMMENTS_RELATION_RECORD, null);
@@ -542,7 +591,7 @@ describe("doc indexing", () => {
   const SPACE = URI as SpaceRefString;
   const COLLECTION = "network.habitat.relationship.userRelation";
   const grant = (subject: string) =>
-    jsonToLex({ subject, relation: "reader" }) as LexMap;
+    jsonToLex({ subject, access: ["read"] }) as LexMap;
   const carol = "did:web:carol.example";
 
   it("applies writes and deletes", async () => {

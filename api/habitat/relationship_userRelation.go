@@ -6,10 +6,10 @@ import "encoding/json"
 
 // NetworkHabitatRelationshipUserRelation represents a network.habitat.relationship.userRelation record
 type NetworkHabitatRelationshipUserRelation struct {
-	LexiconTypeID string `json:"$type"`
-	CreatedAt     string `json:"createdAt,omitempty"`
-	Relation      string `json:"relation"`
-	Subject       string `json:"subject"`
+	LexiconTypeID string   `json:"$type"`
+	Access        []string `json:"access"`
+	CreatedAt     string   `json:"createdAt,omitempty"`
+	Subject       string   `json:"subject"`
 }
 
 // MarshalJSON sets $type to "network.habitat.relationship.userRelation" before encoding.

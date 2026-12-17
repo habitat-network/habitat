@@ -16,6 +16,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"go.laravel.com/session"
 	"go.opentelemetry.io/otel"
 	"gocloud.dev/blob"
 	"gorm.io/gorm"
@@ -185,8 +186,9 @@ type Services struct {
 	// gateways move onto it.
 	Credentials *credentials.Store
 
-	// WebUI serves pear's embedded pages under /ui/.
-	WebUI http.Handler
+	// UISessions stores the browser sign-in pages' server-side sessions. The
+	// UI itself is built by server.Run, so only serve needs its build.
+	UISessions session.Store
 }
 
 // New builds pear's services from cfg, each from the ones above it. It starts
@@ -414,7 +416,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		slog.InfoContext(ctx, "google login provider enabled")
 	}
 	// The MCP endpoints sign users in through these same providers (see
-	// OAuthServer.HandleMCPAuthorizeSubmit), landing back at the one
+	// OAuthServer.mcpAuthorizeSubmit), landing back at the one
 	// /oauth-callback they are registered with.
 	s.OAuthServer, err = oauthserver.NewOAuthServer(
 		cfg.OAuthServerSecret,
@@ -623,10 +625,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		mcpOpts...,
 	)
 
-	s.WebUI, err = webui.New(cfg.UIDevProxy)
-	if err != nil {
-		return nil, fmt.Errorf("setup embedded UI handler: %w", err)
-	}
+	s.UISessions = webui.KeyvalSessions(kv.Namespace("ui_sessions"), 30*time.Minute)
 
 	// Job workers, now that what they use is built. Webhook endpoints,
 	// external writers' PDSes and remote space authorities are all reached

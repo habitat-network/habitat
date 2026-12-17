@@ -1,14 +1,15 @@
+import { Head, useForm } from "@inertiajs/react";
 import {
   Button,
   Field,
   FieldDescription,
+  FieldError,
   FieldLabel,
   Input,
 } from "internal/components/ui";
-import { pageTitle } from "@/components/Brand";
-import { createFileRoute } from "@tanstack/react-router";
 import { Unplug } from "lucide-react";
-import { useState } from "react";
+import type { FormEvent } from "react";
+import { fieldError, useFieldErrors } from "@/components/errors";
 
 // A legacy opensocial org's profile has a name; an org.atgrp group's about
 // record has a displayName instead.
@@ -18,7 +19,8 @@ type OrgProfile = {
   description?: string;
 };
 
-type OpensocialLoginInfo = {
+type Props = {
+  request: string;
   orgProfile: OrgProfile;
   clientName: string;
   clientUri: string;
@@ -33,29 +35,32 @@ type OpensocialLoginInfo = {
 
 // Opensocial org sign-in page. pear's authorization endpoint redirects here
 // when the identity being signed into is an opensocial org, rather than
-// starting a login provider directly. The admin enters their handle; the
-// same endpoint verifies their admin membership and, on success, redirects
-// on to their PDS to complete the login.
-export const Route = createFileRoute("/login/opensocial")({
-  head: () => pageTitle("Sign in"),
-  loader: async (): Promise<OpensocialLoginInfo> => {
-    const res = await fetch("/oauth/opensocial");
-    if (!res.ok) throw new Error("Failed to load org profile");
-    return (await res.json()) as OpensocialLoginInfo;
-  },
-  component: OpensocialLoginPage,
-});
-
-function OpensocialLoginPage() {
-  const { orgProfile, clientName, clientUri, logoUri, member, memberFixed } =
-    Route.useLoaderData();
+// starting a login provider directly. The admin enters their handle;
+// /oauth/opensocial verifies their admin membership and, on success, sends
+// them on to their PDS to complete the login.
+export default function OpensocialLoginPage({
+  request,
+  orgProfile,
+  clientName,
+  clientUri,
+  logoUri,
+  member,
+  memberFixed,
+}: Props) {
   const orgName = orgProfile.name || orgProfile.displayName || "this group";
-  const [submitting, setSubmitting] = useState(false);
+  const form = useForm({ request, handle: member ?? "" });
+  const errors = useFieldErrors(form);
 
   const clientInfo = clientName || clientUri;
 
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    form.post("/oauth/opensocial");
+  };
+
   return (
     <div className="flex w-full max-w-md flex-col gap-4">
+      <Head title="Sign in" />
       <p>
         Approve {clientInfo} access spaces in {orgName}
       </p>
@@ -80,31 +85,30 @@ function OpensocialLoginPage() {
         </div>
       </div>
       <p>Sign in as an admin of {orgName} to continue.</p>
-      <form
-        method="POST"
-        action="/oauth/opensocial"
-        onSubmit={() => setSubmitting(true)}
-      >
+      <form onSubmit={onSubmit}>
         <fieldset className="flex flex-col gap-4">
-          <Field>
-            <FieldLabel>Handle</FieldLabel>
+          <Field data-invalid={!!errors.handle}>
+            <FieldLabel htmlFor="handle">Handle</FieldLabel>
             <Input
+              id="handle"
               placeholder="handle"
               autoFocus={!member}
               name="handle"
-              required
-              defaultValue={member ?? ""}
-              readOnly={submitting || memberFixed}
+              value={form.data.handle}
+              onChange={(e) => form.setData("handle", e.target.value)}
+              readOnly={form.processing || memberFixed}
               className={memberFixed ? "text-muted-foreground" : undefined}
+              aria-invalid={!!errors.handle}
             />
             {memberFixed && (
               <FieldDescription>
                 The account you're signed in to {clientInfo} with.
               </FieldDescription>
             )}
+            <FieldError errors={fieldError(errors.handle)} />
           </Field>
-          <Button type="submit" disabled={submitting}>
-            {submitting ? "Continuing..." : "Continue"}
+          <Button type="submit" disabled={form.processing}>
+            {form.processing ? "Continuing..." : "Continue"}
           </Button>
         </fieldset>
       </form>

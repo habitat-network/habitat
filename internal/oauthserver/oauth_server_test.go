@@ -99,21 +99,9 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/authorize":
-			oauthSrv.HandleAuthorize(w, r)
-		case "/oauth-callback":
-			oauthSrv.HandleCallback(w, r)
-		case "/token":
-			oauthSrv.HandleToken(w, r)
-		case "/resource":
-			oauthSrv.Validate(w, r)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
+	server := newOAuthTestServer(t, oauthSrv, map[string]http.HandlerFunc{
+		"/resource": func(w http.ResponseWriter, r *http.Request) { oauthSrv.Validate(w, r) },
+	})
 
 	t.Run("CanHandle returns true for oauth header", func(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
@@ -132,7 +120,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 
 	t.Run("HandleAuthorize rejects request missing OAuth params", func(t *testing.T) {
 		// No client_id, redirect_uri, etc. — fosite will reject the authorize request.
-		resp, err := server.Client().Get(server.URL + "/authorize")
+		resp, err := server.Client().Get(server.URL + "/oauth/authorize")
 		require.NoError(t, err)
 		defer func() { _ = resp.Body.Close() }()
 		require.NotEqual(t, http.StatusOK, resp.StatusCode)
@@ -148,7 +136,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 
 	t.Run("HandleToken rejects invalid token request", func(t *testing.T) {
 		resp, err := server.Client().Post(
-			server.URL+"/token",
+			server.URL+"/oauth/token",
 			"application/x-www-form-urlencoded",
 			http.NoBody,
 		)
@@ -202,19 +190,7 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-		case "/token":
-			oauthServer.HandleToken(w, r)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
+	server := newOAuthTestServer(t, oauthServer, nil)
 
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)
@@ -224,8 +200,8 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 	verifier := oauth2.GenerateVerifier()
 	config := &oauth2.Config{
 		Endpoint: oauth2.Endpoint{
-			AuthURL:  server.URL + "/authorize",
-			TokenURL: server.URL + "/token",
+			AuthURL:  server.URL + "/oauth/authorize",
+			TokenURL: server.URL + "/oauth/token",
 		},
 	}
 
@@ -316,28 +292,14 @@ func TestOAuthServerE2E(t *testing.T) {
 	require.NoError(t, err, "failed to setup oauth server")
 
 	// setup http server oauth client to make requests to
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/authorize":
-			oauthServer.HandleAuthorize(w, r)
-			return
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-			return
-		case "/token":
-			oauthServer.HandleToken(w, r)
-			return
-		case "/resource":
+	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
+		"/resource": func(w http.ResponseWriter, r *http.Request) {
 			require.True(t, oauthServer.CanHandle(r))
 			credInfo, ok := oauthServer.Validate(w, r)
 			require.True(t, ok, "failed to validate token")
 			require.Equal(t, syntax.DID("did:web:example.did.com"), credInfo.Subject)
-		default:
-			t.Errorf("unknown server path: %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
+		},
+	})
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err, "failed to create cookie jar")
 	server.Client().Jar = jar
@@ -348,8 +310,8 @@ func TestOAuthServerE2E(t *testing.T) {
 	verifier := oauth2.GenerateVerifier()
 	config := &oauth2.Config{
 		Endpoint: oauth2.Endpoint{
-			AuthURL:  server.URL + "/authorize",
-			TokenURL: server.URL + "/token",
+			AuthURL:  server.URL + "/oauth/authorize",
+			TokenURL: server.URL + "/oauth/token",
 		},
 	}
 	clientApp := httptest.NewServer(
@@ -490,28 +452,14 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	require.NoError(t, err, "failed to setup oauth server")
 
 	// setup http server oauth client to make requests to
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/authorize":
-			oauthServer.HandleAuthorize(w, r)
-			return
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-			return
-		case "/token":
-			oauthServer.HandleToken(w, r)
-			return
-		case "/resource":
+	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
+		"/resource": func(w http.ResponseWriter, r *http.Request) {
 			credInfo, ok := oauthServer.Validate(w, r)
 			require.True(t, ok, "failed to validate token")
 			require.Equal(t, member.DID, credInfo.Subject)
 			require.Equal(t, authn.ValidatorMethodOAuth, credInfo.Method)
-		default:
-			t.Errorf("unknown server path: %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
+		},
+	})
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err, "failed to create cookie jar")
 	server.Client().Jar = jar
@@ -522,8 +470,8 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	verifier := oauth2.GenerateVerifier()
 	config := &oauth2.Config{
 		Endpoint: oauth2.Endpoint{
-			AuthURL:  server.URL + "/authorize",
-			TokenURL: server.URL + "/token",
+			AuthURL:  server.URL + "/oauth/authorize",
+			TokenURL: server.URL + "/oauth/token",
 		},
 	}
 	clientApp := httptest.NewServer(
@@ -610,21 +558,7 @@ func acquireAccessToken(
 	pds *login_testutil.PassthroughProvider,
 ) string {
 	t.Helper()
-	flowServer := httptest.NewTLSServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/authorize":
-				srv.HandleAuthorize(w, r)
-			case "/oauth-callback":
-				srv.HandleCallback(w, r)
-			case "/token":
-				srv.HandleToken(w, r)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}),
-	)
-	t.Cleanup(flowServer.Close)
+	flowServer := newOAuthTestServer(t, srv, nil)
 
 	jar, err := cookiejar.New(nil)
 	require.NoError(t, err)
@@ -634,8 +568,8 @@ func acquireAccessToken(
 	verifier := oauth2.GenerateVerifier()
 	oauthCfg := &oauth2.Config{
 		Endpoint: oauth2.Endpoint{
-			AuthURL:  flowServer.URL + "/authorize",
-			TokenURL: flowServer.URL + "/token",
+			AuthURL:  flowServer.URL + "/oauth/authorize",
+			TokenURL: flowServer.URL + "/oauth/token",
 		},
 	}
 
@@ -931,38 +865,9 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 	)
 	require.NoError(t, err)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Logf("server path: %s", r.URL.String())
-		switch r.URL.Path {
-		case "/oauth/par":
-			oauthServer.HandlePAR(w, r)
-		case "/oauth/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/ui/login/disambiguate":
-			// Stand in for the disambiguation page + user: re-issue the
-			// authorization request with the preserved params plus a handle.
-			http.Redirect(w, r, "/oauth/authorize?disambiguation=example.handle.com",
-				http.StatusSeeOther)
-		case "/ui/login/consent":
-			w.WriteHeader(http.StatusTeapot)
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-		case "/oauth/consent":
-			oauthServer.HandleConsent(w, r)
-		case "/oauth/token":
-			oauthServer.HandleToken(w, r)
-		case "/resource":
-			oauthServer.Validate(w, r)
-		case "/.well-known/oauth-authorization-server":
-			oauthServer.HandleAuthServerMetadata(w, r)
-		case "/.well-known/oauth-protected-resource":
-			oauthServer.HandleProtectedResourceMetadata(w, r)
-		default:
-			t.Logf("unknown server path: %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
+	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
+		"/resource": func(w http.ResponseWriter, r *http.Request) { oauthServer.Validate(w, r) },
+	})
 	loginProvider.RedirectURI = "https://habitat.example/oauth-callback"
 
 	// Client app serves the client's metadata document (with JWKS for
@@ -1016,26 +921,28 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 	)
 	require.NoError(t, err)
 
-	// The flow lands on the consent page: a GET to /oauth/consent returns the
-	// pending request's info as JSON (scopes + client metadata) instead of
-	// finishing the flow.
-	consentGetResp, err := client.Get(redirect)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = consentGetResp.Body.Close() })
-	require.Equal(t, consentGetResp.StatusCode, http.StatusTeapot)
+	// indigo pushes the handle as the login hint, so the flow goes straight
+	// to sign-in and never needs the disambiguation page (see
+	// TestHandleAuthorizeDisambiguation for that).
+	b := &testBrowser{t: t, base: "https://habitat.example", client: client}
+	landed := b.get(redirect)
+
+	// The flow lands on the consent page, whose props describe the pending
+	// request (scopes + client metadata) instead of finishing the flow.
+	require.Equal(t, http.StatusOK, landed.status, landed.body)
+	require.Equal(t, consentPath, landed.url.Path)
+	// The transport answers from the test server's own address; the browser
+	// stays on habitat.example, where its cookies are.
+	consentPage := b.visit(landed.url.RequestURI())
+	var scopes []string
+	consentPage.prop(t, "scopes", &scopes)
+	require.Equal(t, []string{"atproto"}, scopes)
 
 	// Submitting consent (POST) grants the requested scopes and completes the
 	// authorization, redirecting to the client's callback with a code.
-	consentResp, err := client.Post(
-		"https://habitat.example/oauth/consent",
-		"application/x-www-form-urlencoded",
-		http.NoBody,
-	)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = consentResp.Body.Close() })
+	consentResp := b.post("/oauth/consent", url.Values{"request": {consentPage.str(t, "request")}})
 	var respJson map[string]string
-	require.NoError(t, json.NewDecoder(consentResp.Body).Decode(&respJson))
-	require.NoError(t, consentResp.Body.Close())
+	require.NoError(t, json.Unmarshal([]byte(consentResp.body), &respJson))
 	t.Logf("respJson: %v", respJson)
 	require.NotEmpty(t, respJson["code"])
 
@@ -1059,6 +966,9 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Host == "habitat.example" {
 		url, err := url.Parse(rt.server.URL + req.URL.RequestURI())
 		require.NoError(rt.t, err)
+		// A copy, since the client reads the original's URL afterward to
+		// resolve redirects and keep cookies for habitat.example.
+		req = req.Clone(req.Context())
 		req.URL = url
 		fmt.Fprintf(os.Stderr, "DEBUG roundTripper rewritten URL=%s\n", req.URL.String())
 	}
@@ -1105,29 +1015,7 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	var disambiguateVisited bool
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/oauth/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-		case "/oauth/token":
-			oauthServer.HandleToken(w, r)
-		case "/ui/login/disambiguate":
-			disambiguateVisited = true
-			params := r.URL.Query()
-			params.Set("disambiguation", "did:web:example.did.com")
-			http.Redirect(w, r, "/oauth/authorize?"+params.Encode(), http.StatusSeeOther)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	server.Client().Jar = jar
+	server := newOAuthTestServer(t, oauthServer, nil)
 	pds.RedirectURI = server.URL + "/oauth-callback"
 
 	verifier := oauth2.GenerateVerifier()
@@ -1172,23 +1060,20 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 	config.RedirectURL = clientApp.URL + "/oauth-callback"
 
 	// Make an authorize request WITHOUT a handle — the server should redirect
-	// to the disambiguation page, which re-issues the request with a handle,
-	// and the full OAuth flow completes.
-	authReq, err := http.NewRequest(
-		http.MethodGet,
-		config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)),
-		http.NoBody,
-	)
-	require.NoError(t, err)
-
-	result, err := server.Client().Do(authReq)
-	require.NoError(t, err)
-	respBytes, err := io.ReadAll(result.Body)
-	require.NoError(t, err)
-	require.NoError(t, result.Body.Close())
-	require.Equal(t, http.StatusOK, result.StatusCode, "authorize request failed: %s", respBytes)
-
-	require.True(t, disambiguateVisited, "disambiguation page should have been visited")
+	// to the disambiguation page, whose form re-issues the request with a
+	// handle, and the full OAuth flow completes.
+	b := newTestBrowser(t, server)
+	landed := b.get(config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)))
+	require.Equal(t, http.StatusOK, landed.status, landed.body)
+	require.Equal(t, disambiguationPath, landed.url.Path,
+		"disambiguation page should have been visited")
+	page := b.visit(landed.url.String())
+	require.Equal(t, "login/disambiguate", page.Component)
+	result := b.get("/oauth/authorize?" + url.Values{
+		"request_uri":    {page.str(t, "request")},
+		"disambiguation": {"did:web:example.did.com"},
+	}.Encode())
+	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "OAuth flow should complete after disambiguation")
 }
 
@@ -1248,62 +1133,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	)
 	require.NoError(t, err)
 
-	var opensocialGetVisited, consentVisited bool
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/oauth/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-		case "/oauth/token":
-			oauthServer.HandleToken(w, r)
-		case "/ui/login/opensocial":
-			// Simulate the pear-pages opensocial login page: fetch the org
-			// profile, then submit the admin's handle.
-			getReq := httptest.NewRequest(http.MethodGet, "/oauth/opensocial", http.NoBody)
-			getReq.AddCookie(r.Cookies()[0])
-			getRec := httptest.NewRecorder()
-			oauthServer.HandleOpensocial(getRec, getReq)
-			require.Equal(t, http.StatusOK, getRec.Code)
-			opensocialGetVisited = true
-
-			postReq := httptest.NewRequest(
-				http.MethodPost,
-				"/oauth/opensocial",
-				strings.NewReader(url.Values{"handle": {"admin.example.com"}}.Encode()),
-			)
-			postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			postReq.AddCookie(r.Cookies()[0])
-			oauthServer.HandleOpensocial(w, postReq)
-		case consentPath:
-			getReq := httptest.NewRequest(http.MethodGet, "/oauth/consent", http.NoBody)
-			getReq.AddCookie(r.Cookies()[0])
-			getRec := httptest.NewRecorder()
-			oauthServer.HandleConsent(getRec, getReq)
-			require.Equal(t, http.StatusOK, getRec.Code)
-			consentVisited = true
-
-			if removeAdmin {
-				// Another admin first, since a group keeps at least one.
-				_, err := groups.CreateMembership(
-					r.Context(), orgDID, "did:plc:other-admin",
-					[]string{atgrp.AdminRole, atgrp.MemberRole},
-				)
-				require.NoError(t, err)
-				require.NoError(t, groups.DeleteMembership(r.Context(), orgDID, adminDID))
-			}
-			postReq := httptest.NewRequest(http.MethodPost, "/oauth/consent", http.NoBody)
-			postReq.AddCookie(r.Cookies()[0])
-			oauthServer.HandleConsent(w, postReq)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	server.Client().Jar = jar
+	server := newOAuthTestServer(t, oauthServer, nil)
 	pds.RedirectURI = server.URL + "/oauth-callback"
 	google.RedirectURI = server.URL + "/oauth-callback"
 
@@ -1350,32 +1180,52 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	config.RedirectURL = clientApp.URL + "/oauth-callback"
 	config.Scopes = []string{"atproto"}
 
-	authReq, err := http.NewRequest(
-		http.MethodGet,
-		config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier))+
-			"&handle="+url.QueryEscape(orgDID.String()),
-		http.NoBody,
-	)
-	require.NoError(t, err)
+	// The group login page: it shows the org profile, then submits the
+	// admin's handle.
+	b := newTestBrowser(t, server)
+	landed := b.get(config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) +
+		"&handle=" + url.QueryEscape(orgDID.String()))
+	require.Equal(t, http.StatusOK, landed.status, landed.body)
+	require.Equal(t, opensocialPath, landed.url.Path)
+	page := b.visit(landed.url.String())
+	var profile atgrp_api.OrgAtgrpAbout
+	page.prop(t, "orgProfile", &profile)
+	require.Equal(t, "Acme", profile.DisplayName,
+		"opensocial login page should have the org profile")
+	toPDS := b.inertiaPost("/oauth/opensocial", url.Values{
+		"request": {page.str(t, "request")},
+		"handle":  {"admin.example.com"},
+	})
+	require.Equal(t, http.StatusConflict, toPDS.status, toPDS.body)
+	pdsLocation := toPDS.header.Get("X-Inertia-Location")
+	// The admin is sent to whichever provider they sign in with themselves.
+	provider := pds
+	if emailAdmin {
+		provider = google
+	}
+	require.True(t, strings.HasPrefix(pdsLocation, provider.Server.URL), pdsLocation)
 
-	result, err := server.Client().Do(authReq)
-	require.NoError(t, err)
-	respBytes, err := io.ReadAll(result.Body)
-	require.NoError(t, err)
-	require.NoError(t, result.Body.Close())
-	require.True(t, consentVisited, "legacy group sign-in should reach consent")
+	landed = b.get(pdsLocation)
+	require.Equal(t, http.StatusOK, landed.status, landed.body)
+	require.Equal(t, consentPath, landed.url.Path, "legacy group sign-in should reach consent")
+	consentPage := b.visit(landed.url.String())
 	if removeAdmin {
-		require.Equal(t, http.StatusUnauthorized, result.StatusCode, "%s", respBytes)
+		// Another admin first, since a group keeps at least one.
+		_, err := groups.CreateMembership(
+			t.Context(), orgDID, "did:plc:other-admin",
+			[]string{atgrp.AdminRole, atgrp.MemberRole},
+		)
+		require.NoError(t, err)
+		require.NoError(t, groups.DeleteMembership(t.Context(), orgDID, adminDID))
+	}
+	result := b.post("/oauth/consent", url.Values{"request": {consentPage.str(t, "request")}})
+	if removeAdmin {
+		require.Equal(t, http.StatusUnauthorized, result.status, "%s", result.body)
 		require.Empty(t, capturedToken)
 		return
 	}
-	require.Equal(t, http.StatusOK, result.StatusCode, "authorize request failed: %s", respBytes)
+	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 
-	require.True(
-		t,
-		opensocialGetVisited,
-		"opensocial login page should have fetched the org profile",
-	)
 	require.NotEmpty(t, capturedToken, "OAuth flow should complete after opensocial admin sign-in")
 	if emailAdmin {
 		require.Equal(t, "admin@gmail.com", google.LoginID, "signs in with Google as their email")
@@ -1433,21 +1283,7 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/oauth/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/oauth/opensocial":
-			oauthServer.HandleOpensocial(w, r)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	server.Client().Jar = jar
+	server := newOAuthTestServer(t, oauthServer, nil)
 
 	clientApp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1474,36 +1310,21 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 		RedirectURL: clientApp.URL + "/oauth-callback",
 	}
 
-	authReq, err := http.NewRequest(
-		http.MethodGet,
-		config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier))+
-			"&handle="+url.QueryEscape(orgDID.String()),
-		http.NoBody,
-	)
+	b := newTestBrowser(t, server)
+	resp := b.step(config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) +
+		"&handle=" + url.QueryEscape(orgDID.String()))
+	require.Equal(t, http.StatusSeeOther, resp.status)
+	pageURL, err := url.Parse(resp.header.Get("Location"))
 	require.NoError(t, err)
-	server.Client().CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
+	require.Equal(t, opensocialPath, pageURL.Path)
 
-	resp, err := server.Client().Do(authReq)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-	require.NoError(t, resp.Body.Close())
-
-	// Follow the redirect to /ui/login/opensocial's would-be page and post a
-	// handle that resolves (via dummyDir) to a DID with no role in the org.
-	postReq, err := http.NewRequest(
-		http.MethodPost,
-		server.URL+"/oauth/opensocial",
-		strings.NewReader(url.Values{"handle": {"stranger.example.com"}}.Encode()),
-	)
-	require.NoError(t, err)
-	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	postResp, err := server.Client().Do(postReq)
-	require.NoError(t, err)
-	require.NoError(t, postResp.Body.Close())
-	require.Equal(t, http.StatusUnauthorized, postResp.StatusCode)
+	// Post, as the opensocial page does, a handle that resolves (via
+	// dummyDir) to a DID with no role in the org.
+	postResp := b.inertiaPost("/oauth/opensocial", url.Values{
+		"request": {requestOf(t, pageURL)},
+		"handle":  {"stranger.example.com"},
+	})
+	require.Equal(t, http.StatusUnauthorized, postResp.status)
 
 	require.Empty(t, pds.LoginID, "login provider should never have been invoked")
 }
@@ -1606,10 +1427,10 @@ func (p *statefulProvider) Exchange(
 }
 
 // TestHandleOpensocialSurvivesNestedFlow verifies the opensocial org flow is
-// still resumed at its own callback when another sign-in (e.g. the member's
-// PDS login, which pear runs against itself) overwrites the cookie's
-// request_key while the provider hop is in flight. The
-// callback must find the right request by the `state` it echoes back.
+// still resumed at its own callback when another sign-in in the same browser
+// (e.g. the member's PDS login, which pear runs against itself) binds its own
+// request and hop while the provider hop is in flight. The callback must find
+// the right request by the `state` it echoes back.
 func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	db := dbtestutil.NewDB(t, Models())
 	secret, err := encrypt.GenerateKey()
@@ -1638,43 +1459,30 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/oauth/authorize":
-			oauthServer.HandleAuthorize(w, r)
-		case "/oauth-callback":
-			oauthServer.HandleCallback(w, r)
-		case "/oauth/token":
-			oauthServer.HandleToken(w, r)
-		case "/ui/login/opensocial":
-			postReq := httptest.NewRequest(
-				http.MethodPost,
-				"/oauth/opensocial",
-				strings.NewReader(url.Values{"handle": {"admin.example.com"}}.Encode()),
-			)
-			postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			postReq.AddCookie(r.Cookies()[0])
-			oauthServer.HandleOpensocial(w, postReq)
-		case "/provider":
-			// Stand in for a nested sign-in: it takes over the current request
-			// slot, then the outer provider hop
-			// returns to the callback.
-			session, err := oauthServer.sessionStore.Get(r, sessionName)
+	var outerRequest string
+	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
+		"/provider": func(w http.ResponseWriter, r *http.Request) {
+			// Stand in for a nested sign-in in the same browser: it binds
+			// its own request and saves its own provider hop, then the
+			// outer provider hop returns to the callback.
+			session, err := r.Cookie("pear_session")
 			require.NoError(t, err)
-			session.Values[requestKeyCookie] = "nested-request-key"
-			require.NoError(t, session.Save(r, w))
+			ctx := r.Context()
+			require.NoError(t, oauthServer.flows.bind(ctx, "nested-request-key", session.Value))
+			require.NoError(
+				t,
+				oauthServer.flows.saveHop(ctx, "nested-state", session.Value, loginHop{
+					RequestKey: "nested-request-key", Subject: adminDID,
+				}),
+			)
+			require.True(t, oauthServer.flows.owns(ctx, outerRequest, session.Value),
+				"the outer request stays bound to this browser")
 			http.Redirect(
 				w, r, pds.redirectURI+"?code=dummy&state=outer-state", http.StatusSeeOther,
 			)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
+		},
+	})
 
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	server.Client().Jar = jar
 	pds.redirectBase = server.URL
 	pds.redirectURI = server.URL + "/oauth-callback"
 
@@ -1715,19 +1523,18 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	config.ClientID = clientApp.URL + "/client-metadata.json"
 	config.RedirectURL = clientApp.URL + "/oauth-callback"
 
-	authReq, err := http.NewRequest(
-		http.MethodGet,
-		config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier))+
-			"&handle="+url.QueryEscape(orgDID.String()),
-		http.NoBody,
-	)
-	require.NoError(t, err)
+	b := newTestBrowser(t, server)
+	landed := b.get(config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) +
+		"&handle=" + url.QueryEscape(orgDID.String()))
+	require.Equal(t, opensocialPath, landed.url.Path, landed.body)
+	outerRequest = requestOf(t, landed.url)
+	toProvider := b.inertiaPost("/oauth/opensocial", url.Values{
+		"request": {outerRequest},
+		"handle":  {"admin.example.com"},
+	})
+	require.Equal(t, http.StatusConflict, toProvider.status, toProvider.body)
 
-	result, err := server.Client().Do(authReq)
-	require.NoError(t, err)
-	respBytes, err := io.ReadAll(result.Body)
-	require.NoError(t, err)
-	require.NoError(t, result.Body.Close())
-	require.Equal(t, http.StatusOK, result.StatusCode, "authorize request failed: %s", respBytes)
+	result := b.get(toProvider.header.Get("X-Inertia-Location"))
+	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "outer flow should resume after the nested flow")
 }

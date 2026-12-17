@@ -32,8 +32,8 @@ This includes the `/authorize` params, the DPop key, and the PDS OAuth Flow stat
 
 ### 3. User authenticates with PDS
 
-The user enters their credentials and the PDS redirects to Habitat's `/callback` endpoint which was encoded in the redirect url.
-The `/callback` request includes information needed to complete the PDS OAuth flow (authorization code).
+The user enters their credentials and the PDS redirects to Habitat's `/oauth-callback` endpoint which was encoded in the redirect url.
+The `/oauth-callback` request includes information needed to complete the PDS OAuth flow (authorization code).
 
 ### 4. Habitat completes the PDS OAuth Flow
 
@@ -54,13 +54,22 @@ Finally, it responds to the App with the Habitat Token.
 Whenever Habitat receieves a request for some resource, it can validate the attached Habitat Token and decode it to get the PDS Token.
 Habitat can then use the PDS Token in its handlers to make authenticated requests to the PDS.
 
+## Browser sessions and flow state
+
+The browser half of these flows (`/oauth/authorize`, `/oauth-callback`, and the `/ui/login/*` pages for consent, handle entry, disambiguation and group creation) is served by a standalone Laravel for Go `web.Kernel` built in `internal/webui`, with Inertia rendering the pear-pages React app. The Kernel is mounted on pear's router ahead of the `/mcp/` prefix, and the handlers are `web.Handler`s registered in `browser.go`.
+
+- **Session**: the Kernel's session middleware keeps a server-side session in the `pear_session` cookie (`HttpOnly`, `Secure`, `SameSite=Lax` so the PDS and Google callbacks, which are top-level GET navigations from another site, carry it). Payloads live in the keyval namespace `ui_sessions` (`internal/webui/sessions.go`) and expire after 30 minutes idle. CSRF protection applies to every route; `/oauth/authorize` is exempt because other sites POST to it.
+- **Flow state**: a session is saved whole at the end of each request, so two sign-ins in one browser (two tabs, or opensocial's nested PDS login) would overwrite each other if their state lived there. In-progress state is therefore stored per request in the keyval namespace `oauth_flows` (`flows.go`) with a 10 minute TTL. Each record carries the ID of the session that owns it, so a request key or provider state copied into another browser is refused.
+- **Assets**: pear-pages is built by Vite into `internal/webui/public/ui` and read from disk (`--ui_public_dir`, default `/app/public`, so `/app/public/ui/.vite/manifest.json`); it is no longer embedded in the binary. `pear serve` fails at startup without a manifest unless `--ui_dev_proxy` is set; migrate and the tasks don't build the UI, so they don't need it.
+- **Development**: with `--ui_dev_proxy` (env `HABITAT_UI_DEV_PROXY`), unrouted `/ui/` paths are reverse-proxied to the pear-pages Vite dev server, and pear writes a Vite hot file containing `/ui` so the client loads from `/ui/@vite/client` through that proxy and HMR works.
+
 ## Remembered login (login-hint cookie)
 
-Once the PDS OAuth Flow completes in `/callback`, Habitat sets a `habitat_login_hint` cookie naming the user who just signed in (their DID, plus their handle for display).
+Once the PDS OAuth Flow completes in `/oauth-callback`, Habitat sets a `habitat_login_hint` cookie naming the user who just signed in (their DID, plus their handle for display).
 It is a hint of who to sign in as, never a credential: it holds no tokens, and every use of it still sends the user through their real login.
 
 - **Scope**: `--login_hint_cookie_domain` (env `HABITAT_LOGIN_HINT_COOKIE_DOMAIN`) sets its `Domain`, e.g. `habitat.network` so every `*.habitat.network` app sees it. It must cover Habitat's own host. Unset, the cookie is host-only.
 - **Attributes**: `Secure`, `SameSite=Lax`, 30-day `Max-Age` refreshed on every sign-in, and deliberately not `HttpOnly` so sibling apps can read it from JavaScript (`readRememberedLogin` in `typescript/internal`). Any script on the cookie's domain can therefore see who last signed in.
 - **Signing**: the value is `base64url(JSON).base64url(HMAC-SHA256)`, keyed off the OAuth server secret. JavaScript readers ignore the signature; Habitat only acts on a cookie it signed, so a sibling subdomain can't plant one that steers the next sign-in.
-- **Use in Habitat**: an `/authorize` request with no login hint signs in as the remembered DID instead of redirecting to the handle prompt, unless it carries `prompt=login` or `prompt=select_account`. If that DID can no longer sign in, the cookie is cleared and the prompt is shown. The MCP handle prompt is prefilled with it.
+- **Use in Habitat**: an `/authorize` request with no login hint signs in as the remembered DID instead of redirecting to the handle prompt, unless it carries `prompt=login` or `prompt=select_account`. If that DID can no longer sign in, the cookie is cleared and the prompt is shown. The MCP sign-in page (`/ui/login/mcp`) is prefilled with it.
 - **Forgetting**: `POST /oauth/forget-login` clears it, and so can any app on its domain from JavaScript (`forgetRememberedLogin`, which `AuthManager.logout` calls).

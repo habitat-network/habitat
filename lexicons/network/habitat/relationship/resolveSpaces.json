@@ -4,7 +4,7 @@
     "defs": {
         "main": {
             "type": "query",
-            "description": "List the downstream spaces that inherit a role from a space: every space on which the holders of the role on the given space also hold that role, directly or transitively through chains of space relations and built-in role implications (owner implies manager implies writer implies reader). The queried space itself is not included. Caller must have the reader role on the space and is only returned spaces they have the reader role on.",
+            "description": "List the downstream spaces that inherit an access from a space: every space on which the holders of the access on the given space are granted it too, directly or transitively through chains of space relations. The queried space itself is not included. Caller must hold read on the space and is only returned spaces they hold read on.",
             "parameters": {
                 "type": "params",
                 "required": [
@@ -16,16 +16,18 @@
                         "format": "uri",
                         "description": "URI of the source space."
                     },
-                    "relation": {
+                    "access": {
                         "type": "string",
-                        "enum": [
-                            "owner",
-                            "manager",
-                            "writer",
-                            "reader"
+                        "knownValues": [
+                            "read",
+                            "create",
+                            "update",
+                            "delete",
+                            "manage:update",
+                            "manage:delete"
                         ],
-                        "default": "reader",
-                        "description": "The role to follow. Defaults to reader."
+                        "description": "The access to follow. Defaults to read.",
+                        "default": "read"
                     }
                 }
             },
@@ -43,7 +45,7 @@
                                 "type": "string",
                                 "format": "uri"
                             },
-                            "description": "URIs of the spaces that inherit the role from the queried space."
+                            "description": "URIs of the spaces that inherit the access from the queried space."
                         }
                     }
                 }

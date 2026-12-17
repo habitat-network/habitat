@@ -4,47 +4,56 @@
     "defs": {
         "main": {
             "type": "procedure",
-            "description": "Write a space relation, creating it if it does not already exist. The relation record is owned by the org repo within its governing space. Caller must have the manager role on the space.",
+            "description": "Write a space relation, replacing the earlier one for the same subject and subject access on the space. The relation record is owned by the space authority's repo within its governing space. Caller must hold manage:update on the space, and manage:delete to grant manage:delete.",
             "input": {
                 "encoding": "application/json",
                 "schema": {
                     "type": "object",
                     "required": [
                         "subject",
-                        "subjectRole",
-                        "relation",
+                        "subjectAccess",
+                        "access",
                         "space"
                     ],
                     "properties": {
                         "subject": {
                             "type": "string",
                             "format": "uri",
-                            "description": "URI of the subject space (or group-space) whose role-holders form the userset to grant the role to."
+                            "description": "URI of the subject space (or group-space) whose access holders are granted access."
                         },
-                        "subjectRole": {
-                            "type": "string",
-                            "enum": [
-                                "owner",
-                                "manager",
-                                "writer",
-                                "reader"
-                            ],
-                            "description": "The role held on the subject space, forming the userset."
-                        },
-                        "relation": {
+                        "subjectAccess": {
                             "type": "string",
                             "knownValues": [
-                                "owner",
-                                "manager",
-                                "writer",
-                                "reader"
+                                "read",
+                                "create",
+                                "update",
+                                "delete",
+                                "manage:update",
+                                "manage:delete"
                             ],
-                            "description": "Role granted on the space (owner|manager|writer|reader)."
+                            "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here."
+                        },
+                        "access": {
+                            "type": "array",
+                            "minLength": 1,
+                            "maxLength": 6,
+                            "items": {
+                                "type": "string",
+                                "knownValues": [
+                                    "read",
+                                    "create",
+                                    "update",
+                                    "delete",
+                                    "manage:update",
+                                    "manage:delete"
+                                ]
+                            },
+                            "description": "The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once."
                         },
                         "space": {
                             "type": "string",
                             "format": "uri",
-                            "description": "URI of the space to grant the role on."
+                            "description": "URI of the space to grant access on."
                         }
                     }
                 }
@@ -71,7 +80,7 @@
                 },
                 {
                     "name": "InvalidRelation",
-                    "description": "The subject, relation, and space combination is not valid."
+                    "description": "The subject, access, and space combination is not valid."
                 }
             ]
         }

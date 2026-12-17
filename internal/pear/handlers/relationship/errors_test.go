@@ -26,7 +26,7 @@ func TestServer_RelationshipErrors(t *testing.T) {
 			ts.Handler(relationshiphandler.CheckSpaceRelation),
 			url.Values{
 				"space": {space.String()}, "subject": {space.String()},
-				"subjectRole": {"reader"}, "relation": {"bogus"},
+				"subjectAccess": {"read"}, "access": {"bogus"},
 			},
 			&out,
 		)
@@ -37,7 +37,7 @@ func TestServer_RelationshipErrors(t *testing.T) {
 		var out struct{}
 		code := client.Query(
 			ts.Handler(relationshiphandler.ResolveSpaces),
-			url.Values{"space": {space.String()}, "relation": {"bogus"}},
+			url.Values{"space": {space.String()}, "access": {"bogus"}},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
@@ -47,7 +47,7 @@ func TestServer_RelationshipErrors(t *testing.T) {
 		var out struct{}
 		code := client.Query(
 			ts.Handler(relationshiphandler.ListRelatedSpaces),
-			url.Values{"did": {org.String()}, "relation": {"bogus"}},
+			url.Values{"did": {org.String()}, "access": {"bogus"}},
 			&out,
 		)
 		require.Equal(t, http.StatusBadRequest, code)
