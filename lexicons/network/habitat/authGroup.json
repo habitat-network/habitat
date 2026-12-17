@@ -16,7 +16,6 @@
             "network.habitat.actor.getProfiles",
             "network.habitat.credential.proxy",
             "network.habitat.credential.verifyWebhook",
-            "network.habitat.listConnectedApps",
             "network.habitat.mcp.addServer",
             "network.habitat.mcp.debug",
             "network.habitat.mcp.disconnectServer",

@@ -45,6 +45,13 @@ func (s *Store) ApplyGroupWrites(
 		if err := tx2.ValidateGroupWriteResult(ctx, group, plan); err != nil {
 			return err
 		}
+		for _, role := range plan.deletedRoles {
+			// A role's policy goes with it, so a role made later under the
+			// same ID starts with none.
+			if err := tx2.DeleteCredentialRolePolicy(ctx, group, role); err != nil {
+				return err
+			}
+		}
 		if plan.ChangedRoles {
 			uris, err := tx2.spaces.ListSpaces(ctx, group, &group, nil)
 			if err != nil {

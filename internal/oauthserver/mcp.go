@@ -166,6 +166,10 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 		loc, res := o.authorizeError(ctx, ar, err)
 		return leave(r, loc, res)
 	}
+	if err := o.checkCredentialScopes(ar.GetRequestedScopes()); err != nil {
+		loc, res := o.authorizeError(ctx, ar, err)
+		return leave(r, loc, res)
+	}
 	if resource := r.Form.Get("resource"); resource != "" && !o.isMCPResource(resource) {
 		loc, res := o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
 			"The 'resource' parameter does not identify this MCP server.",

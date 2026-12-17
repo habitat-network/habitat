@@ -85,3 +85,30 @@ func TestStoreApplyWritesRefusesMissingLocalSpace(t *testing.T) {
 	}})
 	require.ErrorIs(t, err, spaces.ErrSpaceNotFound, "a local authority's space is never remote")
 }
+
+// A write that arrives before its space exists here is held as a remote
+// writer, with no space revision. Creating the space here later sequences
+// that writer, so listWriters never reports an empty spaceRev.
+func TestStoreCreateSpaceSequencesWritersHeldBeforeIt(t *testing.T) {
+	ctx := t.Context()
+	s := spaces_testutil.NewTestStore(t)
+	inbox := habitat_syntax.ConstructSpaceURI(orgID, "org.atgrp.inbox", "self")
+	_, err := s.ApplyWrites(ctx, inbox, alice, []spaces.Write{{
+		Action:     spaces.WriteCreate,
+		Collection: "org.atgrp.invite",
+		Rkey:       "k1",
+		Value:      spaces_testutil.MustMarshalRecord(t, map[string]any{"x": 1}),
+	}})
+	require.NoError(t, err)
+
+	_, err = s.CreateSpace(ctx, orgID, "org.atgrp.inbox", "self",
+		spaces.Policy{Type: spaces.PolicyMemberSpace})
+	require.NoError(t, err)
+
+	spaceRev, repos, err := s.ListWritersSince(ctx, inbox, "")
+	require.NoError(t, err)
+	require.Len(t, repos, 1)
+	require.Equal(t, alice, repos[0].DID)
+	require.NotEmpty(t, repos[0].SpaceRev)
+	require.Equal(t, spaceRev, repos[0].SpaceRev)
+}

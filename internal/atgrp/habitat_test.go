@@ -94,3 +94,29 @@ func TestStoreGrantBuiltinMethods(t *testing.T) {
 		admin.Permissions,
 	)
 }
+
+// A group made before role policies gets the admin role's policy, once: one
+// that was removed returns, and one a group emptied stays empty.
+func TestGrantBuiltinMethodsAddsAdminCredentialPolicy(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	require.NoError(t, repo.DeleteRecord(
+		ctx, MembersSpace(testGroup), testGroup, CredentialRolePolicyCollection, AdminRole))
+	policies, err := s.ListCredentialRolePolicies(ctx, testGroup)
+	require.NoError(t, err)
+	require.Empty(t, policies)
+
+	for range 2 {
+		require.NoError(t, s.GrantBuiltinMethods(ctx, testGroup))
+	}
+	policies, err = s.ListCredentialRolePolicies(ctx, testGroup)
+	require.NoError(t, err)
+	require.Equal(t, []string{AdminCredentialPolicy}, policies[AdminRole])
+
+	require.NoError(t, s.PutCredentialRolePolicy(ctx, testGroup, AdminRole, []string{}))
+	require.NoError(t, s.GrantBuiltinMethods(ctx, testGroup))
+	policies, err = s.ListCredentialRolePolicies(ctx, testGroup)
+	require.NoError(t, err)
+	require.Empty(t, policies[AdminRole])
+	require.Contains(t, policies, AdminRole)
+}

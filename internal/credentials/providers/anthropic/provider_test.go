@@ -79,7 +79,7 @@ func TestProviderSubmit(t *testing.T) {
 
 func TestProviderIDAndFields(t *testing.T) {
 	p := anthropic.New()
-	require.Equal(t, credentials.ProviderID("anthropic"), p.ID())
+	require.Equal(t, credentials.ProviderID("anthropic.com"), p.ID())
 	fc, ok := p.(credentials.FormConnector)
 	require.True(t, ok)
 	fields := map[string]credentials.Field{}

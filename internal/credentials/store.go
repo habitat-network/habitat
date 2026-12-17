@@ -758,3 +758,9 @@ func (s *Store) createConnection(tx *gorm.DB, row connectionRow, c Credential) e
 }
 
 func newID() string { return uuid.NewString() }
+
+// Requestable reports whether id is a registered provider an app may request
+// credentials of; see [Registry.Requestable].
+func (s *Store) Requestable(id ProviderID) bool {
+	return s.reg.Requestable(id)
+}

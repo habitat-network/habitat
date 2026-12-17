@@ -11,6 +11,7 @@ export function mockInertia(errors: Record<string, string> = {}) {
   vi.mocked(useForm).mockImplementation(((data: Record<string, unknown>) => ({
     data,
     setData: vi.fn(),
+    transform: vi.fn(),
     post: vi.fn(),
     processing: false,
     errors,

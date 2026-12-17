@@ -555,6 +555,29 @@ func TestStoreUpdateBaseURLNeedsNewAPIKey(t *testing.T) {
 	require.Equal(t, moved, conn.BaseURL)
 }
 
+// Credentials are stored under the provider's domain, while the llm
+// connection keeps reporting the lexicon's provider value.
+func TestStoreCredentialProviderUsesDomainIDs(t *testing.T) {
+	org := syntax.DID("did:web:a.example.com")
+	s, _ := newStore(t)
+	_, err := s.Add(t.Context(), org, llmgateway.NewConnection{
+		Name: "gpt", Provider: llmgateway.ProviderOpenAI, Model: "gpt-4o", APIKey: "sk-real",
+		Actor: admin,
+	})
+	require.NoError(t, err)
+
+	conns, err := s.creds.ListConnections(t.Context(), org, "")
+	require.NoError(t, err)
+	require.Len(t, conns, 1)
+	require.Equal(t, credentials.ProviderID("openai.com"), conns[0].Provider)
+
+	llmConns, err := s.List(t.Context(), org)
+	require.NoError(t, err)
+	require.Len(t, llmConns, 1)
+	require.Equal(t, llmgateway.ProviderOpenAI, llmConns[0].Provider)
+	require.Equal(t, llmgateway.Provider("openai"), llmConns[0].Provider)
+}
+
 // A credential left behind by a failed Add must not make every retry fail
 // with ErrNameTaken. Other orgs' credentials and members' are left alone.
 func TestStoreAddReplacesOrphanedCredential(t *testing.T) {

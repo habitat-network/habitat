@@ -21,6 +21,7 @@ import (
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
 )
@@ -94,6 +95,12 @@ func (noGroups) AuthorizeGroupScopes(
 	context.Context, syntax.DID, syntax.DID, []string,
 ) ([]string, error) {
 	return nil, nil
+}
+
+func (noGroups) AllowsCredential(
+	context.Context, syntax.DID, syntax.DID, string, string, scope.CredentialAction,
+) (bool, error) {
+	return false, nil
 }
 
 func (noGroups) RecordAppAccess(context.Context, syntax.DID, string, []string) error {

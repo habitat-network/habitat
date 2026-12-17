@@ -73,7 +73,6 @@ func Register(m *mux.Router, s *services.Services, ui *webui.UI) {
 	m.HandleFunc("/oauth/par", o.HandlePAR)
 	m.HandleFunc("/oauth/token", o.HandleToken)
 	m.HandleFunc("/oauth/forget-login", o.HandleForgetLogin).Methods(http.MethodPost)
-	m.HandleFunc("/xrpc/network.habitat.listConnectedApps", o.ListConnectedApps)
 
 	// MCP (Model Context Protocol) server. Its endpoints match what MCP
 	// clients expect (dynamic client registration, no PAR) but share the
@@ -168,6 +167,11 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle(llm.ModelsPath, llm.ListModels).Methods(http.MethodGet)
 	handle(llm.ChatCompletionsPath, llm.CreateChatCompletion).
 		Methods(http.MethodPost)
+
+	// Credential role policies
+	handle("/xrpc/network.habitat.credential.putRolePolicy", credential.PutRolePolicy)
+	handle("/xrpc/network.habitat.credential.deleteRolePolicy", credential.DeleteRolePolicy)
+	handle("/xrpc/network.habitat.credential.listRolePolicies", credential.ListRolePolicies)
 
 	// Relationships
 	handle("/xrpc/network.habitat.relationship.setUserRelation", relationship.SetUserRelation)

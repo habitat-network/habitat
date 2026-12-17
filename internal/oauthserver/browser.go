@@ -42,6 +42,8 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 		Without(middleware.ValidateCSRFToken{})
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
+	rt.Post("/oauth/consent/credential", o.connectCredential)
+	rt.Get(credentialCallbackPath, o.credentialCallback)
 	rt.Post("/oauth/opensocial", o.opensocial)
 	if o.groupCreator != nil {
 		rt.Post("/oauth/create-group", o.createGroup)
@@ -95,6 +97,9 @@ func (o *OAuthServer) pageRequestOf(
 // requestForm is a form that only names its request.
 type requestForm struct {
 	Request string `json:"request"`
+	// Credentials is the connections the member ticked, by credential
+	// provider. Only the consent form sends it.
+	Credentials map[string][]string `json:"credentials"`
 }
 
 // handleForm is the opensocial and MCP handle prompts' form.
@@ -140,26 +145,36 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	scopes, stop := o.grantableScopes(
+	grantable, stop := o.grantableScopes(
 		r.Context(), proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
 	)
 	if stop != nil {
 		return stop
 	}
+	entries, err := o.credentialEntries(r.Context(), proof.Subject, proof.Authorizer, grantable)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
+	}
+	scopes := grantable.Granted
 	c := display(requester)
 	described, spaceTypes := scope.Describe(scopes)
-	return inertia.Render("login/consent", inertia.Props{
-		"request":    requestKey,
-		"scopes":     scopes,
-		"described":  described,
-		"spaceTypes": spaceTypes,
-		"clientId":   requester.GetClient().GetID(),
-		"clientName": c.displayName(),
-		"clientUri":  c.displayURI(),
-		"logoUri":    c.logoURI(),
-		"tosUri":     c.tosURI(),
-		"policyUri":  c.policyURI(),
-	})
+	props := inertia.Props{
+		"request":     requestKey,
+		"scopes":      scopes,
+		"described":   described,
+		"spaceTypes":  spaceTypes,
+		"credentials": entries,
+		"clientId":    requester.GetClient().GetID(),
+		"clientName":  c.displayName(),
+		"clientUri":   c.displayURI(),
+		"logoUri":     c.logoURI(),
+		"tosUri":      c.tosURI(),
+		"policyUri":   c.policyURI(),
+	}
+	if failed, ok := r.Session().Value[credentialError](credentialErrorKey); ok {
+		props["credentialError"] = failed
+	}
+	return inertia.Render("login/consent", props)
 }
 
 // opensocialPage asks which member signs in for the group the request is

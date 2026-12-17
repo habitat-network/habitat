@@ -418,6 +418,76 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		}
 		slog.InfoContext(ctx, "google login provider enabled")
 	}
+	// The providers an app may request credentials of at sign-in are the ones
+	// the credential store serves.
+	providers := []credentials.Provider{
+		genericapikey.New(), mcp.New(),
+		openai.New(), anthropic.New(), google.New(), ollama.New(),
+	}
+	slackHost := cmp.Or(cfg.SlackConnector.Host, slack.DefaultHost)
+	providers = append(providers, slack.New(slack.Config{Host: slackHost, Now: time.Now}))
+	if cfg.CredentialTestProviders {
+		providers = append(providers, fakechat.New())
+	}
+	credentialRegistry, err := credentials.NewRegistry(providers...)
+	if err != nil {
+		return nil, fmt.Errorf("setup credential providers: %w", err)
+	}
+	// pear's own OAuth clients, from flags: the MCP gateway's presets, whose
+	// integrations name them instead of storing a secret. One Google client
+	// serves every Google preset.
+	mcpGoogleSecret, err := helpers.EncodeClientSecret(cfg.MCPGoogle.Secret)
+	if err != nil {
+		return nil, fmt.Errorf("setup mcp google client: %w", err)
+	}
+	mcpSlackSecret, err := helpers.EncodeClientSecret(cfg.MCPSlack.Secret)
+	if err != nil {
+		return nil, fmt.Errorf("setup mcp slack client: %w", err)
+	}
+	presetApps := map[credentials.PresetID]credentials.PresetApp{}
+	if cfg.MCPGoogle.ClientID != "" {
+		presetApps[mcpgateway.AppGoogle] = credentials.PresetApp{
+			ClientID: cfg.MCPGoogle.ClientID, Secret: mcpGoogleSecret,
+		}
+	}
+	if cfg.MCPSlack.ClientID != "" {
+		presetApps[mcpgateway.AppSlack] = credentials.PresetApp{
+			ClientID: cfg.MCPSlack.ClientID, Secret: mcpSlackSecret,
+		}
+	}
+	// Connections with no integration of their own use pear's apps.
+	presets := map[credentials.ProviderID]credentials.IntegrationConfig{}
+	if cfg.SlackConnector.ClientID != "" {
+		secret, err := slack.EncodeSecret(cfg.SlackConnector.Secret, cfg.SlackConnector.SigningSecret)
+		if err != nil {
+			return nil, err
+		}
+		presets[slack.ID] = credentials.IntegrationConfig{
+			ClientID: cfg.SlackConnector.ClientID, Secret: secret,
+		}
+	}
+	// The store for third-party credentials. Member connections need the
+	// member to still be in the org, which Groups answers. Sources are
+	// public hosts, except for pear's own consumers, which use outbound;
+	// with AllowPrivateNets, apps' requests may reach private hosts too.
+	external := httpx.NewPublicClient()
+	if cfg.AllowPrivateNets {
+		external = outbound
+	}
+	s.Credentials, err = credentials.NewStore(
+		s.DB,
+		cfg.CredentialSealer,
+		secretKV,
+		credentialRegistry,
+		credentials.WithMembership(s.Groups),
+		credentials.WithHTTPClients(external, outbound),
+		credentials.WithPresetSecrets(presetApps),
+		credentials.WithPresets(presets),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("setup credential store: %w", err)
+	}
+
 	// The MCP endpoints sign users in through these same providers (see
 	// OAuthServer.mcpAuthorizeSubmit), landing back at the one
 	// /oauth-callback they are registered with.
@@ -435,6 +505,8 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		s.Provisioner,
 		s.EmailResolver,
 		oauthserver.CookieDomain(cfg.LoginHintCookieDomain),
+		oauthserver.WithCredentialProviders(credentialRegistry),
+		oauthserver.WithCredentials(s.Credentials),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup oauth server: %w", err)
@@ -496,74 +568,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 			s.SearchIndex, s.Groups, s.SpacesStore,
 			search.WithCollections(s.SearchConfig),
 		)
-	}
-
-	// pear's own OAuth clients, from flags: the MCP gateway's presets, whose
-	// integrations name them instead of storing a secret. One Google client
-	// serves every Google preset.
-	mcpGoogleSecret, err := helpers.EncodeClientSecret(cfg.MCPGoogle.Secret)
-	if err != nil {
-		return nil, fmt.Errorf("setup mcp google client: %w", err)
-	}
-	mcpSlackSecret, err := helpers.EncodeClientSecret(cfg.MCPSlack.Secret)
-	if err != nil {
-		return nil, fmt.Errorf("setup mcp slack client: %w", err)
-	}
-	presetApps := map[credentials.PresetID]credentials.PresetApp{}
-	if cfg.MCPGoogle.ClientID != "" {
-		presetApps[mcpgateway.AppGoogle] = credentials.PresetApp{
-			ClientID: cfg.MCPGoogle.ClientID, Secret: mcpGoogleSecret,
-		}
-	}
-	if cfg.MCPSlack.ClientID != "" {
-		presetApps[mcpgateway.AppSlack] = credentials.PresetApp{
-			ClientID: cfg.MCPSlack.ClientID, Secret: mcpSlackSecret,
-		}
-	}
-	// The store for third-party credentials. Member connections need the
-	// member to still be in the org, which Groups answers. Sources are
-	// public hosts, except for pear's own consumers, which use outbound;
-	// with AllowPrivateNets, apps' requests may reach private hosts too.
-	providers := []credentials.Provider{
-		genericapikey.New(), mcp.New(),
-		openai.New(), anthropic.New(), google.New(), ollama.New(),
-	}
-	slackHost := cmp.Or(cfg.SlackConnector.Host, slack.DefaultHost)
-	providers = append(providers, slack.New(slack.Config{Host: slackHost, Now: time.Now}))
-	if cfg.CredentialTestProviders {
-		providers = append(providers, fakechat.New())
-	}
-	// Connections with no integration of their own use pear's apps.
-	presets := map[credentials.ProviderID]credentials.IntegrationConfig{}
-	if cfg.SlackConnector.ClientID != "" {
-		secret, err := slack.EncodeSecret(cfg.SlackConnector.Secret, cfg.SlackConnector.SigningSecret)
-		if err != nil {
-			return nil, err
-		}
-		presets[slack.ID] = credentials.IntegrationConfig{
-			ClientID: cfg.SlackConnector.ClientID, Secret: secret,
-		}
-	}
-	external := httpx.NewPublicClient()
-	if cfg.AllowPrivateNets {
-		external = outbound
-	}
-	credentialRegistry, err := credentials.NewRegistry(providers...)
-	if err != nil {
-		return nil, fmt.Errorf("setup credential providers: %w", err)
-	}
-	s.Credentials, err = credentials.NewStore(
-		s.DB,
-		cfg.CredentialSealer,
-		secretKV,
-		credentialRegistry,
-		credentials.WithMembership(s.Groups),
-		credentials.WithHTTPClients(external, outbound),
-		credentials.WithPresetSecrets(presetApps),
-		credentials.WithPresets(presets),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("setup credential store: %w", err)
 	}
 
 	// Org-configured MCP servers, their OAuth clients as integrations, and

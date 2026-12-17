@@ -9,6 +9,11 @@ import (
 // grant records are written into. See ReservedCollections.
 const AppAccessCollection syntax.NSID = "network.habitat.space.appAccess"
 
+// CredentialRolePolicyCollection holds, for each role of a group, the
+// credential: permissions it grants. Pear writes it as the group; see
+// ReservedCollections.
+const CredentialRolePolicyCollection syntax.NSID = "network.habitat.credential.rolePolicy"
+
 const (
 	AtgrpMetaSpaceType    syntax.NSID = "org.atgrp.meta"
 	AtgrpMembersSpaceType syntax.NSID = "org.atgrp.members"
@@ -26,11 +31,12 @@ func IsAtgrpConfigurationSpaceType(spaceType syntax.NSID) bool {
 
 var (
 	ReservedCollections = xmaps.Set[syntax.NSID]{
-		UserRelationCollection:      struct{}{},
-		SpaceRelationCollection:     struct{}{},
-		AppAccessCollection:         struct{}{},
-		AtgrpSpaceCollection:        struct{}{},
-		SpacePolicyCollection:       struct{}{},
-		MemberspaceMemberCollection: struct{}{},
+		UserRelationCollection:         struct{}{},
+		SpaceRelationCollection:        struct{}{},
+		AppAccessCollection:            struct{}{},
+		AtgrpSpaceCollection:           struct{}{},
+		SpacePolicyCollection:          struct{}{},
+		MemberspaceMemberCollection:    struct{}{},
+		CredentialRolePolicyCollection: struct{}{},
 	}
 )

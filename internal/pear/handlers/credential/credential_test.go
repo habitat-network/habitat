@@ -32,7 +32,6 @@ const (
 	orgSlackApp = "org-slack-app"
 )
 
-var admin = handlers_testutil.Admin
 
 // source is a fake chat source on TLS, reached as host whatever address
 // is dialed. It records the Authorization header it last saw.

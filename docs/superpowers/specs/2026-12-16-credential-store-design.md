@@ -304,6 +304,9 @@ type Disconnecter interface { // revoke at the source
   token type is introduced. **(call)** Nango's connect-session and
   agent-session tokens solve a problem pear's OAuth sessions and scopes
   already solve.
+- *Superseded by [credential scopes](2026-12-17-credential-scopes-design.md):
+  apps request `credential:` scopes, and the "app can ask for a connection"
+  page below is replaced by connecting during consent.*
 - The scope grammar does not change **(call)**. An app requests
   `rpc:network.habitat.credential.proxy` and friends; which connections it
   may touch is the grant rows, not the scope string. The consent and app

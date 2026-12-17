@@ -5,10 +5,14 @@
 export * as addConnection from "./credential/addConnection.js";
 export * as completeConnection from "./credential/completeConnection.js";
 export * as defs from "./credential/defs.js";
+export * as deleteRolePolicy from "./credential/deleteRolePolicy.js";
 export * as grant from "./credential/grant.js";
 export * as listConnections from "./credential/listConnections.js";
 export * as listIntegrations from "./credential/listIntegrations.js";
+export * as listRolePolicies from "./credential/listRolePolicies.js";
 export * as proxy from "./credential/proxy.js";
 export * as putIntegration from "./credential/putIntegration.js";
+export * as putRolePolicy from "./credential/putRolePolicy.js";
+export * as rolePolicy from "./credential/rolePolicy.js";
 export * as startConnection from "./credential/startConnection.js";
 export * as verifyWebhook from "./credential/verifyWebhook.js";

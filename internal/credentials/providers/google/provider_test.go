@@ -69,7 +69,7 @@ func TestProviderSubmit(t *testing.T) {
 
 func TestProviderIDAndFields(t *testing.T) {
 	p := google.New()
-	require.Equal(t, credentials.ProviderID("google"), p.ID())
+	require.Equal(t, credentials.ProviderID("google.com"), p.ID())
 	fc, ok := p.(credentials.FormConnector)
 	require.True(t, ok)
 	fields := map[string]credentials.Field{}

@@ -19,6 +19,7 @@ func Format(scopes []Scope, self syntax.DID) []string {
 		}
 	}
 	out := make(map[string]bool)
+	var credentials []Credential
 	for _, s := range scopes {
 		var perm auth.Permission
 		switch s := s.(type) {
@@ -50,10 +51,16 @@ func Format(scopes []Scope, self syntax.DID) []string {
 					perm.Manage = append(perm.Manage, string(verb))
 				}
 			}
+		case Credential:
+			credentials = append(credentials, s)
+			continue
 		default:
 			continue
 		}
 		out[perm.ScopeString()] = true
+	}
+	for _, s := range formatCredentials(credentials) {
+		out[s] = true
 	}
 	formatted := make([]string, 0, len(out))
 	for scope := range out {

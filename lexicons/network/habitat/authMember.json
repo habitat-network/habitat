@@ -6,7 +6,7 @@
       "type": "permission-set",
       "description": "For a member's personal session in the Habitat app: call Habitat's methods as the member, and write the member's own comments and document edits in a group's doc spaces.",
       "title": "Habitat",
-      "detail": "Use Habitat's docs, comments, connected apps and AI tools as yourself.",
+      "detail": "Use Habitat's docs, comments and AI tools as yourself.",
       "permissions": [
         {
           "type": "permission",
@@ -21,7 +21,6 @@
             "network.habitat.credential.completeConnection",
             "network.habitat.credential.putIntegration",
             "network.habitat.credential.listIntegrations",
-            "network.habitat.listConnectedApps",
             "network.habitat.mcp.addServer",
             "network.habitat.mcp.debug",
             "network.habitat.mcp.disconnectServer",
