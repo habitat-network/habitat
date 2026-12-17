@@ -4392,99 +4392,6 @@
         }
       }
     },
-    "/network.habitat.listConnectedApps": {
-      "get": {
-        "tags": [
-          "network.habitat.listConnectedApps"
-        ],
-        "summary": "network.habitat.listConnectedApps",
-        "description": "List apps connected to habitat for a given user. Returns connected apps for the authenticated user.",
-        "operationId": "network.habitat.listConnectedApps",
-        "security": [
-          {
-            "Bearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "apps"
-                  ],
-                  "properties": {
-                    "apps": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/network.habitat.listConnectedApps.app"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "error",
-                    "message"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "string",
-                      "oneOf": [
-                        {
-                          "const": "InvalidRequest"
-                        },
-                        {
-                          "const": "ExpiredToken"
-                        },
-                        {
-                          "const": "InvalidToken"
-                        }
-                      ]
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "error",
-                    "message"
-                  ],
-                  "properties": {
-                    "error": {
-                      "const": "AuthMissing"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/network.habitat.llm.addConnection": {
       "post": {
         "tags": [
@@ -5998,7 +5905,7 @@
           "network.habitat.relationship"
         ],
         "summary": "network.habitat.relationship.checkSpaceRelation",
-        "description": "Check whether a space-role userset (all subjects holding subjectRole on another space) holds a role on space, resolving built-in role implications. Enables checking cross-space inheritance, e.g. whether spaceA's writers hold reader role on spaceB. Caller must have the reader role on space.",
+        "description": "Check whether the holders of subjectAccess on another space hold an access on space, directly or transitively through space relations. Enables checking cross-space inheritance, e.g. whether everyone who can create in spaceA can read spaceB. Caller must hold read on space.",
         "operationId": "network.habitat.relationship.checkSpaceRelation",
         "security": [
           {
@@ -6009,32 +5916,48 @@
           {
             "name": "subject",
             "in": "query",
-            "description": "URI of the subject space (or group-space) whose role-holders form the userset to check.",
+            "description": "URI of the subject space (or group-space) whose access holders to check.",
             "required": true,
             "schema": {
               "type": "string",
-              "description": "URI of the subject space (or group-space) whose role-holders form the userset to check.",
+              "description": "URI of the subject space (or group-space) whose access holders to check.",
               "format": "uri"
             }
           },
           {
-            "name": "subjectRole",
+            "name": "subjectAccess",
             "in": "query",
-            "description": "The role held on the subject space, forming the userset.",
+            "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here.",
             "required": true,
             "schema": {
               "type": "string",
-              "description": "The role held on the subject space, forming the userset."
+              "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here.",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
             }
           },
           {
-            "name": "relation",
+            "name": "access",
             "in": "query",
-            "description": "The role to check for on the space.",
+            "description": "The access to check for on the space.",
             "required": true,
             "schema": {
               "type": "string",
-              "description": "The role to check for on the space."
+              "description": "The access to check for on the space.",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
             }
           },
           {
@@ -6062,7 +5985,7 @@
                   "properties": {
                     "allowed": {
                       "type": "boolean",
-                      "description": "Whether the subject userset holds the role on the space."
+                      "description": "Whether the subject's access holders hold the access on the space."
                     }
                   }
                 }
@@ -6133,7 +6056,7 @@
           "network.habitat.relationship"
         ],
         "summary": "network.habitat.relationship.checkUserRelation",
-        "description": "Check whether a user holds a role on a space, resolving through space-role usersets (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space-role usersets) and built-in role implications (owner implies manager implies writer implies reader). Caller must have the reader role on the space.",
+        "description": "Check whether a user holds an access on a space, directly or through space relations (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space relations). Caller must hold read on the space.",
         "operationId": "network.habitat.relationship.checkUserRelation",
         "security": [
           {
@@ -6153,13 +6076,21 @@
             }
           },
           {
-            "name": "relation",
+            "name": "access",
             "in": "query",
-            "description": "The role to check for on the space.",
+            "description": "The access to check for on the space.",
             "required": true,
             "schema": {
               "type": "string",
-              "description": "The role to check for on the space."
+              "description": "The access to check for on the space.",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
             }
           },
           {
@@ -6187,7 +6118,7 @@
                   "properties": {
                     "allowed": {
                       "type": "boolean",
-                      "description": "Whether the subject holds the role on the space."
+                      "description": "Whether the subject holds the access on the space."
                     }
                   }
                 }
@@ -6355,7 +6286,7 @@
           "network.habitat.relationship"
         ],
         "summary": "network.habitat.relationship.listRelatedSpaces",
-        "description": "List the spaces on which a user holds a role, expanding space-role usersets (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space-role usersets) and built-in role implications. Returns only spaces the caller has the reader role on.",
+        "description": "List the spaces on which a user holds an access, directly or through space relations (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space relations). Returns only spaces the caller holds read on.",
         "operationId": "network.habitat.relationship.listRelatedSpaces",
         "security": [
           {
@@ -6375,13 +6306,21 @@
             }
           },
           {
-            "name": "relation",
+            "name": "access",
             "in": "query",
-            "description": "The role to query for.",
+            "description": "The access to query for.",
             "required": true,
             "schema": {
               "type": "string",
-              "description": "The role to query for."
+              "description": "The access to query for.",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
             }
           },
           {
@@ -6483,7 +6422,7 @@
           "network.habitat.relationship"
         ],
         "summary": "network.habitat.relationship.listRelations",
-        "description": "List relationship records governing a space, optionally filtered by object, subject, subject type, or relation. Caller must have the reader role on the space. This is the interoperable read surface other apps use to understand the permission structure.",
+        "description": "List relationship records governing a space, optionally filtered by subject, subject type, or access. Caller must hold read on the space. This is the interoperable read surface other apps use to understand the permission structure.",
         "operationId": "network.habitat.relationship.listRelations",
         "security": [
           {
@@ -6524,13 +6463,21 @@
             }
           },
           {
-            "name": "relation",
+            "name": "access",
             "in": "query",
-            "description": "Optional. Restrict to relations with this role.",
+            "description": "Optional. Restrict to relations whose access list contains this access.",
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Optional. Restrict to relations with this role."
+              "description": "Optional. Restrict to relations whose access list contains this access.",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
             }
           }
         ],
@@ -6627,7 +6574,7 @@
           "network.habitat.relationship"
         ],
         "summary": "network.habitat.relationship.resolveRelations",
-        "description": "List the user DIDs that hold a role on a space, expanding space-role usersets (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space-role usersets) and built-in role implications. Caller must have the reader role on the space.",
+        "description": "List the user DIDs that hold an access on a space, expanding space relations (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space relations). Caller must hold read on the space.",
         "operationId": "network.habitat.relationship.resolveRelations",
         "security": [
           {
@@ -6647,13 +6594,21 @@
             }
           },
           {
-            "name": "relation",
+            "name": "access",
             "in": "query",
-            "description": "The role to expand.",
+            "description": "The access to expand.",
             "required": true,
             "schema": {
               "type": "string",
-              "description": "The role to expand."
+              "description": "The access to expand.",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
             }
           }
         ],
@@ -6744,7 +6699,7 @@
           "network.habitat.relationship"
         ],
         "summary": "network.habitat.relationship.resolveSpaces",
-        "description": "List the downstream spaces that inherit a role from a space: every space on which the holders of the role on the given space also hold that role, directly or transitively through chains of space relations and built-in role implications (owner implies manager implies writer implies reader). The queried space itself is not included. Caller must have the reader role on the space and is only returned spaces they have the reader role on.",
+        "description": "List the downstream spaces that inherit an access from a space: every space on which the holders of the access on the given space are granted it too, directly or transitively through chains of space relations. The queried space itself is not included. Caller must hold read on the space and is only returned spaces they hold read on.",
         "operationId": "network.habitat.relationship.resolveSpaces",
         "security": [
           {
@@ -6764,14 +6719,22 @@
             }
           },
           {
-            "name": "relation",
+            "name": "access",
             "in": "query",
-            "description": "The role to follow. Defaults to reader.",
+            "description": "The access to follow. Defaults to read.",
             "required": false,
             "schema": {
               "type": "string",
-              "description": "The role to follow. Defaults to reader.",
-              "default": "reader"
+              "description": "The access to follow. Defaults to read.",
+              "default": "read",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
             }
           }
         ],
@@ -6862,7 +6825,7 @@
           "network.habitat.relationship"
         ],
         "summary": "network.habitat.relationship.setSpaceRelation",
-        "description": "Write a space relation, creating it if it does not already exist. The relation record is owned by the org repo within its governing space. Caller must have the manager role on the space.",
+        "description": "Write a space relation, replacing the earlier one for the same subject and subject access on the space. The relation record is owned by the space authority's repo within its governing space. Caller must hold manage:update on the space, and manage:delete to grant manage:delete.",
         "operationId": "network.habitat.relationship.setSpaceRelation",
         "security": [
           {
@@ -6877,33 +6840,46 @@
                 "type": "object",
                 "required": [
                   "subject",
-                  "subjectRole",
-                  "relation",
+                  "subjectAccess",
+                  "access",
                   "space"
                 ],
                 "properties": {
                   "subject": {
                     "type": "string",
-                    "description": "URI of the subject space (or group-space) whose role-holders form the userset to grant the role to.",
+                    "description": "URI of the subject space (or group-space) whose access holders are granted access.",
                     "format": "uri"
                   },
-                  "subjectRole": {
+                  "subjectAccess": {
                     "type": "string",
-                    "description": "The role held on the subject space, forming the userset."
-                  },
-                  "relation": {
-                    "type": "string",
-                    "description": "Role granted on the space (owner|manager|writer|reader).",
+                    "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here.",
                     "enum": [
-                      "owner",
-                      "manager",
-                      "writer",
-                      "reader"
+                      "read",
+                      "create",
+                      "update",
+                      "delete",
+                      "manage:update",
+                      "manage:delete"
                     ]
+                  },
+                  "access": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "read",
+                        "create",
+                        "update",
+                        "delete",
+                        "manage:update",
+                        "manage:delete"
+                      ]
+                    },
+                    "maxItems": 6
                   },
                   "space": {
                     "type": "string",
-                    "description": "URI of the space to grant the role on.",
+                    "description": "URI of the space to grant access on.",
                     "format": "uri"
                   }
                 }
@@ -7001,7 +6977,7 @@
           "network.habitat.relationship"
         ],
         "summary": "network.habitat.relationship.setUserRelation",
-        "description": "Write a user relation, creating it if it does not already exist. The relation record is owned by the org repo within its governing space. Caller must have the manager role on the space.",
+        "description": "Write a user relation, replacing the subject's earlier one on the space. The relation record is owned by the space authority's repo within its governing space. Caller must hold manage:update on the space, and manage:delete to grant manage:delete.",
         "operationId": "network.habitat.relationship.setUserRelation",
         "security": [
           {
@@ -7016,28 +6992,33 @@
                 "type": "object",
                 "required": [
                   "subject",
-                  "relation",
+                  "access",
                   "space"
                 ],
                 "properties": {
                   "subject": {
                     "type": "string",
-                    "description": "DID of the user to grant the role to.",
+                    "description": "DID of the user to grant access to.",
                     "format": "did"
                   },
-                  "relation": {
-                    "type": "string",
-                    "description": "Role granted on the space (owner|manager|writer|reader).",
-                    "enum": [
-                      "owner",
-                      "manager",
-                      "writer",
-                      "reader"
-                    ]
+                  "access": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "read",
+                        "create",
+                        "update",
+                        "delete",
+                        "manage:update",
+                        "manage:delete"
+                      ]
+                    },
+                    "maxItems": 6
                   },
                   "space": {
                     "type": "string",
-                    "description": "URI of the space to grant the role on.",
+                    "description": "URI of the space to grant access on.",
                     "format": "uri"
                   }
                 }
@@ -8778,38 +8759,6 @@
           }
         }
       },
-      "network.habitat.listConnectedApps.app": {
-        "type": "object",
-        "required": [
-          "name",
-          "clientID",
-          "clientUri",
-          "lastUsed"
-        ],
-        "properties": {
-          "name": {
-            "type": "string",
-            "description": "The name of this app."
-          },
-          "clientID": {
-            "type": "string",
-            "description": "The ID of this app."
-          },
-          "clientUri": {
-            "type": "string",
-            "description": "The uri of this app."
-          },
-          "lastUsed": {
-            "type": "string",
-            "description": "The last time habitat detected a session with this app.",
-            "format": "date-time"
-          },
-          "logoUri": {
-            "type": "string",
-            "description": "The logo URI of this app."
-          }
-        }
-      },
       "network.habitat.llm.defs.connection": {
         "type": "object",
         "description": "An LLM model connection configured for an org.",
@@ -9038,7 +8987,7 @@
         "required": [
           "uri",
           "subject",
-          "relation",
+          "access",
           "object"
         ],
         "properties": {
@@ -9048,15 +8997,27 @@
           },
           "subject": {
             "type": "string",
-            "description": "DID of the user the role is granted to.",
+            "description": "DID of the user granted access.",
             "format": "did"
           },
-          "relation": {
-            "type": "string"
+          "access": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
+            },
+            "maxItems": 6
           },
           "object": {
             "type": "string",
-            "description": "URI of the space the role is granted on.",
+            "description": "URI of the space access is granted on.",
             "format": "uri"
           }
         }
@@ -9067,8 +9028,8 @@
         "required": [
           "uri",
           "subject",
-          "subjectRole",
-          "relation",
+          "subjectAccess",
+          "access",
           "object"
         ],
         "properties": {
@@ -9078,19 +9039,39 @@
           },
           "subject": {
             "type": "string",
-            "description": "URI of the subject space (or group-space) whose role-holders form the userset.",
+            "description": "URI of the subject space (or group-space) whose access holders are granted access.",
             "format": "uri"
           },
-          "subjectRole": {
+          "subjectAccess": {
             "type": "string",
-            "description": "The role held on the subject space, forming the userset."
+            "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here.",
+            "enum": [
+              "read",
+              "create",
+              "update",
+              "delete",
+              "manage:update",
+              "manage:delete"
+            ]
           },
-          "relation": {
-            "type": "string"
+          "access": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
+            },
+            "maxItems": 6
           },
           "object": {
             "type": "string",
-            "description": "URI of the space the role is granted on.",
+            "description": "URI of the space access is granted on.",
             "format": "uri"
           }
         }
@@ -9099,28 +9080,41 @@
         "type": "object",
         "required": [
           "subject",
-          "subjectRole",
-          "relation"
+          "subjectAccess",
+          "access"
         ],
         "properties": {
           "subject": {
             "type": "string",
-            "description": "URI of the subject space (or group-space) whose role-holders form the userset.",
+            "description": "URI of the subject space (or group-space) whose access holders are granted access.",
             "format": "uri"
           },
-          "subjectRole": {
+          "subjectAccess": {
             "type": "string",
-            "description": "The role held on the subject space, forming the userset."
-          },
-          "relation": {
-            "type": "string",
-            "description": "Role granted on the object space (owner|manager|writer|reader).",
+            "description": "The access held on the subject space that selects the subjects: everyone holding it there is granted access here.",
             "enum": [
-              "owner",
-              "manager",
-              "writer",
-              "reader"
+              "read",
+              "create",
+              "update",
+              "delete",
+              "manage:update",
+              "manage:delete"
             ]
+          },
+          "access": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
+            },
+            "maxItems": 6
           },
           "createdAt": {
             "type": "string",
@@ -9132,23 +9126,28 @@
         "type": "object",
         "required": [
           "subject",
-          "relation"
+          "access"
         ],
         "properties": {
           "subject": {
             "type": "string",
-            "description": "DID of the user the role is granted to.",
+            "description": "DID of the user granted access.",
             "format": "did"
           },
-          "relation": {
-            "type": "string",
-            "description": "Role granted on the object space (owner|manager|writer|reader).",
-            "enum": [
-              "owner",
-              "manager",
-              "writer",
-              "reader"
-            ]
+          "access": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "create",
+                "update",
+                "delete",
+                "manage:update",
+                "manage:delete"
+              ]
+            },
+            "maxItems": 6
           },
           "createdAt": {
             "type": "string",
@@ -9512,9 +9511,6 @@
     },
     {
       "name": "network.habitat.internal"
-    },
-    {
-      "name": "network.habitat.listConnectedApps"
     },
     {
       "name": "network.habitat.llm"

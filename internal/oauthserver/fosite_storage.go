@@ -160,15 +160,6 @@ type refreshRecord struct {
 // and PAR request URI.
 func refreshKey(signature string) string { return "refresh/" + signature }
 
-type ConnectedApp struct {
-	Subject  string `gorm:"primaryKey,uniqueIndex:idx_connected_app"` // user DID
-	ClientID string `gorm:"primaryKey,uniqueIndex:idx_connected_app"` // client_id URL
-	Scopes   string // Space-separated scopes
-	// GORM auto-managed
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // RegisteredClient is an OAuth client registered through RFC 7591 dynamic
 // client registration (the MCP endpoints; see HandleMCPRegister). Clients
 // authenticated via an atproto client-id metadata document are never stored
@@ -553,20 +544,12 @@ func (s *store) CreateRefreshTokenSession(
 		ExpiresAt:  sess.GetExpiresAt(fosite.RefreshToken),
 	}
 
-	err := s.kv.Put(
+	return s.kv.Put(
 		ctx,
 		refreshKey(signature),
 		oauthSession,
 		time.Until(oauthSession.ExpiresAt),
 	)
-	if err != nil {
-		return err
-	}
-
-	return s.db.WithContext(ctx).
-		Where(ConnectedApp{Subject: oauthSession.Subject, ClientID: oauthSession.ClientID}).
-		Assign(ConnectedApp{Scopes: oauthSession.Scopes}).
-		FirstOrCreate(&ConnectedApp{}).Error
 }
 
 // DeleteRefreshTokenSession implements oauth2.CoreStorage.
@@ -642,7 +625,7 @@ func (s *store) RevokeRefreshToken(_ context.Context, _ string) error {
 // Models returns the GORM models this package persists. Their tables are
 // created by db.Migrate.
 func Models() []any {
-	return []any{&ConnectedApp{}, &RegisteredClient{}}
+	return []any{&RegisteredClient{}}
 }
 
 // retiredScopes are scopes clients used to request and have since stopped
