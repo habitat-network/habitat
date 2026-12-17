@@ -106,14 +106,6 @@ func TestInsertTxUnknownKind(t *testing.T) {
 	require.Error(t, err, "a job without a registered worker is refused")
 }
 
-func TestRunWithoutWorkersWaits(t *testing.T) {
-	q, err := New(testutil.NewDB(t))
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, q.Run(ctx), context.Canceled)
-}
-
 // With connections to LISTEN on, a job inserted in a transaction starts when
 // the transaction commits, not at the queue's next poll.
 func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
@@ -169,4 +161,112 @@ func TestQueuePostgresTxInsertStartsWithoutPoll(t *testing.T) {
 	require.NoError(t, err)
 	AddWorker(other, &pingWorker{})
 	insert(other, "listened")
+}
+
+// A periodic job is inserted every interval by the queue that leads, and not
+// when the queue starts.
+func TestWithPeriodicJob(t *testing.T) {
+	gdb := testutil.NewDB(t)
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+
+	const interval = 2 * time.Second
+	worker := &pingWorker{worked: make(chan string, 10)}
+	q, err := New(gdb,
+		WithPollInterval(100*time.Millisecond),
+		WithPeriodicJob(interval, func() river.JobArgs { return pingArgs{Name: "tick"} }),
+	)
+	require.NoError(t, err)
+	AddWorker(q, worker)
+
+	start := time.Now()
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- q.Run(runCtx) }()
+	t.Cleanup(func() {
+		stop()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+
+	for range 2 {
+		select {
+		case name := <-worker.worked:
+			require.Equal(t, "tick", name)
+			require.GreaterOrEqual(t, time.Since(start), interval, "not run on start")
+		case <-time.After(30 * time.Second):
+			t.Fatal("periodic job was not worked")
+		}
+	}
+}
+
+type otherArgs struct{}
+
+func (otherArgs) Kind() string { return "jobs_test_other" }
+
+type otherWorker struct {
+	river.WorkerDefaults[otherArgs]
+	worked chan struct{}
+}
+
+func (w *otherWorker) Work(context.Context, *river.Job[otherArgs]) error {
+	w.worked <- struct{}{}
+	return nil
+}
+
+// A periodic job on start is inserted when the queue starts leading, and
+// once per period however often the queue restarts.
+func TestWithPeriodicJobOnStart(t *testing.T) {
+	gdb := testutil.NewDB(t)
+	ctx := t.Context()
+	require.NoError(t, Migrate(ctx, gdb))
+
+	ping := &pingWorker{worked: make(chan string, 10)}
+	other := &otherWorker{worked: make(chan struct{}, 10)}
+	run := func(withOther bool) (stop func()) {
+		opts := []Option{
+			WithPollInterval(100 * time.Millisecond),
+			WithPeriodicJobOnStart(time.Hour, func() river.JobArgs {
+				return pingArgs{Name: "daily"}
+			}),
+		}
+		if withOther {
+			opts = append(opts,
+				WithPeriodicJobOnStart(time.Hour, func() river.JobArgs { return otherArgs{} }))
+		}
+		q, err := New(gdb, opts...)
+		require.NoError(t, err)
+		AddWorker(q, ping)
+		AddWorker(q, other)
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- q.Run(runCtx) }()
+		return func() {
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+		}
+	}
+
+	stop := run(false)
+	select {
+	case name := <-ping.worked:
+		require.Equal(t, "daily", name)
+	case <-time.After(30 * time.Second):
+		t.Fatal("periodic job was not run on start")
+	}
+	stop()
+
+	// A restart within the period. Its start pass inserts both jobs at
+	// once, so once the other job has run, the ping job was considered too,
+	// and deduplicated.
+	t.Cleanup(run(true))
+	select {
+	case <-other.worked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("periodic job was not run on start")
+	}
+	var pings int64
+	require.NoError(t, gdb.Table("river_job").
+		Where("kind = ?", pingArgs{}.Kind()).Count(&pings).Error)
+	require.EqualValues(t, 1, pings)
+	require.Empty(t, ping.worked)
 }

@@ -2,7 +2,6 @@ package atgrp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -19,18 +18,14 @@ import (
 // JoinPolicy is org.atgrp.config's joinPolicy.
 type JoinPolicy string
 
-const (
-	JoinPolicyOpen     JoinPolicy = "open"
-	JoinPolicyApproval JoinPolicy = "approval"
-	JoinPolicyInvite   JoinPolicy = "invite"
-)
+// JoinPolicyInvite is the only join policy this host supports: joining needs
+// an invite.
+const JoinPolicyInvite JoinPolicy = "invite"
 
 const (
 	AboutCollection  = "org.atgrp.about"
 	ConfigCollection = "org.atgrp.config"
 )
-
-var ErrInvalidJoinPolicy = errors.New("invalid join policy")
 
 // Provisioner creates groups: the group's identity, its meta and members
 // spaces with their policies, and the records a new group starts with.
@@ -63,8 +58,6 @@ type CreateGroupInput struct {
 	// email-domain org.
 	Creator syntax.DID
 	About   atgrp_api.OrgAtgrpAbout
-	// JoinPolicy defaults to [JoinPolicyInvite].
-	JoinPolicy JoinPolicy
 }
 
 // GroupHandleAvailable reports whether CreateGroup could still take handle,
@@ -122,15 +115,6 @@ func (p *Provisioner) CreateGroup(ctx context.Context, in CreateGroupInput) (syn
 	if in.About.DisplayName == "" {
 		return "", fmt.Errorf("%w: about needs a displayName", ErrInvalidRecord)
 	}
-	joinPolicy := in.JoinPolicy
-	if joinPolicy == "" {
-		joinPolicy = JoinPolicyInvite
-	}
-	switch joinPolicy {
-	case JoinPolicyOpen, JoinPolicyApproval, JoinPolicyInvite:
-	default:
-		return "", fmt.Errorf("%w: %q", ErrInvalidJoinPolicy, joinPolicy)
-	}
 
 	var group syntax.DID
 	err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -166,7 +150,7 @@ func (p *Provisioner) CreateGroup(ctx context.Context, in CreateGroupInput) (syn
 		); err != nil {
 			return err
 		}
-		if err := putMeta(ctx, groupSpaces, meta, in.About, joinPolicy); err != nil {
+		if err := putMeta(ctx, groupSpaces, meta, in.About); err != nil {
 			return err
 		}
 		// Bootstrap takes the group lock once the members space exists. The new
@@ -208,7 +192,6 @@ func putMeta(
 	store *spaces.Store,
 	meta habitat_syntax.SpaceURI,
 	about atgrp_api.OrgAtgrpAbout,
-	joinPolicy JoinPolicy,
 ) error {
 	group := meta.SpaceAuthority()
 	aboutValue, err := spaces.MarshalRecord(about)
@@ -216,7 +199,7 @@ func putMeta(
 		return fmt.Errorf("marshal about: %w", err)
 	}
 	configValue, err := spaces.MarshalRecord(
-		atgrp_api.OrgAtgrpConfig{JoinPolicy: string(joinPolicy)},
+		atgrp_api.OrgAtgrpConfig{JoinPolicy: string(JoinPolicyInvite)},
 	)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)

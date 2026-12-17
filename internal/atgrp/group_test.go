@@ -87,9 +87,6 @@ func TestCreateGroupRejectsBadInput(t *testing.T) {
 			identity.ErrInvalidHandle,
 		},
 		{"missing name", CreateGroupInput{Handle: "gardeners", Creator: creator}, ErrInvalidRecord},
-		{"bad join policy", CreateGroupInput{
-			Handle: "gardeners", Creator: creator, About: about, JoinPolicy: "whenever",
-		}, ErrInvalidJoinPolicy},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

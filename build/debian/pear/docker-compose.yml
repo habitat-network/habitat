@@ -37,10 +37,11 @@ services:
       # Optional: verbose request logging.
       HABITAT_DEBUG: ${HABITAT_DEBUG:-false}
 
-      # The four keys below are auto-generated on first run and saved to
+      # The five keys below are auto-generated on first run and saved to
       # /data/.secrets.env inside the volume. You can override them by setting
       # these env vars explicitly (e.g. in a .env file next to this compose file).
       HABITAT_PDS_CRED_ENCRYPT_KEY: ${HABITAT_PDS_CRED_ENCRYPT_KEY:-}
+      HABITAT_CREDENTIAL_KEYSET: ${HABITAT_CREDENTIAL_KEYSET:-}
       HABITAT_OAUTH_SERVER_SECRET: ${HABITAT_OAUTH_SERVER_SECRET:-}
       HABITAT_OAUTH_CLIENT_SECRET: ${HABITAT_OAUTH_CLIENT_SECRET:-}
       HABITAT_SPACE_SIGNING_KEY: ${HABITAT_SPACE_SIGNING_KEY:-}

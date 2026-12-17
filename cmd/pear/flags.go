@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"encoding/base64"
 	"fmt"
 	"strings"
 
@@ -20,6 +21,7 @@ var (
 	fDB                    = "db"
 	fPort                  = "port"
 	fPdsCredEncryptKey     = "pds_cred_encrypt_key"
+	fCredentialKeyset      = "credential_keyset"
 	fSpaceSigningKey       = "space_signing_key"
 	fOauthServerSecret     = "oauth_server_secret"
 	fOauthClientSecret     = "oauth_client_secret"
@@ -79,6 +81,12 @@ func getFlags() []cli.Flag {
 			Usage:    "32-byte base64-encoded encryption key for PDS credentials. Can use cmd/keygen to generate",
 			Required: true,
 			Sources:  getSources(fPdsCredEncryptKey),
+		},
+		&cli.StringFlag{
+			Name:     fCredentialKeyset,
+			Usage:    "Base64-encoded Tink JSON keyset of XChaCha20-Poly1305 keys that seals stored third-party credentials. Generate one with `keygen -keyset`; rotate with `keygen -rotate-keyset`, after which pear re-seals stored values daily",
+			Required: true,
+			Sources:  getSources(fCredentialKeyset),
 		},
 		&cli.StringFlag{
 			Name:     fSpaceSigningKey,
@@ -287,6 +295,10 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 	if err != nil {
 		return services.Config{}, fmt.Errorf("load PDS encryption key: %w", err)
 	}
+	credentialSealer, err := parseCredentialKeyset(cmd.String(fCredentialKeyset))
+	if err != nil {
+		return services.Config{}, err
+	}
 	if cmd.String(fRerankAPIKey) != "" && cmd.String(fRerankModel) == "" {
 		return services.Config{}, fmt.Errorf(
 			"--%s is required when --%s is set", fRerankModel, fRerankAPIKey,
@@ -310,6 +322,7 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 		OAuthServerSecret:     oauthServerSecret,
 		OAuthClientSecret:     cmd.String(fOauthClientSecret),
 		CredentialKey:         credentialKey,
+		CredentialSealer:      credentialSealer,
 		Google: services.OAuthApp{
 			ClientID: cmd.String(fGoogleClientID),
 			Secret:   cmd.String(fGoogleClientSecret),
@@ -340,6 +353,24 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			Model:  cmd.String(fRerankModel),
 		},
 	}, nil
+}
+
+// parseCredentialKeyset builds the credential store's sealer from the
+// --credential_keyset value. Its errors name the flag but never carry the
+// value, which is key material.
+func parseCredentialKeyset(value string) (*encrypt.Sealer, error) {
+	keysetJSON, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return nil, fmt.Errorf("--%s is not valid base64", fCredentialKeyset)
+	}
+	sealer, err := encrypt.NewSealer(keysetJSON)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"--%s is not a Tink JSON keyset of XChaCha20-Poly1305 keys (generate one with keygen -keyset)",
+			fCredentialKeyset,
+		)
+	}
+	return sealer, nil
 }
 
 // embedderFromFlags returns the embedder the flags describe, or nil when
