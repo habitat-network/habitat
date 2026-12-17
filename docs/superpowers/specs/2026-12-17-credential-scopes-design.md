@@ -182,6 +182,10 @@ Changes to `internal/oauthserver`, in the order a request meets them.
    | `connections` | `{id, name, provider, hosts}` for active org connections of the provider that the member may grant and that support the actions |
    | `connect` | when the member holds `manage`: `{kind: "redirect"}` or `{kind: "form", fields}` |
 
+   *As built:* the prop is `provider`, not `domain`, and each connection is
+   `{id, name}`. An `unavailable` entry may carry a `note`, e.g. when the
+   provider serves none of the requested actions.
+
    - `ready`: at least one connection. With several, each has a checkbox, all
      ticked by default.
    - `needsSetup`: none, and the member holds `manage` for the provider.
@@ -195,6 +199,12 @@ Changes to `internal/oauthserver`, in the order a request meets them.
      included; **(call)**
    - a subset → the scope with those `connection` IDs;
    - none ticked, or `needsSetup` skipped → the scope is left out.
+
+   *As built:* granted scope strings are canonical, written from what was
+   granted: `credential:openai.com` comes back as
+   `credential:openai.com?action=proxy`. Only when every connection is
+   ticked and nothing (roles, provider support) narrowed the scope is the
+   raw requested string returned.
 5. **Outcome rule.** `needsManager` and `unavailable` scopes are left out of
    the grant and sign-in continues, as for data scopes a role lacks; the
    token response's `scope` tells the app what it got. **(call)** An app that
