@@ -264,7 +264,7 @@ func (b *testBrowser) inertiaPost(path string, form url.Values) landing {
 
 // inertiaPostJSON submits fields as JSON, which is how Inertia's
 // useForm().post sends a form, without following the answer.
-func (b *testBrowser) inertiaPostJSON(path string, fields map[string]string) landing {
+func (b *testBrowser) inertiaPostJSON(path string, fields any) landing {
 	b.t.Helper()
 	body, err := json.Marshal(fields)
 	require.NoError(b.t, err)
