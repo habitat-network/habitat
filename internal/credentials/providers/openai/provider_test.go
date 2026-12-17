@@ -15,7 +15,8 @@ func TestProviderHosts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"api.openai.com"}, got)
 
-	got, err = openai.New().Hosts(credentials.Params{"baseUrl": "https://proxy.example.com/v1"}, nil)
+	got, err = openai.New().
+		Hosts(credentials.Params{"baseUrl": "https://proxy.example.com/v1"}, nil)
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"proxy.example.com"}, got)
 }
@@ -63,7 +64,11 @@ func TestProviderSubmit(t *testing.T) {
 	_, _, err := fc.Submit(ctx, map[string]string{}, credentials.IntegrationConfig{})
 	require.Error(t, err)
 
-	cred, params, err := fc.Submit(ctx, map[string]string{"apiKey": "k"}, credentials.IntegrationConfig{})
+	cred, params, err := fc.Submit(
+		ctx,
+		map[string]string{"apiKey": "k"},
+		credentials.IntegrationConfig{},
+	)
 	require.NoError(t, err)
 	require.Equal(t, "k", string(cred.Data))
 	require.Empty(t, params)

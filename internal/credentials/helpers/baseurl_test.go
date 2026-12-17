@@ -17,7 +17,11 @@ func TestBaseURLHosts(t *testing.T) {
 		want        []credentials.HostRule
 		fail        bool
 	}{
-		{name: "default", defaultHost: "api.example.com", want: []credentials.HostRule{"api.example.com"}},
+		{
+			name:        "default",
+			defaultHost: "api.example.com",
+			want:        []credentials.HostRule{"api.example.com"},
+		},
 		{name: "no url no default", fail: true},
 		{
 			name: "https", params: credentials.Params{"baseUrl": "https://proxy.example.com/v1"},
@@ -32,8 +36,16 @@ func TestBaseURLHosts(t *testing.T) {
 			want: []credentials.HostRule{"::1", "[::1]"},
 		},
 		{name: "relative", params: credentials.Params{"baseUrl": "proxy.example.com"}, fail: true},
-		{name: "scheme", params: credentials.Params{"baseUrl": "ftp://proxy.example.com"}, fail: true},
-		{name: "userinfo", params: credentials.Params{"baseUrl": "https://u:p@proxy.example.com"}, fail: true},
+		{
+			name:   "scheme",
+			params: credentials.Params{"baseUrl": "ftp://proxy.example.com"},
+			fail:   true,
+		},
+		{
+			name:   "userinfo",
+			params: credentials.Params{"baseUrl": "https://u:p@proxy.example.com"},
+			fail:   true,
+		},
 		{name: "no host", params: credentials.Params{"baseUrl": "https://"}, fail: true},
 	}
 	for _, c := range cases {
@@ -67,7 +79,11 @@ func TestBaseURLAPIKey(t *testing.T) {
 	require.Equal(t, []string{"apiKey", "baseUrl"}, names)
 
 	ctx := context.Background()
-	cred, params, err := b.Submit(ctx, map[string]string{"apiKey": "k"}, credentials.IntegrationConfig{})
+	cred, params, err := b.Submit(
+		ctx,
+		map[string]string{"apiKey": "k"},
+		credentials.IntegrationConfig{},
+	)
 	require.NoError(t, err)
 	require.Equal(t, "k", string(cred.Data))
 	require.Empty(t, params)
@@ -80,8 +96,16 @@ func TestBaseURLAPIKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, credentials.Params{"baseUrl": "https://p.example.com"}, params)
 
-	_, _, err = b.Submit(ctx, map[string]string{"apiKey": "k", "baseUrl": "nope"}, credentials.IntegrationConfig{})
+	_, _, err = b.Submit(
+		ctx,
+		map[string]string{"apiKey": "k", "baseUrl": "nope"},
+		credentials.IntegrationConfig{},
+	)
 	require.Error(t, err)
-	_, _, err = b.Submit(ctx, map[string]string{"baseUrl": "https://p.example.com"}, credentials.IntegrationConfig{})
+	_, _, err = b.Submit(
+		ctx,
+		map[string]string{"baseUrl": "https://p.example.com"},
+		credentials.IntegrationConfig{},
+	)
 	require.Error(t, err)
 }

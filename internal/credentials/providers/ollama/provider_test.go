@@ -96,7 +96,11 @@ func TestProviderSubmit(t *testing.T) {
 	_, _, err = fc.Submit(ctx, map[string]string{"apiKey": "k"}, credentials.IntegrationConfig{})
 	require.Error(t, err)
 
-	_, _, err = fc.Submit(ctx, map[string]string{"baseUrl": "nope"}, credentials.IntegrationConfig{})
+	_, _, err = fc.Submit(
+		ctx,
+		map[string]string{"baseUrl": "nope"},
+		credentials.IntegrationConfig{},
+	)
 	require.Error(t, err)
 }
 
