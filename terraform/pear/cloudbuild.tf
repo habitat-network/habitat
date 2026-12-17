@@ -21,14 +21,14 @@ resource "google_cloudbuild_trigger" "pear" {
   included_files     = ["internal/**", "cmd/pear/**", "go.mod", "go.sum"]
 
   substitutions = {
-    _AR_HOSTNAME    = "us-west1-docker.pkg.dev"
-    _AR_PROJECT_ID  = "virtual-charger-477003-g0"
-    _AR_REPOSITORY  = "cloud-run-source-deploy"
-    _DEPLOY_REGION  = "us-west1"
-    _PLATFORM       = "managed"
-    _IMAGE_NAME     = "habitat"
-    _SERVICE_NAME   = "pear"
-    _TRIGGER_ID     = "97bca61b-dd17-402d-9912-abb57b201ad6"
+    _AR_HOSTNAME   = "us-west1-docker.pkg.dev"
+    _AR_PROJECT_ID = "virtual-charger-477003-g0"
+    _AR_REPOSITORY = "cloud-run-source-deploy"
+    _DEPLOY_REGION = "us-west1"
+    _PLATFORM      = "managed"
+    _IMAGE_NAME    = "habitat"
+    _SERVICE_NAME  = "pear"
+    _TRIGGER_ID    = "97bca61b-dd17-402d-9912-abb57b201ad6"
   }
 
   tags = ["gcp-cloud-build-deploy-cloud-run", "gcp-cloud-build-deploy-cloud-run-managed", "habitat"]
