@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 
@@ -52,6 +53,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
 // searchIndexName names the Meilisearch index of space records; their
@@ -294,7 +296,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 	)
 
 	// The MCP endpoints sign users in through this same loginRouter (see
-	// OAuthServer.HandleMCPAuthorizeSubmit): whichever login method a user's
+	// OAuthServer.mcpAuthorizeSubmit): whichever login method a user's
 	// org configures (PDS, Google, or password) is what an MCP client's login
 	// runs too, landing back at the one /oauth-callback those providers are
 	// registered with. Identity is resolved through pear's own resolveIdentity
@@ -490,6 +492,7 @@ func setupComponents(ctx context.Context, cmd *cli.Command) (*pearapp.App, error
 		spacesStore,
 		emailResolver,
 		oauthServer,
+		webui.KeyvalSessions(kv.Namespace("ui_sessions"), 30*time.Minute),
 		serviceAuth,
 		permStore,
 		enforcer,

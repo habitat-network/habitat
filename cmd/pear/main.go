@@ -236,12 +236,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 		app.OAuthServer.HandleProtectedResourceMetadata,
 	)
 
-	mux.HandleFunc("/oauth-callback", app.OAuthServer.HandleCallback)
-	mux.HandleFunc("/oauth/authorize", app.OAuthServer.HandleAuthorize)
 	mux.HandleFunc("/oauth/par", app.OAuthServer.HandlePAR)
-	mux.HandleFunc("/oauth/consent", app.OAuthServer.HandleConsent)
-	mux.HandleFunc("/oauth/opensocial", app.OAuthServer.HandleOpensocial)
-	mux.HandleFunc("/oauth/create-group", app.OAuthServer.HandleCreateGroup)
 	mux.HandleFunc("/oauth/token", app.OAuthServer.HandleToken)
 	mux.HandleFunc("/oauth/forget-login", app.OAuthServer.HandleForgetLogin).Methods("POST")
 	mux.HandleFunc("/xrpc/network.habitat.listConnectedApps", app.OAuthServer.ListConnectedApps)
@@ -252,9 +247,6 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	// above — see internal/oauthserver/mcp.go.
 	mux.HandleFunc(oauthserver.MCPMetadataPath, app.OAuthServer.HandleMCPMetadata)
 	mux.HandleFunc(oauthserver.MCPRegisterPath, app.OAuthServer.HandleMCPRegister).Methods("POST")
-	mux.HandleFunc(oauthserver.MCPAuthorizePath, app.OAuthServer.HandleMCPAuthorize).Methods("GET")
-	mux.HandleFunc(oauthserver.MCPAuthorizeSubmitPath, app.OAuthServer.HandleMCPAuthorizeSubmit).
-		Methods("POST")
 	// MCP-issued tokens share the atproto endpoints' token handler (see
 	// OAuthServer.HandleToken); it tells the two kinds of client apart itself.
 	mux.HandleFunc(oauthserver.MCPTokenPath, app.OAuthServer.HandleToken).Methods("POST")
@@ -273,11 +265,23 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	mux.HandleFunc("/xrpc/com.atproto.identity.resolveHandle", idServer.ResolveHandle)
 	mux.HandleFunc("/xrpc/com.atproto.identity.resolveIdentity", idServer.ResolveIdentity)
 
-	uiHandler, err := webui.New(cmd.String(fUiDevProxy))
+	// The browser half of the OAuth flows and the /ui/ pages are Kernel routes,
+	// because they need the Laravel session; the machine-facing endpoints above
+	// stay on this router.
+	ui, err := webui.New(webui.Options{
+		DevServer:  cmd.String(fUiDevProxy),
+		PublicDir:  cmd.String(fUiPublicDir),
+		Sessions:   app.UISessions,
+		Routes:     app.OAuthServer.BrowserRoutes,
+		CSRFExcept: oauthserver.BrowserCSRFExcept,
+	})
 	if err != nil {
-		return fmt.Errorf("setup embedded UI handler: %w", err)
+		return fmt.Errorf("setup UI: %w", err)
 	}
-	mux.PathPrefix("/ui/").Handler(uiHandler)
+	for _, p := range ui.Paths() {
+		mux.Handle(p, ui)
+	}
+	mux.PathPrefix("/ui/").Handler(ui)
 
 	// gorilla/mux only runs middleware for requests that match a route, so an
 	// XRPC method pear has no handler for (e.g. an app's own NSID reached via

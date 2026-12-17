@@ -23,6 +23,7 @@ var (
 	fGoogleClientSecret    = "google_client_secret"
 	fPdsOauthClientUri     = "pds_oauth_client_uri"
 	fUiDevProxy            = "ui_dev_proxy"
+	fUiPublicDir           = "ui_public_dir"
 	fPlcURL                = "plc_url"
 	fAllowPrivateNets      = "allow_private_networks"
 	fBuiltinApps           = "builtin_app"
@@ -143,8 +144,14 @@ func getFlags() []cli.Flag {
 		},
 		&cli.StringFlag{
 			Name:    fUiDevProxy,
-			Usage:   "If set, reverse-proxy the embedded /ui/ pages to this URL (the pear-pages dev server) instead of serving the embedded build. Used in development.",
+			Usage:   "If set, reverse-proxy the /ui/ pages to this URL (the pear-pages dev server) instead of serving the build from --ui_public_dir. Used in development.",
 			Sources: getSources(fUiDevProxy),
+		},
+		&cli.StringFlag{
+			Name:    fUiPublicDir,
+			Usage:   "Directory whose ui/ subdirectory holds the pear-pages production build, including Vite's manifest. Ignored when --ui_dev_proxy is set.",
+			Value:   "/app/public",
+			Sources: getSources(fUiPublicDir),
 		},
 		&cli.StringSliceFlag{
 			Name:    fBuiltinApps,

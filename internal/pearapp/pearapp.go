@@ -9,6 +9,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"go.laravel.com/session"
 	"gocloud.dev/blob"
 	"gorm.io/gorm"
 
@@ -71,8 +72,10 @@ type App struct {
 	SpacesStore   *spaces.Store
 	EmailResolver *habitat_identity.EmailResolver
 	OAuthServer   *oauthserver.OAuthServer
-	ServiceAuth   *authn.AtprotoServiceAuthMethod
-	PermStore     perms.Store
+	// UISessions stores the browser sign-in pages' server-side sessions.
+	UISessions  session.Store
+	ServiceAuth *authn.AtprotoServiceAuthMethod
+	PermStore   perms.Store
 	// Enforcer decides access to every space under the space's policy.
 	Enforcer  *spacepolicy.Enforcer
 	Validator authn.RequestValidator
@@ -137,6 +140,7 @@ func New(
 	spacesStore *spaces.Store,
 	emailResolver *habitat_identity.EmailResolver,
 	oauthServer *oauthserver.OAuthServer,
+	uiSessions session.Store,
 	serviceAuth *authn.AtprotoServiceAuthMethod,
 	permStore perms.Store,
 	enforcer *spacepolicy.Enforcer,
@@ -180,6 +184,7 @@ func New(
 		SpacesStore:           spacesStore,
 		EmailResolver:         emailResolver,
 		OAuthServer:           oauthServer,
+		UISessions:            uiSessions,
 		ServiceAuth:           serviceAuth,
 		PermStore:             permStore,
 		Enforcer:              enforcer,
