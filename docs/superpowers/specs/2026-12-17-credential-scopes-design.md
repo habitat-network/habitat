@@ -28,8 +28,7 @@ control, and an app never sees a secret or needs a separate "connect" page.
 - No credential-specific grant storage for apps. As with `space:` scopes, the
   scope the OAuth server already stores with the session, plus the
   authorizer's live roles, is the whole authorization.
-- Each provider is identified by one domain, and that is what a scope
-  names. A scope may narrow to specific connections of the provider; the
+- Each provider's ID is its domain, and that is what a scope names. A scope may narrow to specific connections of the provider; the
   default is all of them.
 - A habitat record type that says which credential permissions each role
   holds, kept out of the `org.atgrp.role` standard record.
@@ -84,19 +83,20 @@ only what other atgrp implementations understand.
 credential:<domain>?action=<action>[&action=…][&connection=<id>[&connection=…]]
 ```
 
-- `<domain>` is a provider's domain, or `*`. Every provider an app can
-  request is registered with exactly one domain that identifies it
-  (`github.com`, `slack.com`, `openai.com`, …); registration refuses a
-  duplicate. The scope names the provider and nothing else: there is no
-  matching against connection hosts and no domain validation beyond "is this
-  a registered provider's domain". An unknown domain is malformed, as an
-  unknown permission set is today.
+- `<domain>` is a `credentials.ProviderID`, or `*`. Provider IDs become
+  domains: `github` → `github.com`, `openai` → `openai.com`, `anthropic` →
+  `anthropic.com`, `google` → `google.com`, `slack` → `slack.com`, and so on
+  for each provider that fronts one service. The registry already refuses a
+  duplicate ID, so a domain names exactly one provider. No stored rows hold
+  the old IDs, so the rename needs no data migration.
+- The scope names the provider and nothing else: there is no matching against
+  connection hosts and no domain validation beyond "is this a registered
+  provider ID". An unknown domain is malformed, as an unknown permission set
+  is today.
 - `*` is valid only in role policies, not in an app's request. **(call)**
-- Providers keep their existing `ProviderID` for storage; the domain is added
-  to the provider's registration. **(call)** Renaming stored IDs would be a
-  data migration with no benefit.
-- Providers with no single domain (`mcp`, `genericapikey`, `ollama`) register
-  none and cannot be requested by apps. **(call)** A service an app needs
+- Providers that front no single service (`mcp`, `genericapikey`, `ollama`)
+  keep their current non-domain IDs and cannot be requested by apps: a
+  requestable ID is one that is a domain. **(call)** A service an app needs
   gets its own provider, which is the existing "providers are code" rule.
 - `action` is one or more of `proxy`, `token`, `verify`, and, in role
   policies only, `manage`. No `action` means `proxy`. **(call)**
@@ -113,7 +113,7 @@ credential:<domain>?action=<action>[&action=…][&connection=<id>[&connection=�
 domain, otherwise domains compare by equality; actions intersect as sets; no
 connections covers any, named connections cover only those. `scope.Set`
 gains `AllowsCredential(domain, connectionID, action)`. `internal/scope`
-learns the set of provider domains the way it learns bundled permission
+learns the set of provider IDs the way it learns bundled permission
 sets, without importing `internal/credentials` (builder picks how).
 `scope.All()`, which the group account itself holds, covers every credential
 permission including `manage`. **(call)**
@@ -310,7 +310,8 @@ check 3 are audited with detail `scope_or_role_missing`.
 
 ## Rollout
 
-1. Grammar, `Describe`, role policy record and methods, admin default.
+1. Provider IDs renamed to domains; grammar, `Describe`, role policy record
+   and methods, admin default.
 2. Consent: props, narrowing, form and redirect connect.
 3. Use and management methods, and the store's scope-authorized use path.
 
@@ -331,7 +332,8 @@ apps can hold credential scopes they cannot yet use.
 
 - `internal/scope`: parse, `Covers`, `Intersect`, `Describe` for credential
   scopes: known and unknown domains, `*`, action sets, connection
-  narrowing. Provider registration refuses a duplicate domain.
+  narrowing. Renamed provider IDs: the MCP and LLM gateways and both legacy
+  moves still pass.
 - `atgrp`: role policy in `LoadAccess`; a member without the role gets the
   scope narrowed away at consent and refused at request time after losing it.
 - `oauthserver`: each consent state; all-ticked versus subset grants; form
